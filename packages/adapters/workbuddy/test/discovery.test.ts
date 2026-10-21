@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { workBuddyInvocation } from "../src/command.js";
 
+const internationalRelease = () => ({ dataFolderName: ".workbuddy-ai" });
+
 describe("WorkBuddy app discovery", () => {
   it.each(["WorkBuddy.exe", "WorkBuddy AI.exe", "WorkBuddyAI.exe"])(
     "finds %s inside a selected installation directory",
@@ -10,6 +12,7 @@ describe("WorkBuddy app discovery", () => {
       const cli = `${directory}\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`;
       const dependencies = {
         platform: "win32" as const,
+        readProduct: internationalRelease,
         isDirectory: (candidate: string) => candidate === directory,
         isExecutable: (candidate: string) => candidate === executable || candidate === cli,
       };
@@ -53,16 +56,23 @@ describe("WorkBuddy app discovery", () => {
   ] as const)(
     "pairs an explicit %s Desktop path with only its own CLI",
     (platform, executable, cli) => {
-      const invocation = workBuddyInvocation({ CODEXHOST_WORKBUDDY_COMMAND: executable }, false, {
-        platform,
-        isExecutable: (file) => file === executable || file === cli,
-      });
+      const invocation = workBuddyInvocation(
+        { HOME: "/Users/test", CODEXHOST_WORKBUDDY_COMMAND: executable },
+        false,
+        {
+          platform,
+          readProduct: internationalRelease,
+          isExecutable: (file) => file === executable || file === cli,
+          isFile: () => false,
+        },
+      );
       expect(invocation.command).toBe(executable);
       expect(invocation.arguments).toEqual(["--eval", expect.any(String), cli, "--acp"]);
       expect(invocation.environment.ELECTRON_RUN_AS_NODE).toBe("1");
       expect(() =>
         workBuddyInvocation({ CODEXHOST_WORKBUDDY_COMMAND: executable }, false, {
           platform,
+          readProduct: internationalRelease,
           isExecutable: (file) => file !== cli,
         }),
       ).toThrow("unavailable");
@@ -87,6 +97,7 @@ describe("WorkBuddy app discovery", () => {
       true,
       {
         platform: "win32",
+        readProduct: internationalRelease,
         isExecutable: (candidate) =>
           [executable, cli].some((file) => file.toLowerCase() === candidate.toLowerCase()),
       },
@@ -205,7 +216,9 @@ describe("WorkBuddy app discovery", () => {
     const cli = `${root}/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy`;
     const invocation = workBuddyInvocation({ HOME: "/Users/test" }, false, {
       platform: "darwin",
+      readProduct: internationalRelease,
       isExecutable: (candidate) => [executable, cli].includes(candidate),
+      isFile: () => false,
     });
     expect(invocation.command).toBe(executable);
     expect(invocation.arguments).toEqual(["--eval", expect.any(String), cli, "--acp"]);
@@ -217,6 +230,7 @@ describe("WorkBuddy app discovery", () => {
     const cli = `${root}/resources/app.asar.unpacked/cli/bin/codebuddy`;
     const invocation = workBuddyInvocation({ HOME: "/home/test", PATH: "/usr/bin" }, false, {
       platform: "linux",
+      readProduct: internationalRelease,
       isExecutable: (candidate) => [executable, cli].includes(candidate),
       isFile: () => false,
     });
@@ -238,6 +252,7 @@ describe("WorkBuddy app discovery", () => {
       false,
       {
         platform: "linux",
+        readProduct: internationalRelease,
         isDirectory: (candidate) => candidate === directory,
         isExecutable: (candidate) => [executable, cli].includes(candidate),
         isFile: () => false,
@@ -264,6 +279,7 @@ describe("WorkBuddy app discovery", () => {
     expect(() =>
       workBuddyInvocation({ USERPROFILE: "C:\\Users\\Test" }, false, {
         platform: "win32",
+        readProduct: internationalRelease,
         isExecutable: (candidate) => files.includes(candidate),
       }),
     ).toThrow("unavailable");
@@ -276,6 +292,7 @@ describe("WorkBuddy app discovery", () => {
         false,
         {
           platform: "win32",
+          readProduct: internationalRelease,
           isExecutable: (candidate) => candidate !== "C:\\missing.exe",
         },
       ),
@@ -289,11 +306,13 @@ describe("WorkBuddy app discovery", () => {
     const snapshot = `${cache}\\acc-product-config-v3.json`;
     const invocation = workBuddyInvocation({ USERPROFILE: "C:\\Users\\Test" }, false, {
       platform: "win32",
+      readProduct: internationalRelease,
       isExecutable: (candidate) =>
         [
           `${root}\\WorkBuddy.exe`,
           `${root}\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`,
         ].includes(candidate),
+      readText: () => JSON.stringify({ dataFolderName: ".workbuddy-ai" }),
       lstat: (candidate) => ({
         isDirectory: () => [config, cache].includes(candidate),
         isFile: () => candidate === snapshot,

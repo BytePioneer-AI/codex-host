@@ -761,6 +761,7 @@ describe("npm package release", () => {
     [],
     ["--harness", "codebuddy"],
     ["--harness", "workbuddy"],
+    ["--harness", "workbuddy-cn"],
     ["--harness", "cursor-cli"],
   ];
 
@@ -770,7 +771,7 @@ describe("npm package release", () => {
       const { result, calls } = await runGeneratedWrapperLifecycle(
         "darwin",
         ["remote", command],
-        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
       );
 
       expect(result.status, result.stderr).toBe(0);
@@ -784,22 +785,25 @@ describe("npm package release", () => {
     const { result, calls } = await runGeneratedWrapperLifecycle(
       "darwin",
       ["remote", "install"],
-      [0, 0, 5, 6, 0],
+      [0, 0, 5, 6, 0, 0],
     );
 
     expect(result.status).toBe(5);
-    expect(calls).toHaveLength(5);
+    expect(calls).toHaveLength(6);
   });
 
   it("reports a macOS broker status failure after remote status succeeds", async () => {
     const { result, calls } = await runGeneratedWrapperLifecycle(
       "darwin",
       ["remote", "status"],
-      [0, 0, 9, 0, 0],
+      [0, 0, 9, 0, 0, 0],
     );
 
     expect(result.status).toBe(9);
-    expect(calls).toHaveLength(5);
+    expect(calls).toHaveLength(6);
+    expect(calls.slice(1).map((call) => call.args)).toEqual(
+      brokerHarnessArguments.map((harness) => ["broker", "status", ...harness, ...brokerTail]),
+    );
     for (const call of calls.slice(1)) {
       expect(call.args.slice(0, 2)).toEqual(["broker", "status"]);
       expect(call.stdoutFd).toBe(2);

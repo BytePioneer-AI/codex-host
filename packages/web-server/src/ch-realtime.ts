@@ -51,6 +51,7 @@ export class ChRealtime {
       usage: (id: string) => void;
       catalog: (reason: "hello" | "changed", requireSections: boolean) => Promise<void>;
       sections?: () => Promise<void>;
+      projectsInvalidated?: () => void;
       archived?: (id: string, archived: boolean) => void;
       deleted?: (id: string) => void;
       connection: (online: boolean) => void;
@@ -102,6 +103,7 @@ export class ChRealtime {
       this.schedule("", DEFAULT_DEBOUNCE_MS);
     } else if (event.type === "changed") {
       if (event.method === "thread/project/updated") {
+        this.callbacks.projectsInvalidated?.();
         this.catalogReason = "changed";
         this.schedule("", DEFAULT_DEBOUNCE_MS);
         return;

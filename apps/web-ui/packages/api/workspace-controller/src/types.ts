@@ -252,6 +252,28 @@ export interface WorkspaceDeleteThreadSectionRequest {
 
 export type WorkspaceDeleteThreadSectionValue = WorkspaceThreadSectionMutationValue;
 
+/** Existing local native project exposed by the Host/Web owner for explicit project moves. */
+export interface WorkspaceLocalProject {
+  readonly id: string;
+  readonly name: string;
+  /** Authoritative Sessions currently assigned to this local native project. */
+  readonly sessionIds: readonly SessionId[];
+}
+
+/** Narrow request moving a local native Session to an existing local native project. */
+export interface WorkspaceMoveSessionToProjectRequest {
+  readonly sessionId: SessionId;
+  readonly projectId: string;
+}
+
+/** Result of `workspace/moveSessionToProject`: confirmed destination or unknown outcome. */
+export type WorkspaceMoveSessionToProjectValue =
+  | { readonly status: "unknown" }
+  | {
+      readonly status: "confirmed";
+      readonly projectId: string;
+    };
+
 /** Groups supplied by the native Codex app-server. */
 export interface WorkspaceThreadSection {
   readonly id: string;
@@ -274,6 +296,8 @@ export interface WorkspaceBaseline {
   readonly pinnedWorkspaceIds?: readonly WorkspaceId[];
   readonly threadSections?: readonly WorkspaceThreadSection[];
   readonly threadSectionsV1?: true;
+  /** Existing local native projects and their authoritative Session assignments. */
+  readonly localProjects?: readonly WorkspaceLocalProject[];
 }
 
 /** One ordered Workspace change after a generation's baseline. */
@@ -288,6 +312,10 @@ export type WorkspaceFollowIncrement =
       readonly type: "threadSections";
       readonly threadSections: readonly WorkspaceThreadSection[];
       readonly threadSectionsV1?: true;
+    }
+  | {
+      readonly type: "localProjects";
+      readonly localProjects: readonly WorkspaceLocalProject[];
     };
 
 /** Workspace state stream; every generation starts with exactly one baseline. */

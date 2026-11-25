@@ -742,15 +742,8 @@ export class ChSessions {
     // A Host-confirmed move supersedes project metadata from this in-flight read.
     for (const [id, projectId] of this.refreshingProjectAssignments ?? []) {
       const row = rows.get(id);
-      if (row) row.projectId = projectId;
+      if (row) rows.set(id, { ...row, projectId });
     }
-    this.threads.replaceHarnesses(ownership);
-    this.rows = rows;
-    if (this.host.realtime && this.hostOnline && !this.closed) {
-      this.syncBackgroundRunningInteractions();
-    }
-    timing.count("visibleRows", rows.size);
-    this.syncWorkspace(timing, projects);
     const projectedSections =
       threadSections && (!this.workspaces.usesNativeProjects || projects.nativeProjects)
         ? threadSections
@@ -764,14 +757,25 @@ export class ChSessions {
     await timing.measure("catalog_publish", () =>
       this.publishCatalogChanges(
         timing,
+        rows,
+        ownership,
         headIds,
         sectionIds,
         archivedIds,
         archiveChanges,
         deletedIds,
+        revision,
+        () => {
+          this.threads.replaceHarnesses(ownership);
+          this.rows = rows;
+          this.syncWorkspace(timing, projects);
+          if (this.host.realtime && this.hostOnline) this.syncBackgroundRunningInteractions();
+          timing.count("visibleRows", rows.size);
+        },
       ),
     );
     if (this.closed) return;
+    if (revision !== this.projectRevision) return SUPERSEDED;
     // Project members resolve to Workspaces, which exist once their roots are synced.
     if (projectedSections) {
       const archived = new Set(this.workspaces.localArchivedSessionIds());
@@ -800,7 +804,6 @@ export class ChSessions {
       )
         snapshot.threads.push(row);
     }
-    if (revision !== this.projectRevision) return SUPERSEDED;
     this.catalogReadAt = Date.now();
     return { ...snapshot, sectionFailure };
   }
@@ -808,20 +811,6 @@ export class ChSessions {
     timing.count("projects", projects.projects.length);
     timing.measureSync("workspace_sync", () => {
       const groups = new Map<string, string | undefined>();
-      if (projects.nativeProjects) {
-        const roots = nativeProjectRootOwners(projects.projects);
-        const projectFor = this.nativeProjectResolver(projects, roots);
-        for (const row of this.rows.values()) groups.set(row.id, projectFor(row));
-        for (const draft of this.drafts.values())
-          if (!draft.canonicalId) groups.set(draft.id, draft.projectId);
-        this.workspaces.syncNativeProjects(projects.projects, groups, projects.assignments, roots);
-        this.workspaces.setReferencePinnedProjects(projects.projects, projects.pinnedProjects);
-        return;
-      }
-      if (this.workspaces.usesNativeProjects) return;
-      const references: Array<{ sessionId: string; cwd: string; title?: string }> = [];
-      const rootTitles = projectRootTitles(projects.projects);
-      const projectless = new Set(projects.projectless.filter((id) => !projects.assignments[id]));
       const bindings = projects.projectMoveBindings;
       const targets = new Set(bindings?.projectIds);
       const localProjects = projects.projects
@@ -829,12 +818,45 @@ export class ChSessions {
         .map(({ id, name }) => ({ id, name, sessionIds: [] as string[] }));
       const localById = new Map(localProjects.map((project) => [project.id, project]));
       const projectlessSessionIds: string[] = [];
+      for (const id of this.rows.keys()) {
+        if (!bindings || !Object.hasOwn(bindings.assignments, id)) continue;
+        const assignment = this.refreshingProjectAssignments?.get(id) ?? bindings.assignments[id];
+        if (assignment === null) projectlessSessionIds.push(id);
+        else if (assignment !== undefined) localById.get(assignment)?.sessionIds.push(id);
+      }
+      // Membership is a set; catalog ordering changes must not invalidate it.
+      for (const project of localProjects) project.sessionIds.sort();
+      const projectState = {
+        localProjects,
+        ...(projectlessSessionIds.length
+          ? { projectlessSessionIds: projectlessSessionIds.sort() }
+          : {}),
+      };
+      if (projects.nativeProjects) {
+        const roots = nativeProjectRootOwners(projects.projects);
+        const projectFor = this.nativeProjectResolver(projects, roots);
+        for (const row of this.rows.values()) groups.set(row.id, projectFor(row));
+        for (const draft of this.drafts.values())
+          if (!draft.canonicalId) groups.set(draft.id, draft.projectId);
+        this.workspaces.syncNativeProjects(
+          projects.projects,
+          groups,
+          projects.assignments,
+          roots,
+          projectState,
+        );
+        this.boundProjectRevision = this.projectRevision;
+        this.workspaces.setReferencePinnedProjects(projects.projects, projects.pinnedProjects);
+        return;
+      }
+      if (this.workspaces.usesNativeProjects) {
+        this.workspaces.clearProjectMoveBindings();
+        return;
+      }
+      const references: Array<{ sessionId: string; cwd: string; title?: string }> = [];
+      const rootTitles = projectRootTitles(projects.projects);
+      const projectless = new Set(projects.projectless.filter((id) => !projects.assignments[id]));
       for (const row of this.rows.values()) {
-        if (bindings && Object.hasOwn(bindings.assignments, row.id)) {
-          const assignment = bindings.assignments[row.id];
-          if (assignment === null) projectlessSessionIds.push(row.id);
-          else if (assignment !== undefined) localById.get(assignment)?.sessionIds.push(row.id);
-        }
         if (row.workspaceKind === "projectless" && !row.projectId && !projects.assignments[row.id])
           projectless.add(row.id);
         const root =
@@ -861,14 +883,13 @@ export class ChSessions {
         if (!draft.cwd) projectless.add(draft.id);
       }
       timing.count("workspaceReferences", references.length);
-      // Membership is a set; catalog ordering changes must not invalidate it.
-      for (const project of localProjects) project.sessionIds.sort();
-      this.workspaces.syncReferencedSessions(references, groups, projectless, projects.projects, {
-        localProjects,
-        ...(projectlessSessionIds.length
-          ? { projectlessSessionIds: projectlessSessionIds.sort() }
-          : {}),
-      });
+      this.workspaces.syncReferencedSessions(
+        references,
+        groups,
+        projectless,
+        projects.projects,
+        projectState,
+      );
       this.boundProjectRevision = this.projectRevision;
       this.workspaces.setReferencePinnedProjects(projects.projects, projects.pinnedProjects);
     });
@@ -880,11 +901,15 @@ export class ChSessions {
     const known = new Set(projects.projects.map((project) => project.id));
     const projectless = new Set(projects.projectless);
     return (row) => {
+      const confirmed = this.refreshingProjectAssignments?.get(row.id);
+      if (confirmed !== undefined) return known.has(confirmed) ? confirmed : undefined;
+      const bindings = projects.projectMoveBindings?.assignments;
+      if (bindings && Object.hasOwn(bindings, row.id)) return bindings[row.id] ?? undefined;
+      if (projectless.has(row.id)) return undefined;
       const explicit = [row.projectId, projects.assignments[row.id]].find(
         (id): id is string => typeof id === "string" && known.has(id),
       );
-      if (explicit || !row.cwd || row.workspaceKind === "projectless" || projectless.has(row.id))
-        return explicit;
+      if (explicit || !row.cwd || row.workspaceKind === "projectless") return explicit;
       return roots.get(desktopProjectPathKey(row.cwd))?.projectId;
     };
   }
@@ -903,7 +928,7 @@ export class ChSessions {
    * streams. Re-emitting every row makes each browser rebuild its entire
    * catalog thousands of times and starves interactive history frames.
    */
-  private catalogKey(row: ChThread): string {
+  private catalogKey(row: ChThread, harnessId: string | undefined): string {
     return JSON.stringify([
       threadListTitle(row),
       row.cwd,
@@ -911,10 +936,10 @@ export class ChSessions {
       row.status.type,
       row.parentThreadId ?? null,
       this.tree.parent(row.id),
-      this.archiveForkParent(row),
+      this.archiveForkParent(row, harnessId),
       row.canAcceptDirectInput !== false,
       row.codexhostImportSource ?? null,
-      this.threads.harnessId(row.id),
+      harnessId,
     ]);
   }
   private catalogProjections(row: ChThread) {
@@ -927,16 +952,20 @@ export class ChSessions {
   }
   private async publishCatalogChanges(
     timing: SessionListTiming,
+    rows: ReadonlyMap<string, ChThread>,
+    ownership: ReadonlyMap<string, string>,
     headIds: ReadonlySet<string> | null,
     sectionIds: ReadonlySet<string>,
     archivedIds: Set<string>,
     archiveChanges: ReadonlyMap<string, boolean>,
     deletedIds: ReadonlySet<string>,
+    revision: number,
+    install: () => void,
   ): Promise<void> {
     const before = this.publishedCatalog;
     const next = new Map<string, string>();
     const changed: ChThread[] = [];
-    for (const row of this.rows.values()) {
+    for (const row of rows.values()) {
       const priorKey = before?.get(row.id);
       const sectionMember = sectionIds.has(row.id);
       if (!sectionMember) {
@@ -946,13 +975,16 @@ export class ChSessions {
           continue;
         }
       }
-      const key = this.catalogKey(row);
+      const key = this.catalogKey(row, ownership.get(row.id));
       next.set(row.id, key);
       // The first head is delivered by session/list; section frames have no summaries.
       if (priorKey !== key && (before || sectionMember)) changed.push(row);
     }
-    const summaries = await Promise.all(changed.map((row) => this.summary(row)));
-    if (this.closed) return;
+    const summaries = await Promise.all(
+      changed.map((row) => this.summary(row, ownership.get(row.id))),
+    );
+    if (this.closed || revision !== this.projectRevision) return;
+    install();
     // Notifications received during catalog, ancestor, or summary reads supersede their archive state.
     for (const [id, archived] of archiveChanges) {
       if (archived) archivedIds.add(id);
@@ -1540,7 +1572,7 @@ export class ChSessions {
     }
     this.events.emit("api-session/added", await this.summary(thread));
     if (!this.workspaces.isArchived(thread.id))
-      this.publishedCatalog?.set(thread.id, this.catalogKey(thread));
+      this.publishedCatalog?.set(thread.id, this.catalogKey(thread, harnessId));
     this.events.emit("codexhost/session-bound", draft.id, thread.id);
     // Navigation reads the retained draft during binding; remove its row only afterward.
     // Keep the alias for in-flight requests, without deleting the native Thread.

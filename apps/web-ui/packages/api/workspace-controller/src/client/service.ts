@@ -129,10 +129,10 @@ export interface IWorkspaces {
   /** Delete a custom Thread section without deleting or archiving its Threads. */
   deleteThreadSection?(sectionId: string): Promise<WorkspaceDeleteThreadSectionValue>;
 
-  /** Move a local native Session to an existing local native project without changing section, pin, or cwd. */
+  /** Change or clear a Session's native project without changing section, pin, or cwd. */
   moveSessionToProject?(
     sessionId: SessionId,
-    projectId: string,
+    projectId: string | null,
   ): Promise<WorkspaceMoveSessionToProjectValue>;
   /**
    * Move a Session within one Workspace account.
@@ -217,7 +217,7 @@ export class WorkspaceController extends Service implements IWorkspaces {
 
   async moveSessionToProject(
     sessionId: SessionId,
-    projectId: string,
+    projectId: string | null,
   ): Promise<WorkspaceMoveSessionToProjectValue> {
     const result = await this.model.moveSessionToProject({ sessionId, projectId });
     if (!result.ok) {

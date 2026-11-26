@@ -128,7 +128,7 @@ export interface ClientChannelHostDependencies {
   onNativeThreadDeleted?(threadId: string): void | Promise<void>;
   /** Native Codex calls use the shared service's already-attached official client. */
   readonly native?: NativeClientChannelDependencies;
-  moveThreadToProject?(threadId: string, projectId: string): Promise<ConsoleHostReply>;
+  moveThreadToProject?(threadId: string, projectId: string | null): Promise<ConsoleHostReply>;
   readNativeProjectIds?(
     threadIds: readonly string[],
   ): Promise<ReadonlyMap<string, string | null | undefined>>;

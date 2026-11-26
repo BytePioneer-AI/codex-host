@@ -779,6 +779,14 @@ export class ChSessions {
         deletedIds,
         revision,
         () => {
+          for (const [id, archived] of archiveChanges) {
+            const row = rows.get(id);
+            if (row) rows.set(id, { ...row, archived });
+          }
+          for (const id of deletedIds) {
+            rows.delete(id);
+            ownership.delete(id);
+          }
           this.threads.replaceHarnesses(ownership);
           this.rows = rows;
           this.syncWorkspace(timing, projects);
@@ -1809,6 +1817,8 @@ export class ChSessions {
   private updateArchive(id: string, archived: boolean): void {
     this.archiveRevision++;
     this.refreshingArchiveChanges?.set(id, archived);
+    const row = this.rows.get(id);
+    if (row) this.rows.set(id, { ...row, archived });
     const ids = new Set(this.workspaces.localArchivedSessionIds());
     if (archived) {
       ids.add(id);
@@ -1874,13 +1884,10 @@ export class ChSessions {
 
   private async readThread(id: string) {
     const owner = await this.owner(id);
-    const { thread } = await this.host.request<{ thread: ChThread & { archived?: boolean } }>(
-      "thread/read",
-      {
-        threadId: id,
-        includeTurns: false,
-      },
-    );
+    const { thread } = await this.host.request<{ thread: ChThread }>("thread/read", {
+      threadId: id,
+      includeTurns: false,
+    });
     if (thread.id !== id || (owner.owner === "external" && thread.modelProvider !== "codexhost"))
       throw new RpcError("session/ownership-unconfirmed", "Thread identity was not confirmed.");
     return { thread, harnessId: owner.harnessId };
@@ -2048,7 +2055,7 @@ export class ChSessions {
         row.parentThreadId ||
         row.canAcceptDirectInput === false ||
         this.tree.parent(threadId) ||
-        ("archived" in row && row.archived === true) ||
+        row.archived === true ||
         this.workspaces.isArchived(threadId) ||
         this.workspaces.pinnedSessionIds().includes(threadId)
       )

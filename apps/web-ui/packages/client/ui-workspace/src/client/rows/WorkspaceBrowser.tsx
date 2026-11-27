@@ -64,7 +64,11 @@ import type {
   SessionListState,
   SessionSearchResultItem,
 } from "@deepseek-ai/dsh-api-session-controller/client";
-import type { WorkspaceId, WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
+import type {
+  WorkspaceId,
+  WorkspaceSnapshot,
+  WorkspaceView,
+} from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { WorkspaceThreadSection } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -101,6 +105,7 @@ import { threadTreeOrderSource, workspaceTreeMembers } from "../thread-tree-orde
 import { ActivityFilterIcon, ActivityViewList } from "./ActivityViewList.tsx";
 import { ThreadTreeViewProvider, useThreadTreeView } from "./ThreadTreeView.tsx";
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from "./Rows.tsx";
+import { useProjectDrag } from "./use-project-drag.ts";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
 import { AnimatedRows } from "./AnimatedRows.tsx";
 import { PinnedSection } from "./PinnedSection.tsx";
@@ -175,10 +180,34 @@ function sanitizeSearchQuery(value: string): string {
   return withoutNul.slice(0, end);
 }
 
+function useCancelRowDrag(active: boolean, onCancel: () => void): void {
+  const cancelRef = useRef(onCancel);
+  useLayoutEffect(() => {
+    cancelRef.current = onCancel;
+  }, [onCancel]);
+  useEffect(() => {
+    if (!active) return;
+    const cancel = () => cancelRef.current();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") cancel();
+    };
+    const onVisibility = () => {
+      if (document.hidden) cancel();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", cancel);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("dragend", cancel);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", cancel);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("dragend", cancel);
+    };
+  }, [active]);
+}
 /**
- * Accept the native drag at document level while a row drag is active: row
- * hover still owns the insertion marker, and releasing outside the list must
- * not be rendered as a rejected drop before dragend commits that last marker.
+ * Native acceptance for workspace and local list sorting, which can use the last marker.
  */
 function useNativeDragAcceptance(active: boolean): void {
   useEffect(() => {
@@ -385,6 +414,9 @@ type SessionTreeProps = Pick<
   WorkspaceBrowserProps,
   | "useSessionStatus"
   | "useMovingSectionSessions"
+  | "getProjectDragSnapshot"
+  | "isSessionMoving"
+  | "moveSessionToProject"
   | "startSession"
   | "open"
   | "insertWorkspaceBefore"
@@ -444,6 +476,7 @@ type SessionTreeProps = Pick<
     moveSessionToSection?: (payload: SectionMovePayload) => Promise<SectionMoveOutcome>;
     finePointer: boolean;
     manageThreadSection?: (request: ThreadSectionManageRequest) => void;
+    workspaceSnapshot: WorkspaceSnapshot;
     /** Switch the archived filter back to the default hide-archived view. */
     onLeaveArchivedOnly: () => void;
     /** Open the browser-owned rename dialog for a real Workspace group. */
@@ -512,6 +545,10 @@ function SessionTree({
   moveSessionToSection,
   finePointer,
   manageThreadSection,
+  workspaceSnapshot,
+  getProjectDragSnapshot,
+  isSessionMoving,
+  moveSessionToProject,
   onLeaveArchivedOnly,
   workspaceReady,
   canStartProjectless,
@@ -608,7 +645,11 @@ function SessionTree({
     [nativeLayout],
   );
   const sectionDrag = useSectionDrag({
-    enabled: finePointer && moveSessionToSection !== undefined && nativeSections.length > 0,
+    enabled:
+      finePointer &&
+      manageThreadSection !== undefined &&
+      moveSessionToSection !== undefined &&
+      nativeSections.length > 0,
     nativeSections,
     visibleSectionRows,
     nativeThreadIds,
@@ -620,8 +661,30 @@ function SessionTree({
       setDrag(null);
     },
   });
-  const nativeDragActive = drag !== null || workspaceDrag !== null || sectionDrag.active;
-  useNativeDragAcceptance(workspaceDrag !== null || drag !== null);
+  const projectDrag = useProjectDrag({
+    enabled: finePointer,
+    workspaces,
+    rendered: { workspace: workspaceSnapshot, sessions: list },
+    getProjectDragSnapshot,
+    isSessionMoving,
+    moveSessionToProject,
+    clearOtherHover: () => {
+      sectionDrag.clearHover();
+      setDrag(null);
+    },
+    endOtherDrag: () => {
+      sectionDrag.end();
+      setDrag(null);
+    },
+  });
+  const nativeDragActive =
+    drag !== null || workspaceDrag !== null || sectionDrag.active || projectDrag.active;
+  useNativeDragAcceptance(nativeDragActive);
+  useCancelRowDrag(drag !== null || sectionDrag.active || projectDrag.active, () => {
+    sectionDrag.end();
+    projectDrag.end();
+    setDrag(null);
+  });
   const currentGroup =
     current === undefined || !workspaceReady
       ? undefined
@@ -975,6 +1038,8 @@ function SessionTree({
         : (half: "before" | "after") => {
             commitWorkspaceDrag(workspaceDrag, { id: workspaceId, half });
           };
+    const isProjectDropTarget =
+      projectDrag.over != null && projectDrag.over.workspaceId === workspaceId;
     return (
       // Group section: header, descendant Workspaces, and own Session rows. The
       // inter-group breathing room is the section's own margin
@@ -982,16 +1047,17 @@ function SessionTree({
       <div
         key={group.key}
         data-sidebar-group={group.key}
+        data-project-drop-target={isProjectDropTarget ? "true" : undefined}
         style={{ "--dsh-workspace-indent": `${depth * 12}px` } as CSSProperties}
         className={clsx(
           css.groupSection,
           workspaceMarker === "before" && css.workspaceDropBefore,
           workspaceMarker === "after" && css.workspaceDropAfter,
+          isProjectDropTarget && css.projectDropTarget,
         )}
         onDragOver={
-          workspaceDrag === null
-            ? undefined
-            : (e) => {
+          workspaceDrag !== null
+            ? (e) => {
                 e.preventDefault();
                 if (hoverWorkspace === undefined && parents.get(group.key) !== undefined) return;
                 e.stopPropagation();
@@ -1004,11 +1070,11 @@ function SessionTree({
                   hoverWorkspace(workspaceGroupHalf(e));
                 }
               }
+            : undefined
         }
         onDrop={
-          workspaceDrag === null
-            ? undefined
-            : (e) => {
+          workspaceDrag !== null
+            ? (e) => {
                 e.preventDefault();
                 if (dropWorkspace === undefined && parents.get(group.key) !== undefined) return;
                 e.stopPropagation();
@@ -1019,6 +1085,7 @@ function SessionTree({
                   dropWorkspace(workspaceGroupHalf(e));
                 }
               }
+            : undefined
         }
       >
         {workspaceId === undefined ? (
@@ -1062,6 +1129,7 @@ function SessionTree({
                 startSession(group.workspaceId);
               }
             }}
+            projectDrop={!group.remote ? projectDrag.target(workspaceId) : undefined}
             drag={workspaceDragProps}
             pin={
               setWorkspacePinned
@@ -1126,8 +1194,6 @@ function SessionTree({
           >
             <ThreadTreeRows roots={visible.rows}>
               {(node) => {
-                // Session drag never leaves its browser-local account, and pinned
-                // rows reorder only within their leading pinned block.
                 const sameGroupDrag = drag !== null && drag.accountKey === group.key;
                 const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned;
                 const normalizeHalf = (half: "before" | "after"): "before" | "after" =>
@@ -1135,18 +1201,35 @@ function SessionTree({
                 const canLocalReorder =
                   workspaceId !== undefined && !group.remote && (node.tree?.depth ?? 0) === 0;
                 const canSectionDragRow = sectionDrag.canDragRow(node, Boolean(group.remote));
-                const dragProps = canLocalReorder
+                const projectRow =
+                  !group.remote &&
+                  !node.remote &&
+                  !linkedRows.has(node.id) &&
+                  !node.blank &&
+                  !node.archived &&
+                  !node.pinned &&
+                  (node.tree?.depth ?? 0) === 0;
+                const projectEnabled =
+                  projectRow && finePointer && moveSessionToProject !== undefined;
+                const canStart =
+                  canLocalReorder ||
+                  (projectEnabled && projectDrag.canStart(node.id, workspaceId ?? null));
+                const dragProps = canStart
                   ? {
-                      start: () => {
-                        sessionDropCommitted.current = false;
-                        setDrag({
-                          accountKey: group.key,
-                          sessionId: node.id,
-                          pinned: node.pinned,
-                          over: null,
-                        });
-                        if (canSectionDragRow) sectionDrag.startFromUnsectioned(node.id);
-                        else sectionDrag.end();
+                      start: (element: HTMLElement) => {
+                        if (canLocalReorder) {
+                          sessionDropCommitted.current = false;
+                          setDrag({
+                            accountKey: group.key,
+                            sessionId: node.id,
+                            pinned: node.pinned,
+                            over: null,
+                          });
+                          if (canSectionDragRow) sectionDrag.startFromUnsectioned(node.id);
+                          else sectionDrag.end();
+                        }
+                        if (projectEnabled)
+                          projectDrag.start(node.id, workspaceId ?? null, element);
                       },
                       active: compatibleTarget,
                       marker:
@@ -1155,6 +1238,7 @@ function SessionTree({
                           : null,
                       hover: (half: "before" | "after") => {
                         sectionDrag.clearHover();
+                        projectDrag.clearHover();
                         /* v8 ignore next -- narrowing guard: Rows gates hover on `active`, which is false while the drag state is null. */
                         setDrag((d) =>
                           d === null
@@ -1168,12 +1252,14 @@ function SessionTree({
                       drop: (half: "before" | "after") => {
                         /* v8 ignore next -- narrowing guard: Rows gates drop on `active`, which is false while the drag state is null. */
                         sectionDrag.end();
+                        projectDrag.end();
                         if (drag === null) return;
                         commitSessionDrag(drag, { id: node.id, half: normalizeHalf(half) });
                       },
                       end: (copied?: boolean) => {
                         const canFinish = sectionDrag.canFinishLocalDrop(copied);
                         sectionDrag.end();
+                        projectDrag.end();
                         if (canFinish && drag?.over) commitSessionDrag(drag, drag.over);
                         else setDrag(null);
                         sessionDropCommitted.current = false;
@@ -1182,7 +1268,7 @@ function SessionTree({
                   : canSectionDragRow
                     ? {
                         canDrag: true,
-                        start: () => {
+                        start: (_element: HTMLElement) => {
                           sectionDrag.startFromUnsectioned(node.id);
                         },
                         active: false,
@@ -1216,6 +1302,11 @@ function SessionTree({
                     }
                     drag={dragProps}
                     useMovingSectionSessions={useMovingSectionSessions}
+                    projectDrop={
+                      projectRow && workspaceId !== undefined
+                        ? projectDrag.target(workspaceId, node.id)
+                        : undefined
+                    }
                     t={t}
                   />
                 );
@@ -1327,15 +1418,24 @@ function SessionTree({
     <div
       ref={treeBody}
       className={clsx(css.treeBody, css.wide)}
-      onDragOver={sectionDrag.active ? sectionDrag.clearHover : undefined}
+      onDragOver={
+        sectionDrag.active || projectDrag.active
+          ? () => {
+              sectionDrag.clearHover();
+              projectDrag.clearHover();
+            }
+          : undefined
+      }
       onDragLeave={
-        sectionDrag.active
+        sectionDrag.active || projectDrag.active
           ? (event) => {
               if (
                 !(event.relatedTarget instanceof Node) ||
                 !event.currentTarget.contains(event.relatedTarget)
-              )
+              ) {
                 sectionDrag.clearHover();
+                projectDrag.clearHover();
+              }
             }
           : undefined
       }
@@ -2073,6 +2173,8 @@ function WorkspaceBrowserContent({
   moveSessionToSection,
   setScopedSessionIds,
   isSessionMoving,
+  moveSessionToProject,
+  getProjectDragSnapshot,
   searchSessions,
   searchResultLimit,
   useDirectoryFlow,
@@ -2103,8 +2205,10 @@ function WorkspaceBrowserContent({
   const finePointer = useFinePointer();
   // Ordering remains live while the rail or search replaces the list body.
   const list = useSessions((state) => state);
-  const storedWorkspaces = useWorkspaces((state) => state.items);
-  const canStartProjectless = useWorkspaces((state) => state.canStartProjectless === true);
+  const workspaceSnapshot = useWorkspaces((state) => state);
+  const finePointer = useFinePointer();
+  const storedWorkspaces = workspaceSnapshot.items;
+  const canStartProjectless = workspaceSnapshot.canStartProjectless === true;
   // The resolved names, not `t`, are the memo dependencies: the bound seat keeps
   // its identity across a language switch.
   const defaultWorkspaceName = t("workspace.defaultName");
@@ -2119,10 +2223,13 @@ function WorkspaceBrowserContent({
       })),
     [storedWorkspaces, defaultWorkspaceName, remoteOtherSessionsLabel],
   );
-  const workspacePhase = useWorkspaces((state) => state.phase);
-  const workspaceStreamState = useWorkspaces((state) => state.state);
-  const archivedSessionIds = useWorkspaces((state) => state.archivedSessionIds);
-  const pinnedSessionIds = useWorkspaces((state) => state.pinnedSessionIds);
+  const {
+    phase: workspacePhase,
+    state: workspaceStreamState,
+    archivedSessionIds,
+    pinnedSessionIds,
+    threadSections = NO_THREAD_SECTIONS,
+  } = workspaceSnapshot;
   const pinnedWorkspaceIds = useWorkspaces(
     (state) => state.pinnedWorkspaceIds ?? NO_PINNED_WORKSPACE_IDS,
   );
@@ -3280,8 +3387,12 @@ function WorkspaceBrowserContent({
               nativeThreadIds={nativeThreadIds}
               useMovingSectionSessions={useMovingSectionSessions}
               moveSessionToSection={moveSessionToSection}
-              finePointer={finePointer && canManageThreadSections}
+              finePointer={finePointer}
               manageThreadSection={manageThreadSection}
+              workspaceSnapshot={workspaceSnapshot}
+              getProjectDragSnapshot={getProjectDragSnapshot}
+              isSessionMoving={isSessionMoving}
+              moveSessionToProject={moveSessionToProject}
               onLeaveArchivedOnly={leaveArchivedOnly}
               startSession={startSession}
               open={guardedOpen}

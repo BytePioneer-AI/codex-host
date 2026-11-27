@@ -55,6 +55,7 @@ import {
   threadTreeSummary,
 } from "./thread-tree-presentation.ts";
 import { isSectionRowMoving } from "./section-dnd.ts";
+import type { ProjectDropHandlers } from "./use-project-drag.ts";
 
 const EMPTY_MOVING_SECTION_SESSIONS: ReadonlySet<SessionId> = new Set();
 
@@ -137,7 +138,7 @@ export interface RowDragProps {
   /** Whether this row may initiate a drag (defaults to true when drag wiring is supplied). */
   canDrag?: boolean;
   /** Start dragging this row. */
-  start: () => void;
+  start: (element: HTMLElement) => void;
   /** A compatible row drag is in flight. */
   active: boolean;
   /** Current marker on this row: insert line above, below, or none. */
@@ -207,6 +208,7 @@ export function ProjectRowItem({
   pin,
   actions: suppliedActions,
   drag: suppliedDrag,
+  projectDrop,
   showHost = true,
   home,
   newShortcut,
@@ -223,6 +225,7 @@ export function ProjectRowItem({
   actions?: { rename: () => void; moveToSection?: () => void; delete: () => void } | undefined;
   /** Present only for real Workspace rows in the grouped view. */
   drag?: WorkspaceRowDragProps | undefined;
+  projectDrop?: ProjectDropHandlers | undefined;
   /** Whether to show remote host accent rail and tag when viewing multiple hosts. */
   showHost?: boolean | undefined;
   /** Host account home; POSIX home-rooted hover paths display as `~`. */
@@ -278,6 +281,7 @@ export function ProjectRowItem({
     <div
       className={clsx(css.projectRow, menuOpen && css.menuOpen)}
       data-row-key={`workspace:${group.key}`}
+      {...projectDrop}
       role="treeitem"
       aria-expanded={row.expanded}
       tabIndex={-1}
@@ -617,6 +621,7 @@ export function SessionNodeItem({
   onReveal,
   drag: suppliedDrag,
   useMovingSectionSessions = useNoMovingSectionSessions,
+  projectDrop,
   showHost = true,
   t,
 }: {
@@ -635,6 +640,7 @@ export function SessionNodeItem({
   drag?: RowDragProps | undefined;
   /** Row-scoped selector hook for in-flight section moves so lock changes do not re-render the whole tree. */
   useMovingSectionSessions?: WorkspaceBrowserProps["useMovingSectionSessions"] | undefined;
+  projectDrop?: ProjectDropHandlers | undefined;
   t: RowTranslate;
 } & PropsRenderSlots<
   | "sidebar.workspaces.session.menu.item"
@@ -763,31 +769,35 @@ export function SessionNodeItem({
               );
               if (reference !== undefined)
                 e.dataTransfer.setData(THREAD_REFERENCE_MIME, JSON.stringify(reference));
-              if (reorderable) drag?.start();
+              if (reorderable) drag?.start(e.currentTarget);
             }
       }
       onDragEnd={!draggable ? undefined : (e) => drag?.end(e.dataTransfer.dropEffect === "copy")}
       onDragOver={
-        drag === undefined
-          ? undefined
-          : (e) => {
-              if (!drag.active) return;
-              e.preventDefault();
-              e.stopPropagation();
-              e.dataTransfer.dropEffect = "move";
-              drag.hover(rowHalf(e));
-            }
+        projectDrop !== undefined
+          ? projectDrop.onDragOver
+          : drag === undefined
+            ? undefined
+            : (e) => {
+                if (!drag.active) return;
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = "move";
+                drag.hover(rowHalf(e));
+              }
       }
       onDrop={
-        drag === undefined
-          ? undefined
-          : (e) => {
-              if (!drag.active) return;
-              if (e.dataTransfer.dropEffect === "copy") return;
-              e.preventDefault();
-              e.stopPropagation();
-              drag.drop(rowHalf(e), e.dataTransfer.dropEffect);
-            }
+        projectDrop !== undefined
+          ? projectDrop.onDrop
+          : drag === undefined
+            ? undefined
+            : (e) => {
+                if (!drag.active) return;
+                if (e.dataTransfer.dropEffect === "copy") return;
+                e.preventDefault();
+                e.stopPropagation();
+                drag.drop(rowHalf(e), e.dataTransfer.dropEffect);
+              }
       }
     >
       <div className={css.sessionMain}>

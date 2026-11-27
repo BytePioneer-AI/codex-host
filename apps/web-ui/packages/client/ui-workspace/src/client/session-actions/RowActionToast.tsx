@@ -103,6 +103,17 @@ export function RowActionToast({
       />
     );
   }
+  if (toast.kind === "projectMoveUnknown") {
+    return (
+      <Toast
+        key={`toast-${String(toast.seq)}`}
+        text={t("toast.projectMoveUnknown")}
+        icon={<IconWarningOutlineRegular />}
+        holdMs={LONG_TOAST_HOLD_MS}
+        onDone={dismissToast}
+      />
+    );
+  }
   return (
     <Toast
       key={`toast-${String(toast.seq)}`}
@@ -117,7 +128,15 @@ export function RowActionToast({
 function plainNoticeText(
   toast: Exclude<
     RowToastState,
-    { kind: "archived" | "stoppedAndArchived" | "deleted" | "createFailed" | "forkFailed" }
+    {
+      kind:
+        | "archived"
+        | "stoppedAndArchived"
+        | "deleted"
+        | "createFailed"
+        | "forkFailed"
+        | "projectMoveUnknown";
+    }
   >,
   t: RowToastProps["t"],
 ): string {
@@ -148,6 +167,8 @@ function plainNoticeText(
       return t("section.outcomeUnknown");
     case "sectionMoveFailed":
       return t("toast.sectionMoveFailed", { message: toast.message });
+    case "projectMoveFailed":
+      return t("toast.projectMoveFailed", { message: toast.message });
     case "recentVisitsStorageFailed":
       return t("recent.cache.error");
     /* v8 ignore next 2 -- closed-union backstop; only reached if a notice kind is forged */

@@ -55,17 +55,22 @@ import type {
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
-import type { SessionSearchResultItem } from "@deepseek-ai/dsh-api-session-controller/client";
+import type {
+  SessionListState,
+  SessionSearchResultItem,
+} from "@deepseek-ai/dsh-api-session-controller/client";
 import type { RemoteHostFacts } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
   SessionActivity,
   WorkspaceId,
+  WorkspaceSnapshot,
   WorkspaceView,
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { WorkspaceShortcutState } from "../shortcuts.ts";
 import type { SectionMoveOutcome, SectionMovePayload } from "../rows/section-dnd.ts";
+import type { ProjectMoveOutcome, ProjectMovePayload } from "../session-actions/project-move.ts";
 import type { createWorkspaceViewStore } from "../stores.ts";
 import type { ThreadSectionManageRequest } from "../session-actions/ManageThreadSection.tsx";
 
@@ -262,6 +267,11 @@ export type DirectoryPickingInjected = {
 /** Component-side view of the picking share: the bound occupancy selector hook. */
 export type DirectoryPickingHooks = PropsHooks<DirectoryPickingInjected["hooks"]>;
 
+export interface ProjectDragSnapshot {
+  readonly workspace: WorkspaceSnapshot;
+  readonly sessions: SessionListState;
+}
+
 /**
  * Browser-private injected share (arrives via the register inject factory).
  * Data reads use the global framework hooks; these are the Host actions the
@@ -269,6 +279,8 @@ export type DirectoryPickingHooks = PropsHooks<DirectoryPickingInjected["hooks"]
  */
 export type WorkspaceBrowserInjected = {
   isSessionMoving: (id: SessionId) => boolean;
+  /** Read both authorities at the gesture event, not from a prior render. */
+  getProjectDragSnapshot: () => ProjectDragSnapshot;
   setThreadTreeCollapseStyle: (style: ThreadTreeCollapseStyle) => Promise<boolean>;
   hooks: DirectoryPickingInjected["hooks"] & {
     workspacePreferences: HostObservable<ConfigFormSnapshot<WorkspacePreferences>>;
@@ -353,6 +365,8 @@ export type WorkspaceBrowserInjected = {
   moveSessionToSection?: (payload: SectionMovePayload) => Promise<SectionMoveOutcome>;
   /** Publish the sidebar's active Host/Workspace-filtered session IDs for row menu actions. */
   setScopedSessionIds?: (ids: ReadonlySet<SessionId> | null) => void;
+  /** Move a local native session to an existing local native project under a per-session lock. */
+  moveSessionToProject?: (payload: ProjectMovePayload) => Promise<ProjectMoveOutcome>;
 };
 
 /** The browser's declared viewing store handle, shared with the row actions that write view state. */
@@ -394,7 +408,9 @@ export type RowToast =
   | { kind: "forkFailed"; message: string }
   | { kind: "recentVisitsStorageFailed" }
   | { kind: "sectionMoveUnknown" }
-  | { kind: "sectionMoveFailed"; message: string };
+  | { kind: "sectionMoveFailed"; message: string }
+  | { kind: "projectMoveFailed"; message: string }
+  | { kind: "projectMoveUnknown" };
 
 /** The notice on display; `seq` keys remounts so a repeated notice restarts its hold. */
 export type RowToastState = RowToast & { seq: number };

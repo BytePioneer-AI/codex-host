@@ -672,7 +672,9 @@ Web 侧栏同步本机 Codex Desktop 的自定义分区。未置顶、未归档�
 
 `workspace/follow` 的 `localProjects` 列出本机原生项目 `{id, name, sessionIds}`，包括没有已加载成员的项目。`projectlessSessionIds` 只列出已明确无项目的本机会话。`localProjects` 增量同时替换两份成员列表；没有确认归属的会话不会出现在任一列表中。属于哪个项目以 Host 的显式归属为准，即使两个项目共用根目录、工作区行没有变化，也会发布归属变更。
 
-每个项目还可携带 `workspaceIds`。Host 明确登记的根目录在 Web 生成或复用 Workspace 行时，后端把当前行的 ID 绑定到该原生项目；同名、改名和会话数量不影响绑定。多根项目按原生根目录顺序返回绑定；工作区行新增或移除时，项目绑定在同一轮流更新中同步。
+每个项目还可携带 `workspaceIds`。Host 明确登记的根目录在 Web 生成或复用 Workspace 行时，后端把当前行的 ID 绑定到该原生项目；同名、改名和会话数量不影响绑定。多根项目按原生根目录顺序返回绑定，隐藏或删除的行、多个项目共用的行不作为拖放目标。工作区行新增或移除时，项目绑定在同一轮流更新中同步。
+
+桌面端可把符合条件的会话拖到另一个本机项目的标题或会话行；项目高亮表示移动归属，同项目内的蓝线表示只调整顺序。拖动中来源不再符合条件时取消项目拖放，落点失效时撤下高亮。拖动中按 Esc、窗口失焦或在有效落点外松开，不提交项目移动。
 
 Desktop 也能把项目放进自定义分区。官方 app-server 只保存分区本身和其中的会话，项目成员保存在 Desktop 当前登录身份的 `electron-owner-atoms:<owner>` → `sidebar-custom-sections-v3` 中，以 `hostSectionIds.local` 对应官方分区。Host 从 `.codex-global-state.sqlite` 读取这份状态，仅在 SQLite 文件不存在或尚未迁移（版本 0）时读取旧版 `.codex-global-state.json`。共享 Host 在 `codexhost/workspace/read` 的 `sectionProjects` 中只读返回各分区的项目 ID；这份状态是 Desktop 私有、带版本号的格式，缺失或结构变化时不返回项目分区，项目列表照常读取。Web 把这些项目的根目录工作区放进对应分区，在分组与树形模式下显示在分区自身的会话之后，顺序跟随 Desktop 分区内的项目顺序，不再出现在“工作区”段；以某项目命名的目录（该项目的第一个根目录）跟随该项目，其余目录归入第一个列出它的分区项目。树形嵌套限于同一分区，平铺模式只显示分区自身的会话。
 

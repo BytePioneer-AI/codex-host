@@ -142,6 +142,7 @@ export const InputBar = memo(function InputBar({
     "plan",
     (plan) => plan !== undefined && (plan.pending ? !plan.active : plan.active),
   );
+  const codexPlanMode = useProjection("codexPlanMode");
   // Absent (undefined: no frame yet) and cleared (null) both mean no goal.
   const hasGoal = useProjection("goal", (goal) => goal != null);
   // Session-maybe: the machine faces are absent together while no session is
@@ -645,6 +646,7 @@ export const InputBar = memo(function InputBar({
   const hint = ((): string | null => {
     if (rawHint === null) return null;
     const commandName = input?.claim?.name ?? "";
+    if (commandName === "plan" && typeof codexPlanMode === "boolean") return t("hint.codexPlan");
     const hintKey = `hint.${commandName === "goal" && hasGoal ? "goal.active" : commandName}`;
     // Dynamic lookup by claimed command name: unknown commands miss the
     // dictionary and keep the machine's own hint, so the call is wide.
@@ -663,7 +665,7 @@ export const InputBar = memo(function InputBar({
           // (the gate never consults plan mode), so the actionable hint wins.
           canSteerQueue
           ? t("placeholder.steerQueue")
-          : planActive
+          : (codexPlanMode ?? planActive)
             ? t("placeholder.plan")
             : t("placeholder.default"));
 

@@ -7,6 +7,7 @@ import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { FakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
 
@@ -159,4 +160,84 @@ it("omits unavailable Codex, exposes inspection errors and restores its entry af
     (await sessions.catalog.models()).groups.map((group) => group.id),
     ["codex", "fake"],
   );
+});
+
+it("applies the requested draft Plan Mode before any input and restores the Host's confirmed mode", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "web-codex-plan-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChChannel());
+  const modes = new Map<string, "plan" | "default">();
+  const native = host.request.bind(host);
+  let rejectMode = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "collaborationMode/list")
+      return { data: [{ mode: "plan" }, { mode: "default" }] } as T;
+    if (method === "experimentalFeature/list")
+      return { data: [{ name: "goals", enabled: true }] } as T;
+    if (method === "codexhost/thread/collaboration-mode/select") {
+      host.requests.push({ method, params });
+      if (rejectMode) throw new Error("Fixture: settings rejected");
+      modes.set(String(params.threadId), params.mode as "plan" | "default");
+      return { mode: params.mode } as T;
+    }
+    return native<T>(method, params);
+  };
+  const snapshot = host.snapshot.bind(host);
+  host.snapshot = async (id, options) => {
+    const next = await snapshot(id, options);
+    const mode = modes.get(id);
+    if (mode) next.configuration.codexCollaborationMode = mode;
+    return next;
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  sessions.registerCommands(rpc);
+  const call = (method: string, request: object) => rpc.dispatch(method, { args: { request } });
+  const command = (id: string, line: string) =>
+    rpc.dispatch("commands/execute", { args: { agentId: id, line } });
+  const created = await call("session/create", { cwd: root });
+  assert.ok(created.ok);
+  const { sessionId } = created.value as { sessionId: string };
+  const catalog = await rpc.dispatch("commands/list", { args: { agentId: sessionId } });
+  assert.ok(catalog.ok);
+  assert.deepEqual(
+    (catalog.value as { name: string }[]).map(({ name }) => name),
+    ["permission", "plan", "goal"],
+  );
+  assert.match(JSON.stringify(await command(sessionId, "/plan bad")), /session\/plan-argument/);
+  assert.ok((await command(sessionId, "/plan")).ok);
+  assert.equal(host.threads.size, 0);
+  const prompt = { sessionId, content: [{ type: "text", text: "Plan a demo" }] };
+  rejectMode = true;
+  assert.equal((await call("session/prompt", prompt)).ok, false);
+  assert.equal(
+    host.requests.some(({ method }) => method === "turn/start"),
+    false,
+  );
+  rejectMode = false;
+  assert.ok((await call("session/prompt", prompt)).ok);
+  const threadId = [...host.threads.keys()][0];
+  assert.ok(threadId);
+  assert.equal(modes.get(threadId), "plan");
+  assert.deepEqual(
+    host.requests.filter(({ method }) => method === "turn/start").map(({ params }) => params.input),
+    [[{ type: "text", text: "Plan a demo", text_elements: [] }]],
+  );
+  const projections = async () => {
+    const response = await call("session/projections", { sessionId: threadId });
+    assert.ok(response.ok);
+    return (response.value as { values: Record<string, unknown> }).values;
+  };
+  assert.equal((await projections()).codexPlanMode, true);
+  assert.ok((await command(threadId, "/plan off")).ok);
+  assert.equal((await projections()).codexPlanMode, false);
+  assert.ok((await command(threadId, "/plan")).ok);
+  assert.equal((await projections()).codexPlanMode, true);
+  assert.equal(host.requests.filter(({ method }) => method === "turn/start").length, 1);
 });

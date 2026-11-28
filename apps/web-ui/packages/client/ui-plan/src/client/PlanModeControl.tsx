@@ -16,12 +16,13 @@ export type PlanChipProps = PropsRuntime<"conversation.input.plan"> &
   PropsLocale<"plan">;
 
 /**
- * Plan-mode status over the host-computed `plan` projection. The chip renders
+ * Plan-mode status from native Codex or the legacy `plan` projection. The chip renders
  * only while the effective target is plan mode (`pending ? !active : active`
  * — a folded host value, not client optimism) and executes /plan off.
  */
 export function PlanChip({ useProjection, locked, exitPlanMode, t }: PlanChipProps) {
   const plan = useProjection("plan");
+  const codexMode = useProjection("codexPlanMode");
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const aliveRef = useRef(true);
@@ -33,8 +34,7 @@ export function PlanChip({ useProjection, locked, exitPlanMode, t }: PlanChipPro
     };
   }, []);
 
-  if (plan === undefined) return null;
-  const target = plan.pending ? !plan.active : plan.active;
+  const target = codexMode ?? (plan && (plan.pending ? !plan.active : plan.active));
   if (!target) return null;
 
   const off = (): void => {

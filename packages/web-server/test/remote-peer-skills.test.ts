@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { it } from "node:test";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { PeerChHostClient, type PeerChTransport } from "../src/peer-ch-host-client.ts";
@@ -67,11 +68,12 @@ function createFixture(options: {
   peerArchivedIds?: string[];
   peerOwnership?: Array<{ threadId: string; owner: "codex" | "external"; harnessId?: string }>;
   onPeerRpc?: (method: string, params: Record<string, unknown>) => unknown;
+  onPeerSnapshot?: (threadId: string, epoch: string) => unknown;
 }): TestPeerFixture {
   const peerHostId = "remote-peer:peer-1";
   const remoteControlHostId = "remote-control:rc-1";
   const sshHostId = "remote-ssh:dev-box";
-  const epoch = "epoch-skills-1";
+  const epoch = randomUUID();
   const peerRows = options.peerRows ?? [
     makeRow("ext-thread", { modelProvider: "codexhost" }),
     makeRow("codex-thread", { modelProvider: "openai" }),
@@ -110,7 +112,9 @@ function createFixture(options: {
         listeners.delete(listener);
       };
     },
-    async post<T>(_route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
+    async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
+      if (route === "snapshot" && options.onPeerSnapshot)
+        return options.onPeerSnapshot(String((body as { threadId?: string }).threadId), epoch) as T;
       const { method, params = {} } = body as {
         method: string;
         params?: Record<string, unknown>;
@@ -257,6 +261,10 @@ function createFixture(options: {
   rpc.register("codexhost/executeThreadCommand", () => {
     localCalls.push("codexhost/executeThreadCommand");
     return { accepted: true };
+  });
+  rpc.register("commands/execute", () => {
+    localCalls.push("commands/execute");
+    return undefined;
   });
   rpc.register("commands/list", () => {
     localCalls.push("commands/list");
@@ -876,4 +884,50 @@ it("bridges peer skills-changed realtime events to Hub codexhost/skills/changed"
     .filter((item) => item.event === "codexhost/skills/changed");
   assert.equal(emitted.length, 1);
   assert.deepEqual(emitted[0]?.args, []);
+});
+
+it("keeps the local Plan Mode control off Peer Codex even when its snapshot reports Plan Mode", async (t) => {
+  const row = makeRow("codex-thread", { modelProvider: "openai" });
+  for (const mode of [undefined, "plan"] as const) {
+    await t.test(mode ?? "older Peer", async (t) => {
+      const fx = createFixture({
+        peerRows: [row],
+        onPeerSnapshot(threadId, epoch) {
+          assert.equal(threadId, row.id);
+          return {
+            cursor: { epoch, sequence: 1 },
+            thread: row,
+            turnsPage: { data: [], nextCursor: null },
+            configuration: mode ? { codexCollaborationMode: mode } : {},
+            interactions: [],
+          };
+        },
+        onPeerRpc(method) {
+          if (method === "codexhost/thread/inspect") return { owner: "codex", locked: false };
+          return undefined;
+        },
+      });
+      t.after(() => fx.close());
+      await fx.remote.refresh();
+      const sessionId = remoteSessionId(fx.peerHostId, row.id);
+      const result = await fx.rpc.dispatch("session/projections", {
+        args: { request: { sessionId } },
+      });
+      assert.ok(result.ok, JSON.stringify(result));
+      const { values } = result.value as { values: Record<string, unknown> };
+      assert.deepEqual(values.harnessIdentity, { id: "codex", name: "Codex" });
+      assert.equal(values.codexPlanMode, undefined);
+      assert.deepEqual(
+        await fx.rpc.dispatch("commands/execute", {
+          args: { agentId: sessionId, line: "/plan off" },
+        }),
+        { ok: true, value: null },
+      );
+      assert.equal(fx.localCalls.includes("commands/execute"), false);
+      assert.equal(
+        fx.peerCalls.some(({ method }) => method === "codexhost/thread/collaboration-mode/select"),
+        false,
+      );
+    });
+  }
 });

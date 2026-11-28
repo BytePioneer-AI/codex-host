@@ -13,9 +13,10 @@ import {
   stopFixture,
   writeRequest,
 } from "./app-server-host-fixture.js";
-import type {
-  NativeClientChannelDependencies,
-  NativeClientReply,
+import {
+  NativeClientChannel,
+  type NativeClientChannelDependencies,
+  type NativeClientReply,
 } from "../src/native-client-channel.js";
 import { OfficialRuntimeClient } from "../src/codex-runtime/official-runtime-scope.js";
 import { OfficialAdmissionError } from "../src/codex-runtime/official-work-gate.js";
@@ -858,4 +859,129 @@ it("routes thread/delete to native Codex and external Host and emits thread/dele
     { threadId: "codex-1", method: "thread/deleted" },
     { threadId: "ext-1", method: "thread/deleted" },
   ]);
+});
+
+it("confirms Codex Plan Mode from native settings, fences sends, and restores from resume", async () => {
+  const thread = {
+    id: "plan-demo",
+    cwd: "/demo",
+    modelProvider: "openai",
+    createdAt: 1,
+    updatedAt: 1,
+    status: { type: "idle" },
+    turns: [],
+  };
+  let mode = "default";
+  let queued = false;
+  let materialized = false;
+  let model = "gpt-5.4";
+  let effort = "medium";
+  const issued: JsonObject[] = [];
+  const settings = () => ({
+    model,
+    effort,
+    serviceTier: "priority",
+    collaborationMode: { mode, settings: { model, reasoning_effort: effort } },
+  });
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => {},
+    async request(method, params): Promise<NativeClientReply> {
+      if (method === "thread/start") return { result: { thread, ...settings() } };
+      if (method === "thread/resume")
+        return materialized
+          ? { result: { thread, ...settings() } }
+          : { error: { code: -32600, message: `no rollout found for thread id ${thread.id}` } };
+      if (method === "turn/start") {
+        materialized = true;
+        return { result: { turn: { id: "first-turn", status: "completed" } } };
+      }
+      if (method === "thread/read") return { result: { thread } };
+      if (method === "thread/turns/list") return { result: { data: [], nextCursor: null } };
+      if (method === "thread/queue/list")
+        return { result: { data: queued ? [{ id: "queued" }] : [] } };
+      if (method === "thread/settings/update") {
+        issued.push(params);
+        return { result: {} };
+      }
+      return { error: { code: -32601, message: `Unexpected ${method}` } };
+    },
+  });
+  const select = (value: string) =>
+    channel.request("codexhost/thread/collaboration-mode/select", {
+      threadId: thread.id,
+      mode: value,
+    });
+  const notify = () =>
+    channel.observeMessage({
+      method: "thread/settings/updated",
+      params: { threadId: thread.id, threadSettings: settings() },
+    });
+  expect(await channel.request("thread/start", { cwd: thread.cwd })).toMatchObject({
+    result: { thread },
+  });
+  const fresh = select("plan");
+  await vi.waitFor(() =>
+    expect(issued.at(-1)).toMatchObject({ collaborationMode: { mode: "plan" } }),
+  );
+  mode = "plan";
+  notify();
+  expect(await fresh).toEqual({ result: { mode: "plan" } });
+  expect(await channel.request("turn/start", { threadId: thread.id, input: [] })).toMatchObject({
+    result: { turn: { status: "completed" } },
+  });
+  mode = "default";
+  issued.length = 0;
+  queued = true;
+  expect(await select("plan")).toMatchObject({
+    error: { message: expect.stringContaining("queued") },
+  });
+  expect(await select("default")).toMatchObject({
+    error: { message: expect.stringContaining("queued") },
+  });
+  expect(issued).toEqual([]);
+  queued = false;
+  // Another client changed these settings after the initial snapshot.
+  model = "gpt-5.4-mini";
+  effort = "high";
+  let settled = false;
+  const switching = select("plan").then((reply) => {
+    settled = true;
+    return reply;
+  });
+  await vi.waitFor(() =>
+    expect(issued).toContainEqual({
+      threadId: thread.id,
+      collaborationMode: {
+        mode: "plan",
+        settings: { model: "gpt-5.4-mini", reasoning_effort: "high", developer_instructions: null },
+      },
+    }),
+  );
+  notify();
+  expect(await channel.request("turn/start", { threadId: thread.id, input: [] })).toMatchObject({
+    error: { message: expect.stringContaining("confirm plan mode") },
+  });
+  expect(settled).toBe(false);
+  mode = "plan";
+  effort = "low";
+  notify();
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  effort = "high";
+  notify();
+  expect(await switching).toEqual({ result: { mode: "plan" } });
+  channel.resetGeneration();
+  expect((await channel.snapshot(thread.id, {})).configuration.codexCollaborationMode).toBe("plan");
+  expect((await channel.snapshot(thread.id, {})).configuration).toMatchObject({
+    effectiveModel: officialCodexModelRef(model, "priority"),
+    effectiveThinkingOptionId: "high",
+  });
+  const exiting = select("default");
+  await vi.waitFor(() =>
+    expect(issued.at(-1)).toMatchObject({ collaborationMode: { mode: "default" } }),
+  );
+  mode = "default";
+  notify();
+  expect(await exiting).toEqual({ result: { mode: "default" } });
 });

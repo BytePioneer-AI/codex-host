@@ -55,6 +55,7 @@ import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
+  "codexhost/thread/collaboration-mode/select": "native",
   "thread/read": "native",
   [NATIVE_CODEX_GOAL_METHOD]: "native",
   "thread/resume": "native",
@@ -273,6 +274,12 @@ export class ClientChannelHost {
       return this.#native
         ? this.#native.request(method, params)
         : { error: { code: -32078, message: "Native Codex is unavailable" } };
+    if (method === "collaborationMode/list")
+      return (
+        this.#native?.request(method, {}) ?? {
+          error: { code: -32601, message: "Native Codex is unavailable" },
+        }
+      );
     let native = method.startsWith("project/");
     if (method === "thread/start") {
       const route = classifyCreateRequestRoute(parsed.data);
@@ -291,12 +298,15 @@ export class ClientChannelHost {
         return { error: { code: -32078, message: "Goals require a local native Codex Thread" } };
       const official = location.kind === "official" ? OFFICIAL_METHODS[method] : undefined;
       native = native || official === "native";
+      if (method === "codexhost/thread/collaboration-mode/select" && !native)
+        return { error: { code: -32602, message: "Plan mode requires a native Codex Thread" } };
       if (location.kind !== "external" && !native && official !== "host")
         return { error: { code: -32078, message: "Thread is not owned by this external Host" } };
     } else if (
       (method === NATIVE_CODEX_GOAL_METHOD ||
         method.startsWith("thread/") ||
-        method.startsWith("turn/")) &&
+        method.startsWith("turn/") ||
+        method === "codexhost/thread/collaboration-mode/select") &&
       method !== "thread/list" &&
       method !== "thread/start"
     ) {

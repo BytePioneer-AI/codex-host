@@ -81,6 +81,8 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/harness/preferences/get",
   "codexhost/harness/preferences/patch",
   "experimentalFeature/list",
+  "collaborationMode/list",
+  "codexhost/thread/collaboration-mode/select",
   "thread/list",
   "thread/metadata/update",
   "codexhost/thread/catalog/read",
@@ -427,6 +429,7 @@ export const clientThreadSnapshotSchema = z.object({
     nextCursor: z.string().nullable(),
   }),
   configuration: z.object({
+    codexCollaborationMode: z.enum(["plan", "default"]).optional(),
     /** Native Codex model names are not external Harness transport refs. */
     native: z
       .object({

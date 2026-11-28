@@ -1,4 +1,11 @@
 /** Browser Conversation assemble core, React adapter, shell, and input plugin. */
+declare module "@deepseek-ai/dsh-session-projection/types" {
+  interface SessionProjectionMap {
+    /** Confirmed native Codex mode, or the selection for an unstarted draft. */
+    codexPlanMode: boolean | null;
+  }
+}
+
 export { apply, Config, inject } from "./apply.ts";
 export type { Config as ConversationConfig } from "./apply.ts";
 export { UiConversation } from "./conversation/assembly.ts";

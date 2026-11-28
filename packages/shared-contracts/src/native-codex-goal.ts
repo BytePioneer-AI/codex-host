@@ -34,3 +34,11 @@ export const nativeCodexGoalResultSchema = z.object({
     })
     .nullable(),
 });
+
+export type NativeCodexGoal = NonNullable<z.infer<typeof nativeCodexGoalResultSchema>["goal"]>;
+
+/** Last confirmed native state; an unsuccessful read must not erase a visible goal. */
+export interface NativeCodexGoalView {
+  goal: NativeCodexGoal | null;
+  error: string | null;
+}

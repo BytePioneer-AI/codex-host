@@ -48,7 +48,7 @@ import { threadRecencyMs } from "./ch-thread-time.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { WebThreadStates, type UsageLoad } from "./web-thread-state.ts";
 import { ChHarnessCommands, permissionCommand } from "./ch-harness-commands.ts";
-import { goalCommand, goalReceipt, parseGoalArguments } from "./ch-native-goal.ts";
+import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./ch-native-goal.ts";
 import { WebSkills } from "./skills.ts";
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 import { ChThreadEditing } from "./ch-thread-edit.ts";
@@ -133,6 +133,7 @@ export class ChSessions {
   private readonly handoffs = new Map<string, ThreadHandoffMetadata | null>();
   /** Loaded rows accumulate across partial official pages; drafts are not Host Threads. */
   private readonly threads = new WebThreadStates();
+  private readonly nativeGoals: ChNativeGoals;
   private drafts = new Map<string, Draft>();
   private controls = new Set<StreamSink>();
   private refreshing: Promise<CatalogRefresh | undefined> | undefined;
@@ -170,6 +171,7 @@ export class ChSessions {
     harnesses?: ReadonlySet<string>,
     private readonly openFile?: (path: unknown, action?: "reveal") => Promise<{ opened: true }>,
   ) {
+    this.nativeGoals = new ChNativeGoals(host);
     this.catalog = new ChHarnessCatalog(host, events, displayEntries, preferences, harnesses);
     this.attachments = images ? new ChAttachments(images, files) : undefined;
     this.fileInputs =
@@ -943,6 +945,23 @@ export class ChSessions {
     if (this.threads.view(id) !== view)
       throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
     view.log.setProjection("harnessIdentity", { id: harnessId, name });
+    if (
+      harnessId === "codex" &&
+      !view.thread.parentThreadId &&
+      !view.thread.archived &&
+      view.thread.canAcceptDirectInput !== false
+    )
+      void this.nativeGoals.refresh(
+        view,
+        () =>
+          !this.closed &&
+          this.hostOnline &&
+          this.threads.view(id) === view &&
+          !view.thread.archived &&
+          !view.thread.parentThreadId &&
+          view.thread.canAcceptDirectInput !== false,
+      );
+    else view.log.setProjection("codexGoal", null);
     this.loadControls(view, harnessId, force, configurationRevision);
     this.loadUsage(view, force);
     // History and running state must converge even when a live status notification
@@ -2616,7 +2635,9 @@ export class ChSessions {
         );
         const commandId = randomUUID();
         const text = goalReceipt(goal, operation.action === "clear");
-        const log = this.threads.view(threadId)?.log;
+        const view = this.threads.view(threadId);
+        if (view) this.nativeGoals.confirm(view, goal);
+        const log = view?.log;
         log?.append("command/run", { commandId, name: "goal", source: { kind: "user" } });
         log?.append("command/done", { commandId, kind: "success", text });
         return { commandId, result: { kind: "success", text } };

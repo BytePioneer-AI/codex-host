@@ -4,6 +4,7 @@ import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
 import {
   clientThreadSnapshotSchema,
   jsonValueSchema,
+  NATIVE_CODEX_GOAL_METHOD,
   type ClientInteraction,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
@@ -14,6 +15,7 @@ import type { ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { compactClientSnapshot } from "./client-snapshot-compaction.js";
 import { nativeThreadConfiguration } from "./codex-runtime/native-thread-controls.js";
+import { requestNativeGoal } from "./codex-runtime/native-goal.js";
 import { sendNativeQueuedMessage } from "./native-queued-steering.js";
 import { submitNativeQueuedInput } from "./native-queued-input.js";
 import { NativeClientItems } from "./native-client-items.js";
@@ -406,6 +408,7 @@ export class NativeClientChannel {
   readonly #pendingNativeIds = new Map<string, string>();
   readonly #unconfirmedResponses = new Set<string>();
   readonly #interactionErrors = new Map<string, string>();
+  readonly #goalWrites = new Set<string>();
   #generationToken = 0;
 
   constructor(host: NativeClientChannelDependencies) {
@@ -573,6 +576,26 @@ export class NativeClientChannel {
       },
     });
     const threadId = threadIdFromParams(params);
+    if (method === NATIVE_CODEX_GOAL_METHOD && threadId) {
+      const writing = params.action !== "get";
+      if (writing && this.#goalWrites.has(threadId))
+        return { error: { code: -32078, message: "A Codex goal change is already in progress" } };
+      if (writing) this.#goalWrites.add(threadId);
+      try {
+        const request = async (method: string, params: JsonObject) => {
+          if (generation !== this.#generationToken) return stale();
+          const reply = await this.#request(method, params);
+          return generation === this.#generationToken ? reply : stale();
+        };
+        return await requestNativeGoal(params, request, () =>
+          this.#resumedThreads.has(threadId)
+            ? Promise.resolve({ result: null })
+            : request("thread/resume", { threadId, excludeTurns: true }),
+        );
+      } finally {
+        if (writing) this.#goalWrites.delete(threadId);
+      }
+    }
     if (method === "codexhost/thread/queue/send-now") {
       if (!threadId || typeof params.itemId !== "string" || !params.itemId)
         return { error: { code: -32602, message: "threadId and itemId are required" } };

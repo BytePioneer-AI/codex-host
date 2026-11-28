@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 import type { JsonObject } from "@codexhost/protocol-core";
+import { NATIVE_CODEX_GOAL_METHOD } from "@codexhost/shared-contracts";
 
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { NativeClientChannel, type NativeClientReply } from "../src/native-client-channel.js";
@@ -55,6 +56,85 @@ function snapshotChannel() {
   });
   return { channel, calls, events, request };
 }
+
+it("maps goal edits and controls to native receipts and never resumes to read or pause", async () => {
+  let goal: JsonObject | null = {
+    threadId: "native-thread",
+    objective: "Fixture",
+    status: "budgetLimited",
+    tokenBudget: 100,
+    tokensUsed: 100,
+    timeUsedSeconds: 12,
+  };
+  const request = vi.fn(async (method: string, params: JsonObject): Promise<NativeClientReply> => {
+    if (method === "thread/resume") return { result: { thread } };
+    if (method === "thread/read") return { result: { thread } };
+    if (method === "thread/goal/get") return { result: { goal } };
+    if (method === "thread/goal/clear") {
+      goal = null;
+      return { result: { cleared: true } };
+    }
+    if (method === "thread/goal/set" && goal) {
+      goal = { ...goal, ...(params.objective ? { objective: params.objective } : {}) };
+      // The native budget gate owns the applied status.
+      return { result: { goal } };
+    }
+    throw new Error(`Unexpected native method ${method}`);
+  });
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    request,
+    respond: async () => {},
+  });
+  const call = (action: string, params = {}) =>
+    channel.request(NATIVE_CODEX_GOAL_METHOD, {
+      threadId: "native-thread",
+      action,
+      ...params,
+    });
+  expect(await call("get")).toMatchObject({ result: { goal: { status: "budgetLimited" } } });
+  expect(await call("create", { objective: "New" })).toHaveProperty("error");
+  expect(await call("pause", { tokensUsed: 0 })).toHaveProperty("error");
+  expect(await call("pause")).toMatchObject({ result: { goal: { status: "budgetLimited" } } });
+  expect(await call("edit", { objective: "Edited" })).toMatchObject({
+    result: { goal: { objective: "Edited", tokensUsed: 100, tokenBudget: 100 } },
+  });
+  expect(request.mock.calls.map(([method]) => method)).not.toContain("thread/resume");
+  expect(await call("resume")).toMatchObject({ result: { goal: { status: "budgetLimited" } } });
+  expect(request).toHaveBeenCalledWith("thread/goal/set", {
+    threadId: "native-thread",
+    origin: "user",
+    status: "active",
+    objective: "Edited",
+  });
+  expect(await call("clear")).toEqual({ result: { goal: null } });
+  channel.resetGeneration();
+  expect(await call("get")).toEqual({ result: { goal: null } });
+});
+
+it.each([
+  { parentThreadId: "parent", canAcceptDirectInput: false },
+  { path: "C:\\codex\\archived_sessions\\rollout.jsonl" },
+])("refuses direct goal writes on a read-only native Thread (%o)", async (metadata) => {
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    request: async (method) => {
+      if (method === "thread/read") return { result: { thread: { ...thread, ...metadata } } };
+      if (method === "thread/goal/get") return { result: { goal: null } };
+      throw new Error(`Unexpected native request ${method}`);
+    },
+    respond: async () => {},
+  });
+  expect(
+    await channel.request(NATIVE_CODEX_GOAL_METHOD, {
+      threadId: "native-thread",
+      action: "create",
+      objective: "Fixture",
+    }),
+  ).toEqual({
+    error: { code: -32078, message: "Goal changes require a saved, editable Codex Thread." },
+  });
+});
 
 it("captures the native snapshot cursor before resume/read I/O and keeps real config", async () => {
   const { channel, calls, request } = snapshotChannel();

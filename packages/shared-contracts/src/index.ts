@@ -1,5 +1,6 @@
 import { z } from "zod";
 export * from "./client-channel.js";
+export * from "./native-codex-goal.js";
 export * from "./thread-catalog.js";
 export * from "./thread-tree-watch.js";
 export * from "./desktop-extensions.js";

@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import {
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  NATIVE_CODEX_GOAL_METHOD,
   THREAD_STEER_STRICT_TARGET_FIELD,
   THREAD_STEER_STRICT_TARGET_PARAM,
   WEB_ACTIVE_TURN_PROJECTION,
@@ -20,8 +21,11 @@ import {
   harnessModelSelectionStateSchema,
   harnessModelRefFromKey,
   harnessModelRefKey,
+  nativeCodexGoalResultSchema,
+  nativeCodexGoalInvocation,
   sameHarnessModelRef,
   threadInspectionSchema,
+  threadOwnershipSchema,
   threadArchiveConfirmResultSchema,
   threadUsageInspectionSchema,
   type HarnessDisplayEntries,
@@ -44,6 +48,7 @@ import { threadRecencyMs } from "./ch-thread-time.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { WebThreadStates, type UsageLoad } from "./web-thread-state.ts";
 import { ChHarnessCommands, permissionCommand } from "./ch-harness-commands.ts";
+import { goalCommand, goalReceipt, parseGoalArguments } from "./ch-native-goal.ts";
 import { WebSkills } from "./skills.ts";
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 import { ChThreadEditing } from "./ch-thread-edit.ts";
@@ -1988,6 +1993,20 @@ export class ChSessions {
           "Shared CH input currently accepts text only.",
         );
       const draft = this.drafts.get(request.sessionId);
+      if (
+        nativeCodexGoalInvocation.test(
+          request.content
+            .filter((part) => part.type === "text")
+            .map((part) => part.text ?? "")
+            .join("\n")
+            .trim(),
+        ) &&
+        (await this.goalScope(request.sessionId)) !== "other"
+      )
+        throw new RpcError(
+          "goal/command-required",
+          "Submit /goal as a command on a saved local Codex Thread with native goals enabled.",
+        );
       const existingOwner =
         !draft || draft.canonicalId ? await this.owner(request.sessionId) : undefined;
       let steerTurnId: string | undefined;
@@ -2475,6 +2494,32 @@ export class ChSessions {
     this.idleViewTimer.unref();
   }
 
+  private async goalScope(sessionId: string): Promise<"local" | "unavailable" | "other"> {
+    const draft = this.drafts.get(sessionId);
+    if (draft && !draft.canonicalId)
+      return draft.selection.provider === "codex" ? "unavailable" : "other";
+    const id = this.id(sessionId);
+    if (!id || id.startsWith("draft-") || id.startsWith("web-remote:")) return "other";
+    let harness = this.threads.harnessId(id);
+    if (!harness && this.hostOnline && !this.closed) {
+      const reply = await this.host
+        .request<{ threads: unknown[] }>("codexhost/thread/ownership/list", { threadIds: [id] })
+        .catch(() => undefined);
+      const owner = threadOwnershipSchema.safeParse(reply?.threads?.[0]);
+      if (owner.success && owner.data.threadId === id && owner.data.owner === "codex")
+        harness = "codex";
+    }
+    if (harness !== "codex") return "other";
+    const row = this.rows.get(id) ?? this.threads.view(id)?.thread;
+    return this.closed ||
+      !this.hostOnline ||
+      row?.parentThreadId ||
+      row?.archived ||
+      row?.canAcceptDirectInput === false
+      ? "unavailable"
+      : "local";
+  }
+
   registerCommands(rpc: RpcRegistry): void {
     this.skills.register(rpc);
     const native = new ChHarnessCommands(this.host, async (sessionId) => {
@@ -2518,10 +2563,65 @@ export class ChSessions {
     }));
     // /model is a client-owned contribution backed by the model-selection API,
     // not an executable Host command. Advertising it here breaks the menu roster.
-    rpc.register("commands/list", () => [permissionCommand]);
+    rpc.register("commands/list", async (args) => {
+      const id = String(args.agentId ?? "");
+      try {
+        if ((await this.goalScope(id)) === "local") {
+          const state = nativeCodexGoalResultSchema.safeParse(
+            await this.host.request(NATIVE_CODEX_GOAL_METHOD, {
+              threadId: this.id(id),
+              action: "get",
+            }),
+          );
+          if (state.success) return [permissionCommand, goalCommand];
+        }
+      } catch {
+        // An older Host, a disabled feature, or an unavailable Thread has no Goal row.
+      }
+      return [permissionCommand];
+    });
     rpc.register("commands/execute", async (args) => {
       const id = String(args.agentId ?? "");
-      const match = /^\/permission\s+(.+)$/u.exec(String(args.line ?? ""));
+      const line = String(args.line ?? "").trim();
+      if (nativeCodexGoalInvocation.test(line)) {
+        const scope = await this.goalScope(id);
+        if (scope === "other") return undefined;
+        if (scope === "unavailable")
+          throw new RpcError(
+            "goal/unavailable",
+            "Goals require a saved, editable local Codex Thread.",
+          );
+        if (Array.isArray(args.submittedAttachments) && args.submittedAttachments.length)
+          throw new RpcError("goal/attachments", "/goal only accepts text.");
+        const operation = parseGoalArguments(line.slice("/goal".length).trim());
+        const threadId = this.id(id);
+        const { goal } = nativeCodexGoalResultSchema.parse(
+          await this.host
+            .request(NATIVE_CODEX_GOAL_METHOD, { threadId, ...operation })
+            .catch((error: unknown) => {
+              if (
+                error instanceof RpcError &&
+                (error.code === "host/method-unavailable" ||
+                  ("hostCode" in error.details && error.details.hostCode === -32601) ||
+                  /goals feature is disabled|ephemeral thread does not support goals/iu.test(
+                    error.message,
+                  ))
+              )
+                throw new RpcError(
+                  "goal/unavailable",
+                  "This Codex Thread does not support native goals.",
+                );
+              throw error;
+            }),
+        );
+        const commandId = randomUUID();
+        const text = goalReceipt(goal, operation.action === "clear");
+        const log = this.threads.view(threadId)?.log;
+        log?.append("command/run", { commandId, name: "goal", source: { kind: "user" } });
+        log?.append("command/done", { commandId, kind: "success", text });
+        return { commandId, result: { kind: "success", text } };
+      }
+      const match = /^\/permission\s+(.+)$/u.exec(line);
       if (!match) return undefined;
       const modeId = match[1] ?? "";
       const draft = this.drafts.get(id);

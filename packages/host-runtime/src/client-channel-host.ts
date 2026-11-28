@@ -8,6 +8,7 @@ import {
 } from "@codexhost/protocol-core";
 import {
   CLIENT_CHANNEL_METHODS,
+  NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   threadArchiveConfirmParamsSchema,
   clientThreadSnapshotSchema,
@@ -18,6 +19,7 @@ import {
   restoreHarnessCommandMentions,
   harnessInstallationRequestTimeoutMs,
   jsonValueSchema,
+  nativeCodexGoalInvocation,
   type ClientChannelResponse,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
@@ -53,6 +55,7 @@ import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.j
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "thread/read": "native",
+  [NATIVE_CODEX_GOAL_METHOD]: "native",
   "thread/resume": "native",
   "thread/fork": "native",
   "thread/turns/list": "native",
@@ -280,12 +283,16 @@ export class ClientChannelHost {
     }
     if (typeof params.threadId === "string") {
       const location = await this.#host.locateExternalThread(params.threadId);
+      if (method === NATIVE_CODEX_GOAL_METHOD && location.kind !== "official")
+        return { error: { code: -32078, message: "Goals require a local native Codex Thread" } };
       const official = location.kind === "official" ? OFFICIAL_METHODS[method] : undefined;
       native = native || official === "native";
       if (location.kind !== "external" && !native && official !== "host")
         return { error: { code: -32078, message: "Thread is not owned by this external Host" } };
     } else if (
-      (method.startsWith("thread/") || method.startsWith("turn/")) &&
+      (method === NATIVE_CODEX_GOAL_METHOD ||
+        method.startsWith("thread/") ||
+        method.startsWith("turn/")) &&
       method !== "thread/list" &&
       method !== "thread/start"
     ) {
@@ -373,6 +380,8 @@ export class ClientChannelHost {
           .filter((part) => isRecord(part) && part.type === "text")
           .map((part) => (isRecord(part) ? part.text : ""))
           .join("\n");
+        if (nativeCodexGoalInvocation.test(text.trim()))
+          return { error: { code: -32078, message: "Submit /goal as a native Codex command." } };
         const command = /^\/(compact|review)(?:\s+([\s\S]*))?$/u.exec(text.trim());
         if (command?.[1] && typeof params.threadId === "string") {
           if (method !== "turn/start" || params.delivery === "queue")

@@ -14,6 +14,8 @@ import {
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
 } from "./telemetry.js";
 
+import { NATIVE_CODEX_GOAL_METHOD } from "./native-codex-goal.js";
+
 /** Authenticated local owner channel. Notifications invalidate state; they are
  * NOT appendable transcript deltas. Clients reconcile absolute snapshots. */
 export const CLIENT_CHANNEL_VERSION = 1;
@@ -34,6 +36,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/metadata/update",
   "codexhost/thread/catalog/read",
   "thread/read",
+  NATIVE_CODEX_GOAL_METHOD,
   "thread/resume",
   "thread/fork",
   "thread/turns/list",

@@ -340,7 +340,7 @@ export function apply(ctx: Context): void {
       movingProjectSessions: projectMoveCoordinator.movingSessionIds,
     },
     dismiss: () => threadProjectMove.set(null),
-    move: (payload) => projectMoveCoordinator.move(payload, { notifyOnError: false }),
+    move: projectMoveCoordinator.move,
   });
   const threadSectionMove = createSnapshotStore<ThreadSectionMoveRequest | null>(null);
   const scopedSessionIdsStore = createSnapshotStore<ReadonlySet<SessionId> | null>(null);

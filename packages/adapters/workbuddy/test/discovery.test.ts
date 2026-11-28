@@ -106,6 +106,40 @@ describe("WorkBuddy app discovery", () => {
     });
   });
 
+  it("falls back to the 5.12+ launcher versions/<version>/ layout on Windows", () => {
+    const root = "C:\\Users\\Test\\AppData\\Local\\Programs\\WorkBuddy";
+    const versionRoot = `${root}\\versions\\5.12.1`;
+    const launcher = `${root}\\WorkBuddy.exe`;
+    const executable = `${versionRoot}\\WorkBuddy-app.exe`;
+    const cli = `${versionRoot}\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`;
+    const invocation = workBuddyInvocation(
+      {
+        USERPROFILE: "C:\\Users\\Test",
+        LOCALAPPDATA: "C:\\Users\\Test\\AppData\\Local",
+        PATH: root,
+      },
+      true,
+      {
+        platform: "win32",
+        isExecutable: (candidate) =>
+          [launcher, executable, cli].some(
+            (file) => file.toLowerCase() === candidate.toLowerCase(),
+          ),
+        subdirectories: (candidate) =>
+          candidate.toLowerCase() === `${root}\\versions`.toLowerCase() ? ["5.12.1"] : [],
+      },
+    );
+    expect(invocation.command.toLowerCase()).toBe(executable.toLowerCase());
+    expect(invocation.arguments).toEqual([
+      "--eval",
+      expect.any(String),
+      cli,
+      "--acp",
+      "--no-session-persistence",
+    ]);
+    expect(invocation.environment.ELECTRON_RUN_AS_NODE).toBe("1");
+  });
+
   it.each([
     "/Applications/WorkBuddy.app",
     "/Users/test/Applications/WorkBuddy AI.app",

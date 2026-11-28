@@ -1,3 +1,4 @@
+mod download;
 mod extension_window;
 mod instance;
 mod launcher;
@@ -1101,6 +1102,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     NewWindowResponse::Deny
                 })
+                .on_download(download::handler)
                 .build()?;
             #[cfg(target_os = "macos")]
             if let Some(path) = drop_path {

@@ -31,6 +31,8 @@ const GENERAL_GROUPS: readonly PreferenceGroupSpec[] = [
       "developer-tools",
       "shortcuts",
       "link-opening",
+      "browser-search-engine",
+      "browser-address-opening",
       "composer-enter",
       "codexhost.voice",
     ],

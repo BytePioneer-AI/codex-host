@@ -242,7 +242,11 @@ export function TabStrip({
   pane,
   callbacks,
   active = true,
-}: TabPanelProps & { readonly active?: boolean }): ReactNode {
+  onStripReplacement,
+}: TabPanelProps & {
+  readonly active?: boolean;
+  readonly onStripReplacement?: (tabId: TabId, origin: HTMLElement) => void;
+}): ReactNode {
   // The open context menu and the chip that opened it; the menu positions
   // itself against that chip from its portal.
   const [menu, setMenu] = useState<
@@ -482,6 +486,7 @@ export function TabStrip({
                           (id) => id !== tabId && callbacks.canCloseTab(id),
                         ),
                         onSelect: () => {
+                          focusWithoutRing(menu.anchor);
                           setMenu(undefined);
                           activate(tabId);
                           closeTabs(
@@ -496,8 +501,16 @@ export function TabStrip({
                           .slice(index + 1)
                           .some((id) => callbacks.canCloseTab(id)),
                         onSelect: () => {
+                          focusWithoutRing(menu.anchor);
                           setMenu(undefined);
-                          closeTabs(pane.tabs.slice(index + 1).map((id) => getTab(state, id)));
+                          const targets = pane.tabs.slice(index + 1);
+                          if (
+                            pane.activeTabId !== undefined &&
+                            targets.includes(pane.activeTabId) &&
+                            callbacks.canCloseTab(pane.activeTabId)
+                          )
+                            onStripReplacement?.(tabId, menu.anchor);
+                          closeTabs(targets.map((id) => getTab(state, id)));
                         },
                       },
                       {

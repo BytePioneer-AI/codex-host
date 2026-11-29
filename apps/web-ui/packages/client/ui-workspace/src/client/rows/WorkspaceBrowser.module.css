@@ -24,6 +24,8 @@
 }
 
 .iconButton {
+  position: relative;
+  isolation: isolate;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -37,9 +39,23 @@
   background: transparent;
   cursor: pointer;
   color: color-mix(in srgb, var(--dsw-alias-label-secondary) 82%, transparent);
-  transition:
-    background-color 140ms ease,
-    color 140ms ease;
+  transition: color 140ms ease;
+}
+
+.iconButton::before,
+.searchButton::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: transparent;
+  pointer-events: none;
+  z-index: -1;
+  transition: background-color 140ms ease;
 }
 
 /* The action cluster animates its width and the search pill rounds its corners,
@@ -53,8 +69,11 @@
 }
 
 .iconButton:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.iconButton:hover::before {
+  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .activityButton {
@@ -62,13 +81,19 @@
 }
 
 .activityButtonActive {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
   color: var(--dsw-alias-state-business-primary);
 }
 
+.activityButtonActive::before {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
 .activityButtonActive:hover {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
   color: var(--dsw-alias-state-business-primary);
+}
+
+.activityButtonActive:hover::before {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
 }
 
 .activityIconWrap {
@@ -261,6 +286,8 @@
 }
 
 .searchButton {
+  position: relative;
+  isolation: isolate;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -274,9 +301,7 @@
   background: transparent;
   cursor: pointer;
   color: color-mix(in srgb, var(--dsw-alias-label-secondary) 82%, transparent);
-  transition:
-    background-color 140ms ease,
-    color 140ms ease;
+  transition: color 140ms ease;
 }
 
 .searchExpanded .searchButton {
@@ -285,11 +310,14 @@
 }
 
 .searchButton:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
 
-.searchExpanded .searchButton:hover {
+.searchButton:hover::before {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.searchExpanded .searchButton:hover::before {
   background: transparent;
 }
 
@@ -361,6 +389,14 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.rail .iconButton::before,
+.rail .searchButton::before {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--dsw-radius-md);
+  corner-shape: var(--dsw-corner-shape);
+}
+
 .rail .search {
   width: 36px;
   height: 36px;
@@ -380,10 +416,6 @@
   border-radius: var(--dsw-radius-md);
   corner-shape: var(--dsw-corner-shape);
   color: var(--dsw-alias-label-primary);
-}
-
-.rail .searchButton:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 /* List seat: always mounted so the shell foot never moves. */

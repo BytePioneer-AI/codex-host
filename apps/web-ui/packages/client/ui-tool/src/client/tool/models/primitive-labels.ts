@@ -34,6 +34,11 @@ export function markdownLabels(t: T): MarkdownLabels {
   return {
     code: { copyLabel: t("copy"), copiedLabel: t("copied"), toolbarLabels: codeToolbarLabels(t) },
     footnotes: t("markdown.footnotes"),
+    mermaid: {
+      diagram: t("markdown.mermaid.diagram"),
+      source: t("markdown.mermaid.source"),
+      failed: t("markdown.mermaid.failed"),
+    },
   };
 }
 

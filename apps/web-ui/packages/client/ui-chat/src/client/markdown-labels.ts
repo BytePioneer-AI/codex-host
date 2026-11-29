@@ -23,6 +23,11 @@ export function markdownLabels(t: ChatViewSlotProps["t"]): MarkdownLabels {
       },
     },
     footnotes: t("markdown.footnotes"),
+    mermaid: {
+      diagram: t("markdown.mermaid.diagram"),
+      source: t("markdown.mermaid.source"),
+      failed: t("markdown.mermaid.failed"),
+    },
   };
 }
 

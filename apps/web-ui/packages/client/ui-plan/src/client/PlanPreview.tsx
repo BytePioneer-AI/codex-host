@@ -37,6 +37,11 @@ export function PlanPreview({ useTabInfo, useResource, t }: PlanPreviewProps) {
         },
       },
       footnotes: t("markdown.footnotes"),
+      mermaid: {
+        diagram: t("markdown.mermaid.diagram"),
+        source: t("markdown.mermaid.source"),
+        failed: t("markdown.mermaid.failed"),
+      },
     }),
     [t],
   );

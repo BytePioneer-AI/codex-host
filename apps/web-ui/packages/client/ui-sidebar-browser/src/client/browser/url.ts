@@ -71,9 +71,9 @@ export function parseBrowserAddress(
   } else if (scheme !== undefined) {
     candidate = trimmed;
   } else {
-    // Refuse credentials before any search, also when the host or port is invalid.
-    if ((trimmed.split(AUTHORITY_END, 1)[0] ?? "").indexOf("@") > 0)
-      return { ok: false, reason: "credentials" };
+    // Refuse credentials before any search, also when the host or port is invalid. The userinfo
+    // ends at the last "@", so "@user:secret@host" carries one; a lone leading "@" does not.
+    if (authorityOf(trimmed).lastIndexOf("@") > 0) return { ok: false, reason: "credentials" };
     candidate = typedAddress(trimmed, searchEngine);
   }
   let url: URL;
@@ -117,7 +117,7 @@ function typedAddress(text: string, searchEngine: BrowserSearchEngine): string {
   } catch {
     return searchAddress(text, searchEngine);
   }
-  const authority = text.split(AUTHORITY_END, 1)[0] ?? "";
+  const authority = authorityOf(text);
   const port = /:\d+$/u.test(authority);
   // Classify the host without one trailing root dot, as in "printer.local."; the URL keeps it.
   const host = url.hostname.replace(/\.$/u, "");
@@ -129,6 +129,11 @@ function typedAddress(text: string, searchEngine: BrowserSearchEngine): string {
   if (PLAIN_HTTP_HOST.test(host) || (singleLabel && port)) return url.href;
   if (singleLabel) return searchAddress(text, searchEngine);
   return `https://${text}`;
+}
+
+/** The authority of scheme-less text as the URL parser reads it: leading slashes are skipped. */
+function authorityOf(text: string): string {
+  return text.replace(/^[/\\]+/u, "").split(AUTHORITY_END, 1)[0] ?? "";
 }
 
 function searchAddress(text: string, searchEngine: BrowserSearchEngine): string {

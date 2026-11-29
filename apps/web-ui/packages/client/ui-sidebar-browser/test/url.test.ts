@@ -33,6 +33,8 @@ describe("parseBrowserAddress", () => {
     "react @latest",
     "Error: ENOENT",
     "site:github.com codex",
+    // A leading "@" names no user.
+    "@types/node",
   ])("searches for %s", (input) => {
     expect(parseBrowserAddress(input)).toMatchObject({ ok: true, target: { url: bing(input) } });
   });
@@ -57,6 +59,22 @@ describe("parseBrowserAddress", () => {
     {
       label: "an underscored user",
       input: "user_name:secret@intranet:99999",
+      reason: "credentials",
+    },
+    // The URL parser skips leading slashes and ends the userinfo at the last "@".
+    {
+      label: "a credential after slashes",
+      input: "//user_name:secret@intranet:99999",
+      reason: "credentials",
+    },
+    {
+      label: "a credential after a backslash",
+      input: "\\user_name:secret@intranet:99999",
+      reason: "credentials",
+    },
+    {
+      label: "a credential after an @",
+      input: "@user:secret@intranet:99999",
       reason: "credentials",
     },
     { label: "a script phrase", input: "javascript: alert(1)", reason: "protocol" },

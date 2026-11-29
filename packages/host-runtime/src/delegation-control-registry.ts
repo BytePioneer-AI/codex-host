@@ -509,7 +509,13 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
 
   async start(input: DelegationStartInput): Promise<DelegationStartResult> {
     const authContext = getCallerAuthContext(input);
-    const { hostId, callerThreadId, refs: requested, ...start } = input;
+    const {
+      hostId,
+      callerThreadId,
+      sourceHostId: _sourceHostId,
+      refs: requested,
+      ...start
+    } = input;
     // Validated before anything is created, so a bad reference never leaves a Thread behind.
     const own = normalizeRefs(requested);
     if (isRemoteHostId(hostId)) {
@@ -575,7 +581,14 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
         ? await this.#inspectLineage(parentForPrecheck)
         : callerLineage;
 
-    const result = await (await this.#registrationForStart(localStart)).start(localStart);
+    const owner = await this.#registrationForStart(localStart);
+    const sourceHostId =
+      authContext?.kind === "agent" &&
+      typeof trustedCaller === "string" &&
+      start.harnessId !== "codex"
+        ? await this.#callerSshHost(trustedCaller, !!authContext.boundThreadId)
+        : undefined;
+    const result = await owner.start(sourceHostId ? { ...localStart, sourceHostId } : localStart);
     const parent = result.parentThreadId ?? localStart.parentThreadId;
     if (callerLineage.kind === "remote") {
       this.markRemoteOriginThread(result.threadId, callerLineage.hops);
@@ -600,7 +613,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
         "INVALID_ARGUMENT",
         "steer and interrupt are mutually exclusive",
       );
-    const { hostId, callerThreadId, ...local } = input;
+    const { hostId, callerThreadId, sourceHostId: _sourceHostId, ...local } = input;
     const sameSshHost =
       isDesktopSshHostId(hostId) &&
       (await this.#callerRunsOnHost(hostId, callerThreadId, authContext, true));
@@ -619,9 +632,9 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       };
     }
     const registration = await this.#registrationForThread(local.threadId);
-    if (!local.interrupt) return registration.send(local);
+    const send = sameSshHost ? { ...local, sourceHostId: hostId } : local;
+    if (!local.interrupt) return registration.send(send);
     // `interrupt` tells the registration this send may go ahead of queued follow-ups.
-    const send = { threadId: local.threadId, message: local.message, interrupt: true };
     return this.#watchService.holdNotifications(local.threadId, () =>
       interruptAndSend(registration, send),
     );
@@ -651,6 +664,18 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       return snapshot;
     }
     return withRefs(snapshot, (await this.#refs?.get(snapshot.threadId)) ?? []);
+  }
+
+  async #callerSshHost(caller: string, bound: boolean): Promise<string | undefined> {
+    const hosts = new Set<string>();
+    for (const registration of this.#registrations) {
+      const hostId = bound
+        ? registration.executionHostId?.(caller)
+        : registration.nativeExecutionHostId?.(caller);
+      if (isDesktopSshHostId(hostId) && (!bound || (await registration.ownsThread(caller))))
+        hosts.add(hostId);
+    }
+    return hosts.size === 1 ? [...hosts][0] : undefined;
   }
 
   async #callerRunsOnHost(

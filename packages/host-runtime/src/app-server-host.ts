@@ -1395,8 +1395,8 @@ export class AppServerHost {
       externalRuntime: this.#externalRuntime,
       repository: this.#repository,
       registerExternalThread: (input) => this.#registerExternalThread(input),
-      startExternalTurn: (thread, text, turnId) =>
-        this.#startDelegatedExternalTurn(thread, text, turnId),
+      startExternalTurn: (thread, text, turnId, sourceHostId) =>
+        this.#startDelegatedExternalTurn(thread, text, turnId, sourceHostId),
       steerExternalTurn: (thread, text) => this.#steerDelegatedExternalTurn(thread, text),
       notifyThreadStarted: (thread) => this.#notifyExternalThreadStarted(thread),
       notifyTreeChanged: (threadId) =>
@@ -7439,6 +7439,7 @@ export class AppServerHost {
     thread: ExternalThread,
     text: string,
     requestedTurnId: string,
+    sourceHostId?: string,
   ): Promise<void> {
     if (this.#externalThreadBusy(thread)) {
       throw new DelegationControlError("THREAD_BUSY", "External Thread already has an active Turn");
@@ -7459,6 +7460,7 @@ export class AppServerHost {
     thread.projectedTerminalTurnId = null;
     thread.projectedTurns.set(turnId, projection);
     thread.responseGates.set(turnId, gate);
+    const restoreExecutionHost = this.#setExecutionHost(thread, sourceHostId);
     try {
       const stored = await this.#repository.find(thread.id);
       await this.#drainPendingAutonomousOutputs(thread);
@@ -7492,6 +7494,7 @@ export class AppServerHost {
       gate.resolve();
       await this.#releaseInjectedText(thread, turnId, injected);
     } catch (error) {
+      restoreExecutionHost();
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.projectedTurns.delete(turnId);
       thread.responseGates.delete(turnId);

@@ -1017,7 +1017,6 @@ export class OfficialRuntimeOwner {
     if (!observers) return;
     const hostId = threadReferenceSourceHost(params);
     if (isDesktopSshHostId(hostId)) this.#executionHosts.set(observers, hostId);
-    else this.#executionHosts.delete(observers);
   }
 
   #unavailable(): void {

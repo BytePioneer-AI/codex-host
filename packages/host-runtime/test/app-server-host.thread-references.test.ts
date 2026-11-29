@@ -185,18 +185,29 @@ it.each([
     const server = await startDelegationControlServer({ token: "synthetic", api: registry });
     const incoming = new JsonLineCollector(f.official.stdin);
     const nativeStarts: JsonObject[] = [];
+    const nativeTurns = new Map<string, string>();
     f.official.stdin.on("data", () => {
       for (const request of incoming.messages.splice(0)) {
         if (request.id === undefined) continue;
         const params = messageParams(request);
         let result: JsonObject = {};
         if (request.method === "thread/read" || request.method === "thread/resume") {
+          const turnId = nativeTurns.get(String(params.threadId));
           result = {
-            thread: { id: params.threadId, status: { type: "idle" }, turns: [], cwd: "/synthetic" },
+            thread: {
+              id: params.threadId,
+              status: { type: turnId ? "active" : "idle" },
+              turns: turnId ? [{ id: turnId, status: "inProgress", items: [] }] : [],
+              cwd: f.mappingStoreDirectory,
+            },
           };
         } else if (request.method === "turn/start") {
           nativeStarts.push(params);
-          result = { turn: { id: `turn-${params.threadId}`, status: "inProgress" } };
+          const turnId = `turn-${params.threadId}`;
+          nativeTurns.set(String(params.threadId), turnId);
+          result = { turn: { id: turnId, status: "inProgress" } };
+        } else if (request.method === "turn/steer") {
+          result = { turnId: params.expectedTurnId };
         }
         f.official.stdout.write(`${JSON.stringify({ id: request.id, result })}\n`);
       }
@@ -240,23 +251,39 @@ it.each([
               CODEXHOST_THREAD_ID: caller,
             }),
       };
-      async function cli(args: string[]) {
+      async function cli(args: string[], delegatedThreadId?: string) {
         const output = new PassThrough();
         const diagnosticOutput = new PassThrough();
         const exit = await runDelegationCli({
-          arguments: ["thread", ...args, "--format", "compact"],
-          environment,
+          arguments: [...args, "--format", "compact"],
+          environment: delegatedThreadId
+            ? {
+                CODEXHOST_RUNTIME_ENDPOINT: server.endpoint,
+                CODEXHOST_RUNTIME_TOKEN: boundDelegationToken("synthetic", delegatedThreadId),
+                CODEXHOST_THREAD_ID: delegatedThreadId,
+              }
+            : environment,
           output,
           diagnosticOutput,
         });
         return { exit, body: JSON.parse(String((exit ? diagnosticOutput : output).read())) };
       }
       const harnessId = target === "codex" ? "codex" : "pi";
-      expect(await cli(["read", reference])).toMatchObject({
+      expect(await cli(["thread", "read", reference])).toMatchObject({
         exit: 0,
         body: { harnessId, thread: reference },
       });
-      expect(await cli(["send", reference, "--message", "same-Host message"])).toMatchObject({
+      if (source === "codex" && target === "codex") {
+        expect(
+          await cli(["thread", "send", caller, "--message", "local steer", "--steer", "true"]),
+        ).toMatchObject({
+          exit: 0,
+          body: { harnessId: "codex" },
+        });
+      }
+      expect(
+        await cli(["thread", "send", reference, "--message", "same-Host message"]),
+      ).toMatchObject({
         exit: 0,
         body: { harnessId },
       });
@@ -273,8 +300,51 @@ it.each([
         expect(started).toMatchObject({
           params: { turn: { items: [{ content: [{ text: "same-Host message" }] }] } },
         });
+        const child = await cli([
+          "delegate",
+          "start",
+          "--harness",
+          "pi",
+          "--task",
+          "reply with a reference",
+        ]);
+        expect(child).toMatchObject({
+          exit: 0,
+          body: { harnessId: "pi", thread: expect.any(String) },
+        });
+        const childId = child.body.thread.replace("codex://threads/", "");
+        const replyTarget = await startExternalThread(f, "codexhost/pi-native", 3);
+        const reply = `thread://${replyTarget}?hostId=${encodeURIComponent(hostId)}`;
+        expect(
+          await cli(["thread", "send", reply, "--message", "delegated reply"], childId),
+        ).toMatchObject({
+          exit: 0,
+          body: { harnessId: "pi" },
+        });
+        expect(await cli(["thread", "read", reply], receiver)).toMatchObject({
+          exit: 0,
+          body: { harnessId: "pi", thread: reply },
+        });
+        if (source === "external") {
+          const unverified = await registry.start({
+            harnessId: "pi",
+            task: "supplied source Host",
+            parentThreadId: caller,
+            sourceHostId: hostId,
+          });
+          expect(
+            await cli(
+              ["thread", "send", reply, "--message", "unverified reply"],
+              unverified.threadId,
+            ),
+          ).toMatchObject({
+            exit: 1,
+            body: { error: { code: "INVALID_ARGUMENT" } },
+          });
+        }
       }
       if (source === "codex") {
+        nativeTurns.delete(caller);
         f.official.stdout.write(
           `${JSON.stringify({
             method: "turn/completed",
@@ -284,7 +354,9 @@ it.each([
         await f.collector.waitFor((message) =>
           turnEvent(message, "turn/completed", `turn-${caller}`),
         );
-        expect(await cli(["send", reference, "--message", "expired caller"])).toMatchObject({
+        expect(
+          await cli(["thread", "send", reference, "--message", "expired caller"]),
+        ).toMatchObject({
           exit: 1,
           body: { error: { code: "INVALID_ARGUMENT" } },
         });

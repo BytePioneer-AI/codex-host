@@ -178,6 +178,7 @@ export class HarnessDelegationCoordinator {
     thread: ExternalThread,
     text: string,
     turnId: string,
+    sourceHostId?: string,
   ) => Promise<void>;
   readonly #steerExternalTurn: (thread: ExternalThread, text: string) => Promise<string>;
   readonly #notifyThreadStarted: (thread: JsonObject) => Promise<void>;
@@ -218,7 +219,12 @@ export class HarnessDelegationCoordinator {
       requestedThinkingOptionId?: HarnessThinkingOptionId;
       restoredState?: HarnessSessionState;
     }): ExternalThread;
-    startExternalTurn(thread: ExternalThread, text: string, turnId: string): Promise<void>;
+    startExternalTurn(
+      thread: ExternalThread,
+      text: string,
+      turnId: string,
+      sourceHostId?: string,
+    ): Promise<void>;
     steerExternalTurn(thread: ExternalThread, text: string): Promise<string>;
     notifyThreadStarted(thread: JsonObject): Promise<void>;
     notifyTreeChanged(threadId: string): void;
@@ -462,7 +468,7 @@ export class HarnessDelegationCoordinator {
           ...(session.initialState.nativeRef ? {} : { restoredState: session.initialState }),
         });
         const beforeRevision = thread.stateObserver.revision;
-        await this.#startExternalTurn(thread, input.task, turnId);
+        await this.#startExternalTurn(thread, input.task, turnId, input.sourceHostId);
         if (!thread.record.nativeSessionRef) {
           const deadline = Date.now() + NATIVE_REF_TIMEOUT_MS;
           let revision = beforeRevision;
@@ -568,7 +574,7 @@ export class HarnessDelegationCoordinator {
     }
     const turnId = hostTurnIdSchema.parse(randomUUID());
     try {
-      await this.#startExternalTurn(thread, input.message, turnId);
+      await this.#startExternalTurn(thread, input.message, turnId, input.sourceHostId);
     } catch (error) {
       if (error instanceof DelegationControlError) throw error;
       throw new DelegationControlError(

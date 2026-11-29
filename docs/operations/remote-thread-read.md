@@ -63,7 +63,10 @@ Preserve the Host-qualified link; use an earlier to for older context or omit
 both bounds for the latest 10 Turns.
 Codex and external Harness Threads can use `thread send` with the original Desktop
 SSH reference when the authenticated caller's execution Host matches the reference.
-The Runtime then uses the local send path. Use a local Thread ID for `--watch`.
+The Runtime then uses the local send path. An external Turn started by same-Host
+Delegation inherits the verified caller's SSH identity and can use the original
+reference to reply. Native steering without an SSH identity keeps the accepted
+Turn's existing identity. Use a local Thread ID for `--watch`.
 Codex Desktop connections support `thread read` across Hosts. For cross-machine
 send and other Thread operations on paired `remote-peer:<peerId>` hosts, see
 [multi-remote-peers.md](../product/multi-remote-peers.md).

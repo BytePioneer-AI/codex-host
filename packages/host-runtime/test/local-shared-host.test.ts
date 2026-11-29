@@ -9,6 +9,7 @@ import { MappingStore } from "@codexhost/mapping-store";
 import { HostClientChannel } from "@codexhost/desktop-control";
 import {
   CONSOLE_OPEN_METHOD,
+  DESKTOP_SHELL_OPEN_METHOD,
   HOST_EXTENSIONS_RPC,
   encodeHarnessPluginRoute,
   harnessIdSchema,
@@ -298,6 +299,75 @@ it.each([true, false])("forwards current Desktop runtime context (%s)", async (e
     await official.close();
   }
 });
+
+// Installed Desktops reach the shared Host service; the CodexHost window is opened there.
+it.skipIf(process.platform === "win32")(
+  "opens the CodexHost window from a shared Host Desktop session",
+  async () => {
+    const f = await setup();
+    const runtime = path.join(f.root, "app", "host-runtime.mjs");
+    mkdirSync(path.dirname(runtime), { recursive: true });
+    writeFileSync(
+      path.join(f.root, "app", "codexhost-distribution.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        version: "0.29.2",
+        distribution: "installer",
+        target: "macos-arm64",
+      }),
+    );
+    const launcherArguments = path.join(f.root, "launcher-arguments");
+    const launcher = path.join(f.root, "codexhost");
+    writeFileSync(launcher, `#!/bin/sh\nprintf '%s\\n' "$@" > '${launcherArguments}'\n`, {
+      mode: 0o700,
+    });
+    const official = await prepareLocalCodex({
+      stockCodexPath: path.join(f.root, "codex.exe"),
+      arguments: ["app-server"],
+      environment: { CODEX_HOME: path.join(f.root, "native-home"), CODEXHOST_DATA_DIR: f.root },
+      diagnosticOutput: new PassThrough(),
+      deferStart: true,
+    });
+    cleanup.push(() => official.close());
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const replies = new JsonLineCollector(output);
+    const session = sharedHostDesktop(
+      {
+        environment: {
+          CODEXHOST_DATA_DIR: f.root,
+          CODEXHOST_LAUNCHER_EXECUTABLE: launcher,
+          CODEXHOST_HOST_RUNTIME_PATH: runtime,
+        },
+        runtimeUrl: import.meta.url,
+        stockCodex: path.join(f.root, "codex.exe"),
+        official,
+        owner: f.owner,
+        store: f.store,
+        prices: new ModelPriceCatalog({
+          directory: path.join(f.root, "prices"),
+          diagnose: () => {},
+        }),
+        delegation: () => undefined,
+        register: () => undefined,
+        connected: new Set<AppServerHost>(),
+        running: new Set<Promise<number>>(),
+      },
+      { input, output, diagnosticOutput: new PassThrough() },
+    );
+    const running = session.run();
+    cleanup.push(async () => {
+      session.close();
+      await running;
+    });
+    writeRequest(input, { id: 1, method: DESKTOP_SHELL_OPEN_METHOD, params: {} });
+    await expect(replies.waitFor((message) => message.id === 1, 10_000)).resolves.toMatchObject({
+      id: 1,
+      result: {},
+    });
+    expect(readFileSync(launcherArguments, "utf8")).toBe("app\n");
+  },
+);
 
 it("SSH and local clients create and resume the same external sessions across separate stores", async () => {
   const { root, web, adapter, store } = await setup();

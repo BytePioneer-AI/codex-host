@@ -723,8 +723,6 @@ export class Workspaces {
 
   /** Unmodified official snapshot and the projection delivered to Web clients. */
   private officialThreadSections: ThreadSectionView[] | undefined;
-  /** Projects registered when each section's member list was last read successfully. */
-  private projectSectionCoverage = new Map<string, ReadonlySet<string>>();
   private officialThreadSectionsV1: true | undefined;
   private referenceThreadSections: ThreadSectionView[] = [];
   private legacyThreadSections: ThreadSectionView[] = [];
@@ -776,17 +774,11 @@ export class Workspaces {
     const saved = this.state.projectSectionOverrides;
     const registered =
       this.nativeWorkspaces && new Set(this.nativeWorkspaces.map((item) => item.workspaceId));
-    const coverage = new Map<string, ReadonlySet<string>>();
     if (registered) {
       const located = new Set(next.flatMap((section) => section.workspaceIds ?? []));
       for (const section of next) {
         // An absent renderer row is unknown; an observed empty row confirms that the projects left.
-        if (Object.hasOwn(sectionProjects, section.id)) {
-          coverage.set(section.id, registered);
-          continue;
-        }
-        const lastRead = this.projectSectionCoverage.get(section.id);
-        if (lastRead) coverage.set(section.id, lastRead);
+        if (Object.hasOwn(sectionProjects, section.id)) continue;
         const previous =
           this.officialThreadSections?.find((item) => item.id === section.id)?.workspaceIds ?? [];
         const anchors = Object.entries(saved ?? {}).flatMap(([id, placement]) =>
@@ -816,7 +808,6 @@ export class Workspaces {
     this.officialThreadSections = next;
     this.referenceSectionWorkspaceIdsDirty = false;
     this.officialThreadSectionsV1 = threadSectionsV1;
-    this.projectSectionCoverage = coverage;
     this.publishProjectSections();
   }
 
@@ -931,17 +922,6 @@ export class Workspaces {
     )
       throw new RpcError("workspace/section-invalid", "Unknown local project or sidebar section.");
     const official = this.projectSection(this.officialThreadSections, workspaceId);
-    if (
-      official === null &&
-      !this.state.projectSectionOverrides?.[workspaceId] &&
-      this.officialThreadSections.some(
-        (section) => !this.projectSectionCoverage.get(section.id)?.has(workspaceId),
-      )
-    )
-      throw new RpcError(
-        "workspace/section-invalid",
-        "The project's current sidebar section is unknown. Refresh the sidebar and try again.",
-      );
     if (this.projectSection(this.referenceThreadSections, workspaceId) !== sectionId) {
       // Reinsert at the tail so a second move appends after earlier arrivals in its destination.
       const overrides = Object.fromEntries(

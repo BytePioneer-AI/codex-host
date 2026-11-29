@@ -543,11 +543,17 @@ export class ClientSessions implements ISessions {
    * Create a Host Session and publish its catalog row before resolving.
    * Callers retain the returned identity before borrowing its binding.
    * @param opts - target workspace or directory and an optional preallocated id.
+   *   `restore` reopens that id as saved instead of starting a new draft.
    * @returns the new session id.
    * @throws {SessionCreateError} with the requested id.
    */
   async create(
-    opts: { workspaceId?: WorkspaceId; cwd?: string; sessionId?: SessionId } = {},
+    opts: {
+      workspaceId?: WorkspaceId;
+      cwd?: string;
+      sessionId?: SessionId;
+      restore?: boolean;
+    } = {},
   ): Promise<SessionId> {
     const result = await this.manager.create(opts);
     if (!result.ok) throw new SessionCreateError(result.error, opts.sessionId);

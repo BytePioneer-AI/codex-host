@@ -1157,15 +1157,19 @@ export class ChSessions {
     args: Record<string, unknown>,
     configuration?: DraftConfiguration,
   ): Promise<{ sessionId: string; agentPreset: string }> {
-    const request = requestOf<{ cwd?: string; workspaceId?: string; sessionId?: string }>(args);
+    const request = requestOf<{
+      cwd?: string;
+      workspaceId?: string;
+      sessionId?: string;
+      restore?: boolean;
+    }>(args);
     const workspace = request.workspaceId ? this.workspaces.get(request.workspaceId) : undefined;
     const cwd = request.cwd ?? workspace?.path;
-    const project =
-      workspace ??
-      (cwd && this.workspaces.usesNativeProjects
-        ? this.workspaces.byPath(resolve(cwd))
-        : undefined);
-    const projectId = project?.projectId;
+    const byCwd = cwd ? this.workspaces.byPath(resolve(cwd)) : undefined;
+    const projectId =
+      workspace?.projectId ??
+      (cwd && this.workspaces.usesNativeProjects ? byCwd?.projectId : undefined);
+    const project = workspace ?? byCwd;
     const projectHarnessId =
       !configuration && project
         ? resolveProjectHarnessId(this.workspaces, project.workspaceId)
@@ -1182,7 +1186,8 @@ export class ChSessions {
       existing.cwd === cwd &&
       existing.projectId === projectId
     ) {
-      if (!configuration && existing.projectHarnessId !== projectHarnessId)
+      // The project default picks the Harness of new drafts; a restored draft keeps its own.
+      if (!configuration && !request.restore && existing.projectHarnessId !== projectHarnessId)
         throw new RpcError("session/writer-held", "Start a new draft with the project default.", {
           sessionId: id,
         });
@@ -2095,7 +2100,9 @@ export class ChSessions {
         });
       }
       // Record only accepted user submissions, including continuations of existing Threads.
-      const project = this.workspaces.ownerOf(threadId);
+      const project =
+        this.workspaces.ownerOf(threadId) ??
+        this.workspaces.byProjectId(this.rows.get(threadId)?.projectId);
       if (project) {
         try {
           this.workspaces.rememberHarness(project.workspaceId, owner.harnessId);

@@ -1151,6 +1151,13 @@ export class Workspaces {
     return this.list().find((item) => item.sessionIds.includes(sessionId));
   }
 
+  /** The native-project Workspace of a Thread whose sidebar membership has not caught up. */
+  byProjectId(projectId: string | null | undefined): WorkspaceView | undefined {
+    return projectId == null
+      ? undefined
+      : this.nativeWorkspaces?.find((item) => item.projectId === projectId);
+  }
+
   isArchived(sessionId: string): boolean {
     return this.archivedSessionIds().includes(sessionId);
   }

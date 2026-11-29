@@ -164,6 +164,14 @@ it("persists and applies a project Harness default when opening Web drafts", asy
   assert.ok(!reuse.ok);
   assert.equal(reuse.error.code, "session/writer-held");
   assert.equal((await readSelection(previous)).provider, "codex");
+  // Restoring the saved draft keeps its Harness; only a new draft takes the new default.
+  assert.deepEqual(
+    await f.call("session/create", {
+      request: { workspaceId, sessionId: previous, restore: true },
+    }),
+    { sessionId: previous, agentPreset: "standard" },
+  );
+  assert.equal((await readSelection(previous)).provider, "codex");
 
   const { sessionId } = await openDraft(workspaceId);
   assert.deepEqual(await readSelection(sessionId), { provider: "fake", model: "native" });
@@ -271,12 +279,33 @@ it("remembers accepted project submissions independently and leaves fixed defaul
   const oldCodex = f.host.add("native-older", f.root);
   oldCodex.modelProvider = "openai";
   oldCodex.projectId = "one";
-  f.workspaces.syncNativeProjects(projects, new Map([[oldCodex.id, "one"]]), {});
+  // A direct open knows the Thread's project before the sidebar membership catches up.
   await f.call("session/list", { sessionId: oldCodex.id });
+  assert.equal(f.workspaces.ownerOf(oldCodex.id), undefined);
   assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, "fake");
   await send(oldCodex.id);
   assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, "codex");
   assert.equal(await provider(await open(one)), "codex");
+});
+
+it("applies a local Web project's Harness default to drafts opened by directory", async (t) => {
+  const f = setup(t);
+  const webRoot = join(f.root, "web-project");
+  mkdirSync(webRoot);
+  const { workspace } = f.workspaces.create(webRoot);
+  await f.call("workspace/defaultHarness", {
+    request: {
+      workspaceId: workspace.workspaceId,
+      selection: { mode: "manual", harnessId: "fake" },
+    },
+  });
+  const { sessionId } = await f.call<{ sessionId: string }>("session/create", {
+    request: { cwd: webRoot },
+  });
+  const { values } = await f.call<{
+    values: { modelSelection: { next: { provider: string; model: string } } };
+  }>("session/projections", { request: { sessionId } });
+  assert.deepEqual(values.modelSelection.next, { provider: "fake", model: "native" });
 });
 
 it("rejects invalid project rules and does not remember a rejected submission", async (t) => {

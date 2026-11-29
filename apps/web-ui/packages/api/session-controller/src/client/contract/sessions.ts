@@ -85,12 +85,14 @@ export interface ISessions {
   /**
    * Create or adopt a Session on the Host.
    * @param opts - target workspace, directory, and optional preallocated identity.
+   *   `restore` reopens that identity as saved instead of starting a new draft.
    * @returns the catalogued identity; retain it before borrowing its binding.
    */
   create(opts?: {
     workspaceId?: WorkspaceId;
     cwd?: string;
     sessionId?: SessionId;
+    restore?: boolean;
   }): Promise<SessionId>;
   /**
    * Resolve an already discovered direct-parent address without opening it.

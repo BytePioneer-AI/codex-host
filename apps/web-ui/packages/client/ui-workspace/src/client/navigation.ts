@@ -336,10 +336,15 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private async tryReuseBlank(
     workspaceId: WorkspaceId | undefined,
     sessionId: SessionId,
+    { restore = false }: { restore?: boolean } = {},
   ): Promise<SessionId | undefined> {
     const scope = workspaceId === undefined ? {} : { workspaceId };
     try {
-      return await this.sessions.create({ ...scope, sessionId });
+      return await this.sessions.create({
+        ...scope,
+        sessionId,
+        ...(restore ? { restore: true } : {}),
+      });
     } catch (error: unknown) {
       // The CH Host's `session/busy` is not in the client's declared error map; compare as text.
       const code: string | undefined = sessionCreateErrorOf(error)?.rpcError.code;
@@ -845,7 +850,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       summary.cwd === workspace.path &&
       !workspaces.archivedSessionIds.includes(summary.id)
     ) {
-      sessionId = await this.tryReuseBlank(workspace.workspaceId, summary.id);
+      sessionId = await this.tryReuseBlank(workspace.workspaceId, summary.id, { restore: true });
     }
     if (sessionId === undefined && workspaces.canStartProjectless && summary === undefined) {
       sessionId = await this.reuseOrCreateProjectlessBlank();

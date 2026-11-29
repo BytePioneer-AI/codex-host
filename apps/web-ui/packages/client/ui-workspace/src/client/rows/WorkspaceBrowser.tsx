@@ -667,9 +667,7 @@ function SessionTree({
   const sessionWindow = (group: GroupNode) =>
     sidebarWindow(
       group.sessions,
-      group.workspaceId !== undefined && !group.remote
-        ? group.sessions.length
-        : (sessionLimits[group.key] ?? GROUP_INITIAL_ROWS),
+      sessionLimits[group.key] ?? GROUP_INITIAL_ROWS,
       current,
       revealSessionId,
     );
@@ -784,9 +782,10 @@ function SessionTree({
   );
   const workspacesSectionExpanded = sectionExpanded(sectionExpansion, WORKSPACES_SECTION_KEY);
 
-  // Groups with a presentation window reopen at the default limit.
+  // Folding a group returns its Session window to the default, so reopening it
+  // shows the same rows a first visit does.
   const toggleGroup = (group: GroupNode): void => {
-    if (group.expanded && (group.workspaceId === undefined || group.remote)) {
+    if (group.expanded) {
       setSessionLimits((limits) => ({ ...limits, [group.key]: GROUP_INITIAL_ROWS }));
     }
     setGroupExpanded(group.key, !group.expanded);
@@ -1128,17 +1127,12 @@ function SessionTree({
                   list.workspaceHistory?.[workspaceId] === undefined &&
                   visible.ordinaryCount < GROUP_INITIAL_ROWS
                 }
-                expand={
-                  localWorkspace
-                    ? undefined
-                    : () => {
-                        setSessionLimits((limits) => ({
-                          ...limits,
-                          [group.key]:
-                            (limits[group.key] ?? GROUP_INITIAL_ROWS) + SIDEBAR_PAGE_ROWS,
-                        }));
-                      }
-                }
+                expand={() => {
+                  setSessionLimits((limits) => ({
+                    ...limits,
+                    [group.key]: (limits[group.key] ?? GROUP_INITIAL_ROWS) + SIDEBAR_PAGE_ROWS,
+                  }));
+                }}
                 loadMoreSessions={loadMoreSessions}
                 t={t}
               />

@@ -47,15 +47,24 @@ export function usePhoneDrawerMotion(
       claimed: boolean;
       samples: { x: number; time: number }[];
     } | null = null;
+    let lastVisible: boolean | null = null;
+    let lastOpacity = "";
     const paint = () => {
-      element.style.transform = `translateX(${x}px)`;
+      element.style.transform = `translate3d(${x}px, 0, 0)`;
       const visible = x > -width + 0.5 || target === 0 || gesture?.claimed === true;
-      element.style.visibility = visible ? "visible" : "hidden";
-      // The visible gutter stays grabbable even while a rejected preview settles.
-      // AppFrame keeps its content inert until the open state is committed.
-      element.inert = !visible;
-      mask.style.visibility = visible ? "visible" : "hidden";
-      mask.style.opacity = String(Math.max(0, Math.min(1, 1 + x / width)));
+      if (lastVisible !== visible) {
+        lastVisible = visible;
+        element.style.visibility = visible ? "visible" : "hidden";
+        // The visible gutter stays grabbable even while a rejected preview settles.
+        // AppFrame keeps its content inert until the open state is committed.
+        element.inert = !visible;
+        mask.style.visibility = visible ? "visible" : "hidden";
+      }
+      const opacity = String(Math.max(0, Math.min(1, 1 + x / width)));
+      if (lastOpacity !== opacity) {
+        lastOpacity = opacity;
+        mask.style.opacity = opacity;
+      }
     };
     const stop = () => {
       if (raf !== null) cancelAnimationFrame(raf);

@@ -182,6 +182,7 @@ it.each([
   async (source, target) => {
     const registry = new DelegationControlRegistry();
     const f = createFixture({ onDelegationApi: (api) => registry.register(api) });
+    f.adapter.supportsSteer = false;
     const server = await startDelegationControlServer({ token: "synthetic", api: registry });
     const incoming = new JsonLineCollector(f.official.stdin);
     const nativeStarts: JsonObject[] = [];
@@ -242,27 +243,20 @@ it.each([
         });
         expect(nativeStarts[0]?.additionalContext).not.toHaveProperty("codexhostSourceHostId");
       }
-      const environment = {
-        CODEXHOST_RUNTIME_ENDPOINT: server.endpoint,
-        ...(source === "codex"
-          ? { CODEXHOST_RUNTIME_TOKEN: "synthetic", CODEX_THREAD_ID: caller }
-          : {
-              CODEXHOST_RUNTIME_TOKEN: boundDelegationToken("synthetic", caller),
-              CODEXHOST_THREAD_ID: caller,
-            }),
-      };
-      async function cli(args: string[], delegatedThreadId?: string) {
+      async function cli(args: string[], from = caller, fromHarness = source) {
         const output = new PassThrough();
         const diagnosticOutput = new PassThrough();
         const exit = await runDelegationCli({
           arguments: [...args, "--format", "compact"],
-          environment: delegatedThreadId
-            ? {
-                CODEXHOST_RUNTIME_ENDPOINT: server.endpoint,
-                CODEXHOST_RUNTIME_TOKEN: boundDelegationToken("synthetic", delegatedThreadId),
-                CODEXHOST_THREAD_ID: delegatedThreadId,
-              }
-            : environment,
+          environment: {
+            CODEXHOST_RUNTIME_ENDPOINT: server.endpoint,
+            ...(fromHarness === "codex"
+              ? { CODEXHOST_RUNTIME_TOKEN: "synthetic", CODEX_THREAD_ID: from }
+              : {
+                  CODEXHOST_RUNTIME_TOKEN: boundDelegationToken("synthetic", from),
+                  CODEXHOST_THREAD_ID: from,
+                }),
+          },
           output,
           diagnosticOutput,
         });
@@ -292,6 +286,16 @@ it.each([
           threadId: receiver,
           input: [{ type: "text", text: "same-Host message" }],
         });
+        expect(nativeStarts.at(-1)).not.toHaveProperty("codexhostSourceHostId");
+        if (source === "codex") {
+          const reply = `thread://${caller}?hostId=${encodeURIComponent(hostId)}`;
+          expect(
+            await cli(
+              ["thread", "send", reply, "--message", "native reply", "--steer", "true"],
+              receiver,
+            ),
+          ).toMatchObject({ exit: 0, body: { harnessId: "codex" } });
+        }
       } else {
         const started = await f.collector.waitFor(
           (message) =>
@@ -300,6 +304,10 @@ it.each([
         expect(started).toMatchObject({
           params: { turn: { items: [{ content: [{ text: "same-Host message" }] }] } },
         });
+        f.adapter.sessions.at(-1)?.completeCancellationOnRequest();
+        expect(
+          await cli(["thread", "send", reference, "--message", "replace Turn", "--steer", "true"]),
+        ).toMatchObject({ exit: 0, body: { harnessId: "pi" } });
         const child = await cli([
           "delegate",
           "start",
@@ -316,12 +324,12 @@ it.each([
         const replyTarget = await startExternalThread(f, "codexhost/pi-native", 3);
         const reply = `thread://${replyTarget}?hostId=${encodeURIComponent(hostId)}`;
         expect(
-          await cli(["thread", "send", reply, "--message", "delegated reply"], childId),
+          await cli(["thread", "send", reply, "--message", "delegated reply"], childId, "external"),
         ).toMatchObject({
           exit: 0,
           body: { harnessId: "pi" },
         });
-        expect(await cli(["thread", "read", reply], receiver)).toMatchObject({
+        expect(await cli(["thread", "read", reply], receiver, "external")).toMatchObject({
           exit: 0,
           body: { harnessId: "pi", thread: reply },
         });
@@ -336,6 +344,7 @@ it.each([
             await cli(
               ["thread", "send", reply, "--message", "unverified reply"],
               unverified.threadId,
+              "external",
             ),
           ).toMatchObject({
             exit: 1,

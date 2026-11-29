@@ -95,6 +95,46 @@ describe("WorkBuddy command invocation", () => {
     },
   );
 
+  it("starts an explicit Windows WorkBuddy-app.exe path as a full lite-only bundle", () => {
+    const versionRoot = "C:\\Users\\Test\\AppData\\Local\\Programs\\WorkBuddy\\versions\\5.12.1";
+    const executable = `${versionRoot}\\WorkBuddy-app.exe`;
+    const cli = `${versionRoot}\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`;
+    const liteBundle = `${versionRoot}\\resources\\app.asar.unpacked\\cli\\dist\\codebuddy-lite-wb.mjs`;
+    const invocation = workBuddyInvocation(
+      {
+        USERPROFILE: "C:\\Users\\Test",
+        CODEXHOST_WORKBUDDY_COMMAND: executable,
+      },
+      true,
+      {
+        platform: "win32",
+        isDirectory: () => false,
+        isExecutable: (candidate) =>
+          [executable, cli].some((file) => file.toLowerCase() === candidate.toLowerCase()),
+        isFile: (candidate) => candidate.toLowerCase() === liteBundle.toLowerCase(),
+      },
+    );
+
+    expect(invocation.command).toBe(executable);
+    expect(invocation.bundledCliPath).toBe(cli);
+    expect(invocation.environment.ELECTRON_RUN_AS_NODE).toBe("1");
+    expect(invocation.environment.CODEBUDDY_FORCE_LITE_WB_BUNDLE).toBe("1");
+    expect(invocation.arguments).toEqual([
+      "--eval",
+      expect.any(String),
+      cli,
+      "--acp",
+      "--no-session-persistence",
+      "--serve",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "0",
+      "--auth",
+      "password",
+    ]);
+  });
+
   it("keeps classic bundles on standalone ACP when both distributions are present", () => {
     const invocation = workBuddyInvocation({}, true, {
       platform: "darwin",

@@ -14,6 +14,7 @@ import {
   WEB_FOLLOW_PROJECTION_KEYS,
   WEB_HANDOFF_PROJECTION,
   clientThreadSectionsSchema,
+  type ClientThreadSections,
   clientThreadSectionMoveSchema,
   desktopProjectPathKey,
   clientThreadSectionMutationResultSchema,
@@ -78,7 +79,7 @@ import {
   type StreamRegistry,
   type StreamSink,
 } from "./transport.ts";
-import type { Workspaces } from "./workspaces.ts";
+import type { ThreadSectionView, Workspaces } from "./workspaces.ts";
 import { defaultProjections } from "./session-log.ts";
 import { applyUsageProjections } from "./usage-projection.ts";
 import { toolOutputRecords, toolOutputSink } from "./tool-output.ts";
@@ -133,7 +134,6 @@ export class ChSessions {
   private readonly attachments: ChAttachments | undefined;
   private readonly fileInputs: ChFileInputs | undefined;
   private rows = new Map<string, ChThread>();
-  private readonly workspacePageRows = new Set<string>();
   private publishedCatalog: Map<string, string> | undefined;
   private readonly handoffs = new Map<string, ThreadHandoffMetadata | null>();
   /** Loaded rows accumulate across partial official pages; drafts are not Host Threads. */
@@ -146,6 +146,7 @@ export class ChSessions {
   private refreshingArchives = false;
   private refreshingArchiveChanges: Map<string, boolean> | undefined;
   private refreshingDeletedIds: Set<string> | undefined;
+  private archiveRevision = 0;
   private refreshingProjectAssignments: Map<string, string> | undefined;
   private readonly archiveOperations = new Map<string, symbol>();
   private readonly queueOperations = new Map<string, Promise<void>>();
@@ -227,10 +228,11 @@ export class ChSessions {
             const view = this.threads.view(id);
             if (view) this.loadUsage(view, true);
           },
-          catalog: async () => {
-            await this.refresh();
+          catalog: async (_reason, requireSections) => {
+            await this.refreshing?.catch(() => undefined);
+            await this.refresh(undefined, false, undefined, undefined, requireSections);
           },
-          sections: () => this.refreshAfterCurrent(true),
+          sections: () => this.refreshSectionMove(),
           archived: (id, archived) => {
             this.archiveOperations.delete(id);
             this.updateArchive(id, archived);
@@ -333,6 +335,7 @@ export class ChSessions {
     cursor?: string,
     workspace?: WorkspaceCatalog,
     requireSections = false,
+    sectionSnapshot?: ClientThreadSections | null,
   ): Promise<CatalogRefresh | undefined> {
     if (this.closed) return;
     if (
@@ -365,7 +368,14 @@ export class ChSessions {
             cursor,
             workspace,
           )
-        : this.listAll(this.refreshingTiming, includeArchived, archiveChanges, deletedIds, cursor);
+        : this.listAll(
+            this.refreshingTiming,
+            includeArchived,
+            archiveChanges,
+            deletedIds,
+            cursor,
+            sectionSnapshot,
+          );
       this.refreshing = load.finally(() => {
         this.refreshing = undefined;
         this.refreshingCatalog = false;
@@ -387,10 +397,88 @@ export class ChSessions {
     }
   }
   /** An invalidation cannot join a catalog read that began before it. */
-  private async refreshAfterCurrent(requireSections = false): Promise<void> {
+  private async refreshAfterCurrent(): Promise<void> {
     await this.refreshing?.catch(() => undefined);
-    await this.refresh(undefined, false, undefined, undefined, requireSections);
+    await this.refresh();
   }
+
+  private async readThreadSections() {
+    const snapshot = clientThreadSectionsSchema.parse(
+      await this.host.request("codexhost/thread/sections/list", {
+        [THREAD_SECTION_CAPABILITY]: true,
+        requireComplete: true,
+      }),
+    );
+    if (snapshot.complete === false)
+      throw new RpcError("host/sections-incomplete", "Complete Thread sections are unavailable.");
+    return snapshot;
+  }
+
+  private async refreshSectionMove(move?: { threadId: string; sectionId: string | null }) {
+    // Publish after any catalog read already in flight, never over its older section snapshot.
+    while (this.refreshing) await this.refreshing.catch(() => undefined);
+    if (this.closed) return;
+    const archiveRevision = this.archiveRevision;
+    const read = this.readThreadSections();
+    this.refreshing = read.then(
+      () => undefined,
+      () => undefined,
+    );
+    let snapshot: ClientThreadSections | null | undefined;
+    try {
+      snapshot = await read;
+      if (this.closed) return;
+      if (this.archiveRevision !== archiveRevision) snapshot = undefined;
+      else if (this.applySectionMove(snapshot, move)) return;
+    } catch (error) {
+      const unsupported =
+        error instanceof RpcError &&
+        (error.code === "host/method-unavailable" ||
+          ("hostCode" in error.details && error.details.hostCode === -32601));
+      if (unsupported) snapshot = null;
+      else if (!move) throw error;
+    } finally {
+      this.refreshing = undefined;
+    }
+    await this.refresh(undefined, false, undefined, undefined, !move, snapshot);
+  }
+
+  private applySectionMove(
+    snapshot: ClientThreadSections,
+    move?: { threadId: string; sectionId: string | null },
+  ): boolean {
+    const archived = new Set(this.workspaces.localArchivedSessionIds());
+    const sections: Array<Omit<ThreadSectionView, "workspaceIds">> = [];
+    const capability = snapshot[THREAD_SECTION_CAPABILITY];
+    const referenced = this.workspaces.sectionMemberIds();
+    let destination: string | null = null;
+    for (const { id, name, appearance, threads } of snapshot.sections) {
+      const threadIds: string[] = [];
+      for (const thread of threads) {
+        if (thread.archived === true) continue;
+        if (
+          typeof thread.id !== "string" ||
+          archived.has(thread.id) ||
+          !referenced.has(thread.id) ||
+          !this.publishedCatalog?.has(thread.id) ||
+          !this.threads.hasHarness(thread.id)
+        )
+          return false;
+        threadIds.push(thread.id);
+        if (thread.id === move?.threadId) destination = id;
+      }
+      sections.push(
+        capability && appearance !== undefined
+          ? { id, name, appearance, threadIds }
+          : { id, name, threadIds },
+      );
+    }
+    return (
+      (!move || destination === move.sectionId) &&
+      this.workspaces.applyThreadSectionMove(sections, capability, move?.threadId)
+    );
+  }
+
   private refreshPins(): Promise<string[]> {
     return this.pins.refresh().catch((error: unknown) => {
       console.error("[session/list] native pins unavailable", error);
@@ -475,7 +563,6 @@ export class ChSessions {
       }
       const harnessId = ownership.get(id);
       if (!harnessId) continue;
-      if (!this.rows.has(id)) this.workspacePageRows.add(id);
       this.rows.set(id, row);
       this.threads.setHarness(id, harnessId);
     }
@@ -513,6 +600,7 @@ export class ChSessions {
     archiveChanges: ReadonlyMap<string, boolean>,
     deletedIds: ReadonlySet<string>,
     cursor?: string,
+    sectionSnapshot?: ClientThreadSections | null,
   ): Promise<CatalogRefresh | undefined> {
     const known = new Set(this.rows.keys());
     let sectionFailure: CatalogRefresh["sectionFailure"];
@@ -522,12 +610,12 @@ export class ChSessions {
       timing.measure("project_definitions", () => this.host.projects([])),
       timing.measure("thread_tree", () => this.tree.refresh()),
       timing.measure("thread_sections", async () => {
+        if (sectionSnapshot === null) {
+          sectionsUnsupported = true;
+          return undefined;
+        }
         try {
-          return clientThreadSectionsSchema.parse(
-            await this.host.request("codexhost/thread/sections/list", {
-              [THREAD_SECTION_CAPABILITY]: true,
-            }),
-          );
+          return sectionSnapshot ?? (await this.readThreadSections());
         } catch (error) {
           sectionsUnsupported =
             error instanceof RpcError &&
@@ -540,12 +628,13 @@ export class ChSessions {
     ]);
     if (this.closed) return;
     const found = new Map(snapshot.threads.map((row) => [row.id, row]));
+    const headIds =
+      cursor === undefined && !includeArchived ? this.tree.withAncestors(found.keys()) : null;
     const snapshotArchives = new Set<string>(snapshot.archivedThreadIds);
     const archivedIds = new Set(this.workspaces.localArchivedSessionIds());
     for (const id of snapshotArchives) archivedIds.add(id);
     for (const id of found.keys()) if (!snapshotArchives.has(id)) archivedIds.delete(id);
     const ownership = catalogOwnership(snapshot, found);
-    const pageSectionAdditions = cursor === undefined ? undefined : new Set<string>();
     const threadSectionsV1 = sections?.[THREAD_SECTION_CAPABILITY];
     const threadSections = sections?.sections.map(({ id, name, appearance, threads }) => {
       const threadIds: string[] = [];
@@ -562,13 +651,10 @@ export class ChSessions {
           const row = thread as unknown as ChThread;
           found.set(threadId, row);
           ownership.set(threadId, "codex");
-          if (cursor === undefined || !this.publishedCatalog?.has(threadId))
-            snapshot.threads.push(row);
         }
         if (thread.archived === false && !snapshotArchives.has(threadId))
           archivedIds.delete(threadId);
         threadIds.push(threadId);
-        if (!this.publishedCatalog?.has(threadId)) pageSectionAdditions?.add(threadId);
       }
       return threadSectionsV1 && appearance !== undefined
         ? { id, name, threadIds, appearance }
@@ -606,11 +692,6 @@ export class ChSessions {
       if (thread.archived === true) archivedIds.add(id);
       return thread;
     });
-    for (const id of deletedIds) {
-      rows.delete(id);
-      ownership.delete(id);
-      archivedIds.delete(id);
-    }
     const assignments = await timing.measure("projects", () =>
       this.host.projects([...rows.keys()]),
     );
@@ -621,6 +702,11 @@ export class ChSessions {
       ...(pinnedProjects !== undefined ? { pinnedProjects } : {}),
     };
     if (this.closed) return;
+    for (const id of deletedIds) {
+      rows.delete(id);
+      ownership.delete(id);
+      archivedIds.delete(id);
+    }
     // A Host-confirmed move supersedes project metadata from this in-flight read.
     for (const [id, projectId] of this.refreshingProjectAssignments ?? []) {
       const row = rows.get(id);
@@ -634,23 +720,36 @@ export class ChSessions {
     timing.count("visibleRows", rows.size);
     await this.syncWorkspace(timing, projects);
     if (this.closed) return;
-    // Notifications received during catalog or ancestor reads supersede their membership.
-    for (const [id, archived] of archiveChanges) {
-      if (deletedIds.has(id)) continue;
-      if (archived) archivedIds.add(id);
-      else archivedIds.delete(id);
-    }
-    for (const id of deletedIds) archivedIds.delete(id);
-    timing.measureSync("archive_sync", () =>
-      this.workspaces.setReferenceArchives([...archivedIds].sort()),
+    const projectedSections =
+      threadSections && (!this.workspaces.usesNativeProjects || projects.nativeProjects)
+        ? threadSections
+        : undefined;
+    const before = this.publishedCatalog;
+    const sectionIds = projectedSections
+      ? new Set(projectedSections.flatMap(({ threadIds }) => threadIds))
+      : this.workspaces.sectionMemberIds();
+    if (!projectedSections)
+      for (const id of sectionIds) if (!before?.has(id)) sectionIds.delete(id);
+    await timing.measure("catalog_publish", () =>
+      this.publishCatalogChanges(
+        timing,
+        headIds,
+        sectionIds,
+        archivedIds,
+        archiveChanges,
+        deletedIds,
+      ),
     );
-    for (const id of found.keys()) this.workspacePageRows.delete(id);
+    if (this.closed) return;
     // Project members resolve to Workspaces, which exist once their roots are synced.
-    if (threadSections && (!this.workspaces.usesNativeProjects || projects.nativeProjects)) {
+    if (projectedSections) {
+      const archived = new Set(this.workspaces.localArchivedSessionIds());
       this.workspaces.setReferenceThreadSections(
-        threadSections.map((section) => ({
+        projectedSections.map((section) => ({
           ...section,
-          threadIds: section.threadIds.filter((id) => !archivedIds.has(id) && !deletedIds.has(id)),
+          threadIds: section.threadIds.filter(
+            (id) => !archived.has(id) && !deletedIds.has(id) && this.publishedCatalog?.has(id),
+          ),
         })),
         definitions.projects,
         definitions.sectionProjects,
@@ -659,7 +758,17 @@ export class ChSessions {
     } else if (sectionsUnsupported || (threadSections && !threadSectionsV1)) {
       this.workspaces.setReferenceThreadSections(undefined);
     }
-    await timing.measure("catalog_publish", () => this.publishCatalogChanges(pageSectionAdditions));
+    const pageIds = new Set(snapshot.threads.map(({ id }) => id));
+    for (const id of sectionIds) {
+      const row = rows.get(id);
+      if (
+        row &&
+        this.publishedCatalog?.has(id) &&
+        (cursor === undefined || !before?.has(id)) &&
+        !pageIds.has(id)
+      )
+        snapshot.threads.push(row);
+    }
     this.catalogReadAt = Date.now();
     return { ...snapshot, sectionFailure };
   }
@@ -771,29 +880,47 @@ export class ChSessions {
       codexhostImportSource: row.codexhostImportSource ?? null,
     };
   }
-  private async publishCatalogChanges(pageSectionAdditions?: ReadonlySet<string>): Promise<void> {
+  private async publishCatalogChanges(
+    timing: SessionListTiming,
+    headIds: ReadonlySet<string> | null,
+    sectionIds: ReadonlySet<string>,
+    archivedIds: Set<string>,
+    archiveChanges: ReadonlyMap<string, boolean>,
+    deletedIds: ReadonlySet<string>,
+  ): Promise<void> {
     const before = this.publishedCatalog;
-    const next = new Map(
-      [...this.rows]
-        .filter(([id]) => !this.workspacePageRows.has(id))
-        .map(([id, row]) => [id, this.catalogKey(row)]),
+    const next = new Map<string, string>();
+    const changed: ChThread[] = [];
+    for (const row of this.rows.values()) {
+      const priorKey = before?.get(row.id);
+      const sectionMember = sectionIds.has(row.id);
+      if (!sectionMember) {
+        if (headIds === null) {
+          if (priorKey === undefined) continue;
+        } else if (!headIds.has(row.id)) {
+          continue;
+        }
+      }
+      const key = this.catalogKey(row);
+      next.set(row.id, key);
+      // The first head is delivered by session/list; section frames have no summaries.
+      if (priorKey !== key && (before || sectionMember)) changed.push(row);
+    }
+    const summaries = await Promise.all(changed.map((row) => this.summary(row)));
+    if (this.closed) return;
+    // Notifications received during catalog, ancestor, or summary reads supersede their archive state.
+    for (const [id, archived] of archiveChanges) {
+      if (archived) archivedIds.add(id);
+      else archivedIds.delete(id);
+    }
+    for (const id of deletedIds) {
+      archivedIds.delete(id);
+      next.delete(id);
+    }
+    for (const id of archivedIds) next.delete(id);
+    timing.measureSync("archive_sync", () =>
+      this.workspaces.setReferenceArchives([...archivedIds].sort()),
     );
-    // First load is already delivered by session/list. Subsequent refreshes,
-    // including ones requested by a second browser, publish actual deltas only.
-    // New continuation rows stay request-local unless a shared section references them.
-    const changed =
-      before === undefined
-        ? []
-        : await Promise.all(
-            [...this.rows.values()]
-              .filter(
-                (row) =>
-                  next.has(row.id) &&
-                  before.get(row.id) !== next.get(row.id) &&
-                  (!pageSectionAdditions || before.has(row.id) || pageSectionAdditions.has(row.id)),
-              )
-              .map((row) => this.summary(row)),
-          );
     this.publishedCatalog = next;
     // Previously opened Threads retain sequenced browser projections even after
     // unfollow. Cached catalog hints cannot replace them. Push the authoritative
@@ -807,7 +934,8 @@ export class ChSessions {
     // A Thread whose view was dropped has no journal to publish through, yet browsers
     // keep its sequenced values. Advance the reserved sequence below its next view.
     if (this.controls.size > 0) {
-      for (const { sessionId } of changed) {
+      for (const { sessionId } of summaries) {
+        if (!next.has(sessionId)) continue;
         const row = this.rows.get(sessionId);
         const seq = row ? this.threads.reserveDroppedProjectionSeq(sessionId) : undefined;
         if (!row || seq === undefined) continue;
@@ -816,10 +944,12 @@ export class ChSessions {
             sink.push({ type: "projection", sessionId, key, value, seq });
       }
     }
-    for (const row of changed) this.events.emit("api-session/added", row);
+    for (const row of summaries)
+      if (next.has(row.sessionId)) this.events.emit("api-session/added", row);
+    // Cached history can slide out of a head page without being deleted.
     if (before)
       for (const id of before.keys())
-        if (!next.has(id)) {
+        if (!this.rows.has(id)) {
           this.handoffs.delete(id);
           this.events.emit("api-session/removed", id);
         }
@@ -1364,7 +1494,8 @@ export class ChSessions {
       this.workspaces.addDraftReference(thread.id, undefined);
     }
     this.events.emit("api-session/added", await this.summary(thread));
-    this.publishedCatalog?.set(thread.id, this.catalogKey(thread));
+    if (!this.workspaces.isArchived(thread.id))
+      this.publishedCatalog?.set(thread.id, this.catalogKey(thread));
     this.events.emit("codexhost/session-bound", draft.id, thread.id);
     // Navigation reads the retained draft during binding; remove its row only afterward.
     // Keep the alias for in-flight requests, without deleting the native Thread.
@@ -1558,7 +1689,6 @@ export class ChSessions {
       this.interactionReads.delete(id);
     }
     this.interactions?.clearSession(id);
-    this.workspacePageRows.delete(id);
     this.rows.delete(id);
     this.handoffs.delete(id);
     this.threads.delete(id);
@@ -1587,10 +1717,13 @@ export class ChSessions {
   }
 
   private updateArchive(id: string, archived: boolean): void {
+    this.archiveRevision++;
     this.refreshingArchiveChanges?.set(id, archived);
     const ids = new Set(this.workspaces.localArchivedSessionIds());
-    if (archived) ids.add(id);
-    else ids.delete(id);
+    if (archived) {
+      ids.add(id);
+      this.publishedCatalog?.delete(id);
+    } else ids.delete(id);
     this.workspaces.setReferenceArchives([...ids].sort());
   }
 
@@ -1761,15 +1894,25 @@ export class ChSessions {
       });
     }
     rpc.register("workspace/moveSessionToSection", async (args) => {
-      const input = requestOf<{ sessionId: string; sectionId: string | null }>(args);
+      const input = requestOf<{
+        sessionId: string;
+        sectionId: string | null;
+        beforeSessionId?: string | null;
+        expectedSourceSectionId?: string;
+      }>(args);
       const move = clientThreadSectionMoveSchema.safeParse({
         threadId: input.sessionId,
         sectionId: input.sectionId,
+        beforeThreadId: input.beforeSessionId,
+        expectedSourceSectionId: input.expectedSourceSectionId,
       });
       if (!move.success)
         throw new RpcError("workspace/section-invalid", "Invalid Thread section move.");
-      const { sectionId } = move.data;
+      const { sectionId, beforeThreadId, expectedSourceSectionId } = move.data;
       const id = this.id(move.data.threadId);
+      const before = typeof beforeThreadId === "string" ? this.id(beforeThreadId) : beforeThreadId;
+      if (typeof before === "string" && (sectionId === null || before === id))
+        throw new RpcError("workspace/section-invalid", "Invalid Thread section anchor.");
       if (
         this.drafts.has(id) ||
         !this.threads.hasHarness(id) ||
@@ -1782,8 +1925,13 @@ export class ChSessions {
           "workspace/section-unavailable",
           "This Thread or section is unavailable for a move.",
         );
-      await this.host.request("codexhost/thread/sections/move", { threadId: id, sectionId });
-      await this.refreshAfterCurrent().catch(() => undefined);
+      await this.host.request("codexhost/thread/sections/move", {
+        threadId: id,
+        sectionId,
+        ...(before === undefined ? {} : { beforeThreadId: before }),
+        ...(expectedSourceSectionId === undefined ? {} : { expectedSourceSectionId }),
+      });
+      await this.refreshSectionMove({ threadId: id, sectionId }).catch(() => undefined);
       return { sectionId };
     });
     rpc.register("session/list", async (args, context) => {

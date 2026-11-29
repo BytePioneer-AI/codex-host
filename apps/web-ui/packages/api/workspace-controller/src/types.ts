@@ -187,6 +187,14 @@ export interface WorkspacePinnedWorkspacesValue {
 export interface WorkspaceMoveSessionToSectionRequest {
   readonly sessionId: SessionId;
   readonly sectionId: string | null;
+  /**
+   * Optional positioning anchor within `sectionId`.
+   * Omit for legacy behavior, pass `null` to append to the end, or pass a target
+   * member `SessionId` to insert before it (rejected when `sectionId === null`).
+   */
+  readonly beforeSessionId?: SessionId | null;
+  /** Compare the current section at the Owner before a drag removes the Thread. */
+  readonly expectedSourceSectionId?: string;
 }
 
 export interface WorkspaceMoveWorkspaceToSectionRequest {

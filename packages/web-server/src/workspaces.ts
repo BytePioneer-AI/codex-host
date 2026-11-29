@@ -729,9 +729,14 @@ export class Workspaces {
   private referenceThreadSections: ThreadSectionView[] = [];
   private legacyThreadSections: ThreadSectionView[] = [];
   private referenceThreadSectionsV1: true | undefined;
+  private referenceSectionWorkspaceIdsDirty = false;
 
   hasThreadSection(id: string): boolean {
     return this.referenceThreadSections.some((section) => section.id === id);
+  }
+
+  sectionMemberIds(): Set<string> {
+    return new Set(this.referenceThreadSections.flatMap(({ threadIds }) => threadIds));
   }
 
   /**
@@ -809,6 +814,7 @@ export class Workspaces {
       if (Object.keys(valid).length !== Object.keys(saved).length) this.saveProjectSections(valid);
     }
     this.officialThreadSections = next;
+    this.referenceSectionWorkspaceIdsDirty = false;
     this.officialThreadSectionsV1 = threadSectionsV1;
     this.projectSectionCoverage = coverage;
     this.publishProjectSections();
@@ -827,6 +833,50 @@ export class Workspaces {
     else delete state.projectSectionOverrides;
     this.data.writeJson(FILE, state);
     this.state = state;
+  }
+
+  /** A move cannot change definitions or project membership. */
+  applyThreadSectionMove(
+    sections: ReadonlyArray<Omit<ThreadSectionView, "workspaceIds">>,
+    threadSectionsV1: true | undefined,
+    movedId?: string,
+  ): boolean {
+    const current = this.officialThreadSections ?? [];
+    if (
+      this.referenceSectionWorkspaceIdsDirty ||
+      threadSectionsV1 !== this.officialThreadSectionsV1 ||
+      sections.length !== current.length ||
+      !sections.every((section, i) => {
+        const previous = current[i];
+        return (
+          previous?.id === section.id &&
+          previous.name === section.name &&
+          JSON.stringify(previous.appearance) === JSON.stringify(section.appearance)
+        );
+      })
+    )
+      return false;
+
+    const remaining = new Set<string>();
+    if (movedId !== undefined) {
+      for (const { threadIds } of current)
+        for (const id of threadIds) if (id !== movedId) remaining.add(id);
+    }
+    const seen = new Set<string>();
+    for (const { threadIds } of sections) {
+      for (const id of threadIds) {
+        if (seen.has(id) || (movedId !== undefined && id !== movedId && !remaining.delete(id)))
+          return false;
+        seen.add(id);
+      }
+    }
+    if (remaining.size !== 0) return false;
+    this.officialThreadSections = sections.map((section, i) => {
+      const workspaceIds = current[i]?.workspaceIds;
+      return workspaceIds === undefined ? section : { ...section, workspaceIds };
+    });
+    this.publishProjectSections();
+    return true;
   }
 
   private publishProjectSections(): void {
@@ -1207,6 +1257,7 @@ export class Workspaces {
     };
     this.data.writeJson(FILE, state);
     this.state = state;
+    if (this.referenceProjectRoots.has(absolute)) this.referenceSectionWorkspaceIdsDirty = true;
     this.broadcast({ type: "upsert", workspace });
     this.broadcast({
       type: "order",
@@ -1504,6 +1555,19 @@ export class Workspaces {
       this.state = state;
       this.broadcast({ type: "remove", workspaceId: request.workspaceId });
       this.publishPinnedWorkspaces();
+      if (
+        this.officialThreadSections?.some(({ workspaceIds }) =>
+          workspaceIds?.includes(workspace.workspaceId),
+        )
+      ) {
+        this.officialThreadSections = this.officialThreadSections.map((section) => {
+          if (!section.workspaceIds?.includes(workspace.workspaceId)) return section;
+          const { workspaceIds, ...rest } = section;
+          const remaining = workspaceIds.filter((id) => id !== workspace.workspaceId);
+          return remaining.length ? { ...rest, workspaceIds: remaining } : rest;
+        });
+        this.publishProjectSections();
+      }
       return { deleted: true };
     });
     rpc.register("workspace/moveWorkspaceToSection", async (args) => {

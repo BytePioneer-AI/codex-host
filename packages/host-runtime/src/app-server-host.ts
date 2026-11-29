@@ -49,6 +49,7 @@ import {
   type HarnessPreferenceSnapshot,
 } from "@codexhost/shared-contracts";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
+import { SHARED_THREAD_LIST_METHOD, SHARED_THREAD_OWNERSHIP_METHOD } from "./shared-thread-peer.js";
 import {
   isConsoleHostMethod,
   isHostExtensionManagementMethod,
@@ -310,6 +311,13 @@ const SECTION_RECONCILE_RETRY_MS = 100;
 const SECTION_RECONCILE_MAX_RETRY_MS = 30_000;
 type SectionMutation = keyof typeof CLIENT_THREAD_SECTION_MUTATIONS;
 
+type LocalThreadCatalog = {
+  records: StoredThreadSummaryV1[];
+  placements: StoredSectionPlacementV1[];
+  officialImportTimes: OfficialImportTimes;
+  sharedOwners?: ReadonlyMap<string, string>;
+};
+
 import { ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelHost } from "./client-channel-host.js";
 import {
@@ -387,9 +395,8 @@ import {
 } from "./thread-list-aggregator.js";
 import {
   listSectionThreads,
+  mergeSectionOrder,
   moveThreadSection,
-  planSectionMove,
-  sectionOrder,
   sameProjectedSections,
   officialSectionDefinition,
   SectionDefinitions,
@@ -1068,6 +1075,17 @@ export class AppServerHost {
   #sectionReconcileTimer: NodeJS.Timeout | undefined;
   #sectionReconcileDelay = SECTION_RECONCILE_RETRY_MS;
   readonly #sectionDefinitions = new SectionDefinitions(PINNED_THREAD_SECTION_ID);
+  /** A native move may have committed before its external anchors reached disk. */
+  readonly #pendingSectionMoves = new Map<
+    string,
+    {
+      sectionId: string | null;
+      sourceSectionId: string | null | undefined;
+      beforeThreadId: string | null;
+      nativeConfirmed: boolean;
+      recover(loadPlacements: () => Promise<readonly StoredSectionPlacementV1[]>): Promise<boolean>;
+    }
+  >();
   readonly #turnProjection: ExternalTurnProjection;
   /** Console requests share Desktop handling; their replies return to the console. */
   readonly #consoleRequestPrefix = `codexhost-console:${randomUUID()}:`;
@@ -2482,10 +2500,61 @@ export class AppServerHost {
       this.#dispatchDesktopReply(request, () => this.#readThreadCatalog(request));
       return;
     }
+    if (
+      request.method === SHARED_THREAD_LIST_METHOD ||
+      request.method === SHARED_THREAD_OWNERSHIP_METHOD
+    ) {
+      if (!this.#options.externalOnly) {
+        await this.#writer.json(rpcError(request, -32601, "Not a shared Thread Host"));
+        return;
+      }
+      this.#dispatchDesktopReply(request, async () => {
+        if (request.method === SHARED_THREAD_OWNERSHIP_METHOD) {
+          await this.#listThreadOwnership(request, true);
+          return;
+        }
+        let query: DecodedThreadListRequest | null;
+        try {
+          query = decodeThreadListRequest({
+            id: request.id,
+            method: "thread/list",
+            params: requestObject(request),
+          });
+          if (!query?.supportsExternal || query.sortKey === "section_position")
+            throw new Error("Invalid shared Thread list query");
+        } catch (error) {
+          await this.#writer.json(rpcError(request, -32602, errorMessage(error)));
+          return;
+        }
+        await this.#listThreads(request, query, origin, true);
+      });
+      return;
+    }
     if (this.#options.externalOnly && request.method === "codexhost/shared-threads/placements") {
+      if (requestObject(request).requireComplete === true) {
+        try {
+          const [local, shared] = await Promise.all([
+            this.#repository.listSectionPlacements(),
+            this.#options.sharedThreads?.placements(true) ?? [],
+          ]);
+          await this.#writer.json(
+            rpcEnvelope(request, {
+              result: { placements: jsonValueSchema.parse([...local, ...shared]) },
+            }),
+          );
+        } catch (error) {
+          this.#diagnose(error);
+          await this.#writer.json(
+            rpcError(request, -32078, "Complete section placements are unavailable"),
+          );
+        }
+        return;
+      }
       await this.#writer.json(
         rpcEnvelope(request, {
-          result: jsonValueSchema.parse(await this.#projectSectionPlacements()),
+          result: jsonValueSchema.parse(
+            this.#sectionDefinitions.project(await this.#repository.listSectionPlacements()),
+          ),
         }),
       );
       return;
@@ -2537,7 +2606,12 @@ export class AppServerHost {
           (request.method === "thread/section/move" ||
             request.method === "codexhost/thread/pins/set");
         const reply = ownerMove
-          ? { ...(await shared.request(request.method, requestObject(request))), id: request.id }
+          ? await shared.routeSectionWrite(request, async (threadId) => {
+              return (
+                (await this.#locateExternalThread(threadId)).kind === "official" &&
+                (await this.#hasLocalNativeThread(threadId))
+              );
+            })
           : await shared.route(request);
         if (reply) {
           await this.#writer.json(reply);
@@ -2634,8 +2708,9 @@ export class AppServerHost {
             this.#sectionDefinitions.replace(definitions);
             return definitions;
           });
-          const supportsSections =
-            isRecord(request.params) && request.params[THREAD_SECTION_CAPABILITY] === true;
+          const params = isRecord(request.params) ? request.params : {};
+          const supportsSections = params[THREAD_SECTION_CAPABILITY] === true;
+          const requireComplete = params.requireComplete === true;
           const capability = supportsSections ? { [THREAD_SECTION_CAPABILITY]: true } : {};
           const sections = [...definitions.values()]
             .filter((section) => section.id !== PINNED_THREAD_SECTION_ID)
@@ -2646,14 +2721,17 @@ export class AppServerHost {
             await this.#writer.json(rpcEnvelope(request, { result: { ...capability, sections } }));
             return;
           }
-          // Match the live catalog query so the shared Host walk can be reused.
           const query = decodeThreadListRequest({
             id: request.id,
             method: "thread/list",
             params: { archived: false, sortKey: "updated_at", sortDirection: "desc" },
           });
           if (!query) throw new Error("Section Thread list query could not be decoded");
-          const { placements, externalRows } = await this.#sectionThreadCatalog(query, definitions);
+          const { placements, externalRows, complete } = await this.#sectionThreadCatalog(
+            query,
+            requireComplete ? "complete" : "native-fallback",
+            definitions,
+          );
           const placementsBySection = new Map<string, StoredSectionPlacementV1[]>();
           for (const placement of placements) {
             const inSection = placementsBySection.get(placement.section.id);
@@ -2662,28 +2740,37 @@ export class AppServerHost {
           }
           const sectionRows = await Promise.all(
             sections.map(async (section) => {
-              const officialRows = await listAllOfficialRows(requestOfficial, {
-                sectionId: section.id,
-                sortKey: "section_position",
-                modelProviders: [],
-                useStateDbOnly: true,
-              });
+              const officialRows = await listAllOfficialRows(
+                requestOfficial,
+                {
+                  sectionId: section.id,
+                  sortDirection: "asc",
+                  sortKey: "section_position",
+                  modelProviders: [],
+                  useStateDbOnly: true,
+                },
+                true,
+              );
               const inSection = placementsBySection.get(section.id);
-              return {
-                ...section,
-                threads: inSection
-                  ? [
-                      ...officialRows,
-                      ...inSection.flatMap(
-                        ({ hostThreadId }) => externalRows.get(hostThreadId) ?? [],
-                      ),
-                    ]
-                  : officialRows,
-              };
+              if (!inSection) return { ...section, threads: officialRows };
+              const rows = new Map(officialRows.map((row) => [String(row.id), row]));
+              const order = mergeSectionOrder([...rows.keys()], inSection);
+              for (const { hostThreadId } of inSection) {
+                const row = externalRows.get(hostThreadId);
+                if (row) rows.set(hostThreadId, row);
+                else rows.delete(hostThreadId);
+              }
+              return { ...section, threads: order.flatMap((id) => rows.get(id) ?? []) };
             }),
           );
           await this.#writer.json(
-            rpcEnvelope(request, { result: { ...capability, sections: sectionRows } }),
+            rpcEnvelope(request, {
+              result: {
+                ...capability,
+                ...(supportsSections && !complete ? { complete } : {}),
+                sections: sectionRows,
+              },
+            }),
           );
         } catch (error) {
           this.#diagnose(error);
@@ -3180,10 +3267,14 @@ export class AppServerHost {
     if (this.#externalRuntime.get(threadId)) return true;
     const parsed = hostThreadIdSchema.safeParse(threadId);
     if (parsed.success && (await this.#repository.find(parsed.data)) !== null) return true;
+    return this.#hasLocalNativeThread(threadId);
+  }
+
+  async #hasLocalNativeThread(threadId: string): Promise<boolean> {
     try {
       const reply = await this.#requestOfficial("thread/read", { threadId, includeTurns: false });
       const thread = isRecord(reply.result) ? reply.result.thread : undefined;
-      return isRecord(thread) && thread.id === threadId;
+      return !reply.error && isRecord(thread) && thread.id === threadId;
     } catch {
       return false;
     }
@@ -3975,12 +4066,13 @@ export class AppServerHost {
     request: JsonRpcRequest,
     listRequest: DecodedThreadListRequest,
     origin: HostRequestOrigin,
+    requireComplete = false,
   ): Promise<void> {
     const timing = new ThreadListTiming();
     let ok = false;
     try {
       const { records, placements, officialImportTimes } = await timing.measure("store", () =>
-        this.#localThreadCatalog(),
+        this.#localThreadCatalog(requireComplete),
       );
       timing.counts.mappingRecords = records.length;
       timing.counts.placements = placements.length;
@@ -3989,7 +4081,9 @@ export class AppServerHost {
       );
       const sharedCatalog = this.#options.sharedThreads;
       const sharedThreads = sharedCatalog
-        ? await timing.measure("shared_catalog", () => sharedCatalog.list(listRequest.params))
+        ? await timing.measure("shared_catalog", () =>
+            sharedCatalog.list(listRequest.params, { requireComplete }),
+          )
         : undefined;
       timing.counts.sharedRows = sharedThreads?.length ?? 0;
       const result = await timing.measure("aggregate", () =>
@@ -4002,7 +4096,7 @@ export class AppServerHost {
           runtimeFor: (threadId) => this.#listRuntimeState(threadId),
           placementOf: (threadId) => placementById.get(threadId),
           requestOfficialPage: async (params) => {
-            if (this.#options.externalOnly && origin !== "client")
+            if (requireComplete || (this.#options.externalOnly && origin !== "client"))
               return { data: [], nextCursor: null, backwardsCursor: null };
             let official;
             try {
@@ -4031,7 +4125,9 @@ export class AppServerHost {
         }),
       );
       timing.counts.returnedRows = result.data.length;
-      await this.#writer.json(rpcEnvelope(request, { result }));
+      await this.#writer.json(
+        rpcEnvelope(request, { result: requireComplete ? { ...result, complete: true } : result }),
+      );
       ok = true;
     } catch (error) {
       if (error instanceof OfficialThreadListError) {
@@ -4046,47 +4142,60 @@ export class AppServerHost {
     }
   }
 
-  /**
-   * Local records and placements, minus Threads the shared Host owns. A viewer's Mapping Store can
-   * keep a copy from before the Thread was shared; the shared Host's row is canonical even when
-   * the current query excludes it (archived, moved out of a section).
-   */
-  async #localThreadCatalog(definitions?: ReadonlyMap<string, StoredThreadSection>): Promise<{
-    records: StoredThreadSummaryV1[];
-    placements: StoredSectionPlacementV1[];
-    officialImportTimes: OfficialImportTimes;
-    sharedOwners?: ReadonlyMap<string, string>;
-  }> {
-    const [records, placements] = await Promise.all([
+  async #localThreadCatalog(requireComplete = false): Promise<LocalThreadCatalog> {
+    const local = await this.#readLocalThreadCatalog();
+    return this.#excludeSharedThreadCopies(local, requireComplete);
+  }
+
+  async #readLocalThreadCatalog(rawPlacements = false): Promise<LocalThreadCatalog> {
+    const [records, storedPlacements] = await Promise.all([
       this.#repository.listSummaries(),
-      this.#projectSectionPlacements(undefined, definitions),
+      this.#repository.listSectionPlacements(),
     ]);
     // Matched against every local record, so a shared-owned Thread still hides its official import.
     const officialImportTimes = await readOfficialImportTimes(
       this.#officialRuntimeScope.permanentHome,
       records,
     );
+    // Ordinary catalog reads do not wait for native section pagination.
+    const placements = rawPlacements
+      ? storedPlacements
+      : this.#sectionDefinitions.project(storedPlacements);
+    return { records, placements, officialImportTimes };
+  }
+
+  /**
+   * The shared Host owns the canonical row even when the query excludes it.
+   * A viewer's Mapping Store can still hold a copy from before sharing.
+   */
+  async #excludeSharedThreadCopies(
+    local: LocalThreadCatalog,
+    requireComplete: boolean,
+  ): Promise<LocalThreadCatalog> {
     const shared = this.#options.sharedThreads;
-    if (!shared) return { records, placements, officialImportTimes };
+    if (!shared) return local;
+    const { records, placements } = local;
     const ids = [...new Set([...records, ...placements].map((entry) => entry.hostThreadId))];
     const sharedOwners = new Map<string, string>();
     try {
       for (let offset = 0; offset < ids.length; offset += THREAD_OWNERSHIP_LIST_MAX_LENGTH) {
         const owners = await shared.ownership(
           ids.slice(offset, offset + THREAD_OWNERSHIP_LIST_MAX_LENGTH),
+          requireComplete,
         );
         for (const [id, harnessId] of owners) sharedOwners.set(id, harnessId);
       }
     } catch (error) {
+      if (requireComplete) throw error;
       // Without the shared Host the local store is the only catalog left.
       this.#diagnose(error);
-      return { records, placements, officialImportTimes };
+      return local;
     }
-    if (sharedOwners.size === 0) return { records, placements, officialImportTimes };
+    if (sharedOwners.size === 0) return local;
     return {
       records: records.filter((record) => !sharedOwners.has(record.hostThreadId)),
       placements: placements.filter((placement) => !sharedOwners.has(placement.hostThreadId)),
-      officialImportTimes,
+      officialImportTimes: local.officialImportTimes,
       sharedOwners,
     };
   }
@@ -4107,18 +4216,32 @@ export class AppServerHost {
 
   async #sectionThreadCatalog(
     query: DecodedThreadListRequest,
+    mode: "complete" | "native-fallback" | "best-effort",
     definitions?: ReadonlyMap<string, StoredThreadSection>,
   ): Promise<{
     placements: StoredSectionPlacementV1[];
     externalRows: Map<string, JsonObject>;
+    complete?: false;
   }> {
     const shared = this.#options.sharedThreads;
-    const [{ records, placements: localPlacements }, sharedPlacements, sharedThreads] =
-      await Promise.all([
-        this.#localThreadCatalog(definitions),
-        shared?.placements() ?? [],
-        shared?.list(query.params) ?? [],
-      ]);
+    let local = await this.#readLocalThreadCatalog(true);
+    let sharedPlacements: StoredSectionPlacementV1[] = [];
+    let sharedThreads: readonly JsonObject[] = [];
+    if (shared) {
+      const requireComplete = mode !== "best-effort";
+      try {
+        [local, sharedPlacements, sharedThreads] = await Promise.all([
+          this.#excludeSharedThreadCopies(local, requireComplete),
+          shared.placements(true),
+          shared.list(query.params, { requireComplete }),
+        ]);
+      } catch (error) {
+        if (mode === "complete") throw error;
+        this.#diagnose(error);
+        return { placements: [], externalRows: new Map(), complete: false };
+      }
+    }
+    const { records, placements: localPlacements } = local;
     const placementById = new Map<string, StoredSectionPlacementV1>();
     for (const placement of localPlacements) placementById.set(placement.hostThreadId, placement);
     for (const placement of sharedPlacements) placementById.set(placement.hostThreadId, placement);
@@ -4152,7 +4275,7 @@ export class AppServerHost {
     query: DecodedThreadListRequest,
   ): Promise<void> {
     try {
-      const { placements, externalRows } = await this.#sectionThreadCatalog(query);
+      const { placements, externalRows } = await this.#sectionThreadCatalog(query, "best-effort");
       const page = await listSectionThreads({
         query,
         placements,
@@ -4196,10 +4319,9 @@ export class AppServerHost {
   }
 
   async #projectSectionPlacements(
-    placements?: StoredSectionPlacementV1[],
+    placements: StoredSectionPlacementV1[],
     definitions?: ReadonlyMap<string, StoredThreadSection>,
   ): Promise<StoredSectionPlacementV1[]> {
-    placements ??= await this.#repository.listSectionPlacements();
     if (!placements.some(({ section }) => section.id !== PINNED_THREAD_SECTION_ID))
       return placements;
     if (!definitions) {
@@ -4444,156 +4566,211 @@ export class AppServerHost {
       await this.#writer.json(rpcError(request, -32602, "Invalid custom Thread section move"));
       return;
     }
-    const { threadId, sectionId } = parsed.data;
+    const { threadId, sectionId, beforeThreadId, expectedSourceSectionId } = parsed.data;
+    if (typeof beforeThreadId === "string" && (sectionId === null || beforeThreadId === threadId)) {
+      await this.#writer.json(rpcError(request, -32602, "Invalid Thread section anchor"));
+      return;
+    }
     const shared = this.#options.sharedThreads;
-    if (shared) {
+    if (shared?.options.delegateCreates && !this.#options.externalOnly) {
+      // This viewer shares the owner's official backend and MappingStore.
       try {
-        const reply =
-          shared.options.delegateCreates && !this.#options.externalOnly
-            ? await shared.request(request.method, parsed.data)
-            : await shared.route(request);
-        if (reply) {
-          await this.#writer.json(rpcEnvelope(request, { ...reply, id: request.id }));
-          return;
-        }
+        const reply = await shared.request(request.method, {
+          threadId,
+          sectionId,
+          ...(beforeThreadId === undefined ? {} : { beforeThreadId }),
+          ...(expectedSourceSectionId === undefined ? {} : { expectedSourceSectionId }),
+        });
+        await this.#writer.json(rpcEnvelope(request, { ...reply, id: request.id }));
       } catch (error) {
         await this.#writer.json(rpcError(request, -32090, errorMessage(error)));
-        return;
       }
+      return;
     }
-
     await this.#runSectionOperation(async () => {
-      const location = await this.#locateExternalThread(threadId);
-      if (location.kind === "error") {
-        await this.#writeResolutionError(request, location);
-        return;
-      }
-      const inactive = rpcError(
+      const ownerError = rpcError(
         request,
         -32078,
-        "An active, unpinned top-level Thread is required",
+        "Complete Thread section order is unavailable across owners",
       );
-      const movingExternal = location.kind === "external";
-      const placements = await this.#repository.listSectionPlacements();
-      let currentSectionId: string | null = null;
+      const readParams = { threadId, includeTurns: false };
+      let remote: JsonObject | null | undefined;
+      try {
+        remote = await shared?.route({ id: request.id, method: "thread/read", params: readParams });
+      } catch (error) {
+        this.#diagnose(error);
+        await this.#writer.json(ownerError);
+        return;
+      }
+      const location = remote ? undefined : await this.#locateExternalThread(threadId);
+      if (location && (await this.#writeResolutionError(request, location))) return;
+      const movingExternal = location?.kind === "external";
+      let placements: StoredSectionPlacementV1[] | undefined;
+      let destination: StoredThreadSection | undefined;
+      let currentSectionId: string | null;
       if (movingExternal) {
         const { record } = location;
+        placements = await this.#repository.listSectionPlacements();
+        const placement = placements.find((entry) => entry.hostThreadId === threadId);
+        currentSectionId = placement?.section.id ?? null;
         if (
           record.archived ||
           record.subagent !== undefined ||
           record.attachedToThreadId !== undefined ||
-          placements.some(
-            (entry) =>
-              entry.hostThreadId === threadId && entry.section.id === PINNED_THREAD_SECTION_ID,
-          )
+          currentSectionId === PINNED_THREAD_SECTION_ID
         ) {
-          await this.#writer.json(inactive);
+          await this.#writer.json(
+            rpcError(request, -32078, "An active, unpinned top-level Thread is required"),
+          );
           return;
         }
+        if (placement || sectionId !== null) {
+          const definitions = await this.#readSectionDefinitions();
+          if (placement && this.#sectionDefinitions.project([placement], definitions).length === 0)
+            currentSectionId = null;
+          if (sectionId !== null) {
+            destination = definitions.get(sectionId);
+            if (!destination) {
+              await this.#writer.json(rpcError(request, -32602, "Thread section does not exist"));
+              return;
+            }
+          }
+        }
       } else {
-        const current = await this.#requestOfficial("thread/read", {
-          threadId,
-          includeTurns: false,
-        });
-        const thread = isRecord(current.result) ? current.result.thread : undefined;
-        currentSectionId =
-          isRecord(thread) && isRecord(thread.section) && typeof thread.section.id === "string"
-            ? thread.section.id
-            : null;
+        const current = remote ?? (await this.#requestOfficial("thread/read", readParams));
+        const thread = (current.result as JsonObject | undefined)?.thread;
         if (
           !isRecord(thread) ||
           thread.id !== threadId ||
           thread.archived === true ||
           typeof thread.parentThreadId === "string" ||
-          currentSectionId === PINNED_THREAD_SECTION_ID
+          (isRecord(thread.section) && thread.section.id === PINNED_THREAD_SECTION_ID)
         ) {
-          await this.#writer.json(inactive);
+          await this.#writer.json(
+            remote
+              ? ownerError
+              : rpcError(request, -32078, "An active, unpinned Codex Thread is required"),
+          );
           return;
         }
-      }
-      const definitions = sectionId === null ? undefined : await this.#readSectionDefinitions();
-      const destination = sectionId === null ? null : definitions?.get(sectionId);
-      if (definitions) this.#sectionDefinitions.replace(definitions);
-      const projected = this.#sectionDefinitions.project(placements);
-      if (movingExternal)
         currentSectionId =
-          projected.find((entry) => entry.hostThreadId === threadId)?.section.id ?? null;
-      if (destination === undefined) {
-        await this.#writer.json(rpcError(request, -32602, "Thread section does not exist"));
+          isRecord(thread.section) && typeof thread.section.id === "string"
+            ? thread.section.id
+            : null;
+      }
+      const pending =
+        currentSectionId === sectionId && !remote && !movingExternal
+          ? this.#pendingSectionMoves.get(threadId)
+          : undefined;
+      const recovery =
+        pending?.sectionId === sectionId &&
+        (beforeThreadId === undefined || pending.beforeThreadId === beforeThreadId) &&
+        (expectedSourceSectionId === undefined ||
+          pending.sourceSectionId === expectedSourceSectionId)
+          ? pending
+          : undefined;
+      if (
+        !recovery &&
+        expectedSourceSectionId !== undefined &&
+        expectedSourceSectionId !== currentSectionId
+      ) {
+        await this.#writer.json(
+          rpcError(request, -32078, "Thread no longer belongs to its drag source section"),
+        );
         return;
       }
-      if (currentSectionId === sectionId) {
+      if (
+        !recovery &&
+        currentSectionId === sectionId &&
+        (beforeThreadId === undefined || sectionId === null)
+      ) {
         await this.#writer.json(rpcEnvelope(request, { result: {} }));
         return;
       }
-      const orders = new Map<string, string[]>();
-      for (const id of [currentSectionId, sectionId]) {
-        if (id === null) continue;
-        orders.set(
-          id,
-          await sectionOrder({
-            sectionId: id,
-            placements: projected,
-            requestOfficial: (method, params) => this.#requestOfficial(method, params),
-          }),
-        );
+      if (remote) {
+        await this.#writer.json(ownerError);
+        return;
       }
-      const externalIds = new Set<string>(projected.map((entry) => entry.hostThreadId));
-      const plan = planSectionMove({
-        move: { threadId, sectionId, beforeThreadId: null },
-        movingExternal,
-        currentSectionId,
-        destination,
-        orders,
-        placements,
-        isExternal: (id) => externalIds.has(id),
-        now: new Date(),
-      });
-      if (!movingExternal) {
-        const reply = await this.#requestOfficial("thread/section/move", {
-          threadId,
-          sectionId,
-          beforeThreadId: plan.officialBeforeThreadId,
-        });
-        if (isRecord(reply.error)) {
-          await this.#writer.json(rpcEnvelope(request, { ...reply, id: request.id }));
+      if (shared) {
+        try {
+          const foreign = await shared.placements(true);
+          if (
+            foreign.some(
+              ({ section, hostThreadId }) =>
+                section.id === (recovery?.sourceSectionId ?? currentSectionId) ||
+                section.id === sectionId ||
+                hostThreadId === beforeThreadId ||
+                hostThreadId === threadId,
+            ) ||
+            (typeof beforeThreadId === "string" &&
+              (shared.knowsTreeOwner(beforeThreadId) ||
+                (await shared.ownership([beforeThreadId])).has(beforeThreadId)))
+          ) {
+            await this.#writer.json(ownerError);
+            return;
+          }
+        } catch (error) {
+          this.#diagnose(error);
+          await this.#writer.json(ownerError);
           return;
         }
       }
-      try {
-        await this.#repository.replaceSectionPlacements(plan.placements);
-        if (movingExternal && destination)
-          this.#sectionDefinitions.confirm(destination.id, destination);
-      } catch (error) {
-        if (movingExternal) throw error;
-        this.#diagnose(error);
+      if (recovery) {
+        await this.#finishPartialSectionMove(
+          request,
+          threadId,
+          recovery.recover,
+          recovery.nativeConfirmed,
+        );
+        return;
       }
-      this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
-      await this.#publishSectionsChanged();
-      await this.#writer.json(rpcEnvelope(request, { result: {} }));
+      if (!movingExternal && sectionId !== null) {
+        destination = (await this.#readSectionDefinitions()).get(sectionId);
+        if (!destination) {
+          await this.#writer.json(rpcError(request, -32602, "Thread section does not exist"));
+          return;
+        }
+      }
+      placements ??= await this.#repository.listSectionPlacements();
+      await this.#moveThreadSection(
+        request,
+        { threadId, sectionId, beforeThreadId: beforeThreadId ?? null },
+        { currentSectionId, placements, movingExternal, ...(destination ? { destination } : {}) },
+      );
     });
   }
 
   async #moveThreadSection(
     request: JsonRpcRequest,
     move: DecodedThreadSectionMoveRequest,
+    custom?: {
+      currentSectionId: string | null;
+      placements: StoredSectionPlacementV1[];
+      movingExternal: boolean;
+      destination?: StoredThreadSection;
+    },
   ): Promise<void> {
     try {
-      const location = await this.#locateExternalThread(move.threadId);
-      if (await this.#writeResolutionError(request, location)) return;
+      let movingExternal = custom?.movingExternal;
+      if (movingExternal === undefined) {
+        const location = await this.#locateExternalThread(move.threadId);
+        if (await this.#writeResolutionError(request, location)) return;
+        movingExternal = location.kind === "external";
+      }
       const [records, placements] = await Promise.all([
-        this.#repository.list(),
-        this.#projectSectionPlacements(),
+        this.#repository.listSummaries(),
+        custom?.placements ?? this.#repository.listSectionPlacements(),
       ]);
       const outcome = await moveThreadSection({
         move,
-        movingExternal: location.kind === "external",
+        ...(custom ? { custom } : {}),
+        movingExternal,
         externalThreadIds: new Set(records.map((record) => record.hostThreadId)),
         placements,
         requestOfficial: (method, params) => this.#requestOfficial(method, params),
         savePlacements: async (next) => {
           await this.#repository.replaceSectionPlacements(next);
-          if (location.kind === "external") {
+          if (movingExternal && move.sectionId !== null) {
             const saved = next.find(({ hostThreadId }) => hostThreadId === move.threadId);
             if (saved) this.#sectionDefinitions.confirm(saved.section.id, saved.section);
           }
@@ -4604,28 +4781,88 @@ export class AppServerHost {
         this.#diagnose(outcome.persistError);
       if (outcome.kind === "forward") {
         // Keep the serial section boundary until native persistence is confirmed.
-        const response = await this.#requestOfficial(request.method, requestObject(request));
+        let response: JsonObject;
+        try {
+          response = await this.#requestOfficial(request.method, requestObject(request));
+        } catch (error) {
+          this.#diagnose(error);
+          await this.#finishPartialSectionMove(request, move.threadId, outcome.confirm, false);
+          return;
+        }
         await this.#writer.json(rpcEnvelope(request, { ...response, id: request.id }));
         if (response.error) return;
+        this.#pendingSectionMoves.delete(move.threadId);
       } else if (outcome.kind === "error") {
         await this.#writer.json(rpcEnvelope(request, { error: outcome.error }));
         return;
-      } else await this.#writer.json(rpcEnvelope(request, { result: {} }));
-      this.clientEvents.changed(move.threadId, "codexhost/thread/tree/changed");
-      await this.#publishSectionsChanged();
+      } else if (outcome.kind === "unchanged") {
+        await this.#writer.json(rpcEnvelope(request, { result: {} }));
+        return;
+      } else if (outcome.kind === "needs-readback") {
+        this.#diagnose(outcome.cause);
+        this.#pendingSectionMoves.set(move.threadId, {
+          sectionId: move.sectionId,
+          sourceSectionId: custom?.currentSectionId,
+          beforeThreadId: move.beforeThreadId,
+          recover: outcome.recover,
+          nativeConfirmed: outcome.nativeConfirmed,
+        });
+        await this.#finishPartialSectionMove(
+          request,
+          move.threadId,
+          outcome.recover,
+          outcome.nativeConfirmed,
+        );
+        return;
+      } else {
+        this.#pendingSectionMoves.delete(move.threadId);
+        if (custom) await this.#publishSectionsChanged();
+        await this.#writer.json(rpcEnvelope(request, { result: {} }));
+      }
+      if (!custom) {
+        this.clientEvents.changed(move.threadId, "codexhost/thread/tree/changed");
+        await this.#publishSectionsChanged();
+      }
     } catch (error) {
       await this.#writer.json(rpcError(request, -32081, "Thread section could not be moved"));
       this.#diagnose(error);
     }
   }
 
+  async #finishPartialSectionMove(
+    request: JsonRpcRequest,
+    threadId: string,
+    recover: (
+      loadPlacements: () => Promise<readonly StoredSectionPlacementV1[]>,
+    ) => Promise<boolean>,
+    nativeConfirmed: boolean,
+  ): Promise<void> {
+    const recovered = await recover(() => this.#repository.listSectionPlacements()).catch(
+      (error: unknown) => {
+        this.#diagnose(error);
+        return false;
+      },
+    );
+    if (recovered) this.#pendingSectionMoves.delete(threadId);
+    await this.#publishSectionsChanged();
+    await this.#writer.json(
+      recovered
+        ? rpcEnvelope(request, { result: {} })
+        : rpcError(
+            request,
+            -32081,
+            nativeConfirmed
+              ? "Native Thread moved, but external section order could not be saved; refresh before retrying"
+              : "Native Thread move outcome is unknown; refresh before retrying",
+          ),
+    );
+  }
+
   async #externalSectionFields(threadId: string) {
     const placement = (await this.#repository.listSectionPlacements()).find(
       (entry) => entry.hostThreadId === threadId,
     );
-    return threadSectionFields(
-      placement ? this.#sectionDefinitions.project([placement])[0] : undefined,
-    );
+    return threadSectionFields(placement && this.#sectionDefinitions.project([placement])[0]);
   }
 
   /** Cached External Thread projections predate section moves; responses read the placement. */
@@ -5316,14 +5553,17 @@ export class AppServerHost {
     );
   }
 
-  async #listThreadOwnership(request: JsonRpcRequest): Promise<void> {
+  async #listThreadOwnership(request: JsonRpcRequest, requireComplete = false): Promise<void> {
     const params = threadOwnershipListParamsSchema.safeParse(request.params);
     if (!params.success) {
       await this.#writer.json(rpcError(request, -32602, "Invalid Thread ownership-list params"));
       return;
     }
     try {
-      const shared = await this.#options.sharedThreads?.ownership(params.data.threadIds);
+      const shared = await this.#options.sharedThreads?.ownership(
+        params.data.threadIds,
+        requireComplete,
+      );
       const threads = await Promise.all(
         params.data.threadIds.map(async (threadId) => {
           const sharedHarness = shared?.get(threadId);

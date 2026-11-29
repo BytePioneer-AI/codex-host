@@ -138,7 +138,8 @@ it("routes /goal only for supported local Codex Threads and keeps other Harness 
 function setupSectionRpc(t: TestContext, host: FakeChHost) {
   const root = mkdtempSync(join(tmpdir(), "ch-section-rpc-"));
   const workspaces = new Workspaces(new DataDir(root), root);
-  const sessions = new ChSessions(host, workspaces, new EventHub(root));
+  const events = new EventHub(root);
+  const sessions = new ChSessions(host, workspaces, events);
   t.after(async () => {
     await sessions.close();
     rmSync(root, { recursive: true, force: true });
@@ -155,11 +156,32 @@ function setupSectionRpc(t: TestContext, host: FakeChHost) {
   workspaces.register(rpc, streams);
   sessions.register(rpc, streams);
   return {
+    rpc,
     root,
     workspaces,
-    list: () => rpc.dispatch("session/list", { args: {} }),
+    list: (args: Record<string, unknown> = {}) => rpc.dispatch("session/list", { args }),
     mutate: (op: "create" | "update" | "delete", request: object) =>
       rpc.dispatch(`workspace/${op}ThreadSection`, { args: { request } }),
+    move: (request: object) =>
+      rpc.dispatch("workspace/moveSessionToSection", { args: { request } }),
+    subscribeAdded(onAdded: (sessionId: string) => void) {
+      return events.handler(
+        {},
+        {
+          id: "events",
+          closed: false,
+          push: (value) => {
+            const frame = value as { event?: string; args: [{ sessionId: string }] };
+            if (frame.event === "api-session/added") onAdded(frame.args[0].sessionId);
+          },
+          end: () => {},
+          fail: (code, message) => {
+            throw new Error(`${code} ${message}`);
+          },
+          onClose: (close) => t.after(close),
+        },
+      );
+    },
     async subscribe(args: Record<string, unknown>, onSections?: (sections: unknown) => void) {
       assert.ok(follow);
       type Sections = { threadSections: unknown; [THREAD_SECTION_CAPABILITY]?: true };
@@ -183,7 +205,7 @@ function setupSectionRpc(t: TestContext, host: FakeChHost) {
       assert.ok(first?.type === "baseline");
       return {
         baseline: first.value,
-        updates: () => frames.filter(({ type }) => type === "threadSections"),
+        updates: () => frames.filter((frame) => frame.type === "threadSections"),
       };
     },
   };
@@ -199,7 +221,7 @@ it("advertises section capability for an empty list only when both ends opt in",
   const request = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method !== "codexhost/thread/sections/list") return request<T>(method, params);
-    assert.deepEqual(params, sectionFollowArgs);
+    assert.deepEqual(params, { ...sectionFollowArgs, requireComplete: true });
     return { sections, ...(supportsSections ? sectionFollowArgs : {}) } as T;
   };
   assert.ok((await list()).ok);
@@ -263,7 +285,7 @@ it("projects confirmed section writes to capable and legacy Workspace followers"
   const writes: Array<{ method: string; params: Record<string, unknown> }> = [];
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === "codexhost/thread/sections/list") {
-      assert.deepEqual(params, sectionFollowArgs);
+      assert.deepEqual(params, { ...sectionFollowArgs, requireComplete: true });
       return { sections, ...sectionFollowArgs } as T;
     }
     if (method === CLIENT_THREAD_SECTION_MUTATIONS.create.method) {
@@ -507,6 +529,18 @@ it("retries a shared sections change after a catalog read and preserves the proj
   t.mock.timers.tick(1000);
   assert.deepEqual(await published.promise, [{ id: "shared", name, threadIds: [] }]);
   assert.equal(reads, 3);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> =>
+    method === "codexhost/thread/sections/list"
+      ? ({
+          ...sectionFollowArgs,
+          complete: false,
+          sections: [{ id: "native-only", name: "Native only", threads: [] }],
+        } as T)
+      : request<T>(method, params);
+  assert.ok((await list()).ok);
+  assert.deepEqual((await subscribe(sectionFollowArgs)).baseline.threadSections, [
+    { id: "shared", name, threadIds: [] },
+  ]);
 });
 
 it("stops advertising section support without retrying unsupported section reads", async (t) => {
@@ -743,7 +777,8 @@ it("propagates native section membership and summaries to browsers that did not 
   const later = host.add("native-found-by-section", root);
   const pageMember = host.add("native-found-by-page", root);
   const pageOrdinary = host.add("native-page-ordinary", root);
-  for (const row of [ordinary, older, later, pageMember, pageOrdinary])
+  const discoveredDuringMove = host.add("native-discovered-during-move", root);
+  for (const row of [ordinary, older, later, pageMember, pageOrdinary, discoveredDuringMove])
     row.modelProvider = "openai";
   const external = host.add("external-member", join(root, "external-project"));
   const missingExternal = { ...external, id: "external-outside-catalog" };
@@ -757,9 +792,15 @@ it("propagates native section membership and summaries to browsers that did not 
       } as T;
     if (method === "codexhost/thread/sections/move") {
       const target = params.sectionId;
+      if (params.threadId === pageOrdinary.id) {
+        members.push(pageOrdinary);
+        return {} as T;
+      }
       assert.deepEqual(params, { threadId: external.id, sectionId: target });
-      if (target === null) members.splice(members.indexOf(external), 1);
-      else if (target === "research") members.push(external);
+      if (target === null) {
+        members.splice(members.indexOf(external), 1);
+        members.push({ ...discoveredDuringMove, archived: false });
+      } else if (target === "research") members.push(external);
       else assert.fail("Unexpected section target");
       return {} as T;
     }
@@ -797,14 +838,21 @@ it("propagates native section membership and summaries to browsers that did not 
   sessions.register(rpc, streams);
   assert.ok(follow);
   const closeHandlers: Array<() => void> = [];
-  const subscribe = async (id: string, handler: StreamHandler) => {
+  const subscribe = async (
+    id: string,
+    handler: StreamHandler,
+    onFrame?: (frame: unknown) => void,
+  ) => {
     const frames: unknown[] = [];
     await handler(
       {},
       {
         id,
         closed: false,
-        push: (frame) => frames.push(frame),
+        push: (frame) => {
+          frames.push(frame);
+          onFrame?.(frame);
+        },
         end: () => {},
         fail: (code, message) => {
           throw new Error(`${code} ${message}`);
@@ -832,12 +880,20 @@ it("propagates native section membership and summaries to browsers that did not 
     await subscribe("A/workspace", follow);
     const firstA = await list();
     const eventsB = await subscribe("B/events", events.handler);
-    const workspaceB = await subscribe("B/workspace", follow);
     const isSectionUpdate = (frame: unknown) =>
       frame !== null &&
       typeof frame === "object" &&
       "type" in frame &&
       frame.type === "threadSections";
+    const addedB = () =>
+      (eventsB as Array<{ type: string; event: string; args: [{ sessionId: string }] }>)
+        .filter((frame) => frame.type === "emit" && frame.event === "api-session/added")
+        .map((frame) => frame.args[0].sessionId)
+        .sort();
+    const addedBeforeSection: string[][] = [];
+    const workspaceB = await subscribe("B/workspace", follow, (frame) => {
+      if (isSectionUpdate(frame)) addedBeforeSection.push(addedB());
+    });
     const firstB = await list();
     assert.deepEqual(firstA.ids, [ordinary.id, older.id, external.id].sort());
     assert.deepEqual(firstB, firstA);
@@ -853,12 +909,12 @@ it("propagates native section membership and summaries to browsers that did not 
       sectionFrame(older.id, external.id, pageMember.id, later.id),
     ]);
 
-    const addedB = () =>
-      (eventsB as Array<{ type: string; event: string; args: [{ sessionId: string }] }>)
-        .filter((frame) => frame.type === "emit" && frame.event === "api-session/added")
-        .map((frame) => frame.args[0].sessionId)
-        .sort();
     const duringContinuation = addedB();
+    eventsB.length = 0;
+    pageOrdinary.updatedAt += 1;
+    const continuedAgain = await list({ cursor: firstA.cursor });
+    assert.ok(continuedAgain.ids.includes(pageOrdinary.id));
+    assert.deepEqual(addedB(), [], "updates to a request-local row must also stay request-local");
     eventsB.length = 0;
     // Another first-page read includes the section members in its RPC response, but B does not call it.
     const refreshedA = await list();
@@ -878,16 +934,370 @@ it("propagates native section membership and summaries to browsers that did not 
       rpc.dispatch("workspace/moveSessionToSection", {
         args: { request: { sessionId: external.id, sectionId } },
       });
+    eventsB.length = 0;
     assert.deepEqual(await move(null), { ok: true, value: { sectionId: null } });
+    assert.deepEqual(addedB(), [discoveredDuringMove.id]);
     assert.deepEqual(await move("research"), { ok: true, value: { sectionId: "research" } });
     assert.deepEqual(workspaceB.filter(isSectionUpdate).slice(-2), [
-      sectionFrame(older.id, pageMember.id, later.id),
-      sectionFrame(older.id, pageMember.id, later.id, external.id),
+      sectionFrame(older.id, pageMember.id, later.id, discoveredDuringMove.id),
+      sectionFrame(older.id, pageMember.id, later.id, discoveredDuringMove.id, external.id),
     ]);
     assert.deepEqual(workspaces.ownerOf(external.id), project);
+    eventsB.length = 0;
+    assert.ok(
+      (
+        await rpc.dispatch("workspace/moveSessionToSection", {
+          args: { request: { sessionId: pageOrdinary.id, sectionId: "research" } },
+        })
+      ).ok,
+    );
+    assert.deepEqual(addedB(), [pageOrdinary.id]);
+    assert.deepEqual(
+      addedBeforeSection.at(-1),
+      [pageOrdinary.id],
+      "B must receive the private continuation summary before the section frame that references it",
+    );
+    assert.deepEqual(
+      workspaceB.filter(isSectionUpdate).at(-1),
+      sectionFrame(
+        older.id,
+        pageMember.id,
+        later.id,
+        discoveredDuringMove.id,
+        external.id,
+        pageOrdinary.id,
+      ),
+    );
   } finally {
     for (const handler of closeHandlers) handler();
   }
+});
+
+it("publishes a slid-out head row when a new browser first sees it in a section", async (t) => {
+  const host = nativeCodex(new FakeChHost());
+  const { root, list, move, subscribe, subscribeAdded } = setupSectionRpc(t, host);
+  const formerHead = host.add("native-former-head", root);
+  const head = host.add("native-current-head", root);
+  const retained = host.add("native-retained-section-member", root);
+  const deferred = host.add("native-deferred-section-member", root);
+  const continuationOnly = host.add("native-continuation-only", root);
+  const archived = host.add("native-archived", root);
+  const archivedViewOnly = host.add("native-archive-view-only", root);
+  for (const row of [
+    formerHead,
+    head,
+    retained,
+    deferred,
+    continuationOnly,
+    archived,
+    archivedViewOnly,
+  ])
+    row.modelProvider = "openai";
+  host.projectSnapshot.nativeProjects = true;
+  const section = { id: "research", name: "Research" };
+  let headRows = [formerHead];
+  let sectionRows = [retained];
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/sections/move") {
+      assert.deepEqual(params, { threadId: formerHead.id, sectionId: section.id });
+      sectionRows = [retained, formerHead, deferred, archivedViewOnly, continuationOnly];
+      return {} as T;
+    }
+    if (method === "codexhost/thread/sections/list")
+      return { ...sectionFollowArgs, sections: [{ ...section, threads: sectionRows }] } as T;
+    if (method === "codexhost/thread/catalog/read") {
+      const includeArchived = params.includeArchived === true;
+      const rows = includeArchived
+        ? [...headRows, archived, archivedViewOnly]
+        : params.officialCursor
+          ? [formerHead, continuationOnly]
+          : headRows;
+      return {
+        threads: rows.map((row) => ({ ...row, turns: [] })),
+        ownership: rows.map((row) => host.threadOwnership(row.id)),
+        officialCursor: { live: "next" },
+        archivedThreadIds: includeArchived ? [archived.id] : [],
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+  const listIds = async (args?: Record<string, unknown>) => {
+    const result = await list(args);
+    assert.ok(result.ok);
+    const value = result.value as {
+      items: Array<{ sessionId: string }>;
+      nextCursor: string | null;
+    };
+    return { ids: value.items.map(({ sessionId }) => sessionId).sort(), cursor: value.nextCursor };
+  };
+  assert.deepEqual((await listIds()).ids, [formerHead.id, retained.id].sort());
+
+  headRows = [head];
+  sectionRows = [deferred];
+  delete host.projectSnapshot.nativeProjects;
+  const refreshedA = await listIds();
+  assert.deepEqual(refreshedA.ids, [head.id, retained.id].sort());
+  assert.ok(refreshedA.cursor);
+
+  const received: string[] = [];
+  await subscribeAdded((id) => received.push(id));
+  const browser = await subscribe(sectionFollowArgs, () => received.push("section"));
+  assert.deepEqual(browser.baseline.threadSections, [{ ...section, threadIds: [retained.id] }]);
+  const firstB = await listIds();
+  assert.deepEqual(firstB.ids, [head.id, retained.id].sort());
+  assert.deepEqual(received, []);
+
+  // A's private reads may cache these rows, but B hasn't paginated.
+  formerHead.updatedAt += 1;
+  assert.deepEqual(
+    (await listIds({ includeArchived: true })).ids,
+    [head.id, retained.id, archived.id, archivedViewOnly.id].sort(),
+  );
+  assert.deepEqual(
+    (await listIds({ cursor: refreshedA.cursor })).ids,
+    [formerHead.id, continuationOnly.id].sort(),
+  );
+  assert.deepEqual(received, []);
+
+  host.projectSnapshot.nativeProjects = true;
+  assert.deepEqual(await move({ sessionId: formerHead.id, sectionId: section.id }), {
+    ok: true,
+    value: { sectionId: section.id },
+  });
+  assert.equal(received.pop(), "section");
+  assert.deepEqual(
+    received.sort(),
+    [formerHead.id, deferred.id, archivedViewOnly.id, continuationOnly.id].sort(),
+  );
+  assert.deepEqual(
+    browser.updates().map(({ threadSections }) => threadSections),
+    [
+      [
+        {
+          ...section,
+          threadIds: [
+            retained.id,
+            formerHead.id,
+            deferred.id,
+            archivedViewOnly.id,
+            continuationOnly.id,
+          ],
+        },
+      ],
+    ],
+  );
+});
+
+it("rereads section placement after an archive notification invalidates the held move snapshot", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const host = nativeCodex(new FakeChChannel());
+  host.online = false;
+  const { root, list, move, subscribe, subscribeAdded, workspaces } = setupSectionRpc(t, host);
+  host.online = true;
+  for (const listener of host.listeners) listener({ type: "connection", online: true });
+  const first = host.add("native-first", root);
+  const last = host.add("native-last", root);
+  first.modelProvider = last.modelProvider = "openai";
+  const section = { id: "research", name: "Research" };
+  let members = [first, last];
+  let sectionReads = 0;
+  const pendingSections = Promise.withResolvers<undefined>();
+  const releaseSections = Promise.withResolvers<undefined>();
+  const pendingSummary = Promise.withResolvers<undefined>();
+  const releaseSummary = Promise.withResolvers<undefined>();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/sections/move") {
+      members = [last, first];
+      return {} as T;
+    }
+    if (method === "codexhost/thread/sections/list") {
+      const snapshot = {
+        ...sectionFollowArgs,
+        sections: [{ ...section, threads: members.map((row) => ({ ...row, archived: false })) }],
+      };
+      if (++sectionReads === 2) {
+        pendingSections.resolve(undefined);
+        await releaseSections.promise;
+      }
+      return snapshot as T;
+    }
+    if (method === "codexhost/harness/plugins/list") {
+      pendingSummary.resolve(undefined);
+      await releaseSummary.promise;
+    }
+    return request<T>(method, params);
+  };
+  assert.ok((await list()).ok);
+  const browser = await subscribe(sectionFollowArgs);
+  const added: string[] = [];
+  await subscribeAdded((id) => added.push(id));
+  const moving = move({ sessionId: last.id, sectionId: section.id, beforeSessionId: first.id });
+  await pendingSections.promise;
+  host.archivedIds.add(first.id);
+  host.changed(first.id, "thread/archived");
+  const external = host.add("external-discovered-in-fallback", root);
+  members = [last, external];
+  releaseSections.resolve(undefined);
+
+  assert.equal(
+    await Promise.race([pendingSummary.promise.then(() => "summary"), moving.then(() => "moved")]),
+    "summary",
+    "the stale move snapshot must not be reused for the full refresh",
+  );
+  host.archivedIds.add(external.id);
+  host.changed(external.id, "thread/archived");
+  releaseSummary.resolve(undefined);
+  assert.deepEqual(await moving, { ok: true, value: { sectionId: section.id } });
+  assert.equal(sectionReads, 3);
+  assert.ok(workspaces.isArchived(first.id));
+  assert.ok(workspaces.isArchived(external.id));
+  assert.deepEqual(added, []);
+  assert.deepEqual(browser.updates(), [
+    {
+      type: "threadSections",
+      ...sectionFollowArgs,
+      threadSections: [{ ...section, threadIds: [last.id] }],
+    },
+  ]);
+});
+
+it("preserves omitted, null and precise section anchors and surfaces Host owner rejection", async (t) => {
+  const host = new FakeChHost();
+  const { root, workspaces, rpc, list, move, subscribe } = setupSectionRpc(t, host);
+  const first = host.add("first", root);
+  const last = host.add("last", root);
+  const outsider = host.add("outsider", root);
+  const members = [first, last];
+  host.projectSnapshot.sectionProjects = { research: ["project-first"] };
+  const request = host.request.bind(host);
+  const submitted: unknown[] = [];
+  const moveReadCalls: string[] = [];
+  const projects = host.projects.bind(host);
+  host.projects = () => {
+    moveReadCalls.push("projects");
+    return projects();
+  };
+  const pins = host.pins.bind(host);
+  host.pins = (change) => {
+    moveReadCalls.push("pins");
+    return pins(change);
+  };
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    moveReadCalls.push(method);
+    if (method === "codexhost/thread/sections/list")
+      return {
+        ...sectionFollowArgs,
+        sections: [{ id: "research", name: "Research", threads: members }],
+      } as T;
+    if (method !== "codexhost/thread/sections/move") return request<T>(method, params);
+    submitted.push(params);
+    if (params.expectedSourceSectionId !== undefined)
+      throw new RpcError("host/rejected", "Thread no longer belongs to its drag source section", {
+        hostCode: -32078,
+      });
+    switch (params.beforeThreadId) {
+      case undefined:
+        break;
+      case null:
+        members.splice(0, 2, last, first);
+        break;
+      case last.id:
+        members.splice(0, 2, first, last);
+        break;
+      default:
+        throw new RpcError(
+          "host/rejected",
+          "Complete Thread section order is unavailable across owners",
+          {
+            hostCode: -32078,
+          },
+        );
+    }
+    return {} as T;
+  };
+  assert.ok((await list()).ok);
+  const follower = await subscribe({});
+  const capable = await subscribe(sectionFollowArgs);
+  const workspaceId = workspaces.byPath(root)?.workspaceId;
+  assert.ok(workspaceId);
+  const sectionFrame = (threadIds: string[]) => ({
+    type: "threadSections",
+    threadSections: [{ id: "research", name: "Research", threadIds, workspaceIds: [workspaceId] }],
+  });
+  const toResearch = { sessionId: first.id, sectionId: "research" };
+  assert.deepEqual(await move(toResearch), { ok: true, value: { sectionId: "research" } });
+  assert.deepEqual(follower.updates(), []);
+  moveReadCalls.length = 0;
+  assert.ok((await move({ ...toResearch, beforeSessionId: null })).ok);
+  assert.deepEqual(moveReadCalls, [
+    "codexhost/thread/sections/move",
+    "codexhost/thread/sections/list",
+  ]);
+  assert.ok((await move({ ...toResearch, beforeSessionId: last.id })).ok);
+  const rejected = await move({ ...toResearch, beforeSessionId: outsider.id });
+  assert.ok(!rejected.ok);
+  assert.equal(rejected.error.code, "host/rejected");
+  assert.match(rejected.error.message, /across owners/);
+  for (const invalid of [
+    { ...toResearch, beforeSessionId: first.id },
+    { ...toResearch, beforeSessionId: 1 },
+    { ...toResearch, sectionId: null, beforeSessionId: last.id },
+  ]) {
+    const result = await move(invalid);
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, "workspace/section-invalid");
+  }
+  assert.deepEqual(submitted, [
+    { threadId: first.id, sectionId: "research" },
+    { threadId: first.id, sectionId: "research", beforeThreadId: null },
+    { threadId: first.id, sectionId: "research", beforeThreadId: last.id },
+    { threadId: first.id, sectionId: "research", beforeThreadId: outsider.id },
+  ]);
+  const updates = [sectionFrame([last.id, first.id]), sectionFrame([first.id, last.id])];
+  assert.deepEqual(follower.updates(), updates);
+  assert.deepEqual(
+    capable.updates(),
+    updates.map((frame) => ({ ...frame, ...sectionFollowArgs })),
+  );
+  assert.ok((await rpc.dispatch("workspace/delete", { args: { request: { workspaceId } } })).ok);
+  assert.ok((await move({ ...toResearch, beforeSessionId: null })).ok);
+  const afterDelete = [{ id: "research", name: "Research", threadIds: [last.id, first.id] }];
+  assert.deepEqual(follower.updates().at(-1)?.threadSections, afterDelete);
+  assert.deepEqual((await subscribe(sectionFollowArgs)).baseline.threadSections, afterDelete);
+
+  const recreated = await rpc.dispatch("workspace/create", { args: { request: { path: root } } });
+  assert.ok(recreated.ok);
+  const newWorkspaceId = workspaces.byPath(root)?.workspaceId;
+  assert.ok(newWorkspaceId);
+  assert.notEqual(newWorkspaceId, workspaceId);
+  assert.ok((await move({ ...toResearch, beforeSessionId: last.id })).ok);
+  const afterRecreate = [
+    {
+      id: "research",
+      name: "Research",
+      threadIds: [first.id, last.id],
+      workspaceIds: [newWorkspaceId],
+    },
+  ];
+  assert.deepEqual(follower.updates().at(-1)?.threadSections, afterRecreate);
+  assert.deepEqual(capable.updates().at(-1)?.threadSections, afterRecreate);
+  assert.deepEqual((await subscribe(sectionFollowArgs)).baseline.threadSections, afterRecreate);
+
+  const staleDrop = await move({
+    sessionId: first.id,
+    sectionId: null,
+    expectedSourceSectionId: "previous-section",
+  });
+  assert.ok(!staleDrop.ok);
+  assert.match(staleDrop.error.message, /drag source section/);
+  assert.deepEqual(submitted.at(-1), {
+    threadId: first.id,
+    sectionId: null,
+    expectedSourceSectionId: "previous-section",
+  });
+  assert.deepEqual(capable.updates().at(-1)?.threadSections, afterRecreate);
 });
 
 it("places Desktop's section projects as their root Workspaces in Desktop order", async (t) => {

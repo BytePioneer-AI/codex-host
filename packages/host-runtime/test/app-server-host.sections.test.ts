@@ -1,7 +1,12 @@
 import type { JsonObject } from "@codexhost/protocol-core";
+import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
 import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
 import { SharedThreadOwner } from "../src/shared-thread-owner.js";
+import {
+  SHARED_THREAD_LIST_METHOD,
+  SHARED_THREAD_OWNERSHIP_METHOD,
+} from "../src/shared-thread-peer.js";
 
 import {
   closeFixture,
@@ -24,10 +29,13 @@ function serveOfficialSections(
     reject?: (method: string) => boolean;
     loseCreateReply?: (section: JsonObject) => void;
     deleteReply?: () => JsonObject;
+    loseMoveReply?: () => boolean;
     incompleteList?: () => boolean;
+    listIncludes?: (id: string) => boolean;
   } = {},
 ) {
   const moves: JsonObject[] = [];
+  const sectionReads: JsonObject[] = [];
   const mutations: Array<{ method: string; params: JsonObject }> = [];
   const sections = new Map(Object.entries(custom).map(([id, members]) => [id, [...members]]));
   const definitions = new Map<string, JsonObject>(
@@ -59,7 +67,11 @@ function serveOfficialSections(
         result = {
           data: [
             { id: PINNED, name: "Pinned", appearance: null },
-            ...(options.incompleteList?.() ? [] : definitions.values()),
+            ...(options.incompleteList?.()
+              ? []
+              : [...definitions]
+                  .filter(([id]) => options.listIncludes?.(id) !== false)
+                  .map(([, definition]) => definition)),
           ],
           nextCursor: options.incompleteList?.() ? "loop" : null,
         };
@@ -106,6 +118,7 @@ function serveOfficialSections(
       } else if (request.method === "thread/list" && params.sectionId === PINNED) {
         result = { data: pinned.map((id) => ({ id })), nextCursor: null, backwardsCursor: null };
       } else if (method === "thread/list") {
+        if (typeof params.sectionId === "string") sectionReads.push(params);
         result = {
           data: (sections.get(String(params.sectionId)) ?? []).map((id) => ({ id })),
           nextCursor: null,
@@ -126,6 +139,7 @@ function serveOfficialSections(
         };
       } else if (request.method === "thread/section/move") {
         moves.push(params);
+        if (options.loseMoveReply?.() === false) continue;
         const threadId = String(params.threadId);
         const index = pinned.indexOf(threadId);
         if (index >= 0) pinned.splice(index, 1);
@@ -138,14 +152,21 @@ function serveOfficialSections(
             id,
             members.filter((member) => member !== threadId),
           );
-        sections.get(String(params.sectionId))?.push(threadId);
+        const destination = sections.get(String(params.sectionId));
+        if (destination) {
+          const before = params.beforeThreadId;
+          const index =
+            typeof before === "string" ? destination.indexOf(before) : destination.length;
+          destination.splice(index, 0, threadId);
+        }
+        if (options.loseMoveReply) continue;
         result = {};
       }
       if (result === undefined) continue;
       reply({ result });
     }
   });
-  return { moves, mutations, deleteSection, definitionReads: () => definitionReads };
+  return { moves, mutations, sectionReads, deleteSection, definitionReads: () => definitionReads };
 }
 
 async function call(
@@ -658,7 +679,163 @@ describe("External Thread sections through AppServerHost", () => {
     }
   });
 
-  it("lists mixed custom sections without archived or pinned members", async () => {
+  it("falls back to native sections when a nested shared list fails and then disconnects", async () => {
+    const ended = Promise.withResolvers<undefined>();
+    let online = true;
+    let failList = false;
+    let failNativeDefinitions = false;
+    const downstream = {
+      request: async (method: string, params: JsonObject): Promise<JsonObject> => {
+        if (method === SHARED_THREAD_LIST_METHOD || method === "thread/list") {
+          if (failList) return { error: { code: -32082, message: "Nested Thread list failed" } };
+          return {
+            result: {
+              ...(method === SHARED_THREAD_LIST_METHOD ? { complete: true } : {}),
+              data: [],
+              nextCursor: null,
+            },
+          };
+        }
+        if (
+          method === SHARED_THREAD_OWNERSHIP_METHOD ||
+          method === "codexhost/thread/ownership/list"
+        ) {
+          const threadIds = params.threadIds as string[];
+          return {
+            result: { threads: threadIds.map((threadId) => ({ threadId, owner: "codex" })) },
+          };
+        }
+        if (method === "codexhost/shared-threads/placements") return { result: { placements: [] } };
+        return { result: {} };
+      },
+      respond: async () => undefined,
+      subscribe: () => () => undefined,
+      closed: ended.promise,
+      close: () => {
+        online = false;
+        ended.resolve(undefined);
+      },
+    };
+    const middle = createFixture({
+      externalOnly: true,
+      sharedThreads: new SharedThreadBridge({
+        connect: async () => (online ? downstream : null),
+        delegateCreates: false,
+        diagnose: () => undefined,
+      }),
+    });
+    const owner = new SharedThreadOwner();
+    middle.desktopOutput.pipe(owner.output, { end: false });
+    owner.input.pipe(middle.desktopInput, { end: false });
+    const viewer = createFixture({
+      sharedThreads: new SharedThreadBridge({
+        connect: async () => owner.connect(),
+        delegateCreates: false,
+        diagnose: () => undefined,
+      }),
+    });
+    serveOfficialSections(middle, [], { Research: [], Review: [] });
+    const native = serveOfficialSections(
+      viewer,
+      [],
+      { Research: ["official-2", "official-1"], Review: [] },
+      { incompleteList: () => failNativeDefinitions },
+    );
+    const placement = (threadId: string, sectionId: string) => ({
+      hostThreadId: hostThreadIdSchema.parse(threadId),
+      section: { id: sectionId, name: sectionId, appearance: null },
+      enteredAt: new Date().toISOString(),
+      beforeThreadId: null,
+    });
+    try {
+      await vi.waitFor(() => middle.mappingStore.listSectionPlacements());
+      const boot = await sectionRpc(middle, "list", {});
+      expect(boot, middle.diagnosticOutput.read()?.toString()).toHaveProperty("result");
+      const shared = await startPiThread(middle);
+      const local = await startPiThread(viewer);
+      const sharedPlacements = [placement(shared, "Research")];
+      const localPlacements = [placement(local, "Review")];
+      await middle.mappingStore.replaceSectionPlacements(sharedPlacements);
+      await viewer.mappingStore.replaceSectionPlacements(localPlacements);
+      const list = (params: JsonObject = {}) => sectionRpc(viewer, "list", params);
+      const complete = { requireComplete: true };
+      const full = await list(complete);
+      expect(full).toMatchObject({
+        result: {
+          sections: [
+            {
+              id: "Research",
+              threads: [{ id: "official-2" }, { id: "official-1" }, { id: shared }],
+            },
+            { id: "Review", threads: [{ id: local }] },
+          ],
+        },
+      });
+      expect(full).not.toHaveProperty("result.complete");
+      await expect(list()).resolves.toEqual(full);
+
+      failList = true;
+      await expect(call(viewer, 240, "thread/list", {})).resolves.toMatchObject({
+        result: {
+          data: expect.arrayContaining([
+            expect.objectContaining({ id: shared }),
+            expect.objectContaining({ id: local }),
+          ]),
+        },
+      });
+      const incomplete = {
+        result: {
+          sections: [
+            {
+              id: "Research",
+              name: "Research",
+              threads: [{ id: "official-2" }, { id: "official-1" }],
+            },
+            { id: "Review", name: "Review", threads: [] },
+          ],
+        },
+      };
+      const capable = { threadSectionsV1: true };
+      const incompleteCapable = {
+        result: {
+          threadSectionsV1: true,
+          complete: false,
+          sections: incomplete.result.sections.map((section) => ({ ...section, appearance: null })),
+        },
+      };
+      await expect(list()).resolves.toEqual(incomplete);
+      await expect(list(capable)).resolves.toEqual(incompleteCapable);
+      await expect(list(complete)).resolves.toMatchObject({ error: { code: -32081 } });
+
+      downstream.close();
+      await downstream.closed;
+      await expect(list()).resolves.toEqual(incomplete);
+      await expect(list(capable)).resolves.toEqual(incompleteCapable);
+      await expect(list(complete)).resolves.toMatchObject({ error: { code: -32081 } });
+      await expect(
+        sectionRpc(viewer, "move", {
+          threadId: "official-1",
+          sectionId: "Review",
+          beforeThreadId: null,
+        }),
+      ).resolves.toMatchObject({ error: { code: -32078 } });
+      expect(native.moves).toEqual([]);
+      expect(native.sectionReads).not.toContainEqual(
+        expect.objectContaining({ requireComplete: expect.anything() }),
+      );
+      expect(await middle.mappingStore.listSectionPlacements()).toEqual(sharedPlacements);
+      expect(await viewer.mappingStore.listSectionPlacements()).toEqual(localPlacements);
+
+      failNativeDefinitions = true;
+      await expect(list()).resolves.toMatchObject({ error: { code: -32081 } });
+    } finally {
+      await stopFixture(viewer);
+      owner.close();
+      await stopFixture(middle);
+    }
+  });
+
+  it("lists mixed custom sections in placement order without archived or pinned members", async () => {
     const fixture = createFixture();
     serveOfficialSections(fixture, ["pinned-1"], {
       Research: ["official-2", "official-1"],
@@ -671,6 +848,7 @@ describe("External Thread sections through AppServerHost", () => {
         call(fixture, 91, "thread/section/move", {
           threadId: external,
           sectionId: "Research",
+          beforeThreadId: "official-1",
         }),
       ).resolves.toEqual({ id: 91, result: {} });
       await expect(
@@ -690,8 +868,8 @@ describe("External Thread sections through AppServerHost", () => {
               name: "Research",
               threads: [
                 { id: "official-2" },
-                { id: "official-1" },
                 expect.objectContaining({ id: external, modelProvider: "codexhost" }),
+                { id: "official-1" },
               ],
             },
             { id: "Empty", name: "Empty", threads: [] },
@@ -797,6 +975,13 @@ describe("External Thread sections through AppServerHost", () => {
       const move = (threadId: string, sectionId: string | null) =>
         fixture.host.handleClientRequest("codexhost/thread/sections/move", { threadId, sectionId });
       await expect(move("official-thread", "Research")).resolves.toEqual({ result: {} });
+      await expect(
+        sectionRpc(fixture, "move", {
+          threadId: "official-thread",
+          sectionId: null,
+          expectedSourceSectionId: "Review",
+        }),
+      ).resolves.toMatchObject({ error: { code: -32078, message: /drag source section/ } });
       await expect(move("official-thread", null)).resolves.toEqual({ result: {} });
       await expect(move(external, "Research")).resolves.toEqual({ result: {} });
       await expect(move(secondExternal, "Research")).resolves.toEqual({ result: {} });
@@ -816,7 +1001,21 @@ describe("External Thread sections through AppServerHost", () => {
       await expect(move(external, "Review")).resolves.toEqual({ result: {} });
       const moved = await fixture.mappingStore.listSectionPlacements();
       expect(moved.find((row) => row.hostThreadId === external)?.section.id).toBe("Review");
-      await expect(move(external, null)).resolves.toEqual({ result: {} });
+      await expect(
+        sectionRpc(fixture, "move", {
+          threadId: external,
+          sectionId: null,
+          expectedSourceSectionId: "Research",
+        }),
+      ).resolves.toMatchObject({ error: { code: -32078, message: /drag source section/ } });
+      expect(await fixture.mappingStore.listSectionPlacements()).toEqual(moved);
+      await expect(
+        sectionRpc(fixture, "move", {
+          threadId: external,
+          sectionId: null,
+          expectedSourceSectionId: "Review",
+        }),
+      ).resolves.toEqual({ result: {} });
       expect(
         (await fixture.mappingStore.listSectionPlacements()).map((row) => row.hostThreadId),
       ).toEqual([secondExternal]);
@@ -844,60 +1043,496 @@ describe("External Thread sections through AppServerHost", () => {
     }
   });
 
-  it("moves local and shared Threads independently of other section members", async () => {
+  it("applies precise moves to the full mixed order and skips only true no-ops", async () => {
+    const fixture = createFixture();
+    const native = serveOfficialSections(fixture, [], {
+      Research: ["official-1", "official-2"],
+      Review: ["other"],
+    });
+    const move = (threadId: string, sectionId: string | null, beforeThreadId?: string | null) =>
+      sectionRpc(fixture, "move", {
+        threadId,
+        sectionId,
+        ...(beforeThreadId === undefined ? {} : { beforeThreadId }),
+      });
+    const order = async (sectionId = "Research") => {
+      const listed = (await sectionRpc(fixture, "list", {})) as {
+        result: { sections: { id: string; threads: { id: string }[] }[] };
+      };
+      return listed.result.sections.find(({ id }) => id === sectionId)?.threads.map(({ id }) => id);
+    };
+    try {
+      const external = await startPiThread(fixture);
+      const ok = { result: {} };
+      await expect(move(external, "Research")).resolves.toEqual(ok);
+      expect(await order()).toEqual(["official-1", "official-2", external]);
+      await expect(move("official-1", "Research", "official-2")).resolves.toEqual(ok);
+      expect(native.moves).toEqual([]);
+      await expect(move("official-2", "Research", null)).resolves.toEqual(ok);
+      expect(native.sectionReads).toContainEqual(
+        expect.objectContaining({ sectionId: "Research", sortDirection: "asc" }),
+      );
+      expect(await order()).toEqual(["official-1", external, "official-2"]);
+      // A legacy same-section move does not depend on a complete placement view.
+      const unreadablePlacements = vi
+        .spyOn(fixture.mappingStore, "listSectionPlacements")
+        .mockRejectedValue(new Error("placements unavailable"));
+      try {
+        await expect(move("official-1", "Research")).resolves.toEqual(ok);
+      } finally {
+        unreadablePlacements.mockRestore();
+      }
+      await expect(move("official-1", "Research", external)).resolves.toEqual(ok);
+      expect(native.moves).toEqual([]);
+
+      const before = await fixture.mappingStore.listSectionPlacements();
+      const unavailableDisk = vi
+        .spyOn(fixture.mappingStore, "replaceSectionPlacements")
+        .mockRejectedValue(new Error("unexpected placement write"));
+      try {
+        await expect(move(external, "Research", "official-2")).resolves.toEqual(ok);
+        await expect(move("official-2", "Research", null)).resolves.toEqual(ok);
+        for (const [section, anchor] of [
+          ["Research", external],
+          ["Research", "other"],
+          ["Research", "missing"],
+          [null, "official-1"],
+        ] as const) {
+          await expect(move(external, section, anchor)).resolves.toHaveProperty("error");
+        }
+        await expect(move("official-1", "Research", "other")).resolves.toHaveProperty("error");
+      } finally {
+        unavailableDisk.mockRestore();
+      }
+      expect(await fixture.mappingStore.listSectionPlacements()).toEqual(before);
+      expect(native.moves).toEqual([]);
+      expect(await order()).toEqual(["official-1", external, "official-2"]);
+
+      const failedSave = vi
+        .spyOn(fixture.mappingStore, "replaceSectionPlacements")
+        .mockRejectedValue(new Error("Cannot write exact order"));
+      try {
+        await expect(move("official-2", "Research", external)).resolves.toMatchObject({
+          error: { message: "Thread section could not be moved" },
+        });
+        expect(native.moves).toEqual([]);
+        expect(await order()).toEqual(["official-1", external, "official-2"]);
+      } finally {
+        failedSave.mockRestore();
+      }
+
+      await expect(move("official-2", "Research", external)).resolves.toEqual(ok);
+      expect(await order()).toEqual(["official-1", "official-2", external]);
+      expect(await call(fixture, 97, "thread/archive", { threadId: external })).toHaveProperty(
+        "result",
+      );
+      expect(await order()).toEqual(["official-1", "official-2"]);
+      // The visible last row is not last in the persisted order.
+      await expect(move("official-2", "Research", null)).resolves.toEqual(ok);
+      expect(await fixture.mappingStore.listSectionPlacements()).toMatchObject([
+        { hostThreadId: external, beforeThreadId: "official-2" },
+      ]);
+      expect(await call(fixture, 98, "thread/unarchive", { threadId: external })).toHaveProperty(
+        "result",
+      );
+      await expect(move(external, "Review", "other")).resolves.toEqual(ok);
+      expect(await order()).toEqual(["official-1", "official-2"]);
+      expect(await order("Review")).toEqual([external, "other"]);
+      await expect(move("official-2", "Review", external)).resolves.toEqual(ok);
+      expect(await order()).toEqual(["official-1"]);
+      expect(await order("Review")).toEqual(["official-2", external, "other"]);
+      expect(native.moves).toEqual([
+        { threadId: "official-2", sectionId: "Review", beforeThreadId: "other" },
+      ]);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("serves external reads and the shared catalog without a native section list", async () => {
+    const fixture = createFixture({ externalOnly: true });
+    let showReview = false;
+    let offline = false;
+    let offlineReads = 0;
+    serveOfficialSections(
+      fixture,
+      [],
+      { Research: [], Review: [] },
+      {
+        listIncludes: (id) => id !== "Review" || showReview,
+        incompleteList: () => {
+          if (offline) offlineReads++;
+          return offline;
+        },
+      },
+    );
+    try {
+      await vi.waitFor(() => fixture.mappingStore.listSectionPlacements());
+      const boot = await sectionRpc(fixture, "list", {});
+      expect(boot, fixture.diagnosticOutput.read()?.toString()).toHaveProperty("result");
+      const external = await startPiThread(fixture);
+      const pinned = await startExternalThread(fixture, "codexhost/pi-native", 2);
+      expect(
+        await call(fixture, 301, "thread/section/move", { threadId: pinned, sectionId: PINNED }),
+      ).toHaveProperty("result");
+      expect(
+        await sectionRpc(fixture, "update", { sectionId: "Research", name: "Research" }),
+      ).toHaveProperty("result");
+      showReview = true;
+      expect(
+        await sectionRpc(fixture, "move", { threadId: external, sectionId: "Review" }),
+      ).toHaveProperty("result");
+      offline = true;
+      expect(
+        await call(fixture, 302, "thread/section/move", { threadId: pinned, sectionId: null }),
+      ).toHaveProperty("result");
+      expect(await fixture.mappingStore.listSectionPlacements()).toMatchObject([
+        { hostThreadId: external, section: { id: "Review" } },
+      ]);
+      const thread = { id: external, section: { id: "Review" } };
+      expect(await call(fixture, 303, "thread/read", { threadId: external })).toMatchObject({
+        result: { thread },
+      });
+      expect(await call(fixture, 304, "thread/resume", { threadId: external })).toMatchObject({
+        result: { thread },
+      });
+      expect((await fixture.host.clientSnapshot(external)).thread).toMatchObject(thread);
+      const list = await call(fixture, 305, "thread/list", { archived: false });
+      const rows = (list.result as { data: JsonObject[] } | undefined)?.data;
+      expect(rows?.find((row) => row.id === external)).toMatchObject(thread);
+      expect(offlineReads).toBe(0);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it.each([
+    { name: "removal", sectionId: null },
+    { name: "move into another section", sectionId: "Review" },
+    { name: "move before an anchor", sectionId: "Review", beforeThreadId: "N4" },
+    { name: "reorder within the same section", sectionId: "Research", beforeThreadId: "N1" },
+    { name: "move superseded by native order", sectionId: "Review", changed: "native" },
+    { name: "move superseded by external anchors", sectionId: "Review", changed: "external" },
+  ])("checks a retried $name without replaying the native move", async (scenario) => {
+    const { sectionId, beforeThreadId, changed } = scenario;
+    const fixture = createFixture();
+    const native = serveOfficialSections(fixture, [], {
+      Research: ["N1", "N2", "N3"],
+      Review: ["N4"],
+    });
+    try {
+      const external = await startPiThread(fixture);
+      await expect(
+        sectionRpc(fixture, "move", {
+          threadId: external,
+          sectionId: "Research",
+          beforeThreadId: "N2",
+        }),
+      ).resolves.toEqual({ result: {} });
+      const readPlacements = () => fixture.mappingStore.listSectionPlacements();
+      const original = await readPlacements();
+      const save = vi
+        .spyOn(fixture.mappingStore, "replaceSectionPlacements")
+        .mockRejectedValueOnce(new Error("Storage offline"))
+        .mockRejectedValueOnce(new Error("Storage still offline"));
+      const retry = (verifySource = false) =>
+        sectionRpc(fixture, "move", {
+          threadId: "N2",
+          sectionId,
+          ...(beforeThreadId === undefined ? {} : { beforeThreadId }),
+          ...(verifySource ? { expectedSourceSectionId: "Research" } : {}),
+        });
+      const partial = {
+        error: { code: -32081, message: expect.stringContaining("Native Thread moved") },
+      };
+      await expect(retry(sectionId === null)).resolves.toMatchObject(partial);
+      expect(await readPlacements()).toEqual(original);
+      if (sectionId === "Research") {
+        await expect(sectionRpc(fixture, "list", {})).resolves.toMatchObject({
+          result: {
+            sections: expect.arrayContaining([
+              expect.objectContaining({
+                id: "Research",
+                threads: [external, "N2", "N1", "N3"].map((id) => expect.objectContaining({ id })),
+              }),
+            ]),
+          },
+        });
+      }
+
+      if (changed === "native") {
+        await expect(
+          call(fixture, 228, "thread/section/move", {
+            threadId: "N4",
+            sectionId: "Review",
+            beforeThreadId: null,
+          }),
+        ).resolves.toHaveProperty("result");
+      } else if (changed === "external") {
+        await fixture.mappingStore.replaceSectionPlacements(
+          original.map((placement) => ({ ...placement, beforeThreadId: "N1" })),
+        );
+      }
+
+      if (changed) {
+        const superseding = await readPlacements();
+        await expect(retry()).resolves.toMatchObject(partial);
+        expect(await readPlacements()).toEqual(superseding);
+      } else {
+        await expect(retry(sectionId === null)).resolves.toEqual({ result: {} });
+        expect(await readPlacements()).toMatchObject([
+          { hostThreadId: external, section: { id: "Research" }, beforeThreadId: "N3" },
+        ]);
+        save.mockRejectedValue(new Error("Storage offline again"));
+        await expect(retry()).resolves.toEqual({ result: {} });
+      }
+      const moves =
+        changed === "native"
+          ? native.moves.filter(({ threadId }) => threadId === "N2")
+          : native.moves;
+      expect(moves).toEqual([
+        { threadId: "N2", sectionId, beforeThreadId: beforeThreadId ?? null },
+      ]);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("reads back an unacknowledged native-only move without resending it", async () => {
+    const fixture = createFixture();
+    const submitted = Promise.withResolvers<undefined>();
+    const native = serveOfficialSections(
+      fixture,
+      [],
+      { Research: ["N1"], Review: ["N2"] },
+      {
+        loseMoveReply: () => {
+          submitted.resolve(undefined);
+          return true;
+        },
+      },
+    );
+    try {
+      await fixture.ready;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const move = { threadId: "N1", sectionId: "Review", beforeThreadId: "N2" };
+      writeRequest(fixture.desktopInput, { id: 229, method: "thread/section/move", params: move });
+      await submitted.promise;
+      await vi.advanceTimersByTimeAsync(30_000);
+      vi.useRealTimers();
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 229)),
+      ).resolves.toEqual({
+        id: 229,
+        result: {},
+      });
+      expect(native.moves).toEqual([move]);
+      expect(native.sectionReads).toContainEqual(expect.objectContaining({ sectionId: "Review" }));
+    } finally {
+      vi.useRealTimers();
+      await stopFixture(fixture);
+    }
+  });
+
+  it.each([true, false])(
+    "reads back a timed-out native removal without replaying it (committed: %s)",
+    async (committed) => {
+      const fixture = createFixture();
+      const submitted = Promise.withResolvers<undefined>();
+      const native = serveOfficialSections(
+        fixture,
+        [],
+        { Research: ["N1", "N2", "N3"] },
+        {
+          loseMoveReply: () => {
+            submitted.resolve(undefined);
+            return committed;
+          },
+        },
+      );
+      try {
+        const external = await startPiThread(fixture);
+        await expect(
+          sectionRpc(fixture, "move", {
+            threadId: external,
+            sectionId: "Research",
+            beforeThreadId: "N2",
+          }),
+        ).resolves.toEqual({ result: {} });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const result = sectionRpc(fixture, "move", { threadId: "N2", sectionId: null });
+        await submitted.promise;
+        await vi.advanceTimersByTimeAsync(30_000);
+        if (committed) {
+          await expect(result).resolves.toEqual({ result: {} });
+        } else {
+          await expect(result).resolves.toMatchObject({
+            error: { code: -32081, message: expect.stringContaining("outcome is unknown") },
+          });
+        }
+        expect(
+          native.sectionReads.filter(({ sectionId }) => sectionId === "Research"),
+        ).toHaveLength(3);
+        expect(native.moves).toEqual([{ threadId: "N2", sectionId: null, beforeThreadId: null }]);
+        expect(await fixture.mappingStore.listSectionPlacements()).toMatchObject([
+          { hostThreadId: external, beforeThreadId: committed ? "N3" : "N2" },
+        ]);
+      } finally {
+        vi.useRealTimers();
+        await stopFixture(fixture);
+      }
+    },
+  );
+
+  it("rejects split-owner anchors and source or destination members before either owner writes", async () => {
     const ownerFixture = createFixture({ externalOnly: true });
     const owner = new SharedThreadOwner();
     ownerFixture.desktopOutput.pipe(owner.output, { end: false });
     owner.input.pipe(ownerFixture.desktopInput, { end: false });
-    serveOfficialSections(ownerFixture, [], { Research: [], Review: [] });
+    const ownerNative = serveOfficialSections(ownerFixture, [], { Research: [], Review: [] });
+    let firstConnection = true;
+    let sharedSocketReady = false;
     const local = createFixture({
       sharedThreads: new SharedThreadBridge({
-        connect: async () => owner.connect(),
+        connect: async () => {
+          if (firstConnection) {
+            firstConnection = false;
+            throw new Error("Shared Unix socket refused the connection");
+          }
+          return sharedSocketReady ? owner.connect() : null;
+        },
         delegateCreates: false,
         diagnose: () => undefined,
       }),
     });
     const localNative = serveOfficialSections(local, [], {
       Research: ["local-thread"],
-      Review: [],
-    });
-    const changes: string[] = [];
-    const stop = local.host.clientEvents.subscribe(({ type }) => {
-      if (type === "sections-changed") changes.push(type);
+      Review: ["local-review"],
+      Empty: [],
     });
     try {
       await vi.waitFor(() => ownerFixture.mappingStore.listSectionPlacements());
-      const boot = await sectionRpc(ownerFixture, "list", {});
-      expect(boot, ownerFixture.diagnosticOutput.read()?.toString()).toHaveProperty("result");
+      expect(await sectionRpc(ownerFixture, "list", {})).toHaveProperty("result");
       const shared = await startPiThread(ownerFixture);
-      const move = (threadId: string, sectionId: string) =>
-        sectionRpc(local, "move", { threadId, sectionId });
-      await expect(move(shared, "Research")).resolves.toEqual({ result: {} });
-      await vi.waitFor(() => expect(changes).toHaveLength(1));
-      await expect(move("local-thread", "Review")).resolves.toEqual({ result: {} });
-      await expect(move(shared, "Review")).resolves.toEqual({ result: {} });
-      await vi.waitFor(() => expect(changes).toHaveLength(3));
-      expect(localNative.moves).toEqual([
-        { threadId: "local-thread", sectionId: "Review", beforeThreadId: null },
-      ]);
+      expect(
+        await sectionRpc(ownerFixture, "move", { threadId: shared, sectionId: "Research" }),
+      ).toHaveProperty("result");
+      const before = await ownerFixture.mappingStore.listSectionPlacements();
+      const move = (params: JsonObject) => sectionRpc(local, "move", params);
+      await expect(
+        move({ threadId: "local-review", sectionId: "Research" }),
+      ).resolves.toMatchObject({
+        error: { code: -32078, message: expect.stringContaining("across owners") },
+      });
+      sharedSocketReady = true;
+      await expect(move({ threadId: "local-thread", sectionId: "Research" })).resolves.toEqual({
+        result: {},
+      });
+      await expect(move({ threadId: shared, sectionId: "Research" })).resolves.toEqual({
+        result: {},
+      });
+      for (const params of [
+        { threadId: "local-thread", sectionId: "Research", beforeThreadId: shared },
+        { threadId: "local-thread", sectionId: "Research", beforeThreadId: null },
+        { threadId: "local-thread", sectionId: "Review" },
+        { threadId: "local-review", sectionId: "Research" },
+        { threadId: shared, sectionId: "Review" },
+      ]) {
+        await expect(move(params)).resolves.toMatchObject({
+          error: { code: -32078, message: expect.stringContaining("across owners") },
+        });
+      }
+      expect(localNative.moves).toEqual([]);
+      expect(ownerNative.moves).toEqual([]);
       expect(await local.mappingStore.listSectionPlacements()).toEqual([]);
-      expect(await ownerFixture.mappingStore.listSectionPlacements()).toMatchObject([
-        { hostThreadId: shared, section: { id: "Review" } },
-      ]);
-      await expect(sectionRpc(local, "list", { threadSectionsV1: true })).resolves.toMatchObject({
-        result: {
-          threadSectionsV1: true,
-          sections: [
-            { id: "Research", threads: [] },
-            { id: "Review", threads: [{ id: "local-thread" }, { id: shared }] },
-          ],
-        },
+      expect(await ownerFixture.mappingStore.listSectionPlacements()).toEqual(before);
+      await expect(move({ threadId: "local-review", sectionId: "Empty" })).resolves.toEqual({
+        result: {},
       });
     } finally {
-      stop();
       await stopFixture(local);
       owner.close();
       await stopFixture(ownerFixture);
+    }
+  });
+
+  it.each([true, false])(
+    "uses Desktop's native Owner for section moves and pins when the peer is separate or offline (offline: %s)",
+    async (offline) => {
+      const ended = Promise.withResolvers<undefined>();
+      const peerRequest = vi.fn(async (method: string): Promise<JsonObject> => {
+        if (method === "codexhost/shared-threads/sections/watch") return { result: {} };
+        if (method === "codexhost/thread/ownership/list") return { result: { threads: [] } };
+        return { error: { code: -32601, message: "Not owned by the shared Host" } };
+      });
+      const fixture = createFixture({
+        sharedThreads: new SharedThreadBridge({
+          connect: async () =>
+            offline
+              ? null
+              : {
+                  request: peerRequest,
+                  respond: async () => undefined,
+                  subscribe: () => () => undefined,
+                  closed: ended.promise,
+                  close: () => ended.resolve(undefined),
+                },
+          delegateCreates: true,
+          diagnose: () => undefined,
+        }),
+      });
+      const native = serveOfficialSections(fixture, [], { Research: ["local"], Review: [] });
+      try {
+        const move = { threadId: "local", sectionId: "Review" };
+        await expect(call(fixture, 230, "thread/section/move", move)).resolves.toEqual({
+          id: 230,
+          result: {},
+        });
+        await expect(
+          call(fixture, 231, "codexhost/thread/pins/set", { threadId: "local", pinned: true }),
+        ).resolves.toEqual({ id: 231, result: { threadIds: ["local"] } });
+        expect(native.moves).toEqual([
+          move,
+          { threadId: "local", sectionId: PINNED, beforeThreadId: null },
+        ]);
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
+
+  it("preserves a shared Owner rejection and never replays a lost shared write locally", async () => {
+    const ended = Promise.withResolvers<undefined>();
+    const rejection = { code: -32602, message: "Owner rejected the move" };
+    const fixture = createFixture({
+      sharedThreads: new SharedThreadBridge({
+        connect: async () => ({
+          request: async (method) => {
+            if (method === "thread/section/move") return { error: rejection };
+            if (method === "codexhost/thread/pins/set") throw new Error("Owner disconnected");
+            return { result: {} };
+          },
+          respond: async () => undefined,
+          subscribe: () => () => undefined,
+          closed: ended.promise,
+          close: () => ended.resolve(undefined),
+        }),
+        delegateCreates: true,
+        ownsNativeSections: true,
+        diagnose: () => undefined,
+      }),
+    });
+    const native = serveOfficialSections(fixture, [], { Research: ["local"], Review: [] });
+    try {
+      await expect(
+        call(fixture, 232, "thread/section/move", { threadId: "local", sectionId: "Review" }),
+      ).resolves.toEqual({ id: 232, error: rejection });
+      await expect(
+        call(fixture, 233, "codexhost/thread/pins/set", { threadId: "local", pinned: true }),
+      ).resolves.toEqual({ id: 233, error: { code: -32090, message: "Owner disconnected" } });
+      expect(native.moves).toEqual([]);
+    } finally {
+      await stopFixture(fixture);
     }
   });
 

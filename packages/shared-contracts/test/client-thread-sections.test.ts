@@ -33,13 +33,18 @@ it("strips extensions from section responses without relaxing write parameters",
       appearance: extended.appearance,
     }).success,
   ).toBe(false);
-  for (const field of ["beforeThreadId", "expectedSourceSectionId"]) {
-    expect(
-      clientThreadSectionMoveSchema.safeParse({
-        threadId: "thread",
-        sectionId: section.id,
-        [field]: null,
-      }).success,
-    ).toBe(false);
-  }
+  const move = { threadId: "thread", sectionId: section.id, beforeThreadId: null };
+  expect(clientThreadSectionMoveSchema.parse({ ...move, extra: true })).toEqual(move);
+  expect(clientThreadSectionMoveSchema.safeParse({ ...move, beforeThreadId: 42 }).success).toBe(
+    false,
+  );
+  expect(
+    clientThreadSectionMoveSchema.safeParse({ ...move, expectedSourceSectionId: null }).success,
+  ).toBe(false);
+  expect(
+    clientThreadSectionMoveSchema.safeParse({ ...move, expectedSourceSectionId: section.id })
+      .success,
+  ).toBe(false);
+  const removal = { threadId: move.threadId, sectionId: null, expectedSourceSectionId: section.id };
+  expect(clientThreadSectionMoveSchema.parse({ ...removal, extra: true })).toEqual(removal);
 });

@@ -431,6 +431,125 @@ it("rejects invalid project rules and does not remember a rejected submission", 
   assert.equal(f.workspaces.harnessPreference(workspaceId).lastHarnessId, undefined);
 });
 
+it("cleans up harness preferences when local workspaces are deleted or native projects are removed", async (t) => {
+  const f = setup(t);
+  const workspaceRpc = new RpcRegistry();
+  f.workspaces.register(workspaceRpc, new StreamRegistry());
+  const dirA = join(f.root, "local-a");
+  const dirB = join(f.root, "local-b");
+  mkdirSync(dirA);
+  mkdirSync(dirB);
+  const wsA = f.workspaces.create(dirA).workspace.workspaceId;
+  const wsB = f.workspaces.create(dirB).workspace.workspaceId;
+  f.workspaces.setHarnessSelection(wsA, { mode: "manual", harnessId: "fake" });
+  f.workspaces.rememberHarness(wsA, "fake");
+  f.workspaces.setHarnessSelection(wsB, { mode: "last" });
+  f.workspaces.rememberHarness(wsB, "codex");
+
+  const deletedA = await workspaceRpc.dispatch("workspace/delete", {
+    args: { request: { workspaceId: wsA } },
+  });
+  assert.equal(deletedA.ok, true);
+  const afterLocalDelete = f.data.readJson<{
+    harnessPreferences?: Record<string, unknown>;
+  }>("workspaces.json", {});
+  assert.equal(afterLocalDelete.harnessPreferences?.[wsA], undefined);
+  assert.deepEqual(afterLocalDelete.harnessPreferences?.[wsB], {
+    selection: { mode: "last" },
+    lastHarnessId: "codex",
+  });
+
+  const one = { id: "one", name: "One", rootPaths: [f.root] };
+  const two = { id: "two", name: "Two", rootPaths: [dirB] };
+  const oneId = nativeProjectWorkspaceId("one");
+  const twoId = nativeProjectWorkspaceId("two");
+  f.workspaces.syncNativeProjects([one, two], new Map(), {}, projectRoots([one, two]));
+  f.workspaces.setHarnessSelection(oneId, { mode: "manual", harnessId: "fake" });
+  f.workspaces.setHarnessSelection(twoId, { mode: "last" });
+  f.workspaces.rememberHarness(twoId, "fake");
+
+  f.workspaces.syncNativeProjects([one], new Map(), {}, projectRoots([one]));
+  const afterNativeRemove = f.data.readJson<{
+    harnessPreferences?: Record<string, unknown>;
+  }>("workspaces.json", {});
+  assert.equal(afterNativeRemove.harnessPreferences?.[twoId], undefined);
+  assert.deepEqual(afterNativeRemove.harnessPreferences?.[oneId], {
+    selection: { mode: "manual", harnessId: "fake" },
+  });
+  assert.deepEqual(afterNativeRemove.harnessPreferences?.[wsB], {
+    selection: { mode: "last" },
+    lastHarnessId: "codex",
+  });
+
+  f.workspaces.syncNativeProjects([], new Map(), {}, new Map());
+  const afterAllNativeRemoved = f.data.readJson<{
+    harnessPreferences?: Record<string, unknown>;
+  }>("workspaces.json", {});
+  assert.equal(afterAllNativeRemoved.harnessPreferences?.[oneId], undefined);
+  assert.deepEqual(afterAllNativeRemoved.harnessPreferences?.[wsB], {
+    selection: { mode: "last" },
+    lastHarnessId: "codex",
+  });
+
+  const reopenedLocal = new Workspaces(f.data, f.root);
+  const localRpc = new RpcRegistry();
+  reopenedLocal.register(localRpc, new StreamRegistry());
+  const deletedB = await localRpc.dispatch("workspace/delete", {
+    args: { request: { workspaceId: wsB } },
+  });
+  assert.equal(deletedB.ok, true);
+  const afterLastDelete = f.data.readJson<{
+    harnessPreferences?: Record<string, unknown>;
+  }>("workspaces.json", {});
+  assert.equal(afterLastDelete.harnessPreferences, undefined);
+});
+
+it("falls back to global default when persisted harness preferences are corrupted or use an unknown mode", (t) => {
+  const f = setup(t);
+  const projects = [
+    { id: "future", name: "Future", rootPaths: [f.root] },
+    { id: "broken-manual", name: "Broken Manual", rootPaths: [f.root] },
+    { id: "non-object", name: "Non Object", rootPaths: [f.root] },
+    { id: "bad-last", name: "Bad Last", rootPaths: [f.root] },
+  ];
+  const [futureId, brokenManualId, nonObjectId, badLastId] = projects.map((p) =>
+    nativeProjectWorkspaceId(p.id),
+  );
+  f.data.writeJson("workspaces.json", {
+    items: [],
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+    harnessPreferences: {
+      [futureId]: { selection: { mode: "future-mode" }, lastHarnessId: "fake" },
+      [brokenManualId]: { selection: { mode: "manual" } },
+      [nonObjectId]: "corrupted",
+      [badLastId]: { selection: { mode: "last" }, lastHarnessId: 123 },
+    },
+  });
+  const reopened = new Workspaces(f.data, f.root);
+  reopened.syncNativeProjects(projects, new Map(), {}, projectRoots(projects));
+  assert.deepEqual(reopened.harnessPreference(futureId), { selection: { mode: "global" } });
+  assert.deepEqual(reopened.harnessPreference(brokenManualId), { selection: { mode: "global" } });
+  assert.deepEqual(reopened.harnessPreference(nonObjectId), { selection: { mode: "global" } });
+  assert.deepEqual(reopened.harnessPreference(badLastId), { selection: { mode: "last" } });
+
+  f.data.writeJson("workspaces.json", {
+    items: [],
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+    harnessPreferences: "not-an-object",
+  });
+  const corruptedTop = new Workspaces(f.data, f.root);
+  corruptedTop.syncNativeProjects(projects, new Map(), {}, projectRoots(projects));
+  assert.deepEqual(corruptedTop.harnessPreference(futureId), { selection: { mode: "global" } });
+  corruptedTop.setHarnessSelection(futureId, { mode: "last" });
+  assert.deepEqual(corruptedTop.harnessPreference(futureId), { selection: { mode: "last" } });
+  assert.deepEqual(
+    f.data.readJson<{ harnessPreferences?: unknown }>("workspaces.json", {}).harnessPreferences,
+    { [futureId]: { selection: { mode: "last" } } },
+  );
+});
+
 for (const preferred of [undefined, "removed-mode", ":workspace"])
   it(`submits the displayed Codex permission on creation and Harness switch with preference ${preferred}`, async (t) => {
     const f = setup(t);

@@ -224,7 +224,7 @@ export function ProjectRowItem({
   actions?:
     | {
         rename: () => void;
-        defaultHarness: (returnFocusTo: HTMLElement | null) => void;
+        defaultHarness?: (returnFocusTo: HTMLElement | null) => void;
         moveToSection?: () => void;
         delete: () => void;
       }
@@ -271,11 +271,15 @@ export function ProjectRowItem({
     ...(actions
       ? [
           { id: "rename", label: t("rename"), icon: <IconEditOutlineRegular /> },
-          {
-            id: "defaultHarness",
-            label: t("defaultHarness.title"),
-            icon: <IconSettingsOutlineRegular />,
-          },
+          ...(actions.defaultHarness
+            ? [
+                {
+                  id: "defaultHarness",
+                  label: t("defaultHarness.title"),
+                  icon: <IconSettingsOutlineRegular />,
+                },
+              ]
+            : []),
           ...(actions.moveToSection
             ? [{ id: "move", label: t("menu.moveToSection"), icon: <IconFolderCloseRegular /> }]
             : []),
@@ -378,7 +382,7 @@ export function ProjectRowItem({
               setMenuOpen(false);
               if (id === "pin") pin?.toggle();
               if (id === "rename") actions?.rename();
-              if (id === "defaultHarness") actions?.defaultHarness(menuTriggerRef.current);
+              if (id === "defaultHarness") actions?.defaultHarness?.(menuTriggerRef.current);
               if (id === "move") actions?.moveToSection?.();
               if (id === "delete") actions?.delete();
             }}

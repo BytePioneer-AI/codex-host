@@ -1083,13 +1083,19 @@ function SessionTree({
                   }
                 : undefined
             }
-            actions={{
-              ...(canMoveToSection ? { moveToSection: () => setSectionMoveId(workspaceId) } : {}),
-              rename: () => onRenameRequest(workspaceId, group.label),
-              defaultHarness: (returnFocusTo) =>
-                onDefaultHarnessRequest(workspaceId, group.label, returnFocusTo),
-              delete: () => onDeleteRequest(workspaceId, group.label),
-            }}
+            actions={
+              localWorkspace
+                ? {
+                    ...(canMoveToSection
+                      ? { moveToSection: () => setSectionMoveId(workspaceId) }
+                      : {}),
+                    rename: () => onRenameRequest(workspaceId, group.label),
+                    defaultHarness: (returnFocusTo) =>
+                      onDefaultHarnessRequest(workspaceId, group.label, returnFocusTo),
+                    delete: () => onDeleteRequest(workspaceId, group.label),
+                  }
+                : undefined
+            }
           />
         )}
         {childRows.length > 0 && <div role="group">{childRows}</div>}

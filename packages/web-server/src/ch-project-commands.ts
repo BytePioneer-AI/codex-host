@@ -86,6 +86,7 @@ export function nativeProjectCommands(
           );
         workspaces.removeFromDisplayOrder(workspaceId);
         workspaces.removePinnedWorkspaceOverride(workspaceId);
+        workspaces.removeHarnessPreference(workspaceId);
         return { deleted: true };
       }),
     insertBefore: (workspaceId, beforeWorkspaceId) =>

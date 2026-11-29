@@ -6,6 +6,8 @@ import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import {
   THREAD_SECTION_CAPABILITY,
+  harnessIdSchema,
+  projectHarnessSelectionSchema,
   type ClientThreadSectionAppearance,
   type ProjectHarnessSelection,
   type ThreadCatalogReadParams,
@@ -41,8 +43,10 @@ export interface ProjectCommands {
   ): Promise<{ workspace: WorkspaceView } | undefined>;
 }
 
+const NATIVE_PROJECT_WORKSPACE_PREFIX = "codex-project:";
+
 export function nativeProjectWorkspaceId(projectId: string): string {
-  return `codex-project:${projectId}`;
+  return `${NATIVE_PROJECT_WORKSPACE_PREFIX}${projectId}`;
 }
 
 function insertSessionId(ids: readonly string[], sessionId: string, beforeId?: string): string[] {
@@ -63,12 +67,14 @@ interface PinnedWorkspaceOverride {
   pinnedAt?: number;
 }
 
+interface WorkspaceHarnessPreference {
+  selection: ProjectHarnessSelection;
+  lastHarnessId?: string;
+}
+
 interface WorkspaceState {
   /** Web defaults keyed by the stable local Workspace ID. */
-  harnessPreferences?: Record<
-    string,
-    { selection: ProjectHarnessSelection; lastHarnessId?: string }
-  >;
+  harnessPreferences?: Record<string, WorkspaceHarnessPreference>;
   /** Web sidebar placement, tied to the official placement it supersedes. */
   projectSectionOverrides?: Record<string, ProjectSectionOverride>;
   /** Web sidebar workspace pins, anchored to the official Desktop pin state they supersede. */
@@ -579,6 +585,20 @@ export class Workspaces {
         origin: "codexhost",
       };
     });
+    const registeredNative = new Set(this.nativeWorkspaces.map((item) => item.workspaceId));
+    const existingPreferences = this.harnessPreferencesRecord();
+    if (
+      Object.keys(existingPreferences).some(
+        (id) => id.startsWith(NATIVE_PROJECT_WORKSPACE_PREFIX) && !registeredNative.has(id),
+      )
+    ) {
+      const remaining = Object.fromEntries(
+        Object.entries(existingPreferences).filter(
+          ([id]) => !id.startsWith(NATIVE_PROJECT_WORKSPACE_PREFIX) || registeredNative.has(id),
+        ),
+      );
+      this.saveHarnessPreferences(remaining);
+    }
     this.publishWorkspaceChanges(before);
     this.publishPinnedWorkspaces();
   }
@@ -1148,12 +1168,11 @@ export class Workspaces {
     );
   }
 
-  harnessPreference(workspaceId: string): {
-    selection: ProjectHarnessSelection;
-    lastHarnessId?: string;
-  } {
+  harnessPreference(workspaceId: string): WorkspaceHarnessPreference {
     this.require(workspaceId);
-    return this.state.harnessPreferences?.[workspaceId] ?? { selection: { mode: "global" } };
+    const raw = this.harnessPreferencesRecord();
+    if (!Object.hasOwn(raw, workspaceId)) return { selection: { mode: "global" } };
+    return this.parseHarnessPreference(raw[workspaceId]);
   }
 
   setHarnessSelection(workspaceId: string, selection: ProjectHarnessSelection): void {
@@ -1167,16 +1186,44 @@ export class Workspaces {
     this.saveHarnessPreference(workspaceId, { ...current, lastHarnessId: harnessId });
   }
 
-  private saveHarnessPreference(
-    workspaceId: string,
-    preference: { selection: ProjectHarnessSelection; lastHarnessId?: string },
-  ): void {
-    const state = {
-      ...this.state,
-      harnessPreferences: { ...this.state.harnessPreferences, [workspaceId]: preference },
-    };
+  removeHarnessPreference(workspaceId: string): void {
+    const existing = this.harnessPreferencesRecord();
+    if (!Object.hasOwn(existing, workspaceId)) return;
+    const preferences = Object.fromEntries(
+      Object.entries(existing).filter(([id]) => id !== workspaceId),
+    );
+    this.saveHarnessPreferences(preferences);
+  }
+
+  private harnessPreferencesRecord(): Record<string, WorkspaceHarnessPreference> {
+    const raw: unknown = this.state.harnessPreferences;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    return raw as Record<string, WorkspaceHarnessPreference>;
+  }
+
+  private parseHarnessPreference(raw: unknown): WorkspaceHarnessPreference {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { selection: { mode: "global" } };
+    }
+    const record = raw as Record<string, unknown>;
+    const selection = projectHarnessSelectionSchema.safeParse(record.selection);
+    if (!selection.success) return { selection: { mode: "global" } };
+    const lastHarnessId = harnessIdSchema.safeParse(record.lastHarnessId);
+    return lastHarnessId.success
+      ? { selection: selection.data, lastHarnessId: String(lastHarnessId.data) }
+      : { selection: selection.data };
+  }
+
+  private saveHarnessPreferences(preferences: Record<string, WorkspaceHarnessPreference>): void {
+    const state: WorkspaceState = { ...this.state };
+    if (Object.keys(preferences).length > 0) state.harnessPreferences = preferences;
+    else delete state.harnessPreferences;
     this.data.writeJson(FILE, state);
     this.state = state;
+  }
+
+  private saveHarnessPreference(workspaceId: string, preference: WorkspaceHarnessPreference): void {
+    this.saveHarnessPreferences({ ...this.harnessPreferencesRecord(), [workspaceId]: preference });
   }
 
   byPath(path: string): WorkspaceView | undefined {
@@ -1555,12 +1602,19 @@ export class Workspaces {
       const {
         displayOrder: currentDisplayOrder,
         pinnedWorkspaceOverrides: currentPinnedOverrides,
+        harnessPreferences: currentHarnessPreferences,
         ...stateWithoutOrderOrPins
       } = this.state;
       void currentPinnedOverrides;
+      void currentHarnessPreferences;
       const nextDisplayOrder = currentDisplayOrder?.filter((id) => id !== request.workspaceId);
       const nextPinnedOverrides = Object.fromEntries(
         Object.entries(this.pinnedWorkspaceOverrides()).filter(
+          ([id]) => id !== request.workspaceId,
+        ),
+      );
+      const nextHarnessPreferences = Object.fromEntries(
+        Object.entries(this.harnessPreferencesRecord()).filter(
           ([id]) => id !== request.workspaceId,
         ),
       );
@@ -1573,6 +1627,9 @@ export class Workspaces {
           : {}),
         ...(Object.keys(nextPinnedOverrides).length > 0
           ? { pinnedWorkspaceOverrides: nextPinnedOverrides }
+          : {}),
+        ...(Object.keys(nextHarnessPreferences).length > 0
+          ? { harnessPreferences: nextHarnessPreferences }
           : {}),
       };
       this.data.writeJson(FILE, state);

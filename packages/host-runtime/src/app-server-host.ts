@@ -8113,9 +8113,9 @@ export class AppServerHost {
             assertActive,
             typeof params.clientUserMessageId === "string" ? params.clientUserMessageId : undefined,
             String(request.id).startsWith(this.#clientRequestPrefix),
-            queued?.sourceHostId ??
-              threadReferenceSourceHost(params) ??
-              this.#executionHosts.get(thread),
+            queued
+              ? (queued.sourceHostId ?? this.#executionHosts.get(thread))
+              : threadReferenceSourceHost(params),
           ),
         (input) => this.#insertExternalInput(thread, input),
       );

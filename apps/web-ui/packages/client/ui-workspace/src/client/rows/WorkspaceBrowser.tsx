@@ -2206,7 +2206,6 @@ function WorkspaceBrowserContent({
   // Ordering remains live while the rail or search replaces the list body.
   const list = useSessions((state) => state);
   const workspaceSnapshot = useWorkspaces((state) => state);
-  const finePointer = useFinePointer();
   const storedWorkspaces = workspaceSnapshot.items;
   const canStartProjectless = workspaceSnapshot.canStartProjectless === true;
   // The resolved names, not `t`, are the memo dependencies: the bound seat keeps
@@ -2228,7 +2227,6 @@ function WorkspaceBrowserContent({
     state: workspaceStreamState,
     archivedSessionIds,
     pinnedSessionIds,
-    threadSections = NO_THREAD_SECTIONS,
   } = workspaceSnapshot;
   const pinnedWorkspaceIds = useWorkspaces(
     (state) => state.pinnedWorkspaceIds ?? NO_PINNED_WORKSPACE_IDS,

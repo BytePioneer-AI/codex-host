@@ -1,4 +1,9 @@
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  execFile,
+  spawn,
+  type ChildProcessWithoutNullStreams,
+  type ExecFileException,
+} from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import {
   ClientSideConnection,
@@ -15,6 +20,57 @@ import { codeBuddyInvocation } from "./command.js";
 import { bounded, CodeBuddyError, record } from "./common.js";
 
 const sessionEndCarrier = "codexhost.codebuddy/sessionEnd";
+
+/**
+ * Windows `taskkill /T /F` can take tens of seconds when CIM/WMI queries are
+ * slow or several process trees are killed at once. A 3s `execFile` timeout
+ * aborts taskkill itself, leaves the tree running, and then `#closeProcess`
+ * rejects. The Host caches that rejection as `closeFailed`, so the Thread can
+ * never recover even if a later untimed taskkill would have succeeded.
+ *
+ * The Host idle-release wait is 60s; this bound is long enough for observed
+ * slow teardowns while still finishing so a late close can be confirmed.
+ */
+export const WINDOWS_PROCESS_TREE_TIMEOUT_MS = 60_000;
+/** Wait for the child's `close` event after signaling the tree to exit. */
+export const PROCESS_EXIT_CONFIRM_MS = 60_000;
+
+export function describeTaskkillResult(
+  error: ExecFileException | Error | null | undefined,
+  stdout: string,
+  stderr: string,
+): string | undefined {
+  if (!error) return undefined;
+  const parts: string[] = [];
+  if ("killed" in error && error.killed) parts.push("timed out");
+  if ("code" in error && error.code != null) parts.push(`code=${String(error.code)}`);
+  if ("signal" in error && error.signal) parts.push(`signal=${error.signal}`);
+  const message = error.message.trim();
+  if (message) parts.push(message);
+  const err = stderr.trim();
+  const out = stdout.trim();
+  if (err) parts.push(`stderr=${err}`);
+  if (out) parts.push(`stdout=${out}`);
+  return parts.join(", ") || "unknown error";
+}
+
+export function killWindowsProcessTree(
+  pid: number,
+  options: { execFile?: typeof execFile; timeoutMs?: number } = {},
+): Promise<string | undefined> {
+  const run = options.execFile ?? execFile;
+  const timeoutMs = options.timeoutMs ?? WINDOWS_PROCESS_TREE_TIMEOUT_MS;
+  return new Promise((resolve) => {
+    run(
+      "taskkill",
+      ["/PID", String(pid), "/T", "/F"],
+      { windowsHide: true, timeout: timeoutMs },
+      (error, stdout, stderr) => {
+        resolve(describeTaskkillResult(error, String(stdout ?? ""), String(stderr ?? "")));
+      },
+    );
+  });
+}
 
 /**
  * Native `session_end` is not an ACP SDK 1.3 update variant, so the SDK rejects it before the
@@ -293,7 +349,13 @@ export class CodeBuddyAcpClient implements CodeBuddyClient {
   close(): Promise<void> {
     clearTimeout(this.#exitDrainTimer);
     this.#rejectFailure(new CodeBuddyError("invalidState", "ACP client is closed"));
-    this.#closing ??= this.#closeProcess();
+    // Cache a successful close, but not a rejection: a timed-out taskkill must
+    // be retryable once the process is still alive, and a later `close` event
+    // must be able to confirm shutdown.
+    this.#closing ??= this.#closeProcess().catch((error: unknown) => {
+      this.#closing = undefined;
+      throw error;
+    });
     return this.#closing;
   }
 
@@ -314,15 +376,9 @@ export class CodeBuddyAcpClient implements CodeBuddyClient {
       return;
     }
     const pid = this.#child.pid;
+    let taskkillDetail: string | undefined;
     if (pid && process.platform === "win32") {
-      await new Promise<void>((resolve) =>
-        execFile(
-          "taskkill",
-          ["/PID", String(pid), "/T", "/F"],
-          { windowsHide: true, timeout: 3_000 },
-          () => resolve(),
-        ),
-      );
+      taskkillDetail = await killWindowsProcessTree(pid);
     } else if (pid) {
       try {
         process.kill(-pid, "SIGKILL");
@@ -330,6 +386,11 @@ export class CodeBuddyAcpClient implements CodeBuddyClient {
         /* Already exited. */
       }
     }
-    await bounded(this.#exited, 3_000, "ACP process exit");
+    try {
+      await bounded(this.#exited, PROCESS_EXIT_CONFIRM_MS, "ACP process exit");
+    } catch (error) {
+      if (!taskkillDetail) throw error;
+      throw new CodeBuddyError("unavailable", `ACP process exit timed out (${taskkillDetail})`);
+    }
   }
 }

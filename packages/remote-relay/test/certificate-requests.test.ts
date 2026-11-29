@@ -284,9 +284,12 @@ it("limits each credential to four tunnels and releases a closed slot", async ()
   const target = await echo();
   await start({ certificateDirectory: target.directory });
   const { token } = await register();
-  const connections = await Promise.all(
-    Array.from({ length: 4 }, () => tunnel(target.authority, token)),
-  );
+  // Identify the closed peer before starting concurrent connections: accept order can differ.
+  const first = await tunnel(target.authority, token);
+  const connections = [
+    first,
+    ...(await Promise.all(Array.from({ length: 3 }, () => tunnel(target.authority, token)))),
+  ];
   expect(connections.map((connection) => connection.status)).toEqual([200, 200, 200, 200]);
   expect((await tunnel(target.authority, token)).status).toBe(429);
   const other = await register();

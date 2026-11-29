@@ -26,6 +26,9 @@ const COALESCE_MS = 250;
 const INITIAL_READ_LIMIT = 32;
 const INITIAL_READ_CONCURRENCY = 4;
 const INITIAL_REPLY_BUDGET_MS = 200;
+/** After a failed official request, reads wait this long, doubling with each failure. */
+const OFFICIAL_RETRY_BASE_MS = 5_000;
+const OFFICIAL_RETRY_MAX_MS = 300_000;
 
 export interface ThreadTreeHandoffEdgeInput {
   readonly targetThreadId: string;
@@ -157,6 +160,8 @@ export class ThreadTreeWatch {
   #timer: NodeJS.Timeout | undefined;
   #readsInFlight = 0;
   #officialGeneration = 0;
+  #officialFailures = 0;
+  #officialRetryAt = 0;
   #last: string | undefined;
   #pushInFlight = false;
   #dirty = false;
@@ -260,6 +265,9 @@ export class ThreadTreeWatch {
 
   resetOfficial(): void {
     this.#officialGeneration++;
+    // A reconnected native Codex is read at once.
+    this.#officialFailures = 0;
+    this.#officialRetryAt = 0;
     this.#official.clear();
     this.#read.clear();
     this.#interactions.clear();
@@ -419,8 +427,8 @@ export class ThreadTreeWatch {
     }
     const bounded = limitTreeEdges(parents, handoffRecords, delegations);
     // The externalOnly Host also answers on-demand reads for Web extensions, which need the
-    // titles and states of official Threads.
-    if (!this.options.externalOnly || onDemand) {
+    // titles and states of official Threads. After a failed request, reads wait out the cooldown.
+    if ((!this.options.externalOnly || onDemand) && Date.now() >= this.#officialRetryAt) {
       const candidates = [...bounded.ids].filter(
         (id) =>
           !external.has(id) && !this.options.shared?.knowsTreeOwner(id) && !this.#read.has(id),
@@ -530,6 +538,7 @@ export class ThreadTreeWatch {
   ): Promise<void> {
     const generation = this.#officialGeneration;
     const batch = ids.slice(0, INITIAL_READ_LIMIT);
+    let failed = false;
     const count = Math.max(0, INITIAL_READ_CONCURRENCY - this.#readsInFlight);
     await Promise.all(
       Array.from({ length: Math.min(count, batch.length) }, async () => {
@@ -549,8 +558,22 @@ export class ThreadTreeWatch {
                 object(reply.result) && object(reply.result.thread) ? reply.result.thread : null,
               () => {
                 // A failed request is retried by a later read; a reply without the Thread is not.
-                // A read from a retired generation leaves the current generation's mark alone.
-                if (generation === this.#officialGeneration) this.#read.delete(id);
+                // A read from a retired generation leaves the current generation alone.
+                if (generation !== this.#officialGeneration) return null;
+                this.#read.delete(id);
+                // The request itself failed (native Codex unreachable or timed out): stop this
+                // batch and back off before retrying.
+                if (!failed) {
+                  failed = true;
+                  batch.length = 0;
+                  this.#officialFailures += 1;
+                  this.#officialRetryAt =
+                    Date.now() +
+                    Math.min(
+                      OFFICIAL_RETRY_MAX_MS,
+                      OFFICIAL_RETRY_BASE_MS * 2 ** (this.#officialFailures - 1),
+                    );
+                }
                 return null;
               },
             );
@@ -558,6 +581,7 @@ export class ThreadTreeWatch {
             const archived = await this.#officialArchived(thread);
             if (!this.#read.has(id) || this.#closed || generation !== this.#officialGeneration)
               continue;
+            this.#officialFailures = 0;
             const before = this.#official.get(id);
             const updatedAtMs =
               normalizeTimestampMs(thread.updatedAt) ?? normalizeTimestampMs(thread.createdAt);

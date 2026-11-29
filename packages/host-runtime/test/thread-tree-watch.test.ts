@@ -525,13 +525,18 @@ it("notifies Web after a late on-demand read while a Desktop watches the externa
   }
 });
 
-it("retries an official read whose request failed, but not one answered without the Thread", async () => {
-  const reads: string[] = [];
+it("stops a failed batch, backs off while native Codex is down, and recovers on reconnect", async () => {
+  vi.useFakeTimers();
+  const requests: string[] = [];
   let available = false;
+  const children = ["a", "b", "c", "d", "e", "f", "g", "gone"];
   const watch = new ThreadTreeWatch({
     codexHome: path.resolve("fixture-codex-home"),
     tree: {
-      readWithDelegations: async () => ({ delegations: {}, parents: { transient: "gone" } }),
+      readWithDelegations: async () => ({
+        delegations: {},
+        parents: Object.fromEntries(children.map((id) => [id, "root"])),
+      }),
     },
     repository: { listSummaries: async () => [] },
     events: new ClientChannelEvents(),
@@ -539,28 +544,44 @@ it("retries an official read whose request failed, but not one answered without 
     localStatus: () => undefined,
     waiting: () => false,
     readOfficial: async (id) => {
-      reads.push(id);
+      requests.push(id);
       if (id === "gone") return { error: { code: -32600, message: "no rollout found" } };
       if (!available) throw new Error("native Codex is unavailable");
-      return { result: { thread: { id, name: "Recovered title", status: { type: "idle" } } } };
+      return { result: { thread: { id, name: `${id} title`, status: { type: "idle" } } } };
     },
     send: async () => {},
     diagnose: (error) => {
       throw error;
     },
   });
+  const snapshot = async () => threadTreeSnapshotSchema.parse(await watch.readSnapshot());
   try {
-    expect(threadTreeSnapshotSchema.parse(await watch.readSnapshot()).nodes).not.toHaveProperty(
-      "transient.title",
-    );
+    // Only the first concurrent requests go out; the failure stops the rest of the batch.
+    expect((await snapshot()).nodes).not.toHaveProperty("a.title");
+    const firstWave = requests.length;
+    expect(firstWave).toBeGreaterThan(0);
+    expect(firstWave).toBeLessThanOrEqual(4);
+    // Within the cooldown, snapshots send no requests.
+    await snapshot();
+    expect(requests).toHaveLength(firstWave);
+    // After 5 s the next snapshot retries; failing again doubles the cooldown to 10 s.
+    await vi.advanceTimersByTimeAsync(5_000);
+    await snapshot();
+    const secondWave = requests.length;
+    expect(secondWave).toBeGreaterThan(firstWave);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await snapshot();
+    expect(requests).toHaveLength(secondWave);
+    // A reconnect ends the cooldown, so the recovered native Codex is read at once.
     available = true;
-    expect(threadTreeSnapshotSchema.parse(await watch.readSnapshot()).nodes).toHaveProperty(
-      "transient.title",
-      "Recovered title",
-    );
-    expect(reads.filter((id) => id === "gone")).toHaveLength(1);
+    watch.resetOfficial();
+    expect((await snapshot()).nodes).toHaveProperty("a.title", "a title");
+    // A reply without the Thread is final: that Thread is not requested again.
+    await snapshot();
+    expect(requests.filter((id) => id === "gone")).toHaveLength(1);
   } finally {
     watch.close();
+    vi.useRealTimers();
   }
 });
 

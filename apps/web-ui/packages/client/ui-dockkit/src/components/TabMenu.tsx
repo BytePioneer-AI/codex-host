@@ -28,6 +28,7 @@ import css from "./dockkit.module.css";
 
 /** Gap between the opening control and the menu, and the viewport margin kept clear. */
 const MENU_GAP = 4;
+const ENABLED_MENU_ITEM = 'button[role="menuitem"]:not(:disabled):not([aria-disabled="true"])';
 
 /** What the menu offers, where it anchors, and how it closes. */
 export interface TabMenuProps {
@@ -79,19 +80,25 @@ export function TabMenu({
   const [position, setPosition] = useState<CSSProperties | undefined>(undefined);
   const hasItems =
     onClose !== undefined ||
-    bulkActions.length > 0 ||
+    bulkActions.some((action) => !action.disabled) ||
     Children.toArray(extras).some((item) => item !== "");
 
   useLayoutEffect(() => {
     if (self.current === null) return;
-    setPosition(placeMenu(anchor, self.current));
-  }, [anchor, hasItems]);
+    // An extension slot may mount an empty wrapper instead of an action.
+    if (!self.current.querySelector(ENABLED_MENU_ITEM)) {
+      onDismiss();
+      return;
+    }
+    const measured = placeMenu(anchor, self.current);
+    setPosition((previous) =>
+      previous?.top === measured.top && previous?.left === measured.left ? previous : measured,
+    );
+  }, [anchor, hasItems, onDismiss]);
 
   useEffect(() => {
     if (position === undefined) return;
-    self.current
-      ?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')
-      ?.focus();
+    self.current?.querySelector<HTMLButtonElement>(ENABLED_MENU_ITEM)?.focus();
   }, [anchor, position]);
 
   useEffect(() => {
@@ -113,14 +120,13 @@ export function TabMenu({
       const top = [...document.querySelectorAll(modalSelector)].at(-1);
       if (top !== menu) return;
       if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-        const items = [
-          ...menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)'),
-        ];
+        const items = [...menu.querySelectorAll<HTMLButtonElement>(ENABLED_MENU_ITEM)];
+        if (items.length === 0) return;
         const index = items.indexOf(document.activeElement as HTMLButtonElement);
         const next =
           event.key === "Home"
             ? 0
-            : event.key === "End"
+            : event.key === "End" || (event.key === "ArrowUp" && index < 0)
               ? items.length - 1
               : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
         event.preventDefault();

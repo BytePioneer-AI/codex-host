@@ -35,7 +35,7 @@ interface TabHostProps extends LayoutProps {
 }
 
 interface TabFocusRequest {
-  readonly tabId: TabId;
+  readonly tabId: TabId | undefined;
   readonly paneId: PaneNode["id"];
   readonly origin: Element | null;
 }
@@ -80,7 +80,7 @@ function TabHost({
       return;
     const strip = section.querySelector("[data-dockkit-strip]");
     const chip = [...(strip?.querySelectorAll<HTMLElement>("[data-dockkit-tab]") ?? [])].find(
-      (element) => element.dataset.dockkitTab === request.tabId,
+      (element) => element.dataset.dockkitTab === (request.tabId ?? tab.id),
     );
     chip?.focus({ preventScroll: true });
   }, [visible, tab.id, pane.id, focusRequest]);

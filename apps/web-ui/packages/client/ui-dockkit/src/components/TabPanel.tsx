@@ -245,7 +245,7 @@ export function TabStrip({
   onStripReplacement,
 }: TabPanelProps & {
   readonly active?: boolean;
-  readonly onStripReplacement?: (tabId: TabId, origin: HTMLElement) => void;
+  readonly onStripReplacement?: (tabId: TabId | undefined, origin: Element | null) => void;
 }): ReactNode {
   // The open context menu and the chip that opened it; the menu positions
   // itself against that chip from its portal.
@@ -609,32 +609,44 @@ export function TabStrip({
         closeAll !== undefined &&
         state.tabs[closeAll.tab.id] === closeAll.tab &&
         pane.tabs.includes(closeAll.tab.id) && (
-          <Modal
-            open
-            title={callbacks.labels.closeAllTabsTitle}
-            description={callbacks.labels.closeAllTabsDescription}
-            closeLabel={callbacks.labels.cancel}
-            onClose={() => setCloseAll(undefined)}
-            footer={
-              <>
-                <Button
-                  variant="outline"
-                  data-modal-autofocus
-                  onClick={() => setCloseAll(undefined)}
-                >
-                  {callbacks.labels.cancel}
-                </Button>
-                <Button
-                  onClick={() => {
-                    setCloseAll(undefined);
-                    closeTabs(closeAll.targets);
-                  }}
-                >
-                  {callbacks.labels.closeAllTabs}
-                </Button>
-              </>
-            }
-          />
+          <div onClick={(event) => event.stopPropagation()}>
+            <Modal
+              open
+              title={callbacks.labels.closeAllTabsTitle}
+              description={callbacks.labels.closeAllTabsDescription}
+              closeLabel={callbacks.labels.cancel}
+              onClose={() => setCloseAll(undefined)}
+              footer={
+                <>
+                  <Button
+                    variant="outline"
+                    data-modal-autofocus
+                    onClick={() => setCloseAll(undefined)}
+                  >
+                    {callbacks.labels.cancel}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    onClick={() => {
+                      const selected = pane.activeTabId;
+                      if (
+                        selected !== undefined &&
+                        closeAll.targets.some(
+                          (target) => target.id === selected && state.tabs[selected] === target,
+                        ) &&
+                        callbacks.canCloseTab(selected)
+                      )
+                        onStripReplacement?.(undefined, document.activeElement);
+                      setCloseAll(undefined);
+                      closeTabs(closeAll.targets);
+                    }}
+                  >
+                    {callbacks.labels.closeAllTabs}
+                  </Button>
+                </>
+              }
+            />
+          </div>
         )}
     </div>
   );

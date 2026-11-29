@@ -731,7 +731,14 @@ export class ChSessions {
     if (!projectedSections)
       for (const id of sectionIds) if (!before?.has(id)) sectionIds.delete(id);
     await timing.measure("catalog_publish", () =>
-      this.publishCatalogChanges(timing, headIds, sectionIds, archivedIds, archiveChanges, deletedIds),
+      this.publishCatalogChanges(
+        timing,
+        headIds,
+        sectionIds,
+        archivedIds,
+        archiveChanges,
+        deletedIds,
+      ),
     );
     if (this.closed) return;
     // Project members resolve to Workspaces, which exist once their roots are synced.

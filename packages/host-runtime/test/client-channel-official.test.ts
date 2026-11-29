@@ -875,7 +875,7 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   let queued = false;
   let materialized = false;
   let resumeUnavailable = false;
-  let settingsResponse: Promise<void> | undefined;
+  let settingsResponse: Promise<NativeClientReply> | undefined;
   let model = "gpt-5.4";
   let effort = "medium";
   const issued: JsonObject[] = [];
@@ -906,8 +906,7 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
         return { result: { data: queued ? [{ id: "queued" }] : [] } };
       if (method === "thread/settings/update") {
         issued.push(params);
-        await settingsResponse;
-        return { result: {} };
+        return settingsResponse ?? { result: {} };
       }
       return { error: { code: -32601, message: `Unexpected ${method}` } };
     },
@@ -990,7 +989,7 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   notify();
   expect(await exiting).toEqual({ result: { mode: "default" } });
 
-  const pendingWrite = Promise.withResolvers<void>();
+  const pendingWrite = Promise.withResolvers<NativeClientReply>();
   settingsResponse = pendingWrite.promise;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
@@ -1012,14 +1011,46 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   ).toBeUndefined();
   expect(await send()).toMatchObject({ error: { code: -32078 } });
 
+  const expectedModel = model;
+  const expectedEffort = effort;
+  model = "stale-model";
   mode = "plan";
-  pendingWrite.resolve();
+  notify();
+  expect(await send()).toMatchObject({ error: { code: -32078 } });
+  model = expectedModel;
+  effort = "low";
+  notify();
+  expect(await send()).toMatchObject({ error: { code: -32078 } });
+  effort = expectedEffort;
+
+  const unknownWrite = { error: { code: -32093, message: "Native outcome unknown" } };
+  pendingWrite.resolve(unknownWrite);
   await new Promise<void>((resolve) => setImmediate(resolve));
   resumeUnavailable = true;
   await expect(channel.snapshot(thread.id, {})).rejects.toThrow("temporarily unavailable");
   expect(await send()).toMatchObject({ error: { code: -32078 } });
   resumeUnavailable = false;
   expect((await channel.snapshot(thread.id, {})).configuration.codexCollaborationMode).toBe("plan");
+  expect(await send()).toMatchObject({ result: { turn: { status: "completed" } } });
+
+  // The write may also have failed without changing the native mode.
+  issued.length = 0;
+  expect(await select("default")).toMatchObject({ error: { message: "Native outcome unknown" } });
+  expect(await send()).toMatchObject({ error: { code: -32078 } });
+  expect((await channel.snapshot(thread.id, {})).configuration.codexCollaborationMode).toBe("plan");
+  expect(await send()).toMatchObject({ result: { turn: { status: "completed" } } });
+
+  issued.length = 0;
+  const responseAfterNotification = Promise.withResolvers<NativeClientReply>();
+  settingsResponse = responseAfterNotification.promise;
+  const confirmedExit = select("default");
+  await vi.waitFor(() =>
+    expect(issued.at(-1)).toMatchObject({ collaborationMode: { mode: "default" } }),
+  );
+  mode = "default";
+  notify();
+  responseAfterNotification.resolve(unknownWrite);
+  expect(await confirmedExit).toEqual({ result: { mode: "default" } });
   expect(await send()).toMatchObject({ result: { turn: { status: "completed" } } });
 });
 

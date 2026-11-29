@@ -18,6 +18,20 @@ export function nativeCollaborationMode(settings: JsonObject): "plan" | "default
   return mode === "plan" || mode === "default" ? mode : undefined;
 }
 
+export function nativeCollaborationSettingsMatch(requested: JsonObject, applied: JsonObject) {
+  const expected = requested.collaborationMode;
+  const actual = applied.collaborationMode;
+  return (
+    isRecord(expected) &&
+    isRecord(expected.settings) &&
+    isRecord(actual) &&
+    isRecord(actual.settings) &&
+    actual.mode === expected.mode &&
+    actual.settings.model === expected.settings.model &&
+    (actual.settings.reasoning_effort ?? null) === (expected.settings.reasoning_effort ?? null)
+  );
+}
+
 export function nativeThreadConfiguration(settings: JsonObject) {
   const permissionModeId = nativePermissionModeId(settings);
   const effort = settings.effort ?? settings.reasoningEffort;
@@ -42,6 +56,7 @@ export async function updateNativeThreadSettings(
   notifications: Set<(value: JsonValue) => void>,
   threadId: string,
   settings: JsonObject,
+  onConfirmed?: () => void,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let listener: (value: JsonValue) => void = () => {};
@@ -66,22 +81,8 @@ export async function updateNativeThreadSettings(
       }
       // A preceding turn/start can still have a settings notification in flight.
       if (settings.model !== undefined && applied.model !== settings.model) return;
-      const mode = nativeCollaborationMode(settings);
-      if (mode) {
-        const requestedMode = settings.collaborationMode;
-        const appliedMode = applied.collaborationMode;
-        if (
-          !isRecord(requestedMode) ||
-          !isRecord(requestedMode.settings) ||
-          !isRecord(appliedMode) ||
-          appliedMode.mode !== mode ||
-          !isRecord(appliedMode.settings) ||
-          appliedMode.settings.model !== requestedMode.settings.model ||
-          (appliedMode.settings.reasoning_effort ?? null) !==
-            (requestedMode.settings.reasoning_effort ?? null)
-        )
-          return;
-      }
+      if (nativeCollaborationMode(settings) && !nativeCollaborationSettingsMatch(settings, applied))
+        return;
       if (settings.effort !== undefined && applied.effort !== settings.effort) return;
       if (Object.hasOwn(settings, "serviceTier")) {
         if (!(applied.serviceTier === null || typeof applied.serviceTier === "string")) {
@@ -91,6 +92,7 @@ export async function updateNativeThreadSettings(
         if ((applied.serviceTier ?? "default") !== (settings.serviceTier ?? "default")) return;
       }
       if (!nativePermissionSettingsMatch(settings, applied)) return;
+      onConfirmed?.();
       resolve(applied);
     };
     notifications.add(listener);

@@ -21,6 +21,7 @@ import {
 } from "./codex-runtime/native-permission-presets.js";
 import {
   nativeCollaborationMode,
+  nativeCollaborationSettingsMatch,
   nativeThreadConfiguration,
   updateNativeThreadSettings,
 } from "./codex-runtime/native-thread-controls.js";
@@ -411,7 +412,7 @@ export class NativeClientChannel {
   readonly #startedThreads = new Set<string>();
   readonly #configuration = new Map<string, ReturnType<typeof nativeThreadConfiguration>>();
   readonly #collaborationModes = new Map<string, "plan" | "default">();
-  readonly #unconfirmedModes = new Map<string, { mode: "plan" | "default"; canRead: boolean }>();
+  readonly #unconfirmedModes = new Map<string, { settings: JsonObject; canRead: boolean }>();
   readonly #settingsListeners = new Set<(value: JsonValue) => void>();
   readonly #changingMode = new Set<string>();
   readonly #sending = new Map<string, number>();
@@ -454,7 +455,8 @@ export class NativeClientChannel {
         const mode = nativeCollaborationMode(params.threadSettings);
         if (mode) {
           this.#collaborationModes.set(threadId, mode);
-          if (this.#unconfirmedModes.get(threadId)?.mode === mode)
+          const pending = this.#unconfirmedModes.get(threadId);
+          if (pending && nativeCollaborationSettingsMatch(pending.settings, params.threadSettings))
             this.#unconfirmedModes.delete(threadId);
         }
       }
@@ -838,15 +840,26 @@ export class NativeClientChannel {
     if (this.#collaborationModes.get(threadId) === mode) return { result: { mode } };
     const configuration = this.#configuration.get(threadId);
     if (!configuration?.resolvedModelLabel) return unavailable("Codex did not confirm the Model");
+    const settings = {
+      collaborationMode: {
+        mode,
+        settings: {
+          model: configuration.resolvedModelLabel,
+          reasoning_effort: configuration.effectiveThinkingOptionId ?? null,
+          developer_instructions: null,
+        },
+      },
+    };
     let rejected = false;
-    const unconfirmed = { mode, canRead: false };
+    let confirmed = false;
+    const unconfirmed = { settings, canRead: false };
     try {
       const applied = await updateNativeThreadSettings(
         async (method, params) => {
           const reply = await this.#host.request(method, params);
           rejected = "error" in reply && reply.error.code !== -32093;
-          // An outstanding write could still change the mode after a read.
-          unconfirmed.canRead = "result" in reply;
+          // Native Codex serializes settings updates and resume for the same Thread.
+          unconfirmed.canRead = !rejected;
           if (this.#unconfirmedModes.get(threadId) === unconfirmed) {
             if (rejected) this.#unconfirmedModes.delete(threadId);
             if (rejected || unconfirmed.canRead) this.#host.events.changed(threadId, method);
@@ -855,21 +868,22 @@ export class NativeClientChannel {
         },
         this.#settingsListeners,
         threadId,
-        {
-          collaborationMode: {
-            mode,
-            settings: {
-              model: configuration.resolvedModelLabel,
-              reasoning_effort: configuration.effectiveThinkingOptionId ?? null,
-              developer_instructions: null,
-            },
-          },
+        settings,
+        () => {
+          confirmed = true;
         },
       );
       return nativeCollaborationMode(applied) === mode && generation === this.#generationToken
         ? { result: { mode } }
         : unavailable("Codex did not confirm the mode. Refresh the conversation.");
     } catch (error) {
+      if (
+        !rejected &&
+        confirmed &&
+        generation === this.#generationToken &&
+        this.#collaborationModes.get(threadId) === mode
+      )
+        return { result: { mode } };
       if (!rejected && generation === this.#generationToken && this.#knownThreads.has(threadId))
         this.#unconfirmedModes.set(threadId, unconfirmed);
       return unavailable(error instanceof Error ? error.message : String(error));

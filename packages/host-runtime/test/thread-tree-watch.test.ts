@@ -476,3 +476,90 @@ it("bounds delegation metadata with the newest edges, breaking ties by child ID"
   expect(bounded.parents).not.toHaveProperty("old");
   expect(bounded.parents).not.toHaveProperty("missing");
 });
+
+it("notifies Web after a late on-demand read while a Desktop watches the externalOnly Host", async () => {
+  vi.useFakeTimers();
+  const events = new ClientChannelEvents();
+  const changes: string[] = [];
+  const stopEvents = events.subscribe((event) => {
+    if (event.type === "changed") changes.push(event.method);
+  });
+  const release = Promise.withResolvers<void>();
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: { readWithDelegations: async () => ({ delegations: {}, parents: { child: "parent" } }) },
+    repository: { listSummaries: async () => [] },
+    events,
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      await release.promise;
+      return { result: { thread: { id, name: `${id} title`, status: { type: "idle" } } } };
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  try {
+    await watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
+    const pending = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(threadTreeSnapshotSchema.parse(await pending).nodes).toHaveProperty(
+      "child.status",
+      "unknown",
+    );
+    release.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    // The Desktop push does not reach Web; only this event makes Web read the tree again.
+    expect(changes).toContain("codexhost/thread/tree/changed");
+    expect(threadTreeSnapshotSchema.parse(await watch.readSnapshot()).nodes).toHaveProperty(
+      "child.title",
+      "child title",
+    );
+  } finally {
+    stopEvents();
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+it("retries an official read whose request failed, but not one answered without the Thread", async () => {
+  const reads: string[] = [];
+  let available = false;
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: {
+      readWithDelegations: async () => ({ delegations: {}, parents: { transient: "gone" } }),
+    },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      reads.push(id);
+      if (id === "gone") return { error: { code: -32600, message: "no rollout found" } };
+      if (!available) throw new Error("native Codex is unavailable");
+      return { result: { thread: { id, name: "Recovered title", status: { type: "idle" } } } };
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  try {
+    expect(threadTreeSnapshotSchema.parse(await watch.readSnapshot()).nodes).not.toHaveProperty(
+      "transient.title",
+    );
+    available = true;
+    expect(threadTreeSnapshotSchema.parse(await watch.readSnapshot()).nodes).toHaveProperty(
+      "transient.title",
+      "Recovered title",
+    );
+    expect(reads.filter((id) => id === "gone")).toHaveLength(1);
+  } finally {
+    watch.close();
+  }
+});

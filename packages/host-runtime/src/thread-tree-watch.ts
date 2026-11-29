@@ -448,7 +448,8 @@ export class ThreadTreeWatch {
         if (onDemand && budgetExceeded) {
           void reads.then(
             () => {
-              if (lateUpdatedId && this.#subscriptions.size === 0 && !this.#closed) {
+              // Pushes to Desktop subscriptions do not reach Web, so notify even while they exist.
+              if (lateUpdatedId && !this.#closed) {
                 this.options.events.changed(lateUpdatedId, "codexhost/thread/tree/changed");
               }
             },
@@ -546,7 +547,11 @@ export class ThreadTreeWatch {
             const thread = await this.options.readOfficial(id).then(
               (reply) =>
                 object(reply.result) && object(reply.result.thread) ? reply.result.thread : null,
-              () => null,
+              () => {
+                // A failed request is retried by a later read; a reply without the Thread is not.
+                this.#read.delete(id);
+                return null;
+              },
             );
             if (thread?.id !== id) continue;
             const archived = await this.#officialArchived(thread);

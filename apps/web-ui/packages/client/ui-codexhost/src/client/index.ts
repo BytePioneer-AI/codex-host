@@ -48,6 +48,7 @@ import { DocumentDownload, DocumentDownloadAction } from "./DocumentDownload.tsx
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon } from "./SessionHarnessIcon.tsx";
+import { NativeGoalBar } from "./NativeGoalBar.tsx";
 import { HostConnectionStatus } from "./HostConnectionStatus.tsx";
 import { SessionOpeningNotice } from "./SessionOpeningNotice.tsx";
 import { HostUsageDock } from "./HostUsageDock.tsx";
@@ -135,6 +136,7 @@ export const inject = [
   "sessions",
   "remote",
   "remote.session",
+  "remote.commands",
   "inputTriggers",
   "theme",
   "connection",
@@ -662,6 +664,27 @@ export function apply(ctx: ClientContext): void {
         inject: () => ({ navigation: ctx.uiWorkspace }),
       },
       SessionOpeningNotice,
+    ),
+  );
+  ctx.slots.inject("conversation.input.dock", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.input.dock",
+        id: "codexhost.native-goal",
+        order: 10,
+        locale: NS,
+        inject: (sessionId: SessionId | undefined) => ({
+          connection: ctx.get("connection") as ConnectionHandle,
+          runGoal: async (line: string) => {
+            if (!sessionId) throw new Error("No conversation selected");
+            const result = await ctx.remote.commands.execute(sessionId, line, []);
+            if (!result.ok) throw new Error(result.error.message);
+            if (!result.value) throw new Error("Native goal command was not handled");
+            if (result.value.result.kind === "error") throw new Error(result.value.result.text);
+          },
+        }),
+      },
+      NativeGoalBar,
     ),
   );
   ctx.slots.inject("conversation.composer.dock", () =>

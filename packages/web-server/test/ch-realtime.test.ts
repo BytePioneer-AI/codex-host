@@ -4,8 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { REASONING_TRANSCRIPT_COMMAND, type ClientInteraction } from "@codexhost/shared-contracts";
+import {
+  NATIVE_CODEX_GOAL_METHOD,
+  REASONING_TRANSCRIPT_COMMAND,
+  type ClientInteraction,
+  type NativeCodexGoal,
+  type NativeCodexGoalView,
+} from "@codexhost/shared-contracts";
 import { FakeChChannel } from "./support/ch-channel.ts";
+import { nativeCodex } from "./support/native-codex.ts";
 import { defined } from "./support/defined.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { ChThreadView } from "../src/ch-thread-view.ts";
@@ -55,6 +62,209 @@ async function wait(check: () => boolean) {
     await delay(10);
   }
 }
+
+it("projects native goals on open, mutation, notification and reconnect without stale-read rollback", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-goal-projection-"));
+  const host = nativeCodex(new FakeChChannel());
+  const row = host.add("native-goal", root);
+  row.modelProvider = "openai";
+  host.add("external-thread", root);
+  let goal: NativeCodexGoal | null = {
+    threadId: row.id,
+    objective: "Keep the native goal visible",
+    status: "active",
+    tokenBudget: 1000,
+    tokensUsed: 120,
+    timeUsedSeconds: 3,
+  };
+  let holdRead: Promise<void> | undefined;
+  let reading = false;
+  let skipReadHolds = 0;
+  let holdWrite: Promise<void> | undefined;
+  let writing = false;
+  let failRead = false;
+  const request = host.request.bind(host);
+  host.request = async <R>(method: string, params: Record<string, unknown>): Promise<R> => {
+    if (method !== NATIVE_CODEX_GOAL_METHOD) return request<R>(method, params);
+    if (params.action === "get") {
+      const result = structuredClone({ goal });
+      if (failRead) throw new Error("Goal read failed");
+      if (holdRead && skipReadHolds-- <= 0) {
+        reading = true;
+        await holdRead;
+      }
+      return result as R;
+    }
+    assert.equal(params.action, "pause");
+    writing = true;
+    await holdWrite;
+    assert.ok(goal);
+    goal = { ...goal, status: "paused" };
+    return { goal } as R;
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const rpc = new RpcRegistry(),
+    streams = new Streams(),
+    follow = sink();
+  t.after(async () => {
+    follow.sink.end();
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  sessions.register(rpc, streams);
+  sessions.registerCommands(rpc);
+  await rpc.dispatch("session/list", { args: {} });
+  await defined(streams.endpoints.get("session/follow"))(
+    { request: { address: { sessionId: row.id } } },
+    follow.sink,
+  );
+  const latest = () =>
+    (
+      follow.frames as Array<{
+        key?: string;
+        value?: NativeCodexGoalView | null;
+        projections?: { values: { codexGoal?: NativeCodexGoalView | null } };
+      }>
+    )
+      .map((frame) =>
+        frame.key === "codexGoal" ? frame.value : frame.projections?.values.codexGoal,
+      )
+      .filter((value) => value !== undefined)
+      .at(-1);
+  await wait(() => latest()?.goal?.objective === goal?.objective);
+  const other = await rpc.dispatch("session/projections", {
+    args: { request: { sessionId: "external-thread" } },
+  });
+  assert.ok(other.ok);
+  assert.equal((other.value as { values: Record<string, unknown> }).values.codexGoal, null);
+
+  const pending = Promise.withResolvers<void>();
+  holdRead = pending.promise;
+  host.changed(row.id, "thread/goal/updated");
+  await wait(() => reading);
+  const paused = await rpc.dispatch("commands/execute", {
+    args: { agentId: row.id, line: "/goal pause" },
+  });
+  assert.ok(paused.ok);
+  assert.equal(latest()?.goal?.status, "paused");
+  holdRead = undefined;
+  pending.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(latest()?.goal?.status, "paused", "an older active read must not undo pause");
+
+  const commandRead = Promise.withResolvers<void>();
+  goal = { ...goal!, status: "active" };
+  holdRead = commandRead.promise;
+  reading = false;
+  const oldCommand = rpc.dispatch("commands/execute", { args: { agentId: row.id, line: "/goal" } });
+  await wait(() => reading);
+  assert.ok(
+    (await rpc.dispatch("commands/execute", { args: { agentId: row.id, line: "/goal pause" } })).ok,
+  );
+  holdRead = undefined;
+  commandRead.resolve();
+  assert.ok((await oldCommand).ok);
+  assert.equal(latest()?.goal?.status, "paused", "an old command read must not undo pause");
+
+  const overlappingRead = Promise.withResolvers<void>();
+  skipReadHolds = 1;
+  holdRead = overlappingRead.promise;
+  reading = false;
+  const oldSnapshot = rpc.dispatch("commands/execute", {
+    args: { agentId: row.id, line: "/goal" },
+  });
+  await wait(() => reading);
+  holdRead = undefined;
+  goal = { ...goal!, status: "complete" };
+  host.changed(row.id, "thread/goal/updated");
+  await wait(() => latest()?.goal?.status === "complete");
+  overlappingRead.resolve();
+  assert.ok((await oldSnapshot).ok);
+  assert.equal(
+    latest()?.goal?.status,
+    "complete",
+    "an old command read must not undo a newer refresh",
+  );
+  goal = { ...goal!, status: "paused" };
+  host.changed(row.id, "thread/goal/updated");
+  await wait(() => latest()?.goal?.status === "paused");
+
+  failRead = true;
+  host.changed(row.id, "thread/goal/updated");
+  await wait(() => latest()?.error === "Goal read failed");
+  assert.equal(latest()?.goal?.status, "paused");
+  host.connection(false);
+  failRead = false;
+  goal = { ...goal!, objective: "Updated by native Codex", status: "complete", tokensUsed: 200 };
+  host.connection(true);
+  await wait(() => latest()?.goal?.status === "complete" && latest()?.error === null);
+  assert.equal(latest()?.goal?.objective, "Updated by native Codex");
+  goal = null;
+  host.changed(row.id, "thread/goal/cleared");
+  await wait(() => latest()?.goal === null);
+
+  goal = {
+    threadId: row.id,
+    objective: "Read-only transition",
+    status: "paused",
+    tokenBudget: null,
+    tokensUsed: 0,
+    timeUsedSeconds: 0,
+  };
+  host.changed(row.id, "thread/goal/updated");
+  await wait(() => latest()?.goal?.objective === "Read-only transition");
+  assert.ok(
+    (
+      await rpc.dispatch("session/archive", {
+        args: { request: { sessionId: row.id, scope: "single" } },
+      })
+    ).ok,
+  );
+  host.changed(row.id, "thread/status/changed");
+  await wait(() => latest() === null);
+  const archivedCommands = await rpc.dispatch("commands/list", { args: { agentId: row.id } });
+  assert.ok(archivedCommands.ok);
+  assert.ok(!(archivedCommands.value as { name: string }[]).some(({ name }) => name === "goal"));
+  assert.equal(
+    (await rpc.dispatch("commands/execute", { args: { agentId: row.id, line: "/goal pause" } })).ok,
+    false,
+  );
+  assert.ok(
+    (
+      await rpc.dispatch("session/unarchive", {
+        args: { request: { sessionId: row.id, scope: "single" } },
+      })
+    ).ok,
+  );
+  host.changed(row.id, "thread/status/changed");
+  await wait(() => latest()?.goal?.objective === "Read-only transition");
+  const readonlyRead = Promise.withResolvers<void>();
+  holdRead = readonlyRead.promise;
+  reading = false;
+  host.changed(row.id, "thread/goal/updated");
+  await wait(() => reading);
+  const commandWrite = Promise.withResolvers<void>();
+  holdWrite = commandWrite.promise;
+  writing = false;
+  const latePause = rpc.dispatch("commands/execute", {
+    args: { agentId: row.id, line: "/goal pause" },
+  });
+  await wait(() => writing);
+  row.canAcceptDirectInput = false;
+  host.changed(row.id, "thread/status/changed");
+  await wait(() => latest() === null);
+  holdRead = undefined;
+  readonlyRead.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  holdWrite = undefined;
+  commandWrite.resolve();
+  assert.ok((await latePause).ok);
+  assert.equal(latest(), null, "an old read must not restore controls on a read-only Thread");
+});
 
 it("coalesces changes, reconciles a change during snapshot read, and stops reading after unfollow", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-realtime-"));

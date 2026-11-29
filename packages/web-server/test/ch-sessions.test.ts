@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { it } from "node:test";
 import {
+  NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_STEER_STRICT_TARGET_FIELD,
   clientWorkspaceSnapshotSchema,
@@ -19,6 +20,109 @@ import { nativeProjectCommands } from "../src/ch-project-commands.ts";
 import { peerEndpoint } from "../src/peer-manifest.ts";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
+import { RpcError } from "../src/transport.ts";
+
+it("routes /goal only for supported local Codex Threads and keeps other Harness inputs unclaimed", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-native-goal-"));
+  const host = nativeCodex(new FakeChHost());
+  host.add("native-thread", root).modelProvider = "openai";
+  host.add("external-thread", root);
+  const request = host.request.bind(host);
+  const requests: Record<string, unknown>[] = [];
+  let supported = true;
+  host.request = async <R>(method: string, params: Record<string, unknown>): Promise<R> => {
+    if (method === "experimentalFeature/list")
+      return { data: [{ name: "goals", enabled: supported }] } as R;
+    if (method === NATIVE_CODEX_GOAL_METHOD) {
+      requests.push(params);
+      if (!supported) throw new RpcError("host/rejected", "Method not found", { hostCode: -32601 });
+      return { goal: null } as R;
+    }
+    return request<R>(method, params);
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(async () => {
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  sessions.registerCommands(rpc);
+  const list = (agentId: string) => rpc.dispatch("commands/list", { args: { agentId } });
+  const execute = (agentId: string, line = "/goal") =>
+    rpc.dispatch("commands/execute", { args: { agentId, line } });
+  const draft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(draft.ok);
+  const { sessionId } = draft.value as { sessionId: string };
+  const nativeDraft = await execute(sessionId);
+  assert.ok(!nativeDraft.ok);
+  assert.equal(nativeDraft.error.code, "goal/objective-required");
+  const draftCatalog = await list(sessionId);
+  assert.ok(draftCatalog.ok);
+  assert.ok((draftCatalog.value as { name: string }[]).some(({ name }) => name === "goal"));
+  const externalSelection = await rpc.dispatch("session/selectModel", {
+    args: { request: { sessionId, provider: "fake", model: "fake-model" } },
+  });
+  assert.ok(externalSelection.ok);
+  for (const id of ["external-thread", sessionId, "web-remote:peer-thread"]) {
+    assert.deepEqual(await execute(id, "/goal native for this Harness"), {
+      ok: true,
+      value: null,
+    });
+    const result = await list(id);
+    assert.ok(result.ok);
+    assert.ok(!(result.value as { name: string }[]).some(({ name }) => name === "goal"));
+  }
+  assert.deepEqual(requests, []);
+  const catalog = await list("native-thread");
+  assert.ok(catalog.ok);
+  assert.deepEqual(
+    (catalog.value as { name: string }[]).map(({ name }) => name),
+    ["permission", "goal"],
+  );
+  assert.deepEqual(requests, [{ threadId: "native-thread", action: "get" }]);
+  assert.ok(
+    !host.requests.some(({ method }) =>
+      ["thread/resume", "thread/start", "turn/start"].includes(method),
+    ),
+  );
+  const bad = await execute("native-thread", "/goal pause now");
+  assert.ok(!bad.ok);
+  assert.equal(bad.error.code, "goal/invalid-arguments");
+  supported = false;
+  const unsupported = await list("native-thread");
+  assert.ok(unsupported.ok);
+  assert.deepEqual(
+    (unsupported.value as { name: string }[]).map(({ name }) => name),
+    ["permission"],
+  );
+  const direct = await execute("native-thread");
+  assert.ok(!direct.ok);
+  assert.equal(direct.error.code, "goal/unavailable");
+  const nextDraft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(nextDraft.ok);
+  const nextId = (nextDraft.value as { sessionId: string }).sessionId;
+  const disabled = await list(nextId);
+  assert.ok(disabled.ok);
+  assert.ok(!(disabled.value as { name: string }[]).some(({ name }) => name === "goal"));
+  assert.equal((await execute(nextId, "/goal Native goal from the first interaction")).ok, false);
+  supported = true;
+  const created = await execute(nextId, "/goal Native goal from the first interaction");
+  assert.ok(created.ok, JSON.stringify(created));
+  assert.ok(
+    requests.some(
+      (params) =>
+        params.action === "create" &&
+        params.objective === "Native goal from the first interaction" &&
+        String(params.threadId).startsWith("native-created-"),
+    ),
+  );
+  assert.ok(!host.requests.some(({ method }) => method === "turn/start"));
+});
 
 it("shares canonical CH identity and cwd without a Web index/history or physical mkdir", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-web-"));

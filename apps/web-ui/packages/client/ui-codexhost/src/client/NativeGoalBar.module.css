@@ -1,0 +1,106 @@
+.bar {
+  display: flex;
+  align-items: flex-start;
+  flex: none;
+  gap: 16px;
+  box-sizing: border-box;
+  width: calc(100% - 2 * var(--dsh-composer-side-clearance) - 4 * var(--dsh-composer-dock-inset));
+  max-width: calc(var(--dsh-composer-card-max-width) - 4 * var(--dsh-composer-dock-inset));
+  margin: 0 auto;
+  padding: 12px 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+}
+.summary {
+  flex: 1;
+  min-width: 0;
+}
+.heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.status,
+.usage,
+.hint {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.objective {
+  margin-top: 5px;
+}
+.objective summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.objective p {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 25vh;
+  overflow: auto;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.editor {
+  display: grid;
+  gap: 8px;
+}
+.editor textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  min-height: 100px;
+  padding: 10px;
+  font: inherit;
+  color: inherit;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+}
+.editor textarea:focus-visible,
+.objective summary:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-primary);
+  outline-offset: 2px;
+}
+.hint,
+.error {
+  margin: 6px 0 0;
+}
+.error {
+  color: var(--dsw-alias-label-error);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .bar {
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .summary {
+    width: 100%;
+  }
+  .actions {
+    align-self: flex-end;
+  }
+  .actions button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+.complete {
+  align-items: center;
+  padding: 6px 12px;
+  background: transparent;
+  border-color: transparent;
+}

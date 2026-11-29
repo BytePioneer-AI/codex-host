@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { hostThreadIdSchema } from "@codexhost/shared-contracts";
+import { hostThreadIdSchema, NATIVE_CODEX_GOAL_METHOD } from "@codexhost/shared-contracts";
 import { ClientChannelHost } from "../src/client-channel-host.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { officialCodexModelRef } from "../src/official-codex-model-ref.js";
@@ -46,7 +46,9 @@ it("routes official and external fork, metadata, queue, configuration, command, 
               ? { queuedSubmission: { id: "native-queued", input: [] } }
               : method === "thread/queue/start"
                 ? { turn: { id: "started", status: "inProgress", items: [] } }
-                : {},
+                : method === "thread/goal/get"
+                  ? { goal: null }
+                  : {},
   }));
   const submit = vi.fn(async () => ({ result: {} }));
   const events = new ClientChannelEvents();
@@ -72,6 +74,33 @@ it("routes official and external fork, metadata, queue, configuration, command, 
     native: { events, request, respond: async () => {} },
     submit,
   });
+  expect(await host.handleClientRequest("experimentalFeature/list", {})).toEqual({ result: {} });
+  expect(request).toHaveBeenLastCalledWith("experimentalFeature/list", {});
+  expect(submit).not.toHaveBeenCalled();
+  expect(
+    await host.handleClientRequest(NATIVE_CODEX_GOAL_METHOD, {
+      threadId: "official",
+      action: "get",
+    }),
+  ).toEqual({ result: { goal: null } });
+  expect(
+    await host.handleClientRequest(NATIVE_CODEX_GOAL_METHOD, {
+      threadId: external,
+      action: "get",
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
+  const goalInput = [{ type: "text", text: "/goal test", text_elements: [] }];
+  expect(
+    await host.handleClientRequest("turn/start", { threadId: "official", input: goalInput }),
+  ).toMatchObject({ error: { code: -32078 } });
+  expect(
+    await host.handleClientRequest("turn/start", { threadId: external, input: goalInput }),
+  ).toEqual({ result: {} });
+  expect(submit).toHaveBeenLastCalledWith(
+    "turn/start",
+    { threadId: external, input: goalInput },
+    undefined,
+  );
   for (const method of [
     "thread/fork",
     "thread/metadata/update",

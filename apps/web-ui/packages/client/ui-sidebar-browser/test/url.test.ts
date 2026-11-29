@@ -12,6 +12,10 @@ describe("parseBrowserAddress", () => {
     ["localhost:3000/app", "http://localhost:3000/app"],
     ["192.168.1.8:8080", "http://192.168.1.8:8080/"],
     ["nas:5000", "http://nas:5000/"],
+    // A trailing root dot does not change the host's class, and the URL keeps it.
+    ["printer.local.:8080", "http://printer.local.:8080/"],
+    // A backslash ends the host as "/" does, so "@docs" is part of the path.
+    ["example.com\\@docs", "https://example.com/@docs"],
     ["http://example.com", "http://example.com/"],
   ])("opens %s as %s", (input, url) => {
     expect(parseBrowserAddress(input)).toMatchObject({ ok: true, target: { url } });

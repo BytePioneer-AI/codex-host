@@ -15,6 +15,9 @@ const PLAIN_HTTP_HOST = /^(?:localhost|.+\.localhost|.+\.local|\[.+\])$/u;
 /** An IPv4 address as typed; the URL parser also accepts `404`, `0x10` and `1.2` as addresses. */
 const DOTTED_QUAD = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
 
+/** Where an HTTP(S) URL's authority ends; the URL parser treats `\` as `/`. */
+const AUTHORITY_END = /[/\\?#]/u;
+
 /** Schemes refused even when the rest of the input reads as a phrase. */
 const REFUSED_SCHEMES = new Set([
   "about",
@@ -69,7 +72,7 @@ export function parseBrowserAddress(
     candidate = trimmed;
   } else {
     // Refuse credentials before any search, also when the host or port is invalid.
-    if ((trimmed.split(/[/?#]/u, 1)[0] ?? "").indexOf("@") > 0)
+    if ((trimmed.split(AUTHORITY_END, 1)[0] ?? "").indexOf("@") > 0)
       return { ok: false, reason: "credentials" };
     candidate = typedAddress(trimmed, searchEngine);
   }
@@ -114,14 +117,16 @@ function typedAddress(text: string, searchEngine: BrowserSearchEngine): string {
   } catch {
     return searchAddress(text, searchEngine);
   }
-  const authority = text.split(/[/?#]/u, 1)[0] ?? "";
+  const authority = text.split(AUTHORITY_END, 1)[0] ?? "";
   const port = /:\d+$/u.test(authority);
-  if (/^\d+\.\d+\.\d+\.\d+$/u.test(url.hostname))
-    return DOTTED_QUAD.test(authority.replace(/:\d+$/u, ""))
+  // Classify the host without one trailing root dot, as in "printer.local."; the URL keeps it.
+  const host = url.hostname.replace(/\.$/u, "");
+  if (/^\d+\.\d+\.\d+\.\d+$/u.test(host))
+    return DOTTED_QUAD.test(authority.replace(/:\d+$/u, "").replace(/\.$/u, ""))
       ? url.href
       : searchAddress(text, searchEngine);
   const singleLabel = !url.hostname.includes(".");
-  if (PLAIN_HTTP_HOST.test(url.hostname) || (singleLabel && port)) return url.href;
+  if (PLAIN_HTTP_HOST.test(host) || (singleLabel && port)) return url.href;
   if (singleLabel) return searchAddress(text, searchEngine);
   return `https://${text}`;
 }

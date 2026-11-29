@@ -161,6 +161,7 @@ import {
   THREAD_STEER_STRICT_TARGET_PARAM,
   REASONING_TRANSCRIPT_COMMAND,
   permissionModeFixedAtCreate,
+  HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH,
   sameHarnessModelRef,
   updateCheckResultSchema,
   updateEmptyParamsSchema,
@@ -319,6 +320,13 @@ import { DesktopThreadRouting } from "./desktop-thread-routing.js";
 import { errorMessage, rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
 import { ThreadListTiming } from "./thread-list-timing.js";
 import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
+import {
+  canSelectCodexApproveForMe,
+  CODEX_APPROVE_FOR_ME_MODE,
+  CODEX_WORKSPACE_PROFILE,
+  codexApproveForMeSettings,
+  isAutomaticCodexReviewer,
+} from "./codex-runtime/native-permission-presets.js";
 import {
   updateNativeThreadSettings,
   nativeDraftSkillCommands,
@@ -4444,7 +4452,10 @@ export class AppServerHost {
           ...(params.data.cwd ? { cwd: params.data.cwd } : {}),
         });
         if (inspection.status === "ready") {
-          const response = await this.#requestOfficial("permissionProfile/list", {});
+          const response = await this.#requestOfficial(
+            "permissionProfile/list",
+            params.data.cwd ? { cwd: params.data.cwd } : {},
+          );
           if (isRecord(response.error)) throw new Error(String(response.error.message));
           const profiles =
             isRecord(response.result) && Array.isArray(response.result.data)
@@ -4462,6 +4473,19 @@ export class AppServerHost {
               ? { description: profile.description }
               : {}),
           }));
+          const workspaceIndex = modes.findIndex((mode) => mode.id === CODEX_WORKSPACE_PROFILE);
+          if (workspaceIndex >= 0 && modes.length < HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH) {
+            const requirements = await this.#requestOfficial("configRequirements/read", {}).catch(
+              () => undefined,
+            );
+            if (canSelectCodexApproveForMe(requirements?.result))
+              modes.splice(workspaceIndex + 1, 0, {
+                id: CODEX_APPROVE_FOR_ME_MODE,
+                label: "Approve for me",
+                description:
+                  "Allow workspace edits and automatically review eligible approval requests.",
+              });
+          }
           inspection = harnessInspectionSchema.parse({
             ...inspection,
             capabilities: {
@@ -5319,11 +5343,17 @@ export class AppServerHost {
         await this.#writer.json(rpcEnvelope(request, { error: resumed.error }));
         return;
       }
+      const useUserReviewer =
+        (settings.permissions === CODEX_WORKSPACE_PROFILE ||
+          settings.permissions === ":read-only") &&
+        settings.approvalsReviewer === undefined &&
+        isRecord(resumed.result) &&
+        isAutomaticCodexReviewer(resumed.result.approvalsReviewer);
       const configuration = await updateNativeThreadSettings(
         (method, params) => this.#requestOfficial(method, params),
         this.#nativeSettingsNotifications,
         threadId,
-        settings,
+        useUserReviewer ? { ...settings, approvalsReviewer: "user" } : settings,
       );
       await this.#writer.json(
         rpcEnvelope(request, { result: jsonValueSchema.parse(configuration) }),
@@ -5575,9 +5605,13 @@ export class AppServerHost {
     }
     const thread = resolution.kind === "external" ? resolution.thread : undefined;
     if (!thread) {
-      await this.#selectOfficialThreadSettings(request, params.data.threadId, {
-        permissions: params.data.permissionModeId,
-      });
+      await this.#selectOfficialThreadSettings(
+        request,
+        params.data.threadId,
+        params.data.permissionModeId === CODEX_APPROVE_FOR_ME_MODE
+          ? codexApproveForMeSettings
+          : { permissions: params.data.permissionModeId },
+      );
       return;
     }
     if (!thread.session.capabilities.configuration.selectPermissionMode) {

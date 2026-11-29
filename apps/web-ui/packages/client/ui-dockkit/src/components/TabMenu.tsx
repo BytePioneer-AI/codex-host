@@ -84,6 +84,10 @@ export function TabMenu({
     Children.toArray(extras).some((item) => item !== "");
 
   useLayoutEffect(() => {
+    if (!hasItems) {
+      onDismiss();
+      return;
+    }
     if (self.current === null) return;
     // An extension slot may mount an empty wrapper instead of an action.
     if (!self.current.querySelector(ENABLED_MENU_ITEM)) {
@@ -103,7 +107,6 @@ export function TabMenu({
 
   useEffect(() => {
     const menu = self.current;
-    /* v8 ignore next -- the ref is attached by effect time: the menu renders unconditionally. */
     if (menu === null) return undefined;
     const document = menu.ownerDocument;
     const composition = observeComposition(document);

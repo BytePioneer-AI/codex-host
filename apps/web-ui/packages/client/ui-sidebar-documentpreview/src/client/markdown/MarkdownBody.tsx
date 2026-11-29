@@ -64,12 +64,16 @@ export function MarkdownBody({
   const codeLabel = t("codeBlock.title");
   const wrapLabel = t("codeBlock.wrap");
   const unwrapLabel = t("codeBlock.unwrap");
+  const diagram = t("markdown.mermaid.diagram");
+  const source = t("markdown.mermaid.source");
+  const failed = t("markdown.mermaid.failed");
   const labels = useMemo<MarkdownLabels>(
     () => ({
       code: { copyLabel, copiedLabel, toolbarLabels: { codeLabel, wrapLabel, unwrapLabel } },
       footnotes,
+      mermaid: { diagram, source, failed },
     }),
-    [copyLabel, copiedLabel, footnotes, codeLabel, wrapLabel, unwrapLabel],
+    [copyLabel, copiedLabel, footnotes, codeLabel, wrapLabel, unwrapLabel, diagram, source, failed],
   );
   const text = content.kind === "text" ? content.text : "";
   const split = useMemo(() => splitFrontmatter(text), [text]);

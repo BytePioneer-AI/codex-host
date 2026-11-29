@@ -26,6 +26,7 @@ import { normalizeUri } from "micromark-util-sanitize-uri";
 import type { CodeToolbarLabels } from "../CodeToolbar.tsx";
 import type { CodexFileCitationNode } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
+import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
 import { parseFileLink } from "./file-link.ts";
 import { linkContextMenuProps } from "./link-context-menu.ts";
 import { freshImageUrl, nextImageLoad } from "./image-load.ts";
@@ -65,6 +66,8 @@ export interface MarkdownCodeLabels {
 export interface MarkdownLabels {
   code: MarkdownCodeLabels;
   footnotes: string;
+  /** Localized diagram chrome; older consumers may use the English defaults. */
+  mermaid?: MermaidLabels | undefined;
 }
 
 function remoteImageUrl(url: string): string | undefined {
@@ -601,7 +604,7 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
     // its text extraction saw the code block's trailing newline.
     return <Fragment key={key}>{renderTexToReact(`${node.value}\n`, true)}</Fragment>;
   }
-  return (
+  const source = (
     <MarkdownCodeBlock
       key={key}
       foldKey={String(key)}
@@ -618,6 +621,13 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
       streaming={context.streaming}
       labels={context.labels.code}
     />
+  );
+  return !context.streaming && lang?.toLowerCase() === "mermaid" ? (
+    <MermaidBlock key={key} code={node.value} labels={context.labels.mermaid}>
+      {source}
+    </MermaidBlock>
+  ) : (
+    source
   );
 }
 

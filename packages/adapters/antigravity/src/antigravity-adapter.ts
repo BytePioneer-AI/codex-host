@@ -107,6 +107,13 @@ import {
 import { normalizeAntigravityNativeTitle, readNativeSessionTitle } from "./native-title.js";
 import { observeNativeTurnCount, readNativeTurnCount } from "./native-turn-boundaries.js";
 import {
+  isTimestampInPromptWindows,
+  mergePromptWindows,
+  readPromptWindows,
+  savePromptWindows,
+  type AntigravityPromptWindow,
+} from "./prompt-windows.js";
+import {
   ANTIGRAVITY_DEFAULT_PERMISSION_MODE_ID,
   ANTIGRAVITY_PERMISSION_MODE_CATALOG,
   decodeAntigravityPermissionModeId,
@@ -117,6 +124,7 @@ import {
   type AntigravityQuotaReading,
   type AntigravityQuotaSnapshot,
 } from "./quota.js";
+import { readNativeDbFingerprint } from "./native-db-fingerprint.js";
 import { rollbackAntigravityLastTurn } from "./rollback.js";
 import { AntigravitySessionImport } from "./session-import.js";
 import * as skillDiscovery from "./skill-discovery.js";
@@ -127,7 +135,8 @@ import { antigravityHome, createAntigravityUsageStatistics } from "./usage-stati
 
 const harnessId = harnessIdSchema.parse("antigravity");
 const SKIP = "dangerously-skip-permissions";
-const QUOTA_REFRESH_COOLDOWN_MS = 60_000;
+export const QUOTA_REFRESH_COOLDOWN_MS = 600_000;
+const COMPACTION_SYNC_DEBOUNCE_MS = 120;
 
 export const antigravitySessionCapabilities: HarnessSessionCapabilities = {
   configuration: {
@@ -230,6 +239,8 @@ function runQuotaCli(
     const finish = (done: () => void) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
       done();
     };
     const onAbort = () => {
@@ -243,8 +254,6 @@ function runQuotaCli(
     timer.unref?.();
     signal.addEventListener("abort", onAbort, { once: true });
     child.on("error", (error) => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
       finish(() => reject(error));
     });
     child.stdout.setEncoding("utf8");
@@ -253,14 +262,17 @@ function runQuotaCli(
       stdout += chunk;
       if (Buffer.byteLength(stdout, "utf8") > maxBytes) {
         child.kill("SIGKILL");
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
         finish(() => reject(new Error("Antigravity quota output exceeded 4 MiB")));
         return;
       }
       if (stdout.includes("\n") && stdout.includes('"command_result"')) {
         for (const line of stdout.split(/\r?\n/u).slice(0, -1)) {
           if (line.includes('"command_result"')) {
+            const exitTimer = setTimeout(() => {
+              child.kill("SIGKILL");
+            }, 2_000);
+            exitTimer.unref?.();
+            child.once("close", () => clearTimeout(exitTimer));
             child.unref();
             finish(() => resolve(stdout));
             return;
@@ -269,8 +281,6 @@ function runQuotaCli(
       }
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
       if (code === 0) finish(() => resolve(stdout));
       else finish(() => reject(new Error(`Antigravity quota exited with code ${code ?? "null"}`)));
     });
@@ -293,7 +303,7 @@ interface SessionOptions extends RequestedConfiguration {
 /** The Adapter's account-wide quota cache, projected for one Session's Model. */
 interface SessionQuota {
   read(modelId: string | undefined): AntigravityQuotaSnapshot | null;
-  refresh(): void;
+  refresh(options?: { activeTurn?: boolean }): void;
 }
 interface ActiveTurn {
   turnId: HostTurnId;
@@ -311,6 +321,12 @@ interface ActiveTurn {
   hasToolCalls?: boolean;
   dbPath?: string;
   compactionAfterStep?: number;
+  compactionDbFingerprint?: string | undefined;
+  compactionWork?: Promise<void> | undefined;
+  compactionDirty?: boolean | undefined;
+  compactionForce?: boolean | undefined;
+  compactionTimer?: ReturnType<typeof setTimeout> | undefined;
+  compactionLastSyncAtMs?: number | undefined;
   readonly emittedCompactions: Set<number>;
   tracker?: AntigravityToolTracker;
   detachedToolCallIds: Set<string>;
@@ -363,9 +379,11 @@ export class AntigravitySession implements HarnessSession {
   #active: ActiveTurn | undefined;
   #wakes: AntigravityWakeObserver | undefined;
   #postPromptWake = false;
-  // Intervals during which a prompt was in flight on ACP; wakes started inside
-  // any window streamed into that user Turn and must not be republished.
-  readonly #promptWindows: Array<{ submittedAtMs: number; returnedAtMs: number }> = [];
+  // Intervals during which a prompt chain was in flight on ACP; wakes started inside
+  // any window streamed into that user Turn and must not be split or republished.
+  #promptWindows: AntigravityPromptWindow[] = [];
+  #unsavedPromptWindows: AntigravityPromptWindow[] = [];
+  #promptWindowWrites: Promise<void> = Promise.resolve();
   #toolOwners = new Map<string, ActiveTurn>();
   #pending = new Map<string, PendingInteraction>();
   #usage: AntigravitySessionUsageTracker | undefined;
@@ -373,6 +391,9 @@ export class AntigravitySession implements HarnessSession {
   #usageDirty = false;
   #usageRetry: ReturnType<typeof setTimeout> | undefined;
   #usageTurnId: HostTurnId | undefined;
+  #lastUsageKey: string | undefined;
+  #lastUsageComplete: boolean | undefined;
+  #lastUsageTurnId: HostTurnId | undefined;
   #abort = new AbortController();
   #closed = false;
   #faulted = false;
@@ -432,6 +453,55 @@ export class AntigravitySession implements HarnessSession {
       this.#pending.size > 0 ||
       [...this.#toolOwners.values()].some((turn) => turn.detachedToolCallIds.size > 0)
     );
+  }
+  currentPromptWindows(): AntigravityPromptWindow[] {
+    const turn = this.#active;
+    const activeWindow =
+      turn?.promptPhase === "submitted" &&
+      turn.submittedAtMs !== undefined &&
+      turn.returnedAtMs === undefined
+        ? [{ submittedAtMs: turn.submittedAtMs, returnedAtMs: Number.POSITIVE_INFINITY }]
+        : undefined;
+    return mergePromptWindows(this.#promptWindows, activeWindow);
+  }
+  async #readPersistedPromptWindows(nativeSessionId: string): Promise<AntigravityPromptWindow[]> {
+    try {
+      return await readPromptWindows(nativeSessionId, this.#options.environment);
+    } catch {
+      // Prompt windows are auxiliary replay metadata; degrade to unmerged wakes instead of failing open/history.
+      return [];
+    }
+  }
+  async #preparePromptWindows(nativeSessionId: string): Promise<() => AntigravityPromptWindow[]> {
+    const persisted = await this.#readPersistedPromptWindows(nativeSessionId);
+    return () => mergePromptWindows(persisted, this.currentPromptWindows());
+  }
+  #recordPromptWindow(turn: ActiveTurn, nativeSessionId: string): boolean {
+    if (turn.returnedAtMs !== undefined || turn.submittedAtMs === undefined) return false;
+    const returnedAtMs = Math.max(Date.now(), turn.lastSubmittedAtMs ?? turn.submittedAtMs);
+    turn.returnedAtMs = returnedAtMs;
+    const window = { submittedAtMs: turn.submittedAtMs, returnedAtMs };
+    this.#promptWindows.push(window);
+    this.#unsavedPromptWindows.push(window);
+    void this.#flushPromptWindows(nativeSessionId);
+    return true;
+  }
+  #flushPromptWindows(
+    nativeSessionId: string,
+    options?: { propagateError?: boolean },
+  ): Promise<void> {
+    const attempt = this.#promptWindowWrites.then(async () => {
+      const batch = mergePromptWindows(this.#unsavedPromptWindows);
+      if (!batch.length) return;
+      await savePromptWindows(nativeSessionId, batch, this.#options.environment);
+      const saved = new Set(batch.map((entry) => `${entry.submittedAtMs}:${entry.returnedAtMs}`));
+      this.#unsavedPromptWindows = this.#unsavedPromptWindows.filter(
+        (entry) => !saved.has(`${entry.submittedAtMs}:${entry.returnedAtMs}`),
+      );
+    });
+    // Keep the shared queue healthy across transient write failures; callers like close() can still observe failure.
+    this.#promptWindowWrites = attempt.catch(() => undefined);
+    return options?.propagateError ? attempt : this.#promptWindowWrites;
   }
   activeForkTurnIndex(checkpointId: string, home: string): number | undefined {
     if (
@@ -507,10 +577,13 @@ export class AntigravitySession implements HarnessSession {
     this.#titleReadWork = work;
     await work;
   }
+  get hasActiveTurn(): boolean {
+    return this.#active !== undefined;
+  }
   /** Leads with the quota group that bills this Session's current Model. */
   readAccountCredits(): Promise<AntigravityQuotaSnapshot | null> {
     if (this.#closed) return Promise.resolve(null);
-    this.#options.quota.refresh();
+    this.#options.quota.refresh({ activeTurn: this.#active !== undefined });
     return Promise.resolve(this.#options.quota.read(this.#creditsModelId));
   }
 
@@ -592,8 +665,16 @@ export class AntigravitySession implements HarnessSession {
       this.#initializeUsage(opened.sessionId);
       if (!this.#wakes) {
         const home = antigravityHome(this.#options.environment);
+        const persistedWindows = ref
+          ? await this.#readPersistedPromptWindows(opened.sessionId)
+          : [];
+        if (this.#closed || this.#faulted) return;
+        if (persistedWindows.length)
+          this.#promptWindows = mergePromptWindows(persistedWindows, this.#promptWindows);
         const cursor = ref
-          ? await readNativeHistory(opened.sessionId, home).then(
+          ? await readNativeHistory(opened.sessionId, home, {
+              promptWindows: () => this.currentPromptWindows(),
+            }).then(
               (value) => value.wakeWatermark,
               () => -1,
             )
@@ -606,19 +687,9 @@ export class AntigravitySession implements HarnessSession {
           cursor,
           outputLimit: this.#options.adapter.toolOutputLimit,
           canPublish: () => this.#active?.promptPhase !== "returned",
-          streamedIntoPrompt: (startedAtMs) => {
-            if (startedAtMs === undefined) return false;
-            const turn = this.#active;
-            if (
-              turn?.promptPhase === "submitted" &&
-              turn.submittedAtMs !== undefined &&
-              startedAtMs >= turn.submittedAtMs
-            )
-              return true;
-            return this.#promptWindows.some(
-              (window) => startedAtMs >= window.submittedAtMs && startedAtMs <= window.returnedAtMs,
-            );
-          },
+          promptWindows: () => this.#preparePromptWindows(opened.sessionId),
+          streamedIntoPrompt: (startedAtMs) =>
+            isTimestampInPromptWindows(startedAtMs, this.currentPromptWindows()),
           publish: (snapshot) => this.#emit({ type: "turn.autonomous.completed", snapshot }),
         });
       }
@@ -878,7 +949,7 @@ export class AntigravitySession implements HarnessSession {
         if (usage) this.#emit({ type: "session.usage.changed", usage });
         if (this.#active?.promptPhase === "submitted") {
           void this.refreshUsage();
-          void this.#syncTurnCompactions(this.#active);
+          this.#scheduleTurnCompactionSync(this.#active);
           this.#scheduleUsageRetry();
         }
         break;
@@ -895,10 +966,16 @@ export class AntigravitySession implements HarnessSession {
       const history = await tracker.replayHistoricalRequests(this.#abort.signal);
       if (this.#closed || this.#faulted) return;
       for (const request of history.requests) this.#emit({ type: "usage.request", request });
+      this.#lastUsageComplete = history.complete;
+      this.#lastUsageKey = JSON.stringify(history.usage);
+      this.#lastUsageTurnId = undefined;
       this.#emit({ type: "usage.history", complete: history.complete });
       this.#emit({ type: "session.usage.changed", usage: history.usage });
     } catch {
-      if (!this.#closed && !this.#faulted) this.#emit({ type: "usage.history", complete: false });
+      if (!this.#closed && !this.#faulted) {
+        this.#lastUsageComplete = false;
+        this.#emit({ type: "usage.history", complete: false });
+      }
     }
   }
   async refreshUsage(): Promise<void> {
@@ -956,16 +1033,32 @@ export class AntigravitySession implements HarnessSession {
       const recorded = final ? tracker.recordTurnPromptUsage(final) : update;
       if (this.#closed || this.#faulted) return;
       for (const request of update.requests) this.#emit({ type: "usage.request", request });
-      this.#emit({ type: "usage.history", complete: recorded.complete });
-      this.#emit({
-        type: "session.usage.changed",
-        usage: recorded.usage,
-        ...(this.#usageTurnId && { observedForTurnId: this.#usageTurnId }),
-      });
+      const usageKey = JSON.stringify(recorded.usage);
+      const changed =
+        final !== undefined ||
+        update.requests.length > 0 ||
+        update.timings.length > 0 ||
+        this.#lastUsageComplete !== recorded.complete ||
+        this.#lastUsageKey !== usageKey ||
+        this.#lastUsageTurnId !== this.#usageTurnId;
+      if (changed) {
+        this.#lastUsageComplete = recorded.complete;
+        this.#lastUsageKey = usageKey;
+        this.#lastUsageTurnId = this.#usageTurnId;
+        this.#emit({ type: "usage.history", complete: recorded.complete });
+        this.#emit({
+          type: "session.usage.changed",
+          usage: recorded.usage,
+          ...(this.#usageTurnId && { observedForTurnId: this.#usageTurnId }),
+        });
+      }
       for (const { turnId, ...timing } of update.timings)
         if (turnId) this.#emit({ type: "usage.request.timing", turnId, timing });
     } catch {
-      if (!this.#closed && !this.#faulted) this.#emit({ type: "usage.history", complete: false });
+      if (!this.#closed && !this.#faulted) {
+        this.#lastUsageComplete = false;
+        this.#emit({ type: "usage.history", complete: false });
+      }
     }
   }
   #notifyCommandsChanged(): void {
@@ -1067,9 +1160,11 @@ export class AntigravitySession implements HarnessSession {
     if (!nativeRef) return ok({ turns: [], state: { ...this.#state } });
     const { nativeSessionId } = nativeRef;
     try {
+      const promptWindows = await this.#preparePromptWindows(nativeSessionId);
       const { events, turnCount } = await readNativeHistory(
         nativeSessionId,
         antigravityHome(this.#options.environment),
+        { promptWindows },
       );
       if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
       const turns = projectReplayedEventsToTurns({
@@ -1444,13 +1539,8 @@ export class AntigravitySession implements HarnessSession {
       this.#usage?.beginTurn(submittedAtMs, turn.turnId);
       this.#usageTurnId = turn.turnId;
       turn.promptPhase = "submitted";
-      let windowRecorded = false;
       const recordPromptWindow = () => {
-        if (windowRecorded) return;
-        windowRecorded = true;
-        const returnedAtMs = Date.now();
-        turn.returnedAtMs = returnedAtMs;
-        this.#promptWindows.push({ submittedAtMs, returnedAtMs });
+        void this.#recordPromptWindow(turn, ref.nativeSessionId);
       };
       // Keep the wire response time: later output is idle, not part of this Turn.
       const responded = () => {
@@ -1522,11 +1612,10 @@ export class AntigravitySession implements HarnessSession {
           }
         }
       } finally {
-        recordPromptWindow();
+        responded();
       }
       if (hasLatestError || !result) throw latestError;
       if (turn.steered) mayWriteInput = true;
-      responded();
       const completedAtMs = Date.now();
       if (!this.#isCurrent(turn)) return;
       outcome =
@@ -1578,7 +1667,7 @@ export class AntigravitySession implements HarnessSession {
           }),
         ),
       );
-      await this.#syncTurnCompactions(turn);
+      await this.#syncTurnCompactions(turn, true);
       this.#scheduleUsageRetry();
     } catch (error) {
       if (
@@ -1594,6 +1683,7 @@ export class AntigravitySession implements HarnessSession {
         : { status: "failed", error: normalizeAntigravityError(error) };
     } finally {
       this.#usage?.endTurn();
+      await this.#promptWindowWrites;
     }
     if (turn.cancelled && outcome.status === "succeeded")
       outcome = { ...outcome, status: "cancelled" };
@@ -1658,7 +1748,52 @@ export class AntigravitySession implements HarnessSession {
     });
     turn.textItem = undefined;
   }
-  async #syncTurnCompactions(turn: ActiveTurn): Promise<void> {
+  #scheduleTurnCompactionSync(turn: ActiveTurn): void {
+    if (!this.#isCurrent(turn) || turn.cancelled || this.#abort.signal.aborted) return;
+    if (turn.compactionTimer) return;
+    const elapsed = Date.now() - (turn.compactionLastSyncAtMs ?? 0);
+    if (!turn.compactionWork && elapsed >= COMPACTION_SYNC_DEBOUNCE_MS) {
+      void this.#syncTurnCompactions(turn);
+      return;
+    }
+    const delay = turn.compactionWork
+      ? COMPACTION_SYNC_DEBOUNCE_MS
+      : Math.max(1, COMPACTION_SYNC_DEBOUNCE_MS - elapsed);
+    turn.compactionTimer = setTimeout(() => {
+      turn.compactionTimer = undefined;
+      void this.#syncTurnCompactions(turn);
+    }, delay);
+    turn.compactionTimer.unref();
+  }
+  async #syncTurnCompactions(turn: ActiveTurn, force = false): Promise<void> {
+    if (force && turn.compactionTimer) {
+      clearTimeout(turn.compactionTimer);
+      turn.compactionTimer = undefined;
+    }
+    if (turn.compactionWork) {
+      turn.compactionDirty = true;
+      if (force) turn.compactionForce = true;
+      await turn.compactionWork;
+      return;
+    }
+    const drain = async () => {
+      try {
+        await this.#runTurnCompactionSync(turn, force);
+        while (turn.compactionWork === tracked && turn.compactionDirty) {
+          const rerunForce = turn.compactionForce === true;
+          turn.compactionDirty = false;
+          turn.compactionForce = false;
+          await this.#runTurnCompactionSync(turn, rerunForce);
+        }
+      } finally {
+        if (turn.compactionWork === tracked) turn.compactionWork = undefined;
+      }
+    };
+    const tracked = drain();
+    turn.compactionWork = tracked;
+    await tracked;
+  }
+  async #runTurnCompactionSync(turn: ActiveTurn, force: boolean): Promise<void> {
     if (
       !this.#isCurrent(turn) ||
       turn.cancelled ||
@@ -1666,6 +1801,10 @@ export class AntigravitySession implements HarnessSession {
       turn.compactionAfterStep === undefined
     )
       return;
+    turn.compactionLastSyncAtMs = Date.now();
+    const fingerprint = await readNativeDbFingerprint(turn.dbPath);
+    if (!this.#isCurrent(turn) || turn.cancelled) return;
+    if (!force && fingerprint !== null && fingerprint === turn.compactionDbFingerprint) return;
     const compactions = await readNativeTurnCompactions(
       turn.dbPath,
       turn.compactionAfterStep,
@@ -1676,6 +1815,7 @@ export class AntigravitySession implements HarnessSession {
         (turn.returnedAtMs === undefined || createdAtMs <= turn.returnedAtMs),
     );
     if (!this.#isCurrent(turn) || turn.cancelled) return;
+    if (fingerprint !== null) turn.compactionDbFingerprint = fingerprint;
     for (const compaction of compactions) {
       if (turn.emittedCompactions.has(compaction.stepIndex)) continue;
       turn.emittedCompactions.add(compaction.stepIndex);
@@ -1694,6 +1834,10 @@ export class AntigravitySession implements HarnessSession {
   }
   #finish(turn: ActiveTurn, outcome: TurnOutcome, nativeTurnRef?: NativeTurnRef): void {
     if (!this.#isCurrent(turn)) return;
+    if (turn.compactionTimer) {
+      clearTimeout(turn.compactionTimer);
+      turn.compactionTimer = undefined;
+    }
     this.#completeText(turn, outcome);
     const pendingToolCallIds = new Set(
       [...this.#pending.values()]
@@ -1914,8 +2058,16 @@ export class AntigravitySession implements HarnessSession {
     this.#wakes?.close();
     this.#postPromptWake = false;
     this.#closeInteractions("cancelled");
-    if (this.#active)
-      this.#finish(this.#active, { status: "failed", error: normalizeAntigravityError(error) });
+    const active = this.#active;
+    if (this.nativeRef) {
+      const recorded = active
+        ? this.#recordPromptWindow(active, this.nativeRef.nativeSessionId)
+        : false;
+      if (!recorded && this.#unsavedPromptWindows.length) {
+        void this.#flushPromptWindows(this.nativeRef.nativeSessionId);
+      }
+    }
+    if (active) this.#finish(active, { status: "failed", error: normalizeAntigravityError(error) });
     this.#settleDetachedOwners({ status: "failed", error: normalizeAntigravityError(error) });
     this.#emit({ type: "session.faulted", error: normalizeAntigravityError(error) });
     this.#channel.end();
@@ -1938,6 +2090,7 @@ export class AntigravitySession implements HarnessSession {
     this.#pendingTitle = undefined;
     this.#closeInteractions("cancelled");
     const active = this.#active;
+    if (active && this.nativeRef) this.#recordPromptWindow(active, this.nativeRef.nativeSessionId);
     if (active) this.#finish(active, { status: "cancelled", reason: "Session closed" });
     this.#settleDetachedOwners({ status: "cancelled", reason: "Session closed" });
     this.#channel.end();
@@ -1945,6 +2098,10 @@ export class AntigravitySession implements HarnessSession {
     this.#transport?.setSessionInteractionHandler(null);
     if (active?.promptPhase === "submitted") await this.#transport?.cancel().catch(() => undefined);
     await Promise.all([this.#transport?.close(), this.#subagents.close()]);
+    await this.#promptWindowWrites;
+    if (this.nativeRef && this.#unsavedPromptWindows.length) {
+      await this.#flushPromptWindows(this.nativeRef.nativeSessionId, { propagateError: true });
+    }
     this.#options.onClosed(this);
   }
 }
@@ -2131,6 +2288,7 @@ export class AntigravityAdapter implements HarnessAdapter {
       const common = {
         harnessId,
         adapterEnvironment: this.#environment,
+        ...(source ? { sourcePromptWindows: () => source.currentPromptWindows() } : {}),
         openSession: async (resume: Extract<OpenSessionInput, { kind: "resume" }>) => {
           const result = await this.open(resume);
           if (!result.ok || !(result.value instanceof AntigravitySession)) return result;
@@ -2202,7 +2360,7 @@ export class AntigravityAdapter implements HarnessAdapter {
       adapter: this.options,
       quota: {
         read: (modelId) => (this.#quota ? projectAntigravityQuota(this.#quota, modelId) : null),
-        refresh: () => void this.#refreshQuota().catch(() => undefined),
+        refresh: (options) => void this.#refreshQuota(false, options).catch(() => undefined),
       },
       onClosed: (closed) => this.#sessions.delete(closed),
     });
@@ -2230,9 +2388,14 @@ export class AntigravityAdapter implements HarnessAdapter {
           if (value !== undefined) environment[key] = value;
         }
       }
+      const promptWindows = await readPromptWindows(
+        input.nativeRef.nativeSessionId,
+        environment,
+      ).catch(() => []);
       const { events } = await readNativeHistory(
         input.nativeRef.nativeSessionId,
         antigravityHome(environment),
+        { promptWindows },
       );
       const turns = projectReplayedEventsToTurns({
         nativeSessionId: input.nativeRef.nativeSessionId,
@@ -2279,17 +2442,22 @@ export class AntigravityAdapter implements HarnessAdapter {
     return this.#quota ? projectAntigravityQuota(this.#quota) : null;
   }
   async refreshCredits(): Promise<AntigravityQuotaSnapshot | null> {
-    const quota = await this.#refreshQuota();
+    const activeTurn = [...this.#sessions].some((session) => session.hasActiveTurn);
+    const quota = await this.#refreshQuota(false, { activeTurn });
     return quota ? projectAntigravityQuota(quota) : null;
   }
-  #refreshQuota(force = false): Promise<AntigravityQuotaReading | null> {
+  #refreshQuota(
+    force = false,
+    options?: { activeTurn?: boolean },
+  ): Promise<AntigravityQuotaReading | null> {
     if (this.#closed) return Promise.resolve(null);
-    if (
-      !force &&
-      !this.#quotaRefresh &&
-      Date.now() - this.#quotaFetchedAt < QUOTA_REFRESH_COOLDOWN_MS
-    ) {
-      return Promise.resolve(this.#quota);
+    if (!force && !this.#quotaRefresh) {
+      if (options?.activeTurn && this.#quotaFetchedAt !== Number.NEGATIVE_INFINITY) {
+        return Promise.resolve(this.#quota);
+      }
+      if (Date.now() - this.#quotaFetchedAt < QUOTA_REFRESH_COOLDOWN_MS) {
+        return Promise.resolve(this.#quota);
+      }
     }
     return (this.#quotaRefresh ??= (async () => {
       const command = resolveAntigravityExecutable({

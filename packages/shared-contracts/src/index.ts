@@ -5,6 +5,7 @@ export * from "./thread-tree-watch.js";
 export * from "./desktop-extensions.js";
 export * from "./web-native-extensions.js";
 export * from "./host-extensions.js";
+export * from "./extension-services.js";
 export * from "./host-extension-management.js";
 export * from "./thread-archive-confirm.js";
 export * from "./voice.js";
@@ -25,6 +26,7 @@ export * from "./thread-questions.js";
 export * from "./thread-handoff.js";
 export * from "./web.js";
 export * from "./web-tool-output.js";
+export * from "./telemetry.js";
 export {
   CONSOLE_HOST_METHODS,
   CONSOLE_OPEN_METHOD,
@@ -349,8 +351,14 @@ export type {
   NativeTurnRefV1,
 } from "./native-refs.js";
 export {
+  MACOS_SIGNING_REMOVE_METHOD,
+  MACOS_SIGNING_SETUP_METHOD,
+  MACOS_SIGNING_STATUS_METHOD,
   UPDATE_ERROR_MAX_LENGTH,
   UPDATE_SEMVER_PATTERN,
+  macosLocalSigningStatusSchema,
+  updateBackgroundDownloadSchema,
+  updateBackgroundPhaseSchema,
   updateCheckResultSchema,
   updateEmptyParamsSchema,
   updateInstallationSchema,
@@ -362,6 +370,9 @@ export {
   updateStatusSchema,
 } from "./updates.js";
 export type {
+  MacOsLocalSigningStatus,
+  UpdateBackgroundDownload,
+  UpdateBackgroundPhase,
   UpdateCheckResult,
   UpdateInstallation,
   UpdatePhase,
@@ -435,6 +446,7 @@ export {
   parseAnnotatedMessage,
   responseAnnotationIndex,
   responseAnnotationsOf,
+  splitAnnotatedMessage,
   type ParsedAnnotatedMessage,
   type ResponseAnnotation,
 } from "./response-annotation.js";

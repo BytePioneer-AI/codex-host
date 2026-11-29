@@ -61,6 +61,7 @@ import { SelectionActions } from "./SelectionActions.tsx";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { HandoffDivider } from "./HandoffDivider.tsx";
 import { HandoffModal } from "./HandoffModal.tsx";
+import { useNearViewport } from "./near-viewport.ts";
 import css from "./ChatView.module.css";
 
 declare module "@deepseek-ai/dsh-session-projection/types" {
@@ -337,6 +338,14 @@ export function ChatView({
     [inputActions],
   );
   const running = useSession((s) => s.running);
+  const subagent = useSession((s) => s.subagent);
+  const removed = useSession((s) => s.removed);
+  const canAnnotate =
+    inputActions !== undefined &&
+    !removed &&
+    (subagent === null ||
+      (subagent.address.mode === "continuable" && subagent.parentAvailable === true));
+  const [composingAnswerKey, setComposingAnswerKey] = useState<string | null>(null);
   const carrier = useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot);
   const recoveryLasting = useSustainedRecovery(carrier !== "connected");
   const compacting = useProjection("compacting");
@@ -534,6 +543,13 @@ export function ChatView({
     }
     return null;
   }, [entries, messageEditing.draft?.seq, nodeStore]);
+  const composingFlowKey = useMemo(
+    () =>
+      composingAnswerKey !== null
+        ? resolveRevealTargetFlowKey(composingAnswerKey, entries, groupedChat)
+        : null,
+    [composingAnswerKey, entries, groupedChat],
+  );
   const revealTargetFlowKey = useMemo(
     () =>
       viewRequest?.view === "chat" && annotationToReveal?.anchor !== undefined
@@ -551,13 +567,20 @@ export function ChatView({
     sessionId,
     entries,
     nodeStore,
+    groupedView: groupedChat,
     listRef: scroll.listRef,
     columnRef: scroll.columnRef,
     editingFlowKey,
+    composingFlowKey,
     revealTargetFlowKey,
     savedAnchorFlowKey,
     busyTurn: scroll.busyTurn,
+    onTailScrollClamp: scroll.reconcileTail,
+    onScrollCompensated: scroll.adjustBaseline,
   });
+  const handoffGateRef = useRef<HTMLDivElement>(null);
+  const showHandoffDivider = !hasMore && handoffMeta != null;
+  useNearViewport(handoffGateRef, showHandoffDivider);
   const [pendingTurnJump, setPendingTurnJump] = useState<{
     readonly sessionId: string;
     readonly item: TurnRailItem;
@@ -633,7 +656,11 @@ export function ChatView({
           t={t}
         />
       )}
-      <div className={css.root} data-chat-following-tail={scroll.followingTail ? "" : undefined}>
+      <div
+        className={css.root}
+        data-chat-following-tail={scroll.followingTail ? "" : undefined}
+        data-chat-virtualizing={virtualization.active ? "" : undefined}
+      >
         <div ref={scroll.listRef} className={css.scroll}>
           <div ref={scroll.columnRef} className={css.column} data-chat-flow="">
             {openState === "loading" && order.length === 0 && (
@@ -662,13 +689,15 @@ export function ChatView({
                 )}
               </div>
             )}
-            {!hasMore && handoffMeta != null && (
-              <HandoffDivider
-                handoff={handoffMeta}
-                hostId={remoteHostId}
-                onOpenSource={openSession}
-                t={t}
-              />
+            {showHandoffDivider && (
+              <div ref={handoffGateRef} data-chat-near-viewport-gate="">
+                <HandoffDivider
+                  handoff={handoffMeta}
+                  hostId={remoteHostId}
+                  onOpenSource={openSession}
+                  t={t}
+                />
+              </div>
             )}
             <ChatMarkdown
               key={sessionId}
@@ -734,7 +763,7 @@ export function ChatView({
           </div>
         </div>
       </div>
-      {inputActions !== undefined && (
+      {canAnnotate && (
         <SelectionActions
           key={sessionId}
           labels={{
@@ -747,6 +776,7 @@ export function ChatView({
           }}
           onAdd={attachSelection}
           container={scroll.columnRef}
+          onComposingAnswerChange={setComposingAnswerKey}
         />
       )}
       {!scroll.followingTail && (

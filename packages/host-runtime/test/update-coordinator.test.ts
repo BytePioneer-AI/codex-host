@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { updateCheckResultSchema } from "@codexhost/shared-contracts";
 import type * as UpdateManager from "@codexhost/update-manager";
 
 import {
@@ -20,14 +21,20 @@ const discovery = vi.hoisted(() => ({ cli: vi.fn(), http: vi.fn() }));
 const npmRegistry = vi.hoisted(() => ({
   installable: vi.fn(async (): Promise<boolean> => true),
   prefetch: vi.fn(async (): Promise<void> => {}),
+  latest: vi.fn(
+    async (_nodePath: string, _npmCliPath: string): Promise<CodexhostLatestRelease | null> => null,
+  ),
+  realLatest: undefined as typeof UpdateManager.fetchLatestNpmRelease | undefined,
 }));
 vi.mock("@codexhost/update-manager", async (importOriginal) => {
   const original = await importOriginal<typeof UpdateManager>();
+  npmRegistry.realLatest = original.fetchLatestNpmRelease;
   return {
     ...original,
     fetchLatestGitHubReleaseWithGitHubCli: discovery.cli,
     fetchLatestGitHubRelease: discovery.http,
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
+    fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (
       dependencies: UpdateManager.BackgroundUpdateManagerDependencies = {},
     ) =>
@@ -226,6 +233,64 @@ describe("Host update coordinator", () => {
       packageRoot: fixture.environment.CODEXHOST_NPM_PACKAGE_ROOT,
       version: "1.2.3",
     });
+  });
+
+  it("falls back to the npm registry when GitHub Release discovery is rate-limited", async () => {
+    const fixture = await npmFixture();
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockRejectedValue(
+      new Error("GitHub latest Release request failed with HTTP 403"),
+    );
+    npmRegistry.latest.mockImplementationOnce((nodePath, npmCliPath) =>
+      npmRegistry.realLatest!(nodePath, npmCliPath, async () => ({
+        code: 0,
+        stdout: "1.3.0\n",
+        stderr: "",
+      })),
+    );
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+    const result = await coordinator.check();
+    expect(updateCheckResultSchema.parse(result)).toMatchObject({
+      currentVersion: "1.2.2",
+      installation: "npm",
+      latestVersion: "1.3.0",
+      updateAvailable: true,
+      installationAvailable: true,
+      releaseNotes: null,
+      releaseNotesUrl: null,
+      error: null,
+    });
+    expect(npmRegistry.latest).toHaveBeenCalledWith(
+      fixture.environment.CODEXHOST_NPM_NODE_PATH,
+      fixture.environment.CODEXHOST_NPM_CLI_PATH,
+    );
+    expect(npmRegistry.installable).toHaveBeenCalledWith(
+      expect.objectContaining({ version: "1.3.0" }),
+    );
+  });
+
+  it("does not fall back to the npm registry for native installations", async () => {
+    const fixture = await macFixture();
+    discovery.cli.mockResolvedValue(null);
+    discovery.http.mockRejectedValue(
+      new Error("GitHub latest Release request failed with HTTP 403"),
+    );
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+    await expect(coordinator.check()).resolves.toMatchObject({
+      latestVersion: null,
+      updateAvailable: false,
+      installationAvailable: false,
+      error: "GitHub latest Release request failed with HTTP 403",
+    });
+    expect(npmRegistry.latest).not.toHaveBeenCalled();
   });
 
   it("does not fall back after caller cancellation", async () => {
@@ -607,5 +672,297 @@ describe("Host update coordinator", () => {
       installationAvailable: false,
       error: null,
     });
+  });
+
+  it("silently stages a verified installer in the background and reuses it on start without writing active handoff state", async () => {
+    vi.useFakeTimers();
+    const fixture = await macFixture();
+    const bytes = Buffer.from("staged-macos-dmg");
+    const download = vi.fn(async (_source: { url: string }, destination: string) => {
+      await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
+      return { bytes: bytes.length, finalUrl: "https://downloads.example.test/v1.2.3.dmg" };
+    });
+    const manager = createBackgroundUpdateManager({
+      platform: "darwin",
+      randomId: () => "bg-reuse",
+      download,
+    });
+    const coordinator = createHostUpdateCoordinator({
+      hostRuntimePath: fixture.hostRuntimePath,
+      environment: fixture.environment,
+      platform: "darwin",
+      architecture: "arm64",
+      manager,
+      runningTaskCount: () => 2,
+      background: {
+        enabled: true,
+        initialDelayMs: 1_000,
+        intervalMs: 60_000,
+        jitterMs: 0,
+      },
+      fetchLatest: async () => ({
+        version: "1.2.3",
+        releaseNotes: "Release 1.2.3",
+        releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        assets: [
+          {
+            name: "codexhost-1.2.3-macos-arm64.dmg",
+            size: bytes.length,
+            digest: `sha256:${digest(bytes)}`,
+            downloadUrl:
+              "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          },
+        ],
+      }),
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(async () => {
+        expect(download).toHaveBeenCalledTimes(1);
+        expect((await coordinator.check()).backgroundPhase).toBe("ready");
+      });
+
+      const stateDirectory = defaultUpdateStateDirectory("darwin", fixture.environment);
+      await expect(
+        readFile(path.join(stateDirectory, "active-update-v1.lock")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+
+      const checked = await coordinator.check();
+      expect(checked).toMatchObject({
+        updateAvailable: true,
+        installationAvailable: true,
+        stagedVersion: "1.2.3",
+        backgroundPhase: "ready",
+        status: null,
+        runningTaskCount: 2,
+      });
+      expect(checked.backgroundError).toBeUndefined();
+
+      const started = await coordinator.start();
+      expect(started.status.version).toBe("1.2.3");
+      await vi.waitFor(async () => {
+        expect((await coordinator.status()).status?.phase).toBe("prepared");
+      });
+      // Reused verified staged copy: no second network download.
+      expect(download).toHaveBeenCalledTimes(1);
+    } finally {
+      coordinator.dispose?.();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("recovers a stale active-update-v1.lock from a crashed run during background cycles", async () => {
+    vi.useFakeTimers();
+    const fixture = await macFixture();
+    const stateDirectory = defaultUpdateStateDirectory("darwin", fixture.environment);
+    const staleStatusPath = path.join(stateDirectory, "update-1.2.2-stale", "status-v1.json");
+    await mkdir(path.dirname(staleStatusPath), { recursive: true });
+    await writeFile(
+      staleStatusPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        version: "1.2.2",
+        installation: "macos-dmg",
+        phase: "downloading",
+        updatedAt: 1,
+      }),
+    );
+    await writeFile(
+      path.join(stateDirectory, "active-update-v1.lock"),
+      JSON.stringify({
+        ownerPid: 999_999_999,
+        statusPath: staleStatusPath,
+      }),
+    );
+    const bytes = Buffer.from("recovered-macos-dmg");
+    const download = vi.fn(async (_source: { url: string }, destination: string) => {
+      await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
+      return { bytes: bytes.length, finalUrl: "https://downloads.example.test/v1.2.3.dmg" };
+    });
+    const coordinator = createHostUpdateCoordinator({
+      hostRuntimePath: fixture.hostRuntimePath,
+      environment: fixture.environment,
+      platform: "darwin",
+      architecture: "arm64",
+      manager: createBackgroundUpdateManager({ platform: "darwin", download }),
+      background: {
+        enabled: true,
+        initialDelayMs: 500,
+        intervalMs: 60_000,
+        jitterMs: 0,
+      },
+      fetchLatest: async () => ({
+        version: "1.2.3",
+        releaseNotes: "Release 1.2.3",
+        releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        assets: [
+          {
+            name: "codexhost-1.2.3-macos-arm64.dmg",
+            size: bytes.length,
+            digest: `sha256:${digest(bytes)}`,
+            downloadUrl:
+              "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          },
+        ],
+      }),
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(async () => {
+        expect(download).toHaveBeenCalledTimes(1);
+        expect((await coordinator.check()).backgroundPhase).toBe("ready");
+      });
+    } finally {
+      coordinator.dispose?.();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps updateAvailable true and bounds retries when silent background staging fails without polluting status-v1.json", async () => {
+    vi.useFakeTimers();
+    const fixture = await macFixture();
+    const bytes = Buffer.from("failing-macos-dmg");
+    const download = vi.fn(async () => {
+      throw new Error("network reset during background download");
+    });
+    const manager = createBackgroundUpdateManager({
+      platform: "darwin",
+      download,
+    });
+    const coordinator = createHostUpdateCoordinator({
+      hostRuntimePath: fixture.hostRuntimePath,
+      environment: fixture.environment,
+      platform: "darwin",
+      architecture: "arm64",
+      manager,
+      background: {
+        enabled: true,
+        initialDelayMs: 500,
+        intervalMs: 10 * 60_000,
+        jitterMs: 0,
+        retryDelaysMs: [1_000, 2_000],
+        maxAutoRetries: 2,
+      },
+      fetchLatest: async () => ({
+        version: "1.2.3",
+        releaseNotes: "Release 1.2.3",
+        releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        assets: [
+          {
+            name: "codexhost-1.2.3-macos-arm64.dmg",
+            size: bytes.length,
+            digest: `sha256:${digest(bytes)}`,
+            downloadUrl:
+              "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          },
+        ],
+      }),
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(async () => {
+        expect(download).toHaveBeenCalledTimes(1);
+        expect((await coordinator.check()).backgroundPhase).toBe("failed");
+      });
+
+      const checked = await coordinator.check();
+      expect(checked).toMatchObject({
+        updateAvailable: true,
+        installationAvailable: true,
+        backgroundPhase: "failed",
+        backgroundError: "network reset during background download",
+        status: null,
+      });
+      expect(checked.stagedVersion).toBeUndefined();
+      await expect(coordinator.status()).resolves.toEqual({ status: null });
+
+      // Auto-retry #1 after 1_000ms.
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThanOrEqual(2));
+      // Auto-retry #2 after 2_000ms.
+      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(3));
+      // No third auto-retry before the regular 10m periodic interval.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(download).toHaveBeenCalledTimes(3);
+    } finally {
+      coordinator.dispose?.();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("joins an in-flight background staging download when start() targets the same version", async () => {
+    vi.useFakeTimers();
+    const fixture = await macFixture();
+    const bytes = Buffer.from("joined-macos-dmg");
+    const gate = Promise.withResolvers<undefined>();
+    const startedDownload = Promise.withResolvers<undefined>();
+    const download = vi.fn(async (_source: { url: string }, destination: string) => {
+      startedDownload.resolve(undefined);
+      await gate.promise;
+      await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
+      return { bytes: bytes.length, finalUrl: "https://downloads.example.test/joined.dmg" };
+    });
+    const manager = createBackgroundUpdateManager({
+      platform: "darwin",
+      randomId: () => "joined",
+      download,
+    });
+    const coordinator = createHostUpdateCoordinator({
+      hostRuntimePath: fixture.hostRuntimePath,
+      environment: fixture.environment,
+      platform: "darwin",
+      architecture: "arm64",
+      manager,
+      background: {
+        enabled: true,
+        initialDelayMs: 500,
+        intervalMs: 60_000,
+        jitterMs: 0,
+      },
+      fetchLatest: async () => ({
+        version: "1.2.3",
+        releaseNotes: "Release 1.2.3",
+        releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        assets: [
+          {
+            name: "codexhost-1.2.3-macos-arm64.dmg",
+            size: bytes.length,
+            digest: `sha256:${digest(bytes)}`,
+            downloadUrl:
+              "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          },
+        ],
+      }),
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      await startedDownload.promise;
+      expect(download).toHaveBeenCalledTimes(1);
+
+      await expect(coordinator.check()).resolves.toMatchObject({
+        updateAvailable: true,
+        backgroundPhase: "downloading",
+      });
+
+      const startResult = await coordinator.start();
+      expect(startResult.status.phase).toBe("downloading");
+      // Still only the single in-flight background download.
+      expect(download).toHaveBeenCalledTimes(1);
+
+      gate.resolve(undefined);
+      await vi.waitFor(async () => {
+        expect((await coordinator.status()).status?.phase).toBe("prepared");
+      });
+      expect(download).toHaveBeenCalledTimes(1);
+    } finally {
+      coordinator.dispose?.();
+    }
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

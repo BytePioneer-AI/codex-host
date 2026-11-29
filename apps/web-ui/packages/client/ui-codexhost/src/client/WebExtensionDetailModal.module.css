@@ -145,6 +145,18 @@
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
 }
 
+.updateChipButton {
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    border-color 120ms ease;
+}
+
+.updateChipButton:hover {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 48%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+}
+
 .capabilityChip[data-capability="page"] {
   color: var(--dsw-alias-state-business-primary);
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, transparent);
@@ -237,7 +249,165 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
+}
+
+.actionGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.viewTabs {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-3);
+  flex: none;
+}
+
+.viewTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 120ms ease,
+    color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.viewTab:hover:not([aria-selected="true"]) {
+  color: var(--dsw-alias-label-primary);
+}
+
+.viewTab[aria-selected="true"] {
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+
+.viewTabDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-business-primary);
+  flex: none;
+}
+
+.changelogList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.changelogItem {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-3);
+  min-width: 0;
+}
+
+.changelogItem[data-release-state="new"] {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 30%,
+    var(--dsw-alias-border-l2)
+  );
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 4%,
+    var(--dsw-alias-bg-layer-3)
+  );
+}
+
+.changelogItemHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.changelogItemMeta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.changelogVersion {
+  color: var(--dsw-alias-label-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.changelogBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px;
+  height: 18px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.changelogBadge[data-tone="update"] {
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 600;
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent);
+}
+
+.changelogDate {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11.5px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.changelogLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.changelogLink:hover {
+  color: var(--dsw-alias-state-business-primary);
 }
 
 .communityNote {
@@ -283,9 +453,9 @@
   justify-content: space-between;
   gap: 8px;
   padding: 9px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-3);
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l2-darkmode-thin);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, var(--dsw-alias-bg-base));
   color: var(--dsw-alias-label-primary);
   font-size: 12px;
   line-height: 18px;
@@ -327,9 +497,9 @@
   flex-direction: column;
   gap: 10px;
   padding: 14px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 12px;
-  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 2%, var(--dsw-alias-bg-base));
 }
 
 .sectionHeader {
@@ -384,9 +554,9 @@
 .settingsList {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--dsw-alias-border-l2);
+  border: 1px solid var(--dsw-alias-border-l2-darkmode-thin);
   border-radius: 10px;
-  background: var(--dsw-alias-bg-layer-2);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, var(--dsw-alias-bg-base));
   overflow: hidden;
 }
 
@@ -399,7 +569,7 @@
 }
 
 .settingRow + .settingRow {
-  border-top: 1px solid var(--dsw-alias-border-l2);
+  border-top: 1px solid var(--dsw-alias-border-l2-darkmode-thin);
 }
 
 .settingMeta {
@@ -432,17 +602,82 @@
 }
 
 .settingTextInput,
-.settingNumberInput,
-.settingSelect {
+.settingNumberInput {
   box-sizing: border-box;
   height: 32px;
   padding: 4px 10px;
   border: 1px solid var(--dsw-alias-border-l4);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--dsw-alias-bg-layer-3);
   color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: 12.5px;
+}
+
+.settingSelect {
+  -webkit-appearance: none;
+  appearance: none;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 4px 30px 4px 10px;
+  border: 0;
+  border-radius: 8px;
+  background-color: var(--dsw-alias-bg-layer-1);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23808080' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 14px 14px;
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 12%),
+    0 1px 2px 0 rgb(0 0 0 / 5%);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.settingSelect:hover:not(:disabled) {
+  background-color: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 2.5%,
+    var(--dsw-alias-bg-layer-1)
+  );
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 20%),
+    0 1px 3px 0 rgb(0 0 0 / 7%);
+}
+
+:global(body[data-ds-dark-theme]) .settingSelect {
+  background-color: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 4.5%,
+    var(--dsw-alias-bg-base)
+  );
+  box-shadow:
+    0 0 0 0.5px rgb(255 255 255 / 14%),
+    0 1px 2px 0 rgb(0 0 0 / 32%);
+}
+
+:global(body[data-ds-dark-theme]) .settingSelect:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, var(--dsw-alias-bg-base));
+  box-shadow:
+    0 0 0 0.5px rgb(255 255 255 / 22%),
+    0 1px 3px 0 rgb(0 0 0 / 38%);
+}
+
+.settingSelect:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.settingSelect option {
+  background-color: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
 }
 
 .settingTextInput,
@@ -458,10 +693,16 @@
 }
 
 .settingTextInput:focus,
-.settingNumberInput:focus,
-.settingSelect:focus {
+.settingNumberInput:focus {
   outline: none;
   border-color: var(--dsw-alias-state-business-primary);
+}
+
+.settingSelect:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 1.5px var(--dsw-alias-state-business-primary),
+    0 0 0 3.5px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
 }
 
 .settingNumberInput[aria-invalid="true"] {

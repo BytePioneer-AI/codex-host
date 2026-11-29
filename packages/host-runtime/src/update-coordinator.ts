@@ -1,11 +1,20 @@
-import type {
-  UpdateCheckResult,
-  UpdateStartResult,
-  UpdateStatus,
-  UpdateStatusResult,
+import { execFile } from "node:child_process";
+import path from "node:path";
+import { promisify } from "node:util";
+
+import {
+  macosLocalSigningStatusSchema,
+  type MacOsLocalSigningStatus,
+  type UpdateBackgroundDownload,
+  type UpdateBackgroundPhase,
+  type UpdateCheckResult,
+  type UpdateStartResult,
+  type UpdateStatus,
+  type UpdateStatusResult,
 } from "@codexhost/shared-contracts";
 import {
   acquireUpdateOperationLock,
+  cleanupStagedUpdates,
   cleanupTerminalUpdateState,
   compareSemanticVersions,
   createBackgroundUpdateManager,
@@ -14,10 +23,14 @@ import {
   discoverRecentCompletedUpdateStatus,
   fetchLatestGitHubRelease,
   fetchLatestGitHubReleaseWithGitHubCli,
+  fetchLatestNpmRelease,
+  isUpdateOperationActive,
+  readRuntimeMetadata,
+  readStagedUpdate,
   recoverUpdateOperationLock,
   resolveInstalledUpdateContext,
-  readRuntimeMetadata,
   selectInstallerReleaseArtifact,
+  verifyStagedArtifact,
   type BackgroundUpdateManager,
   type BackgroundUpdateStatus,
   type CodexhostLatestRelease,
@@ -25,12 +38,38 @@ import {
   type NpmReleaseAvailability,
 } from "@codexhost/update-manager";
 
+const execFileAsync = promisify(execFile);
 const ERROR_MAX_LENGTH = 500;
+const UNSUPPORTED_MACOS_SIGNING_STATUS: MacOsLocalSigningStatus = Object.freeze({
+  supported: false,
+  enabled: false,
+  certificatePresent: false,
+  appSignedWithLocalCert: false,
+  appPath: null,
+  certificateName: "CodexHost Local Signer",
+  certificateSha1: null,
+});
+const DEFAULT_BACKGROUND_INITIAL_DELAY_MS = 45_000;
+const DEFAULT_BACKGROUND_INTERVAL_MS = 4 * 60 * 60 * 1000;
+const DEFAULT_BACKGROUND_JITTER_MS = 5 * 60 * 1000;
+const DEFAULT_BACKGROUND_RETRY_DELAYS_MS = [60_000, 5 * 60_000] as const;
+const DEFAULT_BACKGROUND_MAX_AUTO_RETRIES = 2;
+
+export interface HostUpdateBackgroundOptions {
+  enabled?: boolean;
+  initialDelayMs?: number;
+  intervalMs?: number;
+  jitterMs?: number;
+  retryDelaysMs?: readonly number[];
+  maxAutoRetries?: number;
+}
 
 export interface HostUpdateCoordinator {
   check(signal?: AbortSignal): Promise<UpdateCheckResult>;
   start(): Promise<UpdateStartResult>;
   status(): Promise<UpdateStatusResult>;
+  macosSigning?(action: "status" | "setup" | "remove"): Promise<MacOsLocalSigningStatus>;
+  dispose?(): void;
 }
 
 export interface CreateHostUpdateCoordinatorOptions {
@@ -41,6 +80,8 @@ export interface CreateHostUpdateCoordinatorOptions {
   manager?: BackgroundUpdateManager;
   fetchLatest?(signal?: AbortSignal): Promise<CodexhostLatestRelease>;
   npmRelease?: NpmReleaseAvailability;
+  runningTaskCount?(): number;
+  background?: HostUpdateBackgroundOptions;
 }
 
 function boundedError(error: unknown): string {
@@ -64,12 +105,27 @@ function publicStatus(status: BackgroundUpdateStatus): UpdateStatus {
   };
 }
 
+function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
+  if (typeof timer === "object" && timer !== null && "unref" in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
+}
+
 export function createHostUpdateCoordinator(
   options: CreateHostUpdateCoordinatorOptions,
 ): HostUpdateCoordinator {
   const platform = options.platform ?? process.platform;
   const manager = options.manager ?? createBackgroundUpdateManager({ platform });
   const npmRelease = options.npmRelease ?? createNpmReleaseAvailability();
+  const backgroundConfig = {
+    enabled: options.background?.enabled ?? false,
+    initialDelayMs: options.background?.initialDelayMs ?? DEFAULT_BACKGROUND_INITIAL_DELAY_MS,
+    intervalMs: options.background?.intervalMs ?? DEFAULT_BACKGROUND_INTERVAL_MS,
+    jitterMs: options.background?.jitterMs ?? DEFAULT_BACKGROUND_JITTER_MS,
+    retryDelaysMs: options.background?.retryDelaysMs ?? DEFAULT_BACKGROUND_RETRY_DELAYS_MS,
+    maxAutoRetries: options.background?.maxAutoRetries ?? DEFAULT_BACKGROUND_MAX_AUTO_RETRIES,
+  };
+
   let contextPromise: Promise<InstalledUpdateContext> | undefined;
   const installedContext = (): Promise<InstalledUpdateContext> => {
     contextPromise ??= resolveInstalledUpdateContext({
@@ -80,6 +136,10 @@ export function createHostUpdateCoordinator(
     });
     return contextPromise;
   };
+
+  let lastEtag: string | null = null;
+  let lastEtagRelease: CodexhostLatestRelease | null = null;
+
   const fetchLatest: (signal?: AbortSignal) => Promise<CodexhostLatestRelease> =
     options.fetchLatest ??
     (async (signal?: AbortSignal) => {
@@ -90,11 +150,78 @@ export function createHostUpdateCoordinator(
         platform,
         signal: requestSignal,
       });
-      return authenticated ?? fetchLatestGitHubRelease({ signal: requestSignal });
+      if (authenticated) return authenticated;
+      const fetched = await fetchLatestGitHubRelease({
+        signal: requestSignal,
+        ...(lastEtag && lastEtagRelease ? { etag: lastEtag, cachedRelease: lastEtagRelease } : {}),
+        onEtag: (etag) => {
+          lastEtag = etag;
+        },
+      });
+      lastEtagRelease = fetched;
+      return fetched;
     });
-  let candidate: CodexhostLatestRelease | null = null;
 
+  /**
+   * The stable version the npm registry advertises, when GitHub Release version
+   * discovery is unavailable (e.g. anonymous API rate limiting). Only npm
+   * installations can proceed without the Release; native ones still need it.
+   */
+  const npmFallbackRelease = async (
+    context: InstalledUpdateContext,
+    error: unknown,
+    signal?: AbortSignal,
+  ): Promise<CodexhostLatestRelease> => {
+    if (signal?.aborted) throw error;
+    if (context.installation.kind !== "npm") throw error;
+    const npm = context.installation.options;
+    const fallback = await fetchLatestNpmRelease(npm.nodePath, npm.npmCliPath);
+    if (!fallback) throw error;
+    return fallback;
+  };
+
+  let candidate: CodexhostLatestRelease | null = null;
   let currentStatusPath: string | null = null;
+
+  // In-memory background staging state; never written into status-v1.json or active-update-v1.lock.
+  let backgroundPhase: UpdateBackgroundPhase = "idle";
+  let backgroundDownload: UpdateBackgroundDownload | null = null;
+  let backgroundError: string | null = null;
+  let backgroundTargetVersion: string | null = null;
+  let retryState: { version: string; failures: number } | null = null;
+  let activeStaging: { version: string; promise: Promise<void> } | null = null;
+  let activeBackgroundCycle: Promise<void> | null = null;
+  const currentActiveStaging = (): { version: string; promise: Promise<void> } | null =>
+    activeStaging;
+
+  let disposed = false;
+  const backgroundAbort = new AbortController();
+  let scheduleTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function currentRunningTaskCount(): number | undefined {
+    if (!options.runningTaskCount) return undefined;
+    const raw = options.runningTaskCount();
+    return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
+  }
+
+  function clearTimers(): void {
+    if (scheduleTimer !== null) {
+      clearTimeout(scheduleTimer);
+      scheduleTimer = null;
+    }
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  }
+
+  function resetBackgroundState(): void {
+    backgroundPhase = "idle";
+    backgroundDownload = null;
+    backgroundError = null;
+    backgroundTargetVersion = null;
+  }
 
   async function latestStatus(context: InstalledUpdateContext): Promise<UpdateStatus | null> {
     if (!currentStatusPath) {
@@ -143,13 +270,293 @@ export function createHostUpdateCoordinator(
     }
   }
 
+  async function hasVerifiedStagedRelease(
+    context: InstalledUpdateContext,
+    release: CodexhostLatestRelease,
+  ): Promise<boolean> {
+    if (context.installation.kind === "npm") {
+      const npm = context.installation.options;
+      return manager.verifyStagedNpm({
+        stateDirectory: context.common.stateDirectory,
+        target: context.metadata.target,
+        npmTarget: {
+          nodePath: npm.nodePath,
+          npmCliPath: npm.npmCliPath,
+          packageRoot: npm.packageRoot,
+          version: release.version,
+        },
+      });
+    }
+    const staged = await readStagedUpdate(context.common.stateDirectory);
+    if (
+      !staged ||
+      staged.version !== release.version ||
+      staged.target !== context.metadata.target ||
+      staged.distribution !== "installer"
+    ) {
+      return false;
+    }
+    try {
+      const selected = selectInstallerReleaseArtifact(release, context.metadata.target);
+      const verified = await verifyStagedArtifact(
+        context.common.stateDirectory,
+        staged,
+        selected.source,
+      );
+      return verified !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  function scheduleNextPeriodicCheck(): void {
+    if (disposed || !backgroundConfig.enabled) return;
+    if (scheduleTimer !== null) clearTimeout(scheduleTimer);
+    const jitter =
+      backgroundConfig.jitterMs > 0 ? Math.floor(Math.random() * backgroundConfig.jitterMs) : 0;
+    const delayMs = Math.max(1, backgroundConfig.intervalMs + jitter);
+    scheduleTimer = setTimeout(() => {
+      scheduleTimer = null;
+      void runBackgroundCycle();
+    }, delayMs);
+    unrefTimer(scheduleTimer);
+  }
+
+  function scheduleBackgroundRetry(version: string, failureCount: number): void {
+    if (disposed || !backgroundConfig.enabled) return;
+    if (failureCount > backgroundConfig.maxAutoRetries) return;
+    const delayIndex = Math.min(failureCount - 1, backgroundConfig.retryDelaysMs.length - 1);
+    const retryDelay = backgroundConfig.retryDelaysMs[delayIndex];
+    if (retryDelay === undefined || retryDelay < 0) return;
+    if (retryTimer !== null) clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (disposed) return;
+      if (retryState && retryState.version !== version) return;
+      void runBackgroundCycle();
+    }, retryDelay);
+    unrefTimer(retryTimer);
+  }
+
+  async function stageReleaseInBackground(
+    context: InstalledUpdateContext,
+    release: CodexhostLatestRelease,
+  ): Promise<void> {
+    if (disposed) return;
+    if (activeStaging) {
+      if (activeStaging.version === release.version) {
+        await activeStaging.promise;
+      }
+      return;
+    }
+    await recoverUpdateOperationLock(context.common.stateDirectory);
+    if (disposed) return;
+    if (await isUpdateOperationActive(context.common.stateDirectory)) return;
+
+    if (await hasVerifiedStagedRelease(context, release)) {
+      if (disposed) return;
+      backgroundPhase = "ready";
+      backgroundDownload = null;
+      backgroundError = null;
+      backgroundTargetVersion = release.version;
+      retryState = null;
+      return;
+    }
+
+    // Re-check concurrency and lifecycle guards after awaiting disk/npm checks.
+    if (disposed) return;
+    const concurrentStaging = currentActiveStaging();
+    if (concurrentStaging) {
+      if (concurrentStaging.version === release.version) {
+        await concurrentStaging.promise;
+      }
+      return;
+    }
+    if (await isUpdateOperationActive(context.common.stateDirectory)) return;
+
+    const jobVersion = release.version;
+    backgroundTargetVersion = jobVersion;
+    backgroundPhase = "downloading";
+    backgroundDownload = null;
+    backgroundError = null;
+
+    let stagingEntry: { version: string; promise: Promise<void> } | null = null;
+    const job = (async (): Promise<void> => {
+      try {
+        if (context.installation.kind === "npm") {
+          const npm = context.installation.options;
+          await manager.stageNpm({
+            stateDirectory: context.common.stateDirectory,
+            version: jobVersion,
+            target: context.metadata.target,
+            npmTarget: {
+              nodePath: npm.nodePath,
+              npmCliPath: npm.npmCliPath,
+              packageRoot: npm.packageRoot,
+              version: jobVersion,
+            },
+          });
+        } else {
+          const selected = selectInstallerReleaseArtifact(release, context.metadata.target);
+          await manager.stageArtifact({
+            stateDirectory: context.common.stateDirectory,
+            version: jobVersion,
+            target: context.metadata.target,
+            assetName: selected.name,
+            source: selected.source,
+            onProgress: (progress) => {
+              if (disposed) return;
+              if (progress.totalBytes !== undefined && progress.totalBytes > 0) {
+                backgroundDownload = {
+                  downloadedBytes: Math.min(progress.downloadedBytes, progress.totalBytes),
+                  totalBytes: progress.totalBytes,
+                };
+              }
+            },
+          });
+        }
+        if (disposed) return;
+        backgroundPhase = "ready";
+        backgroundDownload = null;
+        backgroundError = null;
+        retryState = null;
+      } catch (error) {
+        if (disposed) return;
+        backgroundPhase = "failed";
+        backgroundDownload = null;
+        backgroundError = boundedError(error);
+        const failures =
+          retryState && retryState.version === jobVersion ? retryState.failures + 1 : 1;
+        retryState = { version: jobVersion, failures };
+        scheduleBackgroundRetry(jobVersion, failures);
+      } finally {
+        if (stagingEntry !== null && activeStaging === stagingEntry) {
+          activeStaging = null;
+        }
+      }
+    })();
+
+    stagingEntry = { version: jobVersion, promise: job };
+    activeStaging = stagingEntry;
+    await job;
+  }
+
+  function runBackgroundCycle(): Promise<void> {
+    if (disposed || !backgroundConfig.enabled) return Promise.resolve();
+    if (activeBackgroundCycle) return activeBackgroundCycle;
+    let cycle: Promise<void> | null = null;
+    cycle = (async (): Promise<void> => {
+      let context: InstalledUpdateContext;
+      try {
+        context = await installedContext();
+      } catch {
+        // Source checkout or incomplete runtime metadata: permanently disable background checks.
+        clearTimers();
+        return;
+      }
+      try {
+        await recoverUpdateOperationLock(context.common.stateDirectory);
+        await cleanupStagedUpdates(context.common.stateDirectory, {
+          currentVersion: context.metadata.version,
+        });
+        if (await isUpdateOperationActive(context.common.stateDirectory)) {
+          return;
+        }
+        const release = await fetchLatest(backgroundAbort.signal).catch((error) =>
+          npmFallbackRelease(context, error, backgroundAbort.signal),
+        );
+        if (disposed) return;
+        candidate = release;
+        const updateAvailable =
+          compareSemanticVersions(context.metadata.version, release.version) < 0;
+        if (!updateAvailable) {
+          resetBackgroundState();
+          retryState = null;
+          return;
+        }
+        const { available } = await installable(context, release);
+        if (disposed || !available) return;
+        if (retryState && retryState.version !== release.version) {
+          retryState = null;
+          backgroundError = null;
+        }
+        await stageReleaseInBackground(context, release);
+      } catch {
+        // Discovery failure in background is non-fatal and retried on the next scheduled cycle.
+      } finally {
+        if (cycle !== null && activeBackgroundCycle === cycle) {
+          activeBackgroundCycle = null;
+        }
+        scheduleNextPeriodicCheck();
+      }
+    })();
+    activeBackgroundCycle = cycle;
+    return cycle;
+  }
+
+  if (backgroundConfig.enabled) {
+    scheduleTimer = setTimeout(
+      () => {
+        scheduleTimer = null;
+        void runBackgroundCycle();
+      },
+      Math.max(0, backgroundConfig.initialDelayMs),
+    );
+    unrefTimer(scheduleTimer);
+  }
+
+  function buildBackgroundFields(
+    updateAvailable: boolean,
+    releaseVersion: string | null,
+    verifiedStaged: boolean,
+  ): Pick<
+    UpdateCheckResult,
+    "stagedVersion" | "backgroundPhase" | "backgroundDownload" | "backgroundError"
+  > {
+    if (!updateAvailable || !releaseVersion) {
+      return {};
+    }
+    if (activeStaging && activeStaging.version === releaseVersion) {
+      return {
+        backgroundPhase: "downloading",
+        ...(backgroundDownload ? { backgroundDownload } : {}),
+      };
+    }
+    if (verifiedStaged) {
+      backgroundPhase = "ready";
+      backgroundDownload = null;
+      backgroundError = null;
+      backgroundTargetVersion = releaseVersion;
+      return {
+        stagedVersion: releaseVersion,
+        backgroundPhase: "ready",
+      };
+    }
+    if (backgroundPhase === "failed" && backgroundTargetVersion === releaseVersion) {
+      return {
+        backgroundPhase: "failed",
+        ...(backgroundError ? { backgroundError } : {}),
+      };
+    }
+    if (backgroundTargetVersion !== releaseVersion) {
+      resetBackgroundState();
+    }
+    return {};
+  }
+
   return Object.freeze({
     async check(signal?: AbortSignal): Promise<UpdateCheckResult> {
+      const taskCount = currentRunningTaskCount();
+      const activeTasksField =
+        taskCount !== undefined && taskCount > 0 ? { runningTaskCount: taskCount } : {};
       let context: InstalledUpdateContext;
       try {
         context = await installedContext();
         await recoverUpdateOperationLock(context.common.stateDirectory);
         await cleanupTerminalUpdateState(context.common.stateDirectory);
+        await cleanupStagedUpdates(context.common.stateDirectory, {
+          currentVersion: context.metadata.version,
+        });
       } catch (error) {
         const runtime = await readRuntimeMetadata(
           options.hostRuntimePath,
@@ -165,17 +572,29 @@ export function createHostUpdateCoordinator(
           releaseNotesUrl: null,
           status: null,
           error: boundedError(error),
+          ...activeTasksField,
         };
       }
       const status = await latestStatus(context);
       try {
-        const release = await fetchLatest(signal);
+        const release = await fetchLatest(signal).catch((error) =>
+          npmFallbackRelease(context, error, signal),
+        );
         candidate = release;
         const updateAvailable =
           compareSemanticVersions(context.metadata.version, release.version) < 0;
         const { available: installationAvailable, error } = updateAvailable
           ? await installable(context, release)
           : { available: false, error: null };
+        const verifiedStaged =
+          updateAvailable && installationAvailable
+            ? await hasVerifiedStagedRelease(context, release)
+            : false;
+        const backgroundFields = buildBackgroundFields(
+          updateAvailable,
+          release.version,
+          verifiedStaged,
+        );
         return {
           currentVersion: context.metadata.version,
           installation: context.installation.kind,
@@ -186,6 +605,8 @@ export function createHostUpdateCoordinator(
           releaseNotesUrl: release.releaseNotesUrl,
           status,
           error,
+          ...backgroundFields,
+          ...activeTasksField,
         };
       } catch (error) {
         return {
@@ -198,6 +619,7 @@ export function createHostUpdateCoordinator(
           releaseNotesUrl: null,
           status,
           error: boundedError(error),
+          ...activeTasksField,
         };
       }
     },
@@ -210,6 +632,11 @@ export function createHostUpdateCoordinator(
         const existing = await latestStatus(context);
         if (existing) return { status: existing };
         throw new Error("Another update operation is already active");
+      }
+
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
       }
 
       currentStatusPath = null;
@@ -229,13 +656,19 @@ export function createHostUpdateCoordinator(
       });
 
       try {
-        const release = await fetchLatest();
+        const release = await fetchLatest().catch((error) => npmFallbackRelease(context, error));
         if (
           compareSemanticVersions(context.metadata.version, release.version) >= 0 ||
           (candidate && candidate.version !== release.version)
         ) {
           throw new Error("The selected update is no longer the current GitHub Release");
         }
+        const inFlightStaging =
+          activeStaging && activeStaging.version === release.version ? activeStaging.promise : null;
+        const waitForStaged = inFlightStaging
+          ? () => inFlightStaging.catch(() => undefined)
+          : undefined;
+
         const onPrepared = async (info: {
           version: string;
           installation: BackgroundUpdateStatus["installation"];
@@ -252,7 +685,9 @@ export function createHostUpdateCoordinator(
               prepared = await manager.prepareNpm({
                 ...context.installation.options,
                 version: release.version,
+                target: context.metadata.target,
                 onPrepared,
+                ...(waitForStaged ? { waitForStaged } : {}),
               });
             } else {
               const artifact = selectInstallerReleaseArtifact(
@@ -260,13 +695,27 @@ export function createHostUpdateCoordinator(
                 context.metadata.target,
               ).source;
               const installation = context.installation;
-              const options = { version: release.version, artifact, onPrepared };
+              const commonPrepareOptions = {
+                version: release.version,
+                artifact,
+                onPrepared,
+                ...(waitForStaged ? { waitForStaged } : {}),
+              };
               prepared =
                 installation.kind === "windows-installer"
-                  ? await manager.prepareWindowsInstaller({ ...installation.options, ...options })
+                  ? await manager.prepareWindowsInstaller({
+                      ...installation.options,
+                      ...commonPrepareOptions,
+                    })
                   : installation.kind === "macos-dmg"
-                    ? await manager.prepareMacOsDmg({ ...installation.options, ...options })
-                    : await manager.prepareLinuxArchive({ ...installation.options, ...options });
+                    ? await manager.prepareMacOsDmg({
+                        ...installation.options,
+                        ...commonPrepareOptions,
+                      })
+                    : await manager.prepareLinuxArchive({
+                        ...installation.options,
+                        ...commonPrepareOptions,
+                      });
             }
             // The Launcher starts the Updater on macOS and Windows. On Windows the
             // Host Runtime runs in the Shim's kill-on-close Job, so an Updater it
@@ -297,6 +746,57 @@ export function createHostUpdateCoordinator(
       } catch {
         return { status: null };
       }
+    },
+
+    async macosSigning(action: "status" | "setup" | "remove"): Promise<MacOsLocalSigningStatus> {
+      if (platform !== "darwin") return UNSUPPORTED_MACOS_SIGNING_STATUS;
+      let context: InstalledUpdateContext;
+      try {
+        context = await installedContext();
+      } catch {
+        if (action === "status") return UNSUPPORTED_MACOS_SIGNING_STATUS;
+        throw new Error("macOS local signing requires an installed macOS app bundle");
+      }
+      if (context.installation.kind !== "macos-dmg") {
+        if (action === "status") return UNSUPPORTED_MACOS_SIGNING_STATUS;
+        throw new Error("macOS local signing is only available for the macOS app bundle");
+      }
+      const appPath = context.installation.options.appPath;
+      const launcher =
+        options.environment?.CODEXHOST_LAUNCHER_EXECUTABLE ??
+        path.join(appPath, "Contents", "MacOS", "codexhost");
+      const args = ["macos-signing", action, "--json", "--app", appPath];
+      const timeout = action === "setup" ? 120_000 : 30_000;
+      try {
+        const { stdout } = await execFileAsync(launcher, args, {
+          env: {
+            ...process.env,
+            ...options.environment,
+            ...(context.common.dataDirectory
+              ? { CODEXHOST_DATA_DIR: context.common.dataDirectory }
+              : {}),
+          },
+          timeout,
+          maxBuffer: 256 * 1024,
+        });
+        return macosLocalSigningStatusSchema.parse(JSON.parse(stdout.trim()));
+      } catch (error) {
+        const stderr =
+          typeof error === "object" &&
+          error !== null &&
+          "stderr" in error &&
+          typeof (error as { stderr?: unknown }).stderr === "string"
+            ? (error as { stderr: string }).stderr.trim()
+            : "";
+        throw new Error(stderr || boundedError(error));
+      }
+    },
+
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      clearTimers();
+      backgroundAbort.abort();
     },
   });
 }

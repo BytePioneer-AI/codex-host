@@ -16,6 +16,7 @@ import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
 import { PeerEndpointError, peerEndpoint, resolveServerVersion } from "./peer-manifest.ts";
 import { servePeerAttachments } from "./peer-attachments-http.ts";
+import { matchesImageETag } from "./peer-image-http.ts";
 import { peerPairingEnabled, servePeerPairing } from "./peer-pairing-http.ts";
 import { resolvePeerSelfOrigin } from "./peer-pairing.ts";
 import { servePeerDelegation } from "./peer-delegation-http.ts";
@@ -32,6 +33,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import qrcode from "qrcode-terminal";
+import { serveWorkspaceVideo } from "./workspace-video.ts";
 import { createBrowserWebSocketServer } from "./browser-websocket.ts";
 import { createWebServer } from "./http-server.ts";
 import { compressResponse } from "./compression.ts";
@@ -63,8 +65,13 @@ import {
   reachableNetworkUrls,
 } from "./network-urls.ts";
 import { tailscaleServeState, tailscaleState } from "./tailscale-serve.ts";
-import { REMOTE_PEER_FILE_PROXY_PATH, type WebNetworkAccessUrl } from "@codexhost/shared-contracts";
+import {
+  PRODUCT_TELEMETRY_SIGNAL_METHOD,
+  REMOTE_PEER_FILE_PROXY_PATH,
+  type WebNetworkAccessUrl,
+} from "@codexhost/shared-contracts";
 import { RequestTrust } from "./request-trust.ts";
+import { WebProductTelemetry } from "./web-telemetry.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayRpc } from "./remote-relay/rpc.ts";
 import { DESKTOP_SCREENSHOT_PATH } from "@codexhost/shared-contracts/desktop-screenshot";
@@ -73,14 +80,14 @@ import { SIDEBAR_BROWSER_PATH } from "@codexhost/shared-contracts/sidebar-browse
 import { SidebarBrowserDirect, sidebarDirectStunUrls } from "./sidebar-browser-direct.ts";
 import { SidebarBrowser } from "./sidebar-browser.ts";
 import { registerMisc } from "./misc.ts";
-import { PushNotifier } from "./push.ts";
+import { PushNotifier, type PushMessage } from "./push.ts";
 import { ChPushNotifications } from "./ch-push-notifications.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS, HMR_CLIENT_PLUGIN } from "./plugins.ts";
 import { ChSessions } from "./ch-sessions.ts";
 import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
-import { RemoteSessions } from "./remote-sessions.ts";
+import { RemoteSessions, remoteSessionId } from "./remote-sessions.ts";
 import { serveChClientGateway } from "./ch-client-gateway.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
 import { createOfficeEngine } from "./office-engine.ts";
@@ -332,8 +339,15 @@ if (accessTokens !== undefined) {
     downloadTickets.revokeOwner(id);
   });
 }
+const broadcastNotification = (message: PushMessage): void => {
+  events.emit("codexhost/notification", message);
+};
+const hasNotificationListeners = (): boolean => events.clientCount > 0;
 const pushNotifications = chHost.realtime
-  ? new ChPushNotifications(chHost.realtime, push)
+  ? new ChPushNotifications(chHost.realtime, push, {
+      onNotification: broadcastNotification,
+      hasListeners: hasNotificationListeners,
+    })
   : undefined;
 const devWebUi = values["dev-web-ui"] === undefined ? undefined : resolve(values["dev-web-ui"]);
 const assetOptions: WebAssetOptions =
@@ -467,6 +481,14 @@ const peerManager = new PeerHostManager(
     allowLoopback: allowLoopbackPeers,
     localNodeId: localPeerNodeId,
     projector: (threadId) => peerAttachments.projector(threadId),
+    onPeerRealtime: (hostId, realtime) => {
+      const peerNotifications = new ChPushNotifications(realtime, push, {
+        onNotification: broadcastNotification,
+        hasListeners: hasNotificationListeners,
+        sessionId: (threadId) => remoteSessionId(hostId, threadId),
+      });
+      return () => peerNotifications.close();
+    },
     resolveSelfShare: async (preferredOrigin) => {
       if (!accessTokens) return { error: "Remote access tokens are disabled on this Host" };
       const { networkUrls } = await readNetworkAccess();
@@ -531,6 +553,10 @@ preferences.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);
 push.register(rpc);
+const webTelemetry = new WebProductTelemetry({
+  send: (signal) =>
+    chHost.realtime?.request(PRODUCT_TELEMETRY_SIGNAL_METHOD, signal as Record<string, unknown>),
+});
 async function readNetworkAccess() {
   const host = values.host as string;
   const tailscale = await tailscaleState(listeningPort);
@@ -657,6 +683,9 @@ const server = createWebServer((request, response) => {
       if (admission.handled) return;
       requestAuth = admission.auth;
     }
+    if (requestAuth !== undefined || auth === undefined) {
+      webTelemetry.observeAuthenticatedHttp(request, pathname, trust, relay.access.kind);
+    }
     if (isHostExtensionHttpPath(pathname)) {
       await serveHostExtensionHttp(chHost, trust, request, response, pathname, {
         requestAuth,
@@ -678,22 +707,45 @@ const server = createWebServer((request, response) => {
       );
       return;
     }
+    if (
+      pathname === "/api/workspace-file/video" &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
+      await serveWorkspaceVideo(request, response, new URL(url, "http://localhost"), (id) =>
+        sessions.fileWorkspaceRoot(id),
+      );
+      return;
+    }
     if (pathname === "/api/file" && (request.method === "GET" || request.method === "HEAD")) {
       const path = new URL(url, "http://localhost").searchParams.get("path");
-      response.setHeader("Cache-Control", "private, no-store");
       if (!path) {
-        response.writeHead(400).end(request.method === "HEAD" ? undefined : "missing path");
+        response
+          .writeHead(400, { "Cache-Control": "private, no-store" })
+          .end(request.method === "HEAD" ? undefined : "missing path");
         return;
       }
       try {
         const image = inspectImage(readImageFile(path));
+        const etag = `"${image.leaf}"`;
+        const cacheHeaders = {
+          "Cache-Control": "private, no-cache",
+          ETag: etag,
+          Vary: "Authorization, Cookie",
+        };
+        if (matchesImageETag(request.headers["if-none-match"], etag)) {
+          response.writeHead(304, cacheHeaders).end();
+          return;
+        }
         response.writeHead(200, {
+          ...cacheHeaders,
           "Content-Type": image.ref.mediaType,
           "Content-Length": image.bytes.length,
         });
         response.end(request.method === "HEAD" ? undefined : image.bytes);
       } catch {
-        response.writeHead(404).end(request.method === "HEAD" ? undefined : "image unavailable");
+        response
+          .writeHead(404, { "Cache-Control": "private, no-store" })
+          .end(request.method === "HEAD" ? undefined : "image unavailable");
       }
       return;
     }
@@ -1049,11 +1101,12 @@ server.on("upgrade", (request, socket, head) => {
     return;
   }
   if (auth !== undefined && !auth.admitUpgrade(request, socket)) return;
-  if (path === "/api/remote.mux")
+  if (path === "/api/remote.mux") {
+    webTelemetry.observeAuthenticatedUpgrade(request, trust, relay.access.kind);
     wss.handleUpgrade(request, socket, head, (ws) =>
       streams.attach(ws, trust.relaySockets.has(request.socket)),
     );
-  else {
+  } else {
     void (pluginRuntime?.upgrade(request, socket, head) ?? Promise.resolve(false))
       .then((handled) => {
         if (!handled) socket.destroy();
@@ -1142,6 +1195,7 @@ function shutdown(exitCode = 0): Promise<void> {
   return (shuttingDown ??= (async () => {
     try {
       stopEpoch?.();
+      webTelemetry.close();
       await peerDelegationBridge?.close();
       peerManager.close();
       relay.close();

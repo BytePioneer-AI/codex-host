@@ -32,6 +32,7 @@ import type {
   SessionListPhase,
   SessionSearchResultItem,
   SessionProjectionSnapshot,
+  WorkspaceHistoryState,
 } from "./manager.ts";
 import type { Session } from "./session.ts";
 
@@ -72,11 +73,13 @@ export interface SessionListState {
   /** Arrival lifecycle projected 1:1 from the manager snapshot (see SessionListPhase): empty-with-ready means "truly no sessions". */
   phase: SessionListPhase;
   hasMore?: boolean;
+  canSearchWorkspaceHistory?: boolean;
+  workspaceHistory?: Readonly<Partial<Record<WorkspaceId, WorkspaceHistoryState>>>;
+  /** Older Sessions loaded only through a Workspace, pending a general catalog read. */
+  workspaceOnlyIds?: readonly SessionId[];
   loading?: boolean;
   listError?: string | null;
   listErrorPage?: "head" | "more" | null;
-  /** The Workspace a failed explicit page read on for; retry it with the same scope. */
-  listErrorWorkspaceId?: WorkspaceId | null;
   /** Successful accepted head pulls in this Client lifetime; pages and incremental events do not advance it. */
   headRefreshRevision?: number;
   /** Known only through a direct metadata read, until a real catalog page/event confirms them. */
@@ -760,10 +763,12 @@ export class ClientSessions implements ISessions {
       phase,
       projectionsBySession,
       hasMore,
+      canSearchWorkspaceHistory,
+      workspaceHistory,
+      workspaceOnlyIds,
       state,
       error,
       errorPage,
-      errorWorkspaceId,
       headRefreshRevision,
       summaryOnlyIds,
     } = this.manager.getListSnapshot();
@@ -800,8 +805,11 @@ export class ClientSessions implements ISessions {
         if (byId[sessionId] === undefined) this.projectedItemCache.delete(sessionId);
       }
     }
-    for (const [parentId, projection] of Object.entries(projectionsBySession)) {
-      for (const child of projection.values.subagentCatalog ?? []) {
+    for (const parentId in projectionsBySession) {
+      const projection = projectionsBySession[parentId as SessionId];
+      const subagentCatalog = projection?.values.subagentCatalog;
+      if (subagentCatalog === undefined || subagentCatalog.length === 0) continue;
+      for (const child of subagentCatalog) {
         const childId = child.id;
         const summary = byId[childId];
         const projectionValues =
@@ -864,10 +872,12 @@ export class ClientSessions implements ISessions {
       phase,
       projectionsBySession,
       hasMore,
+      canSearchWorkspaceHistory,
+      workspaceHistory,
+      workspaceOnlyIds,
       loading: state === "loading",
       listError: error?.message ?? null,
       listErrorPage: errorPage,
-      listErrorWorkspaceId: errorWorkspaceId,
       headRefreshRevision: headRefreshRevision ?? 0,
       summaryOnlyIds: summaryOnlyIds ?? [],
     });

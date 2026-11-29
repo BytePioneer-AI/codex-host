@@ -41,7 +41,7 @@ import type {
   SubmitOutcome,
 } from "./contract/input.ts";
 import type { InputSubmitMode } from "./contract/composer-submission.ts";
-import { preparePhoto } from "./prepare-photo.ts";
+import { isPreparablePhotoType, preparePhoto } from "./prepare-photo.ts";
 
 /**
  * The outward conversation face (`ctx.conversation`): the scope-addressed
@@ -102,11 +102,27 @@ function browserDraftAttachment(file: File): ComposerImageAttachment {
 function probeDimensions(attachment: ComposerImageAttachment): void {
   if (typeof Image !== "function") return;
   const probe = new Image();
-  probe.onload = () => {
-    attachment.width = probe.naturalWidth;
-    attachment.height = probe.naturalHeight;
+  const cleanup = (): void => {
+    probe.onload = null;
+    probe.onerror = null;
+    probe.src = "";
   };
-  probe.src = attachment.previewUrl;
+  probe.onload = () => {
+    try {
+      attachment.width = probe.naturalWidth;
+      attachment.height = probe.naturalHeight;
+    } finally {
+      cleanup();
+    }
+  };
+  probe.onerror = () => {
+    cleanup();
+  };
+  try {
+    probe.src = attachment.previewUrl;
+  } catch {
+    cleanup();
+  }
 }
 
 /** Give the echo one paint opportunity without letting a throttled frame clock block admission. */
@@ -247,6 +263,7 @@ export class ConversationController extends Service implements IConversation {
     attachmentIds: readonly DraftAttachmentId[],
     mode: InputSubmitMode,
     signal?: AbortSignal,
+    onRequestId?: (requestId: string) => void,
   ): Promise<SubmitOutcome> {
     const reference =
       attachmentIds.length === 0
@@ -309,11 +326,15 @@ export class ConversationController extends Service implements IConversation {
         mode,
         text,
         attachments: pendingAttachments,
+        onObserved: (observedAttachments) => {
+          this.aliasObservedAttachments(session.sessionId, attachments, observedAttachments);
+        },
         onRetire: (settlement) => {
           this.settleSubmittedAttachments(session.sessionId, attachments, settlement);
           finishRetirement?.(settlement);
         },
       });
+      onRequestId?.(submission.requestId);
       let content: Parameters<SessionFace["prompt"]>[0];
       try {
         await nextPaint();
@@ -385,6 +406,14 @@ export class ConversationController extends Service implements IConversation {
         const image = browserDraftAttachment(entry.imageFile);
         probeDimensions(image);
         attachment = image;
+        this.ctx.get("uiConversation")?.cacheUploadedImage(sessionId, {
+          attachmentId: entry.file.attachmentId,
+          blob: entry.imageFile,
+          name: entry.file.name,
+          bytes: entry.file.bytes,
+          ...(image.width === undefined ? {} : { width: image.width }),
+          ...(image.height === undefined ? {} : { height: image.height }),
+        });
       } else {
         attachment = {
           kind: "file",
@@ -472,10 +501,7 @@ export class ConversationController extends Service implements IConversation {
         )
           return;
         let file = attachment.file;
-        if (
-          attachment.kind === "image" &&
-          (file.type === "image/jpeg" || file.type === "image/webp")
-        ) {
+        if (attachment.kind === "image" && isPreparablePhotoType(file.type)) {
           let prepared = this.preparedPhotos.get(attachment);
           if (prepared === undefined) {
             prepared = preparePhoto(file);
@@ -488,6 +514,7 @@ export class ConversationController extends Service implements IConversation {
           )
             return;
           this.fileUploads.update((draft) => {
+            if (!(attachment.id in draft)) return;
             draft[attachment.id] = { status: "uploading", loaded: 0, total: file.size };
           });
         }
@@ -510,6 +537,16 @@ export class ConversationController extends Service implements IConversation {
           attachment.kind === "image" ? file.type : undefined,
         );
         if (this.fileUploadOperations.get(attachment.id)?.controller !== controller) return;
+        if (result.ok && attachment.kind === "image") {
+          this.ctx.get("uiConversation")?.cacheUploadedImage(sessionId, {
+            attachmentId: result.value.file.attachmentId,
+            blob: file,
+            name: result.value.file.name,
+            bytes: result.value.file.bytes,
+            ...(attachment.width === undefined ? {} : { width: attachment.width }),
+            ...(attachment.height === undefined ? {} : { height: attachment.height }),
+          });
+        }
         this.fileUploads.update((draft) => {
           if (!(attachment.id in draft)) return;
           draft[attachment.id] = result.ok
@@ -598,13 +635,22 @@ export class ConversationController extends Service implements IConversation {
   releaseDraftAttachment(id: DraftAttachmentId): void {
     const attachment = this.draftAttachments.get(id);
     if (attachment === undefined) return;
+    const sessionId = this.uploadSessions.get(id);
+    const upload = this.fileUploads.getSnapshot()[id];
     const operation = this.fileUploadOperations.get(id);
     this.fileUploadOperations.delete(id);
     operation?.controller.abort();
     this.draftAttachments.delete(id);
     this.uploadSessions.delete(id);
     this.foregroundRetried.delete(id);
-    if (attachment.kind === "image") revokePreview(attachment.previewUrl);
+    if (attachment.kind === "image") {
+      if (sessionId !== undefined && upload?.status === "ready") {
+        this.ctx
+          .get("uiConversation")
+          ?.clearPendingUploadedImage(sessionId, upload.file.attachmentId);
+      }
+      revokePreview(attachment.previewUrl);
+    }
     // The stored Host object stays durable; only the draft's upload state ends.
     this.fileUploads.set(
       Object.fromEntries(
@@ -680,6 +726,36 @@ export class ConversationController extends Service implements IConversation {
   }
 
   /**
+   * Bind observed durable image references to their pre-cached uploaded blobs
+   * synchronously before the durable transcript node's first render frame.
+   * Draft entries and echo preview URLs remain live until `onRetire`.
+   */
+  private aliasObservedAttachments(
+    sessionId: SessionId,
+    attachments: readonly ComposerAttachment[],
+    observedAttachments: Extract<
+      PendingSubmissionRetirement,
+      { reason: "observed" }
+    >["attachments"],
+  ): void {
+    const uiConversation = this.ctx.get("uiConversation");
+    if (uiConversation === undefined) return;
+    const uploads = this.fileUploads.getSnapshot();
+    let observedIndex = 0;
+    for (const attachment of attachments) {
+      const ref = observedAttachments[observedIndex++];
+      if (this.draftAttachments.get(attachment.id) === undefined) continue;
+      if (attachment.kind !== "image" || ref === undefined || !("mediaType" in ref)) continue;
+      const upload = uploads[attachment.id];
+      const uploadedAttachmentId =
+        upload?.status === "ready" ? upload.file.attachmentId : undefined;
+      if (uploadedAttachmentId !== undefined) {
+        uiConversation.aliasUploadedImage(sessionId, uploadedAttachmentId, ref);
+      }
+    }
+  }
+
+  /**
    * Settle one submission's draft attachments when its echo retires. Observed:
    * each image leaves the registry, handing its preview URL to the durable
    * image cache (seeded under the admitted reference so the transcript node
@@ -703,18 +779,33 @@ export class ConversationController extends Service implements IConversation {
         this.releaseDraftAttachment(attachment.id);
         continue;
       }
+      const upload = this.fileUploads.getSnapshot()[attachment.id];
+      const uploadedAttachmentId =
+        upload?.status === "ready" ? upload.file.attachmentId : undefined;
       this.uploadSessions.delete(attachment.id);
       this.foregroundRetried.delete(attachment.id);
       this.fileUploads.update((draft) => {
         delete draft[attachment.id];
       });
       this.draftAttachments.delete(attachment.id);
-      if (
-        ref !== undefined &&
-        "mediaType" in ref &&
-        uiConversation?.seedImageUrl(sessionId, ref, attachment.previewUrl) === true
-      )
-        continue;
+      if (ref !== undefined && "mediaType" in ref) {
+        if (
+          uploadedAttachmentId !== undefined &&
+          uiConversation?.aliasUploadedImage(sessionId, uploadedAttachmentId, ref) === true
+        ) {
+          revokePreview(attachment.previewUrl);
+          continue;
+        }
+        if (
+          uiConversation?.seedImageUrl(
+            sessionId,
+            ref,
+            attachment.previewUrl,
+            attachment.file.size,
+          ) === true
+        )
+          continue;
+      }
       revokePreview(attachment.previewUrl);
     }
   }

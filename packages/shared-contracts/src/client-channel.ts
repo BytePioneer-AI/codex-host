@@ -8,6 +8,11 @@ import {
 } from "./host-extension-management.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
 import { THREAD_HANDOFF_METHOD, threadHandoffMetadataSchema } from "./thread-handoff.js";
+import {
+  PRODUCT_TELEMETRY_GET_METHOD,
+  PRODUCT_TELEMETRY_SET_METHOD,
+  PRODUCT_TELEMETRY_SIGNAL_METHOD,
+} from "./telemetry.js";
 
 /** Authenticated local owner channel. Notifications invalidate state; they are
  * NOT appendable transcript deltas. Clients reconcile absolute snapshots. */
@@ -40,6 +45,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/archive",
   THREAD_ARCHIVE_CONFIRM_METHOD,
   "thread/unarchive",
+  "thread/delete",
   "turn/start",
   "turn/interrupt",
   "turn/steer",
@@ -98,8 +104,14 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/update/check",
   "codexhost/update/start",
   "codexhost/update/status",
+  "codexhost/update/macos-signing/status",
+  "codexhost/update/macos-signing/setup",
+  "codexhost/update/macos-signing/remove",
   "codexhost/announcement/get",
   "codexhost/announcement/acknowledge",
+  PRODUCT_TELEMETRY_GET_METHOD,
+  PRODUCT_TELEMETRY_SET_METHOD,
+  PRODUCT_TELEMETRY_SIGNAL_METHOD,
   "codexhost/sessions/loaded/list",
 ] as const;
 /** Native custom sections in the order returned by the official app-server. */
@@ -163,6 +175,9 @@ export const clientWorkspaceSnapshotSchema = z.object({
   /** Projects Desktop placed in each custom section, keyed by the official section ID, in
    * Desktop's section order. Omitted when no section holds a project. */
   sectionProjects: z.record(z.string(), z.array(z.string())).optional(),
+  /** Projects pinned in Codex Desktop (`pinned-project-ids`), in Desktop order.
+   * Omitted when Desktop global state has no `pinned-project-ids` array. */
+  pinnedProjects: z.array(z.string()).optional(),
 });
 export type ClientWorkspaceSnapshot = z.infer<typeof clientWorkspaceSnapshotSchema>;
 const record = z.record(z.string(), z.unknown());
@@ -341,6 +356,8 @@ export const clientThreadSnapshotSchema = z.object({
       modelProvider: z.string().min(1),
       createdAt: z.number(),
       updatedAt: z.number(),
+      /** Last conversation activity in Unix seconds, distinct from metadata writes. */
+      recencyAt: z.number().nullable().optional(),
       status: z.object({ type: z.string() }).passthrough(),
       name: z.string().nullable().optional(),
       preview: z.string().optional(),

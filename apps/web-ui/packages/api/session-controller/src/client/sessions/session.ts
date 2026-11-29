@@ -176,7 +176,10 @@ export class Session implements SessionFace {
       };
       /** Durable admission may precede the Inbox projection acknowledging its claim. */
       admitted?: readonly (ImageAttachmentRef | FileAttachmentRef)[];
+      readonly onObserved?:
+        ((attachments: readonly (ImageAttachmentRef | FileAttachmentRef)[]) => void) | undefined;
       readonly onRetire?: ((retirement: PendingSubmissionRetirement) => void) | undefined;
+      observed: boolean;
       retiring: boolean;
     }
   >();
@@ -298,7 +301,9 @@ export class Session implements SessionFace {
     this.submissionSettlements.set(requestId, {
       placement,
       expectedTurnId: input.mode === "steer" ? this.activeTurnForSteering() : null,
+      onObserved: input.onObserved,
       onRetire: input.onRetire,
+      observed: false,
       retiring: false,
     });
     // The blank → engaging edge flips here, ahead of prompt(): the composer
@@ -733,7 +738,11 @@ export class Session implements SessionFace {
     return this.snapshotCache;
   }
 
-  /** Approximate in-memory footprint of this Session's event window, tool outputs, and projections. */
+  /**
+   * Approximate raw Session-layer in-memory footprint (event window including transient live
+   * chunks, staged assistant settlements, tool outputs, and projections). Downstream
+   * `UiConversation` assembly overhead is accounted for by callers such as `SessionKeepalive`.
+   */
   estimatedBytes(): number {
     const projectionRevision = this.projections.revision;
     if (this.cachedProjectionBytesRevision !== projectionRevision) {
@@ -744,7 +753,12 @@ export class Session implements SessionFace {
       this.eventSource.estimatedBytes > 0
         ? this.eventSource.estimatedBytes
         : estimateJournalBytes(this.cachedJournal);
-    return eventBytes + this.toolOutputs.estimatedBytes + this.cachedProjectionBytes;
+    return (
+      eventBytes +
+      this.assistantStream.estimatedPendingBytes() +
+      this.toolOutputs.estimatedBytes +
+      this.cachedProjectionBytes
+    );
   }
 
   /** Capture only display data before releasing the runtime and its transport. */
@@ -934,9 +948,18 @@ export class Session implements SessionFace {
         break;
       case "projection":
         this.projections.applyLive(change.key, change.value, SessionSeq(change.seq));
+        if (change.key === "subagent" && this.address?.mode === "unknown") {
+          this.notifier.markDirty();
+        }
+        break;
     }
+    const previousSyncedAt = this.lastSyncedAt;
     this.lastSyncedAt = Date.now();
-    this.notifier.markFrameDirty();
+    // Assistant stream frames carry live body deltas consumed via `eventSource`, not
+    // `SessionSnapshot` fields; avoid per-chunk snapshot rebuilds once synced.
+    if (change.type !== "assistant-stream" || previousSyncedAt === undefined) {
+      this.notifier.markFrameDirty();
+    }
   }
 
   /** Replace the complete contiguous window and apply page-owned projection metadata. */
@@ -991,22 +1014,19 @@ export class Session implements SessionFace {
     if (result?.type === "settlement") {
       this.eventSource.settleAssistant(result.attemptId, result.entry);
       this.observeSubmissionEvent(result.entry.event);
-      this.notifier.markDirty();
       return;
     }
     if (result?.type === "abandonment") {
       this.eventSource.settleAssistant(result.attemptId);
-      this.notifier.markDirty();
       return;
     }
     if (result?.type === "publish") {
       const changed = this.appendLive(result.entry);
       if (result.retireAttemptId !== undefined)
         this.eventSource.settleAssistant(result.retireAttemptId);
-      if (changed || result.retireAttemptId !== undefined) this.notifier.markDirty();
+      if (changed) this.notifier.markDirty();
     } else if (result?.type === "transient") {
       this.eventSource.append(result.entry);
-      this.notifier.markDirty();
     }
   }
 
@@ -1020,9 +1040,11 @@ export class Session implements SessionFace {
       pending.pages.push(entries);
       return;
     }
+    const previousHasMore = this.hasMore;
     this.baseSeq = entries[0] === undefined ? this.baseSeq : SessionLogOffset(entries[0].event.seq);
     this.hasMore = hasMore;
     this.eventSource.prepend(entries, hasMore);
+    if (previousHasMore !== hasMore) this.notifier.markDirty();
     for (const { event } of entries) {
       if (event.type === "user/message") this.observeSubmissionMessage(event.data, true);
       else if (event.type === "agent/inbox/spliced") {
@@ -1139,6 +1161,7 @@ export class Session implements SessionFace {
       return;
     }
     settlement.admitted = attachmentRefsIn(message.content);
+    this.notifySubmissionObserved(settlement, settlement.admitted);
     this.retireAdmittedSubmission(source.rpcId);
   }
 
@@ -1170,6 +1193,19 @@ export class Session implements SessionFace {
       this.retireAdmittedSubmission(requestId);
   }
 
+  private notifySubmissionObserved(
+    settlement: {
+      readonly onObserved?:
+        ((attachments: readonly (ImageAttachmentRef | FileAttachmentRef)[]) => void) | undefined;
+      observed: boolean;
+    },
+    attachments: readonly (ImageAttachmentRef | FileAttachmentRef)[],
+  ): void {
+    if (settlement.observed) return;
+    settlement.observed = true;
+    settlement.onObserved?.(attachments);
+  }
+
   /**
    * Latch one observed settlement and remove the echo an animation frame
    * later. The delay keeps the echo in the snapshot until the frame in which
@@ -1183,6 +1219,7 @@ export class Session implements SessionFace {
     const settlement = this.submissionSettlements.get(requestId);
     if (settlement === undefined || settlement.retiring) return;
     settlement.retiring = true;
+    this.notifySubmissionObserved(settlement, attachments);
     scheduleFrame(() => {
       this.finishSubmission(requestId, { reason: "observed", attachments });
     });

@@ -11,6 +11,8 @@ import {
   type HostExtensionRuntimeEntry,
   type JsonObject,
   type JsonValue,
+  type ThreadTreeSnapshot,
+  type WebExtensionActiveSession,
   type WebExtensionApi,
   type WebExtensionDispose,
   type WebExtensionMount,
@@ -18,6 +20,203 @@ import {
 } from "@codexhost/shared-contracts";
 import { ExtensionContributionRegistry } from "./contributions.ts";
 import type { WebNativeExtensionRpcClient } from "./rpc.ts";
+import { createTabIconContribution } from "./tab-icon.ts";
+
+interface ObservableStoreLike<T> {
+  getSnapshot(): T;
+  subscribe(listener: () => void): () => void;
+}
+
+interface SessionSummaryLike {
+  readonly id: string;
+  readonly displayTitle: string;
+  readonly cwd?: string;
+  readonly parentId?: string;
+  readonly running: boolean;
+  readonly blank: boolean;
+  readonly retainedBy: Readonly<{ readonly mainView?: number }>;
+  readonly projectionValues?: Readonly<{
+    readonly remoteHost?: unknown;
+    readonly harnessIdentity?: Readonly<{ readonly id: string; readonly name: string }> | null;
+  }>;
+}
+
+interface SessionListStateLike {
+  readonly byId: Readonly<Record<string, SessionSummaryLike | undefined>>;
+  readonly projectionsBySession?: Readonly<
+    Record<
+      string,
+      | {
+          readonly values?: Readonly<{
+            readonly remoteHost?: unknown;
+            readonly harnessIdentity?: Readonly<{
+              readonly id: string;
+              readonly name: string;
+            }> | null;
+          }>;
+        }
+      | undefined
+    >
+  >;
+}
+
+interface SessionsServiceLike {
+  readonly list: ObservableStoreLike<SessionListStateLike>;
+  subagentAddress?(id: string): { readonly parentSessionId?: string } | undefined;
+  loadSummary?(id: string): Promise<unknown>;
+}
+
+interface UiWorkspaceServiceLike {
+  openSession(sessionId: string): void;
+}
+
+interface ModelDirectoriesServiceLike {
+  readonly harnessCatalog?: {
+    getSnapshot(): {
+      readonly value?: {
+        readonly groups?: readonly { readonly id: string; readonly name: string }[];
+      };
+    };
+  };
+}
+
+interface WorkspaceItemLike {
+  readonly workspaceId: string;
+  readonly path: string;
+  readonly sessionIds: readonly string[];
+  readonly remote?: unknown;
+}
+
+interface WorkspacesServiceLike {
+  readonly list: ObservableStoreLike<{ readonly items: readonly WorkspaceItemLike[] }>;
+}
+
+interface LayoutServiceLike {
+  readonly panelInfo: ObservableStoreLike<{ readonly activePanelId: string | null }>;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function getSessionsService(ctx: ClientContext): SessionsServiceLike | undefined {
+  const candidate = ctx.get("sessions" as never) as Partial<SessionsServiceLike> | undefined;
+  return candidate?.list &&
+    typeof candidate.list.getSnapshot === "function" &&
+    typeof candidate.list.subscribe === "function"
+    ? (candidate as SessionsServiceLike)
+    : undefined;
+}
+
+function getWorkspacesService(ctx: ClientContext): WorkspacesServiceLike | undefined {
+  const candidate = ctx.get("workspaces" as never) as Partial<WorkspacesServiceLike> | undefined;
+  return candidate?.list &&
+    typeof candidate.list.getSnapshot === "function" &&
+    typeof candidate.list.subscribe === "function"
+    ? (candidate as WorkspacesServiceLike)
+    : undefined;
+}
+
+function getLayoutService(ctx: ClientContext): LayoutServiceLike | undefined {
+  const candidate = ctx.get("layout" as never) as Partial<LayoutServiceLike> | undefined;
+  return candidate?.panelInfo &&
+    typeof candidate.panelInfo.getSnapshot === "function" &&
+    typeof candidate.panelInfo.subscribe === "function"
+    ? (candidate as LayoutServiceLike)
+    : undefined;
+}
+
+function getUiWorkspaceService(ctx: ClientContext): UiWorkspaceServiceLike | undefined {
+  const candidate = ctx.get("uiWorkspace" as never) as Partial<UiWorkspaceServiceLike> | undefined;
+  return typeof candidate?.openSession === "function"
+    ? (candidate as UiWorkspaceServiceLike)
+    : undefined;
+}
+
+function getModelDirectoriesService(ctx: ClientContext): ModelDirectoriesServiceLike | undefined {
+  const candidate = ctx.get("modelDirectories" as never) as
+    Partial<ModelDirectoriesServiceLike> | undefined;
+  return typeof candidate?.harnessCatalog?.getSnapshot === "function"
+    ? (candidate as ModelDirectoriesServiceLike)
+    : undefined;
+}
+
+function readActiveSessionSnapshot(ctx: ClientContext): WebExtensionActiveSession | null {
+  const layout = getLayoutService(ctx);
+  if (layout !== undefined && layout.panelInfo.getSnapshot().activePanelId !== null) {
+    return null;
+  }
+  const sessions = getSessionsService(ctx);
+  if (sessions === undefined) return null;
+  const list = sessions.list.getSnapshot();
+  const active = Object.values(list.byId).find(
+    (item): item is SessionSummaryLike => item !== undefined && (item.retainedBy.mainView ?? 0) > 0,
+  );
+  if (active === undefined) return null;
+
+  const workspaceItems = getWorkspacesService(ctx)?.list.getSnapshot().items ?? [];
+  let workspace: WorkspaceItemLike | undefined;
+  let inheritedCwd: string | null = null;
+  let isRemote = false;
+  const seen = new Set<string>();
+  let cursor: string | undefined = active.id;
+
+  while (cursor !== undefined && !seen.has(cursor)) {
+    const currentId = cursor;
+    seen.add(currentId);
+    if (inheritedCwd === null) {
+      inheritedCwd = nonEmptyString(list.byId[currentId]?.cwd);
+    }
+    const matchingWorkspace = workspaceItems.find((item) => item.sessionIds.includes(currentId));
+    if (workspace === undefined && matchingWorkspace !== undefined) {
+      workspace = matchingWorkspace;
+    }
+    if (
+      currentId.startsWith("web-remote:") ||
+      currentId.startsWith("remote-control:") ||
+      list.byId[currentId]?.projectionValues?.remoteHost != null ||
+      list.projectionsBySession?.[currentId]?.values?.remoteHost != null ||
+      matchingWorkspace?.remote !== undefined
+    ) {
+      isRemote = true;
+    }
+    cursor =
+      sessions.subagentAddress?.(currentId)?.parentSessionId ?? list.byId[currentId]?.parentId;
+  }
+
+  return {
+    id: active.id,
+    title: active.displayTitle,
+    cwd: inheritedCwd ?? nonEmptyString(workspace?.path),
+    workspaceId: workspace?.workspaceId ?? null,
+    isBlank: Boolean(active.blank),
+    isRemote,
+    running: Boolean(active.running),
+  };
+}
+
+function cloneActiveSession(
+  session: WebExtensionActiveSession | null,
+): WebExtensionActiveSession | null {
+  return session === null ? null : { ...session };
+}
+
+function activeSessionEquals(
+  left: WebExtensionActiveSession | null,
+  right: WebExtensionActiveSession | null,
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return (
+    left.id === right.id &&
+    left.title === right.title &&
+    left.cwd === right.cwd &&
+    left.workspaceId === right.workspaceId &&
+    left.isBlank === right.isBlank &&
+    left.isRemote === right.isRemote &&
+    left.running === right.running
+  );
+}
 
 // IDs and marker names both permit "-", so guard per-element attribute ownership across extensions.
 const markerOwners = new WeakMap<Element, Map<string, string>>();
@@ -32,15 +231,18 @@ export function cloneJsonObject(values: JsonObject): JsonObject {
   }
 }
 
-/**
- * Resolve a Host extension asset URL relative to the document's `<base href="./">` so sub-path
- * deployments and Relay proxies keep their base prefix; falls back to the raw asset path.
- */
-export function resolveHostExtensionAssetUrl(
-  input: Parameters<typeof hostExtensionAssetUrl>[0],
+function cloneThreadTreeSnapshot(snapshot: ThreadTreeSnapshot): ThreadTreeSnapshot {
+  try {
+    return structuredClone(snapshot);
+  } catch {
+    return JSON.parse(JSON.stringify(snapshot)) as ThreadTreeSnapshot;
+  }
+}
+
+function resolveDocumentRelativeUrl(
+  rawPath: string,
   doc?: Pick<Document, "baseURI"> | null,
 ): string {
-  const rawPath = hostExtensionAssetUrl(input);
   const baseUri = doc?.baseURI;
   if (typeof baseUri === "string" && baseUri.length > 0) {
     try {
@@ -50,6 +252,17 @@ export function resolveHostExtensionAssetUrl(
     }
   }
   return rawPath;
+}
+
+/**
+ * Resolve a Host extension asset URL relative to the document's `<base href="./">` so sub-path
+ * deployments and Relay proxies keep their base prefix; falls back to the raw asset path.
+ */
+export function resolveHostExtensionAssetUrl(
+  input: Parameters<typeof hostExtensionAssetUrl>[0],
+  doc?: Pick<Document, "baseURI"> | null,
+): string {
+  return resolveDocumentRelativeUrl(hostExtensionAssetUrl(input), doc);
 }
 
 function isHtmlElement(value: unknown): value is HTMLElement {
@@ -93,6 +306,8 @@ export interface CreateWebExtensionApiOptions {
   readonly document: Document;
   readonly entry: HostExtensionRuntimeEntry;
   readonly rpc: WebNativeExtensionRpcClient;
+  readonly watchThreadTree?:
+    ((listener: (tree: ThreadTreeSnapshot) => void) => () => void) | undefined;
   readonly onSettingsRevisionObserved: (revision: number) => void;
 }
 
@@ -100,7 +315,7 @@ export interface CreateWebExtensionApiOptions {
 export function createWebExtensionApi(
   options: CreateWebExtensionApiOptions,
 ): ManagedWebExtensionResources {
-  const { ctx, document: doc, entry, rpc, onSettingsRevisionObserved } = options;
+  const { ctx, document: doc, entry, rpc, watchThreadTree, onSettingsRevisionObserved } = options;
   const { id, activationId, digest } = entry;
   const hasBackend = Boolean(entry.manifest.backend);
   const controller = new AbortController();
@@ -109,9 +324,14 @@ export function createWebExtensionApi(
   const mounts = new Set<HTMLElement>();
   const marked = new Map<Element, Map<string, string | null>>();
   const storageListeners = new Set<(values: JsonObject) => void>();
+  const sessionListeners = new Set<(session: WebExtensionActiveSession | null) => void>();
   const trackedDisposers = new Set<WebExtensionDispose>();
+  const tabIcon = createTabIconContribution(doc);
+  trackedDisposers.add(() => tabIcon.dispose());
   let currentSettingsRevision = entry.settingsRevision;
   let stopping = false;
+  let lastSessionSnapshot: WebExtensionActiveSession | null = null;
+  let detachSessionStores: (() => void) | undefined;
 
   const guard = (): void => {
     if (stopping) throw new Error(`Web extension "${id}" is unloading`);
@@ -147,9 +367,75 @@ export function createWebExtensionApi(
   ): HTMLElement | undefined => {
     if (typeof target === "string") {
       if (!VALID_REGIONS.has(target)) return undefined;
+      if (target === "composer-dock") {
+        const conversation = doc.querySelector<HTMLElement>('[data-cx-region="conversation"]');
+        if (conversation !== null) {
+          return (
+            conversation.querySelector<HTMLElement>('[data-cx-region="composer-dock"]') ?? undefined
+          );
+        }
+        // When the full app shell is mounted without a main conversation (e.g. Plugins or other
+        // global main panels), avoid mounting into an embedded sidebar composer dock.
+        if (doc.querySelector('[data-cx-region="app"]') !== null) return undefined;
+      }
       return doc.querySelector<HTMLElement>(`[data-cx-region="${target}"]`) ?? undefined;
     }
     return isHtmlElement(target) ? target : undefined;
+  };
+
+  const detachSessionWatchers = (): void => {
+    const detach = detachSessionStores;
+    detachSessionStores = undefined;
+    detach?.();
+  };
+
+  const deliverSessionChange = (next: WebExtensionActiveSession | null): void => {
+    if (stopping || controller.signal.aborted) return;
+    for (const listener of [...sessionListeners]) {
+      if (stopping || controller.signal.aborted) break;
+      try {
+        void Promise.resolve(listener(cloneActiveSession(next))).catch((error: unknown) => {
+          console.error(`[web-native-extensions] session.onChange failed (${id})`, error);
+        });
+      } catch (error) {
+        console.error(`[web-native-extensions] session.onChange failed (${id})`, error);
+      }
+    }
+  };
+
+  const syncActiveSession = (): void => {
+    if (stopping || controller.signal.aborted || sessionListeners.size === 0) return;
+    const next = readActiveSessionSnapshot(ctx);
+    if (activeSessionEquals(lastSessionSnapshot, next)) return;
+    lastSessionSnapshot = next;
+    deliverSessionChange(next);
+  };
+
+  const ensureSessionWatchers = (): void => {
+    if (detachSessionStores !== undefined) return;
+    lastSessionSnapshot = readActiveSessionSnapshot(ctx);
+    const unsubscribers: Array<() => void> = [];
+    const sessions = getSessionsService(ctx);
+    if (sessions !== undefined) {
+      unsubscribers.push(sessions.list.subscribe(syncActiveSession));
+    }
+    const workspaces = getWorkspacesService(ctx);
+    if (workspaces !== undefined) {
+      unsubscribers.push(workspaces.list.subscribe(syncActiveSession));
+    }
+    const layout = getLayoutService(ctx);
+    if (layout !== undefined) {
+      unsubscribers.push(layout.panelInfo.subscribe(syncActiveSession));
+    }
+    detachSessionStores = () => {
+      for (const unsubscribe of unsubscribers.splice(0)) {
+        try {
+          unsubscribe();
+        } catch (error) {
+          console.error(`[web-native-extensions] session unsubscribe failed (${id})`, error);
+        }
+      }
+    };
   };
 
   const deliverStorageChange = (values: JsonObject): void => {
@@ -180,6 +466,12 @@ export function createWebExtensionApi(
     id,
     apiVersion: 1,
     signal: controller.signal,
+    tabIcon: {
+      set: (value) => {
+        guard();
+        tabIcon.set(value);
+      },
+    },
     dom: {
       mount(
         target: HTMLElement | WebExtensionRegion,
@@ -305,6 +597,119 @@ export function createWebExtensionApi(
         return result;
       },
     },
+    session: {
+      getActive(): WebExtensionActiveSession | null {
+        guard();
+        return cloneActiveSession(readActiveSessionSnapshot(ctx));
+      },
+      onChange(listener: (session: WebExtensionActiveSession | null) => void): () => void {
+        guard();
+        if (typeof listener !== "function") {
+          throw new Error(`Web extension "${id}" session.onChange requires a function`);
+        }
+        ensureSessionWatchers();
+        sessionListeners.add(listener);
+        return () => {
+          sessionListeners.delete(listener);
+          if (sessionListeners.size === 0) {
+            detachSessionWatchers();
+          }
+        };
+      },
+    },
+    threads: {
+      watchTree(listener: (tree: ThreadTreeSnapshot) => void): () => void {
+        guard();
+        if (typeof listener !== "function") {
+          throw new Error(`Web extension "${id}" threads.watchTree requires a function`);
+        }
+        let active = true;
+        const deliver = (tree: ThreadTreeSnapshot): void => {
+          if (!active || stopping || controller.signal.aborted) return;
+          try {
+            listener(cloneThreadTreeSnapshot(tree));
+          } catch (error) {
+            console.error(
+              `[web-native-extensions] threads.watchTree listener failed (${id})`,
+              error,
+            );
+          }
+        };
+        let unsubscribe: (() => void) | undefined;
+        if (watchThreadTree !== undefined) {
+          unsubscribe = watchThreadTree(deliver);
+        } else if (rpc.threadTree !== undefined) {
+          void rpc.threadTree(controller.signal).then(deliver, () => undefined);
+        }
+        const dispose = (): void => {
+          if (!active) return;
+          active = false;
+          trackedDisposers.delete(dispose);
+          unsubscribe?.();
+          unsubscribe = undefined;
+        };
+        trackedDisposers.add(dispose);
+        return dispose;
+      },
+    },
+    navigate: {
+      async openThread(threadId: string): Promise<void> {
+        guard();
+        const target = typeof threadId === "string" ? threadId.trim() : "";
+        if (!target || target.length > 256) {
+          throw new Error(`Web extension "${id}" navigate.openThread requires a valid Thread ID`);
+        }
+        const uiWorkspace = getUiWorkspaceService(ctx);
+        if (uiWorkspace === undefined) {
+          throw new Error(`Web extension "${id}" navigation is unavailable`);
+        }
+        const sessions = getSessionsService(ctx);
+        if (
+          sessions !== undefined &&
+          sessions.list.getSnapshot().byId[target] === undefined &&
+          typeof sessions.loadSummary === "function"
+        ) {
+          await sessions.loadSummary(target).catch(() => undefined);
+          guard();
+        }
+        uiWorkspace.openSession(target);
+      },
+    },
+    harnesses: {
+      describe(harnessId: string): { name: string; icon?: string } | undefined {
+        guard();
+        const normalized = typeof harnessId === "string" ? harnessId.trim() : "";
+        if (!normalized || normalized.length > 128) return undefined;
+        const iconFor = (targetId: string): string =>
+          resolveDocumentRelativeUrl(`/harness-icons/${encodeURIComponent(targetId)}`, doc);
+        if (normalized === "codex") {
+          return { name: "Codex", icon: iconFor("codex") };
+        }
+        const groups = getModelDirectoriesService(ctx)?.harnessCatalog?.getSnapshot().value?.groups;
+        const matchedGroup = groups?.find((group) => group.id === normalized);
+        if (matchedGroup !== undefined) {
+          return { name: matchedGroup.name, icon: iconFor(matchedGroup.id) };
+        }
+        const list = getSessionsService(ctx)?.list.getSnapshot();
+        if (list !== undefined) {
+          for (const row of Object.values(list.byId)) {
+            const identity = row?.projectionValues?.harnessIdentity;
+            if (identity?.id === normalized) {
+              return { name: identity.name, icon: iconFor(identity.id) };
+            }
+          }
+          if (list.projectionsBySession !== undefined) {
+            for (const entry of Object.values(list.projectionsBySession)) {
+              const identity = entry?.values?.harnessIdentity;
+              if (identity?.id === normalized) {
+                return { name: identity.name, icon: iconFor(identity.id) };
+              }
+            }
+          }
+        }
+        return undefined;
+      },
+    },
     settings: {
       registerPage(page) {
         guard();
@@ -327,6 +732,8 @@ export function createWebExtensionApi(
 
     // Drop subscriptions before invoking user cleanup.
     storageListeners.clear();
+    sessionListeners.clear();
+    detachSessionWatchers();
 
     // Unregister custom settings pages and panels.
     contributions.disposeAll();

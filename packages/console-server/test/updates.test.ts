@@ -1,9 +1,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 
+import { updateCheckResultSchema } from "@codexhost/shared-contracts";
 import { createBackgroundUpdateManager } from "@codexhost/update-manager";
 import type * as UpdateManager from "@codexhost/update-manager";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,12 +15,21 @@ import { createConsoleUpdates, type ConsoleUpdateTarget } from "../src/updates.j
 const npmRegistry = vi.hoisted(() => ({
   installable: vi.fn(async (): Promise<boolean> => true),
   prefetch: vi.fn(async (): Promise<void> => {}),
+  latest: vi.fn(
+    async (
+      _nodePath: string,
+      _npmCliPath: string,
+    ): Promise<UpdateManager.CodexhostLatestRelease | null> => null,
+  ),
+  realLatest: undefined as typeof UpdateManager.fetchLatestNpmRelease | undefined,
 }));
 vi.mock("@codexhost/update-manager", async (importOriginal) => {
   const original = await importOriginal<typeof UpdateManager>();
+  npmRegistry.realLatest = original.fetchLatestNpmRelease;
   return {
     ...original,
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
+    fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (
       dependencies: UpdateManager.BackgroundUpdateManagerDependencies = {},
     ) =>
@@ -96,6 +106,81 @@ describe("console updates", () => {
     });
   });
 
+  it("reports ready staged state and cleans obsolete staged directories on check", async () => {
+    const { target, environment } = await npmLayout();
+    const stateDirectory = path.join(root, "state");
+    await mkdir(path.join(stateDirectory, "staged"), { recursive: true });
+    await writeFile(
+      path.join(stateDirectory, "staged", "staged-v1.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        version: "1.1.0",
+        distribution: "npm",
+        target: "linux-x64",
+        stagedAt: 1_700_000_000,
+      }),
+    );
+    const updates = createConsoleUpdates({
+      onHandedOff: vi.fn(),
+      environment,
+      stateDirectory,
+      fetchLatest: async () => release,
+    });
+    await expect(updates.check(target)).resolves.toMatchObject({
+      latestVersion: "1.1.0",
+      stagedVersion: "1.1.0",
+      backgroundPhase: "ready",
+    });
+
+    // Once upgraded to 1.1.0, check() cleans obsolete staged metadata.
+    const distribution = target.distribution;
+    if (!distribution) throw new Error("expected npm distribution metadata");
+    await updates.check({
+      ...target,
+      distribution: { ...distribution, version: "1.1.0" },
+    });
+    await expect(
+      readFileSync.bind(null, path.join(stateDirectory, "staged", "staged-v1.json")),
+    ).toThrow();
+  });
+
+  it("ignores a leftover installer staged record when checking an npm installation", async () => {
+    const { target, environment } = await npmLayout();
+    const stateDirectory = path.join(root, "state");
+    const artifactDirectory = path.join(stateDirectory, "staged", "update-1.1.0");
+    await mkdir(artifactDirectory, { recursive: true });
+    const artifactPath = path.join(artifactDirectory, "codexhost-1.1.0-linux-x64.tar.gz");
+    await writeFile(artifactPath, "installer-bytes");
+    await writeFile(
+      path.join(stateDirectory, "staged", "staged-v1.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        version: "1.1.0",
+        distribution: "installer",
+        target: "linux-x64",
+        stagedAt: 1_700_000_000,
+        assetName: "codexhost-1.1.0-linux-x64.tar.gz",
+        artifactPath,
+        sha256: "a".repeat(64),
+        size: 15,
+      }),
+    );
+    const updates = createConsoleUpdates({
+      onHandedOff: vi.fn(),
+      environment,
+      stateDirectory,
+      fetchLatest: async () => release,
+    });
+    const checked = await updates.check(target);
+    expect(checked).toMatchObject({
+      latestVersion: "1.1.0",
+      updateAvailable: true,
+      installationAvailable: true,
+    });
+    expect(checked.stagedVersion).toBeUndefined();
+    expect(checked.backgroundPhase).toBeUndefined();
+  });
+
   it("waits for an npm registry that has not synced the release", async () => {
     const { target, environment } = await npmLayout();
     npmRegistry.installable.mockImplementationOnce(async () => false);
@@ -117,6 +202,103 @@ describe("console updates", () => {
       packageRoot: environment.CODEXHOST_NPM_PACKAGE_ROOT,
       version: "1.1.0",
     });
+  });
+
+  it("falls back to the npm registry when GitHub Release discovery fails", async () => {
+    const { target, environment } = await npmLayout();
+    npmRegistry.latest.mockImplementationOnce((nodePath, npmCliPath) =>
+      npmRegistry.realLatest!(nodePath, npmCliPath, async () => ({
+        code: 0,
+        stdout: "1.1.0\n",
+        stderr: "",
+      })),
+    );
+    const updates = createConsoleUpdates({
+      onHandedOff: vi.fn(),
+      environment,
+      stateDirectory: path.join(root, "state"),
+      fetchLatest: async () => {
+        throw new Error("GitHub latest Release request failed with HTTP 403");
+      },
+    });
+    const result = await updates.check(target);
+    expect(updateCheckResultSchema.parse(result)).toMatchObject({
+      currentVersion: "1.0.0",
+      installation: "npm",
+      latestVersion: "1.1.0",
+      updateAvailable: true,
+      installationAvailable: true,
+      releaseNotes: null,
+      releaseNotesUrl: null,
+      error: null,
+    });
+    expect(npmRegistry.latest).toHaveBeenCalledWith(
+      environment.CODEXHOST_NPM_NODE_PATH,
+      environment.CODEXHOST_NPM_CLI_PATH,
+    );
+  });
+
+  it("discovers npm runtime paths from a global installation when CODEXHOST_NPM_* env vars are absent", async () => {
+    const prefix = path.join(root, "prefix");
+    const modules = path.join(prefix, "lib", "node_modules");
+    const packageRoot = path.join(modules, "@codexhost", "cli-darwin-arm64");
+    const appDirectory = path.join(packageRoot, "app");
+    const nodePath = path.join(prefix, "bin", "node");
+    const npmCliPath = path.join(modules, "npm", "bin", "npm-cli.js");
+    const launcherPath = path.join(modules, "@codexhost", "cli", "bin", "codexhost.js");
+    await Promise.all([
+      mkdir(appDirectory, { recursive: true }),
+      mkdir(path.join(packageRoot, "libexec"), { recursive: true }),
+      mkdir(path.dirname(nodePath), { recursive: true }),
+      mkdir(path.dirname(npmCliPath), { recursive: true }),
+      mkdir(path.dirname(launcherPath), { recursive: true }),
+    ]);
+    await Promise.all([
+      writeFile(path.join(packageRoot, "libexec", "codexhost-updater"), "updater"),
+      writeFile(nodePath, "node"),
+      writeFile(npmCliPath, "npm"),
+      writeFile(launcherPath, "launcher"),
+    ]);
+    npmRegistry.latest.mockImplementationOnce((node, npmCli) =>
+      npmRegistry.realLatest!(node, npmCli, async () => ({
+        code: 0,
+        stdout: "1.1.0\n",
+        stderr: "",
+      })),
+    );
+    const updates = createConsoleUpdates({
+      onHandedOff: vi.fn(),
+      environment: { HOME: path.join(root, "home") },
+      platform: "darwin",
+      stateDirectory: path.join(root, "state"),
+      fetchLatest: async () => {
+        throw new Error("GitHub latest Release request failed with HTTP 403");
+      },
+    });
+    const result = await updates.check({
+      distribution: {
+        schemaVersion: 1,
+        version: "1.0.0",
+        distribution: "npm",
+        target: "macos-arm64",
+      },
+      appDirectory,
+      runtimeDescriptorPath: path.join(root, "runtime", "desktop-runtime-v1.json"),
+      codexhostRunning: false,
+    });
+    expect(updateCheckResultSchema.parse(result)).toMatchObject({
+      currentVersion: "1.0.0",
+      installation: "npm",
+      latestVersion: "1.1.0",
+      updateAvailable: true,
+      installationAvailable: true,
+      releaseNotesUrl: null,
+      error: null,
+    });
+    expect(npmRegistry.latest).toHaveBeenCalledWith(
+      await realpath(nodePath),
+      await realpath(npmCliPath),
+    );
   });
 
   it.each(["failed", "succeeded"])(

@@ -55,6 +55,8 @@ If you only use Codex's built-in remote coding features, you do not need codexho
 
 If Desktop or Web uses a custom Host data directory, run `codexhost remote install --shared-data /absolute/path/to/host-data` on that computer, then restart the SSH listener. Installation captures `CODEXHOST_SHARED_DATA_DIR` (or a non-SSH `CODEXHOST_DATA_DIR`) when no option is supplied and preserves the saved selection on reinstall. This shared directory is stored in the remote manifest and SSH profile; it never replaces the separate SSH-only data directory. Native agents use the shared owner for delegation reads, sends, cancellation and waits too; historical SSH-owned parents keep their local delegation owner.
 
+To run native Codex on the same Host as local Desktop and Web, run `codexhost remote install --native-host shared` on the remote machine and restart the SSH listener. Both runtimes must support the native relay. Each viewer attaches to the same native backend. If the shared Host is unavailable, native requests fail until it is ready. Historical SSH-only external Threads keep their existing owner.
+
 ### Image and file attachments
 
 External Harnesses continue to receive text and file paths, not Harness-specific image inputs. Ordinary files use Desktop's native upload and remote path references. Reading files, interpreting images, and parsing their formats depend on the Harness's tools and the selected model.
@@ -101,10 +103,12 @@ Each computer shows its own available actions. Operations run only when you clic
 - **Update remote service** appears when the remote end is too old to report its version. Click to install the local version over SSH, then reconfigure and start the remote service.
 - **Restart and connect** appears when a newer build is installed but an older build is running. Click to restart immediately.
 - **Reconnect** appears when a connection fails. It disconnects and connects again right away.
-- **Repair remote service** appears only when remote status is unavailable, the connection failed, or an update failed. It stops the service, removes its connection setup, configures it again and starts it. It does not uninstall or update the codexhost package.
+- **Repair remote service** appears only when remote status is unavailable, the connection failed, or an update failed. It stops the service, removes its connection setup, configures it again and starts it. It does not uninstall or update the codexhost package; if the remote platform package is missing, repair reports the missing package without modifying npm packages.
 - **Check again** retries an unavailable remote status. A failed check does not mean the service is missing.
 
-Updates, restarts and repairs run immediately and may interrupt active conversations. There is no task-completion wait.
+Installations and updates first download both the target CLI package and the matching platform package into npm's cache on the remote computer. If either package is not yet available on npm or fails to download, the existing installation and running service stay untouched.
+
+Once ready, updates, restarts and repairs run immediately and may interrupt active conversations. There is no task-completion wait.
 
 The page does not install or update in the background. These actions update codexhost software, not project files or conversation history.
 

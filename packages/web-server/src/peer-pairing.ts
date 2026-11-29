@@ -55,7 +55,7 @@ async function inBatches<T>(items: readonly T[], run: (item: T) => Promise<unkno
 }
 
 function unavailable(target: PeerHostClient): string | undefined {
-  if (!target.record.enabled || target.state !== "connected") return "Remote peer is not connected";
+  if (!target.isHttpReady) return "Remote peer is not connected";
   if (target.manifest?.capabilities?.peerPairing !== 1)
     return "Remote peer does not support pairing";
   return undefined;
@@ -138,7 +138,7 @@ export async function syncPeerMesh(options: {
             ? selfShare && "name" in selfShare
               ? selfShare.name
               : "Local Host"
-            : introducedRecord!.name,
+            : introduced.record.name,
       };
       if (!options.isActivePeer(target)) {
         results[i] = { ...step, status: "skipped", error: "Remote peer is no longer available" };

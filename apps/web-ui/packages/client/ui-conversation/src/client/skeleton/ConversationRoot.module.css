@@ -749,6 +749,10 @@ button.crumb:hover {
   display: flex;
   flex: none;
   flex-direction: column;
+  /* Selection boundary between the transcript flow and the sticky footer chrome;
+     editable inputs and prose surfaces inside opt back into text selection. */
+  -webkit-user-select: none;
+  user-select: none;
   /* One cap for every scrolling text region a composer seat can hold: the
      InputBar draft (figma Input 75:8208 max 14 lines × 24px line) and the
      takeover panels' bodies top out at the same height, so electing a
@@ -757,6 +761,11 @@ button.crumb:hover {
      elected overlay are siblings — and custom properties inherit down to
      whichever entry is mounted. */
   --dsh-composer-text-max-height: 336px;
+}
+
+.composerSeat :is(input, textarea, [contenteditable="true"], [contenteditable=""]) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* Active phase: header is ordinary column chrome above the scrollport (not
@@ -898,6 +907,24 @@ button.crumb:hover {
    over the card. */
 .root[data-phase="active"] .composerSeat:has([data-trigger-menu]) {
   z-index: 9;
+}
+
+/* A mouse selection dragged from the transcript (transcript-selection-drag.ts).
+   The seat's editable fields leave hit testing, so WebKit cannot collapse the
+   selection into one and focus it; over the rest of the seat (user-select:
+   none) the selection extends to the end of the flow, as before. The seat's
+   band counts as outside the scrollport, so the browser's selection autoscroll
+   starts once the pointer reaches the composer, as it would below a composer
+   outside the flow. The whole seat stays hit-testable: with nothing under it
+   at the flow's end, WebKit resolves a point there to a position far above. */
+.scrollBody[data-selection-drag] {
+  scroll-padding-bottom: var(--dsh-composer-height, 0px);
+}
+
+.scrollBody[data-selection-drag]
+  > .composerSeat
+  :is(input, textarea, [contenteditable="true"], [contenteditable=""]) {
+  pointer-events: none;
 }
 
 /* Views may opt into a composer overlay while ConversationRoot retains

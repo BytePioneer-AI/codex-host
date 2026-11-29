@@ -360,6 +360,15 @@
   white-space: nowrap;
 }
 
+.peerOsIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.85;
+}
+
 .transportWord {
   flex: none;
   font-size: 11px;
@@ -1008,27 +1017,71 @@
 }
 
 .selfOriginSelect {
+  -webkit-appearance: none;
+  appearance: none;
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
   height: 32px;
-  padding: 0 8px;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 7px;
-  background: var(--dsw-alias-bg-layer-2);
+  padding: 0 30px 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background-color: var(--dsw-alias-bg-layer-1);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23808080' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 14px 14px;
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 12%),
+    0 1px 2px 0 rgb(0 0 0 / 5%);
   font: inherit;
   font-size: 12.5px;
   color: var(--dsw-alias-label-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .selfOriginSelect:hover:not(:disabled) {
-  border-color: var(--dsw-alias-border-l4);
+  background-color: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 2.5%,
+    var(--dsw-alias-bg-layer-1)
+  );
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 20%),
+    0 1px 3px 0 rgb(0 0 0 / 7%);
+}
+
+:global(body[data-ds-dark-theme]) .selfOriginSelect {
+  background-color: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 4.5%,
+    var(--dsw-alias-bg-base)
+  );
+  box-shadow:
+    0 0 0 0.5px rgb(255 255 255 / 14%),
+    0 1px 2px 0 rgb(0 0 0 / 32%);
+}
+
+:global(body[data-ds-dark-theme]) .selfOriginSelect:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, var(--dsw-alias-bg-base));
+  box-shadow:
+    0 0 0 0.5px rgb(255 255 255 / 22%),
+    0 1px 3px 0 rgb(0 0 0 / 38%);
+}
+
+.selfOriginSelect option {
+  background-color: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
 }
 
 .selfOriginSelect:disabled {
-  opacity: 0.6;
-  cursor: default;
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .meshInlineBlock {
@@ -1644,12 +1697,23 @@
   background: var(--dsw-alias-label-primary);
   color: var(--dsw-alias-bg-layer-2);
   border-color: transparent;
+  --ch-linux-tux-backdrop: currentColor;
+  --ch-linux-tux-stroke: color-mix(in srgb, currentColor 65%, transparent);
+  --ch-linux-tux-stroke-width: 0.95;
+  --ch-linux-tux-body: #2c2c34;
   box-shadow:
     0 2px 6px rgba(15, 23, 42, 0.16),
     0 6px 16px rgba(15, 23, 42, 0.09);
 }
 
 :global(body[data-ds-dark-theme]) .topologyPillNode[data-local="true"] {
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-layer-2);
+  border-color: transparent;
+  --ch-linux-tux-backdrop: none;
+  --ch-linux-tux-stroke: none;
+  --ch-linux-tux-stroke-width: 0;
+  --ch-linux-tux-body: currentColor;
   box-shadow:
     0 2px 8px rgba(0, 0, 0, 0.45),
     0 8px 20px rgba(0, 0, 0, 0.3);
@@ -1695,6 +1759,25 @@
   max-width: 136px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.topologyOsIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-left: -1px;
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.78;
+  transition:
+    color 140ms ease,
+    opacity 140ms ease;
+}
+
+.topologyPillNode:hover .topologyOsIcon,
+.topologyPillNode[data-active="true"] .topologyOsIcon {
+  color: var(--dsw-alias-label-secondary);
+  opacity: 1;
 }
 
 .topologyPillNode[data-local="true"] .topologyPillLabel {

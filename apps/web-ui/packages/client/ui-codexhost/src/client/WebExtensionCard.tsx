@@ -1,15 +1,16 @@
-/** Desktop-aligned minimalist extension card & category-tinted icon for Installed and Market views. */
-import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+/** Kettu-inspired minimalist extension card / lightweight row and non-blank fading icon. */
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import {
   IconCheckCircleFillRegular,
   IconCheckOutlineRegular,
-  IconCordisPluginOutlineRegular,
-  IconDataOutlineRegular,
   IconDownloadOutlineRegular,
-  IconLinkOutlineRegular,
-  IconPersonalizationOutlineRegular,
-  IconPlanOutlineRegular,
-  IconSparkleRegular,
   IconWarningTriangleOutlineRegular,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -17,16 +18,87 @@ import type {
   DesktopExtensionTrustTier,
 } from "@codexhost/shared-contracts";
 import {
-  MAX_CARD_CATEGORIES,
   categoryLabelForLocale,
   formatPositiveExtensionCount,
   parseSafeIconUrl,
-  type ExtensionCapabilityBadge,
   type ExtensionLocale,
   type ExtensionPlatformBadge,
   type Translate,
 } from "./web-extensions-helpers.ts";
 import css from "./WebExtensionsSection.module.css";
+
+function CategoryGlyph({
+  category,
+  size,
+  strokeWidth = 1.9,
+}: {
+  category: DesktopExtensionCategory;
+  size: number;
+  strokeWidth?: number;
+}): ReactNode {
+  const shared = {
+    width: size,
+    height: size,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true as const,
+  };
+  switch (category) {
+    case "appearance":
+      return (
+        <svg {...shared}>
+          <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+          <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
+        </svg>
+      );
+    case "interface":
+      return (
+        <svg {...shared}>
+          <rect x="3.5" y="4.5" width="17" height="15" rx="3" />
+          <line x1="9.5" y1="4.5" x2="9.5" y2="19.5" />
+        </svg>
+      );
+    case "workflow":
+      return (
+        <svg {...shared}>
+          <circle cx="6.5" cy="7" r="2.5" />
+          <circle cx="17.5" cy="7" r="2.5" />
+          <circle cx="17.5" cy="17" r="2.5" />
+          <path d="M9 7h6" />
+          <path d="M6.5 9.5V13a4 4 0 0 0 4 4H15" />
+        </svg>
+      );
+    case "analytics":
+      return (
+        <svg {...shared}>
+          <line x1="6.5" y1="18.5" x2="6.5" y2="13" />
+          <line x1="12" y1="18.5" x2="12" y2="6.5" />
+          <line x1="17.5" y1="18.5" x2="17.5" y2="10.5" />
+          <line x1="4" y1="18.5" x2="20" y2="18.5" />
+        </svg>
+      );
+    case "integrations":
+      return (
+        <svg {...shared}>
+          <path d="M10 14a4.2 4.2 0 0 0 6 0l2.5-2.5a4.2 4.2 0 0 0-6-6L11 7" />
+          <path d="M14 10a4.2 4.2 0 0 0-6 0L5.5 12.5a4.2 4.2 0 0 0 6 6L13 17" />
+        </svg>
+      );
+    default:
+      return (
+        <svg {...shared}>
+          <path d="M12 3.5l7.5 4.25v8.5L12 20.5l-7.5-4.25v-8.5L12 3.5z" />
+          <path d="M12 12l7.5-4.25" />
+          <path d="M12 12v8.5" />
+          <path d="M12 12L4.5 7.75" />
+        </svg>
+      );
+  }
+}
 
 export function ExtensionIcon({
   src,
@@ -37,49 +109,51 @@ export function ExtensionIcon({
   categories?: readonly DesktopExtensionCategory[] | undefined;
   size: "card" | "detail" | "sidebar";
 }): ReactNode {
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const safeUrl = parseSafeIconUrl(src);
   const category = categories?.[0] ?? "tools";
-  const glyphSize = size === "detail" ? 22 : 16;
+  const glyphSize = size === "detail" ? 26 : size === "sidebar" ? 13 : 22;
 
-  const fallbackGlyph = (() => {
-    switch (category) {
-      case "appearance":
-        return <IconPersonalizationOutlineRegular size={glyphSize} />;
-      case "interface":
-        return <IconPlanOutlineRegular size={glyphSize} />;
-      case "workflow":
-        return <IconSparkleRegular size={glyphSize} />;
-      case "analytics":
-        return <IconDataOutlineRegular size={glyphSize} />;
-      case "integrations":
-        return <IconLinkOutlineRegular size={glyphSize} />;
-      default:
-        return <IconCordisPluginOutlineRegular size={glyphSize} />;
+  useEffect(() => {
+    if (!safeUrl || safeUrl === failedSrc || safeUrl === loadedSrc) return;
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setLoadedSrc(safeUrl);
     }
-  })();
+  }, [safeUrl, failedSrc, loadedSrc]);
 
-  const showImage = safeUrl !== null && safeUrl !== failedSrc;
+  const shouldTryImage = safeUrl !== null && safeUrl !== failedSrc;
+  const isImageLoaded = shouldTryImage && loadedSrc === safeUrl;
+
+  const sizeClass =
+    size === "detail" ? css.iconDetail : size === "sidebar" ? css.iconSidebar : css.iconCard;
 
   return (
     <span
-      className={`${css.icon} ${size === "detail" ? css.iconDetail : size === "sidebar" ? css.iconSidebar : css.iconCard}`}
-      data-icon-kind={showImage ? "image" : "fallback"}
+      className={`${css.icon} ${sizeClass}`}
+      data-icon-kind={isImageLoaded ? "image" : "fallback"}
+      data-icon-loaded={isImageLoaded ? "true" : undefined}
       data-icon-category={size === "sidebar" ? undefined : category}
       aria-hidden="true"
     >
-      {showImage ? (
+      <span className={css.iconFallback} data-hidden={isImageLoaded ? "true" : undefined}>
+        <CategoryGlyph category={category} size={glyphSize} />
+      </span>
+      {shouldTryImage && (
         <img
+          ref={imgRef}
           src={safeUrl}
           alt=""
           loading="lazy"
           decoding="async"
           className={css.iconImg}
           data-extension-icon
+          data-loaded={isImageLoaded ? "true" : undefined}
+          onLoad={() => setLoadedSrc(safeUrl)}
           onError={() => setFailedSrc(safeUrl)}
         />
-      ) : (
-        fallbackGlyph
       )}
     </span>
   );
@@ -97,6 +171,7 @@ export interface WebExtensionCardProps {
   readonly cardKey: string;
   readonly extensionId: string;
   readonly cardKind: "installed" | "market";
+  readonly layout?: "featured" | "row" | undefined;
   readonly displayName: string;
   readonly description?: string | null | undefined;
   readonly iconUrl?: string | undefined;
@@ -105,11 +180,12 @@ export interface WebExtensionCardProps {
   readonly downloads?: number | undefined;
   readonly trustTier?: DesktopExtensionTrustTier | undefined;
   readonly categories?: readonly DesktopExtensionCategory[] | undefined;
-  readonly platformBadge: ExtensionPlatformBadge | null;
-  readonly capabilityBadges?: readonly ExtensionCapabilityBadge[] | undefined;
+  /** Only shown when the extension is incompatible with the current host (e.g. Desktop-only in Web). */
+  readonly incompatiblePlatformLabel?: string | undefined;
   readonly statusDot?:
     { readonly tone: "info" | "warning" | "danger"; readonly label: string } | undefined;
-  readonly update?: { readonly label: string; readonly action: ReactNode } | undefined;
+  readonly update?:
+    { readonly version: string; readonly label: string; readonly action?: ReactNode } | undefined;
   readonly attention?: { readonly tone: "warning" | "danger"; readonly text: string } | undefined;
   readonly secondaryAction?: ReactNode;
   readonly actionControl: ReactNode;
@@ -119,20 +195,11 @@ export interface WebExtensionCardProps {
   readonly t: Translate;
 }
 
-function formatAuthorVersion(author: string | undefined, version: string | undefined): string {
-  const parts: string[] = [];
-  const trimmedAuthor = author?.trim();
-  const trimmedVersion = version?.trim();
-  if (trimmedAuthor) parts.push(trimmedAuthor);
-  if (trimmedVersion)
-    parts.push(trimmedVersion.startsWith("v") ? trimmedVersion : `v${trimmedVersion}`);
-  return parts.join(" · ");
-}
-
 export function WebExtensionCard({
   cardKey,
   extensionId,
   cardKind,
+  layout = "row",
   displayName,
   description,
   iconUrl,
@@ -141,8 +208,7 @@ export function WebExtensionCard({
   downloads,
   trustTier,
   categories,
-  platformBadge,
-  capabilityBadges = [],
+  incompatiblePlatformLabel,
   statusDot,
   update,
   attention,
@@ -153,32 +219,166 @@ export function WebExtensionCard({
   onOpenDetails,
   t,
 }: WebExtensionCardProps): ReactNode {
-  const authorVersion = formatAuthorVersion(author, version);
+  const trimmedAuthor = author?.trim() || undefined;
+  const formattedVersion = version?.trim()
+    ? version.trim().startsWith("v")
+      ? version.trim()
+      : `v${version.trim()}`
+    : undefined;
+  const formattedUpdateVersion = update?.version.trim()
+    ? update.version.trim().startsWith("v")
+      ? update.version.trim()
+      : `v${update.version.trim()}`
+    : undefined;
+  const primaryCategoryKey: DesktopExtensionCategory = categories?.[0] ?? "tools";
+  const primaryCategory =
+    categories && categories.length > 0
+      ? categoryLabelForLocale(categories[0]!, contentLocale)
+      : undefined;
   const formattedDownloads = formatPositiveExtensionCount(downloads);
-  const categoryLabels = (categories ?? [])
-    .slice(0, MAX_CARD_CATEGORIES)
-    .map((cat) => categoryLabelForLocale(cat, contentLocale));
-  const categoriesText = categoryLabels.join(" · ");
   const trimmedDescription = description?.trim() ?? "";
-  const showMeta = authorVersion !== "" || formattedDownloads !== null || categoriesText !== "";
+
+  const metaParts: string[] = [];
+  if (primaryCategory) metaParts.push(primaryCategory);
+  if (trimmedAuthor) metaParts.push(trimmedAuthor);
+  const versionSummary =
+    formattedVersion && formattedUpdateVersion
+      ? `${formattedVersion} → ${formattedUpdateVersion}`
+      : (formattedVersion ?? (formattedUpdateVersion ? update?.label : undefined));
+  const downloadsLabel = formattedDownloads
+    ? t("extensions.installsCount", { count: formattedDownloads })
+    : undefined;
+  const metaTitle = [
+    ...metaParts,
+    ...(versionSummary ? [versionSummary] : []),
+    ...(downloadsLabel ? [downloadsLabel] : []),
+  ].join(" · ");
 
   const stopBubble = (event: MouseEvent | KeyboardEvent) => {
     event.stopPropagation();
   };
 
+  const titleNode = (
+    <div className={css.cardTitleGroup}>
+      <h3 className={css.cardTitle} title={displayName}>
+        {displayName}
+      </h3>
+      {trustTier === "official" && (
+        <span
+          className={css.verifiedIcon}
+          role="img"
+          aria-label={t("extensions.trust.official")}
+          title={t("extensions.trust.official")}
+        >
+          <IconCheckCircleFillRegular size={13} />
+        </span>
+      )}
+      {statusDot !== undefined && (
+        <span
+          className={css.statusDot}
+          data-tone={statusDot.tone}
+          role="img"
+          aria-label={statusDot.label}
+          title={statusDot.label}
+        />
+      )}
+      {incompatiblePlatformLabel && (
+        <span className={css.compatHint} data-platform="desktop">
+          {incompatiblePlatformLabel}
+        </span>
+      )}
+    </div>
+  );
+
+  const versionNode = versionSummary !== undefined && (
+    <span
+      className={`${css.metaSegment} ${formattedUpdateVersion ? css.metaVersionUpgrade : ""}`}
+      title={update?.label ?? versionSummary}
+      aria-label={update?.label ?? versionSummary}
+    >
+      {formattedVersion && <span>{formattedVersion}</span>}
+      {formattedUpdateVersion && (
+        <span className={css.metaUpdateTarget}>
+          <span className={css.metaUpdateArrow} aria-hidden="true">
+            →
+          </span>
+          <span>{formattedUpdateVersion}</span>
+        </span>
+      )}
+    </span>
+  );
+
+  const downloadsNode = formattedDownloads !== null && (
+    <span
+      className={`${css.metaSegment} ${css.metaDownloads}`}
+      aria-label={downloadsLabel}
+      title={downloadsLabel}
+    >
+      <IconDownloadOutlineRegular size={11} aria-hidden="true" />
+      <span>{formattedDownloads}</span>
+    </span>
+  );
+
+  const categorySegment = primaryCategory !== undefined && (
+    <span className={`${css.metaSegment} ${css.metaCategory}`}>
+      <span className={css.metaCategoryIcon} aria-hidden="true">
+        <CategoryGlyph category={primaryCategoryKey} size={12} strokeWidth={1.8} />
+      </span>
+      <span>{primaryCategory}</span>
+    </span>
+  );
+
+  const metaLine = (primaryCategory !== undefined ||
+    trimmedAuthor !== undefined ||
+    versionSummary !== undefined ||
+    formattedDownloads !== null) && (
+    <div className={css.metaLine} title={metaTitle}>
+      {categorySegment}
+      {trimmedAuthor && <span className={css.metaSegment}>{trimmedAuthor}</span>}
+      {versionNode}
+      {downloadsNode}
+    </div>
+  );
+
+  const featuredMetaLine = (primaryCategory !== undefined ||
+    trimmedAuthor !== undefined ||
+    formattedUpdateVersion !== undefined ||
+    formattedDownloads !== null) && (
+    <div className={css.metaLine} title={metaTitle}>
+      {categorySegment}
+      {formattedUpdateVersion ? (
+        versionNode
+      ) : trimmedAuthor ? (
+        <span className={css.metaSegment}>{trimmedAuthor}</span>
+      ) : (
+        versionNode
+      )}
+      {downloadsNode}
+    </div>
+  );
+
+  const actionNode = (
+    <div className={css.cardAction} onClick={stopBubble} onKeyDown={stopBubble}>
+      {update?.action}
+      {secondaryAction}
+      {actionControl}
+    </div>
+  );
+
   return (
     <article
-      className={css.card}
+      className={layout === "featured" ? css.featuredCard : css.rowCard}
       data-web-extension={cardKey}
       data-extension-id={extensionId}
       data-card-kind={cardKind}
+      data-layout={layout}
       data-busy={busy ? "true" : undefined}
       data-update-available={update ? "true" : undefined}
       tabIndex={0}
       role="button"
       aria-haspopup="dialog"
       aria-label={t("extensions.openDetailsLabel", { name: displayName })}
-      aria-description={platformBadge?.label}
+      aria-description={incompatiblePlatformLabel}
       onClick={onOpenDetails}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
@@ -187,111 +387,52 @@ export function WebExtensionCard({
         }
       }}
     >
-      {/* Row 1: 32x32 icon + title (+ optional official shield / error dot) on left; controls on right */}
-      <div className={css.cardTop}>
-        <div className={css.cardIdentity}>
-          <ExtensionIcon src={iconUrl} categories={categories} size="card" />
-          <div className={css.cardTitleGroup}>
-            <h3 className={css.cardTitle} title={displayName}>
-              {displayName}
-            </h3>
-            {trustTier === "official" && (
-              <span
-                className={css.verifiedIcon}
-                role="img"
-                aria-label={t("extensions.trust.official")}
-                title={t("extensions.trust.official")}
-              >
-                <IconCheckCircleFillRegular size={14} />
-              </span>
-            )}
-            {statusDot !== undefined && (
-              <span
-                className={css.statusDot}
-                data-tone={statusDot.tone}
-                role="img"
-                aria-label={statusDot.label}
-                title={statusDot.label}
-              />
+      {layout === "featured" ? (
+        <>
+          <div className={css.featuredTop}>
+            <ExtensionIcon src={iconUrl} categories={categories} size="card" />
+            {actionNode}
+          </div>
+          <div className={css.featuredBody}>
+            {titleNode}
+            {featuredMetaLine}
+            {trimmedDescription !== "" && (
+              <p className={css.featuredDescription} title={trimmedDescription}>
+                {trimmedDescription}
+              </p>
             )}
           </div>
-        </div>
-        <div className={css.cardAction} onClick={stopBubble} onKeyDown={stopBubble}>
-          {secondaryAction}
-          {actionControl}
-        </div>
-      </div>
-
-      {/* Platform and capability badges */}
-      {(platformBadge || capabilityBadges.length > 0) && (
-        <div className={css.cardCapabilities}>
-          {platformBadge && <WebExtensionPlatformBadge badge={platformBadge} />}
-          {capabilityBadges.map((badge) => (
-            <span key={badge.kind} className={css.capBadge} data-capability={badge.kind}>
-              {badge.label}
-            </span>
-          ))}
-        </div>
-      )}
-
-      {/* Row 2: 2-line muted description + compact error callout only when abnormal */}
-      {(trimmedDescription !== "" || attention !== undefined) && (
-        <div className={css.cardBody}>
-          {trimmedDescription !== "" && (
-            <p className={css.cardDescription} title={trimmedDescription}>
-              {trimmedDescription}
-            </p>
-          )}
-          {attention !== undefined && (
-            <div className={css.cardAttention} data-tone={attention.tone} role="alert">
-              <IconWarningTriangleOutlineRegular size={13} className={css.cardAttentionIcon} />
-              <span>{attention.text}</span>
+        </>
+      ) : (
+        <>
+          <div className={css.rowIconWrap}>
+            <ExtensionIcon src={iconUrl} categories={categories} size="card" />
+          </div>
+          <div className={css.rowMain}>
+            <div className={css.rowTop}>
+              {titleNode}
+              {actionNode}
             </div>
-          )}
-        </div>
-      )}
-
-      {update && (
-        <div className={css.cardUpdate} data-update-available="true">
-          <span className={css.cardUpdateLabel}>{update.label}</span>
-          <div className={css.cardUpdateAction} onClick={stopBubble} onKeyDown={stopBubble}>
-            {update.action}
-          </div>
-        </div>
-      )}
-
-      {/* Borderless muted metadata line */}
-      {showMeta && (
-        <div className={css.cardMeta}>
-          <div className={css.cardMetaLeft}>
-            {authorVersion !== "" && (
-              <span className={css.authorVersion} title={authorVersion}>
-                {authorVersion}
-              </span>
+            {metaLine}
+            {trimmedDescription !== "" && (
+              <p className={css.rowDescription} title={trimmedDescription}>
+                {trimmedDescription}
+              </p>
             )}
-            {formattedDownloads !== null && (
-              <span
-                className={css.metaMetric}
-                title={t("extensions.downloadsLabel", { count: formattedDownloads })}
-                aria-label={t("extensions.downloadsLabel", { count: formattedDownloads })}
-              >
-                <IconDownloadOutlineRegular size={11} />
-                <span>{formattedDownloads}</span>
-              </span>
+            {attention !== undefined && (
+              <div className={css.cardAttention} data-tone={attention.tone} role="alert">
+                <IconWarningTriangleOutlineRegular size={13} className={css.cardAttentionIcon} />
+                <span>{attention.text}</span>
+              </div>
             )}
           </div>
-          {categoriesText !== "" && (
-            <span className={css.cardCategoriesText} title={categoriesText}>
-              {categoriesText}
-            </span>
-          )}
-        </div>
+        </>
       )}
     </article>
   );
 }
 
-/** Small check icon helper for the "Installed" button on Marketplace cards. */
+/** Small check icon helper for the "Installed" button on Marketplace items. */
 export function InstalledCheckIcon(): ReactNode {
-  return <IconCheckOutlineRegular size={12} />;
+  return <IconCheckOutlineRegular size={13} />;
 }

@@ -171,6 +171,23 @@ function fixture(delivery = "newTurn", pausedOther = false) {
 }
 
 describe("native RPC steering preparation", () => {
+  it.each([true, false])("tags a native SSH submission with idle=%s", async (idle) => {
+    const f = fixture("official");
+    if (idle) f.idle();
+    const hostId = "remote-ssh-discovered:WSL-NL2SQL";
+    try {
+      await f.controller.forHost(hostId).getTurnCoordinator().sendMessage({}, f.prepare);
+      expect(f.requests.at(-1)).toMatchObject({
+        method: idle ? "turn/start" : "turn/steer",
+        params: {
+          additionalContext: { codexhostSourceHostId: { kind: "application", value: hostId } },
+        },
+      });
+    } finally {
+      f.dispose();
+    }
+  });
+
   it.each([
     ["an idle external Thread", "newTurn", "default"],
     ["an idle Thread with native same-Turn steering", "activeTurn", "default"],

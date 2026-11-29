@@ -3,11 +3,14 @@ import { PassThrough } from "node:stream";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
+import { boundDelegationToken } from "../src/bearer-token.js";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { encodeHarnessPluginRoute, harnessIdSchema } from "@codexhost/shared-contracts";
 import {
   createFixture,
+  JsonLineCollector,
+  messageParams,
   requestId,
   startPiThread,
   startExternalThread,
@@ -23,7 +26,7 @@ it.each([
   ["turn/start", "client"],
   ["turn/steer", "client"],
 ] as const)(
-  "reads original Host-qualified references through the CLI after %s from %s",
+  "uses original Host-qualified references through the CLI after %s from %s",
   async (method, origin) => {
     const remoteRead = vi.fn(async () => {
       throw new Error("Desktop forwarding unavailable");
@@ -92,14 +95,14 @@ it.each([
       expect(execute).toHaveBeenCalledWith(
         expect.objectContaining({ type: "turn.start", input: [{ type: "text", text: reference }] }),
       );
-      const read = async (ref: string) => {
+      const run = async (args: string[], authenticatedThreadId = threadId) => {
         const output = new PassThrough();
         const diagnosticOutput = new PassThrough();
         const code = await runDelegationCli({
-          arguments: ["thread", "read", ref, "--format", "compact"],
+          arguments: ["thread", ...args, "--format", "compact"],
           environment: {
             CODEXHOST_RUNTIME_ENDPOINT: server.endpoint,
-            CODEXHOST_RUNTIME_TOKEN: "synthetic",
+            CODEXHOST_RUNTIME_TOKEN: boundDelegationToken("synthetic", authenticatedThreadId),
             CODEXHOST_THREAD_ID: threadId,
           },
           output,
@@ -110,6 +113,7 @@ it.each([
           result: JSON.parse(String((code === 0 ? output : diagnosticOutput).read())),
         };
       };
+      const read = (ref: string) => run(["read", ref]);
       expect(await read(reference)).toMatchObject({
         code: 0,
         result: {
@@ -120,6 +124,22 @@ it.each([
       expect(remoteRead).not.toHaveBeenCalled();
       expect((await read(`thread://${targetThreadId}?hostId=other-host`)).code).toBe(1);
       expect(remoteRead).toHaveBeenCalledOnce();
+
+      const send = (ref: string, authenticatedThreadId?: string) =>
+        run(["send", ref, "--message", "from SSH caller"], authenticatedThreadId);
+      const rejected = { code: 1, result: { error: { code: "INVALID_ARGUMENT" } } };
+      expect(await send(reference.replace("%3Amac", "%3Aother"))).toMatchObject(rejected);
+      expect(await send(reference, targetThreadId)).toMatchObject(rejected);
+      expect(await send(reference)).toMatchObject({ code: 0, result: { harnessId: "pi" } });
+      const delivered = await f.collector.waitFor(
+        (message) =>
+          message.method === "turn/started" && messageParams(message).threadId === targetThreadId,
+      );
+      expect(delivered).toMatchObject({
+        params: {
+          turn: { items: [{ type: "userMessage", content: [{ text: "from SSH caller" }] }] },
+        },
+      });
 
       // A rejected concurrent submission cannot replace the active Turn's context.
       writeRequest(f.desktopInput, {
@@ -143,6 +163,132 @@ it.each([
       // A later context-free submission clears the previous Desktop's alias.
       await startPiTurn(f, threadId, 102);
       expect((await read(reference)).code).toBe(1);
+      expect(await send(reference)).toMatchObject(rejected);
+    } finally {
+      await server.close();
+      registry.close();
+      await stopFixture(f);
+    }
+  },
+);
+
+it.each([
+  ["external", "external"],
+  ["external", "codex"],
+  ["codex", "external"],
+  ["codex", "codex"],
+] as const)(
+  "reads and sends with the original SSH reference from %s to %s",
+  async (source, target) => {
+    const registry = new DelegationControlRegistry();
+    const f = createFixture({ onDelegationApi: (api) => registry.register(api) });
+    const server = await startDelegationControlServer({ token: "synthetic", api: registry });
+    const incoming = new JsonLineCollector(f.official.stdin);
+    const nativeStarts: JsonObject[] = [];
+    f.official.stdin.on("data", () => {
+      for (const request of incoming.messages.splice(0)) {
+        if (request.id === undefined) continue;
+        const params = messageParams(request);
+        let result: JsonObject = {};
+        if (request.method === "thread/read" || request.method === "thread/resume") {
+          result = {
+            thread: { id: params.threadId, status: { type: "idle" }, turns: [], cwd: "/synthetic" },
+          };
+        } else if (request.method === "turn/start") {
+          nativeStarts.push(params);
+          result = { turn: { id: `turn-${params.threadId}`, status: "inProgress" } };
+        }
+        f.official.stdout.write(`${JSON.stringify({ id: request.id, result })}\n`);
+      }
+    });
+
+    try {
+      const caller = source === "codex" ? "native-source" : await startPiThread(f);
+      const receiver =
+        target === "codex"
+          ? "native-target"
+          : await startExternalThread(f, "codexhost/pi-native", 2);
+      const hostId = "remote-ssh-discovered:WSL-NL2SQL";
+      const reference = `thread://${receiver}?hostId=${encodeURIComponent(hostId)}`;
+      writeRequest(f.desktopInput, {
+        id: 100,
+        method: "turn/start",
+        params: {
+          threadId: caller,
+          input: [{ type: "text", text: reference }],
+          additionalContext: {
+            codexhostSourceHostId: { kind: "application", value: hostId },
+            existing: { kind: "application", value: "preserved" },
+          },
+        },
+      });
+      expect(await f.collector.waitFor((message) => requestId(message, 100))).not.toHaveProperty(
+        "error",
+      );
+      if (source === "codex") {
+        expect(nativeStarts[0]).toMatchObject({
+          additionalContext: { existing: { value: "preserved" } },
+        });
+        expect(nativeStarts[0]?.additionalContext).not.toHaveProperty("codexhostSourceHostId");
+      }
+      const environment = {
+        CODEXHOST_RUNTIME_ENDPOINT: server.endpoint,
+        ...(source === "codex"
+          ? { CODEXHOST_RUNTIME_TOKEN: "synthetic", CODEX_THREAD_ID: caller }
+          : {
+              CODEXHOST_RUNTIME_TOKEN: boundDelegationToken("synthetic", caller),
+              CODEXHOST_THREAD_ID: caller,
+            }),
+      };
+      async function cli(args: string[]) {
+        const output = new PassThrough();
+        const diagnosticOutput = new PassThrough();
+        const exit = await runDelegationCli({
+          arguments: ["thread", ...args, "--format", "compact"],
+          environment,
+          output,
+          diagnosticOutput,
+        });
+        return { exit, body: JSON.parse(String((exit ? diagnosticOutput : output).read())) };
+      }
+      const harnessId = target === "codex" ? "codex" : "pi";
+      expect(await cli(["read", reference])).toMatchObject({
+        exit: 0,
+        body: { harnessId, thread: reference },
+      });
+      expect(await cli(["send", reference, "--message", "same-Host message"])).toMatchObject({
+        exit: 0,
+        body: { harnessId },
+      });
+      if (target === "codex") {
+        expect(nativeStarts.at(-1)).toMatchObject({
+          threadId: receiver,
+          input: [{ type: "text", text: "same-Host message" }],
+        });
+      } else {
+        const started = await f.collector.waitFor(
+          (message) =>
+            message.method === "turn/started" && messageParams(message).threadId === receiver,
+        );
+        expect(started).toMatchObject({
+          params: { turn: { items: [{ content: [{ text: "same-Host message" }] }] } },
+        });
+      }
+      if (source === "codex") {
+        f.official.stdout.write(
+          `${JSON.stringify({
+            method: "turn/completed",
+            params: { threadId: caller, turn: { id: `turn-${caller}`, status: "completed" } },
+          })}\n`,
+        );
+        await f.collector.waitFor((message) =>
+          turnEvent(message, "turn/completed", `turn-${caller}`),
+        );
+        expect(await cli(["send", reference, "--message", "expired caller"])).toMatchObject({
+          exit: 1,
+          body: { error: { code: "INVALID_ARGUMENT" } },
+        });
+      }
     } finally {
       await server.close();
       registry.close();

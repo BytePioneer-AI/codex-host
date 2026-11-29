@@ -121,6 +121,7 @@ export function sharedNativeBackend(dataDirectory: string): OwnedOfficialBackend
     });
   };
   return {
+    forwardsThreadReferenceContext: true,
     closed: ended.promise,
     connect,
     async start() {

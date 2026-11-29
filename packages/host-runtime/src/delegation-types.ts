@@ -417,6 +417,7 @@ export interface DelegationControlApi {
 
 export interface DelegationControlRegistration extends DelegationControlApi {
   executionHostId?(threadId: string): string | undefined;
+  nativeExecutionHostId?(threadId: string): string | undefined;
   delegationParent?(threadId: string): Promise<string | undefined>;
   /** Active native Codex Thread IDs eligible to authenticate with the shared Runtime token. */
   activeNativeThreadIds?(): string[] | Promise<string[]>;

@@ -1,4 +1,7 @@
-import { THREAD_REFERENCE_SOURCE_HOST_PARAM } from "@codexhost/shared-contracts";
+import {
+  isDesktopSshHostId,
+  THREAD_REFERENCE_SOURCE_HOST_PARAM,
+} from "@codexhost/shared-contracts";
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -23,7 +26,7 @@ export function createThreadReferenceContext(
     if (
       !record(conversation) ||
       conversation.id !== params.threadId ||
-      conversation.modelProvider !== "codexhost"
+      (conversation.modelProvider !== "codexhost" && !isDesktopSshHostId(hostId))
     )
       return params;
     if (!isCurrent()) throw new Error("Thread reference connection is no longer available");

@@ -92,3 +92,19 @@ it.each([
     f.dispose();
   }
 });
+
+it("tags a native Codex submission on its SSH Manager", async () => {
+  const hostId = "remote-ssh-discovered:WSL-NL2SQL";
+  const f = fixture(hostId, "openai");
+  try {
+    const params = { threadId: "thread", input: [] };
+    await f.manager.sendRequest("turn/start", params);
+    expect(f.rpc).toHaveBeenCalledWith(
+      "turn/start",
+      { ...params, codexhostSourceHostId: hostId },
+      undefined,
+    );
+  } finally {
+    f.dispose();
+  }
+});

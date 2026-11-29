@@ -78,7 +78,7 @@ import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
 import { NativeAccountObserver } from "./native-account-observer.js";
 import { nativeThreadSupportsReferences } from "./native-thread-reference-capability.js";
 import { normalizeDesktopTitleMcp } from "./native-title-mcp.js";
-import { THREAD_REFERENCE_SOURCE_HOST_PARAM } from "@codexhost/shared-contracts";
+import { threadReferenceSourceHost } from "@codexhost/shared-contracts";
 import { HarnessAccountInspectionCache } from "./harness-accounts.js";
 import type { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1514,6 +1514,8 @@ export class AppServerHost {
           const thread = this.#externalRuntime.get(threadId);
           return thread ? this.#executionHosts.get(thread) : undefined;
         },
+        nativeExecutionHostId: (threadId) =>
+          this.#officialRuntimeScope.owner.executionHostId(threadId),
         onThreadIdle: (listener) => {
           this.#threadIdleListeners.add(listener);
           return () => {
@@ -7579,7 +7581,7 @@ export class AppServerHost {
           requestInput(params),
           typeof params.clientUserMessageId === "string" ? params.clientUserMessageId : undefined,
           requestPresentationInput(params),
-          params[THREAD_REFERENCE_SOURCE_HOST_PARAM],
+          threadReferenceSourceHost(params),
         );
         await this.#publishExternalQueue(thread.id);
         await this.#writer.json(
@@ -7605,7 +7607,7 @@ export class AppServerHost {
         undefined,
         typeof params.clientUserMessageId === "string" ? params.clientUserMessageId : undefined,
         clientRequest,
-        params[THREAD_REFERENCE_SOURCE_HOST_PARAM],
+        threadReferenceSourceHost(params),
       );
       try {
         await this.#writer.json(rpcEnvelope(request, { result: { turn: started.turn } }));
@@ -7762,7 +7764,7 @@ export class AppServerHost {
           requestInput(params),
           typeof params.clientUserMessageId === "string" ? params.clientUserMessageId : undefined,
           requestPresentationInput(params),
-          params[THREAD_REFERENCE_SOURCE_HOST_PARAM],
+          threadReferenceSourceHost(params),
         );
         await this.#publishExternalQueue(thread.id);
         await this.#writer.json(
@@ -8080,7 +8082,7 @@ export class AppServerHost {
             assertActive,
             typeof params.clientUserMessageId === "string" ? params.clientUserMessageId : undefined,
             String(request.id).startsWith(this.#clientRequestPrefix),
-            queued ? queued.sourceHostId : params[THREAD_REFERENCE_SOURCE_HOST_PARAM],
+            queued ? queued.sourceHostId : threadReferenceSourceHost(params),
           ),
         (input) => this.#insertExternalInput(thread, input),
       );

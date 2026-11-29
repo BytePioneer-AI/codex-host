@@ -50,6 +50,8 @@ export function createThreadReferenceContext(
   isCurrent: () => boolean,
   readRouting?: () => RendererHostRouting | undefined,
 ): (params: unknown, send: (params: unknown) => unknown) => unknown {
+  // Keep the object identity used by attachment preparation stable across retries.
+  const prepared = new WeakMap<object, Record<string, unknown>>();
   return (params, send) => {
     if (
       hostId === "local" ||
@@ -65,7 +67,13 @@ export function createThreadReferenceContext(
     if (!external && !isDesktopSshHostId(hostId)) return send(params);
     const forward = (supported: boolean) => {
       if (!isCurrent()) throw new Error("Thread reference connection is no longer available");
-      return send(supported ? { ...params, [THREAD_REFERENCE_SOURCE_HOST_PARAM]: hostId } : params);
+      if (!supported) return send(params);
+      let result = prepared.get(params);
+      if (!result) {
+        result = { ...params, [THREAD_REFERENCE_SOURCE_HOST_PARAM]: hostId };
+        prepared.set(params, result);
+      }
+      return send(result);
     };
     const request = manager.sendRequest;
     if (external) return forward(true);

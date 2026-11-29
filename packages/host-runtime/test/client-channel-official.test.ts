@@ -874,6 +874,8 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   let mode = "default";
   let queued = false;
   let materialized = false;
+  let resumeUnavailable = false;
+  let settingsResponse: Promise<void> | undefined;
   let model = "gpt-5.4";
   let effort = "medium";
   const issued: JsonObject[] = [];
@@ -889,9 +891,11 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
     async request(method, params): Promise<NativeClientReply> {
       if (method === "thread/start") return { result: { thread, ...settings() } };
       if (method === "thread/resume")
-        return materialized
-          ? { result: { thread, ...settings() } }
-          : { error: { code: -32600, message: `no rollout found for thread id ${thread.id}` } };
+        return resumeUnavailable
+          ? { error: { code: -32603, message: "Native mode is temporarily unavailable" } }
+          : materialized
+            ? { result: { thread, ...settings() } }
+            : { error: { code: -32600, message: `no rollout found for thread id ${thread.id}` } };
       if (method === "turn/start") {
         materialized = true;
         return { result: { turn: { id: "first-turn", status: "completed" } } };
@@ -902,6 +906,7 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
         return { result: { data: queued ? [{ id: "queued" }] : [] } };
       if (method === "thread/settings/update") {
         issued.push(params);
+        await settingsResponse;
         return { result: {} };
       }
       return { error: { code: -32601, message: `Unexpected ${method}` } };
@@ -984,6 +989,38 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   mode = "default";
   notify();
   expect(await exiting).toEqual({ result: { mode: "default" } });
+
+  const pendingWrite = Promise.withResolvers<void>();
+  settingsResponse = pendingWrite.promise;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const entering = select("plan");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(issued.at(-1)).toMatchObject({ collaborationMode: { mode: "plan" } });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await entering).toMatchObject({
+      error: { message: expect.stringContaining("timed out") },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+
+  const send = () => channel.request("turn/start", { threadId: thread.id, input: [] });
+  expect(await send()).toMatchObject({ error: { code: -32078 } });
+  expect(
+    (await channel.snapshot(thread.id, {})).configuration.codexCollaborationMode,
+  ).toBeUndefined();
+  expect(await send()).toMatchObject({ error: { code: -32078 } });
+
+  mode = "plan";
+  pendingWrite.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  resumeUnavailable = true;
+  await expect(channel.snapshot(thread.id, {})).rejects.toThrow("temporarily unavailable");
+  expect(await send()).toMatchObject({ error: { code: -32078 } });
+  resumeUnavailable = false;
+  expect((await channel.snapshot(thread.id, {})).configuration.codexCollaborationMode).toBe("plan");
+  expect(await send()).toMatchObject({ result: { turn: { status: "completed" } } });
 });
 
 it.each(["turn/start", "thread/queue/add", "thread/queue/start"])(

@@ -411,6 +411,7 @@ export class NativeClientChannel {
   readonly #startedThreads = new Set<string>();
   readonly #configuration = new Map<string, ReturnType<typeof nativeThreadConfiguration>>();
   readonly #collaborationModes = new Map<string, "plan" | "default">();
+  readonly #unconfirmedModes = new Map<string, { mode: "plan" | "default"; canRead: boolean }>();
   readonly #settingsListeners = new Set<(value: JsonValue) => void>();
   readonly #changingMode = new Set<string>();
   readonly #sending = new Map<string, number>();
@@ -451,11 +452,16 @@ export class NativeClientChannel {
       if (value.method === "thread/settings/updated" && isJsonObject(params.threadSettings)) {
         this.#configuration.set(threadId, nativeThreadConfiguration(params.threadSettings));
         const mode = nativeCollaborationMode(params.threadSettings);
-        if (mode) this.#collaborationModes.set(threadId, mode);
+        if (mode) {
+          this.#collaborationModes.set(threadId, mode);
+          if (this.#unconfirmedModes.get(threadId)?.mode === mode)
+            this.#unconfirmedModes.delete(threadId);
+        }
       }
       if (value.method === "thread/started") this.#startedThreads.add(threadId);
       if (value.method === "thread/closed") {
         this.#collaborationModes.delete(threadId);
+        this.#unconfirmedModes.delete(threadId);
         this.#resumedThreads.delete(threadId);
         this.#startedThreads.delete(threadId);
       }
@@ -522,6 +528,7 @@ export class NativeClientChannel {
     this.#startedThreads.delete(threadId);
     this.#configuration.delete(threadId);
     this.#collaborationModes.delete(threadId);
+    this.#unconfirmedModes.delete(threadId);
     this.#interactionErrors.delete(threadId);
     for (const pending of this.#pending.values()) {
       if (pending.threadId === threadId) this.#deletePending(pending.requestId);
@@ -592,6 +599,10 @@ export class NativeClientChannel {
     if (method === "codexhost/thread/collaboration-mode/select") {
       if (!threadId || (params.mode !== "plan" && params.mode !== "default"))
         return { error: { code: -32602, message: "A Thread and a valid Codex mode are required" } };
+      if (this.#unconfirmedModes.has(threadId))
+        return {
+          error: { code: -32078, message: "Refresh the Thread to confirm Codex plan mode" },
+        };
       if (this.#changingMode.has(threadId))
         return { error: { code: -32078, message: "Codex is already changing plan mode" } };
       if (this.#sending.has(threadId))
@@ -615,6 +626,8 @@ export class NativeClientChannel {
         method === "thread/queue/start" ||
         method === "codexhost/thread/queue/send-now");
     if (!sending) return this.#dispatchRequest(method, params);
+    if (this.#unconfirmedModes.has(threadId))
+      return { error: { code: -32078, message: "Refresh the Thread to confirm Codex plan mode" } };
     if (this.#changingMode.has(threadId))
       return {
         error: { code: -32078, message: "Wait for Codex to confirm plan mode before sending" },
@@ -825,9 +838,21 @@ export class NativeClientChannel {
     if (this.#collaborationModes.get(threadId) === mode) return { result: { mode } };
     const configuration = this.#configuration.get(threadId);
     if (!configuration?.resolvedModelLabel) return unavailable("Codex did not confirm the Model");
+    let rejected = false;
+    const unconfirmed = { mode, canRead: false };
     try {
       const applied = await updateNativeThreadSettings(
-        (method, params) => this.#host.request(method, params),
+        async (method, params) => {
+          const reply = await this.#host.request(method, params);
+          rejected = "error" in reply && reply.error.code !== -32093;
+          // An outstanding write could still change the mode after a read.
+          unconfirmed.canRead = "result" in reply;
+          if (this.#unconfirmedModes.get(threadId) === unconfirmed) {
+            if (rejected) this.#unconfirmedModes.delete(threadId);
+            if (rejected || unconfirmed.canRead) this.#host.events.changed(threadId, method);
+          }
+          return reply;
+        },
         this.#settingsListeners,
         threadId,
         {
@@ -845,6 +870,8 @@ export class NativeClientChannel {
         ? { result: { mode } }
         : unavailable("Codex did not confirm the mode. Refresh the conversation.");
     } catch (error) {
+      if (!rejected && generation === this.#generationToken && this.#knownThreads.has(threadId))
+        this.#unconfirmedModes.set(threadId, unconfirmed);
       return unavailable(error instanceof Error ? error.message : String(error));
     }
   }
@@ -878,8 +905,13 @@ export class NativeClientChannel {
     };
     try {
       let nativeSendError: string | undefined;
-      if (!this.#resumedThreads.has(threadId)) {
-        const resumed = await this.#request("thread/resume", { threadId, excludeTurns: true });
+      const unconfirmed = this.#unconfirmedModes.get(threadId);
+      let modeRecovered = false;
+      if (!this.#resumedThreads.has(threadId) || unconfirmed?.canRead) {
+        const params = { threadId, excludeTurns: true };
+        const resumed = unconfirmed?.canRead
+          ? await this.#host.request("thread/resume", params)
+          : await this.#request("thread/resume", params);
         assertGeneration();
         if ("error" in resumed) {
           if (
@@ -890,6 +922,13 @@ export class NativeClientChannel {
           )
             nativeSendError = `${resumed.error.message}. 请先在另一端关闭此会话。`;
           else throw new ClientChannelRequestError(resumed.error.code, resumed.error.message);
+        } else {
+          modeRecovered =
+            unconfirmed?.canRead === true &&
+            resultThread(resumed)?.id === threadId &&
+            nativeCollaborationMode(resultObject(resumed) ?? {}) !== undefined;
+          if (modeRecovered && this.#unconfirmedModes.get(threadId) === unconfirmed)
+            this.observeResponse("thread/resume", params, resumed);
         }
       }
       const read = await this.#request("thread/read", { threadId, includeTurns: false });
@@ -919,6 +958,8 @@ export class NativeClientChannel {
       const activeTurnId = data.map(turnIdFromPage).find((id): id is string => id !== undefined);
       const configuration = this.#configuration.get(threadId);
       const nativeInteractionError = this.#interactionErrors.get(threadId);
+      const pendingMode = this.#unconfirmedModes.get(threadId);
+      const publishRecoveredMode = modeRecovered && pendingMode === unconfirmed;
       const snapshot = clientThreadSnapshotSchema.parse({
         cursor,
         ...(activeTurnId ? { activeTurnId } : {}),
@@ -932,11 +973,15 @@ export class NativeClientChannel {
         // Only configuration confirmed by native resume or settings notifications is presented.
         configuration: {
           ...configuration,
-          codexCollaborationMode: this.#collaborationModes.get(threadId),
+          codexCollaborationMode:
+            pendingMode && !publishRecoveredMode
+              ? undefined
+              : this.#collaborationModes.get(threadId),
         },
         interactions: this.interactions(threadId),
       });
       assertGeneration();
+      if (publishRecoveredMode) this.#unconfirmedModes.delete(threadId);
       return compactClientSnapshot(snapshot, options);
     } catch (error) {
       if (generation !== this.#generationToken)
@@ -995,6 +1040,7 @@ export class NativeClientChannel {
     this.#interactionErrors.clear();
     this.#configuration.clear();
     this.#collaborationModes.clear();
+    this.#unconfirmedModes.clear();
     for (const listener of this.#settingsListeners) listener(null);
     this.#items.clear();
     if (this.#ownsAsyncQuestions) this.#asyncQuestions.clear();

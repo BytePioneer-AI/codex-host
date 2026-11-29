@@ -249,8 +249,10 @@ it("keeps draft Plan Mode coherent across capability reads, selection changes an
   const native = host.request.bind(host);
   let gate: Promise<void> | undefined;
   let reading = () => {};
+  let capabilityReads = 0;
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === "collaborationMode/list") {
+      capabilityReads++;
       const pending = gate;
       reading();
       await pending;
@@ -296,6 +298,7 @@ it("keeps draft Plan Mode coherent across capability reads, selection changes an
   const values = (projected.value as { values: Record<string, unknown> }).values;
   assert.deepEqual(values.harnessIdentity, { id: "fake", name: "CH Harness" });
   assert.equal(values.codexPlanMode, null);
+  assert.equal(capabilityReads, 1);
   assert.ok(
     (await call("session/selectModel", { sessionId, provider: "codex", model: "gpt-5.4" })).ok,
   );

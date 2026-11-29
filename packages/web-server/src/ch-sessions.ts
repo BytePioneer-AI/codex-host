@@ -1329,7 +1329,7 @@ export class ChSessions {
       const provider = draft.selection.provider;
       const [inspection, supportsPlan, name] = await Promise.all([
         includeControls ? this.catalog.inspect(provider, draft.cwd) : undefined,
-        includeControls ? this.supportsCodexPlanMode() : false,
+        includeControls && provider === "codex" ? this.supportsCodexPlanMode() : false,
         this.catalog.name(provider),
       ]);
       controls = { provider, inspection, supportsPlan, name };

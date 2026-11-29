@@ -785,7 +785,6 @@ describe("External Thread sections through AppServerHost", () => {
       });
       const incomplete = {
         result: {
-          complete: false,
           sections: [
             {
               id: "Research",
@@ -796,12 +795,22 @@ describe("External Thread sections through AppServerHost", () => {
           ],
         },
       };
+      const capable = { threadSectionsV1: true };
+      const incompleteCapable = {
+        result: {
+          threadSectionsV1: true,
+          complete: false,
+          sections: incomplete.result.sections.map((section) => ({ ...section, appearance: null })),
+        },
+      };
       await expect(list()).resolves.toEqual(incomplete);
+      await expect(list(capable)).resolves.toEqual(incompleteCapable);
       await expect(list(complete)).resolves.toMatchObject({ error: { code: -32081 } });
 
       downstream.close();
       await downstream.closed;
       await expect(list()).resolves.toEqual(incomplete);
+      await expect(list(capable)).resolves.toEqual(incompleteCapable);
       await expect(list(complete)).resolves.toMatchObject({ error: { code: -32081 } });
       await expect(
         sectionRpc(viewer, "move", {

@@ -397,8 +397,6 @@ import {
   listSectionThreads,
   mergeSectionOrder,
   moveThreadSection,
-  planSectionMove,
-  sectionOrder,
   sameProjectedSections,
   officialSectionDefinition,
   SectionDefinitions,
@@ -2769,7 +2767,7 @@ export class AppServerHost {
             rpcEnvelope(request, {
               result: {
                 ...capability,
-                ...(complete === false ? { complete } : {}),
+                ...(supportsSections && !complete ? { complete } : {}),
                 sections: sectionRows,
               },
             }),
@@ -4725,6 +4723,13 @@ export class AppServerHost {
           recovery.nativeConfirmed,
         );
         return;
+      }
+      if (!movingExternal && sectionId !== null) {
+        destination = (await this.#readSectionDefinitions()).get(sectionId);
+        if (!destination) {
+          await this.#writer.json(rpcError(request, -32602, "Thread section does not exist"));
+          return;
+        }
       }
       placements ??= await this.#repository.listSectionPlacements();
       await this.#moveThreadSection(

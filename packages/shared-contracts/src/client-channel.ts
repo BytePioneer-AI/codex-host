@@ -190,7 +190,6 @@ export const clientThreadSectionMoveSchema = z
     beforeThreadId: z.string().min(1).max(1_024).nullable().optional(),
     expectedSourceSectionId: z.string().min(1).max(1_024).optional(),
   })
-  .strict()
   .refine((move) => move.expectedSourceSectionId === undefined || move.sectionId === null);
 
 /** Canonical external pin membership, shared with native Thread sections. */

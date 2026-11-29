@@ -162,6 +162,10 @@ export class ThreadTreeWatch {
   #officialGeneration = 0;
   #officialFailures = 0;
   #officialRetryAt = 0;
+  /** Read batches still in flight, and the official reads that have updated a node so far. */
+  readonly #readBatches = new Set<Promise<void>>();
+  #officialUpdates = 0;
+  #lastOfficialUpdate: string | undefined;
   #last: string | undefined;
   #pushInFlight = false;
   #dirty = false;
@@ -433,38 +437,32 @@ export class ThreadTreeWatch {
         (id) =>
           !external.has(id) && !this.options.shared?.knowsTreeOwner(id) && !this.#read.has(id),
       );
-      let budgetExceeded = false;
-      let lateUpdatedId: string | undefined;
-      const reads = this.#readInitial(candidates, onDemand, (id) => {
-        if (budgetExceeded) lateUpdatedId = id;
-      });
+      const reads = this.#readInitial(candidates, onDemand);
+      this.#readBatches.add(reads);
+      void reads.finally(() => this.#readBatches.delete(reads)).catch(() => undefined);
       if (initial) {
         let timer: NodeJS.Timeout | undefined;
         try {
           await Promise.race([
             reads,
             new Promise<void>((resolve) => {
-              timer = setTimeout(() => {
-                budgetExceeded = true;
-                resolve();
-              }, INITIAL_REPLY_BUDGET_MS);
+              timer = setTimeout(resolve, INITIAL_REPLY_BUDGET_MS);
             }),
           ]);
         } finally {
           clearTimeout(timer);
         }
-        if (onDemand && budgetExceeded) {
-          void reads.then(
-            () => {
-              // Pushes to Desktop subscriptions do not reach Web, so notify even while they exist.
-              if (lateUpdatedId && !this.#closed) {
-                this.options.events.changed(lateUpdatedId, "codexhost/thread/tree/changed");
-              }
-            },
-            () => undefined,
-          );
-        }
       }
+    }
+    // An on-demand reply leaves out reads still in flight, its own or a Desktop watch's. Pushes to
+    // Desktop subscriptions do not reach Web, so tell Web to read again once those reads finish.
+    if (onDemand && this.#readBatches.size > 0) {
+      const updates = this.#officialUpdates;
+      void Promise.allSettled([...this.#readBatches]).then(() => {
+        const id = this.#lastOfficialUpdate;
+        if (this.#officialUpdates !== updates && id !== undefined && !this.#closed)
+          this.options.events.changed(id, "codexhost/thread/tree/changed");
+      });
     }
     const waiting = new Set(this.#interactions.values());
     const nodes = Object.fromEntries(
@@ -531,11 +529,7 @@ export class ThreadTreeWatch {
     if (resolvedDirectory !== null && compare(resolvedDirectory) === target) return true;
   }
 
-  async #readInitial(
-    ids: string[],
-    allowEmptySubscriptions = false,
-    onUpdated?: (id: string) => void,
-  ): Promise<void> {
+  async #readInitial(ids: string[], allowEmptySubscriptions = false): Promise<void> {
     const generation = this.#officialGeneration;
     const batch = ids.slice(0, INITIAL_READ_LIMIT);
     let failed = false;
@@ -549,6 +543,8 @@ export class ThreadTreeWatch {
             (this.#subscriptions.size > 0 || allowEmptySubscriptions) &&
             generation === this.#officialGeneration
           ) {
+            // During a cooldown, set by this batch or another one, no new request goes out.
+            if (Date.now() < this.#officialRetryAt) break;
             const id = batch.shift();
             if (!id) break;
             if (this.#read.has(id)) continue;
@@ -561,11 +557,10 @@ export class ThreadTreeWatch {
                 // A read from a retired generation leaves the current generation alone.
                 if (generation !== this.#officialGeneration) return null;
                 this.#read.delete(id);
-                // The request itself failed (native Codex unreachable or timed out): stop this
-                // batch and back off before retrying.
+                // The request itself failed (native Codex unreachable or timed out): start a
+                // cooldown, which stops every batch from sending new requests until it ends.
                 if (!failed) {
                   failed = true;
-                  batch.length = 0;
                   this.#officialFailures += 1;
                   this.#officialRetryAt =
                     Date.now() +
@@ -581,7 +576,8 @@ export class ThreadTreeWatch {
             const archived = await this.#officialArchived(thread);
             if (!this.#read.has(id) || this.#closed || generation !== this.#officialGeneration)
               continue;
-            this.#officialFailures = 0;
+            // A read that lands during a cooldown keeps the backoff growing.
+            if (Date.now() >= this.#officialRetryAt) this.#officialFailures = 0;
             const before = this.#official.get(id);
             const updatedAtMs =
               normalizeTimestampMs(thread.updatedAt) ?? normalizeTimestampMs(thread.createdAt);
@@ -592,7 +588,8 @@ export class ThreadTreeWatch {
               ...before,
               status: before?.status ?? officialStatus(thread.status),
             });
-            onUpdated?.(id);
+            this.#officialUpdates += 1;
+            this.#lastOfficialUpdate = id;
             if (this.#subscriptions.size > 0) this.changed();
           }
         } finally {

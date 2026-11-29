@@ -30,6 +30,7 @@ export class ChatNavigation {
   private jump: TurnJump | null = null;
   private settleFrame: number | null = null;
   private requestedHead: ChatNavigationInput["firstSeq"] | undefined;
+  private recentPrependUntil = 0;
 
   constructor(
     private readonly viewport: ChatViewport,
@@ -43,22 +44,27 @@ export class ChatNavigation {
    * @param input - history state from the latest committed render.
    */
   setInput(input: ChatNavigationInput): void {
+    const finishedOlder = this.input.loadingOlder && !input.loadingOlder;
     this.input = input;
+    if (finishedOlder) this.viewport.settleInFlightPrepend();
   }
 
   /** Cancel navigation when opening a Chat view. */
   reset(): void {
     this.requestedHead = undefined;
+    this.recentPrependUntil = 0;
     this.cancel();
   }
 
   /** Cancel local callbacks; late history completions cannot revive a task. */
   dispose(): void {
+    this.recentPrependUntil = 0;
     this.clearTask();
   }
 
   /** Release the jump, paging anchor, and busy indicator without cancelling shared history I/O. */
   cancel(): void {
+    this.recentPrependUntil = 0;
     this.clearTask();
     this.onBusyTurn(null);
   }
@@ -126,11 +132,12 @@ export class ChatNavigation {
   readerSampled(sample: ReadingSample): void {
     if (sample.movedByReader && this.jump?.landing === "landed") this.jump.landing = "interrupted";
     if (sample.followingTail) {
+      this.recentPrependUntil = 0;
       this.viewport.stopPreserving();
     } else if (sample.movedByReader) {
       if (this.input.loadingOlder && this.jump === null) {
         if (!this.viewport.preserving) this.viewport.beginPreserving(sample.position);
-      } else {
+      } else if (this.recentPrependUntil <= Date.now()) {
         this.viewport.stopPreserving();
       }
     }
@@ -143,11 +150,17 @@ export class ChatNavigation {
    */
   contentCommitted(historyPrepended = false): boolean {
     if (!this.viewport.preserving) return false;
-    if (this.reading.pending && !historyPrepended) return false;
+    const allowDuringPending =
+      historyPrepended || (this.recentPrependUntil > 0 && Date.now() < this.recentPrependUntil);
+    if (this.reading.pending && !allowDuringPending) return false;
     if (this.landJump(false)) return true;
-    const landing = this.viewport.preserve(historyPrepended);
+    const landing = this.viewport.preserve(allowDuringPending, historyPrepended);
+    if (historyPrepended) {
+      this.recentPrependUntil = Date.now() + 500;
+      if (!this.input.loadingOlder) this.viewport.settleInFlightPrepend();
+    }
     if (landing === null) return false;
-    if (!historyPrepended || !this.reading.pending) {
+    if (!allowDuringPending || !this.reading.pending) {
       this.reading.preservePosition(landing);
     }
     return true;

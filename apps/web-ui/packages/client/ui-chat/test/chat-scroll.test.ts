@@ -477,4 +477,131 @@ describe("chat scroll paging anchor, wheel intent, and reading sample latching",
       viewport.detach();
     }
   });
+
+  it("keeps in-flight prepend anchor across rebound/downward drift and post-prepend resize during reading.pending", () => {
+    const viewport = new ChatViewport();
+    viewport.attach(dom.list, dom.column);
+    let saved: ChatScrollPosition | null = null;
+    const store = {
+      read: () => saved,
+      save: (pos: ChatScrollPosition | null) => {
+        saved = pos;
+      },
+    };
+    const follow = new ScrollFollow(false, 25);
+    let state: ChatReadingState = { initialized: true, followingTail: false, activeTurn: 1 };
+    const reading = new ChatReading(
+      viewport,
+      store,
+      state,
+      (next) => {
+        state = next;
+      },
+      follow,
+    );
+    const navigation = new ChatNavigation(
+      viewport,
+      reading,
+      {
+        historyReady: true,
+        firstSeq: 20,
+        hasMore: true,
+        loadingOlder: true,
+        olderFailed: false,
+        loadOlder: () => {},
+        loadThrough: async () => {},
+      },
+      () => {},
+    );
+    const disconnectReading = reading.connect((sample) => navigation.readerSampled(sample));
+    const disconnectViewport = viewport.connect({
+      scroll: (scroll) => reading.onScroll(scroll),
+      scrollEnd: () => {
+        reading.onScrollEnd();
+        navigation.readerSettled();
+      },
+      resize: () => {
+        if (!navigation.contentCommitted()) reading.onResize();
+      },
+      interact: () => navigation.cancel(),
+      olderIntent: () => {},
+    });
+
+    try {
+      viewport.acknowledge({ top: 180, floor: 2400, height: 600 });
+      dom.setScrollTop(180);
+      viewport.beginPaging();
+
+      // Simulate iOS top rubber-band rebound (0 -> +12px) while loadOlder is in flight.
+      dom.setScrollTop(0);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      dom.setScrollTop(12);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      expect(viewport.preserving).toBe(true);
+      expect(reading.pending).toBe(true);
+
+      // Batch 2 initially commits with 300px placeholders, then expands +900px via ResizeObserver while reading.pending is still true.
+      dom.setRowTopOffset(300);
+      expect(navigation.contentCommitted(true)).toBe(true);
+      expect(dom.getScrollTop()).toBe(312);
+
+      dom.setRowTopOffset(900);
+      expect(navigation.contentCommitted(false)).toBe(true);
+      expect(dom.getScrollTop()).toBe(1212);
+    } finally {
+      disconnectViewport();
+      disconnectReading();
+      reading.dispose();
+      navigation.dispose();
+      viewport.detach();
+    }
+  });
+
+  it("recovers scrollTop when iOS touch compositor snaps scrollTop back to 0 after prepend", () => {
+    const viewport = new ChatViewport();
+    viewport.attach(dom.list, dom.column);
+    let olderIntentCount = 0;
+    const disconnect = viewport.connect({
+      scroll: () => {},
+      scrollEnd: () => {},
+      resize: () => {},
+      interact: () => {},
+      olderIntent: () => {
+        olderIntentCount += 1;
+      },
+    });
+
+    try {
+      viewport.acknowledge({ top: 180, floor: 3000, height: 600 });
+      dom.setScrollTop(0);
+      // Mark viewport as touch-driven with finger lifted (momentum deceleration).
+      dom.scroller.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      dom.scroller.dispatchEvent(new Event("touchend", { bubbles: true }));
+      viewport.beginPaging();
+
+      // Batch 2 (+1200px) prepends and preserve() shifts scrollTop to 1200.
+      dom.setRowTopOffset(1200);
+      const landing = viewport.preserve(true);
+      expect(landing?.metrics.top).toBe(1200);
+      expect(dom.getScrollTop()).toBe(1200);
+
+      // Simulate iOS Safari UIScrollView momentum overwriting scrollTop back to 0 on the next tick.
+      dom.setScrollTop(0);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+
+      // Guard must immediately restore scrollTop to 1200 instead of jumping to top of batch 2.
+      expect(dom.getScrollTop()).toBe(1200);
+      expect(olderIntentCount).toBe(0);
+
+      // A legitimate fresh upward touch drag after prepend must NEVER be yanked back down.
+      dom.scroller.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      dom.setScrollTop(450);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      window.dispatchEvent(new Event("touchend"));
+      expect(dom.getScrollTop()).toBe(450);
+    } finally {
+      disconnect();
+      viewport.detach();
+    }
+  });
 });

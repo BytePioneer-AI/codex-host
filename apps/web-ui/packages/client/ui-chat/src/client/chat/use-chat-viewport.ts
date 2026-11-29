@@ -39,11 +39,23 @@ interface ViewportElements {
 interface PagingPosition {
   readonly row: HTMLElement;
   readonly position: ChatScrollPosition;
+  readonly inFlightPrepend: boolean;
   readonly group: {
     readonly body: HTMLElement;
     readonly content: HTMLElement;
     readonly top: number;
   } | null;
+}
+
+interface PendingTouchPrepend {
+  readonly row: HTMLElement;
+  readonly anchorKey: string;
+  readonly targetAnchorTop: number;
+  readonly prePrependTop: number;
+  readonly appliedTop: number;
+  readonly prependedDelta: number;
+  readonly deferredUntilTouchEnd: boolean;
+  readonly expiresAt: number;
 }
 
 const READING_INTENTS = [
@@ -66,6 +78,10 @@ export class ChatViewport {
   private turns: ReturnType<ChatSnapshot["navigation"]["items"]> = [];
   private observation: { top: number; landing: ViewportLanding | null } = { top: 0, landing: null };
   private paging: PagingPosition | null = null;
+  private pendingTouchPrepend: PendingTouchPrepend | null = null;
+  private touchPrependFrame: number | null = null;
+  private touchActive = false;
+  private sawTouch = false;
   private touchY: number | null = null;
   private viewportWidth: number | null = null;
 
@@ -85,6 +101,9 @@ export class ChatViewport {
     scroller.addEventListener("scrollend", this.onScrollEnd, { passive: true, capture: true });
     for (const type of READING_INTENTS)
       scroller.addEventListener(type, this.onIntent, { passive: true, capture: true });
+    const ownerWindow = scroller.ownerDocument.defaultView;
+    ownerWindow?.addEventListener("touchend", this.onWindowTouchEnd, { passive: true });
+    ownerWindow?.addEventListener("touchcancel", this.onWindowTouchEnd, { passive: true });
     if (typeof ResizeObserver !== "undefined") {
       this.observer = new ResizeObserver(() => {
         if (this.elements !== elements) return;
@@ -107,11 +126,16 @@ export class ChatViewport {
     this.elements?.scroller.removeEventListener("scrollend", this.onScrollEnd, true);
     for (const type of READING_INTENTS)
       this.elements?.scroller.removeEventListener(type, this.onIntent, true);
+    const ownerWindow = this.elements?.scroller.ownerDocument.defaultView;
+    ownerWindow?.removeEventListener("touchend", this.onWindowTouchEnd);
+    ownerWindow?.removeEventListener("touchcancel", this.onWindowTouchEnd);
     this.observer?.disconnect();
     this.observer = null;
     this.elements = null;
     this.events = null;
     this.turns = [];
+    this.touchActive = false;
+    this.sawTouch = false;
     this.touchY = null;
     this.viewportWidth = null;
     this.observation = { top: 0, landing: null };
@@ -396,7 +420,7 @@ export class ChatViewport {
     const row = this.elements?.list.querySelector<HTMLElement>(
       "[data-chat-paging-anchor]:not(:empty:not([data-chat-virtualized])):not([hidden]):not([hidden] *)",
     );
-    if (row != null) this.retain(row);
+    if (row != null) this.retain(row, undefined, undefined, true);
   }
 
   /**
@@ -408,13 +432,21 @@ export class ChatViewport {
     if (position === null) return;
     const row = this.anchor(position.anchorKey);
     if (row === null) return;
-    this.retain(row, position);
+    this.retain(row, position, undefined, false);
+  }
+
+  /** Mark the in-flight older-history request settled while keeping the anchor for post-commit growth. */
+  settleInFlightPrepend(): void {
+    if (this.paging !== null && this.paging.inFlightPrepend) {
+      this.paging = { ...this.paging, inFlightPrepend: false };
+    }
   }
 
   private retain(
     row: HTMLElement,
     position?: ChatScrollPosition,
     groupTop?: number,
+    inFlightPrepend = this.paging?.inFlightPrepend ?? false,
   ): PagingPosition | null {
     const elements = this.elements;
     const key = row.dataset.chatAnchorKey;
@@ -431,6 +463,7 @@ export class ChatViewport {
     this.paging = {
       row,
       group,
+      inFlightPrepend,
       position: position ?? {
         anchorKey: key,
         anchorTop: top - elements.scroller.getBoundingClientRect().top,
@@ -446,6 +479,124 @@ export class ChatViewport {
     const group = this.paging?.group;
     if (group != null) this.observer?.unobserve(group.content);
     this.paging = null;
+    this.clearPendingTouchPrepend();
+  }
+
+  private clearPendingTouchPrepend(): void {
+    this.pendingTouchPrepend = null;
+    if (this.touchPrependFrame !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.touchPrependFrame);
+    }
+    this.touchPrependFrame = null;
+  }
+
+  private writeScrollTop(scroller: HTMLElement, top: number, breakTouchMomentum: boolean): void {
+    if (breakTouchMomentum && this.sawTouch && !this.touchActive) {
+      // Cancel active iOS Safari UIScrollView momentum/rubber-band so the native
+      // compositor does not overwrite prepend compensation back toward 0.
+      const prevOverflowY = scroller.style.overflowY;
+      scroller.style.overflowY = "hidden";
+      scroller.scrollTop = top;
+      void scroller.scrollTop;
+      scroller.style.overflowY = prevOverflowY;
+      scroller.scrollTop = top;
+      return;
+    }
+    scroller.scrollTop = top;
+  }
+
+  private isTouchPrependSnapBack(
+    pending: PendingTouchPrepend,
+    metrics: ViewportMetrics,
+    rowTop: number,
+  ): boolean {
+    const minDrop = Math.max(200, pending.prependedDelta * 0.5);
+    // A true iOS UIScrollView compositor snap-back returns scrollTop right back
+    // near the pre-prepend top edge while pushing the anchor row down by the
+    // prepended height — unlike a normal user upward flick from mid-batch.
+    const snappedNearPrePrependTop = metrics.top <= Math.max(60, pending.prePrependTop + 60);
+    return (
+      snappedNearPrePrependTop &&
+      metrics.top < pending.appliedTop - minDrop &&
+      rowTop - pending.targetAnchorTop > minDrop
+    );
+  }
+
+  private armPendingTouchPrepend(
+    row: HTMLElement,
+    anchorKey: string,
+    targetAnchorTop: number,
+    prePrependTop: number,
+    appliedTop: number,
+    prependedDelta: number,
+    deferredUntilTouchEnd: boolean,
+  ): void {
+    this.clearPendingTouchPrepend();
+    this.pendingTouchPrepend = {
+      row,
+      anchorKey,
+      targetAnchorTop,
+      prePrependTop,
+      appliedTop,
+      prependedDelta,
+      deferredUntilTouchEnd,
+      // Deferred touch-hold waits for touchend regardless of hold length;
+      // post-momentum snap-back only occurs within the first 1-2 compositor frames.
+      expiresAt: deferredUntilTouchEnd ? Number.POSITIVE_INFINITY : Date.now() + 140,
+    };
+    if (!deferredUntilTouchEnd && typeof requestAnimationFrame === "function") {
+      this.touchPrependFrame = requestAnimationFrame(() => {
+        this.touchPrependFrame = null;
+        this.recoverPendingTouchPrepend(true);
+      });
+    }
+  }
+
+  private recoverPendingTouchPrepend(allowBreakMomentum: boolean): boolean {
+    const pending = this.pendingTouchPrepend;
+    const elements = this.elements;
+    if (pending === null || elements === null) return false;
+    if (Date.now() > pending.expiresAt || !elements.list.contains(pending.row)) {
+      this.clearPendingTouchPrepend();
+      return false;
+    }
+    const metrics = this.metrics();
+    if (metrics === null) return false;
+    const rowTop =
+      pending.row.getBoundingClientRect().top - elements.scroller.getBoundingClientRect().top;
+    if (!this.isTouchPrependSnapBack(pending, metrics, rowTop)) {
+      if (!this.touchActive) this.clearPendingTouchPrepend();
+      return false;
+    }
+    if (this.touchActive) {
+      // Finger is still held on glass (e.g. top rubber-band pull); defer until
+      // touchend while suppressing the bogus snap-back from corrupting paging.
+      return true;
+    }
+    const target = Math.max(
+      0,
+      Math.min(metrics.floor, metrics.top + (rowTop - pending.targetAnchorTop)),
+    );
+    this.writeScrollTop(elements.scroller, target, allowBreakMomentum);
+    const actual = elements.scroller.scrollTop;
+    const landing: ViewportLanding = {
+      metrics: { ...metrics, top: actual },
+      turn: null,
+      position: {
+        anchorKey: pending.anchorKey,
+        anchorTop: rowTop - (actual - metrics.top),
+        scrollTop: actual,
+      },
+    };
+    this.observation = { top: actual, landing };
+    if (this.paging !== null && this.paging.row === pending.row) {
+      this.paging = {
+        ...this.paging,
+        position: landing.position ?? this.paging.position,
+      };
+    }
+    this.clearPendingTouchPrepend();
+    return true;
   }
 
   /**
@@ -493,7 +644,10 @@ export class ChatViewport {
    * shifted `scrollTop`, compensate by the exact document-space prepend delta instead of aborting.
    * @returns the actual landing, or null when no visible retained row remains or the reader moved.
    */
-  preserve(allowDisplacedPrepend = false): ViewportLanding | null {
+  preserve(
+    allowDisplacedPrepend = false,
+    isHistoryPrepend = allowDisplacedPrepend,
+  ): ViewportLanding | null {
     let paging = this.paging;
     const elements = this.elements;
     if (paging === null || elements === null) return null;
@@ -546,16 +700,41 @@ export class ChatViewport {
       displacedPrependDelta !== null
         ? metrics.top + displacedPrependDelta
         : metrics.top + top - position.anchorTop;
-    const landing = this.write(target, metrics, null, { key: position.anchorKey, top });
+    const clampedTarget = Math.max(0, Math.min(metrics.floor, target));
+    const prependShift = clampedTarget - metrics.top;
+    // Only break iOS momentum on an actual history prepend near the top/rubber-band
+    // edge, so normal mid-batch gliding and later ResizeObserver ticks stay silky smooth.
+    const shouldBreakTopMomentum = isHistoryPrepend && prependShift > 0.5 && metrics.top <= 40;
+    const landing = this.write(
+      target,
+      metrics,
+      null,
+      { key: position.anchorKey, top },
+      shouldBreakTopMomentum,
+    );
     if (landing !== null && this.paging === paging) {
+      const nextAnchorTop = landing.position?.anchorTop ?? position.anchorTop;
       this.paging = {
         ...paging,
         position: {
           ...position,
-          anchorTop: landing.position?.anchorTop ?? position.anchorTop,
+          anchorTop: nextAnchorTop,
           scrollTop: landing.metrics.top,
         },
       };
+      if (isHistoryPrepend && this.sawTouch && prependShift >= 200) {
+        const expectedAnchorTop = top - prependShift;
+        const ignoredDuringTouch = this.touchActive && landing.metrics.top < clampedTarget - 100;
+        this.armPendingTouchPrepend(
+          row,
+          position.anchorKey,
+          expectedAnchorTop,
+          Math.max(0, metrics.top),
+          clampedTarget,
+          prependShift,
+          ignoredDuringTouch,
+        );
+      }
     }
     return landing;
   }
@@ -566,6 +745,7 @@ export class ChatViewport {
    * @returns the actual floor landing, or null while detached.
    */
   scrollToBottom(follow: ScrollFollow): ViewportLanding | null {
+    this.clearPendingTouchPrepend();
     const metrics = this.metrics();
     if (metrics === null || this.elements === null) return null;
     // WebKit can report a top beyond the floor during native rubber-band.
@@ -598,10 +778,11 @@ export class ChatViewport {
     metrics: ViewportMetrics,
     turn: number | null,
     anchor?: { key: string | undefined; top: number },
+    breakTouchMomentum = false,
   ): ViewportLanding | null {
     if (this.elements === null) return null;
     const top = Math.max(0, Math.min(metrics.floor, target));
-    if (top !== metrics.top) this.elements.scroller.scrollTop = top;
+    if (top !== metrics.top) this.writeScrollTop(this.elements.scroller, top, breakTouchMomentum);
     const actual = this.elements.scroller.scrollTop;
     const landing: ViewportLanding = {
       metrics: { ...metrics, top: actual },
@@ -626,15 +807,20 @@ export class ChatViewport {
       this.elements.scroller.scrollTop === this.observation.top
     )
       return;
+    if (this.pendingTouchPrepend !== null && this.recoverPendingTouchPrepend(true)) return;
     this.invalidate();
     // Reader motion stays reader-owned during paging, including touch inertia.
     // Content commits and ResizeObserver handle prepend compensation separately.
     const scroll = this.readScroll();
     if (scroll !== null) {
-      if (this.paging !== null && this.isPagingDisplaced(scroll.metrics)) {
-        if (scroll.towardStart || scroll.metrics.top <= 0.5) {
-          this.refreshPagingPosition(scroll.metrics);
-        } else {
+      if (this.paging !== null) {
+        if (this.paging.inFlightPrepend) {
+          const scrollMoved =
+            Math.abs(
+              scroll.metrics.top - Math.min(this.paging.position.scrollTop, scroll.metrics.floor),
+            ) > 0.5;
+          if (scrollMoved) this.refreshPagingPosition(scroll.metrics);
+        } else if (this.isPagingDisplaced(scroll.metrics)) {
           this.stopPreserving();
         }
       }
@@ -650,10 +836,32 @@ export class ChatViewport {
       this.events?.scrollEnd();
   };
 
+  private readonly onWindowTouchEnd = (event: Event): void => {
+    if (
+      typeof TouchEvent !== "undefined" &&
+      event instanceof TouchEvent &&
+      event.touches.length > 0
+    )
+      return;
+    if (!this.touchActive && this.pendingTouchPrepend === null) return;
+    this.touchActive = false;
+    this.touchY = null;
+    this.recoverPendingTouchPrepend(true);
+  };
+
   private readonly onIntent = (event: Event): void => {
     if (event.type === "touchend" || event.type === "touchcancel") {
-      this.touchY = null;
+      this.onWindowTouchEnd(event);
       return;
+    }
+    if (event.type === "touchstart" || event.type === "touchmove") {
+      this.sawTouch = true;
+      this.touchActive = true;
+      // Once the user starts a fresh touch or drags after a successful prepend,
+      // never mistake their new gesture for a compositor snap-back.
+      if (this.pendingTouchPrepend !== null && !this.pendingTouchPrepend.deferredUntilTouchEnd) {
+        this.clearPendingTouchPrepend();
+      }
     }
     const isWheel = event instanceof WheelEvent;
     if (event.target instanceof Element) {
@@ -715,9 +923,10 @@ export class ChatViewport {
         }
       }
     }
-    // Keep an in-flight paging anchor while the reader continues upward toward
-    // older messages; only downward or non-paging gestures release it.
-    if (this.paging !== null && !older) {
+    // Keep an in-flight older-history prepend anchor alive across touch recoil,
+    // rubber-band bounce, or upward gestures; intentional downward wheel or
+    // non-paging gestures outside an in-flight touch prepend still release it.
+    if (this.paging !== null && !older && !(this.paging.inFlightPrepend && !isWheel)) {
       this.stopPreserving();
       this.events?.interact();
     }

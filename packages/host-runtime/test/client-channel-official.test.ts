@@ -901,7 +901,15 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
         return { result: { turn: { id: "first-turn", status: "completed" } } };
       }
       if (method === "thread/read") return { result: { thread } };
-      if (method === "thread/turns/list") return { result: { data: [], nextCursor: null } };
+      if (method === "thread/turns/list")
+        return materialized
+          ? { result: { data: [], nextCursor: null } }
+          : {
+              error: {
+                code: -32600,
+                message: `thread ${thread.id} is not materialized yet; thread/turns/list is unavailable before first user message`,
+              },
+            };
       if (method === "thread/queue/list")
         return { result: { data: queued ? [{ id: "queued" }] : [] } };
       if (method === "thread/settings/update") {
@@ -931,6 +939,22 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   mode = "plan";
   notify();
   expect(await fresh).toEqual({ result: { mode: "plan" } });
+  const failedWrite = { error: { code: -32093, message: "Native outcome unknown" } };
+  settingsResponse = Promise.resolve(failedWrite);
+  expect(await select("default")).toMatchObject({ error: { message: failedWrite.error.message } });
+  expect(await channel.snapshot(thread.id, {})).toMatchObject({
+    thread: { id: thread.id },
+    turnsPage: { data: [] },
+  });
+  expect(
+    (await channel.snapshot(thread.id, {})).configuration.codexCollaborationMode,
+  ).toBeUndefined();
+  expect(await channel.request("turn/start", { threadId: thread.id, input: [] })).toMatchObject({
+    error: { code: -32078 },
+  });
+  mode = "default";
+  notify();
+  settingsResponse = undefined;
   expect(await channel.request("turn/start", { threadId: thread.id, input: [] })).toMatchObject({
     result: { turn: { status: "completed" } },
   });

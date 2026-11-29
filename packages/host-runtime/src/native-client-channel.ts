@@ -935,7 +935,13 @@ export class NativeClientChannel {
             )
           )
             nativeSendError = `${resumed.error.message}. 请先在另一端关闭此会话。`;
-          else throw new ClientChannelRequestError(resumed.error.code, resumed.error.message);
+          else if (!(
+            unconfirmed?.canRead &&
+            this.#startedThreads.has(threadId) &&
+            resumed.error.code === -32600 &&
+            resumed.error.message === `no rollout found for thread id ${threadId}`
+          ))
+            throw new ClientChannelRequestError(resumed.error.code, resumed.error.message);
         } else {
           modeRecovered =
             unconfirmed?.canRead === true &&

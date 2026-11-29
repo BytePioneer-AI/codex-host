@@ -27,6 +27,7 @@ import {
   IconCloseFillRegular,
   IconPlusOutlineRegular,
   Button,
+  focusWithoutRing,
   Modal,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -504,6 +505,7 @@ export function TabStrip({
                         label: callbacks.labels.closeAllTabs,
                         disabled: !pane.tabs.some((id) => callbacks.canCloseTab(id)),
                         onSelect: () => {
+                          focusWithoutRing(menu.anchor);
                           setMenu(undefined);
                           setCloseAll({ tab, targets: pane.tabs.map((id) => getTab(state, id)) });
                         },

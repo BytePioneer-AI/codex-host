@@ -133,7 +133,7 @@ export function resolveMoveProjectDialogState(input: {
     !workspace.pinnedSessionIds.includes(sessionId) &&
     !workspace.archivedSessionIds.includes(sessionId) &&
     source !== undefined;
-  const eligible = rowEligible && (source === null || availableProjects.length > 0);
+  const eligible = rowEligible && (source !== null || availableProjects.length > 0);
   const effectiveTarget = input.selectedTarget ?? currentProjectId;
   const targetDeleted =
     input.selectedTarget !== null &&

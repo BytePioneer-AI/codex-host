@@ -670,21 +670,42 @@ function SessionTree({
     moveSessionToProject,
     clearOtherHover: () => {
       sectionDrag.clearHover();
-      setDrag(null);
+      setDrag((current) => (current?.over ? { ...current, over: null } : current));
     },
     endOtherDrag: () => {
+      sessionDropCommitted.current = true;
       sectionDrag.end();
       setDrag(null);
     },
   });
   const nativeDragActive =
     drag !== null || workspaceDrag !== null || sectionDrag.active || projectDrag.active;
-  useNativeDragAcceptance(nativeDragActive);
+  useNativeDragAcceptance(workspaceDrag !== null || drag !== null);
   useCancelRowDrag(drag !== null || sectionDrag.active || projectDrag.active, () => {
-    sectionDrag.end();
+    sessionDropCommitted.current = true;
     projectDrag.end();
     setDrag(null);
   });
+  const sectionInteraction = sectionDrag.interaction;
+  const sectionDropInteraction = sectionInteraction && {
+    ...sectionInteraction,
+    hoverSectionEnd: (sectionId: string) => {
+      projectDrag.clearHover();
+      sectionInteraction.hoverSectionEnd(sectionId);
+    },
+    hoverSectionRow: (...args: Parameters<typeof sectionInteraction.hoverSectionRow>) => {
+      projectDrag.clearHover();
+      sectionInteraction.hoverSectionRow(...args);
+    },
+    dropSectionEnd: (...args: Parameters<typeof sectionInteraction.dropSectionEnd>) => {
+      projectDrag.end();
+      sectionInteraction.dropSectionEnd(...args);
+    },
+    dropSectionRow: (...args: Parameters<typeof sectionInteraction.dropSectionRow>) => {
+      projectDrag.end();
+      sectionInteraction.dropSectionRow(...args);
+    },
+  };
   const currentGroup =
     current === undefined || !workspaceReady
       ? undefined
@@ -1170,6 +1191,7 @@ function SessionTree({
                     const over = localReorderGapTarget(event, drag.pinned);
                     if (over === null) return;
                     sectionDrag.clearHover();
+                    projectDrag.clearHover();
                     if (drag.over?.id !== over.id || drag.over.half !== over.half)
                       setDrag({ ...drag, over });
                     event.preventDefault();
@@ -1187,6 +1209,7 @@ function SessionTree({
                     event.preventDefault();
                     event.stopPropagation();
                     sectionDrag.end();
+                    projectDrag.end();
                     commitSessionDrag(drag, over);
                   }
                 : undefined
@@ -1225,9 +1248,9 @@ function SessionTree({
                             pinned: node.pinned,
                             over: null,
                           });
-                          if (canSectionDragRow) sectionDrag.startFromUnsectioned(node.id);
-                          else sectionDrag.end();
                         }
+                        if (canSectionDragRow) sectionDrag.startFromUnsectioned(node.id);
+                        else sectionDrag.end();
                         if (projectEnabled)
                           projectDrag.start(node.id, workspaceId ?? null, element);
                       },
@@ -1481,7 +1504,7 @@ function SessionTree({
           groupRows={sectionGroupRows}
           projectSectionDrop={projectSectionDrop}
           manageThreadSection={manageThreadSection}
-          sectionDrag={sectionDrag.interaction}
+          sectionDrag={sectionDropInteraction}
           currentId={current}
           showHost={!singleRemoteHostScoped}
           onOpen={open}

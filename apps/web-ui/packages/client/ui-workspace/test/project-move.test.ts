@@ -63,6 +63,15 @@ describe("move-to-project menu and dialog", () => {
     );
   });
 
+  it("hides the move action for a confirmed projectless Thread with no projects", () => {
+    const projectless = state(
+      { selectedTarget: null },
+      { localProjects: [], projectlessSessionIds: [sessionId] },
+    );
+    assert.equal(projectless.rowEligible, true);
+    assert.equal(projectless.eligible, false);
+  });
+
   it("requires an explicit projectless assignment or a single unambiguous owner", () => {
     assert.equal(state({}, { localProjects: [beta] }).eligible, false);
     assert.equal(state({}, { localProjects: [beta] }).rowEligible, false);

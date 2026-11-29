@@ -12,6 +12,11 @@ const DEFAULT_STATE_PATH = path.resolve(".codexhost/loop/state.json");
 
 const SKIP_LABELS = new Set(["暂缓", "on-hold", "automation:ignore"]);
 const MAINTAINER_LOGINS = new Set(["iruriQ", "BytePioneer-AI"]);
+const REGULAR_CONTRIBUTOR_MERGED_THRESHOLD = 5;
+const FEATURE_ONLY_LABELS = new Set(["enhancement", "类型:功能请求", "haha😆"]);
+const BUG_OR_INFO_LABELS = new Set(["bug", "类型:缺陷反馈", "awaiting-author", "needs-info"]);
+const STACKED_DEPENDENCY_PATTERN =
+  /(?:stacked\s+on(?:\s+[^.#\n]{0,40})?|depends\s+on|blocked\s+by|based\s+on|built\s+on|on\s+top\s+of|前置\s*PR[:：\s]*|依赖[:：\s]*|叠在[:：\s]*)\s*#(\d+)/i;
 
 const RUST_PATH_PATTERN = /\.rs$|^Cargo\.(toml|lock)$|^crates\/|^apps\/desktop-shell\/src-tauri\//;
 const INTERNAL_COMMIT_SCOPE_PATTERN = /^(automation|ci|release|repo-loop|docs|tests?|skills?)$/i;
@@ -52,6 +57,7 @@ function parseArgs(argv) {
     statePath: DEFAULT_STATE_PATH,
     exitCode: false,
     includeIssues: true,
+    pending: false,
     markPr: null,
     markIssue: null,
     sha: null,
@@ -67,6 +73,8 @@ function parseArgs(argv) {
       args.exitCode = true;
     } else if (token === "--no-issues") {
       args.includeIssues = false;
+    } else if (token === "--pending") {
+      args.pending = true;
     } else if (token === "--round-inc") {
       args.roundInc = true;
     } else if (token === "--cooldown-minutes") {
@@ -103,6 +111,7 @@ function parseArgs(argv) {
 function printUsage() {
   console.log(`Usage:
   node tools/repo-loop-preflight.mjs [--cooldown-minutes 10] [--stale-days 7] [--release-threshold 6] [--no-issues] [--exit-code]
+  node tools/repo-loop-preflight.mjs --pending [--state-path <path>]
   node tools/repo-loop-preflight.mjs --mark-pr <num> --sha <oid> --status <status> [--round-inc] [--note <text>]
   node tools/repo-loop-preflight.mjs --mark-issue <num> --updated-at <iso> --status <status> [--note <text>]`);
 }
@@ -139,6 +148,127 @@ function runGhJson(ghArgs) {
     stdio: ["ignore", "pipe", "pipe"],
   });
   return JSON.parse(stdout || "[]");
+}
+
+function fetchOpenIssuesWithLastComment(limit = 100) {
+  const query = `
+    query($owner: String!, $name: String!, $limit: Int!) {
+      repository(owner: $owner, name: $name) {
+        issues(states: OPEN, first: $limit, orderBy: { field: UPDATED_AT, direction: DESC }) {
+          nodes {
+            number
+            title
+            url
+            updatedAt
+            createdAt
+            author { login }
+            labels(first: 20) { nodes { name } }
+            comments(last: 1) {
+              nodes {
+                author { login }
+                createdAt
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
+  const response = runGhJson([
+    "api",
+    "graphql",
+    "-F",
+    "owner={owner}",
+    "-F",
+    "name={repo}",
+    "-F",
+    `limit=${limit}`,
+    "-f",
+    `query=${query}`,
+  ]);
+  const nodes = response?.data?.repository?.issues?.nodes ?? [];
+  return nodes.map((issue) => ({
+    number: issue.number,
+    title: issue.title,
+    url: issue.url,
+    updatedAt: issue.updatedAt,
+    createdAt: issue.createdAt,
+    author: issue.author ?? null,
+    labels: issue.labels?.nodes ?? [],
+    lastComment: issue.comments?.nodes?.[0] ?? null,
+  }));
+}
+
+function collectPendingUserDecisions(state, openPrs, openIssues) {
+  const pendingStatuses = new Set(["awaiting-user", "escalated"]);
+  const pendingPrs = [];
+  for (const pr of openPrs) {
+    const entry = state.prs[String(pr.number)];
+    if (!entry || !pendingStatuses.has(entry.status)) continue;
+    pendingPrs.push({
+      number: pr.number,
+      title: pr.title,
+      author: pr.author?.login ?? "unknown",
+      status: entry.status,
+      additions: pr.additions ?? 0,
+      deletions: pr.deletions ?? 0,
+      headSha: pr.headRefOid,
+      reviewedSha: entry.reviewedSha ?? null,
+      hasNewCommits: Boolean(entry.reviewedSha && entry.reviewedSha !== pr.headRefOid),
+      lastCheckedAt: entry.lastCheckedAt ?? null,
+      note: entry.note ?? "",
+      url: pr.url ?? null,
+    });
+  }
+
+  const pendingIssues = [];
+  for (const issue of openIssues) {
+    const entry = state.issues[String(issue.number)];
+    if (!entry || !pendingStatuses.has(entry.status)) continue;
+    pendingIssues.push({
+      number: issue.number,
+      title: issue.title,
+      author: issue.author?.login ?? "unknown",
+      status: entry.status,
+      updatedAt: issue.updatedAt,
+      lastCheckedAt: entry.lastCheckedAt ?? null,
+      note: entry.note ?? "",
+      url: issue.url ?? null,
+    });
+  }
+
+  return { pendingPrs, pendingIssues };
+}
+
+function handlePending(args) {
+  const state = loadState(args.statePath);
+  const openPrs = runGhJson([
+    "pr",
+    "list",
+    "--state",
+    "open",
+    "--limit",
+    "50",
+    "--json",
+    "number,title,author,url,headRefOid,additions,deletions",
+  ]);
+  const openIssues = fetchOpenIssuesWithLastComment(100);
+  const { pendingPrs, pendingIssues } = collectPendingUserDecisions(state, openPrs, openIssues);
+  console.log(
+    JSON.stringify(
+      {
+        checkedAt: new Date().toISOString(),
+        summary: {
+          pendingPrCount: pendingPrs.length,
+          pendingIssueCount: pendingIssues.length,
+        },
+        pendingPrs,
+        pendingIssues,
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 function runGit(gitArgs) {
@@ -249,7 +379,49 @@ function computeStaleDays(nowMs, updatedAtIso, lastCheckedAtIso) {
   return Math.max(0, Math.floor((nowMs - latestTouchMs) / MS_PER_DAY));
 }
 
-function classifyPr(pr, previousEntry, nowMs, cooldownMinutes, staleDaysThreshold) {
+function getAuthorMergedPrCount(authorLogin, cache) {
+  if (!authorLogin || authorLogin === "unknown") return 0;
+  if (cache.has(authorLogin)) return cache.get(authorLogin);
+  try {
+    const merged = runGhJson([
+      "pr",
+      "list",
+      "--state",
+      "merged",
+      "--author",
+      authorLogin,
+      "--limit",
+      String(REGULAR_CONTRIBUTOR_MERGED_THRESHOLD),
+      "--json",
+      "number",
+    ]);
+    const count = Array.isArray(merged) ? merged.length : 0;
+    cache.set(authorLogin, count);
+    return count;
+  } catch {
+    cache.set(authorLogin, 0);
+    return 0;
+  }
+}
+
+function findOpenDependencyPr(pr, openPrNumbers, openHeadRefToNumber) {
+  const baseRef = pr.baseRefName ?? "";
+  if (baseRef && baseRef !== "main" && openHeadRefToNumber.has(baseRef)) {
+    const basePr = openHeadRefToNumber.get(baseRef);
+    if (basePr !== pr.number) return basePr;
+  }
+  const body = pr.body ?? "";
+  const match = body.match(STACKED_DEPENDENCY_PATTERN);
+  if (match) {
+    const depNumber = Number(match[1]);
+    if (Number.isInteger(depNumber) && depNumber !== pr.number && openPrNumbers.has(depNumber)) {
+      return depNumber;
+    }
+  }
+  return null;
+}
+
+function classifyPr(pr, previousEntry, nowMs, cooldownMinutes, staleDaysThreshold, context) {
   const labels = (pr.labels ?? []).map((l) => l.name);
   const skipLabel = labels.find((name) => SKIP_LABELS.has(name));
   if (pr.isDraft) {
@@ -257,6 +429,11 @@ function classifyPr(pr, previousEntry, nowMs, cooldownMinutes, staleDaysThreshol
   }
   if (skipLabel) {
     return { actionable: false, reason: `label:${skipLabel}` };
+  }
+
+  const blockedByPr = findOpenDependencyPr(pr, context.openPrNumbers, context.openHeadRefToNumber);
+  if (blockedByPr !== null) {
+    return { actionable: false, reason: `stacked-on:#${blockedByPr}` };
   }
 
   const headSha = pr.headRefOid;
@@ -326,12 +503,23 @@ function classifyPr(pr, previousEntry, nowMs, cooldownMinutes, staleDaysThreshol
 
   const authorLogin = pr.author?.login ?? "unknown";
   const isMaintainer = MAINTAINER_LOGINS.has(authorLogin);
+  const authorMergedPrCount = isMaintainer
+    ? REGULAR_CONTRIBUTOR_MERGED_THRESHOLD
+    : getAuthorMergedPrCount(authorLogin, context.mergedPrCountCache);
+  const isFirstTimeContributor = !isMaintainer && authorMergedPrCount === 0;
+  const isRegularContributor =
+    !isMaintainer && authorMergedPrCount >= REGULAR_CONTRIBUTOR_MERGED_THRESHOLD;
   const totalChanges = (pr.additions ?? 0) + (pr.deletions ?? 0);
 
   let tier = "L1";
-  if (highRiskPaths.length > 0 || !isMaintainer || prodFiles.length > 10) {
+  if (
+    highRiskPaths.length > 0 ||
+    prodFiles.length > 10 ||
+    isFirstTimeContributor ||
+    (!isMaintainer && !isRegularContributor && (totalChanges > 150 || prodFiles.length > 5))
+  ) {
     tier = "L3";
-  } else if (hasUi || totalChanges > 150 || prodFiles.length > 5) {
+  } else if (!isMaintainer || hasUi || totalChanges > 150 || prodFiles.length > 5) {
     tier = "L2";
   }
 
@@ -352,6 +540,8 @@ function classifyPr(pr, previousEntry, nowMs, cooldownMinutes, staleDaysThreshol
       title: pr.title,
       author: authorLogin,
       isMaintainer,
+      authorMergedPrCount,
+      isFirstTimeContributor,
       headRefName: pr.headRefName,
       headSha,
       previousSha: previousEntry?.reviewedSha ?? null,
@@ -439,15 +629,30 @@ function runPreflight(args) {
     "--limit",
     "50",
     "--json",
-    "number,title,author,isDraft,labels,updatedAt,headRefName,headRefOid,additions,deletions,changedFiles",
+    "number,title,author,url,isDraft,labels,updatedAt,headRefName,baseRefName,headRefOid,additions,deletions,changedFiles,body",
   ]);
+
+  const prContext = {
+    openPrNumbers: new Set(openPrs.map((p) => p.number)),
+    openHeadRefToNumber: new Map(
+      openPrs.filter((p) => p.headRefName).map((p) => [p.headRefName, p.number]),
+    ),
+    mergedPrCountCache: new Map(),
+  };
 
   const actionablePrs = [];
   const skippedPrs = [];
 
   for (const pr of openPrs) {
     const previousEntry = state.prs[String(pr.number)];
-    const result = classifyPr(pr, previousEntry, nowMs, args.cooldownMinutes, args.staleDays);
+    const result = classifyPr(
+      pr,
+      previousEntry,
+      nowMs,
+      args.cooldownMinutes,
+      args.staleDays,
+      prContext,
+    );
     if (result.actionable) {
       actionablePrs.push(result.item);
     } else {
@@ -468,27 +673,65 @@ function runPreflight(args) {
   });
 
   const actionableIssues = [];
+  const skippedIssues = [];
+  let openIssues = [];
   if (args.includeIssues) {
-    const openIssues = runGhJson([
-      "issue",
-      "list",
-      "--state",
-      "open",
-      "--limit",
-      "100",
-      "--json",
-      "number,title,author,labels,updatedAt,createdAt",
-    ]);
+    openIssues = fetchOpenIssuesWithLastComment(100);
 
     for (const issue of openIssues) {
       const labels = (issue.labels ?? []).map((l) => l.name);
-      if (labels.some((name) => SKIP_LABELS.has(name))) continue;
+      const skipLabel = labels.find((name) => SKIP_LABELS.has(name));
+      if (skipLabel) {
+        skippedIssues.push({
+          number: issue.number,
+          title: issue.title,
+          reason: `label:${skipLabel}`,
+        });
+        continue;
+      }
       const previous = state.issues[String(issue.number)];
       const staleDays = computeStaleDays(nowMs, issue.updatedAt, previous?.lastCheckedAt);
-      const isStale = Boolean(
-        previous?.updatedAt === issue.updatedAt && staleDays >= args.staleDays,
+      const unchanged = previous?.updatedAt === issue.updatedAt;
+      if (unchanged && staleDays < args.staleDays) {
+        skippedIssues.push({
+          number: issue.number,
+          title: issue.title,
+          reason: `unchanged:${previous.status ?? "triaged"}`,
+        });
+        continue;
+      }
+
+      const lastComment = issue.lastComment ?? null;
+      const lastCommentAuthor = lastComment?.author?.login ?? "";
+      const maintainerIsLastResponder = Boolean(
+        lastComment && MAINTAINER_LOGINS.has(lastCommentAuthor),
       );
-      if (previous?.updatedAt === issue.updatedAt && !isStale) continue;
+      const isFeatureOnly =
+        labels.some((name) => FEATURE_ONLY_LABELS.has(name)) &&
+        !labels.some((name) => BUG_OR_INFO_LABELS.has(name));
+
+      let staleReason = unchanged ? "unchanged-stale" : null;
+      if (maintainerIsLastResponder) {
+        if (isFeatureOnly) {
+          skippedIssues.push({
+            number: issue.number,
+            title: issue.title,
+            reason: "maintainer-last-replied:enhancement",
+          });
+          continue;
+        }
+        if (staleDays < args.staleDays) {
+          skippedIssues.push({
+            number: issue.number,
+            title: issue.title,
+            reason: "maintainer-last-replied",
+          });
+          continue;
+        }
+        staleReason = "maintainer-last-replied-stale";
+      }
+
+      const isStale = Boolean(staleReason);
       actionableIssues.push({
         number: issue.number,
         title: issue.title,
@@ -498,11 +741,18 @@ function runPreflight(args) {
         previousStatus: previous?.status ?? null,
         isStale,
         staleDays: isStale ? staleDays : 0,
+        staleReason,
       });
     }
+
+    actionableIssues.sort((a, b) => {
+      if (a.isStale !== b.isStale) return a.isStale ? 1 : -1;
+      return Date.parse(b.updatedAt ?? "") - Date.parse(a.updatedAt ?? "");
+    });
   }
 
   const releaseReminder = computeReleaseReminder(args.releaseThreshold);
+  const { pendingPrs, pendingIssues } = collectPendingUserDecisions(state, openPrs, openIssues);
   const hasWork = actionablePrs.length > 0 || actionableIssues.length > 0;
   const output = {
     checkedAt: new Date(nowMs).toISOString(),
@@ -514,10 +764,14 @@ function runPreflight(args) {
       actionablePrCount: actionablePrs.length,
       skippedPrCount: skippedPrs.length,
       actionableIssueCount: actionableIssues.length,
+      skippedIssueCount: skippedIssues.length,
+      pendingUserPrCount: pendingPrs.length,
+      pendingUserIssueCount: pendingIssues.length,
     },
     actionablePrs,
     skippedPrs,
     actionableIssues,
+    skippedIssues,
   };
 
   console.log(JSON.stringify(output, null, 2));
@@ -529,7 +783,9 @@ function runPreflight(args) {
 
 try {
   const args = parseArgs(process.argv.slice(2));
-  if (args.markPr) {
+  if (args.pending) {
+    handlePending(args);
+  } else if (args.markPr) {
     handleMarkPr(args);
   } else if (args.markIssue) {
     handleMarkIssue(args);

@@ -1323,10 +1323,18 @@ export class ChSessions {
     }
   }
   private async draftSummary(draft: Draft, includeControls = true) {
-    // Catalog rows need only saved draft metadata; controls load when the draft is opened.
-    const inspection = includeControls
-      ? await this.catalog.inspect(draft.selection.provider, draft.cwd)
-      : undefined;
+    // Finish asynchronous reads before constructing a coherent draft snapshot.
+    let controls;
+    do {
+      const provider = draft.selection.provider;
+      const [inspection, supportsPlan, name] = await Promise.all([
+        includeControls ? this.catalog.inspect(provider, draft.cwd) : undefined,
+        includeControls ? this.supportsCodexPlanMode() : false,
+        this.catalog.name(provider),
+      ]);
+      controls = { provider, inspection, supportsPlan, name };
+    } while (controls.provider !== draft.selection.provider);
+    const { inspection, supportsPlan, name } = controls;
     return {
       sessionId: draft.id,
       cwd: draft.cwd,
@@ -1349,14 +1357,14 @@ export class ChSessions {
                   : {}),
                 modelSelection: { lastUsed: null, next: draft.selection },
                 codexPlanMode:
-                  draft.selection.provider === "codex" && (await this.supportsCodexPlanMode())
+                  draft.selection.provider === "codex" && supportsPlan
                     ? draft.codexPlanMode === true
                     : null,
               }
             : {}),
           harnessIdentity: {
             id: draft.selection.provider,
-            name: await this.catalog.name(draft.selection.provider),
+            name,
           },
           ...(inspection
             ? {
@@ -2946,7 +2954,14 @@ export class ChSessions {
               "session/plan-unavailable",
               "This Codex version does not support plan mode.",
             );
-          if (unboundDraft.creating || unboundDraft.selection.provider !== "codex")
+          if (
+            this.drafts.get(id) !== unboundDraft ||
+            this.closed ||
+            !this.hostOnline ||
+            unboundDraft.creating ||
+            unboundDraft.canonicalId ||
+            unboundDraft.selection.provider !== "codex"
+          )
             throw new RpcError("session/busy", "Draft selection changed.");
           const active = action === undefined ? !unboundDraft.codexPlanMode : action === "on";
           unboundDraft.codexPlanMode = active;

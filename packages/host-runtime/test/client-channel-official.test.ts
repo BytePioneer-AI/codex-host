@@ -966,7 +966,7 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   mode = "plan";
   effort = "low";
   notify();
-  await Promise.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
   expect(settled).toBe(false);
   effort = "high";
   notify();
@@ -985,3 +985,41 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   notify();
   expect(await exiting).toEqual({ result: { mode: "default" } });
 });
+
+it.each(["turn/start", "thread/queue/add", "thread/queue/start"])(
+  "rejects mode changes while %s is awaiting native resume",
+  async (method) => {
+    let release!: () => void;
+    let resumed!: () => void;
+    const waiting = new Promise<void>((resolve) => (resumed = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const channel = new NativeClientChannel({
+      events: new ClientChannelEvents(),
+      respond: async () => {},
+      async request(name) {
+        if (name === "thread/resume") {
+          resumed();
+          await gate;
+          return { result: { thread: { id: "sending" } } };
+        }
+        if (name === method) return { result: {} };
+        return { error: { code: -32601, message: `Unexpected ${name}` } };
+      },
+    });
+    const sending = channel.request(method, { threadId: "sending", input: [] });
+    await waiting;
+    const select = () =>
+      channel.request("codexhost/thread/collaboration-mode/select", {
+        threadId: "sending",
+        mode: "plan",
+      });
+    expect(await select()).toMatchObject({
+      error: { message: expect.stringContaining("sending") },
+    });
+    release();
+    expect(await sending).toEqual({ result: {} });
+    expect(await select()).not.toMatchObject({
+      error: { message: expect.stringContaining("sending") },
+    });
+  },
+);

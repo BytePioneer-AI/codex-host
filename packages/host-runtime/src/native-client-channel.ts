@@ -413,6 +413,7 @@ export class NativeClientChannel {
   readonly #collaborationModes = new Map<string, "plan" | "default">();
   readonly #settingsListeners = new Set<(value: JsonValue) => void>();
   readonly #changingMode = new Set<string>();
+  readonly #sending = new Map<string, number>();
   readonly #items = new NativeClientItems();
   readonly #asyncQuestions: NativeAsyncQuestions;
   readonly #ownsAsyncQuestions: boolean;
@@ -587,6 +588,48 @@ export class NativeClientChannel {
   }
 
   async #request(method: string, params: JsonObject): Promise<NativeClientReply> {
+    const threadId = threadIdFromParams(params);
+    if (method === "codexhost/thread/collaboration-mode/select") {
+      if (!threadId || (params.mode !== "plan" && params.mode !== "default"))
+        return { error: { code: -32602, message: "A Thread and a valid Codex mode are required" } };
+      if (this.#changingMode.has(threadId))
+        return { error: { code: -32078, message: "Codex is already changing plan mode" } };
+      if (this.#sending.has(threadId))
+        return {
+          error: {
+            code: -32078,
+            message: "Wait for Codex to finish sending before changing plan mode",
+          },
+        };
+      this.#changingMode.add(threadId);
+      try {
+        return await this.#selectCollaborationMode(threadId, params.mode);
+      } finally {
+        this.#changingMode.delete(threadId);
+      }
+    }
+    const sending =
+      threadId &&
+      (method === "turn/start" ||
+        method === "thread/queue/add" ||
+        method === "thread/queue/start" ||
+        method === "codexhost/thread/queue/send-now");
+    if (!sending) return this.#dispatchRequest(method, params);
+    if (this.#changingMode.has(threadId))
+      return {
+        error: { code: -32078, message: "Wait for Codex to confirm plan mode before sending" },
+      };
+    this.#sending.set(threadId, (this.#sending.get(threadId) ?? 0) + 1);
+    try {
+      return await this.#dispatchRequest(method, params);
+    } finally {
+      const remaining = (this.#sending.get(threadId) ?? 1) - 1;
+      if (remaining) this.#sending.set(threadId, remaining);
+      else this.#sending.delete(threadId);
+    }
+  }
+
+  async #dispatchRequest(method: string, params: JsonObject): Promise<NativeClientReply> {
     const generation = this.#generationToken;
     const stale = (): NativeClientReply => ({
       error: {
@@ -616,33 +659,13 @@ export class NativeClientChannel {
         if (writing) this.#goalWrites.delete(threadId);
       }
     }
-    if (method === "codexhost/thread/collaboration-mode/select") {
-      if (!threadId || (params.mode !== "plan" && params.mode !== "default"))
-        return { error: { code: -32602, message: "A Thread and a valid Codex mode are required" } };
-      if (this.#changingMode.has(threadId))
-        return { error: { code: -32078, message: "Codex is already changing plan mode" } };
-      this.#changingMode.add(threadId);
-      try {
-        return await this.#selectCollaborationMode(threadId, params.mode);
-      } finally {
-        this.#changingMode.delete(threadId);
-      }
-    }
-    if (
-      threadId &&
-      this.#changingMode.has(threadId) &&
-      (method === "turn/start" || method === "thread/queue/add" || method === "thread/queue/start")
-    )
-      return {
-        error: { code: -32078, message: "Wait for Codex to confirm plan mode before sending" },
-      };
     if (method === "codexhost/thread/queue/send-now") {
       if (!threadId || typeof params.itemId !== "string" || !params.itemId)
         return { error: { code: -32602, message: "threadId and itemId are required" } };
       return sendNativeQueuedMessage(
         (method, params) =>
           generation === this.#generationToken
-            ? this.#request(method, params)
+            ? this.#dispatchRequest(method, params)
             : Promise.resolve(stale()),
         threadId,
         params.itemId,
@@ -674,7 +697,7 @@ export class NativeClientChannel {
       return submitNativeQueuedInput(
         (method, params) =>
           generation === this.#generationToken
-            ? this.#request(method, params)
+            ? this.#dispatchRequest(method, params)
             : Promise.resolve(stale()),
         params,
       );

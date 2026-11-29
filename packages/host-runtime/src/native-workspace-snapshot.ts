@@ -226,17 +226,17 @@ export async function readExternalWorkspaceSnapshot(
     }
   }
   for (const thread of threads) {
-    if (thread.noProject === true) {
-      assignments.delete(thread.hostThreadId);
-      verified?.set(thread.hostThreadId, null);
-      projectless.add(thread.hostThreadId);
-    } else if (thread.projectId !== undefined) {
+    if (thread.projectId !== undefined) {
       const guiId = guiByNative.get(thread.projectId);
       if (guiId !== undefined) {
         assignments.set(thread.hostThreadId, guiId);
         verified?.set(thread.hostThreadId, guiId);
       } else assignments.delete(thread.hostThreadId);
       projectless.delete(thread.hostThreadId);
+    } else if (thread.noProject === true) {
+      assignments.delete(thread.hostThreadId);
+      verified?.set(thread.hostThreadId, null);
+      projectless.add(thread.hostThreadId);
     } else {
       // An inherited Desktop assignment is navigation-only, not proof of no project.
       if (!legacyAssignedThreads.has(thread.hostThreadId)) verified?.set(thread.hostThreadId, null);

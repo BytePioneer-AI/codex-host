@@ -321,6 +321,7 @@ export class MappingStore {
   readonly #sectionsDirectory: string;
   readonly #threadsDirectory: string;
   readonly #records = new Map<HostThreadId, StoredThreadRecordV1>();
+  readonly #metadataNeedingRewrite = new Set<HostThreadId>();
   readonly #delegations = new Map<HostThreadId, StoredDelegationRecordV1>();
   readonly #delegationRequests = new Map<string, HostThreadId>();
   readonly #delegationChildren = new Map<HostThreadId, HostThreadId>();
@@ -415,6 +416,14 @@ export class MappingStore {
           ? await this.#parseMetadata(record.hostThreadId, metadataText)
           : await this.#readMetadata(record.hostThreadId);
         if (metadata) {
+          // An older writer can add projectId without recognizing the marker.
+          if (
+            Object.hasOwn(metadata, "noProject") &&
+            (metadata.projectId !== undefined || metadata.noProject !== true)
+          ) {
+            delete metadata.noProject;
+            this.#metadataNeedingRewrite.add(record.hostThreadId);
+          }
           record = withThreadMetadata(record, metadata);
         } else if (threadMetadataOf(record)) {
           // Pre-release builds wrote metadata inline; move it out so older releases can load the record.
@@ -507,6 +516,7 @@ export class MappingStore {
     } catch (error) {
       // A retry on this instance must reload from disk, not reuse a partial load.
       this.#records.clear();
+      this.#metadataNeedingRewrite.clear();
       this.#delegations.clear();
       this.#sectionPlacements = [];
       this.#threadHandoffs.clear();
@@ -1299,6 +1309,7 @@ export class MappingStore {
       throw error;
     }
     this.#records.delete(hostThreadId);
+    this.#metadataNeedingRewrite.delete(hostThreadId);
     this.#rebuildIndexes();
     if (this.#threadHandoffs.has(hostThreadId)) {
       const next = new Map(this.#threadHandoffs);
@@ -1360,7 +1371,10 @@ export class MappingStore {
         });
       } else {
         await this.#replaceFile(this.#recordPath(hostThreadId), next, true);
-        if (!sameJson(threadMetadataOf(current), metadata)) {
+        if (
+          this.#metadataNeedingRewrite.has(hostThreadId) ||
+          !sameJson(threadMetadataOf(current), metadata)
+        ) {
           // Only metadata and the record stamp changed. Restore the core if the sidecar write fails.
           try {
             await this.#writeMetadataFile(hostThreadId, metadata);
@@ -1493,6 +1507,7 @@ export class MappingStore {
       if (!metadata && !metadataCommit && Object.keys(retained).length === 0) {
         guard?.beforeWrite();
         await rm(target, { force: true });
+        this.#metadataNeedingRewrite.delete(hostThreadId);
         return;
       }
       const next = { ...retained, formatVersion: 1, hostThreadId, ...metadata, metadataCommit };
@@ -1504,6 +1519,7 @@ export class MappingStore {
       // Admission can change while the replacement is staged.
       guard?.beforeWrite();
       await rename(temp, target);
+      this.#metadataNeedingRewrite.delete(hostThreadId);
     } catch (error) {
       await handle?.close().catch(() => undefined);
       await rm(temp, { force: true }).catch(() => undefined);

@@ -899,9 +899,6 @@ describe("mapping-store package", () => {
       .passthrough();
     expect(legacyProjectFields.parse(sidecar)).toMatchObject({ noProject: true });
     expect(sidecar).not.toHaveProperty("projectId");
-    expect(
-      storedThreadMetadataV1Schema.safeParse({ ...sidecar, projectId: "project-a" }).success,
-    ).toBe(false);
     expect(storedThreadMetadataV1Schema.safeParse({ ...sidecar, projectId: "" }).success).toBe(
       false,
     );
@@ -938,6 +935,59 @@ describe("mapping-store package", () => {
     await expect(fourth.getThread(threadId)).resolves.toEqual(archived);
     await fourth.close();
   });
+
+  it.each([true, false, "stale"])(
+    "keeps legacy sidecar metadata with a stale noProject value of %p",
+    async (noProject) => {
+      const directory = await temporaryStoreDirectory();
+      const first = new MappingStore({ directory });
+      await first.initialize();
+      await createReady(first);
+      await first.close();
+
+      const sidecar = path.join(directory, "thread-metadata", `${threadId}.json`);
+      const namedProject = noProject === true ? { projectId: "project-a" } : {};
+      const metadata = {
+        ...namedProject,
+        preview: "existing preview",
+        gitInfo: { branch: "existing-branch", originUrl: "https://example.com/repo.git" },
+        usageMeasurements: {
+          nativeSessionRef: nativeRef,
+          values: { timeToFirstOutputMs: { value: 50, turnId: "turn-1", at: 90 } },
+        },
+      };
+      const extension = { futureField: { value: 123 } };
+      const legacy = {
+        formatVersion: 1,
+        hostThreadId: threadId,
+        noProject,
+        ...metadata,
+        ...extension,
+      };
+      await writeFile(sidecar, JSON.stringify(legacy), "utf8");
+
+      const upgraded = new MappingStore({ directory });
+      try {
+        await upgraded.initialize();
+        const record = await upgraded.getThread(threadId);
+        expect(record).toMatchObject(metadata);
+        expect(record).not.toHaveProperty("noProject");
+        if (noProject !== true) expect(record).not.toHaveProperty("projectId");
+        expect(JSON.parse(await readFile(sidecar, "utf8"))).toEqual(legacy);
+        expect(await readdir(path.join(directory, "quarantine"))).toEqual([]);
+
+        await upgraded.setArchived(threadId, true);
+        const { noProject: _, ...rewritten } = legacy;
+        expect(JSON.parse(await readFile(sidecar, "utf8"))).toEqual(rewritten);
+        await expect(upgraded.getThread(threadId)).resolves.toMatchObject({
+          ...metadata,
+          archived: true,
+        });
+      } finally {
+        await upgraded.close();
+      }
+    },
+  );
 
   it("applies a native title without changing recency and preserves a concurrent rename", async () => {
     const directory = await temporaryStoreDirectory();

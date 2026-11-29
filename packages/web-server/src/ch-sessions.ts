@@ -156,7 +156,6 @@ export class ChSessions {
   private archiveRevision = 0;
   private refreshingArchiveChanges: Map<string, boolean> | undefined;
   private refreshingDeletedIds: Set<string> | undefined;
-  private archiveRevision = 0;
   private refreshingProjectAssignments: Map<string, string> | undefined;
   private readonly archiveOperations = new Map<string, symbol>();
   private readonly queueOperations = new Map<string, Promise<void>>();
@@ -318,8 +317,8 @@ export class ChSessions {
     return current;
   }
   async refreshProjects(): Promise<void> {
-    await this.refreshing?.catch(() => undefined);
-    await this.refresh();
+    this.projectRevision++;
+    await this.refreshAfterCurrent();
   }
   /** Assign a conversation to a native project, confirmed by Codex before Web shows the move. */
   async assignNativeProject(sessionId: string, projectId: string): Promise<void> {
@@ -750,8 +749,6 @@ export class ChSessions {
       if (!harnessId) continue;
       rows.set(id, row);
       ownership.set(id, harnessId);
-      const published = before?.get(id);
-      if (published !== undefined) next.set(id, published);
     }
     // A Host-confirmed move supersedes project metadata from this in-flight read.
     for (const [id, projectId] of this.refreshingProjectAssignments ?? []) {
@@ -773,6 +770,7 @@ export class ChSessions {
         timing,
         rows,
         ownership,
+        known,
         headIds,
         sectionIds,
         archivedIds,
@@ -974,8 +972,9 @@ export class ChSessions {
   }
   private async publishCatalogChanges(
     timing: SessionListTiming,
-    rows: ReadonlyMap<string, ChThread>,
-    ownership: ReadonlyMap<string, string>,
+    rows: Map<string, ChThread>,
+    ownership: Map<string, string>,
+    known: ReadonlySet<string>,
     headIds: ReadonlySet<string> | null,
     sectionIds: ReadonlySet<string>,
     archivedIds: Set<string>,
@@ -1006,6 +1005,17 @@ export class ChSessions {
       changed.map((row) => this.summary(row, ownership.get(row.id))),
     );
     if (this.closed || revision !== this.projectRevision) return;
+    for (const [id, row] of this.rows) {
+      if (known.has(id) || deletedIds.has(id)) continue;
+      const harnessId = this.threads.harnessId(id);
+      if (!harnessId) continue;
+      if (!rows.has(id)) {
+        rows.set(id, row);
+        ownership.set(id, harnessId);
+      }
+      const published = this.publishedCatalog?.get(id);
+      if (published !== undefined && !next.has(id)) next.set(id, published);
+    }
     install();
     // Notifications received during catalog, ancestor, or summary reads supersede their archive state.
     for (const [id, archived] of archiveChanges) {
@@ -1818,7 +1828,6 @@ export class ChSessions {
   private updateArchive(id: string, archived: boolean): void {
     this.archiveRevision++;
     this.refreshingArchiveChanges?.set(id, archived);
-    this.archiveRevision++;
     const row = this.rows.get(id);
     if (row) this.rows.set(id, { ...row, archived });
     const ids = new Set(this.workspaces.localArchivedSessionIds());
@@ -2081,7 +2090,7 @@ export class ChSessions {
       const result = clientThreadProjectMoveResultSchema.safeParse(value);
       // Read back navigation only; a matching GUI snapshot cannot confirm this write.
       this.projectRevision++;
-      await this.refresh().catch(() => undefined);
+      await this.refreshAfterCurrent().catch(() => undefined);
       return result.success &&
         result.data.status === "confirmed" &&
         result.data.projectId === projectId

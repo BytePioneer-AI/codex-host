@@ -349,6 +349,7 @@ export function apply(ctx: Context): void {
     (snapshot) => snapshot.archivedFilter ?? "default",
   );
   const sectionMoveCoordinator = createSectionMoveCoordinator({
+    lock: uiWorkspace.sessionMoves,
     execute: (sessionId, sectionId, beforeSessionId, expectedSourceSectionId) => {
       if (!workspaces.moveSessionToSection)
         return Promise.reject(new Error("Section moves are unavailable"));

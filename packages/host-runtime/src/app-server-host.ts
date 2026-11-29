@@ -30,6 +30,8 @@ import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
+import { readWorkspaceProjects } from "./native-workspace-snapshot.js";
+import { listNativeProjects } from "./native-project-list.js";
 import { ExternalThreadPrewarms } from "./external-thread-prewarms.js";
 import { SkillLibrary } from "@codexhost/skill-library";
 import { SKILLS_LIST_METHOD, SKILLS_CHANGED_METHOD } from "@codexhost/shared-contracts";
@@ -111,6 +113,7 @@ import type {
   HarnessUsageStatisticsAdapter,
 } from "@codexhost/harness-adapter/plugin";
 import {
+  MappingStoreError,
   storedThreadMetadataV1Schema,
   type StoredSectionPlacementV1,
   type StoredThreadSection,
@@ -465,10 +468,14 @@ export interface AppServerHostOptions {
   hostExtensions?: HostExtensionManager | undefined;
   /** Private external-session owner: never forwards requests to native Codex. */
   externalOnly?: boolean;
+  /** Only the independent local service owns client project moves. */
+  localProjectMoves?: boolean;
   /** Shared service's live Desktop connection count, not native client subscriptions. */
   desktopConnected?(): boolean;
   /** GUI connection to the single external-session owner. */
   sharedThreads?: SharedThreadBridge;
+  /** Shared Desktop connections clear assignments on the owner that serializes project moves. */
+  clearDeletedProjectAssignments?(projectId: string): Promise<void>;
   /** In-process SSH fronts send external Delegations to the same owner as GUI requests. */
   sharedDelegation?: DelegationControlRegistration;
   stockCodexPath: string;
@@ -1090,6 +1097,9 @@ export class AppServerHost {
       recover(loadPlacements: () => Promise<readonly StoredSectionPlacementV1[]>): Promise<boolean>;
     }
   >();
+  #nativeProjectGeneration = 0;
+  #nativeProjectIds = new Map<string, Promise<string | null | undefined>>();
+  #projectMoveTarget: { nativeId: string; invalidated: boolean } | undefined;
   readonly #turnProjection: ExternalTurnProjection;
   /** Console requests share Desktop handling; their replies return to the console. */
   readonly #consoleRequestPrefix = `codexhost-console:${randomUUID()}:`;
@@ -1213,6 +1223,20 @@ export class AppServerHost {
       onNativeThreadDeleted: (threadId) => this.#forgetDeletedThread(threadId),
       ...(this.#options.externalOnly
         ? {
+            ...(options.localProjectMoves
+              ? {
+                  moveThreadToProject: (threadId: string, projectId: string | null) => {
+                    // A cold owner can start generation one; a queued move cannot adopt a replacement.
+                    const generation = this.#officialRuntimeScope.owner.generation || 1;
+                    return this.#desktopRequests.run(threadId, () =>
+                      this.#externalRuntime.idleRelease.runOperation(threadId, () =>
+                        this.#moveClientThreadToProject(threadId, projectId, generation),
+                      ),
+                    );
+                  },
+                }
+              : {}),
+            readNativeProjectIds: (ids: readonly string[]) => this.#readNativeProjectIds(ids),
             native: {
               events: this.clientEvents,
               asyncQuestions: this.#asyncQuestions,
@@ -2930,9 +2954,25 @@ export class AppServerHost {
   }): Promise<void> {
     for (const listener of this.#nativeSettingsNotifications) listener(input.value);
     this.#treeWatch.observe(input.value, true);
+    const deletedProjectId = observeDeletedProject(input.value);
+    if (deletedProjectId) {
+      // The current section operation may be waiting for another frame from this connection.
+      this.#dispatchDesktopRequest(() =>
+        this.#options.clearDeletedProjectAssignments
+          ? this.#options.clearDeletedProjectAssignments(deletedProjectId)
+          : this.clearDeletedProjectAssignments(deletedProjectId),
+      );
+    }
     if (this.#options.externalOnly) {
+      const value = input.value;
+      if (
+        isRecord(value) &&
+        (value.method === "thread/project/updated" || value.method === "thread/deleted") &&
+        isRecord(value.params) &&
+        typeof value.params.threadId === "string"
+      )
+        this.#nativeProjectIds.delete(value.params.threadId);
       this.#observeOfficialUsage(input.value, Date.now());
-      await this.#observeDeletedProject(input.value);
       this.#client.observeNativeMessage(input.value);
       // Native children created through Delegation still have a native owner
       // and lifecycle. Their rendering stays on the GUI's native connection.
@@ -2994,16 +3034,6 @@ export class AppServerHost {
       this.#finishOfficialTurn(parsed);
     }
     this.#nativeAccountObserver?.observe(parsed);
-    await this.#observeDeletedProject(parsed);
-  }
-
-  async #observeDeletedProject(value: JsonValue): Promise<void> {
-    const deletedProjectId = observeDeletedProject(value);
-    if (deletedProjectId) {
-      await this.#clearDeletedProjectAssignments(deletedProjectId).catch((error: unknown) =>
-        this.#diagnose(error),
-      );
-    }
   }
 
   #observeOfficialUsage(value: JsonValue, observedAtMs: number): void {
@@ -3087,9 +3117,15 @@ export class AppServerHost {
     return this.#officialRuntime.request(method, options ? { ...params, ...options } : params);
   }
 
-  async #requestClientNative(method: string, params: JsonObject): Promise<ConsoleHostReply> {
+  async #requestClientNative(
+    method: string,
+    params: JsonObject,
+    beforeDispatch?: () => void,
+  ): Promise<ConsoleHostReply> {
     try {
-      const response = await this.#requestOfficial(method, params, false);
+      const response = beforeDispatch
+        ? await this.#officialRuntime.request(method, params, beforeDispatch)
+        : await this.#requestOfficial(method, params, false);
       if (isRecord(response.error)) {
         return {
           error: {
@@ -3113,6 +3149,294 @@ export class AppServerHost {
           message: "Native request outcome may be unknown; do not retry automatically",
         },
       };
+    }
+  }
+
+  #isProjectOwner(generation: number): boolean {
+    const { gate, owner } = this.#officialRuntimeScope;
+    return owner.running && gate.phase === "ready" && owner.generation === generation;
+  }
+
+  async #readNativeProjectThread(
+    threadId: string,
+    beforeDispatch: () => void,
+  ): Promise<JsonObject> {
+    const reply = await this.#officialRuntime.request(
+      "thread/read",
+      { threadId, includeTurns: false },
+      beforeDispatch,
+    );
+    const thread = !("error" in reply) && isRecord(reply.result) ? reply.result.thread : undefined;
+    if (!isRecord(thread) || thread.id !== threadId) throw new Error("Native Thread read failed");
+    return thread;
+  }
+
+  async #readNativeProjectIds(ids: readonly string[]) {
+    const projects = new Map<string, string | null | undefined>();
+    if (ids.length === 0) return projects;
+    try {
+      await this.#initializeSharedOfficial();
+    } catch {
+      return projects;
+    }
+    const generation = this.#officialRuntimeScope.owner.generation;
+    if (generation !== this.#nativeProjectGeneration) {
+      this.#nativeProjectGeneration = generation;
+      this.#nativeProjectIds = new Map();
+    }
+    const cache = this.#nativeProjectIds;
+    const reads = new Map<string, Promise<string | null | undefined>>();
+    const checkOwner = () => {
+      if (!this.#isProjectOwner(generation)) throw new OfficialAdmissionError("unavailable");
+    };
+    for (let i = 0; i < ids.length && this.#isProjectOwner(generation); i += 16) {
+      await Promise.all(
+        ids.slice(i, i + 16).map(async (id) => {
+          let read = cache.get(id);
+          if (!read) {
+            read = this.#readNativeProjectThread(id, checkOwner).then(({ projectId }) => {
+              if (projectId === null || typeof projectId === "string" || projectId === undefined)
+                return projectId;
+              throw new Error("Invalid native project identity");
+            });
+            cache.set(id, read);
+          }
+          try {
+            const projectId = await read;
+            if (cache.get(id) !== read) return;
+            projects.set(id, projectId);
+            reads.set(id, read);
+          } catch {
+            // Failed rows cannot supply a binding or the legacy navigation assignment.
+            if (cache.get(id) === read) cache.delete(id);
+          }
+        }),
+      );
+    }
+    const ownerCurrent = this.#isProjectOwner(generation);
+    for (const [id, read] of reads) {
+      if (cache.get(id) !== read) {
+        projects.delete(id);
+        continue;
+      }
+      if (projects.get(id) === undefined) cache.delete(id);
+    }
+    if (!ownerCurrent) projects.clear();
+    return projects;
+  }
+
+  #moveClientThreadToProject(
+    threadId: string,
+    projectId: string | null,
+    generation: number,
+  ): Promise<ConsoleHostReply> {
+    return this.#runSectionOperation(async () => {
+      const unavailable = {
+        error: { code: -32078, message: "A local, active, unpinned top-level Thread is required" },
+      };
+      const confirmed = { result: { status: "confirmed", projectId } };
+      const unknown = { result: { status: "unknown" } };
+      let attemptedWrite = false;
+      const checkOwner = () => {
+        if (!this.#isProjectOwner(generation)) throw new OfficialAdmissionError("unavailable");
+      };
+      const checkTarget = () => {
+        checkOwner();
+        if (this.#projectMoveTarget?.invalidated)
+          throw new Error("Project move target was deleted");
+      };
+      const confirmTarget = async (nativeId: string | null) => {
+        const exists = nativeId === null || (await this.#projectExists(nativeId, checkTarget));
+        if (exists && this.#isProjectOwner(generation) && !this.#projectMoveTarget?.invalidated)
+          return confirmed;
+        return attemptedWrite ? unknown : unavailable;
+      };
+      const beforeWrite = () => {
+        checkTarget();
+        attemptedWrite = true;
+      };
+      try {
+        if (threadId.startsWith("web-remote:") || threadId.startsWith("draft-")) return unavailable;
+        if (this.#officialRuntimeScope.owner.generation !== 0 && !this.#isProjectOwner(generation))
+          return unavailable;
+        await this.#initializeSharedOfficial();
+        checkOwner();
+        await this.#waitForPlugins();
+        const environment = this.#options.environment ?? process.env;
+        const nativeProjects = await listNativeProjects({
+          request: (method, params) => this.#requestClientNative(method, params, checkOwner),
+        });
+        checkOwner();
+        const { legacyAssignedThreads, nativeByGui, guiByNative } = await readWorkspaceProjects(
+          environment,
+          projectId === null || nativeProjects?.some(({ id }) => id === projectId)
+            ? nativeProjects
+            : undefined,
+        );
+        const nativeId = projectId === null ? null : nativeByGui.get(projectId);
+        if (nativeId) this.#projectMoveTarget = { nativeId, invalidated: false };
+        if (
+          nativeId === undefined ||
+          (nativeId !== null && !(await this.#projectExists(nativeId, checkTarget)))
+        ) {
+          return { error: { code: -32602, message: "Local project is unavailable" } };
+        }
+        checkTarget();
+        const location = await this.#locateExternalThread(threadId);
+        if (location.kind === "error") return { error: location.error };
+        if (await this.#repository.getDelegationByChild(hostThreadIdSchema.parse(threadId)))
+          return unavailable;
+        if (location.kind === "external") {
+          const id = location.record.hostThreadId;
+          const record = await this.#repository.find(id);
+          if (
+            !record ||
+            record.state !== "ready" ||
+            (record.projectId === undefined
+              ? record.noProject !== true && legacyAssignedThreads.has(id)
+              : !guiByNative.has(record.projectId)) ||
+            record.archived ||
+            record.ephemeral ||
+            record.subagent ||
+            record.attachedToThreadId ||
+            location.thread?.unsubmittedPrewarm ||
+            (await this.#repository.listSectionPlacements()).some(
+              (entry) => entry.hostThreadId === id && entry.section.id === PINNED_THREAD_SECTION_ID,
+            )
+          )
+            return unavailable;
+          checkTarget();
+          const matchesTarget = (saved: StoredThreadRecordV1) =>
+            nativeId === null ? saved.noProject === true : saved.projectId === nativeId;
+          if (matchesTarget(record)) return await confirmTarget(nativeId);
+          try {
+            await this.#repository.updateMetadata(
+              id,
+              nativeId === null ? { noProject: true } : { projectId: nativeId },
+              { checkBeforeStage: checkTarget, beforeWrite },
+            );
+          } catch (error) {
+            if (!attemptedWrite) throw error;
+            this.#diagnose(error);
+          }
+          const actual = await this.#repository.find(id);
+          checkTarget();
+          if (actual) {
+            const loaded = this.#externalRuntime.get(id);
+            if (loaded) this.#syncLoadedExternalThread(loaded, actual);
+            if (actual.projectId !== record.projectId || actual.noProject !== record.noProject) {
+              await this.#writer.json({
+                method: "thread/project/updated",
+                params: { threadId, projectId: actual.projectId ?? null },
+              });
+              return matchesTarget(actual) ? await confirmTarget(nativeId) : unknown;
+            }
+          }
+          this.clientEvents.changed(threadId, "thread/project/updated");
+          return unknown;
+        }
+
+        const thread = await this.#readNativeProjectThread(threadId, checkTarget);
+        if (
+          (thread.projectId !== null &&
+            (typeof thread.projectId !== "string" || !guiByNative.has(thread.projectId))) ||
+          thread.ephemeral === true ||
+          thread.canAcceptDirectInput === false ||
+          thread.isPinned === true ||
+          typeof thread.parentThreadId === "string" ||
+          typeof thread.attachedToThreadId === "string" ||
+          (typeof thread.source === "string" && thread.source.startsWith("subAgent")) ||
+          (isRecord(thread.source) && "subAgent" in thread.source) ||
+          (typeof thread.threadSource === "string" && thread.threadSource.startsWith("subAgent")) ||
+          (isRecord(thread.section) && thread.section.id === PINNED_THREAD_SECTION_ID) ||
+          !(await this.#isActiveProjectMoveThread(threadId, thread, checkTarget))
+        )
+          return unavailable;
+        checkTarget();
+        if (thread.projectId === nativeId) return await confirmTarget(nativeId);
+        let write: JsonObject | undefined;
+        try {
+          write = await this.#officialRuntime.request(
+            "thread/metadata/update",
+            { threadId, projectId: nativeId ?? "" },
+            beforeWrite,
+          );
+        } catch (error) {
+          if (!attemptedWrite) throw error;
+          this.#diagnose(error);
+        }
+        checkTarget();
+        if (
+          isRecord(write?.error) &&
+          typeof write.error.code === "number" &&
+          typeof write.error.message === "string" &&
+          ![-32090, -32093, -32094, -32603].includes(write.error.code)
+        )
+          return { error: { code: write.error.code, message: write.error.message } };
+        const actual = await this.#readNativeProjectThread(threadId, checkTarget);
+        this.#nativeProjectIds.delete(threadId);
+        this.clientEvents.changed(threadId, "thread/project/updated");
+        return actual.projectId === nativeId ? await confirmTarget(nativeId) : unknown;
+      } catch (error) {
+        this.#diagnose(error);
+        if (!attemptedWrite) return unavailable;
+        this.#nativeProjectIds.delete(threadId);
+        this.clientEvents.changed(threadId, "thread/project/updated");
+        return unknown;
+      } finally {
+        this.#projectMoveTarget = undefined;
+      }
+    });
+  }
+
+  async #isActiveProjectMoveThread(
+    threadId: string,
+    thread: JsonObject,
+    checkOwner: () => void,
+  ): Promise<boolean> {
+    const section = thread.section;
+    if (
+      section !== undefined &&
+      section !== null &&
+      !(isRecord(section) && typeof section.id === "string")
+    )
+      return false;
+    if (thread.archived === true) return false;
+    if (
+      section === undefined &&
+      !(await this.#absentFromProjectMoveList(
+        threadId,
+        { sectionId: PINNED_THREAD_SECTION_ID },
+        checkOwner,
+      ))
+    )
+      return false;
+    if (thread.archived === false) return true;
+    return this.#absentFromProjectMoveList(threadId, { archived: true }, checkOwner);
+  }
+
+  async #absentFromProjectMoveList(
+    threadId: string,
+    filter: JsonObject,
+    checkOwner: () => void,
+  ): Promise<boolean> {
+    let cursor: string | null = null;
+    const seen = new Set<string>();
+    for (;;) {
+      const result = officialThreadListPageFromResponse(
+        await this.#officialRuntime.request(
+          "thread/list",
+          { ...filter, includedThreadIds: [threadId], limit: 100, cursor },
+          checkOwner,
+        ),
+      );
+      checkOwner();
+      if (result.data.some(({ id }) => id === threadId)) return false;
+      if (result.nextCursor === null) return true;
+      // Older app-servers may ignore includedThreadIds. Follow their finite page chain.
+      if (seen.has(result.nextCursor)) return false;
+      seen.add(result.nextCursor);
+      cursor = result.nextCursor;
     }
   }
 
@@ -4935,11 +5259,15 @@ export class AppServerHost {
       return;
     }
     const patch = {
-      ...(update.projectId !== undefined ? { projectId: update.projectId } : {}),
+      ...(update.projectId === null
+        ? { noProject: true as const }
+        : update.projectId !== undefined
+          ? { projectId: update.projectId }
+          : {}),
       ...(update.daybreakEnabled !== undefined ? { daybreakEnabled: update.daybreakEnabled } : {}),
       ...(update.gitInfo !== undefined ? { gitInfo: update.gitInfo } : {}),
     };
-    const previousProjectId = location.record.projectId ?? null;
+    const { projectId: previousProjectId, noProject: previouslyProjectless } = location.record;
     const updated = await this.#persistExternalThreadRecord(
       request,
       location,
@@ -4949,17 +5277,20 @@ export class AppServerHost {
     );
     if (!updated) return;
     await this.#writer.json(rpcEnvelope(request, { result: { thread: updated.thread } }));
-    const projectId = updated.record.projectId ?? null;
-    if (projectId !== previousProjectId) {
+    const { projectId, noProject } = updated.record;
+    if (projectId !== previousProjectId || noProject !== previouslyProjectless) {
       await this.#writer.json({
         method: "thread/project/updated",
-        params: { threadId: updated.record.hostThreadId, projectId },
+        params: { threadId: updated.record.hostThreadId, projectId: projectId ?? null },
       });
     }
   }
 
-  #projectExists(projectId: string): Promise<boolean> {
-    return this.#requestOfficial("project/read", { projectId }).then(
+  #projectExists(projectId: string, beforeDispatch?: () => void): Promise<boolean> {
+    const result = beforeDispatch
+      ? this.#officialRuntime.request("project/read", { projectId }, beforeDispatch)
+      : this.#requestOfficial("project/read", { projectId });
+    return result.then(
       (response) =>
         !isRecord(response.error) &&
         isRecord(response.result) &&
@@ -4970,24 +5301,34 @@ export class AppServerHost {
   }
 
   /** Clear External assignments to a project official Codex reported as deleted. */
-  async #clearDeletedProjectAssignments(projectId: string): Promise<void> {
-    const records = await this.#repository.list();
-    for (const record of records) {
-      if (record.projectId !== projectId) continue;
-      // A concurrent Desktop update may have reassigned the Thread since the listing.
-      const updated = await this.#repository.updateMetadata(
-        record.hostThreadId,
-        { projectId: null },
-        { ifProjectId: projectId },
-      );
-      if (updated.projectId !== undefined) continue;
-      const loaded = this.#externalRuntime.get(updated.hostThreadId);
-      if (loaded) this.#syncLoadedExternalThread(loaded, updated);
-      await this.#writer.json({
-        method: "thread/project/updated",
-        params: { threadId: updated.hostThreadId, projectId: null },
-      });
-    }
+  clearDeletedProjectAssignments(projectId: string): Promise<void> {
+    if (this.#projectMoveTarget?.nativeId === projectId) this.#projectMoveTarget.invalidated = true;
+    this.#nativeProjectIds.clear();
+    return this.#runSectionOperation(async () => {
+      const records = await this.#repository.list();
+      for (const record of records) {
+        if (record.projectId !== projectId) continue;
+        // A concurrent Desktop update may have reassigned the Thread since the listing.
+        let updated: StoredThreadRecordV1;
+        try {
+          updated = await this.#repository.updateMetadata(
+            record.hostThreadId,
+            { projectId: null },
+            { ifProjectId: projectId },
+          );
+        } catch (error) {
+          if (error instanceof MappingStoreError && error.code === "THREAD_NOT_FOUND") continue;
+          throw error;
+        }
+        if (updated.projectId !== undefined) continue;
+        const loaded = this.#externalRuntime.get(updated.hostThreadId);
+        if (loaded) this.#syncLoadedExternalThread(loaded, updated);
+        await this.#writer.json({
+          method: "thread/project/updated",
+          params: { threadId: updated.hostThreadId, projectId: null },
+        });
+      }
+    });
   }
 
   #syncLoadedExternalThread(thread: ExternalThread, record: StoredThreadRecordV1): JsonObject {

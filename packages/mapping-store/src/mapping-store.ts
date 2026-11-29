@@ -211,6 +211,15 @@ function withoutUnparsedUrlCredentials(value: string): string {
   return value.slice(0, authorityStart) + kept + value.slice(authorityStart + at + 1);
 }
 
+const THREAD_METADATA_FILE_FIELDS: ReadonlySet<string> = new Set([
+  "formatVersion",
+  "hostThreadId",
+  "metadataCommit",
+  ...THREAD_METADATA_FIELDS,
+]);
+
+type MetadataWriteGuard = { checkBeforeStage?: () => void; beforeWrite: () => void };
+
 /** The Desktop metadata file content for a record, or null when it carries none. */
 function threadMetadataOf(record: StoredThreadRecordV1): StoredThreadMetadataV1 | null {
   const fields = Object.fromEntries(
@@ -225,8 +234,9 @@ function threadMetadataOf(record: StoredThreadRecordV1): StoredThreadMetadataV1 
 
 /** The record as written to the Thread file, which older releases must still accept. */
 function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThreadRecordV1 {
-  const { preview, projectId, projectlessWorkspace, daybreakEnabled, gitInfo, ...core } = record;
-  void [preview, projectId, projectlessWorkspace, daybreakEnabled, gitInfo];
+  const { preview, projectId, noProject, projectlessWorkspace, daybreakEnabled, gitInfo, ...core } =
+    record;
+  void [preview, projectId, noProject, projectlessWorkspace, daybreakEnabled, gitInfo];
   return core;
 }
 
@@ -237,6 +247,11 @@ function withThreadMetadata(
   const core = withoutThreadMetadata(record);
   for (const name of THREAD_METADATA_FIELDS) {
     if (metadata[name] !== undefined) Object.assign(core, { [name]: metadata[name] });
+  }
+  const commit = metadata.metadataCommit;
+  if (commit && commit.revision > core.revision) {
+    core.revision = commit.revision;
+    core.updatedAt = commit.updatedAt;
   }
   return core;
 }
@@ -250,7 +265,11 @@ function applyThreadMetadataPatch(
     if (patch.preview === null) delete next.preview;
     else next.preview = patch.preview;
   }
-  if (patch.projectId !== undefined) {
+  if (patch.noProject) {
+    delete next.projectId;
+    next.noProject = true;
+  } else if (patch.projectId !== undefined) {
+    delete next.noProject;
     if (patch.projectId === null) delete next.projectId;
     else next.projectId = patch.projectId;
   }
@@ -302,6 +321,7 @@ export class MappingStore {
   readonly #sectionsDirectory: string;
   readonly #threadsDirectory: string;
   readonly #records = new Map<HostThreadId, StoredThreadRecordV1>();
+  readonly #metadataNeedingRewrite = new Set<HostThreadId>();
   readonly #delegations = new Map<HostThreadId, StoredDelegationRecordV1>();
   readonly #delegationRequests = new Map<string, HostThreadId>();
   readonly #delegationChildren = new Map<HostThreadId, HostThreadId>();
@@ -396,6 +416,14 @@ export class MappingStore {
           ? await this.#parseMetadata(record.hostThreadId, metadataText)
           : await this.#readMetadata(record.hostThreadId);
         if (metadata) {
+          // An older writer can add projectId without recognizing the marker.
+          if (
+            Object.hasOwn(metadata, "noProject") &&
+            (metadata.projectId !== undefined || metadata.noProject !== true)
+          ) {
+            delete metadata.noProject;
+            this.#metadataNeedingRewrite.add(record.hostThreadId);
+          }
           record = withThreadMetadata(record, metadata);
         } else if (threadMetadataOf(record)) {
           // Pre-release builds wrote metadata inline; move it out so older releases can load the record.
@@ -488,6 +516,7 @@ export class MappingStore {
     } catch (error) {
       // A retry on this instance must reload from disk, not reuse a partial load.
       this.#records.clear();
+      this.#metadataNeedingRewrite.clear();
       this.#delegations.clear();
       this.#sectionPlacements = [];
       this.#threadHandoffs.clear();
@@ -1080,7 +1109,7 @@ export class MappingStore {
   async updateMetadata(
     hostThreadId: HostThreadId,
     patch: ThreadMetadataPatch,
-    options: { ifProjectId?: string } = {},
+    options: { ifProjectId?: string } & Partial<MetadataWriteGuard> = {},
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
       hostThreadId,
@@ -1093,6 +1122,13 @@ export class MappingStore {
       },
       // Backfilling a display hint is not new conversation activity.
       Object.keys(patch).every((key) => key === "preview"),
+      undefined,
+      options.beforeWrite
+        ? {
+            beforeWrite: options.beforeWrite,
+            ...(options.checkBeforeStage ? { checkBeforeStage: options.checkBeforeStage } : {}),
+          }
+        : undefined,
     );
   }
 
@@ -1273,6 +1309,7 @@ export class MappingStore {
       throw error;
     }
     this.#records.delete(hostThreadId);
+    this.#metadataNeedingRewrite.delete(hostThreadId);
     this.#rebuildIndexes();
     if (this.#threadHandoffs.has(hostThreadId)) {
       const next = new Map(this.#threadHandoffs);
@@ -1302,6 +1339,7 @@ export class MappingStore {
     preserveUpdatedAt:
       boolean | ((current: StoredThreadRecordV1, next: StoredThreadRecordV1) => boolean) = false,
     mode?: "antigravityBoundaryRepair",
+    metadataGuard?: MetadataWriteGuard,
   ): Promise<StoredThreadRecordV1> {
     this.#requireInitialized();
     let result: StoredThreadRecordV1 | null = null;
@@ -1324,19 +1362,28 @@ export class MappingStore {
         updatedAt: preserve ? current.updatedAt : this.#now().toISOString(),
       }) as StoredThreadRecordV1;
       this.#validateGlobal(next, hostThreadId, mode === "antigravityBoundaryRepair");
-      await this.#replaceFile(this.#recordPath(hostThreadId), next, true);
       const metadata = threadMetadataOf(next);
-      if (!sameJson(threadMetadataOf(current), metadata)) {
-        // Only a metadata patch changes metadata, and it changes nothing else in the record
-        // besides Revision and updatedAt. Restoring the previous record therefore makes a failed
-        // metadata write leave disk equal to memory; the metadata file itself is replaced atomically.
-        try {
-          await this.#writeMetadataFile(hostThreadId, metadata);
-        } catch (error) {
-          await this.#replaceFile(this.#recordPath(hostThreadId), current, false).catch(
-            () => undefined,
-          );
-          throw error;
+      if (metadataGuard) {
+        // Publish guarded metadata and its revision together; cancellation needs no core rollback.
+        await this.#writeMetadataFile(hostThreadId, metadata, {
+          record: next,
+          ...metadataGuard,
+        });
+      } else {
+        await this.#replaceFile(this.#recordPath(hostThreadId), next, true);
+        if (
+          this.#metadataNeedingRewrite.has(hostThreadId) ||
+          !sameJson(threadMetadataOf(current), metadata)
+        ) {
+          // Only metadata and the record stamp changed. Restore the core if the sidecar write fails.
+          try {
+            await this.#writeMetadataFile(hostThreadId, metadata);
+          } catch (error) {
+            await this.#replaceFile(this.#recordPath(hostThreadId), current, false).catch(
+              () => undefined,
+            );
+            throw error;
+          }
         }
       }
       this.#records.set(hostThreadId, next);
@@ -1433,30 +1480,50 @@ export class MappingStore {
   async #writeMetadataFile(
     hostThreadId: HostThreadId,
     metadata: StoredThreadMetadataV1 | null,
+    guard?: MetadataWriteGuard & { record: StoredThreadRecordV1 },
   ): Promise<void> {
     const target = this.#metadataPath(hostThreadId);
     const temp = `${target}.tmp-${randomUUID()}`;
     let handle: FileHandle | null = null;
     try {
+      let previous: StoredThreadMetadataV1 | null;
+      if (guard) {
+        guard.checkBeforeStage?.();
+        await this.#beforeReplace?.(cloneRecord(guard.record));
+        guard.checkBeforeStage?.();
+        const text = await this.#readMetadataText(hostThreadId);
+        guard.checkBeforeStage?.();
+        // Only recovery may quarantine a malformed sidecar, not an unadmitted write.
+        previous = this.#decodeMetadata(hostThreadId, text);
+      } else {
+        previous = await this.#readMetadata(hostThreadId);
+      }
+      const metadataCommit = guard
+        ? { revision: guard.record.revision, updatedAt: guard.record.updatedAt }
+        : previous?.metadataCommit;
       const retained = Object.fromEntries(
-        Object.entries((await this.#readMetadata(hostThreadId)) ?? {}).filter(
-          ([name]) => !["formatVersion", "hostThreadId", ...THREAD_METADATA_FIELDS].includes(name),
-        ),
+        Object.entries(previous ?? {}).filter(([name]) => !THREAD_METADATA_FILE_FIELDS.has(name)),
       );
-      if (!metadata && Object.keys(retained).length === 0) {
+      if (!metadata && !metadataCommit && Object.keys(retained).length === 0) {
+        guard?.beforeWrite();
         await rm(target, { force: true });
+        this.#metadataNeedingRewrite.delete(hostThreadId);
         return;
       }
-      const next = { ...retained, formatVersion: 1, hostThreadId, ...metadata };
+      const next = { ...retained, formatVersion: 1, hostThreadId, ...metadata, metadataCommit };
       handle = await open(temp, "wx", constants.S_IRUSR | constants.S_IWUSR);
       await handle.writeFile(`${JSON.stringify(next, null, 2)}\n`, "utf8");
       await handle.sync();
       await handle.close();
       handle = null;
+      // Admission can change while the replacement is staged.
+      guard?.beforeWrite();
       await rename(temp, target);
+      this.#metadataNeedingRewrite.delete(hostThreadId);
     } catch (error) {
       await handle?.close().catch(() => undefined);
       await rm(temp, { force: true }).catch(() => undefined);
+      if (error instanceof MappingStoreError) throw error;
       throw new MappingStoreError("IO_ERROR", "Thread metadata atomic replacement failed", {
         cause: error,
       });
@@ -1472,16 +1539,20 @@ export class MappingStore {
     }
   }
 
+  #decodeMetadata(hostThreadId: HostThreadId, text: string | null): StoredThreadMetadataV1 | null {
+    if (text === null) return null;
+    const parsed = storedThreadMetadataV1Schema.parse(JSON.parse(text));
+    if (parsed.hostThreadId !== hostThreadId) throw new Error("Thread ID mismatch");
+    return parsed;
+  }
+
   /** Quarantine invalid metadata in the serial recovery pass. */
   async #parseMetadata(
     hostThreadId: HostThreadId,
     text: string | null,
   ): Promise<StoredThreadMetadataV1 | null> {
-    if (text === null) return null;
     try {
-      const parsed = storedThreadMetadataV1Schema.parse(JSON.parse(text));
-      if (parsed.hostThreadId !== hostThreadId) throw new Error("Thread ID mismatch");
-      return parsed;
+      return this.#decodeMetadata(hostThreadId, text);
     } catch {
       await rename(
         this.#metadataPath(hostThreadId),

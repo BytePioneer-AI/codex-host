@@ -1,6 +1,7 @@
 /** Client-side Workspace state model shared by Remote transport and UI projection. */
 
 import { notifySubscribers } from "@deepseek-ai/dsh-client-store";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-api-workspace-controller/remote";
 import { isRemoteFailure } from "@deepseek-ai/dsh-api-gateway/client";
 import type {
@@ -34,6 +35,9 @@ import type {
   WorkspaceValue,
   WorkspaceId,
   WorkspaceView,
+  WorkspaceLocalProject,
+  WorkspaceMoveSessionToProjectRequest,
+  WorkspaceMoveSessionToProjectValue,
   WorkspaceThreadSection,
   WorkspaceMoveSessionToSectionRequest,
   WorkspaceMoveSessionToSectionValue,
@@ -59,6 +63,8 @@ export interface WorkspaceSnapshot {
   readonly pinnedWorkspaceIds?: WorkspacePinnedWorkspacesValue["pinnedWorkspaceIds"];
   readonly threadSections?: readonly WorkspaceThreadSection[];
   readonly threadSectionsV1?: true;
+  readonly localProjects?: readonly WorkspaceLocalProject[];
+  readonly projectlessSessionIds?: readonly SessionId[];
   readonly state: "idle" | "loading" | "error";
   readonly phase: WorkspaceListPhase;
   readonly error: RemoteFailure | null;
@@ -83,6 +89,10 @@ export interface WorkspaceFollowSink {
     pinnedWorkspaceIds: WorkspacePinnedWorkspacesValue["pinnedWorkspaceIds"],
   ): void;
   replaceThreadSections(sections: readonly WorkspaceThreadSection[], capability?: true): void;
+  replaceLocalProjects(
+    projects: readonly WorkspaceLocalProject[],
+    projectlessSessionIds?: readonly SessionId[],
+  ): void;
 }
 
 /**
@@ -96,6 +106,8 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   private pinnedWorkspaceIds: WorkspacePinnedWorkspacesValue["pinnedWorkspaceIds"] = [];
   private threadSections: readonly WorkspaceThreadSection[] = [];
   private threadSectionsV1: true | undefined;
+  private localProjects: readonly WorkspaceLocalProject[] = [];
+  private projectlessSessionIds: readonly SessionId[] = [];
   private state: WorkspaceSnapshot["state"] = "loading";
   private phase: WorkspaceListPhase = "pending";
   private error: RemoteFailure | null = null;
@@ -351,6 +363,8 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     this.installPinnedWorkspaces(baseline.pinnedWorkspaceIds ?? []);
     this.threadSections = baseline.threadSections ?? [];
     this.threadSectionsV1 = baseline.threadSectionsV1;
+    this.localProjects = baseline.localProjects ?? [];
+    this.projectlessSessionIds = baseline.projectlessSessionIds ?? [];
     this.state = "idle";
     this.phase = "ready";
     this.error = null;
@@ -370,6 +384,12 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       this.installPinnedWorkspaces(result.value.pinnedWorkspaceIds);
     }
     return result;
+  }
+
+  moveSessionToProject(
+    request: WorkspaceMoveSessionToProjectRequest,
+  ): Promise<RemoteResult<WorkspaceMoveSessionToProjectValue>> {
+    return this.remote.moveSessionToProject(request);
   }
 
   moveSessionToSection(
@@ -449,6 +469,15 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     this.invalidate();
   }
 
+  replaceLocalProjects(
+    projects: readonly WorkspaceLocalProject[],
+    projectlessSessionIds: readonly SessionId[] = [],
+  ): void {
+    this.localProjects = projects;
+    this.projectlessSessionIds = projectlessSessionIds;
+    this.invalidate();
+  }
+
   /** Keep the last complete projection visible while a lost carrier reconnects. */
   handleCarrierFailure(): void {
     this.state = "loading";
@@ -506,6 +535,8 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       pinnedWorkspaceIds: this.pinnedWorkspaceIds,
       threadSections: this.threadSections,
       ...(this.threadSectionsV1 ? { threadSectionsV1: true } : {}),
+      localProjects: this.localProjects,
+      projectlessSessionIds: this.projectlessSessionIds,
       state: this.state,
       phase: this.phase,
       error: this.error,

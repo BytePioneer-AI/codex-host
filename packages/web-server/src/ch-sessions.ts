@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
+  CLIENT_THREAD_PROJECT_MOVE_METHOD,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_SECTION_CAPABILITY,
@@ -13,6 +14,8 @@ import {
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_FOLLOW_PROJECTION_KEYS,
   WEB_HANDOFF_PROJECTION,
+  clientSessionProjectMoveParamsSchema,
+  clientThreadProjectMoveResultSchema,
   clientThreadSectionsSchema,
   type ClientThreadSections,
   clientThreadSectionMoveSchema,
@@ -72,6 +75,7 @@ import { ChRealtime } from "./ch-realtime.ts";
 import { ChInteractions } from "./ch-interactions.ts";
 import type { WebHarnessPreferences } from "./harness-preferences.ts";
 import { requestOf } from "./store.ts";
+import { remoteSessionIdentity } from "./remote-sessions.ts";
 import {
   type EventHub,
   RpcError,
@@ -87,6 +91,9 @@ import type { WireEvent } from "./session-log.ts";
 import { SessionListTiming } from "./session-list-timing.ts";
 import { readSessionPage, nextCatalogCursor, type CatalogPage } from "./ch-session-page.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
+
+const SUPERSEDED = Symbol("project-read-superseded");
+type RefreshResult = CatalogRefresh | typeof SUPERSEDED | undefined;
 
 type CatalogScope = NonNullable<ThreadCatalogReadParams["scope"]>;
 type WorkspaceCatalog = { workspaceId: string; scope: CatalogScope };
@@ -141,12 +148,14 @@ export class ChSessions {
   private readonly nativeGoals: ChNativeGoals;
   private drafts = new Map<string, Draft>();
   private controls = new Set<StreamSink>();
-  private refreshing: Promise<CatalogRefresh | undefined> | undefined;
+  private refreshing: Promise<RefreshResult> | undefined;
+  private projectRevision = 0;
+  private boundProjectRevision = -1;
   private refreshingCatalog = false;
   private refreshingArchives = false;
+  private archiveRevision = 0;
   private refreshingArchiveChanges: Map<string, boolean> | undefined;
   private refreshingDeletedIds: Set<string> | undefined;
-  private archiveRevision = 0;
   private refreshingProjectAssignments: Map<string, string> | undefined;
   private readonly archiveOperations = new Map<string, symbol>();
   private readonly queueOperations = new Map<string, Promise<void>>();
@@ -233,16 +242,22 @@ export class ChSessions {
             await this.refresh(undefined, false, undefined, undefined, requireSections);
           },
           sections: () => this.refreshSectionMove(),
+          projectsInvalidated: () => this.projectRevision++,
           archived: (id, archived) => {
             this.archiveOperations.delete(id);
             this.updateArchive(id, archived);
           },
           deleted: (id) => {
             this.forgetDeleted(id);
+            this.projectRevision++;
+            this.catalogReadAt = -Infinity;
           },
           connection: (online) => {
             this.hostOnline = online;
             if (!online) {
+              this.projectRevision++;
+              this.workspaces.clearProjectMoveBindings();
+              this.catalogReadAt = -Infinity;
               this.archiveOperations.clear();
               this.syncedRunningInteractions.clear();
               this.interactions?.clear();
@@ -258,6 +273,9 @@ export class ChSessions {
             if (full && this.hostEpoch === epoch) this.threads.forgetKnownTurns();
             if (this.hostEpoch && this.hostEpoch !== epoch) {
               this.syncedRunningInteractions.clear();
+              this.projectRevision++;
+              this.workspaces.clearProjectMoveBindings();
+              this.catalogReadAt = -Infinity;
               this.interactions?.clear();
               for (const view of this.threads.newHostGeneration()) view.log.reconnectFollowers();
             }
@@ -299,8 +317,8 @@ export class ChSessions {
     return current;
   }
   async refreshProjects(): Promise<void> {
-    await this.refreshing?.catch(() => undefined);
-    await this.refresh();
+    this.projectRevision++;
+    await this.refreshAfterCurrent();
   }
   /** Assign a conversation to a native project, confirmed by Codex before Web shows the move. */
   async assignNativeProject(sessionId: string, projectId: string): Promise<void> {
@@ -359,6 +377,7 @@ export class ChSessions {
       const deletedIds = new Set<string>();
       this.refreshingDeletedIds = deletedIds;
       this.refreshingProjectAssignments = new Map();
+      const revision = this.projectRevision;
       const load = workspace
         ? this.listWorkspacePage(
             this.refreshingTiming,
@@ -367,6 +386,7 @@ export class ChSessions {
             deletedIds,
             cursor,
             workspace,
+            revision,
           )
         : this.listAll(
             this.refreshingTiming,
@@ -375,21 +395,33 @@ export class ChSessions {
             deletedIds,
             cursor,
             sectionSnapshot,
+            revision,
           );
-      this.refreshing = load.finally(() => {
-        this.refreshing = undefined;
-        this.refreshingCatalog = false;
-        this.refreshingArchives = false;
-        this.refreshingArchiveChanges = undefined;
-        this.refreshingDeletedIds = undefined;
-        this.refreshingProjectAssignments = undefined;
-        this.refreshingTiming = undefined;
-      });
+      this.refreshing = load
+        .catch((error: unknown): typeof SUPERSEDED => {
+          if (!this.closed && revision !== this.projectRevision) return SUPERSEDED;
+          if (!this.closed && !workspace && cursor === undefined) {
+            this.workspaces.clearProjectMoveBindings();
+            this.catalogReadAt = -Infinity;
+          }
+          throw error;
+        })
+        .finally(() => {
+          this.refreshing = undefined;
+          this.refreshingCatalog = false;
+          this.refreshingArchives = false;
+          this.refreshingArchiveChanges = undefined;
+          this.refreshingDeletedIds = undefined;
+          this.refreshingProjectAssignments = undefined;
+          this.refreshingTiming = undefined;
+        });
     }
     const pending = this.refreshing;
     const catalogTiming = this.refreshingTiming;
     try {
       const result = await (timing ? timing.measure("catalog_wait", () => pending) : pending);
+      if (result === SUPERSEDED)
+        return this.refresh(timing, includeArchived, cursor, workspace, requireSections);
       if (requireSections && result?.sectionFailure) throw result.sectionFailure.error;
       return result;
     } finally {
@@ -492,12 +524,14 @@ export class ChSessions {
     deletedIds: ReadonlySet<string>,
     cursor: string | undefined,
     { workspaceId, scope }: WorkspaceCatalog,
-  ): Promise<CatalogRefresh | undefined> {
+    revision: number,
+  ): Promise<RefreshResult> {
     const [{ page }] = await Promise.all([
       readSessionPage(this.host, timing, includeArchived, cursor, async () => [], scope),
       timing.measure("thread_tree", () => this.tree.refresh()),
     ]);
     const target = this.workspaces.get(workspaceId);
+    if (revision !== this.projectRevision) return SUPERSEDED;
     if (this.closed || !target) return;
     const candidates = page.threads.filter((row) =>
       "projectId" in scope
@@ -550,6 +584,7 @@ export class ChSessions {
       return thread;
     });
     if (this.closed || !this.workspaces.get(workspaceId)) return;
+    if (revision !== this.projectRevision) return SUPERSEDED;
     for (const [id, row] of members) {
       if (deletedIds.has(id)) {
         members.delete(id);
@@ -591,6 +626,7 @@ export class ChSessions {
           .map((row) => this.summary(row, ownership.get(row.id))),
       ),
     );
+    if (revision !== this.projectRevision) return SUPERSEDED;
     return { ...page, workspaceItems };
   }
 
@@ -601,13 +637,13 @@ export class ChSessions {
     deletedIds: ReadonlySet<string>,
     cursor?: string,
     sectionSnapshot?: ClientThreadSections | null,
-  ): Promise<CatalogRefresh | undefined> {
+    revision = this.projectRevision,
+  ): Promise<RefreshResult> {
     const known = new Set(this.rows.keys());
     let sectionFailure: CatalogRefresh["sectionFailure"];
     let sectionsUnsupported = false;
-    const [{ page: snapshot }, definitions, , sections] = await Promise.all([
+    const [{ page: snapshot }, , sections] = await Promise.all([
       readSessionPage(this.host, timing, includeArchived, cursor, () => this.refreshPins()),
-      timing.measure("project_definitions", () => this.host.projects([])),
       timing.measure("thread_tree", () => this.tree.refresh()),
       timing.measure("thread_sections", async () => {
         if (sectionSnapshot === null) {
@@ -692,34 +728,33 @@ export class ChSessions {
       if (thread.archived === true) archivedIds.add(id);
       return thread;
     });
-    const assignments = await timing.measure("projects", () =>
-      this.host.projects([...rows.keys()]),
-    );
-    const pinnedProjects = assignments.pinnedProjects ?? definitions.pinnedProjects;
-    const projects = {
-      ...assignments,
-      projects: definitions.projects,
-      ...(pinnedProjects !== undefined ? { pinnedProjects } : {}),
-    };
+    for (const id of deletedIds) {
+      rows.delete(id);
+      ownership.delete(id);
+      archivedIds.delete(id);
+    }
+    const projects = await timing.measure("projects", () => this.host.projects([...rows.keys()]));
     if (this.closed) return;
     for (const id of deletedIds) {
       rows.delete(id);
       ownership.delete(id);
       archivedIds.delete(id);
     }
+    if (revision !== this.projectRevision) return SUPERSEDED;
+    // A direct-link read or draft binding can add a row while metadata or summaries load.
+    // Never restore rows already known at the start: a complete page can remove them.
+    for (const [id, row] of this.rows) {
+      if (known.has(id) || rows.has(id) || found.has(id)) continue;
+      const harnessId = this.threads.harnessId(id);
+      if (!harnessId) continue;
+      rows.set(id, row);
+      ownership.set(id, harnessId);
+    }
     // A Host-confirmed move supersedes project metadata from this in-flight read.
     for (const [id, projectId] of this.refreshingProjectAssignments ?? []) {
       const row = rows.get(id);
-      if (row) row.projectId = projectId;
+      if (row) rows.set(id, { ...row, projectId });
     }
-    this.threads.replaceHarnesses(ownership);
-    this.rows = rows;
-    if (this.host.realtime && this.hostOnline && !this.closed) {
-      this.syncBackgroundRunningInteractions();
-    }
-    timing.count("visibleRows", rows.size);
-    await this.syncWorkspace(timing, projects);
-    if (this.closed) return;
     const projectedSections =
       threadSections && (!this.workspaces.usesNativeProjects || projects.nativeProjects)
         ? threadSections
@@ -733,14 +768,34 @@ export class ChSessions {
     await timing.measure("catalog_publish", () =>
       this.publishCatalogChanges(
         timing,
+        rows,
+        ownership,
+        known,
         headIds,
         sectionIds,
         archivedIds,
         archiveChanges,
         deletedIds,
+        revision,
+        () => {
+          for (const [id, archived] of archiveChanges) {
+            const row = rows.get(id);
+            if (row) rows.set(id, { ...row, archived });
+          }
+          for (const id of deletedIds) {
+            rows.delete(id);
+            ownership.delete(id);
+          }
+          this.threads.replaceHarnesses(ownership);
+          this.rows = rows;
+          this.syncWorkspace(timing, projects);
+          if (this.host.realtime && this.hostOnline) this.syncBackgroundRunningInteractions();
+          timing.count("visibleRows", rows.size);
+        },
       ),
     );
     if (this.closed) return;
+    if (revision !== this.projectRevision) return SUPERSEDED;
     // Project members resolve to Workspaces, which exist once their roots are synced.
     if (projectedSections) {
       const archived = new Set(this.workspaces.localArchivedSessionIds());
@@ -751,8 +806,8 @@ export class ChSessions {
             (id) => !archived.has(id) && !deletedIds.has(id) && this.publishedCatalog?.has(id),
           ),
         })),
-        definitions.projects,
-        definitions.sectionProjects,
+        projects.projects,
+        projects.sectionProjects,
         threadSectionsV1,
       );
     } else if (sectionsUnsupported || (threadSections && !threadSectionsV1)) {
@@ -772,31 +827,55 @@ export class ChSessions {
     this.catalogReadAt = Date.now();
     return { ...snapshot, sectionFailure };
   }
-  private async syncWorkspace(
-    timing = new SessionListTiming(),
-    snapshot?: ChProjectSnapshot,
-  ): Promise<void> {
-    const projects =
-      snapshot ??
-      (await timing.measure("projects", () => this.host.projects([...this.rows.keys()])));
+  private syncWorkspace(timing: SessionListTiming, projects: ChProjectSnapshot): void {
     timing.count("projects", projects.projects.length);
-    if (this.closed) return;
     timing.measureSync("workspace_sync", () => {
       const groups = new Map<string, string | undefined>();
+      const bindings = projects.projectMoveBindings;
+      const targets = new Set(bindings?.projectIds);
+      const localProjects = projects.projects
+        .filter(({ id }) => targets.has(id))
+        .map(({ id, name }) => ({ id, name, sessionIds: [] as string[] }));
+      const localById = new Map(localProjects.map((project) => [project.id, project]));
+      const projectlessSessionIds: string[] = [];
+      for (const id of this.rows.keys()) {
+        if (!bindings || !Object.hasOwn(bindings.assignments, id)) continue;
+        const assignment = this.refreshingProjectAssignments?.get(id) ?? bindings.assignments[id];
+        if (assignment === null) projectlessSessionIds.push(id);
+        else if (assignment !== undefined) localById.get(assignment)?.sessionIds.push(id);
+      }
+      // Membership is a set; catalog ordering changes must not invalidate it.
+      for (const project of localProjects) project.sessionIds.sort();
+      const projectState = {
+        localProjects,
+        ...(projectlessSessionIds.length
+          ? { projectlessSessionIds: projectlessSessionIds.sort() }
+          : {}),
+      };
+      const projectless = new Set(projects.projectless.filter((id) => !projects.assignments[id]));
       if (projects.nativeProjects) {
         const roots = nativeProjectRootOwners(projects.projects);
         const projectFor = this.nativeProjectResolver(projects, roots);
         for (const row of this.rows.values()) groups.set(row.id, projectFor(row));
         for (const draft of this.drafts.values())
           if (!draft.canonicalId) groups.set(draft.id, draft.projectId);
-        this.workspaces.syncNativeProjects(projects.projects, groups, projects.assignments, roots);
+        this.workspaces.syncNativeProjects(
+          projects.projects,
+          groups,
+          projects.assignments,
+          roots,
+          projectState,
+        );
+        this.boundProjectRevision = this.projectRevision;
         this.workspaces.setReferencePinnedProjects(projects.projects, projects.pinnedProjects);
         return;
       }
-      if (this.workspaces.usesNativeProjects) return;
+      if (this.workspaces.usesNativeProjects) {
+        this.workspaces.clearProjectMoveBindings();
+        return;
+      }
       const references: Array<{ sessionId: string; cwd: string; title?: string }> = [];
       const rootTitles = projectRootTitles(projects.projects);
-      const projectless = new Set(projects.projectless.filter((id) => !projects.assignments[id]));
       for (const row of this.rows.values()) {
         if (row.workspaceKind === "projectless" && !row.projectId && !projects.assignments[row.id])
           projectless.add(row.id);
@@ -824,7 +903,14 @@ export class ChSessions {
         if (!draft.cwd) projectless.add(draft.id);
       }
       timing.count("workspaceReferences", references.length);
-      this.workspaces.syncReferencedSessions(references, groups, projectless, projects.projects);
+      this.workspaces.syncReferencedSessions(
+        references,
+        groups,
+        projectless,
+        projects.projects,
+        projectState,
+      );
+      this.boundProjectRevision = this.projectRevision;
       this.workspaces.setReferencePinnedProjects(projects.projects, projects.pinnedProjects);
     });
   }
@@ -835,11 +921,15 @@ export class ChSessions {
     const known = new Set(projects.projects.map((project) => project.id));
     const projectless = new Set(projects.projectless);
     return (row) => {
+      const confirmed = this.refreshingProjectAssignments?.get(row.id);
+      if (confirmed !== undefined) return known.has(confirmed) ? confirmed : undefined;
+      const bindings = projects.projectMoveBindings?.assignments;
+      if (bindings && Object.hasOwn(bindings, row.id)) return bindings[row.id] ?? undefined;
+      if (projectless.has(row.id)) return undefined;
       const explicit = [row.projectId, projects.assignments[row.id]].find(
         (id): id is string => typeof id === "string" && known.has(id),
       );
-      if (explicit || !row.cwd || row.workspaceKind === "projectless" || projectless.has(row.id))
-        return explicit;
+      if (explicit || !row.cwd || row.workspaceKind === "projectless") return explicit;
       return roots.get(desktopProjectPathKey(row.cwd))?.projectId;
     };
   }
@@ -858,7 +948,7 @@ export class ChSessions {
    * streams. Re-emitting every row makes each browser rebuild its entire
    * catalog thousands of times and starves interactive history frames.
    */
-  private catalogKey(row: ChThread): string {
+  private catalogKey(row: ChThread, harnessId: string | undefined): string {
     return JSON.stringify([
       threadListTitle(row),
       row.cwd,
@@ -866,10 +956,10 @@ export class ChSessions {
       row.status.type,
       row.parentThreadId ?? null,
       this.tree.parent(row.id),
-      this.archiveForkParent(row),
+      this.archiveForkParent(row, harnessId),
       row.canAcceptDirectInput !== false,
       row.codexhostImportSource ?? null,
-      this.threads.harnessId(row.id),
+      harnessId,
     ]);
   }
   private catalogProjections(row: ChThread) {
@@ -882,16 +972,21 @@ export class ChSessions {
   }
   private async publishCatalogChanges(
     timing: SessionListTiming,
+    rows: Map<string, ChThread>,
+    ownership: Map<string, string>,
+    known: ReadonlySet<string>,
     headIds: ReadonlySet<string> | null,
     sectionIds: ReadonlySet<string>,
     archivedIds: Set<string>,
     archiveChanges: ReadonlyMap<string, boolean>,
     deletedIds: ReadonlySet<string>,
+    revision: number,
+    install: () => void,
   ): Promise<void> {
     const before = this.publishedCatalog;
     const next = new Map<string, string>();
     const changed: ChThread[] = [];
-    for (const row of this.rows.values()) {
+    for (const row of rows.values()) {
       const priorKey = before?.get(row.id);
       const sectionMember = sectionIds.has(row.id);
       if (!sectionMember) {
@@ -901,13 +996,27 @@ export class ChSessions {
           continue;
         }
       }
-      const key = this.catalogKey(row);
+      const key = this.catalogKey(row, ownership.get(row.id));
       next.set(row.id, key);
       // The first head is delivered by session/list; section frames have no summaries.
       if (priorKey !== key && (before || sectionMember)) changed.push(row);
     }
-    const summaries = await Promise.all(changed.map((row) => this.summary(row)));
-    if (this.closed) return;
+    const summaries = await Promise.all(
+      changed.map((row) => this.summary(row, ownership.get(row.id))),
+    );
+    if (this.closed || revision !== this.projectRevision) return;
+    for (const [id, row] of this.rows) {
+      if (known.has(id) || deletedIds.has(id)) continue;
+      const harnessId = this.threads.harnessId(id);
+      if (!harnessId) continue;
+      if (!rows.has(id)) {
+        rows.set(id, row);
+        ownership.set(id, harnessId);
+      }
+      const published = this.publishedCatalog?.get(id);
+      if (published !== undefined && !next.has(id)) next.set(id, published);
+    }
+    install();
     // Notifications received during catalog, ancestor, or summary reads supersede their archive state.
     for (const [id, archived] of archiveChanges) {
       if (archived) archivedIds.add(id);
@@ -1495,7 +1604,7 @@ export class ChSessions {
     }
     this.events.emit("api-session/added", await this.summary(thread));
     if (!this.workspaces.isArchived(thread.id))
-      this.publishedCatalog?.set(thread.id, this.catalogKey(thread));
+      this.publishedCatalog?.set(thread.id, this.catalogKey(thread, harnessId));
     this.events.emit("codexhost/session-bound", draft.id, thread.id);
     // Navigation reads the retained draft during binding; remove its row only afterward.
     // Keep the alias for in-flight requests, without deleting the native Thread.
@@ -1719,6 +1828,8 @@ export class ChSessions {
   private updateArchive(id: string, archived: boolean): void {
     this.archiveRevision++;
     this.refreshingArchiveChanges?.set(id, archived);
+    const row = this.rows.get(id);
+    if (row) this.rows.set(id, { ...row, archived });
     const ids = new Set(this.workspaces.localArchivedSessionIds());
     if (archived) {
       ids.add(id);
@@ -1784,13 +1895,10 @@ export class ChSessions {
 
   private async readThread(id: string) {
     const owner = await this.owner(id);
-    const { thread } = await this.host.request<{ thread: ChThread & { archived?: boolean } }>(
-      "thread/read",
-      {
-        threadId: id,
-        includeTurns: false,
-      },
-    );
+    const { thread } = await this.host.request<{ thread: ChThread }>("thread/read", {
+      threadId: id,
+      includeTurns: false,
+    });
     if (thread.id !== id || (owner.owner === "external" && thread.modelProvider !== "codexhost"))
       throw new RpcError("session/ownership-unconfirmed", "Thread identity was not confirmed.");
     return { thread, harnessId: owner.harnessId };
@@ -1934,6 +2042,61 @@ export class ChSessions {
       await this.refreshSectionMove({ threadId: id, sectionId }).catch(() => undefined);
       return { sectionId };
     });
+    rpc.register("workspace/moveSessionToProject", async (args) => {
+      const params = clientSessionProjectMoveParamsSchema.safeParse(requestOf(args));
+      if (!params.success)
+        throw new RpcError("workspace/project-invalid", "Invalid Thread project move.");
+      const { sessionId, projectId } = params.data;
+      const draft = this.drafts.get(sessionId);
+      const threadId = draft?.canonicalId ?? sessionId;
+      if (remoteSessionIdentity(sessionId) || remoteSessionIdentity(threadId))
+        throw new RpcError(
+          "workspace/project-unavailable",
+          "Only local Threads can move projects.",
+        );
+      const row = this.rows.get(threadId);
+      if (
+        this.closed ||
+        !this.hostOnline ||
+        this.boundProjectRevision !== this.projectRevision ||
+        !this.workspaces.hasProjectMoveBinding(threadId, projectId) ||
+        (draft && !draft.canonicalId) ||
+        !row ||
+        !this.threads.hasHarness(threadId) ||
+        row.parentThreadId ||
+        row.canAcceptDirectInput === false ||
+        this.tree.parent(threadId) ||
+        this.workspaces.isArchived(threadId) ||
+        this.workspaces.pinnedSessionIds().includes(threadId)
+      )
+        throw new RpcError("workspace/project-unavailable", "This Thread cannot move projects.");
+      const value = await this.host
+        .request(CLIENT_THREAD_PROJECT_MOVE_METHOD, { threadId, projectId })
+        .catch((error: unknown) => {
+          if (error instanceof RpcError) {
+            const { code, details } = error;
+            const hostCode = "hostCode" in details ? details.hostCode : undefined;
+            // The client channel also uses internal error for an invalid error envelope.
+            if (
+              code === "host/method-unavailable" ||
+              (code === "host/rejected" &&
+                typeof hostCode === "number" &&
+                ![-32093, -32094, -32603].includes(hostCode))
+            )
+              throw error;
+          }
+          return { status: "unknown" };
+        });
+      const result = clientThreadProjectMoveResultSchema.safeParse(value);
+      // Read back navigation only; a matching GUI snapshot cannot confirm this write.
+      this.projectRevision++;
+      await this.refreshAfterCurrent().catch(() => undefined);
+      return result.success &&
+        result.data.status === "confirmed" &&
+        result.data.projectId === projectId
+        ? result.data
+        : { status: "unknown" };
+    });
     rpc.register("session/list", async (args, context) => {
       const {
         includeArchived = false,
@@ -1964,15 +2127,20 @@ export class ChSessions {
         if (id.startsWith("draft-"))
           throw new RpcError("session/not-found", "Draft Session is no longer available.");
         await Promise.all([this.tree.refresh(), this.refreshPins()]);
+        const archiveRevision = this.archiveRevision;
         const { thread, harnessId } = await this.readThread(id);
+        if (thread.archived === true && archiveRevision === this.archiveRevision)
+          this.updateArchive(id, true);
         this.rows.set(thread.id, thread);
         this.threads.setHarness(thread.id, harnessId);
         const direct = new Map([[thread.id, thread]]);
         await this.tree.supplement(direct, async (ancestorId) => {
+          const archiveRevision = this.archiveRevision;
           const ancestor = await this.readThread(ancestorId);
           this.rows.set(ancestorId, ancestor.thread);
           this.threads.setHarness(ancestorId, ancestor.harnessId);
-          if (ancestor.thread.archived === true) this.updateArchive(ancestorId, true);
+          if (ancestor.thread.archived === true && archiveRevision === this.archiveRevision)
+            this.updateArchive(ancestorId, true);
           return ancestor.thread;
         });
         // Catalog/organization refreshes reconcile project grouping for these retained rows.
@@ -2012,9 +2180,10 @@ export class ChSessions {
         };
       }
       const pageIds = this.tree.withAncestors(page?.threads.map((row) => row.id) ?? []);
-      const archivedSessionIds = this.workspaces.archivedSessionIds();
-      const archived = new Set(archivedSessionIds);
-      const items = await timing.measure("summaries", async () => [
+      const archiveRevision = this.archiveRevision;
+      let archivedSessionIds = this.workspaces.archivedSessionIds();
+      let archived = new Set(archivedSessionIds);
+      let items = await timing.measure("summaries", async () => [
         ...(await Promise.all(
           [...this.rows.values()]
             .filter((row) => pageIds.has(row.id) && (includeArchived || !archived.has(row.id)))
@@ -2026,6 +2195,11 @@ export class ChSessions {
             .map((d) => this.draftSummary(d, false)),
         )),
       ]);
+      if (archiveRevision !== this.archiveRevision) {
+        archivedSessionIds = this.workspaces.archivedSessionIds();
+        archived = new Set(archivedSessionIds);
+        if (!includeArchived) items = items.filter((row) => !archived.has(row.sessionId));
+      }
       timing.count("resultRows", items.length);
       return {
         items,
@@ -2695,10 +2869,20 @@ export class ChSessions {
       if (!this.realtime || Date.now() - this.catalogReadAt >= 60_000) {
         void this.refresh().catch(() => undefined);
       } else {
-        this.refreshing = this.syncWorkspace()
-          .then(() => {
-            if (!this.closed) void this.pins.refresh().catch(() => undefined);
+        const revision = this.projectRevision;
+        const timing = new SessionListTiming();
+        this.refreshing = timing
+          .measure("projects", () => this.host.projects([...this.rows.keys()]))
+          .then((projects) => {
+            if (this.closed || revision !== this.projectRevision) return;
+            this.syncWorkspace(timing, projects);
+            void this.pins.refresh().catch(() => undefined);
             return undefined;
+          })
+          .catch((error: unknown) => {
+            if (!this.closed && revision === this.projectRevision)
+              this.workspaces.clearProjectMoveBindings();
+            throw error;
           })
           .finally(() => {
             this.refreshing = undefined;

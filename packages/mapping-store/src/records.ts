@@ -135,6 +135,8 @@ const storedThreadMetadataFieldsShape = {
   /** Bounded first user message, independent of the official title. Empty means textless. */
   preview: z.string().max(4_096).optional(),
   projectId: nonBlankTextSchema.max(1_024).optional(),
+  /** Explicitly projectless; omission permits legacy Desktop navigation. */
+  noProject: z.literal(true).optional().catch(undefined),
   projectlessWorkspace: z
     .object({
       workspaceRoot: nonBlankTextSchema.max(16_384),
@@ -150,6 +152,7 @@ export const THREAD_METADATA_FIELDS = [
   "usageMeasurements",
   "preview",
   "projectId",
+  "noProject",
   "projectlessWorkspace",
   "daybreakEnabled",
   "gitInfo",
@@ -159,6 +162,15 @@ export const storedThreadMetadataV1Schema = z
   .object({
     formatVersion: z.literal(1),
     hostThreadId: storedHostThreadIdSchema,
+    /** Revision and recency committed atomically with a guarded metadata update. */
+    metadataCommit: z
+      .object({
+        revision: storedThreadCoreV1Shape.revision,
+        updatedAt: storedThreadCoreV1Shape.updatedAt,
+      })
+      .passthrough()
+      .optional()
+      .catch(undefined),
     ...storedThreadMetadataFieldsShape,
   })
   .passthrough();
@@ -334,6 +346,8 @@ export interface FindRecentDelegationInput {
 export interface ThreadMetadataPatch {
   preview?: string | null;
   projectId?: string | null;
+  /** Marks an explicit clear rather than falling back to legacy navigation. */
+  noProject?: true;
   projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"] | null;
   daybreakEnabled?: boolean;
   gitInfo?: {

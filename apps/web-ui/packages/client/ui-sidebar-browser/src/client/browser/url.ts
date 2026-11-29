@@ -9,8 +9,24 @@ import {
 /** Maximum accepted address length; this bounds persisted navigation state. */
 export const MAX_BROWSER_URL_LENGTH = 16 * 1024;
 
-/** Loopback, mDNS and IP-literal hosts, which Chrome does not upgrade to HTTPS. */
-const PLAIN_HTTP_HOST = /^(?:localhost|.+\.localhost|.+\.local|\d+\.\d+\.\d+\.\d+|\[.+\])$/u;
+/** Loopback and mDNS hosts and IPv6 literals, which Chrome does not upgrade to HTTPS. */
+const PLAIN_HTTP_HOST = /^(?:localhost|.+\.localhost|.+\.local|\[.+\])$/u;
+
+/** An IPv4 address as typed; the URL parser also accepts `404`, `0x10` and `1.2` as addresses. */
+const DOTTED_QUAD = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
+
+/** Schemes refused even when the rest of the input reads as a phrase. */
+const REFUSED_SCHEMES = new Set([
+  "about",
+  "blob",
+  "chrome",
+  "data",
+  "file",
+  "filesystem",
+  "javascript",
+  "vbscript",
+  "view-source",
+]);
 
 /** A normalized Browser navigation target. */
 export type BrowserTarget =
@@ -27,8 +43,8 @@ export type BrowserAddressResult =
   | { readonly ok: false; readonly reason: BrowserAddressFailure };
 
 /**
- * Parse one address-bar value into the fixed protocol allowlist; scheme-less text that names no
- * host becomes a search.
+ * Parse one address-bar value into the fixed protocol allowlist; a phrase, or scheme-less text
+ * that names no host, becomes a search.
  * @param input - user or typed-open input.
  * @param applicationOrigin - current DSH document origin, blocked for HTTPS.
  * @param searchEngine - engine for text that names no host.
@@ -42,8 +58,21 @@ export function parseBrowserAddress(
   const trimmed = input.trim();
   if (trimmed === "") return { ok: false, reason: "empty" };
   if (trimmed.length > MAX_BROWSER_URL_LENGTH) return { ok: false, reason: "invalid" };
-  const explicitScheme = /^[A-Za-z][A-Za-z\d+.-]*:(?!\d+(?:[/?#]|$))/u.test(trimmed);
-  const candidate = explicitScheme ? trimmed : typedAddress(trimmed, searchEngine);
+  const scheme = /^([A-Za-z][A-Za-z\d+.-]*):(?!\d+(?:[/?#]|$))/u.exec(trimmed)?.[1]?.toLowerCase();
+  let candidate: string;
+  if (/\s/u.test(trimmed) && scheme !== "http" && scheme !== "https") {
+    // A phrase such as "npm install @types/node" or "Error: ENOENT" is a search.
+    if (scheme !== undefined && REFUSED_SCHEMES.has(scheme))
+      return { ok: false, reason: "protocol" };
+    candidate = searchAddress(trimmed, searchEngine);
+  } else if (scheme !== undefined) {
+    candidate = trimmed;
+  } else {
+    // Refuse credentials before any search, also when the host or port is invalid.
+    if ((trimmed.split(/[/?#]/u, 1)[0] ?? "").indexOf("@") > 0)
+      return { ok: false, reason: "credentials" };
+    candidate = typedAddress(trimmed, searchEngine);
+  }
   let url: URL;
   try {
     url = new URL(candidate);
@@ -74,8 +103,9 @@ export function parseBrowserAddress(
 }
 
 /**
- * Resolve scheme-less input as Chrome's address bar does: text that names no host is searched,
- * local and single-label hosts with a port use HTTP, and other hosts keep the HTTPS default.
+ * Resolve scheme-less, credential-free text as Chrome's address bar does: text that names no host
+ * is searched, local hosts, typed IPv4 addresses and single-label hosts with a port use HTTP, and
+ * other hosts keep the HTTPS default.
  */
 function typedAddress(text: string, searchEngine: BrowserSearchEngine): string {
   let url: URL;
@@ -84,17 +114,22 @@ function typedAddress(text: string, searchEngine: BrowserSearchEngine): string {
   } catch {
     return searchAddress(text, searchEngine);
   }
+  const authority = text.split(/[/?#]/u, 1)[0] ?? "";
+  const port = /:\d+$/u.test(authority);
+  if (/^\d+\.\d+\.\d+\.\d+$/u.test(url.hostname))
+    return DOTTED_QUAD.test(authority.replace(/:\d+$/u, ""))
+      ? url.href
+      : searchAddress(text, searchEngine);
   const singleLabel = !url.hostname.includes(".");
-  const port = /:\d+$/u.test(text.split(/[/?#]/u, 1)[0] ?? "");
   if (PLAIN_HTTP_HOST.test(url.hostname) || (singleLabel && port)) return url.href;
-  // Credentials stay in the address so they are refused instead of being sent to the search.
-  if (singleLabel && url.username === "" && url.password === "")
-    return searchAddress(text, searchEngine);
+  if (singleLabel) return searchAddress(text, searchEngine);
   return `https://${text}`;
 }
 
 function searchAddress(text: string, searchEngine: BrowserSearchEngine): string {
-  const engine = BROWSER_SEARCH_ENGINES[searchEngine];
+  const engine = Object.hasOwn(BROWSER_SEARCH_ENGINES, searchEngine)
+    ? BROWSER_SEARCH_ENGINES[searchEngine]
+    : BROWSER_SEARCH_ENGINES[DEFAULT_BROWSER_SEARCH_ENGINE];
   const url = new URL(engine.url);
   url.searchParams.set(engine.param, text);
   return url.href;

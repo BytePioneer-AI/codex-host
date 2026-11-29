@@ -174,7 +174,7 @@ export function apply(ctx: ClientContext): void {
     const instance = handle.create();
     const store: typeof handle = { ...handle, create: () => instance };
     const retainMainPanels = (): void => {
-      instance.actions.retainMainPanels(
+      layout.retainMainPanels(
         ctx.slots
           .entries("main")
           .flatMap((entry) => (entry.options.key === undefined ? [] : [entry.options.key])),

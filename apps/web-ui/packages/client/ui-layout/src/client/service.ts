@@ -12,6 +12,25 @@ import type { BoundActions, HostObservable } from "@deepseek-ai/dsh-client-ui-sl
 import type { Branded } from "@deepseek-ai/dsh-brand";
 import type { createLayoutStore } from "./stores.ts";
 
+const MAIN_PANEL_STORAGE_KEY = "codexhost.web.mainPanel";
+
+function readMainPanel(): MainPanelId | undefined {
+  try {
+    return (sessionStorage.getItem(MAIN_PANEL_STORAGE_KEY) || undefined) as MainPanelId | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function saveMainPanel(panelId: MainPanelId | null): void {
+  try {
+    if (panelId === null) sessionStorage.removeItem(MAIN_PANEL_STORAGE_KEY);
+    else sessionStorage.setItem(MAIN_PANEL_STORAGE_KEY, panelId);
+  } catch {
+    // Navigation remains available when browser storage is restricted.
+  }
+}
+
 /** Identity shared by a sidebar panel entry and its main-slot occupant. */
 export type MainPanelId = Branded<"MainPanelId">;
 
@@ -56,6 +75,7 @@ export interface ILayout {
 /** Cross-plugin panel-action face (ctx.layout). */
 export class LayoutController implements ILayout {
   private navigation = new AbortController();
+  private pendingPanelId = readMainPanel();
 
   /**
    * @param panels - actions of the instance shared with the root entry.
@@ -73,8 +93,22 @@ export class LayoutController implements ILayout {
     if (panelId !== null && !this.hasMainPanel(panelId)) {
       throw new Error(`layout.selectPanel: main panel "${panelId}" is not registered`);
     }
+    this.pendingPanelId = undefined;
     this.navigation.abort();
     this.panels.selectPanel(panelId);
+    saveMainPanel(panelId);
+  }
+
+  /** Restore a saved page when its plugin registers; discard a page that is unloaded. */
+  retainMainPanels(panelIds: readonly string[]): void {
+    if (this.pendingPanelId !== undefined && panelIds.includes(this.pendingPanelId)) {
+      // Startup Session restoration keeps running underneath the selected page.
+      this.panels.selectPanel(this.pendingPanelId);
+      this.pendingPanelId = undefined;
+    }
+    const previous = this.panelInfo.getSnapshot().activePanelId;
+    this.panels.retainMainPanels(panelIds);
+    if (previous !== this.panelInfo.getSnapshot().activePanelId) saveMainPanel(null);
   }
 
   /** @returns the new pending navigation's cancellation signal. */

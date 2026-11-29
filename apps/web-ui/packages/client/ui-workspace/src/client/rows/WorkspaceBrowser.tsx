@@ -2254,15 +2254,16 @@ function WorkspaceBrowserContent({
         (scrollPositions.current ??= new Map()).set(scrollKey, currentTop);
       } else {
         const top = scrollPositions.current?.get(scrollKey) ?? 0;
-        // Keep trying on commits while the projection cannot fit the saved offset.
+        // Once the data is ready, let the browser clamp to the current scroll range.
         if (top !== 0) {
-          if (!scrollReady || top - (node.scrollHeight - node.clientHeight) >= 1) return;
+          if (!scrollReady) return;
           node.scrollTop = top;
+          scrollPositions.current?.set(scrollKey, node.scrollTop);
         }
       }
     }
     state.pending = false;
-  });
+  }, [wide, scrollKey, scrollReady, revealSessionId]);
 
   const onScroll: UIEventHandler<HTMLDivElement> = ({ currentTarget: node }) => {
     const state = scrollState.current;

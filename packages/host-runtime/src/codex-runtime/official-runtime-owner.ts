@@ -28,7 +28,7 @@ export interface OwnedOfficialBackend {
 export interface OfficialClientSession {
   configure(params: JsonObject): void;
   initialize(params: JsonObject): Promise<JsonObject>;
-  request(method: string, params: JsonObject, beforeDispatch?: () => void): Promise<JsonObject>;
+  request(method: string, params: JsonObject): Promise<JsonObject>;
   send(value: JsonObject): Promise<void>;
   close(): void;
 }
@@ -328,8 +328,7 @@ export class OfficialRuntimeOwner {
     return {
       configure: (params) => this.#configure(client, params),
       initialize: (params) => this.#initialize(client, params),
-      request: (method, params, beforeDispatch) =>
-        this.#request(client, method, structuredClone(params), beforeDispatch),
+      request: (method, params) => this.#request(client, method, structuredClone(params)),
       send: (value) => this.#send(client, structuredClone(value)),
       close: () => {
         this.#clients.delete(client);
@@ -435,12 +434,7 @@ export class OfficialRuntimeOwner {
     }
   }
 
-  async #request(
-    client: Client,
-    method: string,
-    params: JsonObject,
-    beforeDispatch?: () => void,
-  ): Promise<JsonObject> {
+  async #request(client: Client, method: string, params: JsonObject): Promise<JsonObject> {
     this.#checkMethod(method);
     const finish = this.gate.admit();
     const turnStart =
@@ -458,8 +452,6 @@ export class OfficialRuntimeOwner {
           ? (this.#threadStartOrdinal.get(params.threadId) ?? 0)
           : undefined;
       if (turnStart) client.pendingTurnStarts.add(turnStart);
-      // Check after connection and restoration waits, immediately before sending the frame.
-      beforeDispatch?.();
       response = await runtime.request(method, forwarded);
       if (
         !this.#clients.has(client) ||

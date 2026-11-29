@@ -6,10 +6,10 @@
  * concurrency guarantees can be verified directly by focused logic tests.
  */
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { WorkspaceThreadSection } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import { SessionMoveLock } from "../session-move-lock.ts";
 import type { ArchivedFilter } from "../tree.ts";
 
 /** Reserved built-in Pinned section ID in the native app-server protocol. */
@@ -368,7 +368,6 @@ export function resolveSectionStepMove(
  * the same session are ignored until the in-flight request settles.
  */
 export function createSectionMoveCoordinator(options: {
-  readonly lock?: SessionMoveLock;
   readonly execute: (
     sessionId: SessionId,
     sectionId: string | null,
@@ -378,13 +377,18 @@ export function createSectionMoveCoordinator(options: {
   readonly onError?: (error: unknown) => void;
   readonly onUnknown?: () => void;
 }): SectionMoveCoordinator {
-  const lock = options.lock ?? new SessionMoveLock();
+  const inFlight = new Set<SessionId>();
+  const movingSessionIds = createSnapshotStore<ReadonlySet<SessionId>>(new Set());
 
   return {
-    movingSessionIds: lock.movingSessionIds,
-    isMoving: lock.isMoving,
+    movingSessionIds,
+    isMoving: (sessionId) => inFlight.has(sessionId),
     async move(payload, moveOptions = {}) {
-      if (!lock.tryAcquire(payload.sessionId)) return { status: "skipped-in-flight" };
+      if (inFlight.has(payload.sessionId)) {
+        return { status: "skipped-in-flight" };
+      }
+      inFlight.add(payload.sessionId);
+      movingSessionIds.set(new Set(inFlight));
       try {
         const outcome = await options.execute(
           payload.sessionId,
@@ -399,7 +403,8 @@ export function createSectionMoveCoordinator(options: {
         if (moveOptions.notifyOnError !== false) options.onError?.(error);
         return { status: "failed", error };
       } finally {
-        lock.release(payload.sessionId);
+        inFlight.delete(payload.sessionId);
+        movingSessionIds.set(new Set(inFlight));
       }
     },
   };

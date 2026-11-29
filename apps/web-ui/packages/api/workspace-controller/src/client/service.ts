@@ -7,7 +7,6 @@ import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type {
   WorkspaceCreateThreadSectionValue,
   WorkspaceDeleteThreadSectionValue,
-  WorkspaceMoveSessionToProjectValue,
   WorkspaceThreadSectionMutationValue,
   WorkspaceUpdateThreadSectionValue,
   WorkspaceView,
@@ -128,12 +127,6 @@ export interface IWorkspaces {
   updateThreadSection?(sectionId: string, name: string): Promise<WorkspaceUpdateThreadSectionValue>;
   /** Delete a custom Thread section without deleting or archiving its Threads. */
   deleteThreadSection?(sectionId: string): Promise<WorkspaceDeleteThreadSectionValue>;
-
-  /** Change or clear a Session's native project without changing section, pin, or cwd. */
-  moveSessionToProject?(
-    sessionId: SessionId,
-    projectId: string | null,
-  ): Promise<WorkspaceMoveSessionToProjectValue>;
   /**
    * Move a Session within one Workspace account.
    * @param workspaceId - owning Workspace.
@@ -213,21 +206,6 @@ export class WorkspaceController extends Service implements IWorkspaces {
   async pinSession(sessionId: SessionId): Promise<void> {
     const result = await this.model.pinSession(sessionId);
     if (!result.ok) throw commandError("session pin", result.error);
-  }
-
-  async moveSessionToProject(
-    sessionId: SessionId,
-    projectId: string | null,
-  ): Promise<WorkspaceMoveSessionToProjectValue> {
-    const result = await this.model.moveSessionToProject({ sessionId, projectId });
-    if (!result.ok) {
-      if (result.error.code === "gateway/internal" || result.error.code === "gateway/cancelled")
-        return { status: "unknown" };
-      throw commandError("move to project", result.error);
-    }
-    if (result.value.status === "confirmed" && result.value.projectId !== projectId)
-      return { status: "unknown" };
-    return result.value;
   }
 
   async moveSessionToSection(

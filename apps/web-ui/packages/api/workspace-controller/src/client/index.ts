@@ -38,9 +38,6 @@ export type {
   WorkspaceThreadSectionMutationValue,
   WorkspaceUpdateThreadSectionRequest,
   WorkspaceUpdateThreadSectionValue,
-  WorkspaceLocalProject,
-  WorkspaceMoveSessionToProjectRequest,
-  WorkspaceMoveSessionToProjectValue,
   WorkspaceView,
 } from "../types.ts";
 
@@ -151,9 +148,6 @@ function acceptIncrement(accept: WorkspaceFollowSink, frame: WorkspaceFollowIncr
       return;
     case "threadSections":
       accept.replaceThreadSections(frame.threadSections, frame.threadSectionsV1);
-      return;
-    case "localProjects":
-      accept.replaceLocalProjects(frame.localProjects, frame.projectlessSessionIds);
       return;
     /* v8 ignore next -- the generated Remote codec validates this closed union */
     default:

@@ -62,18 +62,6 @@ interface PinnedWorkspaceOverride {
   pinnedAt?: number;
 }
 
-interface LocalProjectView {
-  id: string;
-  name: string;
-  sessionIds: string[];
-  workspaceIds?: string[];
-}
-
-interface LocalProjectState {
-  localProjects: readonly LocalProjectView[];
-  projectlessSessionIds?: readonly string[];
-}
-
 interface WorkspaceState {
   /** Web sidebar placement, tied to the official placement it supersedes. */
   projectSectionOverrides?: Record<string, ProjectSectionOverride>;
@@ -179,7 +167,6 @@ function workspacePath(path: string): string {
 }
 
 interface NativeProject {
-  id?: string;
   name: string;
   rootPaths: string[];
 }
@@ -330,8 +317,6 @@ export class Workspaces {
   private referencePins: string[] | undefined;
   private remotePins: readonly string[] = [];
   private referenceProjectRoots: ReadonlySet<string> = new Set();
-  private localProjectRootOwners = new Map<string, string>();
-  private localProjectState: LocalProjectState | undefined;
   private referenceArchives: string[] | undefined;
   private remoteArchives: readonly string[] = [];
   private remoteGroups: WorkspaceView[] = [];
@@ -426,52 +411,6 @@ export class Workspaces {
   private broadcast(frame: unknown, sectionCapability?: boolean): void {
     for (const [sink, capable] of this.followers)
       if (sectionCapability === undefined || capable === sectionCapability) sink.push(frame);
-  }
-
-  hasProjectMoveBinding(sessionId: string, projectId: string | null): boolean {
-    const state = this.localProjectState;
-    return (
-      state !== undefined &&
-      (projectId === null || state.localProjects.some((project) => project.id === projectId)) &&
-      (state.projectlessSessionIds?.includes(sessionId) === true ||
-        state.localProjects.some((project) => project.sessionIds.includes(sessionId)))
-    );
-  }
-
-  clearProjectMoveBindings(): void {
-    this.localProjectRootOwners.clear();
-    if (!this.localProjectState) return;
-    const { localProjects, projectlessSessionIds } = this.localProjectState;
-    if (!localProjects.length && !projectlessSessionIds?.length) return;
-    this.localProjectState = { localProjects: [] };
-    this.broadcast({ type: "localProjects", ...this.localProjectState });
-  }
-
-  private updateLocalProjectRows(
-    state = this.localProjectState,
-    rows = new Map(this.state.items.map((workspace) => [workspace.path, workspace])),
-  ): LocalProjectState | undefined {
-    if (state === undefined) return;
-    const idsByProject = new Map<string, string[]>();
-    for (const [root, projectId] of this.localProjectRootOwners) {
-      const workspace = rows.get(root);
-      if (!workspace || workspace.remote) continue;
-      const ids = idsByProject.get(projectId);
-      if (ids) ids.push(workspace.workspaceId);
-      else idsByProject.set(projectId, [workspace.workspaceId]);
-    }
-    const next: LocalProjectState = {
-      ...state,
-      localProjects: state.localProjects.map(({ id, name, sessionIds }) => ({
-        id,
-        name,
-        sessionIds,
-        workspaceIds: idsByProject.get(id) ?? [],
-      })),
-    };
-    if (JSON.stringify(next) === JSON.stringify(this.localProjectState)) return;
-    this.localProjectState = next;
-    return next;
   }
 
   private touch(workspace: WorkspaceView): void {
@@ -603,7 +542,6 @@ export class Workspaces {
     groups: ReadonlyMap<string, string | undefined>,
     legacyAssignments: Readonly<Record<string, string>>,
     roots: ReadonlyMap<string, { path: string; projectId: string }>,
-    projectState?: LocalProjectState,
   ): void {
     const before = this.list();
     const previous = new Map(this.nativeWorkspaces?.map((item) => [item.projectId, item]));
@@ -637,20 +575,6 @@ export class Workspaces {
     });
     this.publishWorkspaceChanges(before);
     this.publishPinnedWorkspaces();
-    if (projectState) {
-      this.localProjectRootOwners.clear();
-      const next: LocalProjectState = {
-        ...projectState,
-        localProjects: projectState.localProjects.map((project) => ({
-          ...project,
-          workspaceIds: [nativeProjectWorkspaceId(project.id)],
-        })),
-      };
-      if (JSON.stringify(next) !== JSON.stringify(this.localProjectState)) {
-        this.localProjectState = next;
-        this.broadcast({ type: "localProjects", ...next });
-      }
-    }
   }
 
   updateNativeProjectMember(sessionId: string, projectId: string | undefined): void {
@@ -1334,15 +1258,11 @@ export class Workspaces {
     this.data.writeJson(FILE, state);
     this.state = state;
     if (this.referenceProjectRoots.has(absolute)) this.referenceSectionWorkspaceIdsDirty = true;
-    const localProjects = this.localProjectRootOwners.has(absolute)
-      ? this.updateLocalProjectRows()
-      : undefined;
     this.broadcast({ type: "upsert", workspace });
     this.broadcast({
       type: "order",
       workspaceIds: this.list().map((item) => item.workspaceId),
     });
-    if (localProjects) this.broadcast({ type: "localProjects", ...localProjects });
     return { workspace, created: true };
   }
 
@@ -1391,7 +1311,6 @@ export class Workspaces {
     groups: Map<string, string | undefined>,
     projectless: ReadonlySet<string> = new Set(),
     projects: readonly NativeProject[] = [],
-    projectState: LocalProjectState = { localProjects: [] },
   ): void {
     const before = new Map(
       this.list().map((workspace) => [workspace.workspaceId, JSON.stringify(workspace)]),
@@ -1508,19 +1427,6 @@ export class Workspaces {
     this.referenceProjectRoots = rootPaths;
     this.referenceGroups = groups;
     this.referenceProjectless = projectless;
-    this.localProjectRootOwners.clear();
-    for (const { path, listings } of roots) {
-      const id = listings[0]?.project.id;
-      // A Workspace that represents more than one registered project has no unique binding.
-      if (
-        id !== undefined &&
-        listings.every(
-          ({ project, index }) => project.id === id && isAbsolute(project.rootPaths[index] ?? ""),
-        )
-      )
-        this.localProjectRootOwners.set(path, id);
-    }
-    const projectUpdate = this.updateLocalProjectRows(projectState, byPath);
     const after = this.list();
     const ids = new Set(after.map((workspace) => workspace.workspaceId));
     for (const workspaceId of before.keys())
@@ -1532,7 +1438,6 @@ export class Workspaces {
     if (JSON.stringify([...before.keys()]) !== JSON.stringify(workspaceIds))
       this.broadcast({ type: "order", workspaceIds });
     this.publishPinnedWorkspaces();
-    if (projectUpdate) this.broadcast({ type: "localProjects", ...projectUpdate });
   }
 
   /** An actual Web submission makes its selected folder an explicit Web workspace. */
@@ -1648,9 +1553,6 @@ export class Workspaces {
       };
       this.data.writeJson(FILE, state);
       this.state = state;
-      const localProjects = this.localProjectRootOwners.has(workspace.path)
-        ? this.updateLocalProjectRows()
-        : undefined;
       this.broadcast({ type: "remove", workspaceId: request.workspaceId });
       this.publishPinnedWorkspaces();
       if (
@@ -1666,7 +1568,6 @@ export class Workspaces {
         });
         this.publishProjectSections();
       }
-      if (localProjects) this.broadcast({ type: "localProjects", ...localProjects });
       return { deleted: true };
     });
     rpc.register("workspace/moveWorkspaceToSection", async (args) => {
@@ -1754,7 +1655,6 @@ export class Workspaces {
           ...(capable && this.referenceThreadSectionsV1
             ? { [THREAD_SECTION_CAPABILITY]: true }
             : {}),
-          ...this.localProjectState,
           archivedSessionIds: this.archivedSessionIds(),
           ...(this.referenceOnlyDefault ? { canStartProjectless: true } : {}),
         },

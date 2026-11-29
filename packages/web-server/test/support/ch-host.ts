@@ -18,15 +18,7 @@ export class FakeChHost implements ChHostClient {
   readonly modes = new Map<string, string>();
   readonly projectSnapshot: ChProjectSnapshot = { projects: [], assignments: {}, projectless: [] };
   async projects(): Promise<ChProjectSnapshot> {
-    const snapshot = structuredClone(this.projectSnapshot);
-    snapshot.projectMoveBindings ??= {
-      projectIds: snapshot.projects.map(({ id }) => id),
-      assignments: {
-        ...Object.fromEntries(snapshot.projectless.map((id) => [id, null])),
-        ...snapshot.assignments,
-      },
-    };
-    return snapshot;
+    return structuredClone(this.projectSnapshot);
   }
   pinnedIds: string[] = [];
   pinError: string | undefined;
@@ -119,7 +111,7 @@ export class FakeChHost implements ChHostClient {
         value = { parents: {} };
         break;
       case "codexhost/workspace/read":
-        value = { ...(await this.projects()), pinned: [...this.pinnedIds] };
+        value = { ...structuredClone(this.projectSnapshot), pinned: [...this.pinnedIds] };
         break;
       case "codexhost/thread/pins/list":
         value = { threadIds: await this.pins() };

@@ -252,30 +252,6 @@ export interface WorkspaceDeleteThreadSectionRequest {
 
 export type WorkspaceDeleteThreadSectionValue = WorkspaceThreadSectionMutationValue;
 
-/** Existing local native project exposed by the Host/Web owner for explicit project moves. */
-export interface WorkspaceLocalProject {
-  readonly id: string;
-  readonly name: string;
-  /** Authoritative Sessions currently assigned to this local native project. */
-  readonly sessionIds: readonly SessionId[];
-  /** Authoritative Web Workspaces corresponding to this native project's roots. */
-  readonly workspaceIds?: readonly WorkspaceId[];
-}
-
-/** Move a local Session to a native project, or clear its project with `null`. */
-export interface WorkspaceMoveSessionToProjectRequest {
-  readonly sessionId: SessionId;
-  readonly projectId: string | null;
-}
-
-/** Result of `workspace/moveSessionToProject`: confirmed destination or unknown outcome. */
-export type WorkspaceMoveSessionToProjectValue =
-  | { readonly status: "unknown" }
-  | {
-      readonly status: "confirmed";
-      readonly projectId: string | null;
-    };
-
 /** Groups supplied by the native Codex app-server. */
 export interface WorkspaceThreadSection {
   readonly id: string;
@@ -298,10 +274,6 @@ export interface WorkspaceBaseline {
   readonly pinnedWorkspaceIds?: readonly WorkspaceId[];
   readonly threadSections?: readonly WorkspaceThreadSection[];
   readonly threadSectionsV1?: true;
-  /** Existing local native projects and their authoritative Session assignments. */
-  readonly localProjects?: readonly WorkspaceLocalProject[];
-  /** Sessions explicitly assigned no project by the native owner. */
-  readonly projectlessSessionIds?: readonly SessionId[];
 }
 
 /** One ordered Workspace change after a generation's baseline. */
@@ -316,11 +288,6 @@ export type WorkspaceFollowIncrement =
       readonly type: "threadSections";
       readonly threadSections: readonly WorkspaceThreadSection[];
       readonly threadSectionsV1?: true;
-    }
-  | {
-      readonly type: "localProjects";
-      readonly localProjects: readonly WorkspaceLocalProject[];
-      readonly projectlessSessionIds?: readonly SessionId[];
     };
 
 /** Workspace state stream; every generation starts with exactly one baseline. */

@@ -29,8 +29,6 @@ import {
   visibleCustomSectionThreadIds,
 } from "../src/client/rows/section-dnd.ts";
 import { GROUP_INITIAL_ROWS, sidebarWindow } from "../src/client/rows/sidebar-window.ts";
-import { createProjectMoveCoordinator } from "../src/client/session-actions/project-move.ts";
-import { SessionMoveLock } from "../src/client/session-move-lock.ts";
 import { createWorkspaceViewStore } from "../src/client/stores.ts";
 import { threadTreeOrderSource } from "../src/client/thread-tree-order.ts";
 import {
@@ -637,32 +635,6 @@ describe("resolveMoveSectionDialogState", () => {
 });
 
 describe("createSectionMoveCoordinator", () => {
-  it("prevents a section drag from writing while the same session moves projects", async () => {
-    const lock = new SessionMoveLock();
-    const commit = Promise.withResolvers<{ status: "confirmed"; projectId: string }>();
-    const project = createProjectMoveCoordinator({ lock, execute: () => commit.promise });
-    const sectionWrites: SessionId[] = [];
-    const section = createSectionMoveCoordinator({
-      lock,
-      execute: async (id) => {
-        sectionWrites.push(id);
-      },
-    });
-    const sessionId = sid("a");
-    const moving = project.move({ sessionId, projectId: "project-b" });
-    const sectionTarget = { sessionId, sectionId: "sec-1" };
-    try {
-      assert.equal(section.isMoving(sessionId), true);
-      assert.deepEqual(await section.move(sectionTarget), { status: "skipped-in-flight" });
-      assert.deepEqual(sectionWrites, []);
-    } finally {
-      commit.resolve({ status: "confirmed", projectId: "project-b" });
-      await moving;
-    }
-    assert.deepEqual(await section.move(sectionTarget), { status: "committed" });
-    assert.deepEqual(sectionWrites, [sessionId]);
-  });
-
   it("enforces per-session in-flight locks, allows concurrent different sessions, and notifies on failure", async () => {
     const calls: Array<{
       sessionId: SessionId;

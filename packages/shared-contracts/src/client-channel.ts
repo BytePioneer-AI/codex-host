@@ -70,18 +70,6 @@ export const clientThreadSectionMutationResultSchema = z.discriminatedUnion("sta
 export type ClientThreadSectionMutationResult = z.infer<
   typeof clientThreadSectionMutationResultSchema
 >;
-export const CLIENT_THREAD_PROJECT_MOVE_METHOD = "codexhost/workspace/moveThreadToProject";
-const projectMoveId = z.string().max(1_024).regex(/\S/u);
-export const clientSessionProjectMoveParamsSchema = z
-  .object({ sessionId: projectMoveId, projectId: projectMoveId.nullable() })
-  .strict();
-export const clientThreadProjectMoveParamsSchema = z
-  .object({ threadId: projectMoveId, projectId: projectMoveId.nullable() })
-  .strict();
-export const clientThreadProjectMoveResultSchema = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("confirmed"), projectId: projectMoveId.nullable() }).strict(),
-  z.object({ status: z.literal("unknown") }).strict(),
-]);
 
 export const CLIENT_CHANNEL_METHODS = [
   "codexhost/skills/list",
@@ -125,7 +113,6 @@ export const CLIENT_CHANNEL_METHODS = [
   "project/update",
   "project/delete",
   "project/move",
-  CLIENT_THREAD_PROJECT_MOVE_METHOD,
   "codexhost/thread/tree/read",
   "codexhost/thread/pins/list",
   "codexhost/thread/sections/list",
@@ -239,13 +226,6 @@ export const clientWorkspaceSnapshotSchema = z.object({
   nativeProjects: z.literal(true).optional(),
   assignments: z.record(z.string(), z.string()),
   projectless: z.array(z.string()),
-  /** Move-capable local owner only. A null assignment is confirmed; an absent key is not. */
-  projectMoveBindings: z
-    .object({
-      projectIds: z.array(projectMoveId),
-      assignments: z.record(z.string(), projectMoveId.nullable()),
-    })
-    .optional(),
   /** Canonical external pin membership; pins/list provides the native merged order. */
   pinned: z.array(z.string()),
   /** Projects Desktop placed in each custom section, keyed by the official section ID, in

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
 import {
+  isDesktopSshHostId,
   PEER_DELEGATION_MAX_HOPS,
   jsonValueSchema,
   type PeerDelegationHostsResult,
@@ -508,7 +509,13 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
 
   async start(input: DelegationStartInput): Promise<DelegationStartResult> {
     const authContext = getCallerAuthContext(input);
-    const { hostId, callerThreadId, refs: requested, ...start } = input;
+    const {
+      hostId,
+      callerThreadId,
+      sourceHostId: _sourceHostId,
+      refs: requested,
+      ...start
+    } = input;
     // Validated before anything is created, so a bad reference never leaves a Thread behind.
     const own = normalizeRefs(requested);
     if (isRemoteHostId(hostId)) {
@@ -574,7 +581,12 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
         ? await this.#inspectLineage(parentForPrecheck)
         : callerLineage;
 
-    const result = await (await this.#registrationForStart(localStart)).start(localStart);
+    const owner = await this.#registrationForStart(localStart);
+    const sourceHostId =
+      authContext?.kind === "agent" && typeof trustedCaller === "string"
+        ? await this.#callerSshHost(trustedCaller, !!authContext.boundThreadId)
+        : undefined;
+    const result = await owner.start(sourceHostId ? { ...localStart, sourceHostId } : localStart);
     const parent = result.parentThreadId ?? localStart.parentThreadId;
     if (callerLineage.kind === "remote") {
       this.markRemoteOriginThread(result.threadId, callerLineage.hops);
@@ -599,8 +611,11 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
         "INVALID_ARGUMENT",
         "steer and interrupt are mutually exclusive",
       );
-    const { hostId, callerThreadId, ...local } = input;
-    if (isRemoteHostId(hostId)) {
+    const { hostId, callerThreadId, sourceHostId: _sourceHostId, ...local } = input;
+    const sameSshHost =
+      isDesktopSshHostId(hostId) &&
+      (await this.#callerRunsOnHost(hostId, callerThreadId, authContext, true));
+    if (isRemoteHostId(hostId) && !sameSshHost) {
       const result = await this.#callRemotePeer<ThreadSendResult>(
         hostId,
         "send",
@@ -615,9 +630,9 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       };
     }
     const registration = await this.#registrationForThread(local.threadId);
-    if (!local.interrupt) return registration.send(local);
+    const send = sameSshHost ? { ...local, sourceHostId: hostId } : local;
+    if (!local.interrupt) return registration.send(send);
     // `interrupt` tells the registration this send may go ahead of queued follow-ups.
-    const send = { threadId: local.threadId, message: local.message, interrupt: true };
     return this.#watchService.holdNotifications(local.threadId, () =>
       interruptAndSend(registration, send),
     );
@@ -649,30 +664,52 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     return withRefs(snapshot, (await this.#refs?.get(snapshot.threadId)) ?? []);
   }
 
+  async #callerSshHost(caller: string, bound: boolean): Promise<string | undefined> {
+    const hosts = new Set<string>();
+    for (const registration of this.#registrations) {
+      const hostId = bound
+        ? registration.executionHostId?.(caller)
+        : registration.nativeExecutionHostId?.(caller);
+      if (isDesktopSshHostId(hostId) && (!bound || (await registration.ownsThread(caller))))
+        hosts.add(hostId);
+    }
+    return hosts.size === 1 ? [...hosts][0] : undefined;
+  }
+
+  async #callerRunsOnHost(
+    hostId: string,
+    callerThreadId: string | undefined,
+    authContext: DelegationCallerAuthContext | undefined,
+    requireAuthenticatedCaller = false,
+  ): Promise<boolean> {
+    const boundThreadId = authContext?.kind === "agent" ? authContext.boundThreadId : undefined;
+    const caller = boundThreadId || callerThreadId;
+    if (typeof caller !== "string" || !caller) return false;
+    const canUseNativeContext =
+      authContext?.kind === "agent" && !boundThreadId && isDesktopSshHostId(hostId);
+    const callers = await this.#matching(
+      (registration) =>
+        (canUseNativeContext && registration.nativeExecutionHostId?.(caller) === hostId) ||
+        ((!requireAuthenticatedCaller || !!boundThreadId) &&
+          registration.executionHostId?.(caller) === hostId &&
+          registration.ownsThread(caller)),
+    );
+    if (callers.length === 0) return false;
+    this.#selectExplicitThreadRegistration(
+      callers,
+      "Calling Thread has ambiguous execution Host context",
+    );
+    return true;
+  }
+
   async #read(input: ThreadReadInput): Promise<DelegationThreadSnapshot> {
     const authContext = getCallerAuthContext(input);
     const { callerThreadId, ...read } = input;
     if (isRemoteHostId(read.hostId)) {
-      const effectiveCallerForSameHost =
-        authContext?.kind === "agent" && authContext.boundThreadId
-          ? authContext.boundThreadId
-          : callerThreadId;
-      if (typeof effectiveCallerForSameHost === "string" && effectiveCallerForSameHost) {
-        const callers = await this.#matching(
-          (registration) =>
-            registration.executionHostId?.(effectiveCallerForSameHost) === read.hostId &&
-            registration.ownsThread(effectiveCallerForSameHost),
-        );
-        if (callers.length > 0) {
-          this.#selectExplicitThreadRegistration(
-            callers,
-            "Calling Thread has ambiguous execution Host context",
-          );
-          // The caller identifies the Host, but the target can belong to another session.
-          const { hostId, ...local } = read;
-          const snapshot = await (await this.#registrationForThread(local.threadId)).read(local);
-          return { ...snapshot, hostId };
-        }
+      if (await this.#callerRunsOnHost(read.hostId, callerThreadId, authContext)) {
+        const { hostId, ...local } = read;
+        const snapshot = await (await this.#registrationForThread(local.threadId)).read(local);
+        return { ...snapshot, hostId };
       }
       if (isRemotePeerHostId(read.hostId)) {
         const { hostId, ...remoteRead } = read;

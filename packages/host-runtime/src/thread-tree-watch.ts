@@ -396,7 +396,9 @@ export class ThreadTreeWatch {
       }
     }
     const bounded = limitTreeEdges(parents, handoffRecords);
-    if (!this.options.externalOnly) {
+    // The externalOnly Host also answers on-demand reads for Web extensions, which need the
+    // titles and states of official Threads.
+    if (!this.options.externalOnly || onDemand) {
       const candidates = [...bounded.ids].filter(
         (id) =>
           !external.has(id) && !this.options.shared?.knowsTreeOwner(id) && !this.#read.has(id),

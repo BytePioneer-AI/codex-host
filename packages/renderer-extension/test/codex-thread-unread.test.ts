@@ -1,0 +1,193 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it } from "vitest";
+import type { DesktopThreadUnreadSnapshot } from "@codexhost/shared-contracts";
+import {
+  createDesktopThreadUnreadWatcher,
+  isNativeSidebarUnread,
+} from "../src/codex-thread-unread.js";
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const stop of cleanups.splice(0)) stop();
+  document.body.replaceChildren();
+});
+
+function fixture() {
+  let ready = true;
+  let identity = "first-account";
+  let snapshot: Record<string, string[]> = {
+    local: ["absent-child", "internal"],
+    remote: ["read"],
+  };
+  const stateListeners = new Set<() => void>();
+  const scopeListeners = new Set<() => void>();
+  const state = {
+    identityKey: () => identity,
+    isReady: () => ready,
+    read: () => (ready ? snapshot : undefined),
+    isUnread: (host: string, id: string) => snapshot[host]?.includes(id),
+    subscribe({ listener }: { listener(): void }) {
+      stateListeners.add(listener);
+      return () => stateListeners.delete(listener);
+    },
+  };
+  const catalog = Symbol("native-sidebar-catalog");
+  const markers = Symbol("native-markers");
+  const live = Symbol("native-live-sidebar-unread");
+  const entries = new Map([
+    [
+      "local:absent-child",
+      { summary: { conversationId: "absent-child", hostId: "local", hasUnreadTurn: false } },
+    ],
+    ["local:read", { summary: { conversationId: "read", hostId: "local", hasUnreadTurn: false } }],
+  ]);
+  let liveUnread = new Map([
+    ["local:internal", false],
+    ["local:side-parent", true],
+  ]);
+  const get = (key: unknown, arg?: string) => {
+    if (key === catalog) return { byKey: entries };
+    if (key === markers)
+      return new Map(Object.entries(snapshot).map(([host, ids]) => [host, new Set(ids)]));
+    if (key === live) return liveUnread.get(arg ?? "") ?? false;
+    throw Error("Unknown native dependency");
+  };
+  // External native module boundary: mirrors Desktop's catalog/live-selector dispatch contract.
+  interface NativeGet {
+    (key: typeof catalog): { byKey: typeof entries };
+    (key: typeof markers): Map<string, Set<string>>;
+    (key: typeof live, id: string): boolean;
+  }
+  function nativeUnread(e: NativeGet, t: string, n = e(catalog).byKey.get(t) ?? null) {
+    return n != null
+      ? (e(markers)?.get(n.summary.hostId)?.has(n.summary.conversationId) ??
+          n.summary.hasUnreadTurn)
+      : e(live, t);
+  }
+  // Desktop also exports a catalog-entry reader with the same marker dependencies.
+  function nativeSummary(e: NativeGet, t: string) {
+    const n = e(catalog).byKey.get(t);
+    if (n == null) return null;
+    const r =
+      e(markers)?.get(n.summary.hostId)?.has(n.summary.conversationId) ?? n.summary.hasUnreadTurn;
+    return n.summary.hasUnreadTurn === r
+      ? n
+      : { ...n, summary: { ...n.summary, hasUnreadTurn: r } };
+  }
+  const scope = {
+    node: { parent: null, familyBindings: new Map() },
+    chain: [],
+    scope: {},
+    get,
+    set() {},
+    watch(observe: (value: { get: typeof get }) => void) {
+      const refresh = () => observe({ get });
+      scopeListeners.add(refresh);
+      refresh();
+      return () => scopeListeners.delete(refresh);
+    },
+  };
+  const main = document.createElement("main");
+  Object.defineProperty(main, "__reactFiber$native", {
+    value: { memoizedState: { memoizedState: { current: scope }, next: null } },
+  });
+  document.body.append(main);
+  const owner = {
+    document,
+    location: { href: "app://-/index.html" },
+    __codexhostLoadedModulesV1: {
+      documentUrl: "app://-/index.html",
+      complete: true,
+      urls: ["app://-/assets/loaded.js"],
+    },
+  } as unknown as Window;
+  const imported = async () => ({ state, arbitraryUnreadAlias: nativeUnread, nativeSummary });
+  const watch = createDesktopThreadUnreadWatcher(owner, imported);
+  const received: DesktopThreadUnreadSnapshot[] = [];
+  const stop = watch(["absent-child", "read", "internal", "side-parent"], (value) =>
+    received.push(value),
+  );
+  cleanups.push(stop);
+  return {
+    received,
+    owner,
+    state,
+    nativeUnread,
+    nativeSummary,
+    imported,
+    watch,
+    stop,
+    stateListeners,
+    scopeListeners,
+    change(saved: typeof snapshot, nextIdentity = identity) {
+      snapshot = saved;
+      identity = nextIdentity;
+      for (const receive of [...stateListeners]) receive();
+      for (const refresh of [...scopeListeners]) refresh();
+    },
+    unavailable() {
+      ready = false;
+      for (const receive of [...stateListeners]) receive();
+    },
+    available() {
+      ready = true;
+      for (const receive of [...stateListeners]) receive();
+    },
+    sideRead() {
+      liveUnread = new Map(liveUnread).set("local:side-parent", false);
+      for (const refresh of [...scopeListeners]) refresh();
+    },
+  };
+}
+
+it("uses native sidebar semantics without mounted rows, follows reads, and isolates accounts and hosts", async () => {
+  const f = fixture();
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(f.received.at(-1)).toEqual({
+    "absent-child": true,
+    read: false,
+    internal: false,
+    "side-parent": true,
+  });
+  expect(Object.isFrozen(f.received.at(-1))).toBe(true);
+  f.sideRead();
+  expect(f.received.at(-1)?.["side-parent"]).toBe(false);
+  f.change({ local: [], remote: ["absent-child"] });
+  expect(f.received.at(-1)?.["absent-child"]).toBe(false);
+  f.unavailable();
+  expect(Object.values(f.received.at(-1)!)).toEqual([null, null, null, null]);
+  expect(f.scopeListeners.size).toBe(0);
+  f.change({ local: ["read"] }, "second-account");
+  f.available();
+  expect(f.received.at(-1)).toMatchObject({ "absent-child": false, read: true });
+  expect(f.scopeListeners.size).toBe(1);
+  const count = f.received.length;
+  f.stop();
+  expect(f.stateListeners.size).toBe(0);
+  expect(f.scopeListeners.size).toBe(0);
+  f.change({ local: [] });
+  expect(f.received).toHaveLength(count);
+});
+
+it("does not attach native listeners after unloading during discovery or guess with missing bindings", async () => {
+  const f = fixture();
+  f.stop();
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(f.stateListeners.size).toBe(0);
+  expect(f.scopeListeners.size).toBe(0);
+  const received: DesktopThreadUnreadSnapshot[] = [];
+  const watch = createDesktopThreadUnreadWatcher(f.owner, async () => ({ state: f.state }));
+  cleanups.push(watch(["absent-child"], (value) => received.push(value)));
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(received).toEqual([{ "absent-child": null }]);
+  expect(isNativeSidebarUnread(() => true)).toBe(false);
+  expect(isNativeSidebarUnread(f.nativeSummary)).toBe(false);
+  let close = () => {};
+  close = f.watch(["read"], (value) => {
+    if (typeof value.read === "boolean") close();
+  });
+  cleanups.push(close);
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(f.stateListeners.size).toBe(0);
+  expect(f.scopeListeners.size).toBe(0);
+});

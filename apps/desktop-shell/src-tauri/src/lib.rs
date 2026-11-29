@@ -236,6 +236,17 @@ fn begin_web(app: &AppHandle, replace_page: bool) {
     }
 }
 
+pub(crate) fn desktop_shell_user_agent() -> String {
+    let base = if cfg!(target_os = "macos") {
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)"
+    } else if cfg!(target_os = "windows") {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)"
+    } else {
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)"
+    };
+    format!("{base} CodexHostShell/{}", env!("CARGO_PKG_VERSION"))
+}
+
 fn web_event(app: &AppHandle, event: WebEvent) {
     let shell = app.state::<Shell>();
     if shell.launcher.is_stopping() {
@@ -1058,6 +1069,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 WebviewUrl::App(path.trim_start_matches('/').into()),
             )
             .title("CodexHost")
+            .user_agent(&desktop_shell_user_agent())
             .inner_size(1140.0, 800.0)
             .min_inner_size(400.0, 320.0)
             .visible(false)
@@ -1214,7 +1226,22 @@ mod tests {
     use tauri::webview::{PermissionKind, PermissionResponse};
     use url::Url;
 
-    use super::{Page, Status, authorize_web_command, parse_window_theme, permission_response};
+    use super::{
+        Page, Status, authorize_web_command, desktop_shell_user_agent, parse_window_theme,
+        permission_response,
+    };
+
+    #[test]
+    fn desktop_shell_user_agent_keeps_platform_and_shell_token() {
+        let ua = desktop_shell_user_agent();
+        assert!(ua.contains(&format!("CodexHostShell/{}", env!("CARGO_PKG_VERSION"))));
+        #[cfg(target_os = "macos")]
+        assert!(ua.contains("Macintosh"));
+        #[cfg(target_os = "windows")]
+        assert!(ua.contains("Windows NT"));
+        #[cfg(target_os = "linux")]
+        assert!(ua.contains("Linux"));
+    }
 
     #[test]
     fn parses_supported_window_themes() {

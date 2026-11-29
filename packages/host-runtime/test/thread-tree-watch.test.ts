@@ -250,6 +250,8 @@ it("exposes handoffs and updatedAtMs on demand via readSnapshot and bounds hando
       ],
     },
     events: new ClientChannelEvents(),
+    // The shared Host that answers Web extensions runs externalOnly.
+    externalOnly: true,
     localStatus: () => undefined,
     waiting: () => false,
     readOfficial: async (id) => ({

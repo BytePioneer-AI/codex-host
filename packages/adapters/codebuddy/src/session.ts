@@ -128,6 +128,7 @@ export class CodeBuddySession implements HarnessSession {
   readonly #autonomous = new CodeBuddyAutonomousTurns();
   #busy = false;
   #closed = false;
+  #closeNotified = false;
   #closing: Promise<void> | undefined;
   #fault: ReturnType<typeof nativeError> | undefined;
   #hasTurn = false;
@@ -1054,8 +1055,13 @@ export class CodeBuddySession implements HarnessSession {
   }
 
   close(): Promise<void> {
-    this.#closing ??= this.#close();
-    return this.#closing;
+    if (this.#closing) return this.#closing;
+    const closing = this.#close().catch((error) => {
+      if (this.#closing === closing) this.#closing = undefined;
+      throw error;
+    });
+    this.#closing = closing;
+    return closing;
   }
   async #close() {
     this.#closed = true;
@@ -1072,7 +1078,10 @@ export class CodeBuddySession implements HarnessSession {
     } finally {
       this.subagents.close();
       this.#channel.end();
-      this.onClose();
+      if (!this.#closeNotified) {
+        this.#closeNotified = true;
+        this.onClose();
+      }
     }
   }
 }

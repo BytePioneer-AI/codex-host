@@ -14,7 +14,7 @@ it.each([
   ["read", "thread://t?hostId=mac&hostId=other"],
   ["read", "thread://t?hostId=%ZZ"],
   ["send", "thread://t?hostId=mac", "--message", "hello"],
-  ["send", "thread://t?hostId=remote-ssh-discovered%3Amac", "--message", "hello"],
+  ["send", "thread://t?hostId=remote-ssh%3Amac", "--message", "hello", "--watch", "true"],
   ["send", "thread://t?hostId=remote-peer%3Apeer-b", "--message", "hello", "--watch", "true"],
   ["wait", "t", "--host", "mac"],
   ["wait", "thread://t?hostId=remote-control%3Adesktop"],

@@ -29,6 +29,11 @@ owning machine. Foreign reads still require a Desktop connection and never fall
 back to local history. Context is in memory and is restored by the next Desktop
 submission after a Runtime restart.
 
+For native Codex over Desktop SSH, the Runtime validates the caller against the
+active Turn accepted by its native execution owner. With a shared native
+backend the SSH listener sends the connection identity to the Shared Host.
+The execution owner removes the identity metadata before forwarding to Codex.
+
 The authenticated local Runtime delegates a fixed `read-thread` operation over
 the existing Launcher/Controller channel. The renderer selects exactly that
 Host's existing request client. The remote `codexhost/thread/delegation-read`
@@ -56,7 +61,15 @@ Intermediate commentary, tool output and reasoning are not included; compact
 `result` still shows the latest progress while running. Turn text is not truncated.
 Preserve the Host-qualified link; use an earlier to for older context or omit
 both bounds for the latest 10 Turns.
-Remote send, cancel, wait and watch remain unsupported on Codex Desktop remote connections (`remote-ssh*` / `remote-control:*`). For Peer-channel cross-machine delegation and Thread operations on paired `remote-peer:<peerId>` hosts, see [multi-remote-peers.md](../product/multi-remote-peers.md).
+Codex and external Harness Threads can use `thread send` with the original Desktop
+SSH reference when the authenticated caller's execution Host matches the reference.
+The Runtime then uses the local send path. A Turn started by same-Host
+Delegation inherits the verified caller's SSH identity and can use the original
+reference to reply. Native steering without an SSH identity keeps the accepted
+Turn's existing identity. Use a local Thread ID for `--watch`.
+Codex Desktop connections support `thread read` across Hosts. For cross-machine
+send and other Thread operations on paired `remote-peer:<peerId>` hosts, see
+[multi-remote-peers.md](../product/multi-remote-peers.md).
 
 Serialized Controller replies (including the envelope and newline) are limited to
 16 MiB for Thread reads; settings operations retain their 1 MiB limit. Oversized

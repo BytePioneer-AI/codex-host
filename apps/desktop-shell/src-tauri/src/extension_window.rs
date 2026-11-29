@@ -231,6 +231,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let window = WebviewWindowBuilder::new(app, "extension", WebviewUrl::External(target))
                 .title("CodexHost Extension")
+                .user_agent(&crate::desktop_shell_user_agent())
                 .inner_size(f64::from(options.width), f64::from(options.height))
                 .decorations(false)
                 .transparent(true)

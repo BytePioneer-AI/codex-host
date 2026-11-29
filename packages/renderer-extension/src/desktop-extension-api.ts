@@ -1,8 +1,10 @@
 import type {
   DesktopExtensionApiV1,
   DesktopSidebarRow,
+  DesktopThreadUnreadSnapshot,
   ThreadTreeSnapshot,
 } from "@codexhost/shared-contracts";
+import { hostThreadIdSchema, THREAD_TREE_MAX_NODES } from "@codexhost/shared-contracts";
 import type { SidebarAgentIconRow } from "./renderer-sidebar-agent-icons.js";
 import type { RendererSettingsIconName } from "./settings/icons.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
@@ -64,6 +66,10 @@ export interface DesktopExtensionBridge {
   ready(): boolean;
   sidebar: { rows(): readonly ObservableSidebarRow[]; observe(onChange: () => void): () => void };
   watchTree: WatchTree;
+  watchUnread?(
+    threadIds: readonly string[],
+    receive: (snapshot: DesktopThreadUnreadSnapshot) => void,
+  ): () => void;
   describe(harnessId: string): { name: string; icon?: string } | undefined;
   openThread(id: string, signal: AbortSignal): Promise<void>;
   readAsset?(id: string, relativePath: string): Promise<{ mimeType: string; dataUrl: string }>;
@@ -184,7 +190,12 @@ export function createDesktopExtensionApi(
     }
   };
   const track = (teardown: () => void) => {
-    guard();
+    try {
+      guard();
+    } catch (error) {
+      teardown();
+      throw error;
+    }
     teardowns.add(teardown);
     return () => {
       if (teardowns.delete(teardown)) teardown();
@@ -242,6 +253,27 @@ export function createDesktopExtensionApi(
         guard();
         return track(bridge.watchTree((snapshot) => delivery(callback, snapshot)));
       },
+      ...(bridge.watchUnread
+        ? {
+            watchUnread(
+              threadIds: readonly string[],
+              callback: (snapshot: DesktopThreadUnreadSnapshot) => void,
+            ) {
+              guard();
+              if (
+                !Array.isArray(threadIds) ||
+                threadIds.length > THREAD_TREE_MAX_NODES ||
+                threadIds.some((id) => !hostThreadIdSchema.safeParse(id).success)
+              )
+                throw new Error("Invalid Desktop unread Thread ids");
+              return track(
+                bridge.watchUnread!([...new Set(threadIds)], (snapshot) =>
+                  delivery(callback, Object.freeze({ ...snapshot })),
+                ),
+              );
+            },
+          }
+        : {}),
     },
     navigate: {
       async openThread(threadId) {

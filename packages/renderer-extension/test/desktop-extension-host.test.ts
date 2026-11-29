@@ -8,9 +8,65 @@ import {
 import {
   createDesktopTreeRelay,
   openLocalExtensionThread,
+  createDesktopExtensionApi,
   type DesktopExtensionBridge,
   type DesktopExtensionRuntimeApiV1,
 } from "../src/desktop-extension-api.js";
+
+it("validates unread subscriptions and reclaims them without delivering after unload", () => {
+  let receive: ((value: Readonly<Record<string, boolean | null>>) => void) | undefined;
+  const stop = vi.fn();
+  const watchUnread = vi.fn((_ids: readonly string[], listener: NonNullable<typeof receive>) => {
+    receive = listener;
+    return stop;
+  });
+  const resources = createDesktopExtensionApi(
+    "unread-test",
+    {
+      ready: () => true,
+      sidebar: { rows: () => [], observe: () => () => {} },
+      watchTree: () => () => {},
+      watchUnread,
+      describe: () => undefined,
+      openThread: async () => {},
+    },
+    () => {},
+  );
+  const callback = vi.fn();
+  resources.api.threads.watchUnread!(["child", "child"], callback);
+  expect(watchUnread.mock.calls[0]?.[0]).toEqual(["child"]);
+  expect(() => resources.api.threads.watchUnread!([""], callback)).toThrow(
+    "Invalid Desktop unread",
+  );
+  receive?.({ child: true });
+  expect(callback).toHaveBeenLastCalledWith({ child: true });
+  expect(Object.isFrozen(callback.mock.calls[0]?.[0])).toBe(true);
+  resources.reclaim();
+  expect(stop).toHaveBeenCalledOnce();
+  receive?.({ child: false });
+  expect(callback).toHaveBeenCalledOnce();
+
+  watchUnread.mockImplementation((_ids, listener) => {
+    listener({ child: null });
+    return stop;
+  });
+  const early = createDesktopExtensionApi(
+    "early-unload",
+    {
+      ready: () => true,
+      sidebar: { rows: () => [], observe: () => () => {} },
+      watchTree: () => () => {},
+      watchUnread,
+      describe: () => undefined,
+      openThread: async () => {},
+    },
+    () => {},
+  );
+  expect(() => early.api.threads.watchUnread!(["child"], () => early.reclaim())).toThrow(
+    "unloading",
+  );
+  expect(stop).toHaveBeenCalledTimes(2);
+});
 
 const fixtures: Array<ReturnType<typeof createDesktopExtensionHost>> = [];
 afterEach(async () => {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { lstat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -49,6 +49,7 @@ import {
   sameCodeBuddyFileVersion,
 } from "./file-observation.js";
 import { validCodeBuddyChildId } from "./subagent-tool.js";
+import { terminateWindowsProcessTree } from "./process-termination.js";
 
 type DeriveInput = Extract<OpenSessionInput, { kind: "fork" | "rollbackLastTurn" }>;
 type Row = Record<string, unknown>;
@@ -86,10 +87,12 @@ export async function copyCodeBuddySession(
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       detached: process.platform !== "win32",
     });
+    const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
     let output = "",
       bytes = 0,
       failed = false;
     let termination = Promise.resolve();
+    let terminationDetail: string | undefined;
     const stop = () => {
       if (failed) return;
       failed = true;
@@ -98,16 +101,9 @@ export async function copyCodeBuddySession(
         child.stdout.destroy();
         child.stderr.destroy();
       } else if (process.platform === "win32" && child.pid) {
-        termination = new Promise<void>((done) => {
-          execFile(
-            "taskkill",
-            ["/PID", String(child.pid), "/T", "/F"],
-            { windowsHide: true, timeout: 3_000 },
-            () => {
-              child.kill();
-              done();
-            },
-          );
+        termination = terminateWindowsProcessTree(child, exited).then((detail) => {
+          terminationDetail = detail;
+          if (child.exitCode === null && child.signalCode === null) child.kill();
         });
       } else if (child.pid) {
         try {
@@ -135,9 +131,10 @@ export async function copyCodeBuddySession(
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);
       if (failed || signal.aborted || code !== 0) {
-        reject(
-          new CodeBuddyError("nativeFailure", "Native history copy failed or was interrupted"),
-        );
+        const message = terminationDetail
+          ? `Native history copy failed or was interrupted (${terminationDetail})`
+          : "Native history copy failed or was interrupted";
+        reject(new CodeBuddyError("nativeFailure", message));
         return;
       }
       try {

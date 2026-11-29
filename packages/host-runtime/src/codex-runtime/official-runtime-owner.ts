@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { Writable } from "node:stream";
 
 import type { JsonObject } from "@codexhost/protocol-core";
+import {
+  isDesktopSshHostId,
+  THREAD_REFERENCE_SOURCE_HOST_PARAM,
+  threadReferenceSourceHost,
+} from "@codexhost/shared-contracts";
 
 import type {
   OfficialAppServerConnection,
@@ -13,6 +18,8 @@ import { OfficialAdmissionError, type OfficialWorkGate } from "./official-work-g
 /** Created synchronously so a failed start never hides an owned, possibly live process. */
 export interface OwnedOfficialBackend {
   readonly processId?: number | undefined;
+  /** A relay explicitly reports whether its execution owner consumes the context. */
+  readonly forwardsThreadReferenceContext?: boolean;
   readonly closed: Promise<OfficialAppServerExit>;
   start(): Promise<void>;
   connect(): Promise<OfficialAppServerConnection>;
@@ -92,6 +99,7 @@ export class OfficialRuntimeOwner {
   readonly #clients = new Set<Client>();
   /** Observed active official Turns per Thread, keyed by Turn ID -> live observer clients. */
   readonly #activeTurns = new Map<string, Map<string | null, Set<Client>>>();
+  readonly #executionHosts = new WeakMap<Set<Client>, string>();
   /** Bounded set of recently completed `threadId\0turnId` pairs to reject late starts/responses. */
   readonly #completedTurns = new Set<string>();
   /** Per-Thread monotonic ordinal incremented whenever a Turn start is observed. */
@@ -151,8 +159,21 @@ export class OfficialRuntimeOwner {
     return this.#completedTurns.has(`${threadId}\u0000${turnId}`);
   }
 
+  executionHostId(threadId: string): string | undefined {
+    if (!this.running) return undefined;
+    const turnId = this.activeTurnId(threadId);
+    const observers = turnId && this.#activeTurns.get(threadId)?.get(turnId);
+    return observers && this.#hasLiveObserver(observers)
+      ? this.#executionHosts.get(observers)
+      : undefined;
+  }
+
   get running(): boolean {
     return this.#phase === "running";
+  }
+
+  get supportsThreadReferenceContext(): boolean {
+    return this.running && this.#backend?.forwardsThreadReferenceContext !== false;
   }
 
   /** Stays true when a confirmed generation is retired or its replacement fails to start. */
@@ -424,7 +445,7 @@ export class OfficialRuntimeOwner {
     try {
       const runtime = await this.#connection(client);
       await this.#restoreBeforeRequest(client, runtime, method, params);
-      const forwarded = method === "thread/fork" ? this.#forkParams(params) : params;
+      const forwarded = this.#forwardParams(method, params);
       const snapshotStartOrdinal =
         (method === "thread/read" || method === "thread/resume") &&
         typeof params.threadId === "string"
@@ -476,8 +497,7 @@ export class OfficialRuntimeOwner {
     try {
       const runtime = await this.#connection(client);
       await this.#restoreBeforeRequest(client, runtime, method, params);
-      if (method === "thread/fork" && object(value.params))
-        value = { ...value, params: this.#forkParams(params) };
+      if (object(value.params)) value = { ...value, params: this.#forwardParams(method, params) };
       const snapshotStartOrdinal =
         (method === "thread/read" || method === "thread/resume") &&
         typeof params.threadId === "string"
@@ -511,6 +531,29 @@ export class OfficialRuntimeOwner {
     if (method === "initialize") {
       throw new Error("Initialization cannot use the ordinary request path");
     }
+  }
+
+  #forwardParams(method: string, params: JsonObject): JsonObject {
+    if (method === "thread/fork") return this.#forkParams(params);
+    if (
+      (method !== "turn/start" && method !== "turn/steer") ||
+      this.#backend?.forwardsThreadReferenceContext
+    )
+      return params;
+    // A relay carries the context to its execution owner. Stock Codex does not receive it.
+    const context = params.additionalContext;
+    const hasContext =
+      object(context) && Object.hasOwn(context, THREAD_REFERENCE_SOURCE_HOST_PARAM);
+    if (!hasContext && !Object.hasOwn(params, THREAD_REFERENCE_SOURCE_HOST_PARAM)) return params;
+    const forwarded = { ...params };
+    delete forwarded[THREAD_REFERENCE_SOURCE_HOST_PARAM];
+    if (hasContext) {
+      const remaining = { ...context };
+      delete remaining[THREAD_REFERENCE_SOURCE_HOST_PARAM];
+      if (Object.keys(remaining).length) forwarded.additionalContext = remaining;
+      else delete forwarded.additionalContext;
+    }
+    return forwarded;
   }
 
   async #output(client: Client, event: Parameters<CodexRuntimeOutput>[0]): Promise<void> {
@@ -774,6 +817,14 @@ export class OfficialRuntimeOwner {
             !this.isTurnCompleted(params.threadId, turnId)))
       ) {
         this.#markActiveTurn(client, params.threadId, turnId);
+        if (turnId) this.#rememberExecutionHost(params.threadId, turnId, params);
+      }
+      if (
+        method === "turn/steer" &&
+        typeof params.threadId === "string" &&
+        typeof response.result.turnId === "string"
+      ) {
+        this.#rememberExecutionHost(params.threadId, response.result.turnId, params);
       }
       if (
         (method === "thread/read" || method === "thread/resume") &&
@@ -964,6 +1015,13 @@ export class OfficialRuntimeOwner {
     client.pending.clear();
     client.pendingTurnStarts.clear();
     client.serverRequests.clear();
+  }
+
+  #rememberExecutionHost(threadId: string, turnId: string, params: JsonObject): void {
+    const observers = this.#activeTurns.get(threadId)?.get(turnId);
+    if (!observers) return;
+    const hostId = threadReferenceSourceHost(params);
+    if (isDesktopSshHostId(hostId)) this.#executionHosts.set(observers, hostId);
   }
 
   #unavailable(): void {

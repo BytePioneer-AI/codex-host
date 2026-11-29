@@ -8,6 +8,7 @@ export type {
   RendererHostRouting,
   RendererHostRpcManager,
 } from "./renderer-host-routing.js";
+export { readRendererAppScope, type RendererAppScope } from "./renderer-app-scope.js";
 export {
   NATIVE_SCHEDULE_SIDEBAR_ROW_SELECTOR,
   readNativeScheduleSidebarThread,

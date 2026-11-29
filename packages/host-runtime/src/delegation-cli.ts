@@ -1,4 +1,5 @@
 import type { JsonValue } from "@codexhost/protocol-core";
+import { isDesktopSshHostId } from "@codexhost/shared-contracts";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import type { Readable, Writable } from "node:stream";
@@ -615,8 +616,9 @@ export async function runDelegationCli(input: {
         );
       }
       const target = resolveThreadTarget(rawThread, value(parsed, "--host"), {
-        allowNonPeerRemote: false,
+        allowNonPeerRemote: true,
       });
+      if (!isDesktopSshHostId(target.hostId)) assertRemotePeerHostOption(target.hostId);
       const remote = isRemoteHostId(target.hostId);
       const steer = value(parsed, "--steer");
       if (steer !== undefined && steer !== "true" && steer !== "false")

@@ -130,11 +130,19 @@ function setup(t: TestContext, preferencesAvailable = true) {
   return { root, host, store, preferences, sessions, call, controls, workspaces, data, rpc };
 }
 
+function projectRoots(projects: readonly { id: string; rootPaths: string[] }[]) {
+  return new Map(
+    projects.flatMap((project) =>
+      project.rootPaths.map((path) => [path, { path, projectId: project.id }] as const),
+    ),
+  );
+}
+
 it("persists and applies a project Harness default when opening Web drafts", async (t) => {
   const f = setup(t);
   const project = { id: "project", name: "Project", rootPaths: [f.root] };
   const workspaceId = nativeProjectWorkspaceId(project.id);
-  f.workspaces.syncNativeProjects([project], new Map(), {});
+  f.workspaces.syncNativeProjects([project], new Map(), {}, projectRoots([project]));
   await f.preferences.remember("fake", { model: { id: "native" }, permissionModeId: "read-only" });
   await f.preferences.remember("codex", { model: { id: "gpt-5.4" } });
   const openDraft = (workspaceId?: string) =>
@@ -152,7 +160,12 @@ it("persists and applies a project Harness default when opening Web drafts", asy
     request: { workspaceId, selection: { mode: "manual", harnessId: "fake" } },
   });
   const reopened = new Workspaces(f.data, f.root);
-  reopened.syncNativeProjects([{ ...project, name: "Renamed Project" }], new Map(), {});
+  reopened.syncNativeProjects(
+    [{ ...project, name: "Renamed Project" }],
+    new Map(),
+    {},
+    projectRoots([project]),
+  );
   assert.deepEqual(reopened.harnessPreference(workspaceId).selection, {
     mode: "manual",
     harnessId: "fake",
@@ -176,6 +189,8 @@ it("persists and applies a project Harness default when opening Web drafts", asy
   const { sessionId } = await openDraft(workspaceId);
   assert.deepEqual(await readSelection(sessionId), { provider: "fake", model: "native" });
   assert.equal((await f.controls(sessionId)).permissions.currentValue, "read-only");
+  const { sessionId: staleFake } = await openDraft(workspaceId);
+  assert.equal((await readSelection(staleFake)).provider, "fake");
   // Temporarily switching a blank draft away from the project rule cannot bypass New Session.
   const { sessionId: overridden } = await openDraft(workspaceId);
   await f.call("session/selectModel", {
@@ -215,6 +230,18 @@ it("persists and applies a project Harness default when opening Web drafts", asy
     return request<T>(method, params);
   };
   await f.sessions.catalog.inspect("fake", undefined, true);
+  // A blank draft still selecting an unavailable configured Harness cannot be reused as a new draft.
+  const reuseUnavailable = await f.rpc.dispatch("session/create", {
+    args: { request: { workspaceId, sessionId: staleFake } },
+  });
+  assert.ok(!reuseUnavailable.ok);
+  assert.equal(reuseUnavailable.error.code, "session/writer-held");
+  assert.deepEqual(
+    await f.call("session/create", {
+      request: { workspaceId, sessionId: staleFake, restore: true },
+    }),
+    { sessionId: staleFake, agentPreset: "standard" },
+  );
   const { sessionId: fallback } = await openDraft(workspaceId);
   assert.equal((await readSelection(fallback)).provider, "codex");
   // When the configured Harness is unavailable, reusing the fallback draft stays reusable.
@@ -222,6 +249,34 @@ it("persists and applies a project Harness default when opening Web drafts", asy
     await f.call("session/create", { request: { workspaceId, sessionId: fallback } }),
     { sessionId: fallback, agentPreset: "standard" },
   );
+  // Deleting a fallback draft while catalog lookup is in flight must not return the deleted ID.
+  const realModels = f.sessions.catalog.models.bind(f.sessions.catalog);
+  let releaseModels!: () => void;
+  const modelsGate = new Promise<void>((resolve) => {
+    releaseModels = resolve;
+  });
+  let enteredModels!: () => void;
+  const modelsEntered = new Promise<void>((resolve) => {
+    enteredModels = resolve;
+  });
+  f.sessions.catalog.models = async (...args) => {
+    enteredModels();
+    await modelsGate;
+    return realModels(...args);
+  };
+  try {
+    const pendingReuse = f.rpc.dispatch("session/create", {
+      args: { request: { workspaceId, sessionId: fallback } },
+    });
+    await modelsEntered;
+    f.sessions.discardUnsubmittedDraft(fallback);
+    releaseModels();
+    const deletedReuse = await pendingReuse;
+    assert.ok(!deletedReuse.ok);
+    assert.equal(deletedReuse.error.code, "session/busy");
+  } finally {
+    f.sessions.catalog.models = realModels;
+  }
   const config = await f.call<{
     selection: { mode: string; harnessId?: string };
     harnesses: { id: string }[];
@@ -243,7 +298,7 @@ it("remembers accepted project submissions independently and leaves fixed defaul
     { id: "one", name: "One", rootPaths: [f.root] },
     { id: "two", name: "Two", rootPaths: [secondRoot] },
   ];
-  f.workspaces.syncNativeProjects(projects, new Map(), {});
+  f.workspaces.syncNativeProjects(projects, new Map(), {}, projectRoots(projects));
   const one = nativeProjectWorkspaceId("one"),
     two = nativeProjectWorkspaceId("two");
   const open = async (workspaceId: string) =>
@@ -284,7 +339,7 @@ it("remembers accepted project submissions independently and leaves fixed defaul
   assert.equal(await provider(await open(one)), "fake");
   assert.equal(await provider(await open(two)), "codex");
   const reopened = new Workspaces(f.data, f.root);
-  reopened.syncNativeProjects(projects, new Map(), {});
+  reopened.syncNativeProjects(projects, new Map(), {}, projectRoots(projects));
   assert.deepEqual(reopened.harnessPreference(one), {
     selection: { mode: "last" },
     lastHarnessId: "fake",
@@ -346,7 +401,7 @@ it("rejects invalid project rules and does not remember a rejected submission", 
   const f = setup(t);
   const project = { id: "one", name: "One", rootPaths: [f.root] };
   const workspaceId = nativeProjectWorkspaceId(project.id);
-  f.workspaces.syncNativeProjects([project], new Map(), {});
+  f.workspaces.syncNativeProjects([project], new Map(), {}, projectRoots([project]));
   for (const selection of [
     { mode: "manual" },
     { mode: "manual", harnessId: "missing" },

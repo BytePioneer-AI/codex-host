@@ -1358,16 +1358,24 @@ export class ChSessions {
           throw new RpcError("session/writer-held", "Start a new draft with the project default.", {
             sessionId: id,
           });
-        if (projectHarnessId !== undefined && existing.selection.provider !== projectHarnessId) {
+        if (projectHarnessId !== undefined) {
+          const preferences = this.preferences?.get().catch(() => undefined);
           const expected = (
-            await this.catalog.models(false, undefined, undefined, projectHarnessId)
+            await this.catalog.models(false, undefined, preferences, projectHarnessId)
           ).default;
           if (this.closed) throw new RpcError("session/closed", "Web sessions are closing.");
-          if (existing.canonicalId || existing.creating || existing.started)
+          if (
+            this.drafts.get(id) !== existing ||
+            existing.canonicalId ||
+            existing.creating ||
+            existing.started
+          )
             throw new RpcError("session/busy", "This Session already exists; start a new draft.");
           if (
-            existing.selection.provider !== projectHarnessId &&
-            expected?.provider === projectHarnessId
+            (project
+              ? resolveProjectHarnessId(this.workspaces, project.workspaceId)
+              : undefined) !== projectHarnessId ||
+            existing.selection.provider !== expected?.provider
           )
             throw new RpcError(
               "session/writer-held",

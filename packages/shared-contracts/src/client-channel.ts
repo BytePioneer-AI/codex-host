@@ -462,6 +462,7 @@ export const clientChannelDescriptorSchema = z.object({
   capabilities: z
     .object({
       peerDelegation: z.literal(1).optional(),
+      threadReferenceContext: z.literal(1).optional(),
     })
     .optional(),
 });

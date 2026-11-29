@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD } from "@codexhost/shared-contracts";
 import type {
   RendererHostRoute,
   RendererHostRouting,
@@ -13,14 +14,17 @@ it("does not guess an execution Host from reference text on a main-process RPC s
     input: [{ type: "text", text: "thread://target?hostId=other-host" }],
   };
   const prepare = createThreadReferenceContext(manager, "remote", () => true);
-  expect(prepare(params)).toBe(params);
+  expect(prepare(params, (input) => input)).toBe(params);
   expect(manager.sendRequest).not.toHaveBeenCalled();
 });
 
-function fixture(hostId: string, provider = "codexhost") {
+function fixture(hostId: string, provider = "codexhost", capability: unknown = {}) {
   const rpc = vi.fn(async (method: unknown, params: unknown) => {
-    void method;
     void params;
+    if (method === THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD) {
+      if (capability instanceof Error) throw capability;
+      return capability;
+    }
     return {};
   });
   const manager = {
@@ -90,5 +94,46 @@ it.each([
     expect(f.rpc.mock.calls[0]?.[1]).toBe(params);
   } finally {
     f.dispose();
+  }
+});
+
+it.each([
+  ["updated", { threadReferenceContext: true }],
+  ["older", { supportsThreadReferences: true }],
+  ["stock", new Error("Method not found")],
+])("checks the %s SSH Host before forwarding native Turns", async (version, capability) => {
+  const hostId = "remote-ssh-discovered:WSL-NL2SQL";
+  const f = fixture(hostId, "openai", capability);
+  const params = { threadId: "thread", input: [], additionalContext: { existing: "value" } };
+  try {
+    for (const method of ["turn/start", "turn/steer"]) {
+      await f.manager.sendRequest(method, params);
+      if (version === "updated") {
+        expect(f.rpc).toHaveBeenLastCalledWith(
+          method,
+          { ...params, codexhostSourceHostId: hostId },
+          undefined,
+        );
+      } else {
+        expect(f.rpc.mock.lastCall?.[1]).toBe(params);
+      }
+    }
+  } finally {
+    f.dispose();
+  }
+});
+
+it("sends the original native input when an SSH Host does not answer the probe", async () => {
+  vi.useFakeTimers();
+  const f = fixture("remote-ssh:slow", "openai", new Promise(() => {}));
+  const params = { threadId: "thread", input: [] };
+  try {
+    const result = f.manager.sendRequest("turn/start", params);
+    await vi.advanceTimersByTimeAsync(1_501);
+    await result;
+    expect(f.rpc.mock.lastCall?.[1]).toBe(params);
+  } finally {
+    f.dispose();
+    vi.useRealTimers();
   }
 });

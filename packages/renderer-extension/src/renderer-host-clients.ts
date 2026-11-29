@@ -153,6 +153,7 @@ export function createRendererHostClients(
               target,
               route.hostId,
               () => !disposed && readRouting()?.forHost(route.hostId) === route,
+              readRouting,
             ),
           ),
         () => installRendererManualCompaction(target, route.hostId, messages),

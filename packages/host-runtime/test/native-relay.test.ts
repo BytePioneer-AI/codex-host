@@ -1,8 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
+import type { JsonObject } from "@codexhost/protocol-core";
 import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
 import { startClientChannelServer } from "../src/client-channel-server.js";
 import { sharedNativeBackend, nativeRelaySession } from "../src/native-relay.js";
@@ -110,15 +111,21 @@ it("continues the relay after a retired reply and returns request errors to thei
   }
 });
 
-it("keeps native server requests and their replies on the shared execution owner", async () => {
+async function verifySharedNativeRelay(version: "updated" | "older") {
   const root = await mkdtemp(path.join(tmpdir(), "native-relay-"));
   const fixture = createFixture();
   await fixture.ready;
   const { stdin, stdout, scope, frames } = nativeFixture();
   stdin.on("data", () => {
-    if (frames.messages.at(-1)?.method === "initialize")
+    const request = frames.messages.at(-1);
+    if (request?.method === "initialize")
+      stdout.write(JSON.stringify({ id: request.id, result: { userAgent: "shared" } }) + "\n");
+    if (request?.method === "turn/start")
       stdout.write(
-        JSON.stringify({ id: frames.messages.at(-1)?.id, result: { userAgent: "shared" } }) + "\n",
+        JSON.stringify({
+          id: request.id,
+          result: { turn: { id: "turn", status: "inProgress" } },
+        }) + "\n",
       );
   });
   let stopping = false;
@@ -136,29 +143,48 @@ it("keeps native server requests and their replies on the shared execution owner
     },
   });
   const remote = sharedNativeBackend(root);
+  const ssh = new OfficialRuntimeScope({
+    permanentHome: root,
+    createBackend: () => remote,
+    diagnosticOutput: new PassThrough(),
+  });
+  const replies: JsonObject[] = [];
+  const client = ssh.attach(async ({ value }) => {
+    replies.push(value as JsonObject);
+  });
   try {
-    await remote.start();
-    const connection = await remote.connect();
-    const input = connection.stdin;
-    const replies = new JsonLineCollector(connection.stdout);
-    input.write('{"id":8,"method":"initialize","params":{}}\n');
-    await expect
-      .poll(() => replies.messages)
-      .toContainEqual({ id: 8, result: { userAgent: "shared" } });
+    if (version === "older") {
+      await writeFile(
+        server.descriptorPath,
+        JSON.stringify({ ...server.descriptor, capabilities: {} }),
+      );
+    }
+    await ssh.start();
+    expect(ssh.owner.supportsThreadReferenceContext).toBe(version === "updated");
+    expect(await client.initialize({})).toMatchObject({ result: { userAgent: "shared" } });
+    const hostId = "remote-ssh-discovered:WSL-NL2SQL";
+    await client.request("turn/start", {
+      threadId: "same",
+      input: [],
+      codexhostSourceHostId: hostId,
+    });
+    expect(scope.owner.executionHostId("same")).toBe(version === "updated" ? hostId : undefined);
+    expect((await frames.waitFor((v) => v.method === "turn/start")).params).toEqual({
+      threadId: "same",
+      input: [],
+    });
     stdout.write(
       '{"id":42,"method":"item/permissions/requestApproval","params":{"threadId":"same"}}\n',
     );
-    await expect.poll(() => replies.messages.length).toBe(2);
-    input.write(
-      JSON.stringify({ id: replies.messages[1]?.id, result: { decision: "decline" } }) + "\n",
-    );
+    await expect.poll(() => replies.length).toBe(1);
+    await client.send({ id: replies[0]?.id ?? null, result: { decision: "decline" } });
     await expect
       .poll(() => frames.messages)
       .toContainEqual({ id: 42, result: { decision: "decline" } });
-    connection.close();
-    await connection.closed;
-    await remote.stop();
+    client.close();
+    await ssh.close();
     expect(scope.owner.running).toBe(true);
+    await expect.poll(() => scope.owner.executionHostId("same")).toBeUndefined();
     stopping = true;
     const endpoint = `ws://127.0.0.1:${server.descriptor.port}`;
     const options = { capabilityToken: server.descriptor.token };
@@ -169,10 +195,16 @@ it("keeps native server requests and their replies on the shared execution owner
       createRemoteOfficialAppServerConnection(endpoint + "/missing", options),
     ).rejects.toThrow("HTTP 404");
   } finally {
-    await remote.stop();
+    client.close();
+    await ssh.close();
     await server.close();
     await stopFixture(fixture);
     await rm(root, { recursive: true, force: true });
     await scope.close();
   }
-});
+}
+
+it.each(["updated", "older"] as const)(
+  "relays native requests through an %s Shared Host",
+  verifySharedNativeRelay,
+);

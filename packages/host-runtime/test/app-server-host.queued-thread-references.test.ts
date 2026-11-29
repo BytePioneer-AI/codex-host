@@ -10,8 +10,8 @@ import {
   writeRequest,
 } from "./app-server-host-fixture.js";
 
-it.each(["automatic", "manual", "steer"])(
-  "uses the queued submitter's Host identity on %s start",
+it.each(["automatic", "manual", "steer", "steer without source", "send-now without source"])(
+  "uses the correct execution Host on %s start",
   async (mode) => {
     const remoteRead = vi.fn(async () => {
       throw new Error("Remote forwarding unavailable");
@@ -29,16 +29,19 @@ it.each(["automatic", "manual", "steer"])(
         expect(response).not.toHaveProperty("error");
         return response.result as JsonObject;
       };
-      const input = [{ type: "text", text: "thread://target?hostId=queued-host" }];
+      const previousHost = "remote-ssh-discovered:previous-host";
+      const queuedHost = mode.endsWith("without source") ? undefined : "queued-host";
+      const executionHost = queuedHost ?? previousHost;
+      const input = [{ type: "text", text: `thread://target?hostId=${executionHost}` }];
       const first = await request(10, "turn/start", {
         input,
-        codexhostSourceHostId: "previous-host",
+        codexhostSourceHostId: previousHost,
       });
       const firstTurnId = String((first.turn as JsonObject).id);
       const added = await request(11, "thread/queue/add", {
         input,
         clientUserMessageId: "queued-message",
-        codexhostSourceHostId: "queued-host",
+        ...(queuedHost ? { codexhostSourceHostId: queuedHost } : {}),
       });
       const queued = added.queuedSubmission as JsonObject & { id: string };
       expect(Object.keys(queued).sort()).toEqual(["clientUserMessageId", "id", "input"]);
@@ -51,13 +54,21 @@ it.each(["automatic", "manual", "steer"])(
         data: [queued],
         nextCursor: null,
       });
-      if (mode === "steer") {
+      if (mode === "send-now without source") {
+        session.completeCancellationOnRequest();
+        expect(
+          await f.host.handleClientRequest("codexhost/thread/queue/send-now", {
+            threadId,
+            itemId: queued.id,
+          }),
+        ).not.toHaveProperty("error");
+      } else if (mode.startsWith("steer")) {
         session.completeCancellationOnRequest();
         await request(14, "turn/steer", {
           expectedTurnId: firstTurnId,
           input,
           clientUserMessageId: "queued-message",
-          codexhostSourceHostId: "steering-host",
+          ...(queuedHost ? { codexhostSourceHostId: "steering-host" } : {}),
         });
       } else if (mode === "manual") {
         await request(14, "turn/interrupt", { turnId: firstTurnId });
@@ -80,16 +91,16 @@ it.each(["automatic", "manual", "steer"])(
         registry.read({
           threadId,
           callerThreadId: threadId,
-          hostId: "queued-host",
+          hostId: executionHost,
           view: "result",
         }),
-      ).resolves.toMatchObject({ hostId: "queued-host" });
+      ).resolves.toMatchObject({ hostId: executionHost });
       expect(remoteRead).not.toHaveBeenCalled();
       await expect(
         registry.read({
           threadId,
           callerThreadId: threadId,
-          hostId: "previous-host",
+          hostId: queuedHost ? previousHost : "queued-host",
           view: "result",
         }),
       ).rejects.toThrow("Remote forwarding unavailable");

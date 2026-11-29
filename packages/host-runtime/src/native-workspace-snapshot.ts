@@ -226,7 +226,7 @@ export async function readExternalWorkspaceSnapshot(
     }
   }
   for (const thread of threads) {
-    if (thread.projectId === "") {
+    if (thread.noProject === true) {
       assignments.delete(thread.hostThreadId);
       verified?.set(thread.hostThreadId, null);
       projectless.add(thread.hostThreadId);

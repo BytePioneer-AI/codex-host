@@ -2081,7 +2081,7 @@ export class ChSessions {
       const result = clientThreadProjectMoveResultSchema.safeParse(value);
       // Read back navigation only; a matching GUI snapshot cannot confirm this write.
       this.projectRevision++;
-      await this.refreshAfterCurrent().catch(() => undefined);
+      await this.refresh().catch(() => undefined);
       return result.success &&
         result.data.status === "confirmed" &&
         result.data.projectId === projectId

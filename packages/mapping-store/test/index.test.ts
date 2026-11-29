@@ -17,10 +17,12 @@ import {
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import {
   MappingStore,
   storedThreadCoreV1Schema,
+  storedThreadMetadataV1Schema,
   storedThreadRecordV1Schema,
   type MappingStoreError,
   type StoredThreadRecordV1,
@@ -821,7 +823,6 @@ describe("mapping-store package", () => {
     const before = await readFile(primary, "utf8");
     now = new Date("2026-08-02T00:00:00.000Z");
     const retired = new Error("Target project retired");
-    let guardChecks = 0;
     try {
       await expect(
         first.updateMetadata(
@@ -830,10 +831,8 @@ describe("mapping-store package", () => {
           {
             ifProjectId: "project-a",
             beforeWrite() {
-              if (++guardChecks === 2) {
-                rejectPrimaryRollback = true;
-                throw retired;
-              }
+              rejectPrimaryRollback = true;
+              throw retired;
             },
           },
         ),
@@ -864,24 +863,48 @@ describe("mapping-store package", () => {
     const before = await readFile(primary, "utf8");
 
     now = new Date("2026-08-02T00:00:00.000Z");
-    let guardChecks = 0;
+    let commits = 0;
     const cleared = await first.updateMetadata(
       threadId,
-      { projectId: null },
+      { noProject: true },
       {
         ifProjectId: "project-a",
         beforeWrite() {
-          guardChecks += 1;
+          commits++;
         },
       },
     );
-    expect(guardChecks).toBe(2);
+    expect(commits).toBe(1);
     expect(cleared).not.toHaveProperty("projectId");
     expect(cleared).toMatchObject({
+      noProject: true,
       revision: assigned.revision + 1,
       updatedAt: now.toISOString(),
     });
     await expect(readFile(primary, "utf8")).resolves.toBe(before);
+    const core = JSON.parse(before);
+    expect(core).not.toHaveProperty("projectId");
+    expect(core).not.toHaveProperty("noProject");
+    const sidecar = JSON.parse(
+      await readFile(path.join(directory, "thread-metadata", `${threadId}.json`), "utf8"),
+    );
+    const legacyProjectFields = z
+      .object({
+        projectId: z
+          .string()
+          .max(1_024)
+          .refine((id) => id.trim().length > 0)
+          .optional(),
+      })
+      .passthrough();
+    expect(legacyProjectFields.parse(sidecar)).toMatchObject({ noProject: true });
+    expect(sidecar).not.toHaveProperty("projectId");
+    expect(
+      storedThreadMetadataV1Schema.safeParse({ ...sidecar, projectId: "project-a" }).success,
+    ).toBe(false);
+    expect(storedThreadMetadataV1Schema.safeParse({ ...sidecar, projectId: "" }).success).toBe(
+      false,
+    );
     await first.close();
 
     const second = new MappingStore({ directory, now: () => now });

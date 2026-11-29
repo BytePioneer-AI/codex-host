@@ -4,10 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setImmediate as immediate } from "node:timers/promises";
-import {
-  CLIENT_THREAD_PROJECT_MOVE_METHOD,
-  THREAD_SECTION_CAPABILITY,
-} from "@codexhost/shared-contracts";
+import { CLIENT_THREAD_PROJECT_MOVE_METHOD } from "@codexhost/shared-contracts";
 import { createChHostClient, DesktopChHostClient } from "../src/ch-host-client.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { RemoteSessions, remoteSessionId } from "../src/remote-sessions.ts";
@@ -116,6 +113,7 @@ function baselineProjects(frame: unknown): unknown {
 
 it("drains old catalog reads before broadcasting a project move", { timeout: 5000 }, async (t) => {
   const host = new FakeChHost();
+  t.mock.method(host, "threadOwnership", (threadId: string) => ({ threadId, owner: "codex" }));
   const { row, root, workspaces, list, move, subscribe } = setup(t, host);
   host.projectSnapshot.sectionProjects = { research: ["target"] };
   const target = host.projectSnapshot.projects.find(({ id }) => id === "target");
@@ -141,8 +139,7 @@ it("drains old catalog reads before broadcasting a project move", { timeout: 500
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === "codexhost/thread/sections/list")
       return {
-        sections: [{ id: "research", name: "Research", threads: [row], appearance: null }],
-        [THREAD_SECTION_CAPABILITY]: true,
+        sections: [{ id: "research", name: "Research", threads: [row] }],
       } as T;
     if (method !== CLIENT_THREAD_PROJECT_MOVE_METHOD) return request<T>(method, params);
     assert.deepEqual(params, { threadId: row.id, projectId: "target" });
@@ -153,23 +150,24 @@ it("drains old catalog reads before broadcasting a project move", { timeout: 500
   };
   assert.ok((await list()).ok);
   assert.equal(workspaces.ownerOf(row.id)?.path, row.cwd);
-  const capable = await subscribe("workspace/follow", { [THREAD_SECTION_CAPABILITY]: true });
-  const legacy = await subscribe("workspace/follow", {});
+  const frames = await subscribe("workspace/follow", {});
+  const observer = await subscribe("workspace/follow", {});
   block = true;
   const older = list();
   await entered.promise;
   const moved = move();
   await written.promise;
   assert.equal(workspaces.ownerOf(row.id)?.path, row.cwd);
-  assert.equal(capable.length, 1);
+  assert.equal(frames.length, 1);
+  assert.equal(observer.length, 1);
   release.resolve(undefined);
   assert.ok((await older).ok);
   assert.deepEqual(await moved, { ok: true, value: confirmed });
   assert.equal(writes, 1);
   assert.equal(workspaces.ownerOf(row.id)?.path, join(root, "target"));
   assert.equal(row.cwd, join(root, "source"));
-  assert.deepEqual(memberships(capable, row.id), [join(root, "target")]);
-  assert.deepEqual(memberships(legacy, row.id), [join(root, "target")]);
+  assert.deepEqual(memberships(frames, row.id), [join(root, "target")]);
+  assert.deepEqual(memberships(observer, row.id), [join(root, "target")]);
   const source = workspaces.byPath(row.cwd);
   const primary = workspaces.byPath(join(root, "target"));
   const secondary = workspaces.byPath(join(root, "second-root"));
@@ -192,21 +190,20 @@ it("drains old catalog reads before broadcasting a project move", { timeout: 500
     { ...owner, sessionIds: [] },
     { ...destination, sessionIds: [row.id] },
   ];
-  for (const frames of [capable, legacy]) {
-    assert.deepEqual(baselineProjects(frames[0]), before);
-    const typed = frames as Array<{ type: string }>;
+  for (const subscriber of [frames, observer]) {
+    assert.deepEqual(baselineProjects(subscriber[0]), before);
+    const typed = subscriber as Array<{ type: string }>;
     assert.deepEqual(
       typed.map(({ type }) => type),
       ["baseline", "upsert", "upsert", "localProjects"],
     );
-    assert.deepEqual(frames.at(-1), { type: "localProjects", localProjects: after });
+    assert.deepEqual(subscriber.at(-1), { type: "localProjects", localProjects: after });
   }
-  const baseline = capable[0] as { value: { threadSections: unknown } };
+  const baseline = frames[0] as { value: { threadSections: unknown } };
   assert.deepEqual(baseline.value.threadSections, [
     {
       id: "research",
       name: "Research",
-      appearance: null,
       threadIds: [row.id],
       workspaceIds: [
         workspaces.byPath(join(root, "target"))?.workspaceId,
@@ -548,6 +545,7 @@ it("reconciles unknown outcomes without retries or inferring success", async (t)
 it("coalesces project and section changes, rejecting late reads", { timeout: 5000 }, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const host = new FakeChChannel();
+  t.mock.method(host, "threadOwnership", (threadId: string) => ({ threadId, owner: "codex" }));
   host.online = false;
   const { root, row, list, move, subscribe, workspaces } = setup(t, host);
   let sectionName = "Initial";

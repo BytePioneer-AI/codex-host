@@ -3276,8 +3276,8 @@ export class AppServerHost {
             !record ||
             record.state !== "ready" ||
             (record.projectId === undefined
-              ? legacyAssignedThreads.has(id)
-              : record.projectId !== "" && !guiByNative.has(record.projectId)) ||
+              ? record.noProject !== true && legacyAssignedThreads.has(id)
+              : !guiByNative.has(record.projectId)) ||
             record.archived ||
             record.ephemeral ||
             record.subagent ||
@@ -3289,13 +3289,14 @@ export class AppServerHost {
           )
             return unavailable;
           checkTarget();
-          const storedProjectId = nativeId ?? "";
-          if (record.projectId === storedProjectId) return await confirmTarget(nativeId);
+          const matchesTarget = (saved: StoredThreadRecordV1) =>
+            nativeId === null ? saved.noProject === true : saved.projectId === nativeId;
+          if (matchesTarget(record)) return await confirmTarget(nativeId);
           try {
             await this.#repository.updateMetadata(
               id,
-              { projectId: storedProjectId },
-              { beforeWrite },
+              nativeId === null ? { noProject: true } : { projectId: nativeId },
+              { checkBeforeStage: checkTarget, beforeWrite },
             );
           } catch (error) {
             if (!attemptedWrite) throw error;
@@ -3306,12 +3307,12 @@ export class AppServerHost {
           if (actual) {
             const loaded = this.#externalRuntime.get(id);
             if (loaded) this.#syncLoadedExternalThread(loaded, actual);
-            if (actual.projectId !== record.projectId) {
+            if (actual.projectId !== record.projectId || actual.noProject !== record.noProject) {
               await this.#writer.json({
                 method: "thread/project/updated",
-                params: { threadId, projectId: actual.projectId || null },
+                params: { threadId, projectId: actual.projectId ?? null },
               });
-              return actual.projectId === storedProjectId ? await confirmTarget(nativeId) : unknown;
+              return matchesTarget(actual) ? await confirmTarget(nativeId) : unknown;
             }
           }
           this.clientEvents.changed(threadId, "thread/project/updated");
@@ -5239,11 +5240,15 @@ export class AppServerHost {
       return;
     }
     const patch = {
-      ...(update.projectId !== undefined ? { projectId: update.projectId ?? "" } : {}),
+      ...(update.projectId === null
+        ? { noProject: true as const }
+        : update.projectId !== undefined
+          ? { projectId: update.projectId }
+          : {}),
       ...(update.daybreakEnabled !== undefined ? { daybreakEnabled: update.daybreakEnabled } : {}),
       ...(update.gitInfo !== undefined ? { gitInfo: update.gitInfo } : {}),
     };
-    const previousProjectId = location.record.projectId;
+    const { projectId: previousProjectId, noProject: previouslyProjectless } = location.record;
     const updated = await this.#persistExternalThreadRecord(
       request,
       location,
@@ -5253,11 +5258,11 @@ export class AppServerHost {
     );
     if (!updated) return;
     await this.#writer.json(rpcEnvelope(request, { result: { thread: updated.thread } }));
-    const projectId = updated.record.projectId;
-    if (projectId !== previousProjectId) {
+    const { projectId, noProject } = updated.record;
+    if (projectId !== previousProjectId || noProject !== previouslyProjectless) {
       await this.#writer.json({
         method: "thread/project/updated",
-        params: { threadId: updated.record.hostThreadId, projectId: projectId || null },
+        params: { threadId: updated.record.hostThreadId, projectId: projectId ?? null },
       });
     }
   }

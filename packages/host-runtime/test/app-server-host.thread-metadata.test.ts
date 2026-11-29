@@ -564,6 +564,9 @@ describe("External Thread metadata updates", () => {
     await expect(updateMetadata(fixture, 15, { threadId, projectId: "" })).resolves.toMatchObject({
       result: { thread: { projectId: null } },
     });
+    const cleared = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId));
+    expect(cleared).toMatchObject({ noProject: true });
+    expect(cleared).not.toHaveProperty("projectId");
     await expect(listIds(fixture, 16, { projectId: null })).resolves.toEqual([threadId]);
     await stopFixture(fixture);
   });

@@ -134,8 +134,9 @@ const storedThreadMetadataFieldsShape = {
     .catch(undefined),
   /** Bounded first user message, independent of the official title. Empty means textless. */
   preview: z.string().max(4_096).optional(),
-  /** Empty marks an explicit no-project selection; missing permits legacy navigation. */
-  projectId: z.union([nonBlankTextSchema.max(1_024), z.literal("")]).optional(),
+  projectId: nonBlankTextSchema.max(1_024).optional(),
+  /** Explicitly projectless; omission permits legacy Desktop navigation. */
+  noProject: z.boolean().optional(),
   projectlessWorkspace: z
     .object({
       workspaceRoot: nonBlankTextSchema.max(16_384),
@@ -151,10 +152,18 @@ export const THREAD_METADATA_FIELDS = [
   "usageMeasurements",
   "preview",
   "projectId",
+  "noProject",
   "projectlessWorkspace",
   "daybreakEnabled",
   "gitInfo",
 ] as const;
+
+function hasExclusiveProjectFields(record: {
+  projectId?: string | undefined;
+  noProject?: boolean | undefined;
+}): boolean {
+  return record.projectId === undefined || record.noProject === undefined;
+}
 
 export const storedThreadMetadataV1Schema = z
   .object({
@@ -171,7 +180,11 @@ export const storedThreadMetadataV1Schema = z
       .catch(undefined),
     ...storedThreadMetadataFieldsShape,
   })
-  .passthrough();
+  .passthrough()
+  .refine(hasExclusiveProjectFields, {
+    path: ["noProject"],
+    message: "projectId and noProject are mutually exclusive",
+  });
 
 export type StoredThreadMetadataV1 = z.infer<typeof storedThreadMetadataV1Schema>;
 
@@ -276,7 +289,11 @@ export const storedThreadCoreV1Schema = z
 export const storedThreadRecordV1Schema = z
   .object({ ...storedThreadCoreV1Shape, ...storedThreadMetadataFieldsShape })
   .passthrough()
-  .superRefine(refineThreadRecord);
+  .superRefine(refineThreadRecord)
+  .refine(hasExclusiveProjectFields, {
+    path: ["noProject"],
+    message: "projectId and noProject are mutually exclusive",
+  });
 
 export type StoredThreadRecordV1 = z.infer<typeof storedThreadRecordV1Schema>;
 
@@ -343,7 +360,9 @@ export interface FindRecentDelegationInput {
  */
 export interface ThreadMetadataPatch {
   preview?: string | null;
-  projectId?: string | null; // Empty records no project; null removes the field.
+  projectId?: string | null;
+  /** Marks an explicit clear rather than falling back to legacy navigation. */
+  noProject?: true;
   projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"] | null;
   daybreakEnabled?: boolean;
   gitInfo?: {

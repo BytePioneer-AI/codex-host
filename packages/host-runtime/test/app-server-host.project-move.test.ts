@@ -67,10 +67,11 @@ async function setup(
     nativeProjects?: boolean;
     beforeReplace?: ConstructorParameters<typeof MappingStore>[0]["beforeReplace"];
     remote?: boolean;
+    home?: string;
   } = {},
 ) {
-  const home = await mkdtemp(path.join(tmpdir(), "ch-project-move-"));
-  cleanup.push(() => rm(home, { recursive: true, force: true }));
+  const home = options.home ?? (await mkdtemp(path.join(tmpdir(), "ch-project-move-")));
+  if (!options.home) cleanup.push(() => rm(home, { recursive: true, force: true }));
   const stateFile = path.join(home, ".codex-global-state.json");
   const cwd = path.join(home, "working-tree");
   const originalState = JSON.stringify({
@@ -94,7 +95,7 @@ async function setup(
       [NATIVE_THREAD]: { projectKind: "local", projectId: OLD_GUI_PROJECT },
     },
   });
-  await writeFile(stateFile, originalState);
+  if (!options.home) await writeFile(stateFile, originalState);
   const mappingStoreDirectory = path.join(home, "store");
   const mappingStore = new MappingStore({
     directory: mappingStoreDirectory,
@@ -840,18 +841,29 @@ describe("Host client project move", () => {
     expect(snapshot.projectMoveBindings?.assignments[id]).toBeNull();
     expect(snapshot.projectless).toContain(id);
     await context.mappingStore.close();
-    const reopened = new MappingStore({ directory: path.join(context.home, "store") });
-    await reopened.initialize();
-    try {
-      expect(await reopened.getThread(id)).toEqual({
-        ...before,
-        projectId: "",
-        revision: before.revision + 1,
-        updatedAt: expect.any(String),
-      });
-    } finally {
-      await reopened.close();
-    }
+    const restarted = await setup({ home: context.home });
+    const persisted = await restarted.mappingStore.getThread(id);
+    const { projectId: _oldProjectId, ...previousMetadata } = before;
+    expect(persisted).toEqual({
+      ...previousMetadata,
+      noProject: true,
+      revision: before.revision + 1,
+      updatedAt: expect.any(String),
+    });
+    expect(persisted).not.toHaveProperty("projectId");
+    const restored = await workspace(restarted);
+    expect(restored.assignments).not.toHaveProperty(id);
+    expect(restored.projectMoveBindings?.assignments[id]).toBeNull();
+    expect(restored.projectless).toContain(id);
+    await expect(move(restarted, id)).resolves.toEqual(confirmed);
+    expect(await restarted.mappingStore.getThread(id)).toMatchObject({
+      projectId: NATIVE_PROJECT,
+      cwd: before.cwd,
+    });
+    expect(await restarted.mappingStore.getThread(id)).not.toHaveProperty("noProject");
+    expect((await workspace(restarted)).assignments[id]).toBe(GUI_PROJECT);
+    expect(await readFile(context.stateFile, "utf8")).toBe(JSON.stringify(state));
+    expect(nativeWrites(restarted)).toEqual([]);
     expect(nativeWrites(context)).toEqual([]);
   });
 
@@ -875,8 +887,21 @@ describe("Host client project move", () => {
     } finally {
       release.resolve(undefined);
     }
-    await expect(moving).resolves.toHaveProperty("error");
+    await expect(moving).resolves.toMatchObject({ error: { code: -32078 } });
     expect(await context.mappingStore.getThread(id)).toEqual(before);
+    expect(nativeWrites(context)).toEqual([]);
+  });
+
+  it("does not report a write attempt or quarantine metadata when staging cannot read it", async () => {
+    const context = await setup();
+    const id = await startExternal(context);
+    const before = await context.mappingStore.getThread(id);
+    expect(before).toMatchObject({ state: "ready" });
+    const sidecar = path.join(context.home, "store", "thread-metadata", `${id}.json`);
+    await writeFile(sidecar, "{broken", "utf8");
+    await expect(move(context, id)).resolves.toMatchObject({ error: { code: -32078 } });
+    await expect(readFile(sidecar, "utf8")).resolves.toBe("{broken");
+    await expect(context.mappingStore.getThread(id)).resolves.toEqual(before);
     expect(nativeWrites(context)).toEqual([]);
   });
 

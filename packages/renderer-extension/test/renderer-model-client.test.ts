@@ -406,6 +406,26 @@ describe("Renderer fixed Model request client", () => {
     await expect(client.openWeb()).rejects.toThrow("Host unavailable");
   });
 
+  it("opens the CodexHost window through its fixed Host method and validates the result", async () => {
+    const sendRequest = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ url: "https://example.com/" })
+      .mockRejectedValueOnce(
+        new Error("The CodexHost window can be opened on the local Host only"),
+      );
+    const client = createRendererModelClient([{ addNotificationCallback: vi.fn(), sendRequest }]);
+    if (!client?.openDesktopShell) {
+      throw new Error("Synthetic Model client cannot open the CodexHost window");
+    }
+    await expect(client.openDesktopShell()).resolves.toEqual({});
+    expect(sendRequest).toHaveBeenCalledWith("codexhost/desktop-shell/open", {});
+    await expect(client.openDesktopShell()).rejects.toThrow();
+    await expect(client.openDesktopShell()).rejects.toThrow(
+      "The CodexHost window can be opened on the local Host only",
+    );
+  });
+
   it("opens the console through its fixed Host method and validates the address", async () => {
     const sendRequest = vi
       .fn()
@@ -532,6 +552,7 @@ describe("Renderer fixed Model request client", () => {
       "listSkills",
       "listThreadOwnership",
       "openConsole",
+      "openDesktopShell",
       "openHarnessWebUi",
       "openWeb",
       "patchHarnessPreferences",

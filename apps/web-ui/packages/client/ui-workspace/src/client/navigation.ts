@@ -348,9 +348,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     } catch (error: unknown) {
       // The CH Host's `session/busy` is not in the client's declared error map; compare as text.
       const code: string | undefined = sessionCreateErrorOf(error)?.rpcError.code;
-      // A projectless blank that began submitting reports busy.
-      if (code !== "session/writer-held" && !(workspaceId === undefined && code === "session/busy"))
-        throw error;
+      // Non-restore blank candidate scans treat `session/busy` as a stale draft; restore keeps conflicts.
+      if (code !== "session/writer-held" && !(!restore && code === "session/busy")) throw error;
       return undefined;
     }
   }

@@ -1353,10 +1353,29 @@ export class ChSessions {
       existing.projectId === projectId
     ) {
       // The project default picks the Harness of new drafts; a restored draft keeps its own.
-      if (!configuration && !request.restore && existing.projectHarnessId !== projectHarnessId)
-        throw new RpcError("session/writer-held", "Start a new draft with the project default.", {
-          sessionId: id,
-        });
+      if (!configuration && !request.restore) {
+        if (existing.projectHarnessId !== projectHarnessId)
+          throw new RpcError("session/writer-held", "Start a new draft with the project default.", {
+            sessionId: id,
+          });
+        if (projectHarnessId !== undefined && existing.selection.provider !== projectHarnessId) {
+          const expected = (
+            await this.catalog.models(false, undefined, undefined, projectHarnessId)
+          ).default;
+          if (this.closed) throw new RpcError("session/closed", "Web sessions are closing.");
+          if (existing.canonicalId || existing.creating || existing.started)
+            throw new RpcError("session/busy", "This Session already exists; start a new draft.");
+          if (
+            existing.selection.provider !== projectHarnessId &&
+            expected?.provider === projectHarnessId
+          )
+            throw new RpcError(
+              "session/writer-held",
+              "Start a new draft with the project default.",
+              { sessionId: id },
+            );
+        }
+      }
       return { sessionId: id, agentPreset: "standard" };
     }
     if (existing || this.rows.has(id))
@@ -2317,9 +2336,11 @@ export class ChSessions {
         });
       }
       // Record only accepted user submissions, including continuations of existing Threads.
+      const confirmedProjectId = this.rows.get(threadId)?.projectId;
       const project =
-        this.workspaces.ownerOf(threadId) ??
-        this.workspaces.byProjectId(this.rows.get(threadId)?.projectId);
+        this.workspaces.usesNativeProjects && confirmedProjectId !== undefined
+          ? this.workspaces.byProjectId(confirmedProjectId)
+          : this.workspaces.ownerOf(threadId);
       if (project) {
         try {
           this.workspaces.rememberHarness(project.workspaceId, owner.harnessId);

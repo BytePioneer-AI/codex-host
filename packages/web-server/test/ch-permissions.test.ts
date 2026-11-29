@@ -176,6 +176,24 @@ it("persists and applies a project Harness default when opening Web drafts", asy
   const { sessionId } = await openDraft(workspaceId);
   assert.deepEqual(await readSelection(sessionId), { provider: "fake", model: "native" });
   assert.equal((await f.controls(sessionId)).permissions.currentValue, "read-only");
+  // Temporarily switching a blank draft away from the project rule cannot bypass New Session.
+  const { sessionId: overridden } = await openDraft(workspaceId);
+  await f.call("session/selectModel", {
+    request: { sessionId: overridden, provider: "codex", model: "gpt-5.4" },
+  });
+  const reuseOverridden = await f.rpc.dispatch("session/create", {
+    args: { request: { workspaceId, sessionId: overridden } },
+  });
+  assert.ok(!reuseOverridden.ok);
+  assert.equal(reuseOverridden.error.code, "session/writer-held");
+  assert.equal((await readSelection(overridden)).provider, "codex");
+  assert.deepEqual(
+    await f.call("session/create", {
+      request: { workspaceId, sessionId: overridden, restore: true },
+    }),
+    { sessionId: overridden, agentPreset: "standard" },
+  );
+  assert.equal((await readSelection(overridden)).provider, "codex");
   assert.equal((await f.store.get()).values.newThread?.lastHarness, "codex");
   assert.equal((await readSelection((await openDraft()).sessionId)).provider, "codex");
   await f.call("session/prompt", {
@@ -197,7 +215,13 @@ it("persists and applies a project Harness default when opening Web drafts", asy
     return request<T>(method, params);
   };
   await f.sessions.catalog.inspect("fake", undefined, true);
-  assert.equal((await readSelection((await openDraft(workspaceId)).sessionId)).provider, "codex");
+  const { sessionId: fallback } = await openDraft(workspaceId);
+  assert.equal((await readSelection(fallback)).provider, "codex");
+  // When the configured Harness is unavailable, reusing the fallback draft stays reusable.
+  assert.deepEqual(
+    await f.call("session/create", { request: { workspaceId, sessionId: fallback } }),
+    { sessionId: fallback, agentPreset: "standard" },
+  );
   const config = await f.call<{
     selection: { mode: string; harnessId?: string };
     harnesses: { id: string }[];
@@ -286,6 +310,16 @@ it("remembers accepted project submissions independently and leaves fixed defaul
   await send(oldCodex.id);
   assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, "codex");
   assert.equal(await provider(await open(one)), "codex");
+  // A confirmed Thread project move overrides stale sidebar membership when remembering usage.
+  const moved = f.host.add("external-moved", f.root);
+  moved.projectId = "one";
+  f.workspaces.updateNativeProjectMember(moved.id, "one");
+  moved.projectId = "two";
+  await f.call("session/list", { sessionId: moved.id });
+  assert.equal(f.workspaces.ownerOf(moved.id)?.workspaceId, one);
+  await send(moved.id);
+  assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, "codex");
+  assert.equal(f.workspaces.harnessPreference(two).lastHarnessId, "fake");
 });
 
 it("applies a local Web project's Harness default to drafts opened by directory", async (t) => {

@@ -83,15 +83,19 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     input: ChatScrollInput;
     applied: ChatScrollInput | null;
     opened: boolean;
+    headPrepended: boolean;
   }>({
     input,
     applied: null,
     opened: false,
+    headPrepended: false,
   });
 
   const processContent = useCallback(() => {
     const current = content.current.input;
     const previous = content.current.applied;
+    const headPrepended = content.current.headPrepended;
+    content.current.headPrepended = false;
     const ownInput =
       (current.lastIsUser && current.lastKey !== previous?.lastKey) ||
       (current.steeringId !== null &&
@@ -100,6 +104,13 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       (current.submissionId !== null &&
         current.submissionId !== previous?.submissionId &&
         current.submissionId !== previous?.steeringId);
+    if (!ownInput && content.current.opened && navigation.commitPendingPrepend(headPrepended)) {
+      if (!reading.pending) {
+        content.current.applied = current;
+        navigation.reconcile();
+      }
+      return;
+    }
     if (reading.pending && !ownInput) return;
     content.current.applied = current;
     if (current.displayReady && !content.current.opened) {
@@ -154,7 +165,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
         navigation.readerSettled();
       },
       interact: () => {
-        navigation.cancel();
+        navigation.onReaderInteract();
       },
       resize: () => {
         if (!navigation.contentCommitted()) reading.onResize();
@@ -174,8 +185,12 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     };
   }, [viewport, reading, navigation, processContent]);
 
+  if (viewport.hasPrependAnchor) viewport.refreshPrependAnchor();
+
   useLayoutEffect(() => {
     const previous = content.current.input;
+    content.current.headPrepended =
+      previous.firstSeq !== null && firstSeq !== null && firstSeq < previous.firstSeq;
     content.current.input = {
       displayReady,
       order,

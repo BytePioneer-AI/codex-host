@@ -30,6 +30,7 @@ export class ChatNavigation {
   private jump: TurnJump | null = null;
   private settleFrame: number | null = null;
   private requestedHead: ChatNavigationInput["firstSeq"] | undefined;
+  private sawLoadingOlder = false;
 
   constructor(
     private readonly viewport: ChatViewport,
@@ -44,6 +45,7 @@ export class ChatNavigation {
    */
   setInput(input: ChatNavigationInput): void {
     this.input = input;
+    if (input.loadingOlder) this.sawLoadingOlder = true;
   }
 
   /** Cancel navigation when opening a Chat view. */
@@ -63,10 +65,22 @@ export class ChatNavigation {
     this.onBusyTurn(null);
   }
 
-  private clearTask(): void {
+  /** Release jump and resize preservation on reader input while keeping an in-flight older-page anchor. */
+  onReaderInteract(): void {
+    this.clearTask(this.jump === null && this.viewport.hasPrependAnchor);
+    this.onBusyTurn(null);
+  }
+
+  private clearPrepend(): void {
+    this.sawLoadingOlder = false;
+    this.viewport.clearPrependAnchor();
+  }
+
+  private clearTask(keepPrependAnchor = false): void {
     this.cancelFrame();
     this.jump = null;
     this.viewport.stopPreserving();
+    if (!keepPrependAnchor) this.clearPrepend();
   }
 
   /**
@@ -125,7 +139,28 @@ export class ChatNavigation {
    */
   readerSampled(sample: ReadingSample): void {
     if (sample.movedByReader && this.jump?.landing === "landed") this.jump.landing = "interrupted";
+    if (sample.followingTail) this.clearPrepend();
     if (sample.followingTail || sample.movedByReader) this.viewport.stopPreserving();
+  }
+
+  /** Compensate an in-flight older-history prepend even while reader scrolling is pending. */
+  commitPendingPrepend(headPrepended: boolean): boolean {
+    if (!this.viewport.hasPrependAnchor) return false;
+    if (this.reading.followingTail) {
+      this.clearPrepend();
+      return false;
+    }
+    let compensated = false;
+    if (headPrepended) {
+      const readerPending = this.reading.pending;
+      const landing = this.viewport.preservePrepend(readerPending);
+      if (landing !== null) {
+        if (!readerPending) this.reading.preservePosition(landing);
+        compensated = true;
+      }
+    }
+    if (!this.input.loadingOlder && (headPrepended || this.sawLoadingOlder)) this.clearPrepend();
+    return compensated;
   }
 
   /**

@@ -46,6 +46,13 @@ interface PagingPosition {
   } | null;
 }
 
+interface PrependAnchor {
+  readonly row: HTMLElement;
+  readonly key: string;
+  readonly anchorTop: number;
+  readonly group: { readonly body: HTMLElement; readonly top: number } | null;
+}
+
 const READING_INTENTS = [
   "wheel",
   "touchstart",
@@ -66,6 +73,7 @@ export class ChatViewport {
   private turns: ReturnType<ChatSnapshot["navigation"]["items"]> = [];
   private observation: { top: number; landing: ViewportLanding | null } = { top: 0, landing: null };
   private paging: PagingPosition | null = null;
+  private prependAnchor: PrependAnchor | null = null;
   private touchY: number | null = null;
   private viewportWidth: number | null = null;
 
@@ -102,6 +110,7 @@ export class ChatViewport {
   /** Disconnect DOM resources and clear observations for the detached view. */
   detach(): void {
     this.stopPreserving();
+    this.clearPrependAnchor();
     this.elements?.list.style.removeProperty("--dsh-chat-viewport-width");
     this.elements?.scroller.removeEventListener("scroll", this.onScroll);
     this.elements?.scroller.removeEventListener("scrollend", this.onScrollEnd, true);
@@ -393,10 +402,98 @@ export class ChatViewport {
   /** Retain the first eligible transcript seat in DOM order; selection reads no geometry. */
   beginPaging(): void {
     this.stopPreserving();
+    this.clearPrependAnchor();
     const row = this.elements?.list.querySelector<HTMLElement>(
       "[data-chat-paging-anchor]:not(:empty:not([data-chat-virtualized])):not([hidden]):not([hidden] *)",
     );
-    if (row != null) this.retain(row);
+    if (row != null) {
+      this.retain(row);
+      this.prependAnchor = this.capturePrependAnchor(row);
+    }
+  }
+
+  private capturePrependAnchor(row: HTMLElement): PrependAnchor | null {
+    const elements = this.elements;
+    const key = row.dataset.chatAnchorKey;
+    if (elements === null || key === undefined) return null;
+    const rowTop = row.getBoundingClientRect().top;
+    const body = row.closest<HTMLElement>("[data-step-process-body]");
+    return {
+      row,
+      key,
+      anchorTop: rowTop - elements.scroller.getBoundingClientRect().top,
+      group: body === null ? null : { body, top: rowTop - body.getBoundingClientRect().top },
+    };
+  }
+
+  /** Whether an older-history prepend anchor is currently tracked. */
+  get hasPrependAnchor(): boolean {
+    return this.prependAnchor !== null;
+  }
+
+  /** Release the in-flight prepend anchor once older history finishes or is cancelled. */
+  clearPrependAnchor(): void {
+    this.prependAnchor = null;
+  }
+
+  /** Update the in-flight prepend anchor's viewport offset for live reader scrolling before commit. */
+  refreshPrependAnchor(): void {
+    const row = this.prependAnchor?.row;
+    if (row !== undefined && this.elements?.list.contains(row))
+      this.prependAnchor = this.capturePrependAnchor(row);
+  }
+
+  private compensateGroup(
+    row: HTMLElement,
+    group: { readonly body: HTMLElement; readonly top: number } | null,
+  ): void {
+    if (group === null || !group.body.contains(row)) return;
+    const top = row.getBoundingClientRect().top - group.body.getBoundingClientRect().top;
+    const metrics = scrollMetrics(group.body);
+    const target = Math.max(0, Math.min(metrics.floor, metrics.top + top - group.top));
+    if (metrics.top === target) return;
+    const follow = ScrollFollow.forElement(group.body);
+    if (follow === undefined) group.body.scrollTop = target;
+    else {
+      follow.jump(group.body, metrics, target);
+      follow.setFollowing(false);
+    }
+  }
+
+  /** Compensate `scrollTop` for rows prepended above the retained anchor without clobbering concurrent scroll. */
+  preservePrepend(readerPending: boolean): ViewportLanding | null {
+    const anchor = this.prependAnchor;
+    const elements = this.elements;
+    if (anchor === null || elements === null) return null;
+    const row = elements.list.contains(anchor.row) ? anchor.row : this.anchor(anchor.key);
+    if (
+      row === null ||
+      row.closest("[hidden]") !== null ||
+      row.matches(":empty:not([data-chat-virtualized])")
+    ) {
+      this.clearPrependAnchor();
+      return null;
+    }
+    this.compensateGroup(row, anchor.group);
+    const metrics = this.metrics();
+    if (metrics === null) return null;
+    const rowTop = row.getBoundingClientRect().top - elements.scroller.getBoundingClientRect().top;
+    const delta = rowTop - anchor.anchorTop;
+    if (Math.abs(delta) <= 0.5) return null;
+    const target = Math.max(0, Math.min(metrics.floor, metrics.top + delta));
+    if (readerPending) {
+      if (target !== metrics.top) elements.scroller.scrollTop = target;
+      const actual = elements.scroller.scrollTop;
+      if (Math.abs(actual - metrics.top) > 0.01) this.shiftObservation(actual - metrics.top);
+      this.prependAnchor = this.capturePrependAnchor(row);
+      return { metrics: { ...metrics, top: actual }, turn: null, position: null };
+    }
+    const landing = this.write(target, metrics, null, { key: anchor.key, top: rowTop });
+    if (landing !== null) {
+      this.retain(row, landing.position ?? undefined);
+      this.prependAnchor = this.capturePrependAnchor(row);
+    }
+    return landing;
   }
 
   /**
@@ -499,19 +596,7 @@ export class ChatViewport {
       this.stopPreserving();
       return null;
     }
-    if (group !== null && group.body.contains(row)) {
-      const top = row.getBoundingClientRect().top - group.body.getBoundingClientRect().top;
-      const metrics = scrollMetrics(group.body);
-      const target = Math.max(0, Math.min(metrics.floor, metrics.top + top - group.top));
-      if (metrics.top !== target) {
-        const follow = ScrollFollow.forElement(group.body);
-        if (follow === undefined) group.body.scrollTop = target;
-        else {
-          follow.jump(group.body, metrics, target);
-          follow.setFollowing(false);
-        }
-      }
-    }
+    this.compensateGroup(row, group);
     const metrics = this.metrics();
     if (metrics === null) return null;
     const top = row.getBoundingClientRect().top - elements.scroller.getBoundingClientRect().top;
@@ -600,6 +685,7 @@ export class ChatViewport {
       if (this.paging !== null && this.isPagingDisplaced(scroll.metrics)) {
         this.stopPreserving();
       }
+      this.refreshPrependAnchor();
       this.events?.scroll(scroll);
     }
   };

@@ -325,4 +325,235 @@ describe("chat scroll paging anchor, wheel intent, and reading sample latching",
     }
     expect(dom.list.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
   });
+
+  it("preserves scroll anchor when older history commits mid-scroll during active touch/wheel inertia", () => {
+    const viewport = new ChatViewport();
+    viewport.attach(dom.list, dom.column);
+    let saved: ChatScrollPosition | null = null;
+    const store = {
+      read: () => saved,
+      save: (pos: ChatScrollPosition | null) => {
+        saved = pos;
+      },
+    };
+    const follow = new ScrollFollow(false, 25);
+    let state: ChatReadingState = { initialized: true, followingTail: false, activeTurn: 1 };
+    const reading = new ChatReading(
+      viewport,
+      store,
+      state,
+      (next) => {
+        state = next;
+      },
+      follow,
+    );
+    let loadingOlder = false;
+    const navigation = new ChatNavigation(
+      viewport,
+      reading,
+      {
+        historyReady: true,
+        firstSeq: 100,
+        hasMore: true,
+        loadingOlder: false,
+        olderFailed: false,
+        loadOlder: () => {
+          loadingOlder = true;
+          navigation.setInput({
+            historyReady: true,
+            firstSeq: 100,
+            hasMore: true,
+            loadingOlder: true,
+            olderFailed: false,
+            loadOlder: () => {},
+            loadThrough: async () => {},
+          });
+        },
+        loadThrough: async () => {},
+      },
+      () => {},
+    );
+    const disconnectReading = reading.connect((sample) => {
+      navigation.readerSampled(sample);
+    });
+    const disconnectViewport = viewport.connect({
+      scroll: (scroll) => reading.onScroll(scroll),
+      scrollEnd: () => {
+        reading.onScrollEnd();
+        navigation.readerSettled();
+      },
+      resize: () => {
+        if (!navigation.contentCommitted()) reading.onResize();
+        navigation.reconcile();
+      },
+      interact: () => navigation.onReaderInteract(),
+      olderIntent: () => {},
+    });
+
+    try {
+      // User starts at scrollTop = 200 (row-0 docTop = 100 -> viewport top = -100) and triggers loadEarlier.
+      viewport.acknowledge({ top: 320, floor: 1400, height: 600 });
+      dom.setScrollTop(200);
+      navigation.loadEarlier();
+      expect(loadingOlder).toBe(true);
+
+      // While loadOlder is in flight, user keeps wheeling/scrolling up from 200 -> 60 before scrollend.
+      dom.scroller.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -80, bubbles: true, cancelable: true }),
+      );
+      dom.setScrollTop(60);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      expect(reading.pending).toBe(true);
+
+      // Before prepend, row-0 is at docTop(100) - scrollTop(60) = +40px in the viewport.
+      const preCommitTop = dom.rows[0]!.getBoundingClientRect().top;
+      expect(preCommitTop).toBe(40);
+
+      // Older batch (+1800px) commits while reading.pending is still true (scrollend has NOT fired).
+      dom.setRowTopOffset(1800);
+      navigation.setInput({
+        historyReady: true,
+        firstSeq: 50,
+        hasMore: true,
+        loadingOlder: false,
+        olderFailed: false,
+        loadOlder: () => {},
+        loadThrough: async () => {},
+      });
+      const compensated = navigation.commitPendingPrepend(true);
+
+      expect(compensated).toBe(true);
+      expect(dom.getScrollTop()).toBe(1860);
+      // Row-0 stays at the exact same viewport offset (+40px) with zero jump.
+      expect(dom.rows[0]!.getBoundingClientRect().top).toBe(40);
+      // Ongoing reading sample remains pending so inertia continues uninterrupted.
+      expect(reading.pending).toBe(true);
+    } finally {
+      disconnectViewport();
+      disconnectReading();
+      reading.dispose();
+      navigation.dispose();
+      viewport.detach();
+    }
+  });
+
+  it("preserves scroll anchor when reading sample timer flushes while loadOlder is still in flight, unless reader returned to tail", () => {
+    const viewport = new ChatViewport();
+    viewport.attach(dom.list, dom.column);
+    let saved: ChatScrollPosition | null = null;
+    const store = {
+      read: () => saved,
+      save: (pos: ChatScrollPosition | null) => {
+        saved = pos;
+      },
+    };
+    const follow = new ScrollFollow(false, 25);
+    let state: ChatReadingState = { initialized: true, followingTail: false, activeTurn: 1 };
+    const reading = new ChatReading(
+      viewport,
+      store,
+      state,
+      (next) => {
+        state = next;
+      },
+      follow,
+    );
+    const navigation = new ChatNavigation(
+      viewport,
+      reading,
+      {
+        historyReady: true,
+        firstSeq: 100,
+        hasMore: true,
+        loadingOlder: false,
+        olderFailed: false,
+        loadOlder: () => {
+          navigation.setInput({
+            historyReady: true,
+            firstSeq: 100,
+            hasMore: true,
+            loadingOlder: true,
+            olderFailed: false,
+            loadOlder: () => {},
+            loadThrough: async () => {},
+          });
+        },
+        loadThrough: async () => {},
+      },
+      () => {},
+    );
+    const disconnectReading = reading.connect((sample) => {
+      navigation.readerSampled(sample);
+    });
+    const disconnectViewport = viewport.connect({
+      scroll: (scroll) => reading.onScroll(scroll),
+      scrollEnd: () => {
+        reading.onScrollEnd();
+        navigation.readerSettled();
+      },
+      resize: () => {
+        if (!navigation.contentCommitted()) reading.onResize();
+        navigation.reconcile();
+      },
+      interact: () => navigation.onReaderInteract(),
+      olderIntent: () => {},
+    });
+
+    try {
+      // Trigger loadEarlier at scrollTop = 200, then scroll up to 0 and let the 500ms sample timer fire (no scrollend).
+      viewport.acknowledge({ top: 320, floor: 1400, height: 600 });
+      dom.setScrollTop(200);
+      navigation.loadEarlier();
+
+      dom.setScrollTop(0);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(500);
+      expect(reading.pending).toBe(false);
+      expect(reading.followingTail).toBe(false);
+
+      // Older batch (+1200px) commits after timer flushed -> must compensate scrollTop from 0 -> 1200.
+      dom.setRowTopOffset(1200);
+      navigation.setInput({
+        historyReady: true,
+        firstSeq: 50,
+        hasMore: true,
+        loadingOlder: false,
+        olderFailed: false,
+        loadOlder: () => {},
+        loadThrough: async () => {},
+      });
+      expect(navigation.commitPendingPrepend(true)).toBe(true);
+      expect(dom.getScrollTop()).toBe(1200);
+      expect(dom.rows[0]!.getBoundingClientRect().top).toBe(100);
+
+      // Now trigger another loadEarlier, but reader scrolls all the way back to the tail before prepend arrives.
+      dom.setScrollTop(120);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(500);
+      navigation.loadEarlier();
+
+      // Scroll to bottom floor (2000 + 1200 - 600 = 2600) -> followingTail becomes true.
+      dom.setScrollTop(2600);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      expect(reading.followingTail).toBe(true);
+
+      dom.setRowTopOffset(800);
+      navigation.setInput({
+        historyReady: true,
+        firstSeq: 20,
+        hasMore: true,
+        loadingOlder: false,
+        olderFailed: false,
+        loadOlder: () => {},
+        loadThrough: async () => {},
+      });
+      expect(navigation.commitPendingPrepend(true)).toBe(false);
+    } finally {
+      disconnectViewport();
+      disconnectReading();
+      reading.dispose();
+      navigation.dispose();
+      viewport.detach();
+    }
+  });
 });

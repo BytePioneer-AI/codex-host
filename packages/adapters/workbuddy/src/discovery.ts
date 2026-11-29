@@ -1,5 +1,7 @@
 import {
   harnessCandidates,
+  newestFirst,
+  subdirectoryNames,
   targetPath,
   type HarnessDiscoverySpec,
 } from "@codexhost/harness-discovery";
@@ -41,6 +43,7 @@ export function resolveWorkBuddyInstallDirectory(
   environment: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
   isExecutable: (candidate: string) => boolean,
+  subdirectories: (directory: string) => string[] = subdirectoryNames,
 ): { executable: string; cli: string } | undefined {
   const paths = targetPath(platform);
   const entries =
@@ -57,8 +60,46 @@ export function resolveWorkBuddyInstallDirectory(
       platform,
       isExecutable,
       paths.join(directory, entry),
+      subdirectories,
     );
     if (bundle) return bundle;
+  }
+  return undefined;
+}
+
+/**
+ * WorkBuddy 5.12+ ships a launcher layout: the root only holds a small
+ * launcher `WorkBuddy.exe`, while the real app and its bundled CLI live in
+ * `versions/<version>/`. Probe each version directory, newest first, for an
+ * application executable paired with its own `resources` CLI.
+ */
+function resolveWorkBuddyLauncherLayout(
+  directory: string,
+  platform: NodeJS.Platform,
+  isExecutable: (candidate: string) => boolean,
+  subdirectories: (directory: string) => string[],
+): { executable: string; cli: string } | undefined {
+  if (platform !== "win32") return undefined;
+  const paths = targetPath(platform);
+  const versions = paths.join(directory, "versions");
+  let names: string[];
+  try {
+    names = newestFirst(subdirectories(versions));
+  } catch {
+    return undefined;
+  }
+  for (const name of names) {
+    const root = paths.join(versions, name);
+    for (const entry of [
+      "WorkBuddy-app.exe",
+      "WorkBuddy.exe",
+      "WorkBuddy AI.exe",
+      "WorkBuddyAI.exe",
+    ]) {
+      const executable = paths.join(root, entry);
+      const cli = paths.join(root, "resources", "app.asar.unpacked", "cli", "bin", "codebuddy");
+      if (isExecutable(executable) && isExecutable(cli)) return { executable, cli };
+    }
   }
   return undefined;
 }
@@ -69,6 +110,7 @@ export function resolveWorkBuddyBundle(
   platform: NodeJS.Platform,
   isExecutable: (candidate: string) => boolean,
   explicitExecutable?: string,
+  subdirectories: (directory: string) => string[] = subdirectoryNames,
 ): { executable: string; cli: string } | undefined {
   const specs: HarnessDiscoverySpec[] =
     platform === "darwin"
@@ -98,6 +140,14 @@ export function resolveWorkBuddyBundle(
         : paths.join(paths.dirname(candidate), "resources");
     const cli = paths.join(resources, "app.asar.unpacked", "cli", "bin", "codebuddy");
     if (isExecutable(cli)) return { executable: candidate, cli };
+    // 5.12+ launcher layout: the sibling CLI only exists inside versions/<version>/.
+    const launcher = resolveWorkBuddyLauncherLayout(
+      paths.dirname(candidate),
+      platform,
+      isExecutable,
+      subdirectories,
+    );
+    if (launcher) return launcher;
   }
   return undefined;
 }

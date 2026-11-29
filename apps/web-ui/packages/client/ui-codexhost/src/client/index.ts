@@ -408,6 +408,7 @@ export function apply(ctx: ClientContext): void {
   registerThreadReferenceDiscovery(ctx);
   const face = {
     openSession: (sessionId: string) => {
+      ctx.layout.selectPanel(null);
       ctx.uiWorkspace.openSession(sessionId as SessionId);
     },
   };

@@ -159,6 +159,7 @@
   align-items: center;
   margin-left: auto;
   max-width: 28px;
+  overflow: hidden;
   opacity: 1;
   visibility: visible;
   transition:
@@ -702,28 +703,30 @@
 }
 
 @media (hover: none), (pointer: coarse) {
-  .sessionOverflowButton,
-  .root:not(.rail) .iconButton,
-  .root:not(.rail) .searchButton {
+  .sessionOverflowButton {
     min-height: 44px;
   }
   .root:not(.rail) .iconButton,
   .root:not(.rail) .searchButton {
-    width: 44px;
-    height: 44px;
-    min-width: 44px;
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .root:not(.rail) .activitySlot:not(.activitySlotHidden) {
+    max-width: 36px;
   }
   .root:not(.rail) .searchSlot {
-    max-width: 44px;
+    max-width: 36px;
   }
   .root:not(.rail) .searchSlotExpanded {
     max-width: 100%;
   }
   .root:not(.rail) .search {
-    height: 44px;
+    height: 36px;
   }
   .root:not(.rail) .headerActions:not(.headerActionsHidden) {
-    max-width: 148px;
+    max-width: 120px;
   }
   .root:not(.rail) .sectionHeader {
     height: 44px;
@@ -740,14 +743,18 @@
 
 :global([data-phone-drawer]) .root:not(.rail) .iconButton,
 :global([data-phone-drawer]) .root:not(.rail) .searchButton {
-  width: 44px;
-  height: 44px;
-  min-width: 44px;
-  min-height: 44px;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+}
+
+:global([data-phone-drawer]) .root:not(.rail) .activitySlot:not(.activitySlotHidden) {
+  max-width: 36px;
 }
 
 :global([data-phone-drawer]) .root:not(.rail) .searchSlot {
-  max-width: 44px;
+  max-width: 36px;
 }
 
 :global([data-phone-drawer]) .root:not(.rail) .searchSlotExpanded {
@@ -755,11 +762,11 @@
 }
 
 :global([data-phone-drawer]) .root:not(.rail) .search {
-  height: 44px;
+  height: 36px;
 }
 
 :global([data-phone-drawer]) .root:not(.rail) .headerActions:not(.headerActionsHidden) {
-  max-width: 148px;
+  max-width: 120px;
 }
 
 .empty {

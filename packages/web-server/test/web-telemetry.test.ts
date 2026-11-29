@@ -127,6 +127,17 @@ test("classifyWebSurface distinguishes web, web-mobile, and web-desktop-shell us
     ),
     "web-desktop-shell",
   );
+  assert.equal(
+    classifyWebSurface(
+      fakeRequest({
+        headers: {
+          "user-agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) CodexHostShell/0.30.0",
+        },
+      }),
+    ),
+    "web-desktop-shell",
+  );
 });
 
 test("WebProductTelemetry batches active surfaces and remote access channels into one zero-ID signal", async () => {

@@ -563,3 +563,55 @@ it("retries an official read whose request failed, but not one answered without 
     watch.close();
   }
 });
+
+it("keeps the current generation's read when a read from the retired generation fails", async () => {
+  vi.useFakeTimers();
+  const retired = Promise.withResolvers<JsonObject>();
+  const current = Promise.withResolvers<JsonObject>();
+  let requests = 0;
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: {
+      readWithDelegations: async () => ({ delegations: {}, parents: { official: "parent" } }),
+    },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      if (id !== "official") return {};
+      requests += 1;
+      // A third request would only be a retry; it gets no Thread, so it cannot hide a lost read.
+      return requests === 1 ? retired.promise : requests === 2 ? current.promise : {};
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  try {
+    const first = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(200);
+    await first;
+    watch.resetOfficial();
+    const second = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(200);
+    await second;
+    retired.reject(new Error("official connection closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    current.resolve({
+      result: { thread: { id: "official", name: "current title", status: { type: "idle" } } },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const latest = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(threadTreeSnapshotSchema.parse(await latest).nodes).toHaveProperty(
+      "official.title",
+      "current title",
+    );
+  } finally {
+    watch.close();
+    vi.useRealTimers();
+  }
+});

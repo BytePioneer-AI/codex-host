@@ -549,7 +549,8 @@ export class ThreadTreeWatch {
                 object(reply.result) && object(reply.result.thread) ? reply.result.thread : null,
               () => {
                 // A failed request is retried by a later read; a reply without the Thread is not.
-                this.#read.delete(id);
+                // A read from a retired generation leaves the current generation's mark alone.
+                if (generation === this.#officialGeneration) this.#read.delete(id);
                 return null;
               },
             );

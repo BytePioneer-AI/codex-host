@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { BrowserSearchEngine } from "../src/browser-settings.ts";
 import { parseBrowserAddress } from "../src/client/browser/url.ts";
+
+const bing = (query: string) => `https://www.bing.com/search?${new URLSearchParams({ q: query })}`;
 
 describe("parseBrowserAddress", () => {
   it.each([
@@ -15,20 +18,48 @@ describe("parseBrowserAddress", () => {
   });
 
   it.each([
+    // The URL parser reads these numbers as IPv4 addresses; only a typed dotted quad is one.
+    "404",
+    "2026",
+    "12306",
+    "0x10",
+    "1.2",
+    // A phrase is a search even when a word holds "@" or ends with ":".
+    "npm install @types/node",
+    "react @latest",
+    "Error: ENOENT",
+    "site:github.com codex",
+  ])("searches for %s", (input) => {
+    expect(parseBrowserAddress(input)).toMatchObject({ ok: true, target: { url: bing(input) } });
+  });
+
+  it.each([
     ["google", "https://www.google.com/search?q=colab"],
     ["baidu", "https://www.baidu.com/s?wd=colab"],
     ["duckduckgo", "https://duckduckgo.com/?q=colab"],
-  ] as const)("searches with %s", (engine, url) => {
-    expect(parseBrowserAddress("colab", undefined, engine)).toMatchObject({
+    ["unknown", bing("colab")],
+  ])("searches with %s", (engine, url) => {
+    expect(parseBrowserAddress("colab", undefined, engine as BrowserSearchEngine)).toMatchObject({
       ok: true,
       target: { url },
     });
   });
 
   it.each([
-    { input: "user@intranet", reason: "credentials" },
-    { input: "搜".repeat(2_000), reason: "invalid" },
-  ])("refuses $reason input instead of searching it", ({ input, reason }) => {
+    { label: "an intranet credential", input: "user@intranet", reason: "credentials" },
+    // Credentials are refused before any search, even when the port is invalid.
+    { label: "a credential with a bad port", input: "user@localhost:99999", reason: "credentials" },
+    { label: "a password", input: "123:secret@localhost:99999", reason: "credentials" },
+    {
+      label: "an underscored user",
+      input: "user_name:secret@intranet:99999",
+      reason: "credentials",
+    },
+    { label: "a script phrase", input: "javascript: alert(1)", reason: "protocol" },
+    { label: "a data phrase", input: "data: text/html,hi there", reason: "protocol" },
+    { label: "a file phrase", input: "file:///etc/hosts copy", reason: "protocol" },
+    { label: "an over-long search", input: "搜".repeat(2_000), reason: "invalid" },
+  ])("refuses $label", ({ input, reason }) => {
     expect(parseBrowserAddress(input)).toEqual({ ok: false, reason });
   });
 });

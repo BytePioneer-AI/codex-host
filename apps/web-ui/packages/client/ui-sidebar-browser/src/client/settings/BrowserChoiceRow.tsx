@@ -1,5 +1,5 @@
 /** General Settings row choosing one Sidebar Browser preference. */
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { IconChevronDownOutlineRegular, Menu } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -39,6 +39,9 @@ export function BrowserChoiceRow({
 }: BrowserChoiceRowProps) {
   const value = useChoice((current) => current);
   const [open, setOpen] = useState(false);
+  const titleId = useId();
+  const descriptionId = useId();
+  const selectorId = useId();
   const selectorRef = useRef<HTMLButtonElement>(null);
   const selected = choices.find((choice) => choice.id === value) ?? choices[0];
   const closeMenu = () => {
@@ -47,8 +50,12 @@ export function BrowserChoiceRow({
   const selector = (
     <button
       ref={selectorRef}
+      id={selectorId}
       type="button"
       className={css.selector}
+      // The name reads the setting and then its current choice.
+      aria-labelledby={`${titleId} ${selectorId}`}
+      aria-describedby={descriptionId}
       aria-haspopup="menu"
       aria-expanded={open}
       onClick={() => {
@@ -63,8 +70,12 @@ export function BrowserChoiceRow({
   return (
     <div className={css.row}>
       <div className={css.rowText}>
-        <div className={css.title}>{t(title)}</div>
-        <div className={css.desc}>{t(description)}</div>
+        <div className={css.title} id={titleId}>
+          {t(title)}
+        </div>
+        <div className={css.desc} id={descriptionId}>
+          {t(description)}
+        </div>
       </div>
       <Menu
         open={open}

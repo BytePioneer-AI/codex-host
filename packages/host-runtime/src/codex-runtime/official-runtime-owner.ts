@@ -18,7 +18,8 @@ import { OfficialAdmissionError, type OfficialWorkGate } from "./official-work-g
 /** Created synchronously so a failed start never hides an owned, possibly live process. */
 export interface OwnedOfficialBackend {
   readonly processId?: number | undefined;
-  readonly forwardsThreadReferenceContext?: true;
+  /** A relay explicitly reports whether its execution owner consumes the context. */
+  readonly forwardsThreadReferenceContext?: boolean;
   readonly closed: Promise<OfficialAppServerExit>;
   start(): Promise<void>;
   connect(): Promise<OfficialAppServerConnection>;
@@ -169,6 +170,10 @@ export class OfficialRuntimeOwner {
 
   get running(): boolean {
     return this.#phase === "running";
+  }
+
+  get supportsThreadReferenceContext(): boolean {
+    return this.running && this.#backend?.forwardsThreadReferenceContext !== false;
   }
 
   /** Stays true when a confirmed generation is retired or its replacement fails to start. */

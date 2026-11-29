@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -111,7 +111,7 @@ it("continues the relay after a retired reply and returns request errors to thei
   }
 });
 
-it("keeps native turn context, server requests and replies on the shared execution owner", async () => {
+async function verifySharedNativeRelay(version: "updated" | "older") {
   const root = await mkdtemp(path.join(tmpdir(), "native-relay-"));
   const fixture = createFixture();
   await fixture.ready;
@@ -122,8 +122,10 @@ it("keeps native turn context, server requests and replies on the shared executi
       stdout.write(JSON.stringify({ id: request.id, result: { userAgent: "shared" } }) + "\n");
     if (request?.method === "turn/start")
       stdout.write(
-        JSON.stringify({ id: request.id, result: { turn: { id: "turn", status: "inProgress" } } }) +
-          "\n",
+        JSON.stringify({
+          id: request.id,
+          result: { turn: { id: "turn", status: "inProgress" } },
+        }) + "\n",
       );
   });
   let stopping = false;
@@ -151,7 +153,14 @@ it("keeps native turn context, server requests and replies on the shared executi
     replies.push(value as JsonObject);
   });
   try {
+    if (version === "older") {
+      await writeFile(
+        server.descriptorPath,
+        JSON.stringify({ ...server.descriptor, capabilities: {} }),
+      );
+    }
     await ssh.start();
+    expect(ssh.owner.supportsThreadReferenceContext).toBe(version === "updated");
     expect(await client.initialize({})).toMatchObject({ result: { userAgent: "shared" } });
     const hostId = "remote-ssh-discovered:WSL-NL2SQL";
     await client.request("turn/start", {
@@ -159,7 +168,7 @@ it("keeps native turn context, server requests and replies on the shared executi
       input: [],
       codexhostSourceHostId: hostId,
     });
-    expect(scope.owner.executionHostId("same")).toBe(hostId);
+    expect(scope.owner.executionHostId("same")).toBe(version === "updated" ? hostId : undefined);
     expect((await frames.waitFor((v) => v.method === "turn/start")).params).toEqual({
       threadId: "same",
       input: [],
@@ -193,4 +202,9 @@ it("keeps native turn context, server requests and replies on the shared executi
     await rm(root, { recursive: true, force: true });
     await scope.close();
   }
-});
+}
+
+it.each(["updated", "older"] as const)(
+  "relays native requests through an %s Shared Host",
+  verifySharedNativeRelay,
+);

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { PassThrough } from "node:stream";
+import { THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD } from "@codexhost/shared-contracts";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
@@ -224,6 +225,16 @@ it.each([
           : await startExternalThread(f, "codexhost/pi-native", 2);
       const hostId = "remote-ssh-discovered:WSL-NL2SQL";
       const reference = `thread://${receiver}?hostId=${encodeURIComponent(hostId)}`;
+      if (source === "codex") {
+        writeRequest(f.desktopInput, {
+          id: 99,
+          method: THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD,
+          params: {},
+        });
+        expect(await f.collector.waitFor((message) => requestId(message, 99))).toMatchObject({
+          result: { threadReferenceContext: true },
+        });
+      }
       writeRequest(f.desktopInput, {
         id: 100,
         method: "turn/start",

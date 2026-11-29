@@ -9,6 +9,7 @@ import {
   threadQuestionsListParamsSchema,
   threadQuestionRespondParamsSchema,
   DELEGATION_READ_METHOD,
+  THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD,
   delegationReadParamsSchema,
   EXTERNAL_THREAD_PREWARM_PARAM,
   THREAD_PREWARM_DISCARD_METHOD,
@@ -2479,6 +2480,16 @@ export class AppServerHost {
     if (this.#options.externalOnly && request.method === SHARED_DELEGATION_METHOD) {
       const result = await dispatchSharedDelegation(this.#delegationApi, requestObject(request));
       await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+      return;
+    }
+    if (request.method === THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD) {
+      await this.#writer.json(
+        rpcEnvelope(request, {
+          result: {
+            threadReferenceContext: this.#officialRuntimeScope.owner.supportsThreadReferenceContext,
+          },
+        }),
+      );
       return;
     }
     if (request.method === DELEGATION_READ_METHOD) {

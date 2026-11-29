@@ -87,14 +87,15 @@ export function installRendererHostRpcRouting(
     }
     return owners;
   };
-  const connectionFor = (hostId: string): RendererConnectionGeneration | null | undefined => {
-    if (!hostId.startsWith("remote-control:")) return undefined;
+  const connectionGeneration = (hostId: string) => {
     try {
       return dependencies.readConnection?.(hostId);
     } catch {
       return null;
     }
   };
+  const connectionFor = (hostId: string) =>
+    hostId.startsWith("remote-control:") ? connectionGeneration(hostId) : undefined;
   const sameConnection = (
     previous: RendererConnectionGeneration | undefined,
     current: RendererConnectionGeneration | null | undefined,
@@ -411,6 +412,7 @@ export function installRendererHostRpcRouting(
     return typeof hostId === "string" && hostId ? hostId : null;
   };
   const routing: RendererHostRouting = {
+    connectionGeneration,
     knownHostIds() {
       if (disposed) return [];
       try {

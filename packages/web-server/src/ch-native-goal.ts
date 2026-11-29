@@ -10,6 +10,7 @@ import type { ChThreadHistory } from "./ch-thread-history.ts";
 
 export const goalUsage = "/goal [<objective> | edit <objective> | pause | resume | clear]";
 export const goalCommand = {
+  definitionId: "@deepseek-ai/dsh-command-goal",
   name: "goal",
   description: "View or manage this thread's goal",
   input: { hint: goalUsage.slice("/goal ".length) },
@@ -77,7 +78,12 @@ export class ChNativeGoals {
     return state;
   }
 
-  confirm(view: ChThreadHistory, goal: NativeCodexGoal | null): void {
+  revision(view: ChThreadHistory): number {
+    return this.state(view).revision;
+  }
+
+  confirm(view: ChThreadHistory, goal: NativeCodexGoal | null, readRevision?: number): void {
+    if (readRevision !== undefined && readRevision !== this.revision(view)) return;
     this.state(view).revision += 1;
     view.log.setProjection("codexGoal", { goal, error: null });
   }

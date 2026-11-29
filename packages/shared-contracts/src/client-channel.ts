@@ -32,6 +32,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/harness/display-settings/capabilities",
   "codexhost/harness/preferences/get",
   "codexhost/harness/preferences/patch",
+  "experimentalFeature/list",
   "thread/list",
   "thread/metadata/update",
   "codexhost/thread/catalog/read",

@@ -22,6 +22,7 @@ import {
   harnessModelRefFromKey,
   harnessModelRefKey,
   nativeCodexGoalResultSchema,
+  nativeCodexGoalRequestSchema,
   nativeCodexGoalInvocation,
   sameHarnessModelRef,
   threadInspectionSchema,
@@ -2024,7 +2025,7 @@ export class ChSessions {
       )
         throw new RpcError(
           "goal/command-required",
-          "Submit /goal as a command on a saved local Codex Thread with native goals enabled.",
+          "Submit /goal as a command on a local Codex Thread with native goals enabled.",
         );
       const existingOwner =
         !draft || draft.canonicalId ? await this.owner(request.sessionId) : undefined;
@@ -2513,10 +2514,39 @@ export class ChSessions {
     this.idleViewTimer.unref();
   }
 
-  private async goalScope(sessionId: string): Promise<"local" | "unavailable" | "other"> {
+  private currentGoalView(view: ChThreadHistory): boolean {
+    const id = view.thread.id;
+    const row = this.rows.get(id) ?? view.thread;
+    return (
+      !this.closed &&
+      this.hostOnline &&
+      this.threads.view(id) === view &&
+      this.threads.harnessId(id) === "codex" &&
+      !row.archived &&
+      !row.parentThreadId &&
+      row.canAcceptDirectInput !== false &&
+      !view.thread.archived &&
+      !view.thread.parentThreadId &&
+      view.thread.canAcceptDirectInput !== false
+    );
+  }
+
+  private async supportsDraftGoals(): Promise<boolean> {
+    const features = await this.host.request<{ data?: { name: string; enabled: boolean }[] }>(
+      "experimentalFeature/list",
+      {},
+    );
+    return features.data?.some((feature) => feature.name === "goals" && feature.enabled) === true;
+  }
+
+  private async goalScope(sessionId: string): Promise<"local" | "draft" | "unavailable" | "other"> {
     const draft = this.drafts.get(sessionId);
     if (draft && !draft.canonicalId)
-      return draft.selection.provider === "codex" ? "unavailable" : "other";
+      return draft.selection.provider !== "codex"
+        ? "other"
+        : this.closed || !this.hostOnline
+          ? "unavailable"
+          : "draft";
     const id = this.id(sessionId);
     if (!id || id.startsWith("draft-") || id.startsWith("web-remote:")) return "other";
     let harness = this.threads.harnessId(id);
@@ -2585,7 +2615,14 @@ export class ChSessions {
     rpc.register("commands/list", async (args) => {
       const id = String(args.agentId ?? "");
       try {
-        if ((await this.goalScope(id)) === "local") {
+        const scope = await this.goalScope(id);
+        if (
+          scope === "draft" &&
+          (await this.supportsDraftGoals()) &&
+          (await this.goalScope(id)) === "draft"
+        )
+          return [permissionCommand, goalCommand];
+        if (scope === "local") {
           const state = nativeCodexGoalResultSchema.safeParse(
             await this.host.request(NATIVE_CODEX_GOAL_METHOD, {
               threadId: this.id(id),
@@ -2606,14 +2643,40 @@ export class ChSessions {
         const scope = await this.goalScope(id);
         if (scope === "other") return undefined;
         if (scope === "unavailable")
-          throw new RpcError(
-            "goal/unavailable",
-            "Goals require a saved, editable local Codex Thread.",
-          );
+          throw new RpcError("goal/unavailable", "Goals require an editable local Codex Thread.");
         if (Array.isArray(args.submittedAttachments) && args.submittedAttachments.length)
           throw new RpcError("goal/attachments", "/goal only accepts text.");
         const operation = parseGoalArguments(line.slice("/goal".length).trim());
-        const threadId = this.id(id);
+        let threadId = this.id(id);
+        if (scope === "draft") {
+          const draft = this.drafts.get(id);
+          if (operation.action !== "create")
+            throw new RpcError("goal/objective-required", "Enter an objective: /goal <objective>.");
+          const validated = nativeCodexGoalRequestSchema.safeParse({ threadId: id, ...operation });
+          if (!validated.success)
+            throw new RpcError(
+              "goal/invalid-arguments",
+              validated.error.issues[0]?.message ?? "Invalid goal objective.",
+            );
+          if (!(await this.supportsDraftGoals()))
+            throw new RpcError(
+              "goal/unavailable",
+              "Native goals are not enabled in this Codex version.",
+            );
+          if (
+            !draft ||
+            this.drafts.get(id) !== draft ||
+            draft.selection.provider !== "codex" ||
+            this.closed ||
+            !this.hostOnline ||
+            draft.creating ||
+            draft.started
+          )
+            throw new RpcError("session/busy", "Draft selection changed.");
+          threadId = await this.commit(draft, operation.objective!);
+        }
+        const view = await this.view(threadId, true);
+        const revision = this.nativeGoals.revision(view);
         const { goal } = nativeCodexGoalResultSchema.parse(
           await this.host
             .request(NATIVE_CODEX_GOAL_METHOD, { threadId, ...operation })
@@ -2634,9 +2697,13 @@ export class ChSessions {
             }),
         );
         const commandId = randomUUID();
-        const text = goalReceipt(goal, operation.action === "clear");
-        const view = this.threads.view(threadId);
-        if (view) this.nativeGoals.confirm(view, goal);
+        if (this.currentGoalView(view))
+          this.nativeGoals.confirm(view, goal, operation.action === "get" ? revision : undefined);
+        const visible = operation.action === "get" ? view.log.projections.codexGoal : undefined;
+        const text = goalReceipt(
+          visible ? (visible as { goal: typeof goal }).goal : goal,
+          operation.action === "clear",
+        );
         const log = view?.log;
         log?.append("command/run", { commandId, name: "goal", source: { kind: "user" } });
         log?.append("command/done", { commandId, kind: "success", text });

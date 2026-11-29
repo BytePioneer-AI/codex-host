@@ -79,6 +79,8 @@ it("projects native goals on open, mutation, notification and reconnect without 
   };
   let holdRead: Promise<void> | undefined;
   let reading = false;
+  let holdWrite: Promise<void> | undefined;
+  let writing = false;
   let failRead = false;
   const request = host.request.bind(host);
   host.request = async <R>(method: string, params: Record<string, unknown>): Promise<R> => {
@@ -93,6 +95,8 @@ it("projects native goals on open, mutation, notification and reconnect without 
       return result as R;
     }
     assert.equal(params.action, "pause");
+    writing = true;
+    await holdWrite;
     assert.ok(goal);
     goal = { ...goal, status: "paused" };
     return { goal } as R;
@@ -151,6 +155,20 @@ it("projects native goals on open, mutation, notification and reconnect without 
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(latest()?.goal?.status, "paused", "an older active read must not undo pause");
 
+  const commandRead = Promise.withResolvers<void>();
+  goal = { ...goal!, status: "active" };
+  holdRead = commandRead.promise;
+  reading = false;
+  const oldCommand = rpc.dispatch("commands/execute", { args: { agentId: row.id, line: "/goal" } });
+  await wait(() => reading);
+  assert.ok(
+    (await rpc.dispatch("commands/execute", { args: { agentId: row.id, line: "/goal pause" } })).ok,
+  );
+  holdRead = undefined;
+  commandRead.resolve();
+  assert.ok((await oldCommand).ok);
+  assert.equal(latest()?.goal?.status, "paused", "an old command read must not undo pause");
+
   failRead = true;
   host.changed(row.id, "thread/goal/updated");
   await wait(() => latest()?.error === "Goal read failed");
@@ -180,12 +198,22 @@ it("projects native goals on open, mutation, notification and reconnect without 
   reading = false;
   host.changed(row.id, "thread/goal/updated");
   await wait(() => reading);
+  const commandWrite = Promise.withResolvers<void>();
+  holdWrite = commandWrite.promise;
+  writing = false;
+  const latePause = rpc.dispatch("commands/execute", {
+    args: { agentId: row.id, line: "/goal pause" },
+  });
+  await wait(() => writing);
   row.canAcceptDirectInput = false;
   host.changed(row.id, "thread/status/changed");
   await wait(() => latest() === null);
   holdRead = undefined;
   readonlyRead.resolve();
   await new Promise<void>((resolve) => setImmediate(resolve));
+  holdWrite = undefined;
+  commandWrite.resolve();
+  assert.ok((await latePause).ok);
   assert.equal(latest(), null, "an old read must not restore controls on a read-only Thread");
 });
 

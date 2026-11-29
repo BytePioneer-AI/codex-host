@@ -1,6 +1,7 @@
 /** Copy for the CodexHost import panel. */
 export const en = {
   "goal.title": "Goal",
+  "goal.viewResult": "View result",
   "goal.status.active": "Active",
   "goal.status.paused": "Paused",
   "goal.status.blocked": "Blocked",
@@ -981,6 +982,7 @@ export type ImportLocaleKey = keyof typeof en;
 
 export const zh: Record<ImportLocaleKey, string> = {
   "goal.title": "目标",
+  "goal.viewResult": "查看结果",
   "goal.status.active": "进行中",
   "goal.status.paused": "已暂停",
   "goal.status.blocked": "受阻",

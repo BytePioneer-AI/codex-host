@@ -3,7 +3,10 @@
   align-items: flex-start;
   flex: none;
   gap: 16px;
-  margin: 4px 24px 12px;
+  box-sizing: border-box;
+  width: calc(100% - 2 * var(--dsh-composer-side-clearance) - 4 * var(--dsh-composer-dock-inset));
+  max-width: calc(var(--dsh-composer-card-max-width) - 4 * var(--dsh-composer-dock-inset));
+  margin: 0 auto;
   padding: 12px 16px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 12px;
@@ -81,7 +84,6 @@
   .bar {
     flex-direction: column;
     gap: 8px;
-    margin: 4px 12px 8px;
     padding: 10px 12px;
   }
   .summary {
@@ -90,8 +92,15 @@
   .actions {
     align-self: flex-end;
   }
-  .actions :global(button) {
+  .actions button {
     min-width: 44px;
     min-height: 44px;
   }
+}
+
+.complete {
+  align-items: center;
+  padding: 6px 12px;
+  background: transparent;
+  border-color: transparent;
 }

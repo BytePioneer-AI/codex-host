@@ -31,6 +31,8 @@ it("routes /goal only for supported local Codex Threads and keeps other Harness 
   const requests: Record<string, unknown>[] = [];
   let supported = true;
   host.request = async <R>(method: string, params: Record<string, unknown>): Promise<R> => {
+    if (method === "experimentalFeature/list")
+      return { data: [{ name: "goals", enabled: supported }] } as R;
     if (method === NATIVE_CODEX_GOAL_METHOD) {
       requests.push(params);
       if (!supported) throw new RpcError("host/rejected", "Method not found", { hostCode: -32601 });
@@ -58,7 +60,10 @@ it("routes /goal only for supported local Codex Threads and keeps other Harness 
   const { sessionId } = draft.value as { sessionId: string };
   const nativeDraft = await execute(sessionId);
   assert.ok(!nativeDraft.ok);
-  assert.equal(nativeDraft.error.code, "goal/unavailable");
+  assert.equal(nativeDraft.error.code, "goal/objective-required");
+  const draftCatalog = await list(sessionId);
+  assert.ok(draftCatalog.ok);
+  assert.ok((draftCatalog.value as { name: string }[]).some(({ name }) => name === "goal"));
   const externalSelection = await rpc.dispatch("session/selectModel", {
     args: { request: { sessionId, provider: "fake", model: "fake-model" } },
   });
@@ -98,6 +103,25 @@ it("routes /goal only for supported local Codex Threads and keeps other Harness 
   const direct = await execute("native-thread");
   assert.ok(!direct.ok);
   assert.equal(direct.error.code, "goal/unavailable");
+  const nextDraft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(nextDraft.ok);
+  const nextId = (nextDraft.value as { sessionId: string }).sessionId;
+  const disabled = await list(nextId);
+  assert.ok(disabled.ok);
+  assert.ok(!(disabled.value as { name: string }[]).some(({ name }) => name === "goal"));
+  assert.equal((await execute(nextId, "/goal Native goal from the first interaction")).ok, false);
+  supported = true;
+  const created = await execute(nextId, "/goal Native goal from the first interaction");
+  assert.ok(created.ok, JSON.stringify(created));
+  assert.ok(
+    requests.some(
+      (params) =>
+        params.action === "create" &&
+        params.objective === "Native goal from the first interaction" &&
+        String(params.threadId).startsWith("native-created-"),
+    ),
+  );
+  assert.ok(!host.requests.some(({ method }) => method === "turn/start"));
 });
 
 it("shares canonical CH identity and cwd without a Web index/history or physical mkdir", async (t) => {

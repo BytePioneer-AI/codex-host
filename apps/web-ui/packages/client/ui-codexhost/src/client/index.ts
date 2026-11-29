@@ -665,11 +665,12 @@ export function apply(ctx: ClientContext): void {
       SessionOpeningNotice,
     ),
   );
-  ctx.slots.inject("conversation.header.notice", () =>
+  ctx.slots.inject("conversation.input.dock", () =>
     ctx.slots.register(
       {
-        name: "conversation.header.notice",
+        name: "conversation.input.dock",
         id: "codexhost.native-goal",
+        order: 10,
         locale: NS,
         inject: (sessionId: SessionId | undefined) => ({
           connection: ctx.get("connection") as ConnectionHandle,

@@ -269,6 +269,10 @@ export class ClientChannelHost {
         ),
       };
     }
+    if (method === "experimentalFeature/list")
+      return this.#native
+        ? this.#native.request(method, params)
+        : { error: { code: -32078, message: "Native Codex is unavailable" } };
     let native = method.startsWith("project/");
     if (method === "thread/start") {
       const route = classifyCreateRequestRoute(parsed.data);

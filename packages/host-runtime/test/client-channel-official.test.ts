@@ -73,6 +73,9 @@ it("routes official and external fork, metadata, queue, configuration, command, 
     native: { events, request, respond: async () => {} },
     submit,
   });
+  expect(await host.handleClientRequest("experimentalFeature/list", {})).toEqual({ result: {} });
+  expect(request).toHaveBeenLastCalledWith("experimentalFeature/list", {});
+  expect(submit).not.toHaveBeenCalled();
   expect(
     await host.handleClientRequest(NATIVE_CODEX_GOAL_METHOD, {
       threadId: "official",

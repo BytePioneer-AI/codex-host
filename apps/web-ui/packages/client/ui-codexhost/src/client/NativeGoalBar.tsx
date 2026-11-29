@@ -34,6 +34,7 @@ function GoalControls({ goal, error, offline, running, runGoal, t }: GoalProps) 
   const objectiveLength = Array.from(objective.trim()).length;
   const tooLong = objectiveLength > NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS;
   const active = goal.status === "active";
+  const complete = goal.status === "complete";
   const disabled = busy || offline || error !== null;
   const conflict = dialog === "edit" && original.current !== goal.objective;
   const submit = async (line: string) => {
@@ -58,7 +59,11 @@ function GoalControls({ goal, error, offline, running, runGoal, t }: GoalProps) 
     setDialog("edit");
   };
   return (
-    <section className={css.bar} aria-label={t("goal.title")} aria-busy={busy}>
+    <section
+      className={`${css.bar} ${complete ? css.complete : ""}`}
+      aria-label={t("goal.title")}
+      aria-busy={busy}
+    >
       <div className={css.summary}>
         <div className={css.heading}>
           <strong>{t("goal.title")}</strong>
@@ -70,10 +75,12 @@ function GoalControls({ goal, error, offline, running, runGoal, t }: GoalProps) 
             {goal.tokenBudget === null ? "" : ` / ${goal.tokenBudget.toLocaleString()}`}
           </span>
         </div>
-        <details className={css.objective}>
-          <summary>{goal.objective}</summary>
-          <p>{goal.objective}</p>
-        </details>
+        {!complete ? (
+          <details className={css.objective}>
+            <summary>{goal.objective}</summary>
+            <p>{goal.objective}</p>
+          </details>
+        ) : null}
         {goal.status === "paused" && running ? (
           <p className={css.hint}>{t("goal.pausedRunning")}</p>
         ) : null}
@@ -95,29 +102,37 @@ function GoalControls({ goal, error, offline, running, runGoal, t }: GoalProps) 
             {t("goal.retry")}
           </Button>
         ) : null}
-        <Button size="sm" disabled={disabled} onClick={openEditor}>
-          {t("goal.edit")}
-        </Button>
-        {goal.status !== "complete" ? (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={disabled}
-            onClick={() => void submit(active ? "/goal pause" : "/goal resume")}
-          >
-            {t(active ? "goal.pause" : "goal.resume")}
+        {complete ? (
+          <Button size="sm" disabled={busy || offline} onClick={() => void submit("/goal")}>
+            {t("goal.viewResult")}
           </Button>
-        ) : null}
-        <Button
-          size="sm"
-          disabled={disabled}
-          onClick={() => {
-            setFailure(null);
-            setDialog("clear");
-          }}
-        >
-          {t("goal.clear")}
-        </Button>
+        ) : (
+          <>
+            <Button size="sm" disabled={disabled} onClick={openEditor}>
+              {t("goal.edit")}
+            </Button>
+            {goal.status !== "complete" ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={disabled}
+                onClick={() => void submit(active ? "/goal pause" : "/goal resume")}
+              >
+                {t(active ? "goal.pause" : "goal.resume")}
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              disabled={disabled}
+              onClick={() => {
+                setFailure(null);
+                setDialog("clear");
+              }}
+            >
+              {t("goal.clear")}
+            </Button>
+          </>
+        )}
       </div>
       <Modal
         open={dialog !== null}
@@ -189,7 +204,7 @@ export function NativeGoalBar({
   runGoal,
   connection,
   t,
-}: PropsRuntime<"conversation.header.notice"> &
+}: PropsRuntime<"conversation.input.dock"> &
   PropsLocale<"codexhostImport"> & {
     runGoal: (line: string) => Promise<void>;
     connection: Pick<ConnectionHandle, "state">;

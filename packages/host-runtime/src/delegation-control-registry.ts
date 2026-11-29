@@ -583,9 +583,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
 
     const owner = await this.#registrationForStart(localStart);
     const sourceHostId =
-      authContext?.kind === "agent" &&
-      typeof trustedCaller === "string" &&
-      start.harnessId !== "codex"
+      authContext?.kind === "agent" && typeof trustedCaller === "string"
         ? await this.#callerSshHost(trustedCaller, !!authContext.boundThreadId)
         : undefined;
     const result = await owner.start(sourceHostId ? { ...localStart, sourceHostId } : localStart);

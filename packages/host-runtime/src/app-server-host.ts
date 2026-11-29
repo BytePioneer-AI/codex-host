@@ -3553,6 +3553,7 @@ export class AppServerHost {
       const turn = await this.#requestOfficial("turn/start", {
         threadId,
         input: [{ type: "text", text: input.task }],
+        ...(input.sourceHostId ? { [THREAD_REFERENCE_SOURCE_HOST_PARAM]: input.sourceHostId } : {}),
         ...nativeSelection,
         ...(thinkingOptionId ? { effort: thinkingOptionId } : {}),
       });

@@ -192,7 +192,9 @@ it.each([
         if (request.id === undefined) continue;
         const params = messageParams(request);
         let result: JsonObject = {};
-        if (request.method === "thread/read" || request.method === "thread/resume") {
+        if (request.method === "thread/start") {
+          result = { thread: { id: "native-child", cwd: params.cwd } };
+        } else if (request.method === "thread/read" || request.method === "thread/resume") {
           const turnId = nativeTurns.get(String(params.threadId));
           result = {
             thread: {
@@ -293,6 +295,19 @@ it.each([
             await cli(
               ["thread", "send", reply, "--message", "native reply", "--steer", "true"],
               receiver,
+            ),
+          ).toMatchObject({ exit: 0, body: { harnessId: "codex" } });
+          expect(
+            await cli(["delegate", "start", "--harness", "codex", "--task", "native child"]),
+          ).toMatchObject({
+            exit: 0,
+            body: { thread: "codex://threads/native-child", harnessId: "codex" },
+          });
+          expect(nativeStarts.at(-1)).not.toHaveProperty("codexhostSourceHostId");
+          expect(
+            await cli(
+              ["thread", "send", reply, "--message", "native child reply", "--steer", "true"],
+              "native-child",
             ),
           ).toMatchObject({ exit: 0, body: { harnessId: "codex" } });
         }

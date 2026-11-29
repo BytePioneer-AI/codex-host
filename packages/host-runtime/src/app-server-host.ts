@@ -388,6 +388,8 @@ import {
 import {
   listSectionThreads,
   moveThreadSection,
+  planSectionMove,
+  sectionOrder,
   sameProjectedSections,
   officialSectionDefinition,
   SectionDefinitions,
@@ -1172,7 +1174,8 @@ export class AppServerHost {
       environment: () => this.#options.environment ?? process.env,
       waitForPlugins: () => this.#waitForPlugins(),
       listRecords: () => this.#repository.list(),
-      listSectionPlacements: () => this.#projectSectionPlacements(),
+      listSectionPlacements: async () =>
+        this.#sectionDefinitions.project(await this.#repository.listSectionPlacements()),
       locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
       loadedThread: (threadId) => this.#externalRuntime?.get(threadId),
       readColdExternalThread: (threadId) =>
@@ -2626,7 +2629,11 @@ export class AppServerHost {
         try {
           const requestOfficial = (method: string, params: JsonObject) =>
             this.#requestOfficial(method, params);
-          const definitions = await this.#readSectionDefinitions();
+          const definitions = await this.#runSectionOperation(async () => {
+            const definitions = await this.#readSectionDefinitions();
+            this.#sectionDefinitions.replace(definitions);
+            return definitions;
+          });
           const supportsSections =
             isRecord(request.params) && request.params[THREAD_SECTION_CAPABILITY] === true;
           const capability = supportsSections ? { [THREAD_SECTION_CAPABILITY]: true } : {};
@@ -4466,46 +4473,30 @@ export class AppServerHost {
         -32078,
         "An active, unpinned top-level Thread is required",
       );
-      if (location.kind === "external") {
+      const movingExternal = location.kind === "external";
+      const placements = await this.#repository.listSectionPlacements();
+      let currentSectionId: string | null = null;
+      if (movingExternal) {
         const { record } = location;
-        const placements = await this.#repository.listSectionPlacements();
-        const existing = placements.find((entry) => entry.hostThreadId === threadId);
         if (
           record.archived ||
           record.subagent !== undefined ||
           record.attachedToThreadId !== undefined ||
-          existing?.section.id === PINNED_THREAD_SECTION_ID
+          placements.some(
+            (entry) =>
+              entry.hostThreadId === threadId && entry.section.id === PINNED_THREAD_SECTION_ID,
+          )
         ) {
           await this.#writer.json(inactive);
           return;
         }
-        const section =
-          sectionId === null ? null : (await this.#readSectionDefinitions()).get(sectionId);
-        if (section === undefined) {
-          await this.#writer.json(rpcError(request, -32602, "Thread section does not exist"));
-          return;
-        }
-        if ((existing?.section.id ?? null) === sectionId) {
-          await this.#writer.json(rpcEnvelope(request, { result: {} }));
-          return;
-        }
-        const next = placements.filter((entry) => entry.hostThreadId !== threadId);
-        if (section !== null) {
-          next.push({
-            hostThreadId: record.hostThreadId,
-            section,
-            enteredAt: new Date().toISOString(),
-            beforeThreadId: null,
-          });
-        }
-        await this.#repository.replaceSectionPlacements(next);
       } else {
         const current = await this.#requestOfficial("thread/read", {
           threadId,
           includeTurns: false,
         });
         const thread = isRecord(current.result) ? current.result.thread : undefined;
-        const currentSectionId =
+        currentSectionId =
           isRecord(thread) && isRecord(thread.section) && typeof thread.section.id === "string"
             ? thread.section.id
             : null;
@@ -4519,19 +4510,63 @@ export class AppServerHost {
           await this.#writer.json(inactive);
           return;
         }
-        if (currentSectionId === sectionId) {
-          await this.#writer.json(rpcEnvelope(request, { result: {} }));
-          return;
-        }
+      }
+      const definitions = sectionId === null ? undefined : await this.#readSectionDefinitions();
+      const destination = sectionId === null ? null : definitions?.get(sectionId);
+      if (definitions) this.#sectionDefinitions.replace(definitions);
+      const projected = this.#sectionDefinitions.project(placements);
+      if (movingExternal)
+        currentSectionId =
+          projected.find((entry) => entry.hostThreadId === threadId)?.section.id ?? null;
+      if (destination === undefined) {
+        await this.#writer.json(rpcError(request, -32602, "Thread section does not exist"));
+        return;
+      }
+      if (currentSectionId === sectionId) {
+        await this.#writer.json(rpcEnvelope(request, { result: {} }));
+        return;
+      }
+      const orders = new Map<string, string[]>();
+      for (const id of [currentSectionId, sectionId]) {
+        if (id === null) continue;
+        orders.set(
+          id,
+          await sectionOrder({
+            sectionId: id,
+            placements: projected,
+            requestOfficial: (method, params) => this.#requestOfficial(method, params),
+          }),
+        );
+      }
+      const externalIds = new Set<string>(projected.map((entry) => entry.hostThreadId));
+      const plan = planSectionMove({
+        move: { threadId, sectionId, beforeThreadId: null },
+        movingExternal,
+        currentSectionId,
+        destination,
+        orders,
+        placements,
+        isExternal: (id) => externalIds.has(id),
+        now: new Date(),
+      });
+      if (!movingExternal) {
         const reply = await this.#requestOfficial("thread/section/move", {
           threadId,
           sectionId,
-          beforeThreadId: null,
+          beforeThreadId: plan.officialBeforeThreadId,
         });
         if (isRecord(reply.error)) {
           await this.#writer.json(rpcEnvelope(request, { ...reply, id: request.id }));
           return;
         }
+      }
+      try {
+        await this.#repository.replaceSectionPlacements(plan.placements);
+        if (movingExternal && destination)
+          this.#sectionDefinitions.confirm(destination.id, destination);
+      } catch (error) {
+        if (movingExternal) throw error;
+        this.#diagnose(error);
       }
       this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
       await this.#publishSectionsChanged();
@@ -4556,7 +4591,13 @@ export class AppServerHost {
         externalThreadIds: new Set(records.map((record) => record.hostThreadId)),
         placements,
         requestOfficial: (method, params) => this.#requestOfficial(method, params),
-        savePlacements: (next) => this.#repository.replaceSectionPlacements(next),
+        savePlacements: async (next) => {
+          await this.#repository.replaceSectionPlacements(next);
+          if (location.kind === "external") {
+            const saved = next.find(({ hostThreadId }) => hostThreadId === move.threadId);
+            if (saved) this.#sectionDefinitions.confirm(saved.section.id, saved.section);
+          }
+        },
         now: new Date(),
       });
       if (outcome.kind === "moved" && outcome.persistError !== undefined)
@@ -4583,7 +4624,7 @@ export class AppServerHost {
       (entry) => entry.hostThreadId === threadId,
     );
     return threadSectionFields(
-      placement ? (await this.#projectSectionPlacements([placement]))[0] : undefined,
+      placement ? this.#sectionDefinitions.project([placement])[0] : undefined,
     );
   }
 

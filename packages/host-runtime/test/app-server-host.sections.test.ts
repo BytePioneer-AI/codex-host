@@ -38,6 +38,7 @@ function serveOfficialSections(
     sections.delete(id);
   };
   let sectionNumber = 0;
+  let definitionReads = 0;
   let buffer = "";
   fixture.official.stdin.on("data", (chunk: Buffer) => {
     buffer += chunk.toString("utf8");
@@ -54,6 +55,7 @@ function serveOfficialSections(
       if (method === "initialize") {
         result = {};
       } else if (method === "threadSection/list") {
+        definitionReads++;
         result = {
           data: [
             { id: PINNED, name: "Pinned", appearance: null },
@@ -143,7 +145,7 @@ function serveOfficialSections(
       reply({ result });
     }
   });
-  return { moves, mutations, deleteSection };
+  return { moves, mutations, deleteSection, definitionReads: () => definitionReads };
 }
 
 async function call(
@@ -696,6 +698,88 @@ describe("External Thread sections through AppServerHost", () => {
           ],
         },
       });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it.each(["external", "official"])(
+    "preserves mixed section order when moving an %s anchor",
+    async (kind) => {
+      const fixture = createFixture();
+      try {
+        const follower = await startPiThread(fixture);
+        const moving =
+          kind === "external"
+            ? await startExternalThread(fixture, "codexhost/pi-native", 2)
+            : "official-moving";
+        const targetMember = await startExternalThread(fixture, "codexhost/pi-native", 3);
+        const native = serveOfficialSections(fixture, [], {
+          Source:
+            kind === "external"
+              ? ["official-left", "official-right"]
+              : ["official-left", moving, "official-right"],
+          Target: ["official-target"],
+        });
+        const fixtureMove = (id: number, threadId: string, beforeThreadId: string) =>
+          call(fixture, id, "thread/section/move", {
+            threadId,
+            sectionId: "Source",
+            beforeThreadId,
+          });
+        if (kind === "external")
+          expect(await fixtureMove(801, moving, "official-right")).toHaveProperty("result");
+        expect(await fixtureMove(802, follower, moving)).toHaveProperty("result");
+        await expect(
+          sectionRpc(fixture, "move", { threadId: targetMember, sectionId: "Target" }),
+        ).resolves.toEqual({ result: {} });
+        const move = (sectionId: string) =>
+          sectionRpc(fixture, "move", { threadId: moving, sectionId });
+        await expect(move("Missing")).resolves.toMatchObject({ error: { code: -32602 } });
+        await expect(move("Target")).resolves.toEqual({ result: {} });
+        const order = async (id: number, sectionId: string) => {
+          const { result } = await call(fixture, id, "thread/list", { ...pinnedList, sectionId });
+          if (
+            !result ||
+            typeof result !== "object" ||
+            !("data" in result) ||
+            !Array.isArray(result.data)
+          )
+            throw new Error("Missing Thread list");
+          return result.data.map((row) => row?.id);
+        };
+        expect(await order(803, "Source")).toEqual(["official-left", follower, "official-right"]);
+        expect(await order(804, "Target")).toEqual(["official-target", targetMember, moving]);
+        expect(native.moves).toEqual(
+          kind === "external"
+            ? []
+            : [{ threadId: moving, sectionId: "Target", beforeThreadId: null }],
+        );
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
+
+  it("reads a new external section from snapshots and Thread reads without listing definitions", async () => {
+    const fixture = createFixture();
+    try {
+      const threadId = await startPiThread(fixture);
+      const native = serveOfficialSections(fixture, [], { Existing: [] });
+      await expect(sectionRpc(fixture, "list", {})).resolves.toHaveProperty("result");
+      await expect(sectionRpc(fixture, "create", { name: "New section" })).resolves.toMatchObject({
+        result: { status: "confirmed", sectionId: "new-1" },
+      });
+      await expect(sectionRpc(fixture, "move", { threadId, sectionId: "new-1" })).resolves.toEqual({
+        result: {},
+      });
+      const reads = native.definitionReads();
+      const section = { id: "new-1", name: "New section" };
+      expect((await fixture.host.clientSnapshot(threadId)).thread).toMatchObject({ section });
+      expect(await call(fixture, 805, "thread/read", { threadId })).toMatchObject({
+        result: { thread: { section } },
+      });
+      expect(native.definitionReads()).toBe(reads);
     } finally {
       await stopFixture(fixture);
     }

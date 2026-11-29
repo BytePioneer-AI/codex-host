@@ -26,10 +26,11 @@ export const THREAD_QUEUE_START_IF_EMPTY_PARAM = "codexhostQueueStartIfEmpty";
 export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
-const clientThreadSectionAppearanceSchema = z
-  .object({ icon: z.string().nullable(), color: z.string().nullable() })
-  .strict()
-  .nullable();
+const threadSectionAppearance = z.object({
+  icon: z.string().nullable(),
+  color: z.string().nullable(),
+});
+const clientThreadSectionAppearanceSchema = threadSectionAppearance.nullable();
 export type ClientThreadSectionAppearance = z.infer<typeof clientThreadSectionAppearanceSchema>;
 export const CLIENT_THREAD_SECTION_MUTATIONS = {
   create: {
@@ -42,7 +43,7 @@ export const CLIENT_THREAD_SECTION_MUTATIONS = {
       .object({
         sectionId: threadSectionId,
         name: threadSectionName,
-        appearance: clientThreadSectionAppearanceSchema.optional(),
+        appearance: threadSectionAppearance.strict().nullable().optional(),
       })
       .strict(),
   },
@@ -52,22 +53,19 @@ export const CLIENT_THREAD_SECTION_MUTATIONS = {
   },
 } as const;
 export const clientThreadSectionMutationResultSchema = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("unknown") }).strict(),
-  z
-    .object({
-      status: z.literal("confirmed"),
-      sectionId: threadSectionId,
-      section: z
-        .object({
-          id: threadSectionId,
-          name: z.string().min(1),
-          appearance: clientThreadSectionAppearanceSchema,
-        })
-        .strict()
-        .nullable(),
-      syncPending: z.boolean(),
-    })
-    .strict(),
+  z.object({ status: z.literal("unknown") }),
+  z.object({
+    status: z.literal("confirmed"),
+    sectionId: threadSectionId,
+    section: z
+      .object({
+        id: threadSectionId,
+        name: z.string().min(1),
+        appearance: clientThreadSectionAppearanceSchema,
+      })
+      .nullable(),
+    syncPending: z.boolean(),
+  }),
 ]);
 export type ClientThreadSectionMutationResult = z.infer<
   typeof clientThreadSectionMutationResultSchema
@@ -172,21 +170,17 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/sessions/loaded/list",
 ] as const;
 /** Native custom sections in the order returned by the official app-server. */
-export const clientThreadSectionsSchema = z
-  .object({
-    [THREAD_SECTION_CAPABILITY]: z.literal(true).optional(),
-    sections: z.array(
-      z
-        .object({
-          id: z.string().min(1),
-          name: z.string().min(1),
-          appearance: clientThreadSectionAppearanceSchema.optional(),
-          threads: z.array(jsonObjectSchema),
-        })
-        .strict(),
-    ),
-  })
-  .strict();
+export const clientThreadSectionsSchema = z.object({
+  [THREAD_SECTION_CAPABILITY]: z.literal(true).optional(),
+  sections: z.array(
+    z.object({
+      id: z.string().min(1),
+      name: z.string().min(1),
+      appearance: clientThreadSectionAppearanceSchema.optional(),
+      threads: z.array(jsonObjectSchema),
+    }),
+  ),
+});
 export type ClientThreadSections = z.infer<typeof clientThreadSectionsSchema>;
 export const clientThreadSectionMoveSchema = z
   .object({

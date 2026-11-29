@@ -145,7 +145,7 @@ function TabHost({
                 drag={floats.drag}
               />
             ) : (
-              <TabStrip state={state} pane={pane} callbacks={callbacks} />
+              <TabStrip state={state} pane={pane} callbacks={callbacks} active={visible} />
             ))}
         </div>
         <div ref={body} className={clsx(css.tabHostBody, floating ? css.floatBody : css.paneBody)}>

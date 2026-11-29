@@ -598,6 +598,7 @@
 }
 
 .menuItem {
+  min-height: 24px;
   padding: 4px 7px;
   color: var(--dsw-alias-label-primary);
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
@@ -608,8 +609,13 @@
   cursor: pointer;
 }
 
-.menuItem:hover {
+.menuItem:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.menuItem:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* No padding of its own: a tab's body reaches the pane's edges and the strip's

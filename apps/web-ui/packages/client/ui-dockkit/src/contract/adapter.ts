@@ -29,6 +29,12 @@ export interface DockLabels {
   readonly splitPaneNarrow: string;
   /** Destroy a tab: the chip's close control and the menu's close item. */
   readonly closeTab: string;
+  readonly closeOtherTabs: string;
+  readonly closeTabsToRight: string;
+  readonly closeAllTabs: string;
+  readonly closeAllTabsTitle: string;
+  readonly closeAllTabsDescription: string;
+  readonly cancel: string;
   /** Effective close combination, when bound. */
   readonly closeTabShortcut?: string | undefined;
   /** Effective close keys shown as separate tooltip keycaps. */
@@ -53,7 +59,7 @@ export type TabRenderer = (tab: TabRecord) => ReactNode;
  * Renders extra items at the end of one tab's context menu (opened by a
  * secondary press on the chip).
  *
- * The kit's own item is the close gesture; anything that means something about
+ * The kit's own items are close gestures; anything that means something about
  * the tab's content comes from here. An item that acts MUST call `dismiss`,
  * because the menu closes on its own items only. Every rendered item MUST
  * carry `role="menuitem"`: the kit probes for that role to dismiss a menu

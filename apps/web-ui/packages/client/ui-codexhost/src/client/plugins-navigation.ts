@@ -10,6 +10,25 @@ import {
 
 export const PLUGINS_PANEL_ID = "codexhost-plugins" as MainPanelId;
 
+const PAGE_STORAGE_KEY = "codexhost.web.pluginPage";
+
+function readSelectedPageId(): string | null {
+  try {
+    return sessionStorage.getItem(PAGE_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveSelectedPageId(id: string | null): void {
+  try {
+    if (id === null) sessionStorage.removeItem(PAGE_STORAGE_KEY);
+    else sessionStorage.setItem(PAGE_STORAGE_KEY, id);
+  } catch {
+    // Plugin navigation remains available when browser storage is restricted.
+  }
+}
+
 interface PluginNavigationState {
   pages: readonly HostExtensionInstallation[];
   selectedPage: HostExtensionInstallation | null;
@@ -18,6 +37,7 @@ interface PluginNavigationState {
 
 /** Tracks available page activations, update availability, and selection in the Plugins workspace. */
 export function createPluginsNavigation(doc: Document, selectPanel: () => void) {
+  let selectedPageId = readSelectedPageId();
   const store = createSnapshotStore<PluginNavigationState>({
     pages: [],
     selectedPage: null,
@@ -35,10 +55,13 @@ export function createPluginsNavigation(doc: Document, selectPanel: () => void) 
   };
 
   const reconcile = (pages: readonly HostExtensionInstallation[]) => {
-    const { selectedPage, hasUpdates } = store.getSnapshot();
+    const { hasUpdates } = store.getSnapshot();
+    const selectedPage = pages.find((page) => page.id === selectedPageId) ?? null;
+    selectedPageId = selectedPage?.id ?? null;
+    saveSelectedPageId(selectedPageId);
     store.set({
       pages,
-      selectedPage: pages.find((page) => page.id === selectedPage?.id) ?? null,
+      selectedPage,
       hasUpdates,
     });
   };
@@ -98,6 +121,8 @@ export function createPluginsNavigation(doc: Document, selectPanel: () => void) 
   void sync();
 
   const selectPage = (page: HostExtensionInstallation | null) => {
+    selectedPageId = page?.id ?? null;
+    saveSelectedPageId(selectedPageId);
     const { pages, selectedPage, hasUpdates } = store.getSnapshot();
     if (page === null) {
       if (selectedPage !== null) store.set({ pages, selectedPage: null, hasUpdates });

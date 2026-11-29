@@ -4,7 +4,7 @@ import type {
   RemoteStreamHandle,
   TypertRemoteContribution,
 } from '@deepseek-ai/dsh-typert-protocol'
-import type { WorkspaceArchiveSessionRequest, WorkspaceArchiveValue, WorkspaceCreateRequest, WorkspaceCreateValue, WorkspaceDeleteRequest, WorkspaceDeleteValue, WorkspaceFollowFrame, WorkspaceInsertBeforeRequest, WorkspaceInsertSessionBeforeRequest, WorkspaceOrderValue, WorkspaceMoveSessionToSectionRequest, WorkspaceMoveSessionToSectionValue, WorkspacePinSessionRequest, WorkspacePinValue, WorkspaceRenameRequest, WorkspaceUnarchiveSessionRequest, WorkspaceUnpinSessionRequest, WorkspaceValue } from '@deepseek-ai/dsh-api-workspace-controller/types'
+import type { WorkspaceArchiveSessionRequest, WorkspaceArchiveValue, WorkspaceCreateRequest, WorkspaceCreateValue, WorkspaceDeleteRequest, WorkspaceDeleteSessionRequest, WorkspaceDeleteSessionValue, WorkspaceDeleteValue, WorkspaceFollowFrame, WorkspaceInsertBeforeRequest, WorkspaceInsertSessionBeforeRequest, WorkspaceOrderValue, WorkspaceMoveSessionToSectionRequest, WorkspaceMoveSessionToSectionValue, WorkspaceMoveWorkspaceToSectionRequest, WorkspaceMoveToSectionValue, WorkspacePinSessionRequest, WorkspacePinValue, WorkspacePinnedWorkspacesValue, WorkspaceRenameRequest, WorkspaceSetPinnedRequest, WorkspaceUnarchiveSessionRequest, WorkspaceUnpinSessionRequest, WorkspaceValue } from '@deepseek-ai/dsh-api-workspace-controller/types'
 import type { DirectoryListing } from '@deepseek-ai/dsh-host-directory-picker/types'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -17,13 +17,16 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     archiveSession: (request: WorkspaceArchiveSessionRequest) => Promise<RemoteResult<WorkspaceArchiveValue>>
     create: (request: WorkspaceCreateRequest) => Promise<RemoteResult<WorkspaceCreateValue>>
     delete: (request: WorkspaceDeleteRequest) => Promise<RemoteResult<WorkspaceDeleteValue>>
+    deleteSession: (request: WorkspaceDeleteSessionRequest) => Promise<RemoteResult<WorkspaceDeleteSessionValue>>
     follow: (signal?: AbortSignal) => RemoteStreamHandle<WorkspaceFollowFrame, never>
     initializeDefault: (signal?: AbortSignal) => Promise<RemoteResult<WorkspaceValue | undefined>>
     insertBefore: (request: WorkspaceInsertBeforeRequest) => Promise<RemoteResult<WorkspaceOrderValue>>
     insertSessionBefore: (request: WorkspaceInsertSessionBeforeRequest) => Promise<RemoteResult<WorkspaceValue>>
     moveSessionToSection: (request: WorkspaceMoveSessionToSectionRequest) => Promise<RemoteResult<WorkspaceMoveSessionToSectionValue>>
+    moveWorkspaceToSection: (request: WorkspaceMoveWorkspaceToSectionRequest) => Promise<RemoteResult<WorkspaceMoveToSectionValue>>
     pinSession: (request: WorkspacePinSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
     rename: (request: WorkspaceRenameRequest) => Promise<RemoteResult<WorkspaceValue>>
+    setWorkspacePinned: (request: WorkspaceSetPinnedRequest) => Promise<RemoteResult<WorkspacePinnedWorkspacesValue>>
     unarchiveSession: (request: WorkspaceUnarchiveSessionRequest) => Promise<RemoteResult<WorkspaceArchiveValue>>
     unpinSession: (request: WorkspaceUnpinSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
   }
@@ -34,13 +37,16 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'workspace/archiveSession': (request: WorkspaceArchiveSessionRequest) => Promise<RemoteResult<WorkspaceArchiveValue>>
     'workspace/create': (request: WorkspaceCreateRequest) => Promise<RemoteResult<WorkspaceCreateValue>>
     'workspace/delete': (request: WorkspaceDeleteRequest) => Promise<RemoteResult<WorkspaceDeleteValue>>
+    'workspace/deleteSession': (request: WorkspaceDeleteSessionRequest) => Promise<RemoteResult<WorkspaceDeleteSessionValue>>
     'workspace/follow': (signal?: AbortSignal) => RemoteStreamHandle<WorkspaceFollowFrame, never>
     'workspace/initializeDefault': (signal?: AbortSignal) => Promise<RemoteResult<WorkspaceValue | undefined>>
     'workspace/insertBefore': (request: WorkspaceInsertBeforeRequest) => Promise<RemoteResult<WorkspaceOrderValue>>
     'workspace/insertSessionBefore': (request: WorkspaceInsertSessionBeforeRequest) => Promise<RemoteResult<WorkspaceValue>>
     'workspace/moveSessionToSection': (request: WorkspaceMoveSessionToSectionRequest) => Promise<RemoteResult<WorkspaceMoveSessionToSectionValue>>
+    'workspace/moveWorkspaceToSection': (request: WorkspaceMoveWorkspaceToSectionRequest) => Promise<RemoteResult<WorkspaceMoveToSectionValue>>
     'workspace/pinSession': (request: WorkspacePinSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
     'workspace/rename': (request: WorkspaceRenameRequest) => Promise<RemoteResult<WorkspaceValue>>
+    'workspace/setWorkspacePinned': (request: WorkspaceSetPinnedRequest) => Promise<RemoteResult<WorkspacePinnedWorkspacesValue>>
     'workspace/unarchiveSession': (request: WorkspaceUnarchiveSessionRequest) => Promise<RemoteResult<WorkspaceArchiveValue>>
     'workspace/unpinSession': (request: WorkspaceUnpinSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
   }

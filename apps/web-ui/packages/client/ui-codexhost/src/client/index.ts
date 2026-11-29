@@ -43,10 +43,12 @@ import {
   type VoiceInputFace,
 } from "./VoiceInput.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
+import { registerVideoPreview } from "./VideoPreview.tsx";
 import { DocumentDownload, DocumentDownloadAction } from "./DocumentDownload.tsx";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon } from "./SessionHarnessIcon.tsx";
+import { NativeGoalBar } from "./NativeGoalBar.tsx";
 import { HostConnectionStatus } from "./HostConnectionStatus.tsx";
 import { SessionOpeningNotice } from "./SessionOpeningNotice.tsx";
 import { HostUsageDock } from "./HostUsageDock.tsx";
@@ -85,10 +87,15 @@ import { createPluginsNavigation, PLUGINS_PANEL_ID } from "./plugins-navigation.
 import { webExtensionAppearance } from "./native-extensions/surface.ts";
 import { watchAuthentication } from "./auth-watch.ts";
 import { watchReleaseAnnouncement } from "./release-announcement.ts";
-import { ensureServiceWorker, resubmitNotifications } from "./notifications.ts";
+import {
+  ensureServiceWorker,
+  resubmitNotifications,
+  shouldDeliverShellNotification,
+} from "./notifications.ts";
 import { NotificationsRow } from "./NotificationsRow.tsx";
 import type {} from "@deepseek-ai/dsh-client-web";
-import { isDesktopShell, PwaInstallRow, type PwaInstallFace } from "./PwaInstallRow.tsx";
+import { PwaInstallRow, type PwaInstallFace } from "./PwaInstallRow.tsx";
+import { getShellNotificationBridge, isNativeShell } from "./shell-notifications.ts";
 import { WallpaperController } from "./wallpaper.ts";
 import { WallpaperRow, type WallpaperFace } from "./WallpaperRow.tsx";
 import {
@@ -129,6 +136,7 @@ export const inject = [
   "sessions",
   "remote",
   "remote.session",
+  "remote.commands",
   "inputTriggers",
   "theme",
   "connection",
@@ -152,6 +160,7 @@ const HOST_SETTINGS_PAGES = [
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-codexhost: dictionaries");
   const t = ctx.locale.bind(NS);
+  registerVideoPreview(ctx);
   ctx.slots.inject("sidebar.right.tab.document.actions", () =>
     ctx.slots.register(
       {
@@ -198,7 +207,7 @@ export function apply(ctx: ClientContext): void {
     ),
   );
   const installation = ctx.get("pwaInstall");
-  if (installation !== undefined && !isDesktopShell()) {
+  if (installation !== undefined && !isNativeShell()) {
     ctx.slots.inject("settings.general.item", () =>
       ctx.slots.register(
         {
@@ -401,6 +410,7 @@ export function apply(ctx: ClientContext): void {
   registerThreadReferenceDiscovery(ctx);
   const face = {
     openSession: (sessionId: string) => {
+      ctx.layout.selectPanel(null);
       ctx.uiWorkspace.openSession(sessionId as SessionId);
     },
   };
@@ -656,6 +666,27 @@ export function apply(ctx: ClientContext): void {
       SessionOpeningNotice,
     ),
   );
+  ctx.slots.inject("conversation.input.dock", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.input.dock",
+        id: "codexhost.native-goal",
+        order: 10,
+        locale: NS,
+        inject: (sessionId: SessionId | undefined) => ({
+          connection: ctx.get("connection") as ConnectionHandle,
+          runGoal: async (line: string) => {
+            if (!sessionId) throw new Error("No conversation selected");
+            const result = await ctx.remote.commands.execute(sessionId, line, []);
+            if (!result.ok) throw new Error(result.error.message);
+            if (!result.value) throw new Error("Native goal command was not handled");
+            if (result.value.result.kind === "error") throw new Error(result.value.result.text);
+          },
+        }),
+      },
+      NativeGoalBar,
+    ),
+  );
   ctx.slots.inject("conversation.composer.dock", () =>
     ctx.slots.register(
       {
@@ -671,6 +702,7 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(
     () =>
       ctx.remote.$on("codexhost/session-bound", (draftId, threadId) => {
+        ctx.sessions.handoffSubmissions(draftId as SessionId, threadId as SessionId);
         if (
           (ctx.sessions.list.getSnapshot().byId[draftId as SessionId]?.retainedBy.mainView ?? 0) > 0
         )
@@ -682,6 +714,46 @@ export function apply(ctx: ClientContext): void {
   // Deep links (`?session=<id>`, used by notification clicks) and service-worker messages.
   ensureServiceWorker();
   resubmitNotifications();
+  const shellNotifications = getShellNotificationBridge();
+  if (shellNotifications !== undefined) {
+    ctx.effect(
+      () =>
+        ctx.remote.$on("codexhost/notification", (message) => {
+          void (async () => {
+            const state = await shellNotifications.getState().catch(() => undefined);
+            if (state === undefined) return;
+            const deliver = shouldDeliverShellNotification({
+              enabled: state.enabled,
+              permission: state.permission,
+              visibilityState: document.visibilityState,
+              hasFocus: document.hasFocus(),
+              ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
+              isSessionInMainView: (sessionId) =>
+                (ctx.sessions.list.getSnapshot().byId[sessionId as SessionId]?.retainedBy
+                  .mainView ?? 0) > 0,
+            });
+            if (!deliver) return;
+            await shellNotifications
+              .send({
+                kind: message.kind,
+                title: message.title,
+                body: message.body,
+                ...(message.tag === undefined ? {} : { tag: message.tag }),
+                ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
+              })
+              .catch(() => undefined);
+          })();
+        }),
+      "ui-codexhost: shell notifications delivery",
+    );
+    ctx.effect(
+      () =>
+        shellNotifications.onClick(({ sessionId }) => {
+          if (typeof sessionId === "string" && sessionId.length > 0) face.openSession(sessionId);
+        }),
+      "ui-codexhost: shell notification clicks",
+    );
+  }
   ctx.effect(
     () => watchAuthentication((ctx.get("connection") as ConnectionHandle).state),
     "ui-codexhost: enter sign-in when the token is revoked",
@@ -709,7 +781,7 @@ export function apply(ctx: ClientContext): void {
     if (data?.type === "codexhost/open-session" && typeof data.sessionId === "string")
       face.openSession(data.sessionId);
   };
-  if ("serviceWorker" in navigator) {
+  if (getShellNotificationBridge() === undefined && "serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", onMessage);
     ctx.effect(
       () => () => {

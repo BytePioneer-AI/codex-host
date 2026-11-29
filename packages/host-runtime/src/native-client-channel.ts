@@ -4,6 +4,7 @@ import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
 import {
   clientThreadSnapshotSchema,
   jsonValueSchema,
+  NATIVE_CODEX_GOAL_METHOD,
   type ClientInteraction,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
@@ -13,7 +14,13 @@ import {
 import type { ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { compactClientSnapshot } from "./client-snapshot-compaction.js";
+import {
+  CODEX_APPROVE_FOR_ME_MODE,
+  codexApproveForMeSettings,
+  nativePermissionSettingsMatch,
+} from "./codex-runtime/native-permission-presets.js";
 import { nativeThreadConfiguration } from "./codex-runtime/native-thread-controls.js";
+import { requestNativeGoal } from "./codex-runtime/native-goal.js";
 import { sendNativeQueuedMessage } from "./native-queued-steering.js";
 import { submitNativeQueuedInput } from "./native-queued-input.js";
 import { NativeClientItems } from "./native-client-items.js";
@@ -387,6 +394,9 @@ const CHANGED_METHODS = new Set([
   "turn/steer",
   "turn/interrupt",
 ]);
+const EMPTY_ROLLOUT_ERROR =
+  /^failed to read thread: thread-store internal error: failed to read session metadata ([\s\S]+): rollout at \1 is empty$/u;
+const LIST_TURNS_UNSUPPORTED_ERROR = "list_turns is not supported yet";
 
 /** Native Codex side of the Host client channel. It is attached to the shared
  * service's existing official session; it never creates an app-server. */
@@ -394,6 +404,7 @@ export class NativeClientChannel {
   readonly #host: NativeClientChannelDependencies;
   readonly #knownThreads = new Set<string>();
   readonly #resumedThreads = new Set<string>();
+  readonly #startedThreads = new Set<string>();
   readonly #configuration = new Map<string, ReturnType<typeof nativeThreadConfiguration>>();
   readonly #items = new NativeClientItems();
   readonly #asyncQuestions: NativeAsyncQuestions;
@@ -402,6 +413,7 @@ export class NativeClientChannel {
   readonly #pendingNativeIds = new Map<string, string>();
   readonly #unconfirmedResponses = new Set<string>();
   readonly #interactionErrors = new Map<string, string>();
+  readonly #goalWrites = new Set<string>();
   #generationToken = 0;
 
   constructor(host: NativeClientChannelDependencies) {
@@ -421,10 +433,19 @@ export class NativeClientChannel {
     const asyncQuestionsChanged = this.#asyncQuestions.observe(value.method, params);
     const threadId = threadIdFromParams(params);
     if (threadId) {
+      if (value.method === "thread/deleted") {
+        this.#forgetThread(threadId);
+        this.#host.events.changed(threadId, value.method);
+        return;
+      }
       this.noteThread(threadId);
       if (value.method === "thread/settings/updated" && isJsonObject(params.threadSettings))
         this.#configuration.set(threadId, nativeThreadConfiguration(params.threadSettings));
-      if (value.method === "thread/closed") this.#resumedThreads.delete(threadId);
+      if (value.method === "thread/started") this.#startedThreads.add(threadId);
+      if (value.method === "thread/closed") {
+        this.#resumedThreads.delete(threadId);
+        this.#startedThreads.delete(threadId);
+      }
       const endedTurn =
         value.method === "turn/completed" && isRecord(params.turn) ? params.turn.id : undefined;
       if (value.method === "thread/closed" || typeof endedTurn === "string") {
@@ -482,6 +503,17 @@ export class NativeClientChannel {
     this.#pendingNativeIds.set(requestKey(value.id), publicId);
   }
 
+  #forgetThread(threadId: string): void {
+    this.#knownThreads.delete(threadId);
+    this.#resumedThreads.delete(threadId);
+    this.#startedThreads.delete(threadId);
+    this.#configuration.delete(threadId);
+    this.#interactionErrors.delete(threadId);
+    for (const pending of this.#pending.values()) {
+      if (pending.threadId === threadId) this.#deletePending(pending.requestId);
+    }
+  }
+
   #deletePending(publicId: string): void {
     const pending = this.#pending.get(publicId);
     if (!pending) return;
@@ -494,15 +526,23 @@ export class NativeClientChannel {
     const thread = resultThread(reply);
     const opensThread = ["thread/resume", "thread/start", "thread/fork"].includes(method);
     if (method === "thread/fork" && thread?.id === params.threadId) return;
+    const threadId = threadIdFromParams(params);
+    if (method === "thread/delete") {
+      if (threadId) this.#forgetThread(threadId);
+      return;
+    }
     if (thread && typeof thread.id === "string") {
       this.noteThread(thread.id);
       if (opensThread) this.#resumedThreads.add(thread.id);
+      if (method === "thread/start") this.#startedThreads.add(thread.id);
     }
-    const threadId = threadIdFromParams(params);
     if (threadId) {
       this.noteThread(threadId);
       if (method === "thread/resume") this.#resumedThreads.add(threadId);
-      if (method === "thread/archive") this.#resumedThreads.delete(threadId);
+      if (method === "thread/archive") {
+        this.#resumedThreads.delete(threadId);
+        this.#startedThreads.delete(threadId);
+      }
     }
     const configuredThreadId =
       typeof thread?.id === "string" ? thread.id : method === "thread/fork" ? undefined : threadId;
@@ -541,6 +581,26 @@ export class NativeClientChannel {
       },
     });
     const threadId = threadIdFromParams(params);
+    if (method === NATIVE_CODEX_GOAL_METHOD && threadId) {
+      const writing = params.action !== "get";
+      if (writing && this.#goalWrites.has(threadId))
+        return { error: { code: -32078, message: "A Codex goal change is already in progress" } };
+      if (writing) this.#goalWrites.add(threadId);
+      try {
+        const request = async (method: string, params: JsonObject) => {
+          if (generation !== this.#generationToken) return stale();
+          const reply = await this.#request(method, params);
+          return generation === this.#generationToken ? reply : stale();
+        };
+        return await requestNativeGoal(params, request, () =>
+          this.#resumedThreads.has(threadId)
+            ? Promise.resolve({ result: null })
+            : request("thread/resume", { threadId, excludeTurns: true }),
+        );
+      } finally {
+        if (writing) this.#goalWrites.delete(threadId);
+      }
+    }
     if (method === "codexhost/thread/queue/send-now") {
       if (!threadId || typeof params.itemId !== "string" || !params.itemId)
         return { error: { code: -32602, message: "threadId and itemId are required" } };
@@ -584,34 +644,64 @@ export class NativeClientChannel {
         params,
       );
     }
-    let reply = await this.#host.request(
-      method,
-      method === "thread/resume" ? { ...params, excludeTurns: true } : params,
-    );
+    const approveForMe =
+      method === "thread/start" && params.permissions === CODEX_APPROVE_FOR_ME_MODE;
+    const nativeParams = approveForMe
+      ? { ...params, ...codexApproveForMeSettings }
+      : method === "thread/resume"
+        ? { ...params, excludeTurns: true }
+        : params;
+    let reply = await this.#host.request(method, nativeParams);
     if (generation !== this.#generationToken) return stale();
-    // Codex can expose the rollout path before its metadata is flushed. Retry
-    // only this explicit read failure; persistent errors and writes stay intact.
-    for (const delayMs of [50, 100, 200, 400]) {
+    if (approveForMe && "result" in reply) {
+      const applied = resultObject(reply);
+      if (!applied || !nativePermissionSettingsMatch(codexApproveForMeSettings, applied)) {
+        let message = "Codex did not confirm Approve for me on the new Thread";
+        const unusedThreadId = stringValue(resultThread(reply)?.id);
+        if (unusedThreadId) {
+          const discarded = await this.#request("thread/delete", { threadId: unusedThreadId });
+          if (generation !== this.#generationToken) return stale();
+          if ("error" in discarded)
+            message += `. Could not discard unused Thread ${unusedThreadId}: ${discarded.error.message}`;
+        }
+        return { error: { code: -32078, message } };
+      }
+    }
+    const initialTurnsPage =
+      method === "thread/turns/list" && (params.cursor === undefined || params.cursor === null);
+    const shouldRetryMaterialization = (current: NativeClientReply): boolean => {
+      if (!("error" in current)) return false;
       if (
-        method !== "thread/read" ||
-        !("error" in reply) ||
-        reply.error.code !== -32603 ||
-        !/^failed to read thread: thread-store internal error: failed to read session metadata ([\s\S]+): rollout at \1 is empty$/u.test(
-          reply.error.message,
-        )
+        (method === "thread/read" || method === "thread/turns/list") &&
+        current.error.code === -32603 &&
+        EMPTY_ROLLOUT_ERROR.test(current.error.message)
       )
-        break;
+        return true;
+      return (
+        initialTurnsPage &&
+        threadId !== undefined &&
+        this.#startedThreads.has(threadId) &&
+        current.error.code === -32601 &&
+        current.error.message === LIST_TURNS_UNSUPPORTED_ERROR
+      );
+    };
+    // Codex can expose a newly started Thread's rollout path before its session
+    // metadata and SQLite thread row finish flushing. Retry only those explicit
+    // read errors within one bounded window; persistent errors and writes stay intact.
+    for (const delayMs of [50, 100, 200, 400]) {
+      if (!shouldRetryMaterialization(reply)) break;
       await delay(delayMs);
       if (generation !== this.#generationToken) return stale();
       reply = await this.#host.request(method, params);
       if (generation !== this.#generationToken) return stale();
     }
+    if (method === "thread/turns/list" && threadId && "result" in reply)
+      this.#startedThreads.delete(threadId);
     // A native Thread exists before its first user message materializes history.
     // Only that explicit initial-page response means empty history, not a failed read.
     if (
-      method === "thread/turns/list" &&
+      initialTurnsPage &&
       threadId &&
-      (params.cursor === undefined || params.cursor === null) &&
       "error" in reply &&
       reply.error.code === -32600 &&
       reply.error.message ===
@@ -626,8 +716,10 @@ export class NativeClientChannel {
     )
       reply = { result: this.#items.project(threadId, reply.result) };
     this.observeResponse(method, params, reply);
-    if (threadId && CHANGED_METHODS.has(method) && !("error" in reply))
-      this.#host.events.changed(threadId, method);
+    if (threadId && !("error" in reply)) {
+      if (method === "thread/delete") this.#host.events.changed(threadId, "thread/deleted");
+      else if (CHANGED_METHODS.has(method)) this.#host.events.changed(threadId, method);
+    }
     return reply;
   }
 
@@ -767,6 +859,7 @@ export class NativeClientChannel {
     this.#generationToken += 1;
     this.#knownThreads.clear();
     this.#resumedThreads.clear();
+    this.#startedThreads.clear();
     this.#pending.clear();
     this.#pendingNativeIds.clear();
     this.#unconfirmedResponses.clear();

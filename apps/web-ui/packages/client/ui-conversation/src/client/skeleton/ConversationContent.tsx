@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
@@ -9,6 +9,7 @@ import type {
 } from "../contract/slots.ts";
 import { HeroShell, WorkspaceChip, workspaceLabel } from "./EmptyHero.tsx";
 import { ThreadReferenceDropTarget } from "./ThreadReferenceDropTarget.tsx";
+import { trackTranscriptSelectionDrag } from "./transcript-selection-drag.ts";
 import css from "./ConversationRoot.module.css";
 
 function ConversationSessionView({ renderSlot }: ConversationViewsProps) {
@@ -102,6 +103,11 @@ export function ConversationContent(props: ConversationContentProps) {
     seatObserver.current.observe(scroller);
   }, []);
 
+  useEffect(() => {
+    const scroller = body?.querySelector<HTMLElement>(":scope > [data-conversation-scroll]");
+    return scroller == null ? undefined : trackTranscriptSelectionDrag(scroller);
+  }, [body]);
+
   const sessionWorkspace =
     sessionId === undefined
       ? undefined
@@ -193,9 +199,14 @@ export function ConversationContent(props: ConversationContentProps) {
   // The workspace chip already shows the pending location while the old Session
   // still owns the composer and its draft.
   const switchingWorkspace = hero && workspacePick !== undefined;
+  const sessionLoadFailed =
+    !switchingWorkspace && sessionId !== undefined && session?.openState === "error";
+  const sessionUnsupported = sessionLoadFailed && session?.openError?.code === "remote/unsupported";
   const preparingSession =
     switchingWorkspace ||
-    ((sessionId === undefined || session?.openState !== "open") && !workspaceRequired);
+    (!sessionLoadFailed &&
+      (sessionId === undefined || session?.openState !== "open") &&
+      !workspaceRequired);
   const inert =
     switchingWorkspace ||
     sessionId === undefined ||
@@ -221,18 +232,27 @@ export function ConversationContent(props: ConversationContentProps) {
             placeholder: t("placeholder.hero"),
           }
         : inert
-          ? {
-              disabled: true,
-              placeholder: t(preparingSession ? "placeholder.preparing" : "placeholder.workspace"),
-              ...(!preparingSession
-                ? {
-                    workspacePickerOpen: pickerOpen,
-                    onRequestWorkspace: () => {
-                      setPickerOpen(true);
-                    },
-                  }
-                : {}),
-            }
+          ? sessionLoadFailed
+            ? {
+                disabled: true,
+                placeholder: t(
+                  sessionUnsupported ? "placeholder.loadUnsupported" : "placeholder.loadFailed",
+                ),
+              }
+            : {
+                disabled: true,
+                placeholder: t(
+                  preparingSession ? "placeholder.preparing" : "placeholder.workspace",
+                ),
+                ...(!preparingSession
+                  ? {
+                      workspacePickerOpen: pickerOpen,
+                      onRequestWorkspace: () => {
+                        setPickerOpen(true);
+                      },
+                    }
+                  : {}),
+              }
           : blocked
             ? // `blocked`, not `disabled`: the bar refuses input either way, but a
               // block keeps the model seat live because choosing a model is how the

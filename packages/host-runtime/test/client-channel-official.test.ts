@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { hostThreadIdSchema } from "@codexhost/shared-contracts";
+import { hostThreadIdSchema, NATIVE_CODEX_GOAL_METHOD } from "@codexhost/shared-contracts";
 import { ClientChannelHost } from "../src/client-channel-host.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { officialCodexModelRef } from "../src/official-codex-model-ref.js";
@@ -19,6 +19,7 @@ import type {
 } from "../src/native-client-channel.js";
 import { OfficialRuntimeClient } from "../src/codex-runtime/official-runtime-scope.js";
 import { OfficialAdmissionError } from "../src/codex-runtime/official-work-gate.js";
+import { CODEX_APPROVE_FOR_ME_MODE } from "../src/codex-runtime/native-permission-presets.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -45,7 +46,9 @@ it("routes official and external fork, metadata, queue, configuration, command, 
               ? { queuedSubmission: { id: "native-queued", input: [] } }
               : method === "thread/queue/start"
                 ? { turn: { id: "started", status: "inProgress", items: [] } }
-                : {},
+                : method === "thread/goal/get"
+                  ? { goal: null }
+                  : {},
   }));
   const submit = vi.fn(async () => ({ result: {} }));
   const events = new ClientChannelEvents();
@@ -71,6 +74,33 @@ it("routes official and external fork, metadata, queue, configuration, command, 
     native: { events, request, respond: async () => {} },
     submit,
   });
+  expect(await host.handleClientRequest("experimentalFeature/list", {})).toEqual({ result: {} });
+  expect(request).toHaveBeenLastCalledWith("experimentalFeature/list", {});
+  expect(submit).not.toHaveBeenCalled();
+  expect(
+    await host.handleClientRequest(NATIVE_CODEX_GOAL_METHOD, {
+      threadId: "official",
+      action: "get",
+    }),
+  ).toEqual({ result: { goal: null } });
+  expect(
+    await host.handleClientRequest(NATIVE_CODEX_GOAL_METHOD, {
+      threadId: external,
+      action: "get",
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
+  const goalInput = [{ type: "text", text: "/goal test", text_elements: [] }];
+  expect(
+    await host.handleClientRequest("turn/start", { threadId: "official", input: goalInput }),
+  ).toMatchObject({ error: { code: -32078 } });
+  expect(
+    await host.handleClientRequest("turn/start", { threadId: external, input: goalInput }),
+  ).toEqual({ result: {} });
+  expect(submit).toHaveBeenLastCalledWith(
+    "turn/start",
+    { threadId: external, input: goalInput },
+    undefined,
+  );
   for (const method of [
     "thread/fork",
     "thread/metadata/update",
@@ -236,7 +266,10 @@ it("uses official profiles and waits for settings confirmation; forwards command
     serviceTier: null,
     effort: "low",
     activePermissionProfile: { id: ":workspace" },
+    approvalsReviewer: "user",
+    approvalPolicy: "on-request",
   };
+  let requirements: JsonObject | null = null;
   const updates: JsonObject[] = [];
   const calls: Array<{ method: string; params: JsonObject }> = [];
   let buffer = "";
@@ -286,6 +319,7 @@ it("uses official profiles and waits for settings confirmation; forwards command
           ],
           nextCursor: null,
         };
+      if (method === "configRequirements/read") result = { requirements };
       if (method === "thread/resume")
         result = { ...settings, reasoningEffort: settings.effort ?? null };
       if (method === "thread/settings/update") updates.push(params);
@@ -321,6 +355,7 @@ it("uses official profiles and waits for settings confirmation; forwards command
       permissionModes: {
         modes: [
           { id: ":workspace", label: "Workspace write", description: "Workspace" },
+          { id: CODEX_APPROVE_FOR_ME_MODE, label: "Approve for me" },
           { id: ":read-only", label: "Read only", description: "Read without writing files" },
           { id: ":danger-full-access", label: "Full access", description: "Unrestricted access" },
           { id: ":future-profile", label: "future-profile", description: "Future" },
@@ -333,6 +368,21 @@ it("uses official profiles and waits for settings confirmation; forwards command
       },
     },
   });
+  for (const restricted of [
+    { allowedApprovalsReviewers: ["user"] },
+    { allowedApprovalPolicies: ["never"] },
+  ]) {
+    requirements = restricted;
+    const inspection = await fixture.host.handleClientRequest("codexhost/harness/inspect", {
+      harnessId: "codex",
+    });
+    expect(inspection).toMatchObject({ result: { status: "ready" } });
+    expect(inspection).not.toHaveProperty(
+      "result.permissionModes.modes",
+      expect.arrayContaining([expect.objectContaining({ id: CODEX_APPROVE_FOR_ME_MODE })]),
+    );
+  }
+  requirements = null;
   expect(inspection).toHaveProperty("result.catalog.thinkingOptions", [
     { id: "none", label: "None" },
     { id: "minimal", label: "Minimal" },
@@ -441,6 +491,74 @@ it("uses official profiles and waits for settings confirmation; forwards command
       .filter((call) => call.method === "thread/resume")
       .every((call) => call.params.excludeTurns === true),
   ).toBe(true);
+  const notifySettings = () =>
+    fixture.official.stdout.write(
+      `${JSON.stringify({ method: "thread/settings/updated", params: { threadId: "official", threadSettings: settings } })}\n`,
+    );
+  let approved = false;
+  const selectPermission = (permissionModeId: string) =>
+    fixture.host.handleClientRequest("codexhost/thread/permission-mode/select", {
+      threadId: "official",
+      permissionModeId,
+    });
+  const automatic = selectPermission(CODEX_APPROVE_FOR_ME_MODE).then((reply) => {
+    approved = true;
+    return reply;
+  });
+  await vi.waitFor(() => expect(updates[0]?.approvalsReviewer).toBe("auto_review"));
+  expect(updates.shift()).toEqual({
+    threadId: "official",
+    permissions: ":workspace",
+    approvalPolicy: "on-request",
+    approvalsReviewer: "auto_review",
+  });
+  settings = { ...settings, activePermissionProfile: { id: ":workspace" } };
+  notifySettings();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(approved).toBe(false);
+  settings = { ...settings, approvalsReviewer: "auto_review" };
+  notifySettings();
+  await expect(automatic).resolves.toMatchObject({
+    result: { effectivePermissionModeId: CODEX_APPROVE_FOR_ME_MODE },
+  });
+
+  const readOnly = selectPermission(":read-only");
+  await vi.waitFor(() => expect(updates[0]?.permissions).toBe(":read-only"));
+  const readOnlyUpdate = updates.shift();
+  settings = {
+    ...settings,
+    activePermissionProfile: { id: ":read-only" },
+    approvalsReviewer: readOnlyUpdate?.approvalsReviewer ?? settings.approvalsReviewer ?? null,
+  };
+  notifySettings();
+  await expect(readOnly).resolves.toMatchObject({
+    result: { effectivePermissionModeId: ":read-only" },
+  });
+  expect(readOnlyUpdate).toEqual({
+    threadId: "official",
+    permissions: ":read-only",
+    approvalsReviewer: "user",
+  });
+
+  // Codex can also resume a read-only Thread with automatic review from another client.
+  settings = { ...settings, approvalsReviewer: "auto_review" };
+  const manual = selectPermission(":workspace");
+  await vi.waitFor(() => expect(updates[0]?.permissions).toBe(":workspace"));
+  const manualUpdate = updates.shift();
+  settings = {
+    ...settings,
+    activePermissionProfile: { id: ":workspace" },
+    approvalsReviewer: manualUpdate?.approvalsReviewer ?? settings.approvalsReviewer ?? null,
+  };
+  notifySettings();
+  await expect(manual).resolves.toMatchObject({
+    result: { effectivePermissionModeId: ":workspace" },
+  });
+  expect(manualUpdate).toEqual({
+    threadId: "official",
+    permissions: ":workspace",
+    approvalsReviewer: "user",
+  });
 });
 
 it("keeps writer-conflicted snapshots readable and falls back to queue IDs for missing client message IDs", async () => {
@@ -673,4 +791,71 @@ it("only reports official admission failures as notInstalled and preserves other
   expect(
     await fixture.host.handleClientRequest("codexhost/harness/inspect", { harnessId: "codex" }),
   ).toMatchObject({ result: { status: "error", error: { message: "catalog query failed" } } });
+});
+
+it("routes thread/delete to native Codex and external Host and emits thread/deleted", async () => {
+  const events = new ClientChannelEvents();
+  const observed: Array<{ threadId: string; method: string }> = [];
+  events.subscribe((event) => {
+    if (event.type === "changed") observed.push({ threadId: event.threadId, method: event.method });
+  });
+  const nativeCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const submitted: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const forgotten: string[] = [];
+  const host = new ClientChannelHost({
+    events,
+    interactions: {
+      approvals: new Map(),
+      questions: () => new Map(),
+      isApprovalRequestId: (_value): _value is number => false,
+      isQuestionRequestId: (_value): _value is number => false,
+      respondApproval: async () => false,
+      respondQuestion: async () => false,
+    },
+    environment: () => ({}),
+    waitForPlugins: async () => {},
+    listRecords: async () => [],
+    listSectionPlacements: async () => [],
+    locateExternalThread: async (threadId) =>
+      threadId === "ext-1"
+        ? ({
+            kind: "external",
+            record: { hostThreadId: "ext-1" },
+          } as never)
+        : ({ kind: "official" } as const),
+    loadedThread: () => undefined,
+    clientHistoryTurns: () => [],
+    queueSnapshot: () => ({ items: [], pausedReason: null }),
+    onNativeThreadDeleted: (threadId) => {
+      forgotten.push(threadId);
+    },
+    native: {
+      events,
+      request: async (method, params) => {
+        nativeCalls.push({ method, params });
+        return { result: {} };
+      },
+      respond: async () => {},
+    },
+    submit: async (method, params) => {
+      submitted.push({ method, params });
+      host.observeDesktopMessage({ method: "thread/deleted", params: { threadId: "ext-1" } });
+      return { result: {} };
+    },
+  });
+
+  expect(await host.handleClientRequest("thread/delete", { threadId: "codex-1" })).toEqual({
+    result: {},
+  });
+  expect(nativeCalls).toEqual([{ method: "thread/delete", params: { threadId: "codex-1" } }]);
+  expect(forgotten).toEqual(["codex-1"]);
+
+  expect(await host.handleClientRequest("thread/delete", { threadId: "ext-1" })).toEqual({
+    result: {},
+  });
+  expect(submitted).toEqual([{ method: "thread/delete", params: { threadId: "ext-1" } }]);
+  expect(observed).toEqual([
+    { threadId: "codex-1", method: "thread/deleted" },
+    { threadId: "ext-1", method: "thread/deleted" },
+  ]);
 });

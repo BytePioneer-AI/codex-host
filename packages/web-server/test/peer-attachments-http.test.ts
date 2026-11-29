@@ -321,10 +321,16 @@ it("serves verified images within workspace or Web storage and blocks escapes, n
 
   const outsidePng = join(outside, "secret.png");
   writeFileSync(outsidePng, PNG_BYTES);
+  const outsideTxt = join(outside, "notes.txt");
+  writeFileSync(outsideTxt, "not an image");
+  const outsideFakePng = join(outside, "fake.png");
+  writeFileSync(outsideFakePng, "<html><script>alert(1)</script></html>");
+  const outsideSymlinkPng = join(outside, "link.png");
 
   if (process.platform !== "win32") {
     symlinkSync(outsidePng, join(workspace, "escape-file.png"));
     symlinkSync(outside, join(workspace, "escape-dir"));
+    symlinkSync(outsidePng, outsideSymlinkPng);
   }
 
   // Upload one image into WebImages and one PNG + one TXT into WebFiles
@@ -385,7 +391,7 @@ it("serves verified images within workspace or Web storage and blocks escapes, n
   );
   assert.equal(relRes.status, 200);
   assert.equal(relRes.headers.get("content-type"), "image/png");
-  assert.equal(relRes.headers.get("cache-control"), "private, no-store");
+  assert.equal(relRes.headers.get("cache-control"), "private, max-age=300, must-revalidate");
   assert.equal(relRes.headers.get("x-content-type-options"), "nosniff");
   assert.deepEqual(Buffer.from(await relRes.arrayBuffer()), PNG_BYTES);
 
@@ -397,19 +403,40 @@ it("serves verified images within workspace or Web storage and blocks escapes, n
   assert.equal(headRes.headers.get("content-type"), "image/png");
   assert.equal(headRes.headers.get("content-length"), String(PNG_BYTES.length));
   assert.equal((await headRes.arrayBuffer()).byteLength, 0);
+  const etag = relRes.headers.get("etag");
+  assert.match(etag ?? "", /^"[a-f0-9]{64}\.png"$/u);
+  assert.equal(headRes.headers.get("etag"), etag);
+  const conditionalHead = await fetch(relRes.url, {
+    method: "HEAD",
+    headers: { "if-none-match": `"other", W/${etag}` },
+  });
+  assert.equal(conditionalHead.status, 304);
+  assert.equal(conditionalHead.headers.get("etag"), etag);
 
-  // 200 for WebImages & WebFiles PNG paths (including projectless known thread)
+  // 200 for WebImages, WebFiles, and outside-workspace absolute PNG paths (including projectless known thread)
   for (const [threadId, targetPath] of [
     ["thread-1", storedImage],
     ["projectless-1", storedImage],
     ["thread-1", uploadedFilePngPath],
+    ["thread-1", outsidePng],
+    ["projectless-1", outsidePng],
   ] as const) {
     const res = await fetch(
       `${srv.origin}/api/peer/v1/file?${new URLSearchParams({ threadId, path: targetPath })}`,
     );
     assert.equal(res.status, 200, `expected 200 for ${threadId} -> ${targetPath}`);
+    assert.equal(res.headers.get("content-type"), "image/png");
     assert.deepEqual(Buffer.from(await res.arrayBuffer()), PNG_BYTES);
   }
+
+  const outsideHeadRes = await fetch(
+    `${srv.origin}/api/peer/v1/file?${new URLSearchParams({ threadId: "thread-1", path: outsidePng })}`,
+    { method: "HEAD" },
+  );
+  assert.equal(outsideHeadRes.status, 200);
+  assert.equal(outsideHeadRes.headers.get("content-type"), "image/png");
+  assert.equal(outsideHeadRes.headers.get("content-length"), String(PNG_BYTES.length));
+  assert.equal((await outsideHeadRes.arrayBuffer()).byteLength, 0);
 
   // 413 for > 50 MiB file without echoing path
   const tooLarge = await fetch(
@@ -424,26 +451,34 @@ it("serves verified images within workspace or Web storage and blocks escapes, n
   const forbiddenCases: Array<[string, string]> = [
     ["unknown-thread", insidePng],
     ["unknown-thread", storedImage],
+    ["unknown-thread", outsidePng],
     ["projectless-1", "sub/diagram.png"],
-    ["thread-1", outsidePng],
     ["thread-1", join("..", "..", "etc", "passwd")],
+    ["thread-1", "../secret.png"],
+    ["thread-1", `${outside}/../secret.png`],
     ["thread-1", "sub/missing.png"],
     ["thread-1", insideTxt],
     ["thread-1", insideFakePng],
     ["thread-1", insideSvg],
+    ["thread-1", outsideTxt],
+    ["thread-1", outsideFakePng],
     ["thread-1", uploadedFileTxtPath],
     ...(process.platform !== "win32"
       ? ([
           ["thread-1", "escape-file.png"],
           ["thread-1", "escape-dir/secret.png"],
+          ["thread-1", outsideSymlinkPng],
         ] as Array<[string, string]>)
       : []),
   ];
   for (const [threadId, targetPath] of forbiddenCases) {
     const res = await fetch(
       `${srv.origin}/api/peer/v1/file?${new URLSearchParams({ threadId, path: targetPath })}`,
+      { headers: { "if-none-match": "*" } },
     );
     assert.equal(res.status, 404, `expected 404 for ${threadId} -> ${targetPath}`);
+    assert.equal(res.headers.get("cache-control"), "private, no-store");
+    assert.equal(res.headers.get("etag"), null);
     const body = await res.text();
     assert.equal(body.includes(targetPath), false, `response leaked path ${targetPath}`);
     assert.equal(body.includes(outside), false, "response leaked outside root");

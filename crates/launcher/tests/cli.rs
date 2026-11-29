@@ -207,6 +207,63 @@ fn npm_launch_starts_recovery_console_without_desktop_or_bundled_node() {
 }
 
 #[test]
+fn npm_diagnostic_console_can_open_without_an_inherited_node_path() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "codexhost diagnostic console {} {unique}",
+        std::process::id()
+    ));
+    let bin = root.join("bin");
+    let app = root.join("app");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&app).unwrap();
+    let source = launcher_path();
+    let installed = bin.join(source.file_name().unwrap());
+    fs::copy(source, &installed).unwrap();
+    fs::write(
+        app.join("console-server.mjs"),
+        "console.log(process.argv[2]);",
+    )
+    .unwrap();
+    let metadata = app.join("codexhost-distribution.json");
+    fs::write(&metadata, r#"{"schemaVersion":1,"distribution":"npm"}"#).unwrap();
+
+    let output = |node| {
+        let mut command = Command::new(&installed);
+        command
+            .arg("console")
+            .env("CODEXHOST_DATA_DIR", root.join("data"))
+            .env_remove("CODEXHOST_NPM_NODE_PATH");
+        if let Some(node) = node {
+            command.env("CODEXHOST_NPM_NODE_PATH", node);
+        }
+        output_of_copied_binary(&mut command).expect("run installed diagnostic console")
+    };
+    let without_override = output(None);
+    let with_stale_override = output(Some(root.join("removed-node").join("node")));
+    fs::write(
+        &metadata,
+        r#"{"schemaVersion":1,"distribution":"installer"}"#,
+    )
+    .unwrap();
+    let native_without_runtime = output(None);
+    fs::remove_dir_all(&root).unwrap();
+
+    for result in [without_override, with_stale_override] {
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "open");
+    }
+    assert!(!native_without_runtime.status.success());
+}
+
+#[test]
 fn help_prints_usage_to_stdout_and_succeeds() {
     for argument in ["--help", "-h", "help"] {
         let output = Command::new(launcher_path())
@@ -222,13 +279,101 @@ fn help_prints_usage_to_stdout_and_succeeds() {
             "codexhost app [--onboarding]",
             "codexhost launch-prefs get --json",
             "codexhost desktop-screenshot",
-            "codexhost host info ...",
+            "codexhost host info|list ...",
             "codexhost project list ...",
             "codexhost harness list|inspect ...",
-            "codexhost thread send|cancel|read|wait|watch|watches|list|file ...",
+            "codexhost thread send|cancel|read|wait|answer|watch|watches|list|file ...",
+            "codexhost client add|list|set|remove ...",
+            "codexhost events ...",
             "codexhost broker install|status|stop|uninstall",
         ] {
             assert!(stdout.contains(command), "{argument}: {command}");
+        }
+    }
+}
+
+#[test]
+fn native_subcommand_help_succeeds_without_starting_services() {
+    let root = std::env::temp_dir().join(format!("codexhost-help-{}", std::process::id()));
+    let runtime = root.join("missing-runtime");
+    let runtime = runtime.to_str().unwrap();
+    for (arguments, synopsis) in [
+        (&["web"][..], "codexhost web [--background]"),
+        (&["launch"], "codexhost launch ["),
+        (&["inspect"], "codexhost inspect [--json]"),
+        (&["status"], "codexhost status"),
+        (&["stop"], "codexhost stop ["),
+        (&["app"], "codexhost app [--onboarding]"),
+        (&["launch-prefs"], "codexhost launch-prefs get --json"),
+        (&["autostart"], "codexhost autostart on|off|status"),
+        (&["console"], "codexhost console"),
+        (&["update"], "codexhost update"),
+        (&["desktop-screenshot"], "codexhost desktop-screenshot"),
+        (&["stop-for-update"], "codexhost stop-for-update ["),
+        (&["open-file"], "codexhost open-file <file>"),
+        (&["reveal-file"], "codexhost reveal-file <absolute-path>"),
+        (&["open-loopback-url"], "codexhost open-loopback-url"),
+        (&["proxy-environment"], "codexhost proxy-environment"),
+        (
+            &["web-service"],
+            "codexhost web-service <ensure|stop|serve>",
+        ),
+        // npm puts its runtime options ahead of the user's arguments.
+        (
+            &[
+                "web",
+                "--node",
+                runtime,
+                "--host-runtime",
+                runtime,
+                "--web-runtime",
+                runtime,
+                "--background",
+            ],
+            "codexhost web [--background]",
+        ),
+        (
+            &[
+                "launch",
+                "--shim",
+                runtime,
+                "--host-runtime",
+                runtime,
+                "--desktop-controller",
+                runtime,
+                "--renderer",
+                runtime,
+            ],
+            "codexhost launch [",
+        ),
+    ] {
+        for flag in ["--help", "-h"] {
+            let output = Command::new(launcher_path())
+                .args(arguments)
+                .arg(flag)
+                .env("HOME", &root)
+                .env("USERPROFILE", &root)
+                .env("CODEXHOST_DATA_DIR", &root)
+                .env("CODEXHOST_CONSOLE", "0")
+                .output()
+                .expect("run launcher");
+            let wrote_data = root.exists();
+            if wrote_data {
+                fs::remove_dir_all(&root).expect("remove test data");
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{arguments:?} {flag}: {stderr}"
+            );
+            assert!(stderr.is_empty(), "{arguments:?} {flag}: {stderr}");
+            assert!(
+                stdout.starts_with(&format!("usage: {synopsis}")),
+                "{stdout}"
+            );
+            assert!(!wrote_data, "{arguments:?} {flag} wrote startup data");
         }
     }
 }

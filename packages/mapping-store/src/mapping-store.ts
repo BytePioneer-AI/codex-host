@@ -58,12 +58,17 @@ import {
   writeSectionPlacementsFile,
   type StoredSectionPlacementV1,
 } from "./section-placements.js";
-import { readThreadHandoffsFile, writeThreadHandoffsFile } from "./thread-handoffs.js";
+import {
+  readThreadHandoffsFile,
+  writeThreadHandoffsFile,
+  type StoredThreadHandoffV1,
+} from "./thread-handoffs.js";
 import {
   readSupersededSessionsFile,
   writeSupersededSessionsFile,
   type StoredSupersededSessionV1,
 } from "./superseded-sessions.js";
+import { readStartupBatches } from "./startup-reads.js";
 import {
   createLockFile,
   currentLockIdentity,
@@ -105,6 +110,15 @@ export interface MappingStoreOptions {
 
 function cloneRecord<T>(record: T): T {
   return JSON.parse(JSON.stringify(record)) as T;
+}
+
+function isAbandonedProvisionalThread(record: StoredThreadRecordV1): boolean {
+  return (
+    record.state === "creating" &&
+    !record.nativeSessionRef &&
+    !record.importSourceRef &&
+    (record.pendingInjectedText?.length ?? 0) === 0
+  );
 }
 
 function nativeSessionKey(ref: { harnessId: string; nativeSessionId: string }): string {
@@ -335,17 +349,16 @@ export class MappingStore {
         name.endsWith(".json"),
       );
       const pendingQuarantines = new Set<string>();
-      for (const name of names) {
+      const threadReads = readStartupBatches(names, (name) => this.#readStartupThread(name));
+      for await (const { name, record: primaryRecord, metadataText } of threadReads) {
         const primary = path.join(this.#threadsDirectory, name);
         const backup = path.join(this.#backupsDirectory, name);
-        let record: StoredThreadRecordV1 | null = null;
-        try {
-          record = await this.#readRecord(primary, name);
-        } catch (primaryError) {
+        let record = primaryRecord;
+        if (!record) {
           try {
             record = await this.#readRecord(backup, name);
             await this.#replaceFile(primary, record, false);
-          } catch (backupError) {
+          } catch {
             const quarantine = path.join(
               this.#quarantineDirectory,
               `${name}.${this.#now().getTime()}.invalid`,
@@ -370,24 +383,18 @@ export class MappingStore {
               // Leave the source pair for a later startup and protect its metadata below.
               // One failed quarantine must not block access to healthy Threads.
             }
-            void primaryError;
-            void backupError;
             continue;
           }
         }
-        const hasPendingInjection = (record.pendingInjectedText?.length ?? 0) > 0;
-        if (
-          record.state === "creating" &&
-          !record.nativeSessionRef &&
-          !record.importSourceRef &&
-          !hasPendingInjection
-        ) {
+        if (isAbandonedProvisionalThread(record)) {
           await rm(primary, { force: true });
           await rm(backup, { force: true });
           await rm(this.#metadataPath(record.hostThreadId), { force: true });
           continue;
         }
-        const metadata = await this.#readMetadata(record.hostThreadId);
+        const metadata = primaryRecord
+          ? await this.#parseMetadata(record.hostThreadId, metadataText)
+          : await this.#readMetadata(record.hostThreadId);
         if (metadata) {
           record = withThreadMetadata(record, metadata);
         } else if (threadMetadataOf(record)) {
@@ -414,15 +421,22 @@ export class MappingStore {
       const delegationNames = (await readdir(this.#delegationsDirectory)).filter((name) =>
         name.endsWith(".json"),
       );
-      for (const name of delegationNames) {
+      const delegationReads = readStartupBatches(delegationNames, async (name) => {
         const file = path.join(this.#delegationsDirectory, name);
         try {
-          const parsed = storedDelegationRecordV1Schema.parse(
+          const record = storedDelegationRecordV1Schema.parse(
             JSON.parse(await readFile(file, "utf8")),
           ) as StoredDelegationRecordV1;
-          if (`${parsed.delegationId}.json` !== name) throw new Error("filename mismatch");
-          this.#delegations.set(parsed.delegationId, parsed);
+          if (`${record.delegationId}.json` !== name) throw new Error("filename mismatch");
+          return { name, file, record };
         } catch {
+          return { name, file, record: null };
+        }
+      });
+      for await (const { name, file, record } of delegationReads) {
+        if (record) {
+          this.#delegations.set(record.delegationId, record);
+        } else {
           const quarantine = path.join(
             this.#quarantineDirectory,
             `${name}.${this.#now().getTime()}.invalid-delegation`,
@@ -1134,6 +1148,15 @@ export class MappingStore {
     return result;
   }
 
+  /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */
+  async listThreadHandoffs(): Promise<StoredThreadHandoffV1[]> {
+    this.#requireInitialized();
+    return [...this.#threadHandoffs.entries()].map(([targetThreadId, handoff]) => ({
+      targetThreadId,
+      handoff: cloneRecord(handoff),
+    }));
+  }
+
   /** Persisted handoff metadata for a target Thread (official Codex or External Harness). */
   async getThreadHandoff(targetThreadId: HostThreadId): Promise<ThreadHandoffMetadata | null> {
     this.#requireInitialized();
@@ -1440,23 +1463,28 @@ export class MappingStore {
     }
   }
 
-  /** Reads a Thread's metadata file; an invalid file is quarantined rather than blocking the Thread. */
-  async #readMetadata(hostThreadId: HostThreadId): Promise<StoredThreadMetadataV1 | null> {
-    const file = this.#metadataPath(hostThreadId);
-    let text: string;
+  async #readMetadataText(hostThreadId: HostThreadId): Promise<string | null> {
     try {
-      text = await readFile(file, "utf8");
+      return await readFile(this.#metadataPath(hostThreadId), "utf8");
     } catch (error) {
       if (systemErrorCode(error) === "ENOENT") return null;
       throw error;
     }
+  }
+
+  /** Quarantine invalid metadata in the serial recovery pass. */
+  async #parseMetadata(
+    hostThreadId: HostThreadId,
+    text: string | null,
+  ): Promise<StoredThreadMetadataV1 | null> {
+    if (text === null) return null;
     try {
       const parsed = storedThreadMetadataV1Schema.parse(JSON.parse(text));
       if (parsed.hostThreadId !== hostThreadId) throw new Error("Thread ID mismatch");
       return parsed;
     } catch {
       await rename(
-        file,
+        this.#metadataPath(hostThreadId),
         path.join(
           this.#quarantineDirectory,
           `${hostThreadId}.json.${this.#now().getTime()}.invalid-metadata`,
@@ -1464,6 +1492,10 @@ export class MappingStore {
       ).catch(() => undefined);
       return null;
     }
+  }
+
+  async #readMetadata(hostThreadId: HostThreadId): Promise<StoredThreadMetadataV1 | null> {
+    return this.#parseMetadata(hostThreadId, await this.#readMetadataText(hostThreadId));
   }
 
   async #replaceDelegationFile(record: StoredDelegationRecordV1): Promise<void> {
@@ -1501,6 +1533,16 @@ export class MappingStore {
       );
     }
     return parsed.data as StoredThreadRecordV1;
+  }
+
+  async #readStartupThread(name: string) {
+    const primary = path.join(this.#threadsDirectory, name);
+    const record = await this.#readRecord(primary, name).catch(() => null);
+    const metadataText =
+      record && !isAbandonedProvisionalThread(record)
+        ? await this.#readMetadataText(record.hostThreadId)
+        : null;
+    return { name, record, metadataText };
   }
 
   async #cleanupResidue(): Promise<void> {

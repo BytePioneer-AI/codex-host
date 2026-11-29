@@ -418,15 +418,9 @@ describe("Unified Host extensions marketplace and 3-source import modal", () => 
       uninstallHostExtension,
     }));
 
-    await vi.waitFor(() => expect(textOf(mounted.content)).toContain("市场 (2)"));
-    const marketTab = must(
-      descendants(mounted.content).find(
-        (el) => el.tagName === "button" && el.dataset.tab === "marketplace",
-      ),
-    );
-    marketTab.dispatch("click");
+    await vi.waitFor(() => expect(textOf(mounted.content)).toContain("极光配色"));
 
-    // Marketplace shows both cross-platform and Web+Backend entries with capability badges.
+    // Marketplace opens directly on All showing both cross-platform and Web+Backend entries.
     const findMarketCards = () =>
       descendants(mounted.content).filter(
         (el) => el.tagName === "article" && el.dataset.cardKind === "marketplace",
@@ -624,12 +618,7 @@ describe("Unified Host extensions marketplace and 3-source import modal", () => 
       ),
     }));
 
-    await vi.waitFor(() => expect(textOf(mounted.content)).toContain("市场 (2)"));
-    must(
-      descendants(mounted.content).find(
-        (el) => el.tagName === "button" && el.dataset.tab === "marketplace",
-      ),
-    ).dispatch("click");
+    await vi.waitFor(() => expect(textOf(mounted.content)).toContain("热门插件"));
 
     const zeroCard = must(
       descendants(mounted.content).find(
@@ -738,12 +727,7 @@ describe("Unified Host extensions marketplace and 3-source import modal", () => 
       installHostExtension,
     }));
 
-    await vi.waitFor(() => expect(textOf(mounted.content)).toContain("市场 (2)"));
-    must(
-      descendants(mounted.content).find(
-        (el) => el.tagName === "button" && el.dataset.tab === "marketplace",
-      ),
-    ).dispatch("click");
+    await vi.waitFor(() => expect(textOf(mounted.content)).toContain("极光配色"));
 
     const findButton = (action: string, id: string) =>
       must(
@@ -884,6 +868,11 @@ describe("Unified Host extensions marketplace and 3-source import modal", () => 
     }));
 
     await vi.waitFor(() => expect(textOf(mounted.content)).toContain("已安装 (2)"));
+    must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "button" && el.dataset.tab === "installed",
+      ),
+    ).dispatch("click");
 
     const findSwitch = (id: string) => {
       const card = must(
@@ -982,6 +971,99 @@ describe("Unified Host extensions marketplace and 3-source import modal", () => 
     });
     await vi.waitFor(() => expect(textOf(mounted.content)).toContain("0.2.0"));
     expect(textOf(dialog)).toContain("Toggle denied");
+
+    mounted.dispose();
+  });
+
+  it("toggles between Overview and Changelog tabs inside the detail modal action bar", async () => {
+    const withChangelog: HostExtensionCatalogEntry = {
+      ...CATALOG_TREE,
+      changelog: [
+        {
+          version: "0.2.0",
+          publishedAt: "2026-11-28T08:08:25Z",
+          notes: "- **上下文交接连线**：交接前后的会话自动并排相连。",
+          url: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v0.2.0",
+        },
+        {
+          version: "0.1.0",
+          publishedAt: "2026-11-20T08:00:00Z",
+          notes: "- Initial stable release.",
+        },
+      ],
+    };
+    const mounted = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => sampleInstalledList()),
+      listHostExtensionCatalog: vi.fn(async () => ({
+        schemaVersion: 2 as const,
+        generatedAt: "2026-11-28T09:00:00Z",
+        catalogUrl: "https://example.com/catalog.v2.json",
+        fetchedAt: "2026-11-28T09:00:00Z",
+        cached: false,
+        extensions: [withChangelog, CATALOG_THEME],
+      })),
+    }));
+
+    await vi.waitFor(() => expect(textOf(mounted.content)).toContain("极光配色"));
+    const treeCard = must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "article" && el.dataset.extensionId === "sidebar-thread-tree",
+      ),
+    );
+    treeCard.dispatch("click");
+
+    const dialog = must(
+      descendants(mounted.content).find(
+        (el) =>
+          el.tagName === "dialog" && el.className.includes("settings-extensions-detail-dialog"),
+      ),
+    );
+    const overviewTab = must(
+      descendants(dialog).find(
+        (el) => el.tagName === "button" && el.dataset.detailTab === "overview",
+      ),
+    );
+    const changelogTab = must(
+      descendants(dialog).find(
+        (el) => el.tagName === "button" && el.dataset.detailTab === "changelog",
+      ),
+    );
+    const overviewPanel = must(
+      descendants(dialog).find((el) =>
+        el.className.includes("settings-extensions-detail-modal__overview-panel"),
+      ),
+    );
+    const changelogPanel = must(
+      descendants(dialog).find((el) => el.className === "settings-extensions-changelog"),
+    );
+
+    expect(overviewTab.getAttribute("aria-selected")).toBe("true");
+    expect(changelogTab.getAttribute("aria-selected")).toBe("false");
+    expect(overviewPanel.hidden).toBe(false);
+    expect(changelogPanel.hidden).toBe(true);
+    expect(
+      descendants(changelogTab).some((el) =>
+        el.className.includes("settings-extensions-detail-modal__view-tab-dot"),
+      ),
+    ).toBe(true);
+
+    changelogTab.dispatch("click");
+    expect(overviewPanel.hidden).toBe(true);
+    expect(changelogPanel.hidden).toBe(false);
+    expect(textOf(changelogPanel)).toContain("v0.2.0");
+    expect(textOf(changelogPanel)).toContain("新版本");
+    expect(textOf(changelogPanel)).toContain("上下文交接连线");
+    expect(textOf(changelogPanel)).toContain("当前版本");
+
+    // Switching back restores overview.
+    const overviewTabAfter = must(
+      descendants(dialog).find(
+        (el) => el.tagName === "button" && el.dataset.detailTab === "overview",
+      ),
+    );
+    overviewTabAfter.dispatch("click");
+    expect(overviewPanel.hidden).toBe(false);
+    expect(changelogPanel.hidden).toBe(true);
 
     mounted.dispose();
   });

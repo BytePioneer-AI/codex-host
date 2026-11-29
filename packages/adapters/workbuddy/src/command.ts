@@ -8,6 +8,7 @@ import {
   isExecutableFile,
   isDirectory,
   resolveHarnessExecutable,
+  subdirectoryNames,
   targetPath,
   withNodeRuntimeOnPath,
   type HarnessDiscoverySpec,
@@ -31,6 +32,7 @@ export const workBuddyDiscoverySpec: HarnessDiscoverySpec = {
 interface WorkBuddyInvocationDependencies {
   platform?: NodeJS.Platform;
   isExecutable?: (candidate: string) => boolean;
+  subdirectories?: (candidate: string) => string[];
   isDirectory?: (candidate: string) => boolean;
   lstat?: (candidate: string) => {
     isDirectory(): boolean;
@@ -128,6 +130,7 @@ export function resolveWorkBuddyLaunch(
     );
   const isExecutable =
     dependencies.isExecutable ?? ((candidate: string) => isExecutableFile(candidate, platform));
+  const subdirectories = dependencies.subdirectories ?? subdirectoryNames;
   const configuredDirectory =
     configured && (dependencies.isDirectory ?? isDirectory)(configured) ? configured : undefined;
   const explicitExecutable =
@@ -139,7 +142,13 @@ export function resolveWorkBuddyLaunch(
         )?.executable
       : undefined;
   const explicitBundle = explicitExecutable
-    ? resolveWorkBuddyBundle(environment, platform, isExecutable, explicitExecutable)
+    ? resolveWorkBuddyBundle(
+        environment,
+        platform,
+        isExecutable,
+        explicitExecutable,
+        subdirectories,
+      )
     : undefined;
   const explicitDesktop =
     explicitExecutable !== undefined &&
@@ -153,9 +162,15 @@ export function resolveWorkBuddyLaunch(
         )) ||
       (platform === "linux" && targetPath(platform).basename(explicitExecutable) === "workbuddy"));
   const bundle = configuredDirectory
-    ? resolveWorkBuddyInstallDirectory(configuredDirectory, environment, platform, isExecutable)
+    ? resolveWorkBuddyInstallDirectory(
+        configuredDirectory,
+        environment,
+        platform,
+        isExecutable,
+        subdirectories,
+      )
     : !configured
-      ? resolveWorkBuddyBundle(environment, platform, isExecutable)
+      ? resolveWorkBuddyBundle(environment, platform, isExecutable, undefined, subdirectories)
       : explicitDesktop
         ? explicitBundle
         : undefined;

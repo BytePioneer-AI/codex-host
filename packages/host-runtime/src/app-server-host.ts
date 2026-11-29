@@ -27,6 +27,7 @@ import {
 import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
+import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
 import { ExternalThreadPrewarms } from "./external-thread-prewarms.js";
 import { SkillLibrary } from "@codexhost/skill-library";
@@ -160,6 +161,8 @@ import {
   THREAD_STEER_STRICT_TARGET_PARAM,
   REASONING_TRANSCRIPT_COMMAND,
   permissionModeFixedAtCreate,
+  HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH,
+  sameHarnessModelRef,
   updateCheckResultSchema,
   updateEmptyParamsSchema,
   updateStartResultSchema,
@@ -207,6 +210,7 @@ import {
   ExternalThreadRuntime,
   persistedThreadUsage,
   type ExternalThread,
+  type ExternalThreadColdRead,
   type ExternalThreadLocation,
   type ExternalThreadResolution,
 } from "./external-thread-runtime.js";
@@ -288,6 +292,11 @@ import {
 import { OfficialAdmissionError } from "./codex-runtime/official-work-gate.js";
 import type { HostUpdateCoordinator } from "./update-coordinator.js";
 import type { HostReleaseAnnouncement } from "./release-announcement.js";
+import {
+  handleProductTelemetryClientRequest,
+  isProductTelemetryMethod,
+  type HostProductTelemetry,
+} from "./product-telemetry.js";
 import type { HostConsoleOpener } from "./console-opener.js";
 import type { HostWebOpener } from "./web-opener.js";
 
@@ -303,6 +312,7 @@ import {
   type ProjectedTurn,
 } from "./external-turn-projection.js";
 import { HostExtensionManager } from "./host-extension-manager.js";
+import { ExtensionActivity, type ExtensionActivityMetadata } from "./extension-activity.js";
 import { handleHostExtensionRequest } from "./host-extension-requests.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 import { DesktopControlRequests } from "./desktop-control-requests.js";
@@ -310,6 +320,13 @@ import { DesktopThreadRouting } from "./desktop-thread-routing.js";
 import { errorMessage, rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
 import { ThreadListTiming } from "./thread-list-timing.js";
 import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
+import {
+  canSelectCodexApproveForMe,
+  CODEX_APPROVE_FOR_ME_MODE,
+  CODEX_WORKSPACE_PROFILE,
+  codexApproveForMeSettings,
+  isAutomaticCodexReviewer,
+} from "./codex-runtime/native-permission-presets.js";
 import {
   updateNativeThreadSettings,
   nativeDraftSkillCommands,
@@ -454,6 +471,7 @@ export interface AppServerHostOptions {
   onRequestRoute?: (observation: RequestRouteObservation) => void;
   updateCoordinator?: HostUpdateCoordinator;
   releaseAnnouncement?: HostReleaseAnnouncement;
+  productTelemetry?: HostProductTelemetry;
   runtimeMaintenance?: RuntimeMaintenance;
   /** Present only on the local Host started by the Launcher. */
   consoleOpener?: HostConsoleOpener;
@@ -499,6 +517,14 @@ interface PendingDesktopQuestion {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isUnacceptedSessionBusyError(error: unknown): boolean {
+  return (
+    (error instanceof ExternalSteerError || error instanceof ExternalCommandError) &&
+    error.notStarted &&
+    error.harnessErrorCode === "sessionBusy"
+  );
 }
 
 function isReasoningTranscript(
@@ -915,7 +941,13 @@ const COLD_HISTORY_CAPABILITIES = {
 } as const;
 
 function isPassiveThreadInspectMethod(method: string): boolean {
-  return method === "codexhost/thread/inspect" || method === "codexhost/thread/usage/inspect";
+  return (
+    method === "codexhost/thread/inspect" ||
+    method === "codexhost/thread/usage/inspect" ||
+    method === "thread/read" ||
+    method === "thread/turns/list" ||
+    method === "thread/items/list"
+  );
 }
 
 function isPassiveTelemetryOutput(output: HarnessOutput): boolean {
@@ -933,6 +965,7 @@ function isPassiveTelemetryOutput(output: HarnessOutput): boolean {
 }
 
 export class AppServerHost {
+  #extensionActivity: ExtensionActivity | undefined;
   readonly #options: Required<
     Pick<AppServerHostOptions, "desktopInput" | "desktopOutput" | "diagnosticOutput">
   > &
@@ -1028,6 +1061,7 @@ export class AppServerHost {
   #pendingExternalCommandRequests = new Set<string>();
   /** External Threads with a pending or successful `thread/started` write. */
   readonly #announcedExternalThreadIds = new Set<string>();
+  readonly #activeConfigurationSelects = new Map<string, number>();
   readonly #externalQueue = new ExternalThreadQueue();
   readonly #queuedTurnStarts = new Map<
     string,
@@ -1035,6 +1069,10 @@ export class AppServerHost {
       itemId: string;
       result: Promise<{ turnId: HostTurnId; turn: JsonObject; gate: TurnProjectionGate }>;
     }
+  >();
+  readonly #outputLoopStates = new WeakMap<
+    ExternalThread,
+    { processing: Promise<void> | null; delivered: number; ended: boolean }
   >();
   #manualCompactionTurns = new WeakMap<ExternalThread, HostTurnId>();
   #closeRequested = false;
@@ -1121,9 +1159,17 @@ export class AppServerHost {
       listSectionPlacements: () => this.#repository.listSectionPlacements(),
       locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
       loadedThread: (threadId) => this.#externalRuntime?.get(threadId),
+      readColdExternalThread: (threadId) =>
+        this.#externalRuntime.idleRelease.runOperation(
+          threadId,
+          () => this.#readColdExternalThread(threadId),
+          { touch: false },
+        ),
       clientHistoryTurns: (thread) => this.#externalHistoryTurns(thread, true),
       queueSnapshot: (threadId) => this.#externalQueue.snapshot(threadId),
       readThreadHandoff: (threadId) => this.#repository.getThreadHandoff(threadId),
+      onNativeTurnStart: () => this.#options.productTelemetry?.recordHarness("codex"),
+      onNativeThreadDeleted: (threadId) => this.#forgetDeletedThread(threadId),
       ...(this.#options.externalOnly
         ? {
             native: {
@@ -1196,6 +1242,7 @@ export class AppServerHost {
       scope: this.#officialRuntimeScope,
       refreshBeforeRequests: !options.externalOnly,
       onBackendStopped: () => {
+        this.#extensionActivity?.resetNative();
         this.#pendingOfficialTurnStarts.clear();
         this.#pendingOfficialDeletes.clear();
         this.#activeOfficialTurns.clear();
@@ -1251,6 +1298,7 @@ export class AppServerHost {
       this.#runSectionOperation(() => this.#threadPins.list()),
     );
     this.#treeWatch = new ThreadTreeWatch({
+      codexHome: this.#officialRuntimeScope.permanentHome,
       tree: this.#threadTree,
       repository: this.#repository,
       events: this.clientEvents,
@@ -1327,12 +1375,28 @@ export class AppServerHost {
         ),
       sendOfficial: (input) => this.#sendOfficialDelegationThread(input),
       cancelOfficial: (input) => this.#cancelOfficialDelegationThread(input),
-      startOfficial: (input, resolveConfiguration) =>
-        this.#startOfficialDelegation(input, resolveConfiguration),
+      startOfficial: (input, resolveConfiguration, readParent) =>
+        this.#startOfficialDelegation(input, resolveConfiguration, readParent),
       listOfficial: (input) => this.#listDelegationThreads(input),
-      officialThreadMetadata: (threadId) => this.#readOfficialThreadMetadata(threadId),
+      officialThreadMetadata: (threadId) => this.#readThreadMetadata(threadId),
+      sharedParentMetadata: async (threadId) => {
+        const bridge = options.sharedThreads;
+        if (!bridge?.options.delegateCreates) return null;
+        const harnessId = (await bridge.ownership([threadId])).get(threadId);
+        if (!harnessId) return null;
+        const parent = await this.#readThreadMetadata(threadId, bridge);
+        if (!parent)
+          throw new DelegationControlError(
+            "DELEGATION_FAILED",
+            "Unable to read the shared parent Thread before delegation",
+          );
+        return { ...parent, harnessId };
+      },
       activeOfficialParents: () => [...this.#activeOfficialTurns.keys()],
+      activeOfficialThreads: () => this.#activeOfficialThreadIds(),
       externalThreadBusy: (thread) => this.#externalThreadBusy(thread),
+      externalQueueWaiting: (thread) => this.#externalQueue.has(thread.id),
+      externalThreadActive: (thread) => this.#externalThreadActive(thread),
       pendingQuestions: (threadId) => this.#pendingDelegationQuestions(threadId),
     });
     options.sharedThreads?.setLocalOwnershipProbe((threadId) => this.#hasLocalThread(threadId));
@@ -1464,6 +1528,24 @@ export class AppServerHost {
             codexhostDataDirectory(desktopEnvironment),
             (revision) => this.clientEvents.extensionsChanged(revision),
             (message) => this.#diagnose(message),
+            {
+              readActivity: async () => this.#ensureExtensionActivity().read(),
+              releaseActivity: () => this.#releaseExtensionActivity(),
+              describeHarness: async (id) => {
+                if (id === "codex") return { id: harnessIdSchema.parse("codex"), name: "Codex" };
+                const descriptor = this.#pluginDescriptors.find((item) => item.id === id);
+                return descriptor
+                  ? {
+                      id: descriptor.id,
+                      name: descriptor.name,
+                      ...(descriptor.icon ? { icon: descriptor.icon } : {}),
+                      ...(descriptor.iconStyle ? { iconStyle: descriptor.iconStyle } : {}),
+                    }
+                  : null;
+              },
+              readThreadTree: () => this.#treeWatch.readSnapshot(),
+              desktopShell: desktopEnvironment.CODEXHOST_DESKTOP_SHELL_PATH,
+            },
           ));
     this.#desktopControl = new DesktopControlRequests({
       hostExtensions: this.hostExtensions,
@@ -1488,6 +1570,7 @@ export class AppServerHost {
       attachUsageStatistics: () => this.#attachUsageStatistics(),
       inspectHarnessAccount: (adapter, refresh) => this.#inspectHarnessAccount(adapter, refresh),
       releaseAnnouncement: options.releaseAnnouncement,
+      productTelemetry: options.productTelemetry,
       handleUpdateRequest: (request) => this.#handleUpdateRequest(request),
       handleConsoleOpen: (request) => this.#handleConsoleOpen(request),
       handleWebOpen: (request) => this.#handleWebOpen(request),
@@ -1505,6 +1588,7 @@ export class AppServerHost {
       pendingOfficialTurnStarts: this.#pendingOfficialTurnStarts,
       locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
       resolveExternalThread: (threadId) => this.#resolveExternalThread(threadId),
+      readColdExternalThread: (threadId) => this.#readColdExternalThread(threadId),
       writeResolutionError: (request, resolution) =>
         this.#writeResolutionError(request, resolution),
       forwardOfficialRequest: (request, frame) => this.#forwardOfficialRequest(request, frame),
@@ -1546,6 +1630,8 @@ export class AppServerHost {
         this.#rollbackExternalThread(request, derived, rollback),
       listExternalHistory: (request, thread, params, historyFresh) =>
         this.#listExternalHistory(request, thread, params, historyFresh),
+      listColdExternalHistory: (request, cold, params) =>
+        this.#listColdExternalHistory(request, cold, params),
       startExternalTurn: (request, thread) => this.#startExternalTurn(request, thread),
       steerExternalTurn: (request, thread) => this.#steerExternalTurn(request, thread),
       interruptExternalTurn: (request, thread, requestedTurnId) =>
@@ -1554,6 +1640,8 @@ export class AppServerHost {
         this.#readExternalThreadMetadata(request, location),
       readExternalThread: (request, thread, includeTurns, historyFresh) =>
         this.#readExternalThread(request, thread, includeTurns, historyFresh),
+      readColdExternalThreadReply: (request, cold) =>
+        this.#readColdExternalThreadReply(request, cold),
       resumeExternalThread: (request, thread, params, historyFresh) =>
         this.#resumeExternalThread(request, thread, params, historyFresh),
       setExternalThreadName: (request, location, name) =>
@@ -1571,6 +1659,7 @@ export class AppServerHost {
   close(): void {
     if (this.#closeRequested) return;
     this.#closeRequested = true;
+    this.#releaseExtensionActivity();
     if (!this.#options.hostExtensions) void this.hostExtensions?.close();
     this.#skills?.dispose();
     this.#options.sharedThreads?.close();
@@ -1608,7 +1697,7 @@ export class AppServerHost {
               ? [{ harness: adapter.harnessId, capability: adapter.usageStatistics }]
               : [],
         ),
-      () => this.#repository.list(),
+      () => this.#repository.listSummaries(),
     );
   }
 
@@ -1720,6 +1809,7 @@ export class AppServerHost {
       }
     } catch (error) {
       this.#diagnose(`Host initialization failed: ${errorMessage(error)}`);
+      this.#releaseExtensionActivity();
       if (!this.#options.hostExtensions) await this.hostExtensions?.close();
       this.#skills?.dispose();
       this.#pluginLoadAbort.abort();
@@ -1767,6 +1857,7 @@ export class AppServerHost {
     } finally {
       this.#skills?.dispose();
       this.#treeWatch.close();
+      this.#releaseExtensionActivity();
       this.#options.sharedThreads?.close();
       this.#pluginLoadAbort.abort();
       if (!this.#options.hostExtensions) await this.hostExtensions?.close();
@@ -1815,7 +1906,10 @@ export class AppServerHost {
       ...this.#activeOfficialTurns.keys(),
       ...this.#externalRuntime
         .values()
-        .filter((thread) => thread.running || thread.activeTurnId !== null)
+        .filter(
+          (thread) =>
+            thread.running || thread.activeTurnId !== null || thread.admittingTurnId !== null,
+        )
         .map((thread) => thread.id),
     ];
   }
@@ -1828,7 +1922,10 @@ export class AppServerHost {
       this.#runningSubagentsByParent.size > 0 ||
       this.#externalRuntime
         .values()
-        .some((thread) => thread.running || thread.activeTurnId !== null)
+        .some(
+          (thread) =>
+            thread.running || thread.activeTurnId !== null || thread.admittingTurnId !== null,
+        )
     );
   }
 
@@ -1852,7 +1949,12 @@ export class AppServerHost {
     this.#pendingOfficialTurnStarts.delete(value.id);
     const result = isRecord(value.result) ? value.result : null;
     const turn = result && isRecord(result.turn) ? result.turn : null;
-    if (turn && typeof turn.id === "string" && !pending.completedTurnIds.has(turn.id)) {
+    if (
+      turn &&
+      typeof turn.id === "string" &&
+      !pending.completedTurnIds.has(turn.id) &&
+      !this.#officialRuntimeScope.owner.isTurnCompleted(pending.threadId, turn.id)
+    ) {
       this.#activeOfficialTurns.set(pending.threadId, turn.id);
     }
     this.#signalActiveWorkChanged();
@@ -2000,6 +2102,8 @@ export class AppServerHost {
   handleClientRequest(method: string, input: unknown): Promise<ConsoleHostReply> {
     if (isHostExtensionManagementMethod(method))
       return handleHostExtensionRequest(this.hostExtensions, method, input);
+    if (isProductTelemetryMethod(method))
+      return handleProductTelemetryClientRequest(this.#options.productTelemetry, method, input);
     return this.#client.handleClientRequest(method, input);
   }
 
@@ -2015,6 +2119,126 @@ export class AppServerHost {
 
   respondClient(input: ClientChannelResponse): Promise<{ resolved: boolean }> {
     return this.#client.respondClient(input);
+  }
+
+  #ensureExtensionActivity(): ExtensionActivity {
+    if (this.#extensionActivity) return this.#extensionActivity;
+    const activity = new ExtensionActivity({
+      events: this.clientEvents,
+      snapshot: (id) => this.#readExtensionActivitySnapshot(id),
+      readMetadata: (id) => this.#readExtensionActivityMetadata(id),
+      describeHarness: (id) => this.#describeExtensionActivityHarness(id),
+      diagnose: (error) => this.#diagnose(error),
+    });
+    activity.start();
+    this.#extensionActivity = activity;
+    return activity;
+  }
+
+  #releaseExtensionActivity(): void {
+    this.#extensionActivity?.close();
+    this.#extensionActivity = undefined;
+  }
+
+  async #describeExtensionActivityHarness(
+    id: string,
+  ): Promise<{ id: string; name: string } | undefined> {
+    const location = await this.#locateExternalThread(id);
+    if (location.kind !== "external") return undefined;
+    const harnessId = location.record.harnessId;
+    return { id: harnessId, name: this.#harnessDisplayLabel(harnessId) };
+  }
+
+  async #readExtensionActivitySnapshot(id: string): Promise<ClientThreadSnapshot> {
+    const location = await this.#locateExternalThread(id);
+    if (location.kind === "error") throw new Error(location.error.message);
+    if (location.kind === "external") {
+      const runningDescendants = this.#hasRunningSubagents(id);
+      if (location.thread) {
+        const snapshot = await this.#client.clientSnapshot(id, { truncateToolOutput: true });
+        if (runningDescendants && snapshot.thread.status.type !== "active") {
+          return {
+            ...snapshot,
+            thread: { ...snapshot.thread, status: { type: "active", activeFlags: [] } },
+          };
+        }
+        return snapshot;
+      }
+      const subagentActive =
+        this.#subagentThreadStatuses.get(id) === "active" || runningDescendants;
+      const parseSeconds = (value: string) => {
+        const seconds = Math.floor(Date.parse(value) / 1_000);
+        return Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+      };
+      return {
+        cursor: this.clientEvents.cursor,
+        activeTurnId: null,
+        thread: {
+          id: location.record.hostThreadId,
+          cwd: location.record.cwd,
+          modelProvider: "codexhost",
+          createdAt: parseSeconds(location.record.createdAt),
+          updatedAt: parseSeconds(location.record.updatedAt),
+          status: subagentActive ? { type: "active", activeFlags: [] } : { type: "idle" },
+          name: location.record.title ?? null,
+          turns: [],
+        },
+        turnsPage: { data: [], nextCursor: null },
+        configuration: {},
+        interactions: [],
+      };
+    }
+    return this.#client.clientSnapshot(id, { truncateToolOutput: true });
+  }
+
+  async #readExtensionActivityMetadata(id: string): Promise<ExtensionActivityMetadata | null> {
+    const location = await this.#locateExternalThread(id);
+    if (location.kind === "error") return null;
+    if (location.kind === "external") {
+      const parseSeconds = (value: string) => {
+        const seconds = Math.floor(Date.parse(value) / 1_000);
+        return Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+      };
+      if (location.thread) {
+        return {
+          title:
+            typeof location.thread.thread.name === "string"
+              ? location.thread.thread.name
+              : (location.record.title ?? ""),
+          cwd: location.thread.cwd,
+          updatedAt:
+            typeof location.thread.thread.updatedAt === "number" &&
+            Number.isFinite(location.thread.thread.updatedAt)
+              ? location.thread.thread.updatedAt
+              : parseSeconds(location.record.updatedAt),
+        };
+      }
+      return {
+        title: location.record.title ?? "",
+        cwd: location.record.cwd,
+        updatedAt: parseSeconds(location.record.updatedAt),
+      };
+    }
+    try {
+      const reply = await this.#client.nativeChannel().request("thread/read", {
+        threadId: id,
+        includeTurns: false,
+      });
+      if ("error" in reply || !isRecord(reply.result) || !isRecord(reply.result.thread)) {
+        return null;
+      }
+      const thread = reply.result.thread;
+      return {
+        title: typeof thread.name === "string" ? thread.name : "",
+        cwd: typeof thread.cwd === "string" ? thread.cwd : "",
+        updatedAt:
+          typeof thread.updatedAt === "number" && Number.isFinite(thread.updatedAt)
+            ? thread.updatedAt
+            : 0,
+      };
+    } catch {
+      return null;
+    }
   }
 
   async #forwardDesktop(): Promise<void> {
@@ -2517,6 +2741,9 @@ export class AppServerHost {
             },
           });
       }
+      if (request.method === "turn/start") {
+        this.#options.productTelemetry?.recordHarness("codex");
+      }
       if (
         request.method === "thread/delete" &&
         isRecord(request.params) &&
@@ -2675,6 +2902,28 @@ export class AppServerHost {
     this.#signalActiveWorkChanged();
   }
 
+  #activeOfficialThreadIds(): string[] {
+    return [...this.#officialRuntimeScope.owner.activeThreadIds];
+  }
+
+  #hasActiveOfficialTurn(threadId: string): boolean {
+    return this.#officialRuntimeScope.owner.hasActiveTurn(threadId);
+  }
+
+  #hasLiveActiveOfficialTurn(threadId: string): boolean {
+    return this.#officialRuntimeScope.owner.hasLiveActiveTurn(threadId);
+  }
+
+  #activeOfficialTurnId(threadId: string): string | undefined {
+    return this.#officialRuntimeScope.owner.activeTurnId(threadId);
+  }
+
+  #liveActiveOfficialTurnId(threadId: string): string | undefined {
+    return this.#hasLiveActiveOfficialTurn(threadId)
+      ? this.#activeOfficialTurnId(threadId)
+      : undefined;
+  }
+
   async #requestOfficial(method: string, params: JsonObject, refresh = true): Promise<JsonObject> {
     if (this.#options.externalOnly) await this.#initializeSharedOfficial(refresh);
     const options = this.#observedSessionUsage.requestOptions(method, params);
@@ -2826,7 +3075,11 @@ export class AppServerHost {
     }
     if (value.method === "turn/started" && typeof params.threadId === "string") {
       const turn = isRecord(params.turn) ? params.turn : null;
-      if (turn && typeof turn.id === "string") {
+      if (
+        turn &&
+        typeof turn.id === "string" &&
+        !this.#officialRuntimeScope.owner.isTurnCompleted(params.threadId, turn.id)
+      ) {
         this.#activeOfficialTurns.set(params.threadId, turn.id);
       }
     }
@@ -2906,16 +3159,23 @@ export class AppServerHost {
     return thread !== null || childDelegation !== null || delegation !== null;
   }
 
-  async #readOfficialThreadMetadata(threadId: string): Promise<{ cwd?: string; title?: string }> {
-    const response = await this.#requestOfficial("thread/read", { threadId, includeTurns: false });
-    if (isRecord(response.error)) return {};
+  async #readThreadMetadata(
+    threadId: string,
+    owner?: SharedThreadBridge,
+  ): Promise<{ cwd?: string; title?: string; projectId?: string } | null> {
+    const params = { threadId, includeTurns: false };
+    const response = owner
+      ? await owner.request("thread/read", params)
+      : await this.#requestOfficial("thread/read", params);
     const result = isRecord(response.result) ? response.result : null;
     const thread = result && isRecord(result.thread) ? result.thread : null;
-    if (!thread) return {};
+    if (!thread) return null;
     const title =
       typeof thread.name === "string" && thread.name.trim() ? thread.name : thread.preview;
+    const projectId = typeof thread.projectId === "string" ? thread.projectId.trim() : undefined;
     return {
       ...(typeof thread.cwd === "string" && thread.cwd.trim() ? { cwd: thread.cwd } : {}),
+      ...(projectId ? { projectId } : {}),
       ...(typeof title === "string" && title.trim() ? { title } : {}),
     };
   }
@@ -3029,6 +3289,7 @@ export class AppServerHost {
       model: HarnessModelRef | undefined,
       inspected?: HarnessInspectResult,
     ) => ReturnType<typeof resolveDelegationConfiguration>,
+    readParent: () => Promise<{ harnessId: string; projectId?: string }>,
   ): Promise<DelegationStartResult> {
     let inspected: HarnessInspectResult | undefined;
     const requestedModel = input.officialModelArgument ?? input.model;
@@ -3070,7 +3331,7 @@ export class AppServerHost {
       );
     }
     if (existing) {
-      let turnId = this.#activeOfficialTurns.get(existing.childHostThreadId);
+      let turnId = this.#liveActiveOfficialTurnId(existing.childHostThreadId);
       if (!turnId && existing.status !== "creating") {
         const read = await this.#requestOfficial("thread/read", {
           threadId: existing.childHostThreadId,
@@ -3090,18 +3351,24 @@ export class AppServerHost {
         turnId: turnId ?? "pending",
         harnessId: "codex",
         deepLink: `codex://threads/${existing.childHostThreadId}`,
-        status: existing.status,
+        cwd: path.resolve(input.cwd),
+        status: this.#hasActiveOfficialTurn(existing.childHostThreadId)
+          ? "running"
+          : existing.status,
         next: {
           read: `codexhost thread read ${existing.childHostThreadId}`,
           wait: `codexhost thread wait ${existing.childHostThreadId} --timeout-ms 30000`,
         },
       };
     }
+    const parent = await readParent();
     const selection = await resolveConfiguration(explicitModel, inspected);
     const { model, thinkingOptionId } = selection;
     const nativeSelection = model ? officialCodexModelSelection(model) : undefined;
+    const cwd = path.resolve(input.cwd);
     const started = await this.#requestOfficial("thread/start", {
-      cwd: input.cwd,
+      cwd,
+      ...(parent.projectId ? { projectId: parent.projectId } : {}),
       ...nativeSelection,
       approvalPolicy: "never",
       sandbox: "danger-full-access",
@@ -3118,12 +3385,11 @@ export class AppServerHost {
     let turnId: string;
     try {
       // Persist the delegation lineage before turn/start so hop enforcement closes the first-turn window.
-      const source = await this.#repository.find(input.parentThreadId);
       await this.#repository.createDelegation({
         delegationId,
         parentHostThreadId: hostThreadIdSchema.parse(input.parentThreadId),
         childHostThreadId: hostThreadIdSchema.parse(threadId),
-        sourceHarnessId: source?.harnessId ?? harnessIdSchema.parse("codex"),
+        sourceHarnessId: harnessIdSchema.parse(parent.harnessId),
         targetHarnessId: harnessIdSchema.parse("codex"),
         status: "creating",
         ...(input.requestId ? { requestId: input.requestId } : {}),
@@ -3154,7 +3420,9 @@ export class AppServerHost {
       await this.#requestOfficial("thread/delete", { threadId }).catch(() => undefined);
       throw error;
     }
-    this.#activeOfficialTurns.set(threadId, turnId);
+    if (!this.#officialRuntimeScope.owner.isTurnCompleted(threadId, turnId)) {
+      this.#activeOfficialTurns.set(threadId, turnId);
+    }
     try {
       const pendingTerminal = this.#pendingOfficialTerminalStatuses.get(threadId);
       await this.#repository.setDelegationStatus(delegationId, pendingTerminal ?? "running");
@@ -3166,7 +3434,7 @@ export class AppServerHost {
         harnessId: "codex",
         deepLink: `codex://threads/${threadId}`,
         status: pendingTerminal ?? "running",
-        cwd: thread && typeof thread.cwd === "string" ? thread.cwd : input.cwd,
+        cwd: thread && typeof thread.cwd === "string" ? thread.cwd : cwd,
         ...(model || thinkingOptionId
           ? {
               configuration: {
@@ -3207,7 +3475,7 @@ export class AppServerHost {
     if (!input.message?.trim()) {
       throw new DelegationControlError("INVALID_ARGUMENT", "Message must not be empty");
     }
-    if (!input.steer && this.#activeOfficialTurns.has(input.threadId)) {
+    if (!input.steer && this.#hasLiveActiveOfficialTurn(input.threadId)) {
       throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
     }
     const current = await this.#requestOfficial("thread/read", {
@@ -3227,7 +3495,7 @@ export class AppServerHost {
         typeof latestTurn.id === "string" &&
         (latestTurn.status === "inProgress" || latestTurn.status === "running")
           ? latestTurn.id
-          : this.#activeOfficialTurns.get(input.threadId);
+          : this.#activeOfficialTurnId(input.threadId);
       if (!input.steer || !turnId) {
         throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
       }
@@ -3298,12 +3566,14 @@ export class AppServerHost {
     const turn = result && isRecord(result.turn) ? result.turn : null;
     const turnId = turn && typeof turn.id === "string" ? turn.id : null;
     if (!turnId) throw new Error("Official turn/start returned no Turn identity");
-    this.#activeOfficialTurns.set(input.threadId, turnId);
+    if (!this.#officialRuntimeScope.owner.isTurnCompleted(input.threadId, turnId)) {
+      this.#activeOfficialTurns.set(input.threadId, turnId);
+    }
     return officialSendResult(input.threadId, turnId);
   }
 
   async #cancelOfficialDelegationThread(input: ThreadCancelInput): Promise<ThreadCancelResult> {
-    let turnId = this.#activeOfficialTurns.get(input.threadId);
+    let turnId = this.#liveActiveOfficialTurnId(input.threadId);
     if (!turnId) {
       const current = await this.#requestOfficial("thread/read", {
         threadId: input.threadId,
@@ -3322,7 +3592,6 @@ export class AppServerHost {
         (latestTurn.status === "inProgress" || latestTurn.status === "running")
       ) {
         turnId = latestTurn.id;
-        this.#activeOfficialTurns.set(input.threadId, turnId);
       } else {
         return { threadId: input.threadId, turnId: null, harnessId: "codex", cancelled: false };
       }
@@ -3332,6 +3601,24 @@ export class AppServerHost {
       turnId,
     });
     if (isRecord(response.error)) {
+      const rechecked = await this.#requestOfficial("thread/read", {
+        threadId: input.threadId,
+        includeTurns: true,
+      }).catch(() => undefined);
+      const recheckedResult = rechecked && isRecord(rechecked.result) ? rechecked.result : null;
+      const recheckedThread =
+        recheckedResult && isRecord(recheckedResult.thread) ? recheckedResult.thread : null;
+      if (
+        recheckedThread &&
+        recheckedThread.id === input.threadId &&
+        !officialThreadBusy(recheckedThread)
+      ) {
+        if (this.#activeOfficialTurns.get(input.threadId) === turnId) {
+          this.#activeOfficialTurns.delete(input.threadId);
+          this.#signalActiveWorkChanged();
+        }
+        return { threadId: input.threadId, turnId: null, harnessId: "codex", cancelled: false };
+      }
       throw new DelegationControlError(
         "DELEGATION_FAILED",
         typeof response.error.message === "string" ? response.error.message : "Turn cancel failed",
@@ -3354,7 +3641,7 @@ export class AppServerHost {
       ? thread.turns.filter((turn): turn is JsonObject => isRecord(turn))
       : [];
     const running =
-      this.#activeOfficialTurns.has(threadId) ||
+      this.#hasActiveOfficialTurn(threadId) ||
       (isRecord(thread.status) && thread.status.type === "active");
     return { threadId, harnessId: "codex" as const, thread, turns, running };
   }
@@ -3505,10 +3792,11 @@ export class AppServerHost {
     };
     const decoded = decodeThreadListRequest(request);
     if (!decoded) throw new Error("Delegation thread/list request could not be decoded");
-    const { records, sharedOwners } = await this.#localThreadCatalog();
+    const { records, sharedOwners, officialImportTimes } = await this.#localThreadCatalog();
     const result = await aggregateThreadList({
       query: decoded,
       records,
+      officialImportTimes,
       ...(this.#options.sharedThreads
         ? { sharedThreads: await this.#options.sharedThreads.list(decoded.params) }
         : {}),
@@ -3604,6 +3892,11 @@ export class AppServerHost {
         ...(parsed.data.officialCursor ? { officialCursor: parsed.data.officialCursor } : {}),
         ...(parsed.data.scope ? { scope: parsed.data.scope } : {}),
         readLocal: () => this.#localThreadCatalog(),
+        readContinuationImportTimes: async () =>
+          readOfficialImportTimes(
+            this.#officialRuntimeScope.permanentHome,
+            await this.#repository.listSummaries(),
+          ),
         ...(this.#options.sharedThreads ? { sharedThreads: this.#options.sharedThreads } : {}),
         runtimeFor: (id) => this.#listRuntimeState(id),
         ...(this.#options.externalOnly
@@ -3633,7 +3926,7 @@ export class AppServerHost {
     const timing = new ThreadListTiming();
     let ok = false;
     try {
-      const { records, placements } = await timing.measure("store", () =>
+      const { records, placements, officialImportTimes } = await timing.measure("store", () =>
         this.#localThreadCatalog(),
       );
       timing.counts.mappingRecords = records.length;
@@ -3650,6 +3943,7 @@ export class AppServerHost {
         aggregateThreadList({
           query: listRequest,
           records,
+          officialImportTimes,
           ...(sharedThreads ? { sharedThreads } : {}),
           ...(origin === "client" ? { timing } : {}),
           runtimeFor: (threadId) => this.#listRuntimeState(threadId),
@@ -3707,14 +4001,20 @@ export class AppServerHost {
   async #localThreadCatalog(): Promise<{
     records: StoredThreadSummaryV1[];
     placements: StoredSectionPlacementV1[];
+    officialImportTimes: OfficialImportTimes;
     sharedOwners?: ReadonlyMap<string, string>;
   }> {
     const [records, placements] = await Promise.all([
       this.#repository.listSummaries(),
       this.#repository.listSectionPlacements(),
     ]);
+    // Matched against every local record, so a shared-owned Thread still hides its official import.
+    const officialImportTimes = await readOfficialImportTimes(
+      this.#officialRuntimeScope.permanentHome,
+      records,
+    );
     const shared = this.#options.sharedThreads;
-    if (!shared) return { records, placements };
+    if (!shared) return { records, placements, officialImportTimes };
     const ids = [...new Set([...records, ...placements].map((entry) => entry.hostThreadId))];
     const sharedOwners = new Map<string, string>();
     try {
@@ -3727,12 +4027,13 @@ export class AppServerHost {
     } catch (error) {
       // Without the shared Host the local store is the only catalog left.
       this.#diagnose(error);
-      return { records, placements };
+      return { records, placements, officialImportTimes };
     }
-    if (sharedOwners.size === 0) return { records, placements };
+    if (sharedOwners.size === 0) return { records, placements, officialImportTimes };
     return {
       records: records.filter((record) => !sharedOwners.has(record.hostThreadId)),
       placements: placements.filter((placement) => !sharedOwners.has(placement.hostThreadId)),
+      officialImportTimes,
       sharedOwners,
     };
   }
@@ -4096,12 +4397,38 @@ export class AppServerHost {
     }
     try {
       if (request.method === "codexhost/update/check") {
-        const result = updateCheckResultSchema.parse(await coordinator.check());
+        const checked = await coordinator.check();
+        const runningTaskCount = checked.runningTaskCount ?? this.runningThreadIds().length;
+        const result = updateCheckResultSchema.parse({
+          ...checked,
+          releaseNotesUrl: checked.releaseNotesUrl || null,
+          ...(runningTaskCount > 0 ? { runningTaskCount } : {}),
+        });
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
         return;
       }
       if (request.method === "codexhost/update/status") {
         const result = updateStatusResultSchema.parse(await coordinator.status());
+        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+        return;
+      }
+      if (
+        request.method === "codexhost/update/macos-signing/status" ||
+        request.method === "codexhost/update/macos-signing/setup" ||
+        request.method === "codexhost/update/macos-signing/remove"
+      ) {
+        if (!coordinator.macosSigning) {
+          await this.#writer.json(
+            rpcError(request, -32090, "macOS local signing is unavailable on this Host"),
+          );
+          return;
+        }
+        const action = request.method.endsWith("/setup")
+          ? "setup"
+          : request.method.endsWith("/remove")
+            ? "remove"
+            : "status";
+        const result = await coordinator.macosSigning(action);
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
         return;
       }
@@ -4125,7 +4452,10 @@ export class AppServerHost {
           ...(params.data.cwd ? { cwd: params.data.cwd } : {}),
         });
         if (inspection.status === "ready") {
-          const response = await this.#requestOfficial("permissionProfile/list", {});
+          const response = await this.#requestOfficial(
+            "permissionProfile/list",
+            params.data.cwd ? { cwd: params.data.cwd } : {},
+          );
           if (isRecord(response.error)) throw new Error(String(response.error.message));
           const profiles =
             isRecord(response.result) && Array.isArray(response.result.data)
@@ -4143,6 +4473,19 @@ export class AppServerHost {
               ? { description: profile.description }
               : {}),
           }));
+          const workspaceIndex = modes.findIndex((mode) => mode.id === CODEX_WORKSPACE_PROFILE);
+          if (workspaceIndex >= 0 && modes.length < HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH) {
+            const requirements = await this.#requestOfficial("configRequirements/read", {}).catch(
+              () => undefined,
+            );
+            if (canSelectCodexApproveForMe(requirements?.result))
+              modes.splice(workspaceIndex + 1, 0, {
+                id: CODEX_APPROVE_FOR_ME_MODE,
+                label: "Approve for me",
+                description:
+                  "Allow workspace edits and automatically review eligible approval requests.",
+              });
+          }
           inspection = harnessInspectionSchema.parse({
             ...inspection,
             capabilities: {
@@ -4323,7 +4666,8 @@ export class AppServerHost {
       const effectiveModel =
         thread.stateObserver.state.effectiveModel ?? thread.requestedModel ?? saved?.model;
       const effectiveThinkingOptionId =
-        thread.stateObserver.state.effectiveThinkingOptionId ?? saved?.thinkingOptionId;
+        thread.stateObserver.state.effectiveThinkingOptionId ??
+        (sameHarnessModelRef(effectiveModel, saved?.model) ? saved?.thinkingOptionId : undefined);
       const effectivePermissionModeId =
         thread.stateObserver.state.effectivePermissionModeId ?? saved?.permissionModeId;
       const inspection = threadInspectionSchema.parse({
@@ -4597,8 +4941,8 @@ export class AppServerHost {
       }
       let catalog: HarnessCommandCatalog;
       try {
-        const metadata = await this.#readOfficialThreadMetadata(params.data.threadId);
-        if (!metadata.cwd) throw new Error("Codex Thread has no Skill workspace");
+        const metadata = await this.#readThreadMetadata(params.data.threadId);
+        if (!metadata?.cwd) throw new Error("Codex Thread has no Skill workspace");
         const response = await this.#requestOfficial("skills/list", { cwds: [metadata.cwd] });
         if (isRecord(response.error)) throw new Error(String(response.error.message));
         catalog = nativeThreadCommands(isRecord(response.result) ? response.result : {});
@@ -4883,6 +5227,7 @@ export class AppServerHost {
     arguments_: JsonObject | undefined,
     requestedTurnId?: HostTurnId,
     sourceHostId?: unknown,
+    assertActive?: () => void,
   ): Promise<{ turnId: HostTurnId; turn: JsonObject; gate: TurnProjectionGate }> {
     const commands = thread.session.commands;
     if (!commands) {
@@ -4893,8 +5238,13 @@ export class AppServerHost {
     }
     // Admission belongs to the caller. A steering replacement retains its
     // reservation until this command starts, after the old Turn has stopped.
-    if (thread.running || thread.activeTurnId) {
-      throw new ExternalCommandError(-32072, "External Thread already has an active operation");
+    if (thread.running || thread.activeTurnId || thread.admittingTurnId) {
+      throw new ExternalCommandError(
+        -32072,
+        "External Thread already has an active operation",
+        true,
+        "sessionBusy",
+      );
     }
     const turnId = requestedTurnId ?? hostTurnIdSchema.parse(randomUUID());
     const manualCompaction = descriptor.invocation === "/compact";
@@ -4921,8 +5271,7 @@ export class AppServerHost {
       }),
     };
     const gate = turnProjectionGate();
-    thread.running = true;
-    thread.activeTurnId = turnId;
+    thread.admittingTurnId = turnId;
     thread.projectedTerminalTurnId = null;
     thread.projectedTurns.set(turnId, projection);
     thread.responseGates.set(turnId, gate);
@@ -4935,15 +5284,32 @@ export class AppServerHost {
       if (thread.unsubmittedPrewarm && (await this.#externalRuntime.submitPrewarm(thread))) {
         await this.#notifyExternalThreadStarted(thread.thread);
       }
+      await this.#drainPendingAutonomousOutputs(thread);
       if (!this.#externalSessionAvailable(thread)) {
         throw new ExternalCommandError(-32073, "External Thread is no longer available");
       }
+      if (thread.running || thread.activeTurnId) {
+        throw new ExternalCommandError(
+          -32072,
+          "External Thread already has an active operation",
+          true,
+          "sessionBusy",
+        );
+      }
+      assertActive?.();
       const result = await commands.execute({
         turnId,
         commandId: descriptor.id,
         ...(arguments_ ? { arguments: arguments_ } : {}),
       });
-      if (!result.ok) throw new ExternalCommandError(-32073, result.error.message);
+      if (!result.ok)
+        throw new ExternalCommandError(-32073, result.error.message, true, result.error.code);
+      if (!this.#externalSessionAvailable(thread) || this.#outputLoopStates.get(thread)?.ended) {
+        throw new ExternalCommandError(-32073, "External Thread is no longer available");
+      }
+      if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
+      thread.running = true;
+      thread.activeTurnId = turnId;
       thread.clientCommand = {
         name: descriptor.invocation.slice(1),
         turn: projection.projector.snapshotTurn(),
@@ -4951,12 +5317,12 @@ export class AppServerHost {
       return { turnId, turn: projection.projector.pendingTurn(), gate };
     } catch (error) {
       restoreExecutionHost();
-      thread.running = false;
-      thread.activeTurnId = null;
+      if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.projectedTurns.delete(turnId);
       thread.responseGates.delete(turnId);
       thread.ephemeralTurnIds.delete(turnId);
-      this.#manualCompactionTurns.delete(thread);
+      if (this.#manualCompactionTurns.get(thread) === turnId)
+        this.#manualCompactionTurns.delete(thread);
       gate.resolve();
       this.#signalActiveWorkChanged();
       throw error;
@@ -4977,11 +5343,17 @@ export class AppServerHost {
         await this.#writer.json(rpcEnvelope(request, { error: resumed.error }));
         return;
       }
+      const useUserReviewer =
+        (settings.permissions === CODEX_WORKSPACE_PROFILE ||
+          settings.permissions === ":read-only") &&
+        settings.approvalsReviewer === undefined &&
+        isRecord(resumed.result) &&
+        isAutomaticCodexReviewer(resumed.result.approvalsReviewer);
       const configuration = await updateNativeThreadSettings(
         (method, params) => this.#requestOfficial(method, params),
         this.#nativeSettingsNotifications,
         threadId,
-        settings,
+        useUserReviewer ? { ...settings, approvalsReviewer: "user" } : settings,
       );
       await this.#writer.json(
         rpcEnvelope(request, { result: jsonValueSchema.parse(configuration) }),
@@ -5018,88 +5390,96 @@ export class AppServerHost {
       );
       return;
     }
-    const beforeRevision = thread.stateObserver.revision;
-    const result = await thread.session.execute({
-      type: "model.select",
-      model: params.data.model,
-    });
-    if (!result.ok) {
-      await this.#writer.json(rpcError(request, -32078, result.error.message));
-      return;
-    }
-    try {
-      const state = await thread.stateObserver.waitForChange(beforeRevision);
-      const projected = harnessModelSelectionStateSchema.parse({
-        ...(state.effectiveModel ? { effectiveModel: state.effectiveModel } : {}),
-        ...(state.resolvedModelLabel ? { resolvedModelLabel: state.resolvedModelLabel } : {}),
-        ...(state.effectiveThinkingOptionId
-          ? { effectiveThinkingOptionId: state.effectiveThinkingOptionId }
-          : {}),
-        ...(state.availableThinkingOptions
-          ? { availableThinkingOptions: state.availableThinkingOptions }
-          : {}),
-        ...(state.effectivePermissionModeId
-          ? { effectivePermissionModeId: state.effectivePermissionModeId }
-          : {}),
+    await this.#withConfigurationSelect(thread.id, async () => {
+      const beforeRevision = thread.stateObserver.revision;
+      const result = await thread.session.execute({
+        type: "model.select",
+        model: params.data.model,
       });
-      if (!projected.effectiveModel) {
-        throw new Error("Harness Session did not report an effective Model");
-      }
-      // Resume and Fork read the saved selection, so keep it on the confirmed Model
-      // and update or clear Thinking so incompatible options are not replayed on Resume.
-      const nextSelection = {
-        ...(decodeExternalTransportSelection(thread.harnessId, thread.transportModelId) ?? {}),
-        model: projected.effectiveModel,
-      };
-      if (projected.effectiveThinkingOptionId) {
-        nextSelection.thinkingOptionId = projected.effectiveThinkingOptionId;
-      } else {
-        delete nextSelection.thinkingOptionId;
-      }
-      const transportModelId = encodeExternalTransportSelection(thread.harnessId, nextSelection);
-      thread.transportModelId = transportModelId;
-      thread.requestedModel = projected.effectiveModel;
-      if (projected.effectiveThinkingOptionId) {
-        thread.requestedThinkingOptionId = projected.effectiveThinkingOptionId;
-      } else {
-        delete thread.requestedThinkingOptionId;
-      }
-      thread.thread = externalThreadValue({
-        record: { ...thread.record, transportModelId },
-        turns: thread.turns,
-        sessionId: thread.sessionId,
-        running: thread.running,
-      });
-      // Resume restores the saved selection, so an unsaved change must not
-      // be reported as a completed selection.
-      try {
-        thread.record = await this.#repository.setTransportModelId(
-          thread.record.hostThreadId,
-          transportModelId,
-        );
-      } catch (error) {
-        this.#diagnose(error);
-        await this.#writer.json(
-          rpcError(
-            request,
-            -32078,
-            `Model was applied but could not be saved: ${errorMessage(error)}`,
-          ),
-        );
+      if (!result.ok) {
+        await this.#writer.json(rpcError(request, -32078, result.error.message));
         return;
       }
-      thread.thread = externalThreadValue({
-        record: thread.record,
-        turns: thread.turns,
-        sessionId: thread.sessionId,
-        running: thread.running,
-      });
-      await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
-    } catch (error) {
-      await this.#writer.json(
-        rpcError(request, -32078, `Model state was not confirmed: ${errorMessage(error)}`),
-      );
-    }
+      try {
+        const state = await thread.stateObserver.waitForChange(beforeRevision);
+        const projected = harnessModelSelectionStateSchema.parse({
+          ...(state.effectiveModel ? { effectiveModel: state.effectiveModel } : {}),
+          ...(state.resolvedModelLabel ? { resolvedModelLabel: state.resolvedModelLabel } : {}),
+          ...(state.effectiveThinkingOptionId
+            ? { effectiveThinkingOptionId: state.effectiveThinkingOptionId }
+            : {}),
+          ...(state.availableThinkingOptions
+            ? { availableThinkingOptions: state.availableThinkingOptions }
+            : {}),
+          ...(state.effectivePermissionModeId
+            ? { effectivePermissionModeId: state.effectivePermissionModeId }
+            : {}),
+        });
+        if (!projected.effectiveModel) {
+          throw new Error("Harness Session did not report an effective Model");
+        }
+        // Resume and Fork read the saved selection, so keep it on the confirmed Model
+        // and update or clear Thinking so incompatible options are not replayed on Resume.
+        const nextSelection = {
+          ...(decodeExternalTransportSelection(thread.harnessId, thread.transportModelId) ?? {}),
+          model: projected.effectiveModel,
+          ...(projected.effectivePermissionModeId
+            ? { permissionModeId: projected.effectivePermissionModeId }
+            : {}),
+        };
+        if (projected.effectiveThinkingOptionId) {
+          nextSelection.thinkingOptionId = projected.effectiveThinkingOptionId;
+        } else {
+          delete nextSelection.thinkingOptionId;
+        }
+        const transportModelId = encodeExternalTransportSelection(thread.harnessId, nextSelection);
+        thread.transportModelId = transportModelId;
+        thread.requestedModel = projected.effectiveModel;
+        if (projected.effectiveThinkingOptionId) {
+          thread.requestedThinkingOptionId = projected.effectiveThinkingOptionId;
+        } else {
+          delete thread.requestedThinkingOptionId;
+        }
+        if (projected.effectivePermissionModeId) {
+          thread.requestedPermissionModeId = projected.effectivePermissionModeId;
+        }
+        thread.thread = externalThreadValue({
+          record: { ...thread.record, transportModelId },
+          turns: thread.turns,
+          sessionId: thread.sessionId,
+          running: thread.running,
+        });
+        // Resume restores the saved selection, so an unsaved change must not
+        // be reported as a completed selection.
+        try {
+          thread.record = await this.#repository.setTransportModelId(
+            thread.record.hostThreadId,
+            transportModelId,
+          );
+        } catch (error) {
+          this.#diagnose(error);
+          await this.#writer.json(
+            rpcError(
+              request,
+              -32078,
+              `Model was applied but could not be saved: ${errorMessage(error)}`,
+            ),
+          );
+          return;
+        }
+        thread.thread = externalThreadValue({
+          record: thread.record,
+          turns: thread.turns,
+          sessionId: thread.sessionId,
+          running: thread.running,
+        });
+        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
+      } catch (error) {
+        await this.#writer.json(
+          rpcError(request, -32078, `Model state was not confirmed: ${errorMessage(error)}`),
+        );
+      }
+    });
   }
 
   async #selectThreadThinking(request: JsonRpcRequest): Promise<void> {
@@ -5128,78 +5508,86 @@ export class AppServerHost {
       );
       return;
     }
-    const beforeRevision = thread.stateObserver.revision;
-    const result = await thread.session.execute({
-      type: "thinking.select",
-      thinkingOptionId: params.data.thinkingOptionId,
-    });
-    if (!result.ok) {
-      await this.#writer.json(rpcError(request, -32078, result.error.message));
-      return;
-    }
-    try {
-      const state = await thread.stateObserver.waitForChange(beforeRevision);
-      const projected = harnessModelSelectionStateSchema.parse({
-        ...(state.effectiveModel ? { effectiveModel: state.effectiveModel } : {}),
-        ...(state.resolvedModelLabel ? { resolvedModelLabel: state.resolvedModelLabel } : {}),
-        ...(state.effectiveThinkingOptionId
-          ? { effectiveThinkingOptionId: state.effectiveThinkingOptionId }
-          : {}),
-        ...(state.availableThinkingOptions
-          ? { availableThinkingOptions: state.availableThinkingOptions }
-          : {}),
-        ...(state.effectivePermissionModeId
-          ? { effectivePermissionModeId: state.effectivePermissionModeId }
-          : {}),
+    await this.#withConfigurationSelect(thread.id, async () => {
+      const beforeRevision = thread.stateObserver.revision;
+      const result = await thread.session.execute({
+        type: "thinking.select",
+        thinkingOptionId: params.data.thinkingOptionId,
       });
-      if (!projected.effectiveThinkingOptionId) {
-        throw new Error("Harness Session did not report effective Thinking");
+      if (!result.ok) {
+        await this.#writer.json(rpcError(request, -32078, result.error.message));
+        return;
       }
-      thread.requestedThinkingOptionId = projected.effectiveThinkingOptionId;
-      const previousSelection = decodeExternalTransportSelection(
-        thread.harnessId,
-        thread.transportModelId,
-      );
-      const effectiveModel =
-        projected.effectiveModel ?? thread.requestedModel ?? previousSelection?.model;
-      if (effectiveModel) {
-        const transportModelId = encodeExternalTransportSelection(thread.harnessId, {
-          ...(previousSelection ?? {}),
-          model: effectiveModel,
-          thinkingOptionId: projected.effectiveThinkingOptionId,
+      try {
+        const state = await thread.stateObserver.waitForChange(beforeRevision);
+        const projected = harnessModelSelectionStateSchema.parse({
+          ...(state.effectiveModel ? { effectiveModel: state.effectiveModel } : {}),
+          ...(state.resolvedModelLabel ? { resolvedModelLabel: state.resolvedModelLabel } : {}),
+          ...(state.effectiveThinkingOptionId
+            ? { effectiveThinkingOptionId: state.effectiveThinkingOptionId }
+            : {}),
+          ...(state.availableThinkingOptions
+            ? { availableThinkingOptions: state.availableThinkingOptions }
+            : {}),
+          ...(state.effectivePermissionModeId
+            ? { effectivePermissionModeId: state.effectivePermissionModeId }
+            : {}),
         });
-        thread.transportModelId = transportModelId;
-        thread.requestedModel = effectiveModel;
-        try {
-          thread.record = await this.#repository.setTransportModelId(
-            thread.record.hostThreadId,
-            transportModelId,
-          );
-        } catch (error) {
-          this.#diagnose(error);
-          await this.#writer.json(
-            rpcError(
-              request,
-              -32078,
-              `Thinking was applied but could not be saved: ${errorMessage(error)}`,
-            ),
-          );
-          return;
-        } finally {
-          thread.thread = externalThreadValue({
-            record: { ...thread.record, transportModelId },
-            turns: thread.turns,
-            sessionId: thread.sessionId,
-            running: thread.running,
-          });
+        if (!projected.effectiveThinkingOptionId) {
+          throw new Error("Harness Session did not report effective Thinking");
         }
+        thread.requestedThinkingOptionId = projected.effectiveThinkingOptionId;
+        if (projected.effectivePermissionModeId) {
+          thread.requestedPermissionModeId = projected.effectivePermissionModeId;
+        }
+        const previousSelection = decodeExternalTransportSelection(
+          thread.harnessId,
+          thread.transportModelId,
+        );
+        const effectiveModel =
+          projected.effectiveModel ?? thread.requestedModel ?? previousSelection?.model;
+        if (effectiveModel) {
+          const transportModelId = encodeExternalTransportSelection(thread.harnessId, {
+            ...(previousSelection ?? {}),
+            model: effectiveModel,
+            thinkingOptionId: projected.effectiveThinkingOptionId,
+            ...(projected.effectivePermissionModeId
+              ? { permissionModeId: projected.effectivePermissionModeId }
+              : {}),
+          });
+          thread.transportModelId = transportModelId;
+          thread.requestedModel = effectiveModel;
+          try {
+            thread.record = await this.#repository.setTransportModelId(
+              thread.record.hostThreadId,
+              transportModelId,
+            );
+          } catch (error) {
+            this.#diagnose(error);
+            await this.#writer.json(
+              rpcError(
+                request,
+                -32078,
+                `Thinking was applied but could not be saved: ${errorMessage(error)}`,
+              ),
+            );
+            return;
+          } finally {
+            thread.thread = externalThreadValue({
+              record: { ...thread.record, transportModelId },
+              turns: thread.turns,
+              sessionId: thread.sessionId,
+              running: thread.running,
+            });
+          }
+        }
+        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
+      } catch (error) {
+        await this.#writer.json(
+          rpcError(request, -32078, `Thinking state was not confirmed: ${errorMessage(error)}`),
+        );
       }
-      await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
-    } catch (error) {
-      await this.#writer.json(
-        rpcError(request, -32078, `Thinking state was not confirmed: ${errorMessage(error)}`),
-      );
-    }
+    });
   }
 
   async #selectThreadPermissionMode(request: JsonRpcRequest): Promise<void> {
@@ -5217,9 +5605,13 @@ export class AppServerHost {
     }
     const thread = resolution.kind === "external" ? resolution.thread : undefined;
     if (!thread) {
-      await this.#selectOfficialThreadSettings(request, params.data.threadId, {
-        permissions: params.data.permissionModeId,
-      });
+      await this.#selectOfficialThreadSettings(
+        request,
+        params.data.threadId,
+        params.data.permissionModeId === CODEX_APPROVE_FOR_ME_MODE
+          ? codexApproveForMeSettings
+          : { permissions: params.data.permissionModeId },
+      );
       return;
     }
     if (!thread.session.capabilities.configuration.selectPermissionMode) {
@@ -5234,83 +5626,162 @@ export class AppServerHost {
       );
       return;
     }
-    const beforeRevision = thread.stateObserver.revision;
-    const result = await thread.session.execute({
-      type: "permissionMode.select",
-      permissionModeId: params.data.permissionModeId,
+    await this.#withConfigurationSelect(thread.id, async () => {
+      const beforeRevision = thread.stateObserver.revision;
+      const result = await thread.session.execute({
+        type: "permissionMode.select",
+        permissionModeId: params.data.permissionModeId,
+      });
+      if (!result.ok) {
+        await this.#writer.json(rpcError(request, -32078, result.error.message));
+        return;
+      }
+      try {
+        const state = await thread.stateObserver.waitForChange(beforeRevision);
+        const projected = harnessConfigurationStateSchema.parse({
+          ...(state.effectiveModel ? { effectiveModel: state.effectiveModel } : {}),
+          ...(state.resolvedModelLabel ? { resolvedModelLabel: state.resolvedModelLabel } : {}),
+          ...(state.effectiveThinkingOptionId
+            ? { effectiveThinkingOptionId: state.effectiveThinkingOptionId }
+            : {}),
+          ...(state.availableThinkingOptions
+            ? { availableThinkingOptions: state.availableThinkingOptions }
+            : {}),
+          ...(state.effectivePermissionModeId
+            ? { effectivePermissionModeId: state.effectivePermissionModeId }
+            : {}),
+        });
+        if (!projected.effectivePermissionModeId) {
+          throw new Error("Harness Session did not report its current Permission Mode");
+        }
+        thread.requestedPermissionModeId = projected.effectivePermissionModeId;
+        const previousSelection = decodeExternalTransportSelection(
+          thread.harnessId,
+          thread.transportModelId,
+        );
+        const effectiveModel =
+          projected.effectiveModel ?? thread.requestedModel ?? previousSelection?.model;
+        if (effectiveModel) {
+          const transportModelId = encodeExternalTransportSelection(thread.harnessId, {
+            ...(previousSelection ?? {}),
+            model: effectiveModel,
+            permissionModeId: projected.effectivePermissionModeId,
+          });
+          thread.transportModelId = transportModelId;
+          thread.requestedModel = effectiveModel;
+          thread.thread = externalThreadValue({
+            record: { ...thread.record, transportModelId },
+            turns: thread.turns,
+            sessionId: thread.sessionId,
+            running: thread.running,
+          });
+          // Resume restores the saved selection, so an unsaved change must not
+          // be reported as a completed selection.
+          try {
+            thread.record = await this.#repository.setTransportModelId(
+              thread.record.hostThreadId,
+              transportModelId,
+            );
+          } catch (error) {
+            this.#diagnose(error);
+            await this.#writer.json(
+              rpcError(
+                request,
+                -32078,
+                `Permission Mode was applied but could not be saved: ${errorMessage(error)}`,
+              ),
+            );
+            return;
+          }
+        }
+        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
+      } catch (error) {
+        await this.#writer.json(
+          rpcError(
+            request,
+            -32078,
+            `Permission Mode state was not confirmed: ${errorMessage(error)}`,
+          ),
+        );
+      }
     });
-    if (!result.ok) {
-      await this.#writer.json(rpcError(request, -32078, result.error.message));
+  }
+
+  async #withConfigurationSelect<T>(threadId: string, operation: () => Promise<T>): Promise<T> {
+    this.#activeConfigurationSelects.set(
+      threadId,
+      (this.#activeConfigurationSelects.get(threadId) ?? 0) + 1,
+    );
+    try {
+      return await operation();
+    } finally {
+      const remaining = (this.#activeConfigurationSelects.get(threadId) ?? 1) - 1;
+      if (remaining > 0) this.#activeConfigurationSelects.set(threadId, remaining);
+      else this.#activeConfigurationSelects.delete(threadId);
+    }
+  }
+
+  async #persistObservedConfiguration(
+    thread: ExternalThread,
+    state: ExternalThread["stateObserver"]["state"],
+  ): Promise<void> {
+    const previousSelection = decodeExternalTransportSelection(
+      thread.harnessId,
+      thread.transportModelId,
+    );
+    const effectiveModel =
+      state.effectiveModel ?? thread.requestedModel ?? previousSelection?.model;
+    if (!effectiveModel) return;
+    const nextSelection = {
+      ...(previousSelection ?? {}),
+      model: effectiveModel,
+      ...(state.effectiveThinkingOptionId
+        ? { thinkingOptionId: state.effectiveThinkingOptionId }
+        : {}),
+      ...(state.effectivePermissionModeId
+        ? { permissionModeId: state.effectivePermissionModeId }
+        : {}),
+    };
+    if (
+      !sameHarnessModelRef(effectiveModel, previousSelection?.model) &&
+      !state.effectiveThinkingOptionId
+    ) {
+      delete nextSelection.thinkingOptionId;
+    }
+    const previousTransportModelId = thread.transportModelId;
+    const transportModelId = encodeExternalTransportSelection(thread.harnessId, nextSelection);
+    if (transportModelId === previousTransportModelId) return;
+    try {
+      const record = await this.#repository.setTransportModelId(
+        thread.record.hostThreadId,
+        transportModelId,
+      );
+      if (
+        this.#externalRuntime.get(thread.id) !== thread ||
+        thread.transportModelId !== previousTransportModelId
+      )
+        return;
+      thread.record = record;
+    } catch (error) {
+      this.#diagnose(error);
       return;
     }
-    try {
-      const state = await thread.stateObserver.waitForChange(beforeRevision);
-      const projected = harnessConfigurationStateSchema.parse({
-        ...(state.effectiveModel ? { effectiveModel: state.effectiveModel } : {}),
-        ...(state.resolvedModelLabel ? { resolvedModelLabel: state.resolvedModelLabel } : {}),
-        ...(state.effectiveThinkingOptionId
-          ? { effectiveThinkingOptionId: state.effectiveThinkingOptionId }
-          : {}),
-        ...(state.availableThinkingOptions
-          ? { availableThinkingOptions: state.availableThinkingOptions }
-          : {}),
-        ...(state.effectivePermissionModeId
-          ? { effectivePermissionModeId: state.effectivePermissionModeId }
-          : {}),
-      });
-      if (!projected.effectivePermissionModeId) {
-        throw new Error("Harness Session did not report its current Permission Mode");
-      }
-      thread.requestedPermissionModeId = projected.effectivePermissionModeId;
-      const previousSelection = decodeExternalTransportSelection(
-        thread.harnessId,
-        thread.transportModelId,
-      );
-      const effectiveModel =
-        projected.effectiveModel ?? thread.requestedModel ?? previousSelection?.model;
-      if (effectiveModel) {
-        const transportModelId = encodeExternalTransportSelection(thread.harnessId, {
-          ...(previousSelection ?? {}),
-          model: effectiveModel,
-          permissionModeId: projected.effectivePermissionModeId,
-        });
-        thread.transportModelId = transportModelId;
-        thread.requestedModel = effectiveModel;
-        thread.thread = externalThreadValue({
-          record: { ...thread.record, transportModelId },
-          turns: thread.turns,
-          sessionId: thread.sessionId,
-          running: thread.running,
-        });
-        // Resume restores the saved selection, so an unsaved change must not
-        // be reported as a completed selection.
-        try {
-          thread.record = await this.#repository.setTransportModelId(
-            thread.record.hostThreadId,
-            transportModelId,
-          );
-        } catch (error) {
-          this.#diagnose(error);
-          await this.#writer.json(
-            rpcError(
-              request,
-              -32078,
-              `Permission Mode was applied but could not be saved: ${errorMessage(error)}`,
-            ),
-          );
-          return;
-        }
-      }
-      await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
-    } catch (error) {
-      await this.#writer.json(
-        rpcError(
-          request,
-          -32078,
-          `Permission Mode state was not confirmed: ${errorMessage(error)}`,
-        ),
-      );
+    thread.transportModelId = transportModelId;
+    thread.requestedModel = effectiveModel;
+    if (nextSelection.thinkingOptionId) {
+      thread.requestedThinkingOptionId = nextSelection.thinkingOptionId;
+    } else {
+      delete thread.requestedThinkingOptionId;
     }
+    if (nextSelection.permissionModeId) {
+      thread.requestedPermissionModeId = nextSelection.permissionModeId;
+    }
+    thread.thread = externalThreadValue({
+      record: thread.record,
+      turns: thread.turns,
+      sessionId: thread.sessionId,
+      running: thread.running,
+    });
   }
 
   async #startExternalThread(request: JsonRpcRequest, harnessId: ExternalHarnessId): Promise<void> {
@@ -5527,9 +5998,16 @@ export class AppServerHost {
     return this.#externalRuntime.resolve(threadId);
   }
 
+  async #readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead> {
+    const location = await this.#locateExternalThread(threadId);
+    if (location.kind !== "external") return location;
+    await this.#waitForPlugins();
+    return this.#externalRuntime.readCold(threadId);
+  }
+
   async #writeResolutionError(
     request: JsonRpcRequest,
-    resolution: ExternalThreadLocation | ExternalThreadResolution,
+    resolution: ExternalThreadLocation | ExternalThreadResolution | ExternalThreadColdRead,
   ): Promise<boolean> {
     if (resolution.kind !== "error") return false;
     await this.#writer.json(rpcError(request, resolution.error.code, resolution.error.message));
@@ -5631,6 +6109,7 @@ export class AppServerHost {
     await this.#writer.json(
       rpcEnvelope(request, { result: jsonValueSchema.parse(execution.result) }),
     );
+    this.clientEvents.changed(execution.result.threadId, "codexhost/thread/tree/changed");
     if (execution.externalStartedThread) {
       await this.#notifyExternalThreadStarted(execution.externalStartedThread);
     } else if (execution.officialStartedThread) {
@@ -5885,7 +6364,7 @@ export class AppServerHost {
       );
       return;
     }
-    if (includeTurns && !thread.running && !historyFresh) {
+    if (includeTurns && !thread.running && !thread.admittingTurnId && !historyFresh) {
       const refreshed = await this.#refreshExternalThread(thread);
       if (refreshed) {
         await this.#writer.json(rpcError(request, refreshed.code, refreshed.message));
@@ -5911,6 +6390,63 @@ export class AppServerHost {
     await this.#replayExternalUsage(thread);
   }
 
+  async #readColdExternalThreadReply(
+    request: JsonRpcRequest,
+    cold: Extract<ExternalThreadColdRead, { kind: "cold" }>,
+  ): Promise<void> {
+    if (cold.record.historyMode === "paginated") {
+      await this.#writer.json(
+        rpcError(request, -32602, "Paginated External Threads require thread/turns/list"),
+      );
+      return;
+    }
+    const readTurns = ownTurns(cold.record, cold.turns);
+    await this.#writer.json(
+      rpcEnvelope(request, {
+        result: {
+          thread: {
+            ...cold.thread,
+            ...(await this.#externalSectionFields(cold.record.hostThreadId)),
+            turns: readTurns,
+          },
+        },
+      }),
+    );
+    if (cold.persistentPlan) {
+      const update = historicalPlanUpdate(
+        cold.record.hostThreadId,
+        readTurns,
+        cold.historicalPlans,
+      );
+      if (update) await this.#writer.json(update);
+    }
+  }
+
+  async #listColdExternalHistory(
+    request: JsonRpcRequest,
+    cold: Extract<ExternalThreadColdRead, { kind: "cold" }>,
+    params: JsonObject,
+  ): Promise<void> {
+    try {
+      const turns = ownTurns(cold.record, cold.turns);
+      const result =
+        request.method === "thread/turns/list"
+          ? listExternalTurns(turns, params)
+          : listExternalItems(turns, params);
+      await this.#writer.json(rpcEnvelope(request, { result }));
+    } catch (error) {
+      await this.#writer.json(
+        rpcError(
+          request,
+          error instanceof ExternalHistoryRequestError ? -32602 : -32076,
+          error instanceof ExternalHistoryRequestError
+            ? error.message
+            : "External Thread history projection failed",
+        ),
+      );
+    }
+  }
+
   async #listExternalHistory(
     request: JsonRpcRequest,
     thread: ExternalThread,
@@ -5923,7 +6459,7 @@ export class AppServerHost {
       (request.method === "thread/items/list" &&
         !thread.historyHydrated &&
         (headPage || (isRecord(params.cursor) && params.cursor.type === "item")));
-    if (!thread.running && !historyFresh && requiresRefresh) {
+    if (!thread.running && !thread.admittingTurnId && !historyFresh && requiresRefresh) {
       const refreshed = await this.#refreshExternalThread(thread);
       if (refreshed) {
         await this.#writer.json(rpcError(request, refreshed.code, refreshed.message));
@@ -5959,7 +6495,7 @@ export class AppServerHost {
     params: JsonObject,
     historyFresh: boolean,
   ): Promise<void> {
-    if (!thread.running && !historyFresh) {
+    if (!thread.running && !thread.admittingTurnId && !historyFresh) {
       const refreshed = await this.#refreshExternalThread(thread);
       if (refreshed) {
         await this.#writer.json(rpcError(request, refreshed.code, refreshed.message));
@@ -6188,7 +6724,16 @@ export class AppServerHost {
   }
 
   #externalThreadBusy(thread: ExternalThread): boolean {
-    return thread.running || this.#externalSteering.hasPending(thread.id);
+    return (
+      thread.running ||
+      thread.activeTurnId !== null ||
+      thread.admittingTurnId !== null ||
+      this.#externalSteering.hasPending(thread.id)
+    );
+  }
+
+  #externalThreadActive(thread: ExternalThread): boolean {
+    return thread.running || this.#externalSteering.hasActiveReplacement(thread.id);
   }
 
   #externalSessionAvailable(thread: ExternalThread): boolean {
@@ -6207,6 +6752,7 @@ export class AppServerHost {
     if (this.#externalThreadBusy(thread)) {
       throw new DelegationControlError("THREAD_BUSY", "External Thread already has an active Turn");
     }
+    this.#options.productTelemetry?.recordHarness(thread.harnessId);
     const turnId = hostTurnIdSchema.parse(requestedTurnId);
     const projection: ProjectedTurn = {
       projector: new CodexTurnProjector({
@@ -6217,18 +6763,22 @@ export class AppServerHost {
         initialInput: [{ type: "text", text }],
       }),
     };
-    thread.running = true;
-    thread.activeTurnId = turnId;
+    const gate = turnProjectionGate();
+    thread.admittingTurnId = turnId;
     thread.projectedTerminalTurnId = null;
     thread.projectedTurns.set(turnId, projection);
-    thread.responseGates.set(turnId, {
-      promise: Promise.resolve(),
-      resolve: () => undefined,
-    });
+    thread.responseGates.set(turnId, gate);
     try {
       const stored = await this.#repository.find(thread.id);
+      await this.#drainPendingAutonomousOutputs(thread);
       if (!this.#externalSessionAvailable(thread)) {
         throw new Error("External Harness Session is no longer available");
+      }
+      if (thread.running || thread.activeTurnId) {
+        throw new DelegationControlError(
+          "THREAD_BUSY",
+          "External Thread already has an active Turn",
+        );
       }
       const injected = withInjectedText(stored, text);
       const result = await thread.session.execute({
@@ -6242,12 +6792,19 @@ export class AppServerHost {
         }
         throw new Error(result.error.message);
       }
+      if (!this.#externalSessionAvailable(thread) || this.#outputLoopStates.get(thread)?.ended) {
+        throw new Error("External Harness Session is no longer available");
+      }
+      if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
+      thread.running = true;
+      thread.activeTurnId = turnId;
+      gate.resolve();
       await this.#releaseInjectedText(thread, turnId, injected);
     } catch (error) {
-      thread.running = false;
-      thread.activeTurnId = null;
+      if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.projectedTurns.delete(turnId);
       thread.responseGates.delete(turnId);
+      gate.resolve();
       this.#signalActiveWorkChanged();
       throw error;
     }
@@ -6282,6 +6839,7 @@ export class AppServerHost {
   }
 
   async #startExternalTurn(request: JsonRpcRequest, thread: ExternalThread): Promise<void> {
+    this.#options.productTelemetry?.recordHarness(thread.harnessId);
     const context = requestObject(request).additionalContext;
     if (isRecord(context) && Object.hasOwn(context, THREAD_STEERING_CONTEXT_PARAM)) {
       await this.#steerExternalTurn(request, thread, true);
@@ -6383,6 +6941,44 @@ export class AppServerHost {
     await this.#writer.json({ method: "thread/queue/changed", params: { threadId } });
   }
 
+  async #drainPendingAutonomousOutputs(thread: ExternalThread): Promise<void> {
+    if (!thread.session.capabilities.autonomousTurns?.observe) return;
+    const state = this.#outputLoopStates.get(thread);
+    if (!state) return;
+    while (!state.ended) {
+      if (state.processing) {
+        await state.processing.catch(() => undefined);
+        continue;
+      }
+      const delivered = state.delivered;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (!state.processing && state.delivered === delivered) break;
+    }
+  }
+
+  async #waitForAutonomousOccupation(
+    thread: ExternalThread,
+    autonomousBefore: number,
+  ): Promise<boolean> {
+    const occupied = () =>
+      thread.running ||
+      thread.activeTurnId !== null ||
+      thread.autonomousTurnSequence !== autonomousBefore;
+    if (occupied()) return true;
+    const state = this.#outputLoopStates.get(thread);
+    if (!state) return false;
+    while (!occupied() && !state.ended) {
+      if (state.processing) {
+        await state.processing.catch(() => undefined);
+        continue;
+      }
+      const delivered = state.delivered;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (!state.processing && state.delivered === delivered) break;
+    }
+    return occupied();
+  }
+
   async #startNextQueuedExternalTurn(
     thread: ExternalThread,
     expectedItemId?: string,
@@ -6398,10 +6994,43 @@ export class AppServerHost {
       return;
     const next = this.#externalQueue.head(thread.id);
     if (!next || (expectedItemId !== undefined && next.id !== expectedItemId)) return;
+    const autonomousBefore = thread.autonomousTurnSequence;
     try {
-      const started = await this.#startQueuedExternalTurn(thread, next.id);
+      const started = await this.#startQueuedExternalTurn(thread, next.id, () => {
+        if (
+          thread.autonomousTurnSequence !== autonomousBefore ||
+          this.#externalQueue.isPaused(thread.id)
+        ) {
+          throw new ExternalSteerError(
+            -32072,
+            "External Thread already has an active Turn",
+            true,
+            "sessionBusy",
+          );
+        }
+      });
       started.gate.resolve();
     } catch (error) {
+      if (
+        isUnacceptedSessionBusyError(error) &&
+        (await this.#waitForAutonomousOccupation(thread, autonomousBefore))
+      ) {
+        // Wait for any in-flight terminal projection (including queue pause on failed/cancelled
+        // autonomous Turns) before deciding whether to retry advancing the head item.
+        const loopState = this.#outputLoopStates.get(thread);
+        while (loopState?.processing) {
+          await loopState.processing.catch(() => undefined);
+        }
+        if (
+          !thread.running &&
+          thread.activeTurnId === null &&
+          thread.admittingTurnId === null &&
+          !this.#externalQueue.isPaused(thread.id)
+        ) {
+          void this.#startNextQueuedExternalTurn(thread, next.id);
+        }
+        return;
+      }
       this.#diagnose(`Queued External Turn failed to start: ${errorMessage(error)}`);
       if (this.#externalQueue.pause(thread.id, "failed"))
         await this.#publishExternalQueue(thread.id);
@@ -6544,6 +7173,7 @@ export class AppServerHost {
   async #startQueuedExternalTurn(
     thread: ExternalThread,
     itemId: string,
+    assertActive?: () => void,
   ): Promise<{ turnId: HostTurnId; turn: JsonObject; gate: TurnProjectionGate }> {
     const active = this.#queuedTurnStarts.get(thread.id);
     if (active) {
@@ -6552,14 +7182,19 @@ export class AppServerHost {
       return active.result;
     }
     if (this.#externalThreadBusy(thread) || this.#pendingExternalCommandRequests.has(thread.id))
-      throw new ExternalSteerError(-32072, "External Thread already has an active Turn");
+      throw new ExternalSteerError(
+        -32072,
+        "External Thread already has an active Turn",
+        true,
+        "sessionBusy",
+      );
     const item = this.#externalQueue.find(thread.id, itemId);
     if (!item) throw new ExternalSteerError(-32072, "Queued message not found");
     const result = (async () => {
       const started = await this.#beginExternalInputTurn(
         thread,
         requestText({ input: item.input }),
-        undefined,
+        assertActive,
         item.clientUserMessageId,
         true,
         item.sourceHostId,
@@ -6592,6 +7227,9 @@ export class AppServerHost {
     }
     try {
       this.#assertQueuedExternalItemUnclaimed(thread.id, itemId);
+      if (thread.admittingTurnId !== null) {
+        throw new ExternalQueueError(-32072, "External Thread is already starting a Turn");
+      }
       const started = this.#externalThreadBusy(thread)
         ? await this.#externalSteering.run(
             thread,
@@ -6633,6 +7271,7 @@ export class AppServerHost {
         !(error instanceof ExternalQueueError) &&
         !thread.running &&
         !thread.activeTurnId &&
+        !thread.admittingTurnId &&
         this.#externalQueue.pause(thread.id, "failed")
       )
         await this.#publishExternalQueue(thread.id);
@@ -6782,6 +7421,7 @@ export class AppServerHost {
         else if (
           !thread.running &&
           !thread.activeTurnId &&
+          !thread.admittingTurnId &&
           !this.#externalQueue.isPaused(thread.id)
         )
           this.#externalQueue.pause(thread.id, "failed");
@@ -6848,9 +7488,17 @@ export class AppServerHost {
     const commands = thread.session.commands;
     if (!commands || !isExternalCommandCandidate(text)) {
       assertActive?.();
-      return this.#beginExternalTurn(thread, text, clientUserMessageId, publishInput, sourceHostId);
+      return this.#beginExternalTurn(
+        thread,
+        text,
+        clientUserMessageId,
+        publishInput,
+        sourceHostId,
+        assertActive,
+      );
     }
     this.#pendingExternalCommandRequests.add(thread.id);
+    let busyRefusal = false;
     try {
       const adapter = this.#externalAdapters.get(thread.harnessId);
       const command = await resolveExternalCommand(commands, text, {
@@ -6867,6 +7515,7 @@ export class AppServerHost {
           clientUserMessageId,
           publishInput,
           sourceHostId,
+          assertActive,
         );
       }
       return await this.#beginExternalCommand(
@@ -6875,8 +7524,10 @@ export class AppServerHost {
         command.arguments,
         undefined,
         sourceHostId,
+        assertActive,
       );
     } catch (error) {
+      busyRefusal = isUnacceptedSessionBusyError(error);
       if (error instanceof ExternalCommandError || error instanceof ExternalSteerError) throw error;
       this.#diagnose(error);
       throw new ExternalCommandError(
@@ -6885,7 +7536,13 @@ export class AppServerHost {
       );
     } finally {
       this.#pendingExternalCommandRequests.delete(thread.id);
-      if (!thread.running && !thread.activeTurnId && this.#externalQueue.pause(thread.id, "failed"))
+      if (
+        !busyRefusal &&
+        !thread.running &&
+        !thread.activeTurnId &&
+        !thread.admittingTurnId &&
+        this.#externalQueue.pause(thread.id, "failed")
+      )
         await this.#publishExternalQueue(thread.id);
     }
   }
@@ -6919,6 +7576,7 @@ export class AppServerHost {
     clientUserMessageId?: string,
     publishInput = false,
     sourceHostId?: unknown,
+    assertActive?: () => void,
   ): Promise<{
     turnId: HostTurnId;
     turn: JsonObject;
@@ -6930,9 +7588,15 @@ export class AppServerHost {
     if (
       thread.running ||
       thread.activeTurnId ||
+      thread.admittingTurnId ||
       this.#pendingExternalCommandRequests.has(thread.id)
     ) {
-      throw new ExternalSteerError(-32072, "External Thread already has an active Turn");
+      throw new ExternalSteerError(
+        -32072,
+        "External Thread already has an active Turn",
+        true,
+        "sessionBusy",
+      );
     }
     const turnId = hostTurnIdSchema.parse(randomUUID());
     const startedAtMs = Date.now();
@@ -6950,8 +7614,7 @@ export class AppServerHost {
       }),
     };
     const gate = turnProjectionGate();
-    thread.running = true;
-    thread.activeTurnId = turnId;
+    thread.admittingTurnId = turnId;
     thread.projectedTerminalTurnId = null;
     thread.projectedTurns.set(turnId, projection);
     thread.responseGates.set(turnId, gate);
@@ -6963,21 +7626,37 @@ export class AppServerHost {
       }
       const stored = await this.#repository.find(thread.id);
       const injected = withInjectedText(stored, rewriteDelegationMentionText(text));
+      await this.#drainPendingAutonomousOutputs(thread);
       if (!this.#externalSessionAvailable(thread)) {
         throw new ExternalSteerError(-32073, "External Thread is no longer available");
       }
+      if (thread.running || thread.activeTurnId) {
+        throw new ExternalSteerError(
+          -32072,
+          "External Thread already has an active Turn",
+          true,
+          "sessionBusy",
+        );
+      }
+      assertActive?.();
       const result = await thread.session.execute({
         type: "turn.start",
         turnId,
         input: [{ type: "text", text: injected.text }],
       });
-      if (!result.ok) throw new ExternalSteerError(-32073, result.error.message);
+      if (!result.ok)
+        throw new ExternalSteerError(-32073, result.error.message, true, result.error.code);
+      if (!this.#externalSessionAvailable(thread) || this.#outputLoopStates.get(thread)?.ended) {
+        throw new ExternalSteerError(-32073, "External Thread is no longer available");
+      }
+      if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
+      thread.running = true;
+      thread.activeTurnId = turnId;
       await this.#releaseInjectedText(thread, turnId, injected);
       return { turnId, turn: projection.projector.pendingTurn(), gate };
     } catch (error) {
       restoreExecutionHost();
-      thread.running = false;
-      thread.activeTurnId = null;
+      if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.projectedTurns.delete(turnId);
       thread.responseGates.delete(turnId);
       gate.resolve();
@@ -7062,15 +7741,27 @@ export class AppServerHost {
   }
 
   async #consumeHarnessOutputs(thread: ExternalThread): Promise<void> {
+    const loopState = { processing: null as Promise<void> | null, delivered: 0, ended: false };
+    this.#outputLoopStates.set(thread, loopState);
     try {
       for await (const output of thread.session.outputs) {
+        loopState.delivered += 1;
         const passiveTelemetry =
-          !thread.running && !thread.activeTurnId && isPassiveTelemetryOutput(output);
-        await this.#externalRuntime.idleRelease.consumeOutput(
+          !thread.running &&
+          !thread.activeTurnId &&
+          !thread.admittingTurnId &&
+          isPassiveTelemetryOutput(output);
+        const task = this.#externalRuntime.idleRelease.consumeOutput(
           thread,
           () => this.#projectHarnessOutput(thread, output),
           passiveTelemetry ? { touch: false } : undefined,
         );
+        loopState.processing = task;
+        try {
+          await task;
+        } finally {
+          if (loopState.processing === task) loopState.processing = null;
+        }
       }
       // Even an idle Session cannot deliver the next Turn's events after EOF.
       thread.sessionUnavailable = true;
@@ -7088,6 +7779,8 @@ export class AppServerHost {
         (failure) => this.#diagnose(failure),
       );
     } finally {
+      loopState.processing = null;
+      loopState.ended = true;
       this.#externalSteering.fault(
         thread.id,
         new Error("External Harness output ended before replacement"),
@@ -7313,6 +8006,9 @@ export class AppServerHost {
           }
         }
         thread.stateObserver.update(event.state);
+        if (!thread.unsubmittedPrewarm && !this.#activeConfigurationSelects.has(thread.id)) {
+          await this.#persistObservedConfiguration(thread, event.state);
+        }
         this.clientEvents.changed(thread.id, "codexhost/thread/configuration/updated");
       } catch (error) {
         thread.persistenceError = error instanceof Error ? error : new Error(errorMessage(error));
@@ -7413,7 +8109,8 @@ export class AppServerHost {
       if (this.#externalQueue.pause(thread.id, "outcome-unknown"))
         await this.#publishExternalQueue(thread.id);
       this.#diagnose(`${thread.harnessId} Harness Session faulted: ${event.error.message}`);
-      for (const { projector } of [...thread.projectedTurns.values()]) {
+      for (const [turnId, { projector }] of [...thread.projectedTurns]) {
+        if (turnId === thread.admittingTurnId) continue;
         for (const failure of projector.failureEvents(event.error)) {
           await this.#projectHarnessOutput(thread, { kind: "event", event: failure });
         }
@@ -7423,6 +8120,7 @@ export class AppServerHost {
       if (
         !thread.running &&
         !thread.activeTurnId &&
+        !thread.admittingTurnId &&
         !this.#hasRunningSubagents(thread.id) &&
         !thread.session.hasBackgroundWork?.()
       ) {

@@ -21,6 +21,13 @@ export {
   classifyCreateRequestRoute,
   officialEnvironment,
 } from "./app-server-host.js";
+export {
+  HostProductTelemetry,
+  isProductTelemetryMethod,
+  isTelemetryDisabledByEnvironment,
+  resolveProductTelemetryUrl,
+} from "./product-telemetry.js";
+export type { HostProductTelemetryOptions } from "./product-telemetry.js";
 export type { AppServerHostOptions } from "./app-server-host.js";
 export type { CodexAccountControl } from "./account/codex-account-control.js";
 export { OfficialRuntimeScope } from "./codex-runtime/official-runtime-scope.js";
@@ -102,7 +109,11 @@ export type {
   RemoteHostStatus,
 } from "./remote-host-lifecycle.js";
 export { createHostUpdateCoordinator } from "./update-coordinator.js";
-export { HostExtensionManager } from "./host-extension-manager.js";
+export {
+  DEFAULT_DESKTOP_CATALOG_EXTENSIONS,
+  HostExtensionManager,
+  type DefaultDesktopCatalogExtension,
+} from "./host-extension-manager.js";
 export type {
   CreateHostUpdateCoordinatorOptions,
   HostUpdateCoordinator,

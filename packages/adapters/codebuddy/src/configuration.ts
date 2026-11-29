@@ -31,6 +31,7 @@ export const CODEBUDDY_CAPABILITIES: HarnessSessionCapabilities = {
   },
   history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
   subagents: { observe: true, readTranscript: true },
+  autonomousTurns: { observe: true },
 };
 
 export function capabilitiesForProfile(
@@ -87,6 +88,7 @@ export function configuration(
     })),
     defaultModel: currentModel.ref,
     thinkingOptions,
+    thinkingOptionsScope: "activeModel",
     ...(currentThinking ? { defaultThinkingOptionId: currentThinking.id } : {}),
   });
   const permissionModes = harnessPermissionModeCatalogSchema.parse({

@@ -1,5 +1,8 @@
+import type { AttachmentId, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
+import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
+import { LlmAttemptId, MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { expect, it, vi } from "vitest";
 import { TYPERT_REMOTE } from "../generated/remote.js";
 import { ProjectionValueStore } from "../src/client/sessions/projection-store.ts";
@@ -13,12 +16,12 @@ const sessionId = SessionId("thread");
 const text = "Steer the visible Turn";
 const content = [{ type: "text" as const, text }];
 
-function fixture() {
+function fixture(id = sessionId) {
   const prompt = vi
     .fn<SessionRemotes["session"]["prompt"]>()
     .mockResolvedValue({ ok: true, value: { accepted: true } });
   const projections = new ProjectionValueStore();
-  const session = new Session(sessionId, { session: { prompt } } as unknown as SessionRemotes, {
+  const session = new Session(id, { session: { prompt } } as unknown as SessionRemotes, {
     projections,
   });
   return { prompt, projections, session };
@@ -72,6 +75,105 @@ it("uses the current projection for a direct steer without a registered submissi
   await session.dispose();
 });
 
+it("keeps the first echo across canonical binding and draft disposal", async () => {
+  const { session: draft } = fixture(SessionId("draft-thread"));
+  const { session: canonical } = fixture(SessionId("canonical-thread"));
+  const retired: unknown[] = [];
+  const submission = draft.beginSubmission({
+    mode: "queue",
+    text: "First message",
+    attachments: [],
+    onRetire: (result) => retired.push(result),
+  });
+  const echo = draft.getSnapshot().pendingSubmissions[0];
+
+  draft.handoffSubmissions(canonical);
+  draft.handoffSubmissions(canonical);
+  expect(draft.getSnapshot().pendingSubmissions).toEqual([echo]);
+  expect(canonical.getSnapshot().pendingSubmissions).toEqual([echo]);
+  await draft.dispose();
+  expect(canonical.getSnapshot().pendingSubmissions).toEqual([echo]);
+  expect(retired).toEqual([]);
+
+  // A pre-prompt failure still reaches the new owner, including after draft disposal.
+  submission.abandon();
+  expect(canonical.getSnapshot().pendingSubmissions).toEqual([]);
+  expect(retired).toEqual([{ reason: "failed" }]);
+  await canonical.dispose();
+  expect(retired).toHaveLength(1);
+});
+
+it("routes an in-flight prompt rejection to its canonical echo", async () => {
+  const { session: draft, prompt } = fixture(SessionId("draft-thread"));
+  const { session: canonical } = fixture(SessionId("canonical-thread"));
+  let reject!: (value: Awaited<ReturnType<typeof prompt>>) => void;
+  prompt.mockReturnValue(
+    new Promise((resolve) => {
+      reject = resolve;
+    }),
+  );
+  const submission = draft.beginSubmission({ mode: "queue", text, attachments: [] });
+  const sending = draft.prompt(content, "queue", undefined, submission.requestId);
+  draft.handoffSubmissions(canonical);
+  await draft.dispose();
+
+  reject({ ok: false, error: new RemoteError("test/rejected", "Rejected", {}) });
+  await sending;
+  expect(canonical.getSnapshot().pendingSubmissions).toEqual([]);
+  expect(canonical.getSnapshot().promptError?.error.code).toBe("test/rejected");
+  await canonical.dispose();
+});
+
+it("retires a transferred echo once when the canonical history already contains its message", async () => {
+  const { session: draft, prompt } = fixture(SessionId("draft-thread"));
+  const { session: canonical } = fixture(SessionId("canonical-thread"));
+  let complete!: (value: Awaited<ReturnType<typeof prompt>>) => void;
+  prompt.mockReturnValue(
+    new Promise((resolve) => {
+      complete = resolve;
+    }),
+  );
+  const retired: unknown[] = [];
+  const submission = draft.beginSubmission({
+    mode: "queue",
+    text,
+    attachments: [],
+    onRetire: (result) => retired.push(result),
+  });
+  const sending = draft.prompt(content, "queue", undefined, submission.requestId);
+  canonical.eventSource.replace(
+    [
+      {
+        type: "event",
+        event: {
+          type: "user/message",
+          seq: SessionSeq(0),
+          time: 1,
+          data: {
+            id: MessageId("message"),
+            role: "user",
+            content,
+            source: { kind: "user", rpcId: submission.requestId },
+          },
+        },
+      },
+    ],
+    false,
+  );
+
+  draft.handoffSubmissions(canonical);
+  await draft.dispose();
+  await vi.waitFor(() => expect(canonical.getSnapshot().pendingSubmissions).toEqual([]));
+  expect(retired).toEqual([{ reason: "observed", attachments: [] }]);
+  canonical.eventSource.replace([], false);
+  complete({ ok: false, error: new RemoteError("remote/outcome-unknown", "Disconnected", {}) });
+  await expect(sending).resolves.toEqual({ ok: true, value: { accepted: true } });
+  expect(canonical.getSnapshot().promptError).toBeNull();
+  submission.abandon();
+  await canonical.dispose();
+  expect(retired).toHaveLength(1);
+});
+
 it("preserves the remote delivery fields in the strict prompt wire codecs", () => {
   const prompt = TYPERT_REMOTE.descriptors.find(
     (descriptor) => descriptor.namespace === "session" && descriptor.method === "prompt",
@@ -96,4 +198,271 @@ it("preserves the remote delivery fields in the strict prompt wire codecs", () =
     accepted: true,
     queueStartUnconfirmed: true,
   });
+});
+
+it("fires onObserved synchronously on durable user/message before the echo retirement frame", async () => {
+  const frames: FrameRequestCallback[] = [];
+  const originalRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  }) as typeof globalThis.requestAnimationFrame;
+
+  const peerAttachment: ImageAttachmentRef = {
+    attachmentId: "peer-image:sha256-deadbeef" as AttachmentId,
+    name: "image-1.webp",
+    mediaType: "image/png",
+    bytes: 0,
+    width: 64,
+    height: 64,
+  };
+
+  let deliverLive!: (event: unknown) => void;
+  let releaseStream!: () => void;
+  const liveEvent = new Promise<unknown>((resolve) => {
+    deliverLive = resolve;
+  });
+  const keepOpen = new Promise<void>((resolve) => {
+    releaseStream = resolve;
+  });
+
+  const makeStream = <Frame>(open: (signal: AbortSignal) => AsyncIterable<Frame>) => {
+    const controller = new AbortController();
+    return {
+      async *[Symbol.asyncIterator]() {
+        for await (const value of open(controller.signal)) {
+          yield { value, generation: 1, accept: () => {} };
+        }
+      },
+      dispose: vi.fn(async () => {
+        controller.abort();
+      }),
+    };
+  };
+
+  const session = new Session(sessionId, {
+    $stream: ({ open }: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) =>
+      makeStream(open),
+    session: {
+      prompt: vi.fn().mockResolvedValue({ ok: true, value: { accepted: true } }),
+      follow: async function* (_req: unknown, signal: AbortSignal) {
+        yield {
+          type: "snapshot",
+          epoch: "ep-1",
+          cursor: -1,
+          records: [],
+          hasMore: false,
+          assistantStream: { revision: 0, blocks: [] },
+        };
+        const event = await liveEvent;
+        yield {
+          type: "event",
+          event,
+        };
+        await Promise.race([
+          keepOpen,
+          new Promise<void>((resolve) => {
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          }),
+        ]);
+      },
+    },
+  } as unknown as SessionRemotes);
+
+  try {
+    await session.open();
+    const onObserved = vi.fn();
+    const onRetire = vi.fn();
+    const submission = session.beginSubmission({
+      mode: "queue",
+      text: "check remote image",
+      attachments: [],
+      onObserved,
+      onRetire,
+    });
+
+    deliverLive({
+      type: "user/message",
+      seq: SessionSeq(0),
+      time: 2,
+      surfaceOp: "append",
+      data: {
+        id: MessageId("msg-peer-1"),
+        role: "user",
+        content: [
+          { type: "image", attachment: peerAttachment },
+          { type: "text", text: "check remote image" },
+        ],
+        source: { kind: "user", rpcId: submission.requestId },
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(session.eventSource.getSnapshot().entries).toHaveLength(1);
+    });
+
+    // Before the scheduled retirement animation frame runs, onObserved has already fired
+    // synchronously while the echo remains in pendingSubmissions until onRetire.
+    expect(onObserved).toHaveBeenCalledExactlyOnceWith([peerAttachment]);
+    expect(onRetire).not.toHaveBeenCalled();
+    expect(session.getSnapshot().pendingSubmissions).toHaveLength(1);
+    expect(frames.length).toBeGreaterThanOrEqual(1);
+
+    // Flushing animation frames retires the echo once without firing onObserved a second time.
+    while (frames.length > 0) frames.shift()!(16);
+    expect(onObserved).toHaveBeenCalledTimes(1);
+    expect(onRetire).toHaveBeenCalledExactlyOnceWith({
+      reason: "observed",
+      attachments: [peerAttachment],
+    });
+    expect(session.getSnapshot().pendingSubmissions).toEqual([]);
+  } finally {
+    releaseStream();
+    await session.dispose();
+    globalThis.requestAnimationFrame = originalRaf;
+  }
+});
+
+it("does not notify SessionSnapshot subscribers on assistant live-chunk frames while tracking transient bytes", async () => {
+  const queue: unknown[] = [];
+  let wake: (() => void) | undefined;
+  let closed = false;
+  const push = (frame: unknown) => {
+    queue.push(frame);
+    wake?.();
+    wake = undefined;
+  };
+
+  const makeStream = <Frame>(open: (signal: AbortSignal) => AsyncIterable<Frame>) => {
+    const controller = new AbortController();
+    return {
+      async *[Symbol.asyncIterator]() {
+        for await (const value of open(controller.signal)) {
+          yield { value, generation: 1, accept: () => {} };
+        }
+      },
+      dispose: vi.fn(async () => {
+        closed = true;
+        wake?.();
+        controller.abort();
+      }),
+    };
+  };
+
+  const session = new Session(sessionId, {
+    $stream: ({ open }: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) =>
+      makeStream(open),
+    session: {
+      prompt: vi.fn().mockResolvedValue({ ok: true, value: { accepted: true } }),
+      follow: async function* (_req: unknown, signal: AbortSignal) {
+        yield {
+          type: "snapshot",
+          epoch: "ep-1",
+          cursor: 1,
+          records: [
+            {
+              type: "event",
+              event: { type: "turn/start", seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+            },
+            {
+              type: "event",
+              event: {
+                type: "step/start",
+                seq: SessionSeq(1),
+                time: 2,
+                data: { turn: 1, step: 1 },
+              },
+            },
+          ],
+          hasMore: false,
+          assistantStream: { revision: 0, blocks: [] },
+        };
+        while (!closed && !signal.aborted) {
+          if (queue.length === 0) {
+            await new Promise<void>((resolve) => {
+              wake = resolve;
+              signal.addEventListener("abort", () => resolve(), { once: true });
+            });
+            continue;
+          }
+          yield queue.shift();
+        }
+      },
+    },
+  } as unknown as SessionRemotes);
+
+  try {
+    await session.open();
+    // Flush any post-open microtask notifications before subscribing to measure chunk churn.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const listener = vi.fn();
+    const unsubscribe = session.subscribe(listener);
+    const snapshotBefore = session.getSnapshot();
+    const bytesBefore = session.estimatedBytes();
+    const attemptId = LlmAttemptId("attempt-1");
+
+    push({
+      type: "assistant-stream",
+      frame: {
+        type: "start",
+        revision: 1,
+        attemptId,
+        startedAfterSeq: SessionSeq(1),
+        turn: 1,
+        step: 1,
+      },
+    });
+    for (let index = 0; index < 20; index += 1) {
+      push({
+        type: "assistant-stream",
+        frame: {
+          type: "chunk",
+          revision: index + 2,
+          attemptId,
+          index,
+          time: 10 + index,
+          chunk: { type: "text-delta", index: 0, text: "x".repeat(128) },
+        },
+      });
+    }
+
+    await vi.waitFor(() => {
+      expect(session.eventSource.getSnapshot().entries).toHaveLength(22);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Zero SessionSnapshot rebuilds or subscriber notifications for live chunks.
+    expect(listener).not.toHaveBeenCalled();
+    expect(session.getSnapshot()).toBe(snapshotBefore);
+    expect(session.estimatedBytes()).toBeGreaterThan(bytesBefore + 4_000);
+
+    // Abandonment retires transient rows and releases their estimated bytes without snapshot churn.
+    push({
+      type: "assistant-stream",
+      frame: {
+        type: "end",
+        revision: 22,
+        attemptId,
+        index: 20,
+        outcome: { kind: "abandoned" },
+      },
+    });
+    await vi.waitFor(() => {
+      expect(session.eventSource.getSnapshot().entries).toHaveLength(2);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(listener).not.toHaveBeenCalled();
+    expect(session.estimatedBytes()).toBe(bytesBefore);
+
+    // Real snapshot-visible changes (running, errors) still notify subscribers immediately.
+    session.handleRunning(true);
+    await vi.waitFor(() => {
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+    expect(session.getSnapshot().running).toBe(true);
+    unsubscribe();
+  } finally {
+    await session.dispose();
+  }
 });

@@ -93,6 +93,8 @@ export interface IWorkspaces {
    * @param sessionId - Session to unarchive.
    */
   unarchiveSession(sessionId: SessionId): Promise<void>;
+  /** Delete a Session from the Host. */
+  deleteSession?(sessionId: SessionId): Promise<void>;
   /**
    * Pin a Session ahead of unpinned Sessions on Workspace grouping surfaces.
    * @param sessionId - Session to pin.
@@ -103,6 +105,10 @@ export interface IWorkspaces {
    * @param sessionId - Session to unpin.
    */
   unpinSession(sessionId: SessionId): Promise<void>;
+  /** Pin or unpin a Workspace in the shared sidebar projection. */
+  setWorkspacePinned?(workspaceId: WorkspaceId, pinned: boolean): Promise<void>;
+  /** Place a local project in a sidebar section, or return it to Workspaces. */
+  moveWorkspaceToSection?(workspaceId: WorkspaceId, sectionId: string | null): Promise<void>;
   moveSessionToSection?(sessionId: SessionId, sectionId: string | null): Promise<void>;
   /**
    * Move a Session within one Workspace account.
@@ -175,6 +181,11 @@ export class WorkspaceController extends Service implements IWorkspaces {
     if (!result.ok) throw commandError("session unarchive", result.error);
   }
 
+  async deleteSession(sessionId: SessionId): Promise<void> {
+    const result = await this.model.deleteSession(sessionId);
+    if (!result.ok) throw commandError("session delete", result.error);
+  }
+
   async pinSession(sessionId: SessionId): Promise<void> {
     const result = await this.model.pinSession(sessionId);
     if (!result.ok) throw commandError("session pin", result.error);
@@ -187,9 +198,21 @@ export class WorkspaceController extends Service implements IWorkspaces {
       throw new Error("The requested section change was not confirmed.");
   }
 
+  async moveWorkspaceToSection(workspaceId: WorkspaceId, sectionId: string | null): Promise<void> {
+    const result = await this.model.moveWorkspaceToSection({ workspaceId, sectionId });
+    if (!result.ok) throw commandError("move project to section", result.error);
+    if (result.value.sectionId !== sectionId)
+      throw new Error("The requested section change was not confirmed.");
+  }
+
   async unpinSession(sessionId: SessionId): Promise<void> {
     const result = await this.model.unpinSession(sessionId);
     if (!result.ok) throw commandError("session unpin", result.error);
+  }
+
+  async setWorkspacePinned(workspaceId: WorkspaceId, pinned: boolean): Promise<void> {
+    const result = await this.model.setWorkspacePinned({ workspaceId, pinned });
+    if (!result.ok) throw commandError(pinned ? "pin" : "unpin", result.error);
   }
 
   async insertSessionBefore(

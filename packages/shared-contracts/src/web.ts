@@ -7,6 +7,7 @@ export const WEB_FOLLOW_PROJECTION_KEYS: ReadonlySet<string> = new Set([
   WEB_ACTIVE_TURN_PROJECTION,
   "codexhostTurnChanges",
   "codexhostToolOutput",
+  "codexGoal",
 ]);
 
 /** One cumulative changed file; full before/after text is fetched only on expansion. */

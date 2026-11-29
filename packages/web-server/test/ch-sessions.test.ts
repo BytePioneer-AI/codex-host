@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { it } from "node:test";
 import {
+  NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_STEER_STRICT_TARGET_FIELD,
+  clientWorkspaceSnapshotSchema,
   decodeHarnessPluginRoute,
 } from "@codexhost/shared-contracts";
 import { DataDir } from "../src/store.ts";
@@ -13,11 +15,114 @@ import { Workspaces, projectRootTitles } from "../src/workspaces.ts";
 import { EventHub, RpcRegistry, StreamRegistry, type StreamHandler } from "../src/transport.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { DesktopChHostClient } from "../src/ch-host-client.ts";
-import { projectGroupRoot } from "../src/ch-project-groups.ts";
+import { nativeProjectRootOwners, projectGroupRoot } from "../src/ch-project-groups.ts";
 import { nativeProjectCommands } from "../src/ch-project-commands.ts";
 import { peerEndpoint } from "../src/peer-manifest.ts";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
+import { RpcError } from "../src/transport.ts";
+
+it("routes /goal only for supported local Codex Threads and keeps other Harness inputs unclaimed", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-native-goal-"));
+  const host = nativeCodex(new FakeChHost());
+  host.add("native-thread", root).modelProvider = "openai";
+  host.add("external-thread", root);
+  const request = host.request.bind(host);
+  const requests: Record<string, unknown>[] = [];
+  let supported = true;
+  host.request = async <R>(method: string, params: Record<string, unknown>): Promise<R> => {
+    if (method === "experimentalFeature/list")
+      return { data: [{ name: "goals", enabled: supported }] } as R;
+    if (method === NATIVE_CODEX_GOAL_METHOD) {
+      requests.push(params);
+      if (!supported) throw new RpcError("host/rejected", "Method not found", { hostCode: -32601 });
+      return { goal: null } as R;
+    }
+    return request<R>(method, params);
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(async () => {
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  sessions.registerCommands(rpc);
+  const list = (agentId: string) => rpc.dispatch("commands/list", { args: { agentId } });
+  const execute = (agentId: string, line = "/goal") =>
+    rpc.dispatch("commands/execute", { args: { agentId, line } });
+  const draft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(draft.ok);
+  const { sessionId } = draft.value as { sessionId: string };
+  const nativeDraft = await execute(sessionId);
+  assert.ok(!nativeDraft.ok);
+  assert.equal(nativeDraft.error.code, "goal/objective-required");
+  const draftCatalog = await list(sessionId);
+  assert.ok(draftCatalog.ok);
+  assert.ok((draftCatalog.value as { name: string }[]).some(({ name }) => name === "goal"));
+  const externalSelection = await rpc.dispatch("session/selectModel", {
+    args: { request: { sessionId, provider: "fake", model: "fake-model" } },
+  });
+  assert.ok(externalSelection.ok);
+  for (const id of ["external-thread", sessionId, "web-remote:peer-thread"]) {
+    assert.deepEqual(await execute(id, "/goal native for this Harness"), {
+      ok: true,
+      value: null,
+    });
+    const result = await list(id);
+    assert.ok(result.ok);
+    assert.ok(!(result.value as { name: string }[]).some(({ name }) => name === "goal"));
+  }
+  assert.deepEqual(requests, []);
+  const catalog = await list("native-thread");
+  assert.ok(catalog.ok);
+  assert.deepEqual(
+    (catalog.value as { name: string }[]).map(({ name }) => name),
+    ["permission", "goal"],
+  );
+  assert.deepEqual(requests, [{ threadId: "native-thread", action: "get" }]);
+  assert.ok(
+    !host.requests.some(({ method }) =>
+      ["thread/resume", "thread/start", "turn/start"].includes(method),
+    ),
+  );
+  const bad = await execute("native-thread", "/goal pause now");
+  assert.ok(!bad.ok);
+  assert.equal(bad.error.code, "goal/invalid-arguments");
+  supported = false;
+  const unsupported = await list("native-thread");
+  assert.ok(unsupported.ok);
+  assert.deepEqual(
+    (unsupported.value as { name: string }[]).map(({ name }) => name),
+    ["permission"],
+  );
+  const direct = await execute("native-thread");
+  assert.ok(!direct.ok);
+  assert.equal(direct.error.code, "goal/unavailable");
+  const nextDraft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(nextDraft.ok);
+  const nextId = (nextDraft.value as { sessionId: string }).sessionId;
+  const disabled = await list(nextId);
+  assert.ok(disabled.ok);
+  assert.ok(!(disabled.value as { name: string }[]).some(({ name }) => name === "goal"));
+  assert.equal((await execute(nextId, "/goal Native goal from the first interaction")).ok, false);
+  supported = true;
+  const created = await execute(nextId, "/goal Native goal from the first interaction");
+  assert.ok(created.ok, JSON.stringify(created));
+  assert.ok(
+    requests.some(
+      (params) =>
+        params.action === "create" &&
+        params.objective === "Native goal from the first interaction" &&
+        String(params.threadId).startsWith("native-created-"),
+    ),
+  );
+  assert.ok(!host.requests.some(({ method }) => method === "turn/start"));
+});
 
 it("shares canonical CH identity and cwd without a Web index/history or physical mkdir", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-web-"));
@@ -1059,9 +1164,9 @@ it("shares native project changes and keeps removed projects' sessions in the We
   host.add("migrated", cwd, "Migrated", false);
   host.projectSnapshot.assignments.migrated = "owned";
   host.add("unassigned", cwd, "Unassigned", false);
-  // Desktop lists a Thread without a project or assignment under the project holding its cwd.
-  host.add("rooted", join(cwd, "src"), "Rooted", false);
-  host.projectSnapshot.projectless.splice(host.projectSnapshot.projectless.indexOf("rooted"), 1);
+  host.add("rooted", cwd, "Rooted", false);
+  host.add("child-folder", join(cwd, "src"), "Child folder", false);
+  host.projectSnapshot.projectless = ["unassigned"];
   const data = new DataDir(join(root, "web"));
   const workspaces = new Workspaces(data, cwd, true);
   workspaces.create(cwd); // An older Web row for the same folder has a different identity.
@@ -1117,6 +1222,7 @@ it("shares native project changes and keeps removed projects' sessions in the We
   assert.ok(original);
   assert.equal(workspaces.ownerOf("migrated")?.workspaceId, original.workspaceId);
   assert.equal(workspaces.ownerOf("rooted")?.workspaceId, original.workspaceId);
+  assert.equal(workspaces.ownerOf("child-folder"), undefined);
   assert.equal(
     workspaces.ownerOf("unassigned"),
     undefined,
@@ -1156,6 +1262,53 @@ it("shares native project changes and keeps removed projects' sessions in the We
   assert.deepEqual(selected.turns, history);
   const after = (await call("session/list")) as { items: Array<{ sessionId: string }> };
   assert.ok(after.items.some((item) => item.sessionId === selected.id));
+});
+
+it("gives a shared native root to its dedicated project and keeps the other registered roots", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-native-project-roots-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const shared = join(root, "shared");
+  const extra = join(root, "extra");
+  const host = new FakeChHost();
+  host.projectSnapshot.nativeProjects = true;
+  host.projectSnapshot.projects = [
+    { id: "multi", name: "Multi", rootPaths: [root, shared, extra] },
+    { id: "dedicated", name: "Dedicated", rootPaths: [shared] },
+  ];
+  host.add("via-extra", extra, "Extra", false);
+  host.add("via-shared", shared, "Shared", false);
+  host.projectSnapshot.projectless = [];
+  const data = new DataDir(join(root, "web"));
+  const workspaces = new Workspaces(data, root, true);
+  const sessions = new ChSessions(host, workspaces, new EventHub(data.root));
+  t.after(() => sessions.close());
+  await sessions.refreshProjects();
+  assert.equal(workspaces.ownerOf("via-shared")?.projectId, "dedicated");
+  assert.equal(workspaces.ownerOf("via-extra")?.projectId, "multi");
+  const multi = workspaces.byPath(root);
+  assert.ok(multi);
+  const scope = workspaces.catalogScope(multi.workspaceId);
+  assert.ok(scope && "projectId" in scope);
+  assert.deepEqual(scope.rootPaths, [root, extra]);
+});
+
+it("selects an equally ranked native root by creation time and ID regardless of sidebar order", () => {
+  const projects = [
+    { id: "z-later", name: "Later", rootPaths: ["/shared"], createdAt: 20 },
+    { id: "a-first", name: "First A", rootPaths: ["/shared"], createdAt: 10 },
+    { id: "b-first", name: "First B", rootPaths: ["/shared"], createdAt: 10 },
+  ];
+  for (const ordered of [projects, [...projects].reverse()]) {
+    const snapshot = clientWorkspaceSnapshotSchema.parse({
+      projects: ordered,
+      assignments: {},
+      projectless: [],
+      pinned: [],
+    });
+    assert.equal(nativeProjectRootOwners(snapshot.projects).get("/shared")?.projectId, "b-first");
+  }
+  const olderHost = projects.map(({ id, name, rootPaths }) => ({ id, name, rootPaths }));
+  assert.equal(nativeProjectRootOwners(olderHost).get("/shared")?.projectId, "z-later");
 });
 
 it("moves sessions between native projects only after Codex confirms, keeping Web order", async (t) => {

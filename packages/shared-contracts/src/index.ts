@@ -1,10 +1,12 @@
 import { z } from "zod";
 export * from "./client-channel.js";
+export * from "./native-codex-goal.js";
 export * from "./thread-catalog.js";
 export * from "./thread-tree-watch.js";
 export * from "./desktop-extensions.js";
 export * from "./web-native-extensions.js";
 export * from "./host-extensions.js";
+export * from "./extension-services.js";
 export * from "./host-extension-management.js";
 export * from "./thread-archive-confirm.js";
 export * from "./voice.js";
@@ -25,6 +27,7 @@ export * from "./thread-questions.js";
 export * from "./thread-handoff.js";
 export * from "./web.js";
 export * from "./web-tool-output.js";
+export * from "./telemetry.js";
 export {
   CONSOLE_HOST_METHODS,
   CONSOLE_OPEN_METHOD,
@@ -219,6 +222,7 @@ export {
   harnessSessionCapabilitiesSchema,
   harnessThinkingOptionIdSchema,
   harnessThinkingOptionSchema,
+  harnessThinkingOptionsScopeSchema,
   harnessWebUiCapabilitySchema,
   harnessWebUiOpenParamsSchema,
   harnessWebUiOpenResultSchema,
@@ -252,6 +256,7 @@ export type {
   HarnessSessionCapabilities,
   HarnessThinkingOption,
   HarnessThinkingOptionId,
+  HarnessThinkingOptionsScope,
   HarnessWebUiCapability,
   HarnessWebUiOpenParams,
   HarnessWebUiOpenResult,
@@ -347,18 +352,28 @@ export type {
   NativeTurnRefV1,
 } from "./native-refs.js";
 export {
+  MACOS_SIGNING_REMOVE_METHOD,
+  MACOS_SIGNING_SETUP_METHOD,
+  MACOS_SIGNING_STATUS_METHOD,
   UPDATE_ERROR_MAX_LENGTH,
   UPDATE_SEMVER_PATTERN,
+  macosLocalSigningStatusSchema,
+  updateBackgroundDownloadSchema,
+  updateBackgroundPhaseSchema,
   updateCheckResultSchema,
   updateEmptyParamsSchema,
   updateInstallationSchema,
   updatePhaseSchema,
   updateSemanticVersionSchema,
   updateStartResultSchema,
+  npmDownloadProgressSchema,
   updateStatusResultSchema,
   updateStatusSchema,
 } from "./updates.js";
 export type {
+  MacOsLocalSigningStatus,
+  UpdateBackgroundDownload,
+  UpdateBackgroundPhase,
   UpdateCheckResult,
   UpdateInstallation,
   UpdatePhase,
@@ -396,8 +411,10 @@ export const packageMetadata = {
 
 export {
   DELEGATION_MENTION_PATH_PREFIX,
+  REMOTE_DELEGATION_MENTION_PATH_PREFIX,
   HARNESS_COMMAND_MENTION_PATH_PREFIX,
   delegationMentionPath,
+  remoteDelegationMentionPath,
   harnessCommandMentionPath,
   harnessCommandReferences,
   restoreHarnessCommandMentions,
@@ -430,6 +447,7 @@ export {
   parseAnnotatedMessage,
   responseAnnotationIndex,
   responseAnnotationsOf,
+  splitAnnotatedMessage,
   type ParsedAnnotatedMessage,
   type ResponseAnnotation,
 } from "./response-annotation.js";
@@ -508,6 +526,7 @@ export {
   remotePeerHostId,
   peerIdFromRemoteHostId,
   remotePeerIdSchema,
+  remotePeerNodeIdSchema,
   remotePeerHostIdSchema,
   remotePeerTransportKindSchema,
   remotePeerColorSchema,
@@ -515,6 +534,12 @@ export {
   remotePeerSummarySchema,
   remotePeerListResultSchema,
   remotePeerAddParamsSchema,
+  remotePeerIntroduceParamsSchema,
+  remotePeerIntroduceResultSchema,
+  remotePeerPairingStatusSchema,
+  remotePeerPairingStepSchema,
+  remotePeerPairingReportSchema,
+  remotePeerSyncMeshParamsSchema,
   remotePeerUpdateParamsSchema,
   remotePeerIdParamsSchema,
   remotePeerRemoveResultSchema,
@@ -541,6 +566,14 @@ export {
   remotePeerRenameWorkspaceParamsSchema,
   remotePeerDeleteWorkspaceParamsSchema,
   remotePeerWorkspaceMutationResultSchema,
+  DELEGATION_REMOTE_HOSTS_METHOD,
+  DELEGATION_HOST_HARNESSES_METHOD,
+  delegationRemoteHostsParamsSchema,
+  delegationRemoteHostOptionSchema,
+  delegationRemoteHostsResultSchema,
+  delegationHostHarnessesParamsSchema,
+  delegationHostHarnessOptionSchema,
+  delegationHostHarnessesResultSchema,
   type RemotePeerCapabilities,
   type RemotePeerColor,
   type RemotePeerTransportKind,
@@ -548,6 +581,12 @@ export {
   type RemotePeerSummary,
   type RemotePeerListResult,
   type RemotePeerAddParams,
+  type RemotePeerIntroduceParams,
+  type RemotePeerIntroduceResult,
+  type RemotePeerPairingStatus,
+  type RemotePeerPairingStep,
+  type RemotePeerPairingReport,
+  type RemotePeerSyncMeshParams,
   type RemotePeerUpdateParams,
   type RemotePeerIdParams,
   type RemotePeerRemoveResult,
@@ -568,6 +607,12 @@ export {
   type RemotePeerRenameWorkspaceParams,
   type RemotePeerDeleteWorkspaceParams,
   type RemotePeerWorkspaceMutationResult,
+  type DelegationRemoteHostsParams,
+  type DelegationRemoteHostOption,
+  type DelegationRemoteHostsResult,
+  type DelegationHostHarnessesParams,
+  type DelegationHostHarnessOption,
+  type DelegationHostHarnessesResult,
 } from "./remote-peers.js";
 
 export {
@@ -575,4 +620,4 @@ export {
   officialCodexModelSelection,
   normalizeOfficialCodexModelRef,
 } from "./official-codex-model-ref.js";
-export { desktopProjectDefinitions } from "./desktop-project-definitions.js";
+export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-project-definitions.js";

@@ -17,14 +17,16 @@
  * may add node types this renderer has no mapping for.
  */
 
-import { Fragment, createElement, useCallback, useState } from "react";
+import { Fragment, createElement, useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { Key, ReactNode } from "react";
 import clsx from "clsx";
 import type * as Md from "mdast";
 import type {} from "mdast-util-math";
 import { normalizeUri } from "micromark-util-sanitize-uri";
 import type { CodeToolbarLabels } from "../CodeToolbar.tsx";
+import type { CodexFileCitationNode } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
+import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
 import { parseFileLink } from "./file-link.ts";
 import { linkContextMenuProps } from "./link-context-menu.ts";
 import { freshImageUrl, nextImageLoad } from "./image-load.ts";
@@ -38,6 +40,7 @@ import { ResponseAnnotationLabel } from "../ResponseAnnotation.tsx";
 import type { ResponseAnnotationLabels, ResponseAnnotationView } from "../ResponseAnnotation.tsx";
 import { ImageLightbox } from "../ImageLightbox.tsx";
 import { ImagePreview } from "../ImagePreview.tsx";
+import { IconLoadingOutlineRegular } from "../icons/index.tsx";
 import type { PositionedBlock } from "./incremental.ts";
 import css from "./MarkdownText.module.css";
 
@@ -63,6 +66,8 @@ export interface MarkdownCodeLabels {
 export interface MarkdownLabels {
   code: MarkdownCodeLabels;
   footnotes: string;
+  /** Localized diagram chrome; older consumers may use the English defaults. */
+  mermaid?: MermaidLabels | undefined;
 }
 
 function remoteImageUrl(url: string): string | undefined {
@@ -99,19 +104,17 @@ function vocabularyImageUrl(url: string): string | undefined {
  * caller.
  * @param url - The authored markdown destination.
  * @param pathImages - Rewriting vocabulary, when the render pass has one.
- * @param load - The mounted image's load tag for rewritten URLs.
- * @returns The displayable image URL, or undefined.
+ * @returns The displayable image URL and whether it supports cache-busted error retries, or undefined.
  */
 function imageSource(
   url: string,
   pathImages: MarkdownPathImages | undefined,
-  load: number,
-): string | undefined {
+): { readonly src: string; readonly cacheBustable: boolean } | undefined {
   const remote = remoteImageUrl(sanitizeMarkdownUrl(normalizeUri(url)));
-  if (remote !== undefined) return remote;
+  if (remote !== undefined) return { src: remote, cacheBustable: false };
   const rewritten = pathImages?.resolve(url);
   const allowed = rewritten === undefined ? undefined : vocabularyImageUrl(rewritten);
-  return allowed === undefined ? undefined : freshImageUrl(allowed, load);
+  return allowed === undefined ? undefined : { src: allowed, cacheBustable: true };
 }
 
 /** Link/image reference targets collected from a document (first definition per identifier wins, as in CommonMark). */
@@ -166,7 +169,8 @@ export interface MarkdownPathImages {
    * @param value - The destination exactly as the markdown author wrote it.
    * @returns A displayable absolute URL, or undefined when the destination
    * names no displayable image — it then stays inert alt text. Non-data/blob
-   * URLs receive a per-mount `load` query parameter.
+   * URLs keep their stable URL on mount and append a `load` query parameter
+   * only when retrying after a load error.
    */
   resolve(value: string): string | undefined;
 }
@@ -206,6 +210,11 @@ export interface MarkdownRenderContext {
    * code into the annotation's inline label; absent leaves the token as code.
    */
   readonly responseAnnotations?: MarkdownResponseAnnotations | undefined;
+  /**
+   * Harness file citations: turns `:codex-file-citation{path="..."}` into an
+   * opener for the cited path; absent leaves the marker as its raw text.
+   */
+  readonly fileCitations?: MarkdownFileMentions | undefined;
   /** Local-path image vocabulary; absent wherever no rewriting owner exists. */
   readonly pathImages: MarkdownPathImages | undefined;
   /** Inside an anchor's children: interactive mentions must not nest there. */
@@ -475,6 +484,33 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
         </span>
       );
     }
+    case "codexFileCitation": {
+      // Desktop opens a cited file through the owner's vocabulary, exactly like
+      // an inline-code file mention; inside an anchor the marker stays text.
+      const citation =
+        context.inLink === true || node.path.trim() === ""
+          ? undefined
+          : context.fileCitations?.resolve(node.path);
+      if (citation !== undefined) {
+        return (
+          <code key={key}>
+            <button
+              type="button"
+              className={css.fileMention}
+              title={citation.title}
+              aria-label={citation.label}
+              onClick={citation.open}
+            >
+              <LinkIconMedium kind={classifyLinkPath(node.path)} className={css.linkIcon} />
+              {node.path}
+            </button>
+          </code>
+        );
+      }
+      // Without an opener vocabulary the marker keeps its raw spelling, so no
+      // citation information is lost (matching the file-mention fallback).
+      return <Fragment key={key}>{fileCitationMarker(node)}</Fragment>;
+    }
     case "html":
       // No HTML parser enters the pipeline: raw HTML stays literal text.
       return node.value;
@@ -520,6 +556,36 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
   }
 }
 
+function MarkdownCodeBlock({
+  foldKey,
+  code,
+  lang,
+  streaming,
+  labels,
+}: {
+  readonly foldKey: string;
+  readonly code: string;
+  readonly lang: string | undefined;
+  readonly streaming: boolean;
+  readonly labels: MarkdownCodeLabels;
+}): ReactNode {
+  const { collapsibleCodeBlocks, expandCodeLabel, collapseCodeLabel } = useMarkdownDelegate();
+  return (
+    <CodeBlock
+      foldKey={foldKey}
+      code={code}
+      lang={lang}
+      streaming={streaming}
+      collapsible={collapsibleCodeBlocks}
+      expandCodeLabel={expandCodeLabel}
+      collapseCodeLabel={collapseCodeLabel}
+      copyLabel={labels.copyLabel}
+      copiedLabel={labels.copiedLabel}
+      toolbarLabels={labels.toolbarLabels}
+    />
+  );
+}
+
 function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): ReactNode {
   const language = node.lang ?? undefined;
   if (node.value === "") {
@@ -538,9 +604,10 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
     // its text extraction saw the code block's trailing newline.
     return <Fragment key={key}>{renderTexToReact(`${node.value}\n`, true)}</Fragment>;
   }
-  return (
-    <CodeBlock
+  const source = (
+    <MarkdownCodeBlock
       key={key}
+      foldKey={String(key)}
       // The replaced hast pipeline appended one synthetic newline that
       // CodeBlock's display trim removes; feeding the bare value would make
       // that trim eat a REAL trailing blank line inside the fence instead.
@@ -552,10 +619,15 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
       // has no content yet and took the empty-fence arm above, so `lang`
       // here is final: it can never re-resolve to a different grammar.
       streaming={context.streaming}
-      copyLabel={context.labels.code.copyLabel}
-      copiedLabel={context.labels.code.copiedLabel}
-      toolbarLabels={context.labels.code.toolbarLabels}
+      labels={context.labels.code}
     />
+  );
+  return !context.streaming && lang?.toLowerCase() === "mermaid" ? (
+    <MermaidBlock key={key} code={node.value} labels={context.labels.mermaid}>
+      {source}
+    </MermaidBlock>
+  ) : (
+    source
   );
 }
 
@@ -733,12 +805,10 @@ function MarkdownFileLink({
   readonly children: ReactNode[];
 }): ReactNode {
   const { openFile, onLinkContextMenu, fileImages } = useMarkdownDelegate();
-  const [load] = useState(nextImageLoad);
   if (openFile === undefined) return <>{children}</>;
   // Pure-image anchors already contain their preview and keep one navigation target.
   const preview = glyph && classifyLinkPath(file.path) === "image" ? fileImages : undefined;
-  const resolved = preview?.resolve(file.path);
-  const src = resolved === undefined ? undefined : freshImageUrl(resolved, load);
+  const src = preview?.resolve(file.path);
   const anchor = (
     <button
       type="button"
@@ -774,6 +844,16 @@ function MarkdownFileLink({
       }
     />
   );
+}
+
+/** Rebuild the raw marker of an unresolvable file citation, preserving the data. */
+function fileCitationMarker(node: CodexFileCitationNode): string {
+  const path = node.path.replaceAll('"', '\\"');
+  const attributes =
+    node.purpose === undefined
+      ? `path="${path}"`
+      : `path="${path}" purpose="${node.purpose.replaceAll('"', '\\"')}"`;
+  return `:codex-file-citation{${attributes}}`;
 }
 
 /**
@@ -826,18 +906,18 @@ function MarkdownImage({
   standalone: boolean;
 }): ReactNode {
   const { fileImages } = useMarkdownDelegate();
-  const [load] = useState(nextImageLoad);
   const file = streaming ? undefined : parseFileLink(destination);
   const resolved = file === undefined ? undefined : fileImages?.resolve(file.path);
-  const src =
+  const source =
     resolved === undefined
-      ? imageSource(destination, pathImages, load)
-      : freshImageUrl(resolved, load);
-  if (src === undefined) return <span className={css.imageAlt}>{alt}</span>;
+      ? imageSource(destination, pathImages)
+      : { src: resolved, cacheBustable: true };
+  if (source === undefined) return <span className={css.imageAlt}>{alt}</span>;
   return (
     <LoadedMarkdownImage
-      key={src}
-      src={src}
+      key={source.src}
+      src={source.src}
+      cacheBustable={source.cacheBustable}
       alt={alt}
       destination={destination}
       preview={inLink ? undefined : fileImages}
@@ -848,57 +928,132 @@ function MarkdownImage({
 
 function LoadedMarkdownImage({
   src,
+  cacheBustable,
   alt,
   destination,
   preview,
   standalone,
 }: {
   src: string;
+  cacheBustable: boolean;
   alt: string;
   destination: string;
   preview: ReturnType<typeof useMarkdownDelegate>["fileImages"];
   standalone: boolean;
 }): ReactNode {
-  const [failed, setFailed] = useState(false);
+  const [status, setStatus] = useState<"loading" | "ready" | "revealed" | "failed">("loading");
+  const [retryLoad, setRetryLoad] = useState<number | undefined>(undefined);
   const [open, setOpen] = useState(false);
+  const effectiveSrc =
+    cacheBustable && retryLoad !== undefined ? freshImageUrl(src, retryLoad) : src;
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const srcRef = useRef(effectiveSrc);
+  srcRef.current = effectiveSrc;
+  const attachImgRef = useCallback((node: HTMLImageElement | null) => {
+    const prev = imgRef.current;
+    imgRef.current = node;
+    if (prev !== null && prev !== node) {
+      prev.removeAttribute("src");
+    }
+    if (node !== null && !node.hasAttribute("src")) {
+      node.src = srcRef.current;
+    }
+  }, []);
   const close = useCallback(() => {
     setOpen(false);
   }, []);
-  if (failed)
+  useLayoutEffect(() => {
+    const el = imgRef.current;
+    if (el !== null && el.complete && el.naturalWidth > 0) {
+      setStatus("ready");
+    }
+  }, [effectiveSrc]);
+  if (status === "failed")
     return (
       <span className={css.imageAlt}>
         {preview === undefined ? "" : `${preview.labels.failed} · `}
         {alt || destination}
       </span>
     );
+  const loading = status === "loading";
+  const framed = preview !== undefined || standalone;
   const img = (
     <img
-      className={css.image}
-      src={src}
+      ref={attachImgRef}
+      className={clsx(
+        css.image,
+        framed && loading && css.imageLoading,
+        status === "revealed" && css.imageReveal,
+      )}
+      src={effectiveSrc}
       alt={alt}
-      onError={() => {
-        setFailed(true);
+      onLoad={(event) => {
+        if (imgRef.current !== event.currentTarget) return;
+        setStatus((current) => (current === "loading" ? "revealed" : current));
+      }}
+      onError={(event) => {
+        if (imgRef.current !== event.currentTarget) return;
+        if (cacheBustable && retryLoad === undefined) {
+          const load = nextImageLoad();
+          if (freshImageUrl(src, load) !== effectiveSrc) {
+            setRetryLoad(load);
+            return;
+          }
+        }
+        setStatus("failed");
       }}
       loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
     />
   );
-  if (preview === undefined) return img;
+  const placeholder =
+    framed && loading ? (
+      <span className={css.imagePlaceholder} role="status" aria-live="polite">
+        <IconLoadingOutlineRegular size={16} className={css.imageSpinner} />
+        {preview !== undefined && <span>{preview.labels.loading}</span>}
+      </span>
+    ) : null;
+  if (preview === undefined) {
+    if (!standalone) return img;
+    return (
+      <span
+        className={clsx(css.imageFrame, loading && css.imageFrameLoading)}
+        aria-busy={loading || undefined}
+      >
+        {placeholder}
+        {img}
+      </span>
+    );
+  }
   return (
     <>
       <button
         type="button"
-        className={clsx(css.imageButton, standalone && css.imageButtonStandalone)}
-        title={preview.labels.open}
-        aria-label={alt ? `${preview.labels.open}: ${alt}` : preview.labels.open}
+        className={clsx(
+          css.imageButton,
+          standalone && css.imageButtonStandalone,
+          loading && css.imageButtonLoading,
+        )}
+        title={loading ? preview.labels.loading : preview.labels.open}
+        aria-label={
+          loading
+            ? preview.labels.loading
+            : alt
+              ? `${preview.labels.open}: ${alt}`
+              : preview.labels.open
+        }
+        aria-busy={loading || undefined}
         onClick={() => {
-          setOpen(true);
+          if (!loading) setOpen(true);
         }}
       >
+        {placeholder}
         {img}
       </button>
-      {open && <ImageLightbox src={src} alt={alt} labels={preview.labels} onClose={close} />}
+      {open && (
+        <ImageLightbox src={effectiveSrc} alt={alt} labels={preview.labels} onClose={close} />
+      )}
     </>
   );
 }

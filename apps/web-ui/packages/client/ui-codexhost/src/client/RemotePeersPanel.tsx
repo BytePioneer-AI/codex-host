@@ -18,6 +18,7 @@ import {
   REMOTE_PEER_COLORS,
   resolveRemotePeerColor,
   type RemotePeerColor,
+  type RemotePeerPairingReport,
   type RemotePeerState,
   type RemotePeerSummary,
 } from "@codexhost/shared-contracts";
@@ -29,7 +30,13 @@ import {
   REMOTE_PEERS_UPDATED_EVENT,
   type RemotePeersUpdatedDetail,
 } from "./remote-peers-events.ts";
-import { UnlockIcon } from "./RemoteHostIcon.tsx";
+import {
+  BidirectionalIcon,
+  hostPlatformLabel,
+  normalizeHostPlatform,
+  PlatformOsIcon,
+  UnlockIcon,
+} from "./RemoteHostIcon.tsx";
 import {
   AddPeerModal,
   EditPeerModal,
@@ -38,21 +45,28 @@ import {
   errorMessageOf as messageOf,
   type RemotePeersTranslate as Translate,
 } from "./RemotePeerModals.tsx";
+import { PairingReportBanner, SyncMeshModal } from "./RemotePeerPairing.tsx";
+import { RemotePeersTopology, topologyEdgeKey } from "./RemotePeersTopology.tsx";
 import css from "./RemotePeersPanel.module.css";
+
+interface CachedPeerList {
+  peers: RemotePeerSummary[];
+  localPlatform?: string;
+}
 
 type ListView =
   | { kind: "loading" }
-  | { kind: "ready"; peers: RemotePeerSummary[] }
+  | { kind: "ready"; peers: RemotePeerSummary[]; localPlatform?: string }
   | { kind: "failed"; message: string };
 
 type LoadMode = "initial" | "background" | "silent";
 
 // Distinguish "never fetched" (`undefined`) from "fetched and empty" (`[]`).
-let cachedPeers: RemotePeerSummary[] | undefined;
-let inFlightPeers: Promise<RemotePeerSummary[]> | undefined;
+let cachedList: CachedPeerList | undefined;
+let inFlightPeers: Promise<CachedPeerList> | undefined;
 let cacheGeneration = 0;
 
-function fetchRemotePeers(force = false): Promise<RemotePeerSummary[]> {
+function fetchRemotePeers(force = false): Promise<CachedPeerList> {
   if (!force && inFlightPeers !== undefined) return inFlightPeers;
   if (force) {
     cacheGeneration += 1;
@@ -61,10 +75,14 @@ function fetchRemotePeers(force = false): Promise<RemotePeerSummary[]> {
   const request = remotePeersApi
     .list()
     .then((result) => {
+      const next: CachedPeerList = {
+        peers: result.peers,
+        ...(result.localPlatform ? { localPlatform: result.localPlatform } : {}),
+      };
       if (generation === cacheGeneration) {
-        cachedPeers = result.peers;
+        cachedList = next;
       }
-      return result.peers;
+      return next;
     })
     .finally(() => {
       if (inFlightPeers === request) {
@@ -78,8 +96,8 @@ function fetchRemotePeers(force = false): Promise<RemotePeerSummary[]> {
 function updateCachedPeers(updater: (peers: RemotePeerSummary[]) => RemotePeerSummary[]): void {
   cacheGeneration += 1;
   inFlightPeers = undefined;
-  if (cachedPeers !== undefined) {
-    cachedPeers = updater(cachedPeers);
+  if (cachedList !== undefined) {
+    cachedList = { ...cachedList, peers: updater(cachedList.peers) };
   }
 }
 
@@ -89,7 +107,7 @@ export function prefetchRemotePeers(): void {
 
 export function clearRemotePeersCache(): void {
   cacheGeneration += 1;
-  cachedPeers = undefined;
+  cachedList = undefined;
   inFlightPeers = undefined;
 }
 
@@ -113,23 +131,70 @@ function formatOriginDisplay(origin: string): string {
   }
 }
 
-export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
+export function RemotePeersPanel({
+  t,
+  onOpenShareTab,
+}: {
+  t: Translate;
+  onOpenShareTab?: () => void;
+}): ReactNode {
   const [view, setView] = useState<ListView>(() =>
-    cachedPeers !== undefined ? { kind: "ready", peers: cachedPeers } : { kind: "loading" },
+    cachedList !== undefined
+      ? {
+          kind: "ready",
+          peers: cachedList.peers,
+          ...(cachedList.localPlatform ? { localPlatform: cachedList.localPlatform } : {}),
+        }
+      : { kind: "loading" },
   );
   const [refreshing, setRefreshing] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const [syncMeshOpen, setSyncMeshOpen] = useState(false);
   const [openMenuPeerId, setOpenMenuPeerId] = useState<string | null>(null);
 
   const [reconnectingIds, setReconnectingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [pairingIds, setPairingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [editingPeer, setEditingPeer] = useState<RemotePeerSummary | null>(null);
   const [removingPeer, setRemovingPeer] = useState<RemotePeerSummary | null>(null);
   const [removeBusy, setRemoveBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pairingReport, setPairingReport] = useState<RemotePeerPairingReport | null>(null);
+  const [recentEdgeKeys, setRecentEdgeKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [recentPeerIds, setRecentPeerIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selfEventSource] = useState(() => Symbol("remote-peers-panel"));
   const loadSeqRef = useRef(0);
+  const recentEdgeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const recentPeerTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const openShareTab = onOpenShareTab ?? (() => undefined);
+
+  const highlightPairingChanges = useCallback((report: RemotePeerPairingReport): void => {
+    const edges = new Set<string>();
+    const peerIds = new Set<string>();
+    for (const step of report.results) {
+      if (step.status !== "added" && step.status !== "updated") continue;
+      edges.add(topologyEdgeKey(step.targetPeerId, step.introducedHost));
+      peerIds.add(step.targetPeerId);
+    }
+    if (edges.size > 0) {
+      clearTimeout(recentEdgeTimerRef.current);
+      setRecentEdgeKeys(edges);
+      recentEdgeTimerRef.current = setTimeout(() => setRecentEdgeKeys(new Set()), 3_500);
+    }
+    if (peerIds.size > 0) {
+      clearTimeout(recentPeerTimerRef.current);
+      setRecentPeerIds(peerIds);
+      recentPeerTimerRef.current = setTimeout(() => setRecentPeerIds(new Set()), 1_500);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(recentEdgeTimerRef.current);
+      clearTimeout(recentPeerTimerRef.current);
+    };
+  }, []);
 
   const loadPeers = useCallback(
     async (mode: LoadMode = "initial", force = false): Promise<void> => {
@@ -137,9 +202,13 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
       const showSpinner = mode === "background";
       if (showSpinner) setRefreshing(true);
       try {
-        const peers = await fetchRemotePeers(force);
+        const result = await fetchRemotePeers(force);
         if (seq !== loadSeqRef.current) return;
-        setView({ kind: "ready", peers });
+        setView({
+          kind: "ready",
+          peers: result.peers,
+          ...(result.localPlatform ? { localPlatform: result.localPlatform } : {}),
+        });
       } catch (cause) {
         if (seq !== loadSeqRef.current) return;
         if (mode === "initial") {
@@ -153,8 +222,12 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
   );
 
   useEffect(() => {
-    if (cachedPeers !== undefined) {
-      setView({ kind: "ready", peers: cachedPeers });
+    if (cachedList !== undefined) {
+      setView({
+        kind: "ready",
+        peers: cachedList.peers,
+        ...(cachedList.localPlatform ? { localPlatform: cachedList.localPlatform } : {}),
+      });
       void loadPeers("silent");
     } else {
       void loadPeers("initial");
@@ -227,9 +300,7 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
       peers.map((item) => (item.peerId === peer.peerId ? optimistic : item));
     updateCachedPeers(replaceOptimistic);
     setView((current) =>
-      current.kind === "ready"
-        ? { kind: "ready", peers: replaceOptimistic(current.peers) }
-        : current,
+      current.kind === "ready" ? { ...current, peers: replaceOptimistic(current.peers) } : current,
     );
     try {
       const { peer: updated } = await remotePeersApi.update({
@@ -240,7 +311,7 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
         peers.map((item) => (item.peerId === updated.peerId ? updated : item));
       updateCachedPeers(replacePeer);
       setView((current) =>
-        current.kind === "ready" ? { kind: "ready", peers: replacePeer(current.peers) } : current,
+        current.kind === "ready" ? { ...current, peers: replacePeer(current.peers) } : current,
       );
       dispatchRemotePeersUpdated({ source: selfEventSource });
     } catch (cause) {
@@ -248,7 +319,7 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
         peers.map((item) => (item.peerId === peer.peerId ? peer : item));
       updateCachedPeers(revertPeer);
       setView((current) =>
-        current.kind === "ready" ? { kind: "ready", peers: revertPeer(current.peers) } : current,
+        current.kind === "ready" ? { ...current, peers: revertPeer(current.peers) } : current,
       );
       setActionError(t("remotePeers.actionFailed", { message: messageOf(cause) }));
     }
@@ -266,7 +337,7 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
         peers.map((item) => (item.peerId === updated.peerId ? updated : item));
       updateCachedPeers(replacePeer);
       setView((current) =>
-        current.kind === "ready" ? { kind: "ready", peers: replacePeer(current.peers) } : current,
+        current.kind === "ready" ? { ...current, peers: replacePeer(current.peers) } : current,
       );
       dispatchRemotePeersUpdated({ source: selfEventSource });
     } catch (cause) {
@@ -289,13 +360,39 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
         peers.map((item) => (item.peerId === updated.peerId ? updated : item));
       updateCachedPeers(replacePeer);
       setView((current) =>
-        current.kind === "ready" ? { kind: "ready", peers: replacePeer(current.peers) } : current,
+        current.kind === "ready" ? { ...current, peers: replacePeer(current.peers) } : current,
       );
       dispatchRemotePeersUpdated({ source: selfEventSource });
     } catch (cause) {
       setActionError(t("remotePeers.actionFailed", { message: messageOf(cause) }));
     } finally {
       setReconnectingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(peer.peerId);
+        return next;
+      });
+    }
+  };
+
+  const handlePairBack = async (peer: RemotePeerSummary): Promise<void> => {
+    setActionError(null);
+    setPairingIds((prev) => new Set(prev).add(peer.peerId));
+    try {
+      const report = await remotePeersApi.syncMesh({
+        peerIds: [peer.peerId],
+        includeSelf: true,
+        includeMesh: false,
+      });
+      if (report.results.length > 0) {
+        setPairingReport(report);
+        highlightPairingChanges(report);
+      }
+      await loadPeers("background", true);
+      dispatchRemotePeersUpdated({ source: selfEventSource });
+    } catch (cause) {
+      setActionError(t("remotePeers.actionFailed", { message: messageOf(cause) }));
+    } finally {
+      setPairingIds((prev) => {
         const next = new Set(prev);
         next.delete(peer.peerId);
         return next;
@@ -314,7 +411,7 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
         peers.filter((item) => item.peerId !== removedPeerId);
       updateCachedPeers(filterRemoved);
       setView((current) =>
-        current.kind === "ready" ? { kind: "ready", peers: filterRemoved(current.peers) } : current,
+        current.kind === "ready" ? { ...current, peers: filterRemoved(current.peers) } : current,
       );
       setRemovingPeer(null);
       dispatchRemotePeersUpdated({ source: selfEventSource });
@@ -324,6 +421,8 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
       setRemoveBusy(false);
     }
   };
+
+  const hasEnabledPeers = view.kind === "ready" && view.peers.some((peer) => peer.enabled);
 
   return (
     <div className={css.panel} data-remote-peers-panel>
@@ -350,6 +449,16 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
               )}
             </button>
           </Tooltip>
+          {hasEnabledPeers && (
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<BidirectionalIcon size={14} />}
+              onClick={() => setSyncMeshOpen(true)}
+            >
+              {t("remotePeers.syncMesh.button")}
+            </Button>
+          )}
           <Button
             variant="primary"
             size="sm"
@@ -365,6 +474,14 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
         <p className={css.error} role="alert">
           {actionError}
         </p>
+      )}
+
+      {pairingReport !== null && (
+        <PairingReportBanner
+          report={pairingReport}
+          onDismiss={() => setPairingReport(null)}
+          t={t}
+        />
       )}
 
       {view.kind === "loading" ? (
@@ -399,8 +516,11 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
         <section className={css.surface} aria-label={t("remotePeers.listTitle")}>
           {view.peers.map((peer) => {
             const reconnecting = reconnectingIds.has(peer.peerId);
+            const pairingBack = pairingIds.has(peer.peerId);
             const toggling = togglingIds.has(peer.peerId);
             const connected = peer.enabled && peer.state === "connected";
+            const canQuickPairBack =
+              connected && peer.supportsPeerPairing !== false && peer.pairedBack !== true;
             const menuOpen = openMenuPeerId === peer.peerId;
             const toggleLabel = t(
               peer.enabled ? "remotePeers.action.disable" : "remotePeers.action.enable",
@@ -421,6 +541,8 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
               .join(" · ");
 
             const peerColor = resolveRemotePeerColor(peer.hostId, peer.color);
+            const peerOsKind = normalizeHostPlatform(peer.platform);
+            const peerOsLabel = hostPlatformLabel(peer.platform);
             const dotDescription = `${t(PEER_COLOR_LABEL[peerColor])} · ${t(STATE_LABEL[peer.state])}`;
 
             return (
@@ -429,6 +551,7 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
                 className={css.peerRow}
                 data-peer-id={peer.peerId}
                 data-peer-state={peer.state}
+                data-recent={recentPeerIds.has(peer.peerId) || undefined}
               >
                 <div className={css.peerMain}>
                   <div className={css.peerIdentity}>
@@ -442,9 +565,35 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
                         title={dotDescription}
                       />
                       <span className={css.peerName}>{peer.name}</span>
+                      {peerOsKind !== "unknown" && peerOsLabel !== undefined && (
+                        <span
+                          className={css.peerOsIcon}
+                          data-os={peerOsKind}
+                          role="img"
+                          aria-label={peerOsLabel}
+                          title={peerOsLabel}
+                        >
+                          <PlatformOsIcon
+                            platform={peer.platform}
+                            size={peerOsKind === "win32" ? 11 : 12}
+                          />
+                        </span>
+                      )}
                       <span className={css.transportWord}>
                         {t(TRANSPORT_LABEL[peer.transportKind])}
                       </span>
+                      {connected && peer.pairedBack === true && (
+                        <Tooltip
+                          label={t("remotePeers.pairedBack.tooltip")}
+                          side="top"
+                          delayMs={250}
+                        >
+                          <span className={css.pairedBadge} data-paired-back="true">
+                            <BidirectionalIcon size={11} />
+                            <span>{t("remotePeers.pairedBack.badge")}</span>
+                          </span>
+                        </Tooltip>
+                      )}
                       {!connected && (
                         <span className={css.stateText} data-state={peer.state}>
                           {t(STATE_LABEL[peer.state])}
@@ -517,6 +666,30 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
                       >
                         {t("remotePeers.action.addWorkspace")}
                       </MenuItemButton>
+                      {canQuickPairBack && (
+                        <MenuItemButton
+                          icon={
+                            pairingBack ? (
+                              <span className={css.spinner}>
+                                <IconLoadingOutlineRegular size={14} />
+                              </span>
+                            ) : (
+                              <BidirectionalIcon size={14} />
+                            )
+                          }
+                          disabled={pairingBack || toggling}
+                          onSelect={() => {
+                            setOpenMenuPeerId(null);
+                            void handlePairBack(peer);
+                          }}
+                        >
+                          {t(
+                            pairingBack
+                              ? "remotePeers.action.pairingBack"
+                              : "remotePeers.action.pairBack",
+                          )}
+                        </MenuItemButton>
+                      )}
                       <MenuItemButton
                         icon={
                           reconnecting ? (
@@ -584,6 +757,15 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
         </section>
       )}
 
+      {view.kind === "ready" && hasEnabledPeers && (
+        <RemotePeersTopology
+          peers={view.peers}
+          {...(view.localPlatform ? { localPlatform: view.localPlatform } : {})}
+          recentEdgeKeys={recentEdgeKeys}
+          t={t}
+        />
+      )}
+
       {addOpen && (
         <AddPeerModal
           suggestedColor={
@@ -593,9 +775,31 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
                 ) ?? REMOTE_PEER_COLORS[0])
               : REMOTE_PEER_COLORS[0]
           }
+          existingPeers={view.kind === "ready" ? view.peers : []}
           t={t}
           onClose={() => setAddOpen(false)}
-          onAdded={() => loadPeers("background", true)}
+          onOpenShareTab={openShareTab}
+          onAdded={async (pairing) => {
+            if (pairing !== undefined && pairing.results.length > 0) {
+              setPairingReport(pairing);
+              highlightPairingChanges(pairing);
+            }
+            await loadPeers("background", true);
+          }}
+        />
+      )}
+
+      {syncMeshOpen && view.kind === "ready" && (
+        <SyncMeshModal
+          peers={view.peers}
+          t={t}
+          onClose={() => setSyncMeshOpen(false)}
+          onOpenShareTab={openShareTab}
+          onSynced={async (report) => {
+            highlightPairingChanges(report);
+            await loadPeers("background", true);
+            dispatchRemotePeersUpdated({ source: selfEventSource });
+          }}
         />
       )}
 
@@ -611,7 +815,7 @@ export function RemotePeersPanel({ t }: { t: Translate }): ReactNode {
             updateCachedPeers(replacePeer);
             setView((current) =>
               current.kind === "ready"
-                ? { kind: "ready", peers: replacePeer(current.peers) }
+                ? { ...current, peers: replacePeer(current.peers) }
                 : current,
             );
             setEditingPeer(null);

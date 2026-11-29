@@ -1,13 +1,16 @@
 import {
+  compareExtensionVersions,
   resolveLocalizedExtensionText,
   type DesktopExtensionSettingField,
   type HostExtensionCatalogEntry,
+  type HostExtensionChangelogEntry,
   type HostExtensionListItem,
   type HostExtensionSettings,
   type JsonObject,
   type JsonValue,
 } from "@codexhost/shared-contracts";
 import { createExtensionPlatformBadgeElement } from "./desktop-extensions-card.js";
+import type { DesktopCatalogIconLoader } from "./desktop-extensions-catalog-icons.js";
 import { renderSafeMarkdown } from "./desktop-extensions-markdown.js";
 import {
   blockedToggleReason,
@@ -79,6 +82,15 @@ export interface DesktopExtensionDetailSettingsClient {
   ): Promise<HostExtensionSettings>;
 }
 
+export interface DesktopExtensionDetailAssetClient {
+  readAsset(input: {
+    id: string;
+    activationId?: string | undefined;
+    digest?: string | undefined;
+    path: string;
+  }): Promise<{ mimeType: string; base64: string; digest: string }>;
+}
+
 function fieldDefaultValue(field: DesktopExtensionSettingField): JsonValue {
   if (field.default !== undefined) return field.default;
   switch (field.type) {
@@ -141,6 +153,8 @@ export function createDesktopExtensionDetailModal(options: {
   readonly signal: AbortSignal;
   readonly messages: RendererSettingsMessages;
   readonly settingsClient?: DesktopExtensionDetailSettingsClient | undefined;
+  readonly assetClient?: DesktopExtensionDetailAssetClient | undefined;
+  readonly catalogIconLoader?: DesktopCatalogIconLoader | undefined;
   readonly onSettingsSaved?:
     ((extensionId: string, values: JsonObject, revision: number) => void) | undefined;
   readonly onToggle: (item: HostExtensionListItem, enable: boolean) => void;
@@ -156,6 +170,8 @@ export function createDesktopExtensionDetailModal(options: {
     signal,
     messages,
     settingsClient,
+    assetClient,
+    catalogIconLoader,
     onSettingsSaved,
     onToggle,
     onInstall,
@@ -169,11 +185,16 @@ export function createDesktopExtensionDetailModal(options: {
   let dialog: HTMLDialogElement | null = null;
   let openExtensionId: string | null = null;
   let activeScreenshotIndex: number | null = null;
+  let activeTab: "overview" | "changelog" = "overview";
   let renderedIconKey = "";
   let renderedScreenshotsKey = "";
   let renderedDetailsKey = "";
+  let renderedChangelogKey = "";
   let renderedSettingsKey = "";
   let settingsLoadToken = 0;
+  let screenshotsLoadToken = 0;
+  let fetchedScreenshotsKey = "";
+  let fetchedLocalScreenshots: readonly string[] = [];
   let confirmingUninstall = false;
   let currentItem: HostExtensionListItem | undefined;
   let currentCatalogEntry: HostExtensionCatalogEntry | undefined;
@@ -189,6 +210,8 @@ export function createDesktopExtensionDetailModal(options: {
   let modalToggle: HTMLInputElement | null = null;
   let feedbackBar: HTMLDivElement | null = null;
   let attentionBar: HTMLDivElement | null = null;
+  let overviewPanel: HTMLDivElement | null = null;
+  let changelogSection: HTMLElement | null = null;
   let settingsSection: HTMLElement | null = null;
   let descriptionSection: HTMLDivElement | null = null;
   let screenshotsSection: HTMLElement | null = null;
@@ -365,14 +388,12 @@ export function createDesktopExtensionDetailModal(options: {
     syncThumbPressed();
   };
 
-  const renderScreenshots = (
+  const renderScreenshotList = (
     extensionId: string,
-    installed: HostExtensionListItem | undefined,
-    catalogEntry: HostExtensionCatalogEntry | undefined,
+    urls: readonly string[],
     displayName: string,
   ): void => {
     if (!screenshotsSection || !galleryGrid) return;
-    const urls = safeScreenshotUrls(installed, catalogEntry);
     currentScreenshots = urls;
     currentDisplayName = displayName;
     if (urls.length === 0) {
@@ -427,6 +448,67 @@ export function createDesktopExtensionDetailModal(options: {
     }
     galleryGrid.replaceChildren(...thumbs);
     if (activeScreenshotIndex !== null) syncLightbox();
+  };
+
+  const renderScreenshots = (
+    extensionId: string,
+    installed: HostExtensionListItem | undefined,
+    catalogEntry: HostExtensionCatalogEntry | undefined,
+    displayName: string,
+  ): void => {
+    if (!screenshotsSection || !galleryGrid) return;
+    const inlineLocal =
+      installed?.state === "valid" && (installed.screenshotDataUrls?.length ?? 0) > 0;
+    const manifestPaths =
+      installed?.state === "valid" ? (installed.manifest.screenshots ?? []) : [];
+    const fetchKey =
+      !inlineLocal && manifestPaths.length > 0 && installed?.state === "valid"
+        ? `${installed.id}\0${installed.activationId}\0${installed.digest}\0${manifestPaths.join("\0")}`
+        : "";
+
+    if (fetchKey && fetchedScreenshotsKey === fetchKey && fetchedLocalScreenshots.length > 0) {
+      renderScreenshotList(extensionId, fetchedLocalScreenshots, displayName);
+      return;
+    }
+
+    renderScreenshotList(extensionId, safeScreenshotUrls(installed, catalogEntry), displayName);
+
+    if (
+      fetchKey &&
+      assetClient &&
+      installed?.state === "valid" &&
+      fetchedScreenshotsKey !== fetchKey
+    ) {
+      fetchedScreenshotsKey = fetchKey;
+      fetchedLocalScreenshots = [];
+      const token = ++screenshotsLoadToken;
+      void Promise.all(
+        manifestPaths.map((assetPath) =>
+          assetClient
+            .readAsset({
+              id: installed.id,
+              activationId: installed.activationId,
+              digest: installed.digest,
+              path: assetPath,
+            })
+            .then(({ mimeType, base64 }) =>
+              /^image\/(?:png|jpeg|webp)$/u.test(mimeType)
+                ? `data:${mimeType};base64,${base64}`
+                : null,
+            )
+            .catch(() => null),
+        ),
+      ).then((loaded) => {
+        if (token !== screenshotsLoadToken || signal.aborted || openExtensionId !== extensionId) {
+          return;
+        }
+        const validUrls = loaded.filter((value): value is string => value !== null);
+        if (validUrls.length > 0) {
+          fetchedLocalScreenshots = validUrls;
+          renderScreenshotList(extensionId, validUrls, displayName);
+        }
+      });
+    }
   };
 
   const renderInlineSettings = (
@@ -776,6 +858,25 @@ export function createDesktopExtensionDetailModal(options: {
     );
   };
 
+  const formatReleaseDate = (publishedAt: string | undefined): string | null => {
+    if (!publishedAt) return null;
+    const parsed = Date.parse(publishedAt);
+    if (!Number.isFinite(parsed)) return null;
+    return new Date(parsed).toISOString().slice(0, 10);
+  };
+
+  const resolveReleaseState = (
+    entry: HostExtensionChangelogEntry,
+    installedVersion: string | undefined,
+  ): "new" | "current" | "older" => {
+    if (!installedVersion) return "older";
+    const cmp = compareExtensionVersions(entry.version, installedVersion);
+    if (cmp > 0) return "new";
+    if (cmp < 0) return "older";
+    const normalize = (value: string) => value.trim().replace(/^v/iu, "").toLowerCase();
+    return normalize(entry.version) === normalize(installedVersion) ? "current" : "older";
+  };
+
   const renderActions = (
     extensionId: string,
     displayName: string,
@@ -964,8 +1065,71 @@ export function createDesktopExtensionDetailModal(options: {
       }
     }
 
-    actionBar.hidden = nodes.length === 0;
-    actionBar.replaceChildren(...nodes);
+    const changelog = catalogEntry?.changelog ?? [];
+    const hasChangelog = changelog.length > 0;
+    const effectiveTab: "overview" | "changelog" = hasChangelog ? activeTab : "overview";
+    const barChildren: HTMLElement[] = [];
+    if (nodes.length > 0) {
+      const actionGroup = createEl(
+        document,
+        "div",
+        "settings-extensions-detail-modal__action-group",
+      );
+      actionGroup.append(...nodes);
+      barChildren.push(actionGroup);
+    }
+    if (hasChangelog) {
+      const tabList = createEl(document, "div", "settings-extensions-detail-modal__view-tabs");
+      tabList.setAttribute("role", "tablist");
+      tabList.setAttribute("aria-label", copy.detailTabsLabel);
+
+      const overviewTab = createEl(
+        document,
+        "button",
+        "settings-extensions-detail-modal__view-tab",
+        copy.detailTabOverview,
+      );
+      overviewTab.type = "button";
+      overviewTab.setAttribute("role", "tab");
+      overviewTab.setAttribute("aria-selected", String(effectiveTab === "overview"));
+      overviewTab.dataset.detailTab = "overview";
+      overviewTab.addEventListener("click", () => {
+        if (activeTab === "overview") return;
+        activeTab = "overview";
+        if (currentState) {
+          renderContent(extensionId, currentItem, currentCatalogEntry, currentState);
+        }
+      });
+
+      const changelogTab = createEl(
+        document,
+        "button",
+        "settings-extensions-detail-modal__view-tab",
+      );
+      changelogTab.type = "button";
+      changelogTab.setAttribute("role", "tab");
+      changelogTab.setAttribute("aria-selected", String(effectiveTab === "changelog"));
+      changelogTab.dataset.detailTab = "changelog";
+      changelogTab.append(createEl(document, "span", "", copy.detailTabChangelog));
+      if (updateAvailable) {
+        const dot = createEl(document, "span", "settings-extensions-detail-modal__view-tab-dot");
+        dot.setAttribute("aria-hidden", "true");
+        changelogTab.append(dot);
+      }
+      changelogTab.addEventListener("click", () => {
+        if (activeTab === "changelog") return;
+        activeTab = "changelog";
+        if (currentState) {
+          renderContent(extensionId, currentItem, currentCatalogEntry, currentState);
+        }
+      });
+
+      tabList.append(overviewTab, changelogTab);
+      barChildren.push(tabList);
+    }
+
+    actionBar.hidden = barChildren.length === 0;
+    actionBar.replaceChildren(...barChildren);
   };
 
   const renderContent = (
@@ -1019,15 +1183,29 @@ export function createDesktopExtensionDetailModal(options: {
     const categories =
       (installed?.state === "valid" ? installed.manifest.categories : undefined) ??
       catalogEntry?.categories;
-    const iconUrl = resolveInstalledExtensionIconUrl(installed, catalogEntry);
+    const localIconUrl = installed?.state === "valid" ? installed.iconDataUrl : undefined;
+    const cachedProxyIcon =
+      !localIconUrl && catalogEntry?.icon && catalogIconLoader
+        ? catalogIconLoader.getCached(catalogEntry)
+        : undefined;
+    const iconUrl = cachedProxyIcon ?? resolveInstalledExtensionIconUrl(installed, catalogEntry);
+    const shouldLoadViaRpc =
+      !localIconUrl &&
+      !cachedProxyIcon &&
+      Boolean(catalogEntry?.icon) &&
+      Boolean(catalogIconLoader?.isAvailable());
     const primaryIconCategory = resolveExtensionIconCategory(categories);
-    const iconKey = `${extensionId}\0${iconUrl ?? ""}\0${primaryIconCategory}`;
+    const iconKey = `${extensionId}\0${iconUrl ?? ""}\0${primaryIconCategory}\0${String(shouldLoadViaRpc)}`;
     if (iconKey !== renderedIconKey) {
       renderedIconKey = iconKey;
       iconSlot.replaceChildren(
         createExtensionIconElement({
           document,
           iconUrl,
+          resolveIconUrl:
+            shouldLoadViaRpc && catalogEntry && catalogIconLoader
+              ? () => catalogIconLoader.load(catalogEntry)
+              : undefined,
           categories,
           size: "detail",
           alt: displayName,
@@ -1053,14 +1231,39 @@ export function createDesktopExtensionDetailModal(options: {
       statusBadge.dataset.tone = statusTone(statusState);
       titleNodes.push(statusBadge);
     }
+    const changelog = catalogEntry?.changelog ?? [];
+    const hasChangelog = changelog.length > 0;
+    const effectiveTab: "overview" | "changelog" = hasChangelog ? activeTab : "overview";
+    if (!hasChangelog && activeTab !== "overview") {
+      activeTab = "overview";
+    }
     if (updateAvailable) {
-      const updateBadge = createEl(
-        document,
-        "span",
-        "settings-extensions-update-chip",
-        copy.updateAvailable,
-      );
-      titleNodes.push(updateBadge);
+      if (hasChangelog) {
+        const updateBadge = createEl(
+          document,
+          "button",
+          "settings-extensions-update-chip settings-extensions-update-chip--interactive",
+          copy.updateAvailable,
+        );
+        updateBadge.type = "button";
+        updateBadge.title = copy.detailTabChangelog;
+        updateBadge.addEventListener("click", () => {
+          if (activeTab === "changelog") return;
+          activeTab = "changelog";
+          if (currentState) {
+            renderContent(extensionId, currentItem, currentCatalogEntry, currentState);
+          }
+        });
+        titleNodes.push(updateBadge);
+      } else {
+        const updateBadge = createEl(
+          document,
+          "span",
+          "settings-extensions-update-chip",
+          copy.updateAvailable,
+        );
+        titleNodes.push(updateBadge);
+      }
     }
     titleRow.replaceChildren(...titleNodes);
 
@@ -1267,19 +1470,99 @@ export function createDesktopExtensionDetailModal(options: {
 
     // Screenshots gallery + interactive large preview.
     renderScreenshots(extensionId, installed, catalogEntry, displayName);
+
+    // Versioned changelog panel (toggled cleanly via overviewPanel vs changelogSection).
+    if (overviewPanel && changelogSection) {
+      const showingChangelog = effectiveTab === "changelog" && hasChangelog;
+      overviewPanel.hidden = showingChangelog;
+      changelogSection.hidden = !showingChangelog;
+      const changelogKey = `${extensionId}\0${installedVersion ?? ""}\0${JSON.stringify(changelog)}`;
+      if (changelogKey !== renderedChangelogKey) {
+        renderedChangelogKey = changelogKey;
+        const cards: HTMLElement[] = [];
+        for (const entry of changelog) {
+          const releaseState = resolveReleaseState(entry, installedVersion);
+          const card = createEl(document, "article", "settings-extensions-changelog__item");
+          card.dataset.releaseState = releaseState;
+
+          const header = createEl(document, "header", "settings-extensions-changelog__header");
+          const meta = createEl(document, "div", "settings-extensions-changelog__meta");
+          meta.append(
+            createEl(
+              document,
+              "span",
+              "settings-extensions-changelog__version",
+              `v${entry.version.replace(/^v/u, "")}`,
+            ),
+          );
+          if (releaseState === "new") {
+            const badge = createEl(
+              document,
+              "span",
+              "settings-extensions-changelog__badge",
+              copy.changelogNewBadge,
+            );
+            badge.dataset.tone = "update";
+            meta.append(badge);
+          } else if (releaseState === "current") {
+            const badge = createEl(
+              document,
+              "span",
+              "settings-extensions-changelog__badge",
+              copy.changelogCurrentBadge,
+            );
+            badge.dataset.tone = "current";
+            meta.append(badge);
+          }
+          const dateLabel = formatReleaseDate(entry.publishedAt);
+          if (dateLabel) {
+            meta.append(
+              createEl(document, "time", "settings-extensions-changelog__date", dateLabel),
+            );
+          }
+          header.append(meta);
+
+          const releaseHref = parseSafeRepositoryUrl(entry.url);
+          if (releaseHref) {
+            const link = createEl(document, "a", "settings-extensions-changelog__link");
+            link.href = releaseHref;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.title = copy.changelogViewRelease;
+            link.append(
+              createEl(document, "span", "", "GitHub"),
+              createRendererSettingsIcon("external-link", 11),
+            );
+            header.append(link);
+          }
+
+          const body = createEl(document, "div", "settings-extensions-detail-modal__description");
+          body.append(...renderSafeMarkdown(document, entry.notes));
+
+          card.append(header, body);
+          cards.push(card);
+        }
+        changelogSection.replaceChildren(...cards);
+      }
+    }
   };
 
   const cleanup = (): void => {
     signal.removeEventListener("abort", cleanup);
     closeLightbox();
     settingsLoadToken += 1;
+    screenshotsLoadToken += 1;
+    fetchedScreenshotsKey = "";
+    fetchedLocalScreenshots = [];
     const previous = dialog;
     dialog = null;
     openExtensionId = null;
     activeScreenshotIndex = null;
+    activeTab = "overview";
     renderedIconKey = "";
     renderedScreenshotsKey = "";
     renderedDetailsKey = "";
+    renderedChangelogKey = "";
     renderedSettingsKey = "";
     confirmingUninstall = false;
     currentItem = undefined;
@@ -1296,6 +1579,8 @@ export function createDesktopExtensionDetailModal(options: {
     modalToggle = null;
     feedbackBar = null;
     attentionBar = null;
+    overviewPanel = null;
+    changelogSection = null;
     settingsSection = null;
     descriptionSection = null;
     screenshotsSection = null;
@@ -1405,13 +1690,15 @@ export function createDesktopExtensionDetailModal(options: {
     galleryGrid = createEl(document, "div", "settings-extensions-detail-modal__gallery");
     screenshotsSection.append(screenshotsHeading, galleryGrid);
 
-    modalBody.append(
-      feedbackBar,
-      attentionBar,
-      settingsSection,
-      descriptionSection,
-      screenshotsSection,
-    );
+    overviewPanel = createEl(document, "div", "settings-extensions-detail-modal__overview-panel");
+    overviewPanel.append(settingsSection, descriptionSection, screenshotsSection);
+
+    changelogSection = createEl(document, "section", "settings-extensions-changelog");
+    changelogSection.setAttribute("role", "tabpanel");
+    changelogSection.setAttribute("aria-label", copy.detailTabChangelog);
+    changelogSection.hidden = true;
+
+    modalBody.append(feedbackBar, attentionBar, overviewPanel, changelogSection);
     surface.append(modalHeader, modalBody);
     modal.append(surface);
 
@@ -1469,9 +1756,11 @@ export function createDesktopExtensionDetailModal(options: {
       if (!installed && !catalogEntry) return;
       if (openExtensionId !== extensionId) {
         closeLightbox();
+        activeTab = "overview";
         renderedIconKey = "";
         renderedScreenshotsKey = "";
         renderedDetailsKey = "";
+        renderedChangelogKey = "";
         renderedSettingsKey = "";
         confirmingUninstall = false;
       }

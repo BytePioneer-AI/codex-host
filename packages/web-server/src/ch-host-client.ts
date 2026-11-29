@@ -53,12 +53,14 @@ export interface ChPinChange {
 }
 
 export interface ChProjectSnapshot {
-  projects: Array<{ id: string; name: string; rootPaths: string[] }>;
+  projects: ClientWorkspaceSnapshot["projects"];
   nativeProjects?: true | undefined;
   assignments: Record<string, string>;
   projectless: string[];
   /** Projects in each native custom section, keyed by official section ID; shared Host only. */
   sectionProjects?: Record<string, string[]> | undefined;
+  /** Projects pinned in Codex Desktop (`pinned-project-ids`), in Desktop order; shared Host only. */
+  pinnedProjects?: string[] | undefined;
 }
 
 const exec = promisify(execFile);
@@ -85,6 +87,7 @@ const METHODS = new Set([
   "codexhost/thread/title/generate",
   "thread/archive",
   "thread/unarchive",
+  "thread/delete",
   "turn/start",
   "turn/interrupt",
   "turn/steer",

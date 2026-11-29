@@ -20,6 +20,7 @@ import {
 import { threadTreeOrderSource, workspaceTreeMembers } from "../src/client/thread-tree-order.ts";
 import {
   archiveCandidates,
+  deleteCandidates,
   isLocalThreadTreeMember,
   runningSubagentsInThreadSubtree,
   runningThreadSubtree,
@@ -64,6 +65,29 @@ const state: SessionRowState = {
   archivedSessionIds: [],
   archivedFilter: "default",
 };
+
+it("shows project history in Recents once its workspace is removed", () => {
+  const list = {
+    ...catalog(row("removed-project-history"), row("remaining-project-history"), row("recent")),
+    workspaceOnlyIds: [id("removed-project-history"), id("remaining-project-history")],
+  };
+  const removed = workspace("removed", "removed-project-history");
+  const remaining = workspace("remaining", "remaining-project-history");
+  const rowsByGroup = (workspaces: WorkspaceView[]) =>
+    deriveGroups(list, workspaces, state, new Map(), {
+      expandedGroups: ["removed", "remaining", ""],
+    }).map((group) => [group.key, group.sessions.map((session) => session.id)]);
+
+  assert.deepEqual(rowsByGroup([removed, remaining]), [
+    ["removed", ["removed-project-history"]],
+    ["remaining", ["remaining-project-history"]],
+    ["", ["recent"]],
+  ]);
+  assert.deepEqual(rowsByGroup([remaining]), [
+    ["remaining", ["remaining-project-history"]],
+    ["", ["recent", "removed-project-history"]],
+  ]);
+});
 
 it("builds a three-layer tree with descendant IDs, depth, recency and all activity kinds", () => {
   const source = [
@@ -596,4 +620,22 @@ it("matches full derivation when reusing precomputed forest and order sources, a
     pinOrderSource(workspaces, list, state, precomputedOrder),
     pinOrderSource(workspaces, list, state),
   );
+});
+
+it("collects delete candidates in leaf-first order including archived children while excluding forks", () => {
+  const fork = row("fork", null);
+  fork.projectionValues = { ...fork.projectionValues, archiveForkParent: "root" };
+  const grandchild = { ...row("grandchild", "child"), running: true };
+  const list = catalog(
+    row("root"),
+    row("child", "root"),
+    grandchild,
+    row("archived-child", "root"),
+    fork,
+  );
+  assert.deepEqual(deleteCandidates(list, id("root")), [
+    { id: id("grandchild"), title: "grandchild", running: true },
+    { id: id("child"), title: "child", running: false },
+    { id: id("archived-child"), title: "archived-child", running: false },
+  ]);
 });

@@ -19,13 +19,17 @@ mod desktop_launch;
 mod desktop_screenshot;
 #[cfg(any(target_os = "windows", test))]
 mod windows_command_line;
-pub use desktop_screenshot::{DesktopScreenshotError, capture_primary_desktop};
+pub use desktop_screenshot::{
+    DesktopScreenshotError, LimitedDesktopImage, MAX_DESKTOP_SCREENSHOT_BYTES,
+    capture_primary_desktop, check_desktop_screenshot_dimensions, select_primary_desktop_index,
+};
 mod independent_service;
 mod installation;
 #[cfg(target_os = "linux")]
 mod linux_installation;
 #[cfg(target_os = "macos")]
 mod macos_aqua_process;
+mod macos_local_signing;
 mod macos_native_harness_broker;
 #[cfg(target_os = "macos")]
 pub use macos_aqua_process::{
@@ -35,6 +39,7 @@ pub use macos_aqua_process::{
 mod macos_process_events;
 #[cfg(target_os = "macos")]
 mod macos_process_observation;
+mod macos_shell_path;
 mod process;
 mod process_chain;
 mod process_identity;
@@ -59,6 +64,9 @@ mod windows_process;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_proxy;
+#[cfg(all(target_os = "windows", feature = "windows-task-dialog"))]
+#[allow(unsafe_code)]
+mod windows_task_dialog;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_ui;
@@ -82,6 +90,14 @@ pub use installation::discover_desktop_managed_codex_cli;
 pub use installation::discover_registered_codex_desktop;
 #[cfg(target_os = "linux")]
 pub use linux_installation::discover_codex_desktop;
+pub use macos_local_signing::{
+    DEFAULT_LOCAL_SIGNING_CERT_NAME, MACOS_LOCAL_SIGNING_FILE, MacOsLocalSigningConfig,
+    MacOsLocalSigningStatus, inspect_macos_local_signing, read_macos_local_signing_config,
+    remove_macos_local_signing, remove_macos_local_signing_config, setup_macos_local_signing,
+    write_macos_local_signing_config,
+};
+#[cfg(target_os = "macos")]
+pub use macos_local_signing::{resign_staged_macos_app_if_enabled, sign_macos_app_bundle};
 pub use macos_native_harness_broker::{
     NATIVE_HARNESS_BROKER_LABEL, NativeHarnessBrokerCommand, NativeHarnessBrokerInstallStep,
     NativeHarnessBrokerLaunchAgentPlan, NativeHarnessBrokerLaunchctlPlan,
@@ -94,6 +110,7 @@ pub use macos_native_harness_broker::{
     NativeHarnessBrokerInstallOutcome, NativeHarnessBrokerStatus, inspect_native_harness_broker,
     install_native_harness_broker, stop_native_harness_broker, uninstall_native_harness_broker,
 };
+pub use macos_shell_path::user_shell_path;
 #[cfg(target_os = "macos")]
 pub use process::force_stop_desktop;
 pub use process::{
@@ -123,10 +140,10 @@ pub use system_proxy::{SystemProxySettings, system_proxy_settings};
 pub use windows_desktop::resume_packaged_application;
 #[cfg(target_os = "windows")]
 pub use windows_installer::shutdown_processes_for_executables;
+#[cfg(all(target_os = "windows", feature = "windows-task-dialog"))]
+pub use windows_task_dialog::{RunningDesktopChoice, prompt_running_desktop};
 #[cfg(target_os = "windows")]
-pub use windows_ui::{
-    RunningDesktopChoice, hide_console_window, prompt_running_desktop, show_error_dialog,
-};
+pub use windows_ui::{hide_console_window, show_error_dialog};
 
 pub const CRATE_NAME: &str = "codexhost-platform";
 #[cfg(target_os = "windows")]

@@ -20,10 +20,8 @@ import { consoleEntrypoint, createHostConsoleOpener } from "./console-opener.js"
 import { createHostWebOpener } from "./web-opener.js";
 import type { HostUpdateCoordinator } from "./update-coordinator.js";
 import type { HostReleaseAnnouncement } from "./release-announcement.js";
-import {
-  isDesktopContextVariable,
-  withoutDesktopToolContext,
-} from "./desktop-context-environment.js";
+import type { HostProductTelemetry } from "./product-telemetry.js";
+import { isDesktopContextVariable, withoutDesktopContext } from "./desktop-context-environment.js";
 
 /** Runtime/control context is private to an authenticated Desktop connection. It
  * cannot change the service's data root, native account home or execution owner. */
@@ -57,7 +55,7 @@ function desktopContext(
   return {
     arguments: envelope.arguments as string[],
     environment: {
-      ...withoutDesktopToolContext(base),
+      ...withoutDesktopContext(base),
       ...context,
       CODEXHOST_DATA_DIR: base.CODEXHOST_DATA_DIR,
       CODEX_HOME: base.CODEX_HOME,
@@ -79,6 +77,7 @@ export function sharedHostDesktop(
     prices: ModelPriceCatalog;
     updateCoordinator?: HostUpdateCoordinator;
     releaseAnnouncement?: HostReleaseAnnouncement;
+    productTelemetry?: HostProductTelemetry;
     delegation(): DelegationControlRegistration | undefined;
     register(api: DelegationControlRegistration): (() => void) | undefined;
     connected: Set<AppServerHost>;
@@ -127,6 +126,7 @@ export function sharedHostDesktop(
           }
         : {}),
       ...(options.releaseAnnouncement ? { releaseAnnouncement: options.releaseAnnouncement } : {}),
+      ...(options.productTelemetry ? { productTelemetry: options.productTelemetry } : {}),
       ...(options.updateCoordinator ? { updateCoordinator: options.updateCoordinator } : {}),
       ...(entry
         ? { consoleOpener: createHostConsoleOpener({ entrypoint: entry, environment }) }
@@ -147,8 +147,10 @@ export function sharedHostDesktop(
           );
         }
         if (attachment.signal.aborted) return 0;
+        options.productTelemetry?.recordSurface("codex-desktop");
         host = createHost();
         options.connected.add(host);
+        void options.hostExtensions?.seedDefaultDesktopExtensions(undefined, environment);
         running = host.run();
         options.running.add(running);
         return await running;

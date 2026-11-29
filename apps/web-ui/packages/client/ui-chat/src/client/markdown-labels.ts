@@ -23,6 +23,11 @@ export function markdownLabels(t: ChatViewSlotProps["t"]): MarkdownLabels {
       },
     },
     footnotes: t("markdown.footnotes"),
+    mermaid: {
+      diagram: t("markdown.mermaid.diagram"),
+      source: t("markdown.mermaid.source"),
+      failed: t("markdown.mermaid.failed"),
+    },
   };
 }
 
@@ -39,5 +44,9 @@ export function annotationLabels(t: ChatViewSlotProps["t"]): ResponseAnnotationL
     remove: (index) => t("annotation.remove", { index }),
     selectedText: t("annotation.selectedText"),
     userComment: t("annotation.userComment"),
+    editPlaceholder: t("selection.commentPlaceholder"),
+    save: t("annotation.save"),
+    cancel: t("message.edit.cancel"),
+    removeAction: t("annotation.removeAction"),
   };
 }

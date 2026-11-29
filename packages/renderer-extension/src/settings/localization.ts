@@ -272,7 +272,18 @@ export interface RendererSettingsMessages {
   readonly updateLatestVersion: string;
   readonly updateUpToDate: string;
   readonly updateAvailable: string;
+  readonly updateReadyTooltip: string;
+  readonly updateReadyDetail: string;
+  readonly updateBackgroundDownloading: string;
+  readonly updateBackgroundFailedTitle: string;
+  readonly updateBackgroundFailedHint: string;
+  readonly updateNpmDownloadProgress: string;
   readonly updateAndRestart: string;
+  readonly updateRestartToUpdate: string;
+  readonly updateConfirmRunningTitle: string;
+  readonly updateConfirmRunningDetail: string;
+  readonly updateConfirmCancel: string;
+  readonly updateConfirmProceed: string;
   readonly updateChecking: string;
   readonly updateDownloading: string;
   readonly updatePreparing: string;
@@ -307,6 +318,15 @@ export interface RendererSettingsMessages {
   };
   readonly updateStarCallout: string;
   readonly updateStarLink: string;
+  readonly macosSigningTitle: string;
+  readonly macosSigningDescription: string;
+  readonly macosSigningStatusEnabled: string;
+  readonly macosSigningStatusNeedsResign: string;
+  readonly macosSigningEnableButton: string;
+  readonly macosSigningResignButton: string;
+  readonly macosSigningSettingUp: string;
+  readonly macosSigningRemoveButton: string;
+  readonly macosSigningRemoving: string;
   readonly aboutTagline: string;
   readonly aboutParagraphs: readonly string[];
   readonly aboutOpenSource: string;
@@ -593,7 +613,20 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateLatestVersion: "Latest version",
   updateUpToDate: "You are up to date.",
   updateAvailable: "A new version is available.",
+  updateReadyTooltip: "Restart to update to v{version}",
+  updateReadyDetail: "v{version} is downloaded and verified. Restart to apply.",
+  updateBackgroundDownloading: "Downloading v{version} in the background...",
+  updateBackgroundFailedTitle: "New version v{version} found, but background download failed.",
+  updateBackgroundFailedHint:
+    "You can retry automatic update, or install manually using the command or GitHub Release link below.",
+  updateNpmDownloadProgress: "Downloading npm packages ({completed}/{total} · {percent}%)",
   updateAndRestart: "Update",
+  updateRestartToUpdate: "Restart to update",
+  updateConfirmRunningTitle: "Restart with running sessions?",
+  updateConfirmRunningDetail:
+    "{count} session(s) are currently running. Restarting to update will interrupt them. Chat history is preserved, and interrupted tasks will not resume automatically.",
+  updateConfirmCancel: "Cancel",
+  updateConfirmProceed: "Restart and update",
   updateChecking: "Checking for updates...",
   updateDownloading: "Downloading update...",
   updatePreparing: "Preparing update...",
@@ -636,6 +669,16 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateStarCallout:
     "If CodexHost has helped you, please Star it on GitHub. It means a lot to us 👉",
   updateStarLink: "GitHub",
+  macosSigningTitle: "Keep macOS permissions after updates",
+  macosSigningDescription:
+    "Avoid re-granting notification or microphone permissions on updates (verified once on this Mac).",
+  macosSigningStatusEnabled: "On",
+  macosSigningStatusNeedsResign: "Needs re-sign",
+  macosSigningEnableButton: "Enable",
+  macosSigningResignButton: "Re-sign",
+  macosSigningSettingUp: "Verifying...",
+  macosSigningRemoveButton: "Turn off",
+  macosSigningRemoving: "Turning off...",
   aboutTagline: "Run Pi and other Harnesses in Codex Desktop",
   aboutParagraphs: Object.freeze([
     "We believe Codex Desktop offers the best desktop development experience available today.",
@@ -923,7 +966,20 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateLatestVersion: "最新版本",
   updateUpToDate: "当前已是最新版本。",
   updateAvailable: "有新版本可用。",
+  updateReadyTooltip: "重启以更新到 v{version}",
+  updateReadyDetail: "v{version} 已在后台下载并校验完成，点击重启即可应用更新。",
+  updateBackgroundDownloading: "正在后台下载 v{version}...",
+  updateBackgroundFailedTitle: "已发现新版本 v{version}，后台自动下载失败",
+  updateBackgroundFailedHint:
+    "你可以点击重试，或直接使用下方的手动更新命令与 GitHub Release 下载链接安装。",
+  updateNpmDownloadProgress: "正在下载 npm 安装包（{completed}/{total} · {percent}%）",
   updateAndRestart: "更新",
+  updateRestartToUpdate: "重启以更新",
+  updateConfirmRunningTitle: "确认中断运行中的会话并重启？",
+  updateConfirmRunningDetail:
+    "当前有 {count} 个会话正在运行。重启以应用更新将中断这些任务；聊天记录会保留，中断的任务不会自动续跑。",
+  updateConfirmCancel: "取消",
+  updateConfirmProceed: "确认重启并更新",
   updateChecking: "正在检查更新...",
   updateDownloading: "正在下载更新...",
   updatePreparing: "正在准备更新...",
@@ -960,6 +1016,15 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   }),
   updateStarCallout: "如果 CodexHost 帮到了你，请在 GitHub 点个 Star，这对我们意义重大 👉",
   updateStarLink: "GitHub",
+  macosSigningTitle: "更新后保留系统权限",
+  macosSigningDescription: "避免每次更新后重新授予通知、麦克风等权限（仅需本机验证一次）。",
+  macosSigningStatusEnabled: "已开启",
+  macosSigningStatusNeedsResign: "需重新验证",
+  macosSigningEnableButton: "开启",
+  macosSigningResignButton: "重新验证",
+  macosSigningSettingUp: "验证中…",
+  macosSigningRemoveButton: "关闭",
+  macosSigningRemoving: "关闭中…",
   aboutTagline: "在 Codex Desktop 中运行 Pi 和其他 Harness",
   aboutParagraphs: Object.freeze([
     "我们认为 Codex Desktop 提供了目前最好的桌面开发交互体验。",

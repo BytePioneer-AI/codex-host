@@ -10,6 +10,7 @@ import type {
 } from "@codexhost/shared-contracts";
 import {
   acquireUpdateOperationLock,
+  cleanupStagedUpdates,
   cleanupTerminalUpdateState,
   compareSemanticVersions,
   createBackgroundUpdateManager,
@@ -19,14 +20,19 @@ import {
   createNpmReleaseAvailability,
   fetchLatestGitHubRelease,
   fetchLatestGitHubReleaseWithGitHubCli,
+  fetchLatestNpmRelease,
+  readStagedUpdate,
   recoverUpdateOperationLock,
+  resolveNpmRuntimePaths,
   selectInstallerReleaseArtifact,
   readRuntimeMetadata,
+  verifyStagedArtifact,
   type BackgroundUpdateManager,
   type BackgroundUpdateStatus,
   type CodexhostLatestRelease,
   type CommonUpdateOptions,
   type DistributionMetadata,
+  type NpmRuntimePaths,
   type PreparedBackgroundUpdate,
   type NpmReleaseAvailability,
 } from "@codexhost/update-manager";
@@ -89,6 +95,7 @@ function publicStatus(status: BackgroundUpdateStatus): UpdateStatus {
     updatedAt: status.updatedAt,
     ...(status.downloadedBytes === undefined ? {} : { downloadedBytes: status.downloadedBytes }),
     ...(status.totalBytes === undefined ? {} : { totalBytes: status.totalBytes }),
+    ...(status.npmDownload === undefined ? {} : { npmDownload: status.npmDownload }),
     error: status.error?.slice(0, ERROR_MAX_LENGTH) ?? null,
     ...(status.serviceStopOutput === undefined
       ? {}
@@ -101,17 +108,6 @@ function installationKind(metadata: DistributionMetadata): UpdateInstallation {
   if (metadata.target.startsWith("windows-")) return "windows-installer";
   if (metadata.target.startsWith("macos-")) return "macos-dmg";
   return "linux-archive";
-}
-
-function absoluteEnvironmentPath(environment: NodeJS.ProcessEnv, name: string): string {
-  const value = environment[name];
-  if (!value || !path.isAbsolute(value)) {
-    throw new ConsoleUpdateError(
-      "unsupported",
-      `${name} is unavailable; run 'codexhost console' from the npm command to update`,
-    );
-  }
-  return path.normalize(value);
 }
 
 export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): ConsoleUpdates {
@@ -135,6 +131,35 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
     });
   let candidate: CodexhostLatestRelease | null = null;
   let handedOff = false;
+
+  const resolveConsoleNpmPaths = async (target: ConsoleUpdateTarget): Promise<NpmRuntimePaths> => {
+    try {
+      return await resolveNpmRuntimePaths({
+        packageRoot: path.dirname(target.appDirectory),
+        environment,
+        platform,
+      });
+    } catch (error) {
+      throw new ConsoleUpdateError("unsupported", boundedError(error));
+    }
+  };
+
+  /**
+   * The stable version the npm registry advertises, when GitHub Release version
+   * discovery is unavailable (e.g. anonymous API rate limiting). Only npm
+   * installations can proceed without the Release; native ones still need it.
+   */
+  const npmFallbackRelease = async (
+    metadata: DistributionMetadata,
+    target: ConsoleUpdateTarget,
+    error: unknown,
+  ): Promise<CodexhostLatestRelease> => {
+    if (!metadata || installationKind(metadata) !== "npm") throw error;
+    const npm = await resolveConsoleNpmPaths(target);
+    const fallback = await fetchLatestNpmRelease(npm.nodePath, npm.npmCliPath);
+    if (!fallback) throw error;
+    return fallback;
+  };
 
   let currentStatusPath: string | null = null;
 
@@ -162,10 +187,11 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
   ): Promise<{ available: boolean; error: string | null }> {
     if (installationKind(metadata) === "npm") {
       try {
+        const npm = await resolveConsoleNpmPaths(target);
         const available = await npmRelease.installable({
-          nodePath: absoluteEnvironmentPath(environment, "CODEXHOST_NPM_NODE_PATH"),
-          npmCliPath: absoluteEnvironmentPath(environment, "CODEXHOST_NPM_CLI_PATH"),
-          packageRoot: path.dirname(target.appDirectory),
+          nodePath: npm.nodePath,
+          npmCliPath: npm.npmCliPath,
+          packageRoot: npm.packageRoot,
           version: release.version,
         });
         return { available, error: null };
@@ -208,19 +234,14 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
     };
     const kind = installationKind(metadata);
     if (kind === "npm") {
-      const packageRoot = absoluteEnvironmentPath(environment, "CODEXHOST_NPM_PACKAGE_ROOT");
-      if (packageRoot !== resourcesRoot) {
-        throw new ConsoleUpdateError(
-          "unsupported",
-          "npm platform package root does not own this console",
-        );
-      }
+      const npm = await resolveConsoleNpmPaths(target);
       return manager.prepareNpm({
         ...common,
-        packageRoot,
-        nodePath: absoluteEnvironmentPath(environment, "CODEXHOST_NPM_NODE_PATH"),
-        npmCliPath: absoluteEnvironmentPath(environment, "CODEXHOST_NPM_CLI_PATH"),
-        npmLauncherPath: absoluteEnvironmentPath(environment, "CODEXHOST_NPM_LAUNCHER_PATH"),
+        packageRoot: npm.packageRoot,
+        target: metadata.target,
+        nodePath: npm.nodePath,
+        npmCliPath: npm.npmCliPath,
+        npmLauncherPath: npm.npmLauncherPath,
       });
     }
     const artifact = selectInstallerReleaseArtifact(release, metadata.target).source;
@@ -261,13 +282,57 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
       try {
         await recoverUpdateOperationLock(stateDirectory());
         await cleanupTerminalUpdateState(stateDirectory());
+        await cleanupStagedUpdates(stateDirectory(), { currentVersion: metadata.version });
         status = await latestStatus();
-        const release = await fetchLatest(signal);
+        const release = await fetchLatest(signal).catch((error) =>
+          npmFallbackRelease(metadata, target, error),
+        );
         candidate = release;
         const updateAvailable = compareSemanticVersions(metadata.version, release.version) < 0;
         const { available: installationAvailable, error } = updateAvailable
           ? await installable(metadata, target, release)
           : { available: false, error: null };
+        let stagedVersion: string | null = null;
+        if (updateAvailable && installationAvailable) {
+          if (installationKind(metadata) === "npm") {
+            try {
+              const npm = await resolveConsoleNpmPaths(target);
+              const verified = await manager.verifyStagedNpm({
+                stateDirectory: stateDirectory(),
+                target: metadata.target,
+                npmTarget: {
+                  nodePath: npm.nodePath,
+                  npmCliPath: npm.npmCliPath,
+                  packageRoot: npm.packageRoot,
+                  version: release.version,
+                },
+              });
+              if (verified) stagedVersion = release.version;
+            } catch {
+              // Missing npm paths or changed configuration falls back to live download.
+            }
+          } else {
+            const staged = await readStagedUpdate(stateDirectory());
+            if (
+              staged &&
+              staged.distribution === "installer" &&
+              staged.version === release.version &&
+              staged.target === metadata.target
+            ) {
+              try {
+                const selected = selectInstallerReleaseArtifact(release, metadata.target);
+                const verified = await verifyStagedArtifact(
+                  stateDirectory(),
+                  staged,
+                  selected.source,
+                );
+                if (verified) stagedVersion = staged.version;
+              } catch {
+                // Invalid or missing staged artifact falls back to live download.
+              }
+            }
+          }
+        }
         return {
           ...empty,
           latestVersion: release.version,
@@ -277,6 +342,7 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
           releaseNotesUrl: release.releaseNotesUrl,
           status,
           error,
+          ...(stagedVersion ? { stagedVersion, backgroundPhase: "ready" as const } : {}),
         };
       } catch (error) {
         return { ...empty, status, error: boundedError(error) };
@@ -311,7 +377,9 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
       }
       currentStatusPath = null;
       try {
-        const release = await fetchLatest();
+        const release = await fetchLatest().catch((error) =>
+          npmFallbackRelease(metadata, target, error),
+        );
         if (
           compareSemanticVersions(metadata.version, release.version) >= 0 ||
           (candidate && candidate.version !== release.version)

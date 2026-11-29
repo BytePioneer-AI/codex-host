@@ -239,6 +239,11 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
         },
       },
       footnotes: t("markdown.footnotes"),
+      mermaid: {
+        diagram: t("markdown.mermaid.diagram"),
+        source: t("markdown.mermaid.source"),
+        failed: t("markdown.mermaid.failed"),
+      },
     }),
     [t],
   );

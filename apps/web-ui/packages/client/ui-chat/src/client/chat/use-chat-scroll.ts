@@ -100,7 +100,12 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       (current.submissionId !== null &&
         current.submissionId !== previous?.submissionId &&
         current.submissionId !== previous?.steeringId);
-    if (reading.pending && !ownInput) return;
+    const historyPrepended =
+      previous !== null &&
+      current.firstSeq !== null &&
+      previous.firstSeq !== null &&
+      current.firstSeq < previous.firstSeq;
+    if (reading.pending && !ownInput && !historyPrepended) return;
     content.current.applied = current;
     if (current.displayReady && !content.current.opened) {
       content.current.opened = true;
@@ -113,7 +118,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       reading.followTail();
       return;
     }
-    if (navigation.contentCommitted()) {
+    if (navigation.contentCommitted(historyPrepended)) {
       navigation.reconcile();
       return;
     }

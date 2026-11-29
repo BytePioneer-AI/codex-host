@@ -325,4 +325,156 @@ describe("chat scroll paging anchor, wheel intent, and reading sample latching",
     }
     expect(dom.list.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
   });
+
+  it("keeps older-history prepend anchored during continued upward scroll and inertia before scrollend", () => {
+    const viewport = new ChatViewport();
+    viewport.attach(dom.list, dom.column);
+    let saved: ChatScrollPosition | null = null;
+    const store = {
+      read: () => saved,
+      save: (pos: ChatScrollPosition | null) => {
+        saved = pos;
+      },
+    };
+    const follow = new ScrollFollow(false, 25);
+    let state: ChatReadingState = { initialized: true, followingTail: false, activeTurn: 1 };
+    const reading = new ChatReading(
+      viewport,
+      store,
+      state,
+      (next) => {
+        state = next;
+      },
+      follow,
+    );
+    let loadingOlder = false;
+    const navInput = () => ({
+      historyReady: true,
+      firstSeq: loadingOlder ? 10 : 10,
+      hasMore: true,
+      loadingOlder,
+      olderFailed: false,
+      loadOlder: () => {
+        loadingOlder = true;
+        navigation.setInput(navInput());
+      },
+      loadThrough: async () => {},
+    });
+    const navigation = new ChatNavigation(viewport, reading, navInput(), () => {});
+    const disconnectReading = reading.connect((sample) => navigation.readerSampled(sample));
+    const disconnectViewport = viewport.connect({
+      scroll: (scroll) => reading.onScroll(scroll),
+      scrollEnd: () => {
+        reading.onScrollEnd();
+        navigation.readerSettled();
+      },
+      resize: () => {
+        if (!navigation.contentCommitted()) reading.onResize();
+        navigation.reconcile();
+      },
+      interact: () => navigation.cancel(),
+      olderIntent: () => {},
+    });
+
+    try {
+      // User scrolls up to scrollTop=200 (<= 240) and triggers loadEarlier().
+      viewport.acknowledge({ top: 200, floor: 1400, height: 600 });
+      navigation.loadEarlier();
+      expect(loadingOlder).toBe(true);
+      expect(viewport.preserving).toBe(true);
+
+      // While loadOlder is in flight, upward wheel/touch intent & continued upward scroll (200 -> 60)
+      // happen BEFORE scrollend fires.
+      dom.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, bubbles: true }));
+      dom.setScrollTop(60);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      expect(viewport.preserving).toBe(true);
+      expect(reading.pending).toBe(true);
+
+      // Even if compositor inertia moves scrollTop another 20px (60 -> 40) in the same frame
+      // that 1000px of older messages prepend above row-0:
+      dom.setScrollTop(40);
+      dom.setRowTopOffset(1000);
+      const handled = navigation.contentCommitted(true);
+      expect(handled).toBe(true);
+      // Viewport lands at 40 + 1000 = 1040 (smoothly anchored right at batch 2 bottom / batch 1 top),
+      // NOT jumping to 40 (top of batch 2) and NOT reverting the reader back to 200!
+      expect(dom.getScrollTop()).toBe(1040);
+    } finally {
+      disconnectViewport();
+      disconnectReading();
+      reading.dispose();
+      navigation.dispose();
+      viewport.detach();
+    }
+  });
+
+  it("retains paging anchor when 500ms reading sample fires while loadOlder is still in flight", () => {
+    const viewport = new ChatViewport();
+    viewport.attach(dom.list, dom.column);
+    let saved: ChatScrollPosition | null = null;
+    const store = {
+      read: () => saved,
+      save: (pos: ChatScrollPosition | null) => {
+        saved = pos;
+      },
+    };
+    const follow = new ScrollFollow(false, 25);
+    let state: ChatReadingState = { initialized: true, followingTail: false, activeTurn: 1 };
+    const reading = new ChatReading(
+      viewport,
+      store,
+      state,
+      (next) => {
+        state = next;
+      },
+      follow,
+    );
+    const navigation = new ChatNavigation(
+      viewport,
+      reading,
+      {
+        historyReady: true,
+        firstSeq: 10,
+        hasMore: true,
+        loadingOlder: true,
+        olderFailed: false,
+        loadOlder: () => {},
+        loadThrough: async () => {},
+      },
+      () => {},
+    );
+    const disconnectReading = reading.connect((sample) => navigation.readerSampled(sample));
+    const disconnectViewport = viewport.connect({
+      scroll: (scroll) => reading.onScroll(scroll),
+      scrollEnd: () => {
+        reading.onScrollEnd();
+        navigation.readerSettled();
+      },
+      resize: () => {},
+      interact: () => navigation.cancel(),
+      olderIntent: () => {},
+    });
+
+    try {
+      viewport.acknowledge({ top: 180, floor: 1400, height: 600 });
+      viewport.beginPaging();
+      // Reader finishes scrolling to top (scrollTop = 0), then waits > 500ms for a slow network loadOlder.
+      dom.setScrollTop(0);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(500);
+      expect(viewport.preserving).toBe(true);
+
+      // Now slow loadOlder resolves and prepends 800px above row-0.
+      dom.setRowTopOffset(800);
+      expect(navigation.contentCommitted(true)).toBe(true);
+      expect(dom.getScrollTop()).toBe(800);
+    } finally {
+      disconnectViewport();
+      disconnectReading();
+      reading.dispose();
+      navigation.dispose();
+      viewport.detach();
+    }
+  });
 });

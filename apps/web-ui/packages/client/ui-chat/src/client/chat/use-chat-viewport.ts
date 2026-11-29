@@ -456,6 +456,22 @@ export class ChatViewport {
     return this.paging !== null;
   }
 
+  private refreshPagingPosition(metrics: ViewportMetrics): void {
+    const paging = this.paging;
+    const elements = this.elements;
+    if (paging === null || elements === null || !elements.list.contains(paging.row)) return;
+    const top =
+      paging.row.getBoundingClientRect().top - elements.scroller.getBoundingClientRect().top;
+    this.paging = {
+      ...paging,
+      position: {
+        ...paging.position,
+        anchorTop: top,
+        scrollTop: metrics.top,
+      },
+    };
+  }
+
   private isPagingDisplaced(metrics: ViewportMetrics): boolean {
     const paging = this.paging;
     const elements = this.elements;
@@ -471,10 +487,13 @@ export class ChatViewport {
   /**
    * Compensate inner scrolling first, then the outer scrollport, within their actual scroll ranges.
    * An inner write pauses its bound follow controller so the reading anchor takes priority.
-   * Releases paging ownership without writing if the reader already displaced the scrollport.
+   * Releases paging ownership without writing if the reader already displaced the scrollport
+   * without a matching upward document-space prepend.
+   * @param allowDisplacedPrepend - when a history prepend just committed while reader inertia
+   * shifted `scrollTop`, compensate by the exact document-space prepend delta instead of aborting.
    * @returns the actual landing, or null when no visible retained row remains or the reader moved.
    */
-  preserve(): ViewportLanding | null {
+  preserve(allowDisplacedPrepend = false): ViewportLanding | null {
     let paging = this.paging;
     const elements = this.elements;
     if (paging === null || elements === null) return null;
@@ -495,9 +514,17 @@ export class ChatViewport {
     }
     const preMetrics = this.metrics();
     if (preMetrics === null) return null;
-    if (this.isPagingDisplaced(preMetrics)) {
-      this.stopPreserving();
-      return null;
+    const displaced = this.isPagingDisplaced(preMetrics);
+    let displacedPrependDelta: number | null = null;
+    if (displaced) {
+      const currentTop =
+        row.getBoundingClientRect().top - elements.scroller.getBoundingClientRect().top;
+      const docDelta = preMetrics.top + currentTop - (position.scrollTop + position.anchorTop);
+      if (!allowDisplacedPrepend || docDelta <= 0.5) {
+        this.stopPreserving();
+        return null;
+      }
+      displacedPrependDelta = docDelta;
     }
     if (group !== null && group.body.contains(row)) {
       const top = row.getBoundingClientRect().top - group.body.getBoundingClientRect().top;
@@ -515,12 +542,19 @@ export class ChatViewport {
     const metrics = this.metrics();
     if (metrics === null) return null;
     const top = row.getBoundingClientRect().top - elements.scroller.getBoundingClientRect().top;
-    const target = metrics.top + top - position.anchorTop;
+    const target =
+      displacedPrependDelta !== null
+        ? metrics.top + displacedPrependDelta
+        : metrics.top + top - position.anchorTop;
     const landing = this.write(target, metrics, null, { key: position.anchorKey, top });
     if (landing !== null && this.paging === paging) {
       this.paging = {
         ...paging,
-        position: { ...position, scrollTop: landing.metrics.top },
+        position: {
+          ...position,
+          anchorTop: landing.position?.anchorTop ?? position.anchorTop,
+          scrollTop: landing.metrics.top,
+        },
       };
     }
     return landing;
@@ -598,7 +632,11 @@ export class ChatViewport {
     const scroll = this.readScroll();
     if (scroll !== null) {
       if (this.paging !== null && this.isPagingDisplaced(scroll.metrics)) {
-        this.stopPreserving();
+        if (scroll.towardStart || scroll.metrics.top <= 0.5) {
+          this.refreshPagingPosition(scroll.metrics);
+        } else {
+          this.stopPreserving();
+        }
       }
       this.events?.scroll(scroll);
     }
@@ -639,12 +677,17 @@ export class ChatViewport {
           (event.key === " " && event.shiftKey));
     if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {
       const y = event.touches[0]?.clientY;
-      older =
-        event.type === "touchmove" && y !== undefined && this.touchY !== null && y > this.touchY;
-      this.touchY = y ?? null;
       // Direction is unknown at touchstart. Wait for touchmove before releasing
       // an in-flight paging anchor (touch pointerdown arrives even earlier).
-      if (event.type === "touchstart") return;
+      if (event.type === "touchstart" || y === undefined || this.touchY === null) {
+        this.touchY = y ?? null;
+        return;
+      }
+      const deltaY = y - this.touchY;
+      // Ignore horizontal movement or sub-2px finger tremor during upward drags.
+      if (Math.abs(deltaY) < 2) return;
+      this.touchY = y;
+      older = deltaY > 0;
     }
     if (event instanceof PointerEvent && event.pointerType === "touch") return;
     // Inner scrollports (tool/code panels and multi-line composer editors) own
@@ -672,13 +715,9 @@ export class ChatViewport {
         }
       }
     }
-    // At the outer top repeated wheel/touch gestures cannot move the reader;
-    // keep the paging anchor while an older request is still in flight. Use the
-    // acknowledged position too: passive input may arrive after compositor scroll.
-    if (
-      this.paging !== null &&
-      !(older && this.observation.top <= 0 && (this.elements?.scroller.scrollTop ?? 0) <= 0)
-    ) {
+    // Keep an in-flight paging anchor while the reader continues upward toward
+    // older messages; only downward or non-paging gestures release it.
+    if (this.paging !== null && !older) {
       this.stopPreserving();
       this.events?.interact();
     }

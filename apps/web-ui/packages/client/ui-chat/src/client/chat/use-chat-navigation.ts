@@ -125,19 +125,31 @@ export class ChatNavigation {
    */
   readerSampled(sample: ReadingSample): void {
     if (sample.movedByReader && this.jump?.landing === "landed") this.jump.landing = "interrupted";
-    if (sample.followingTail || sample.movedByReader) this.viewport.stopPreserving();
+    if (sample.followingTail) {
+      this.viewport.stopPreserving();
+    } else if (sample.movedByReader) {
+      if (this.input.loadingOlder && this.jump === null) {
+        if (!this.viewport.preserving) this.viewport.beginPreserving(sample.position);
+      } else {
+        this.viewport.stopPreserving();
+      }
+    }
   }
 
   /**
    * Preserve one paging anchor after a commit or a later size change, regardless of head identity.
+   * @param historyPrepended - true when older history rows were just prepended above the current window.
    * @returns whether the retained anchor handled the layout change.
    */
-  contentCommitted(): boolean {
-    if (!this.viewport.preserving || this.reading.pending) return false;
+  contentCommitted(historyPrepended = false): boolean {
+    if (!this.viewport.preserving) return false;
+    if (this.reading.pending && !historyPrepended) return false;
     if (this.landJump(false)) return true;
-    const landing = this.viewport.preserve();
+    const landing = this.viewport.preserve(historyPrepended);
     if (landing === null) return false;
-    this.reading.preservePosition(landing);
+    if (!historyPrepended || !this.reading.pending) {
+      this.reading.preservePosition(landing);
+    }
     return true;
   }
 

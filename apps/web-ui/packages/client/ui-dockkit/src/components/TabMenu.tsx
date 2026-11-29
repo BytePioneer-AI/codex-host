@@ -17,7 +17,7 @@
 import { MenuSurface } from "@deepseek-ai/dsh-client-ui-primitives";
 import { Children, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import {
   focusWithoutRing,
   modalSelector,
@@ -28,7 +28,7 @@ import css from "./dockkit.module.css";
 
 /** Gap between the opening control and the menu, and the viewport margin kept clear. */
 const MENU_GAP = 4;
-const ENABLED_MENU_ITEM = 'button[role="menuitem"]:not(:disabled):not([aria-disabled="true"])';
+const ENABLED_MENU_ITEM = '[role="menuitem"]:not(:disabled):not([aria-disabled="true"])';
 
 /** What the menu offers, where it anchors, and how it closes. */
 export interface TabMenuProps {
@@ -102,7 +102,7 @@ export function TabMenu({
 
   useEffect(() => {
     if (position === undefined) return;
-    self.current?.querySelector<HTMLButtonElement>(ENABLED_MENU_ITEM)?.focus();
+    self.current?.querySelector<HTMLElement>(ENABLED_MENU_ITEM)?.focus();
   }, [anchor, position]);
 
   useEffect(() => {
@@ -123,9 +123,9 @@ export function TabMenu({
       const top = [...document.querySelectorAll(modalSelector)].at(-1);
       if (top !== menu) return;
       if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-        const items = [...menu.querySelectorAll<HTMLButtonElement>(ENABLED_MENU_ITEM)];
+        const items = [...menu.querySelectorAll<HTMLElement>(ENABLED_MENU_ITEM)];
         if (items.length === 0) return;
-        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+        const index = items.findIndex((item) => item === document.activeElement);
         const next =
           event.key === "Home"
             ? 0
@@ -136,7 +136,13 @@ export function TabMenu({
         items[next]?.focus();
         return;
       }
-      if (event.key !== "Escape" && event.key !== "Tab") return;
+      if (event.key === "Tab") {
+        // Start native tab navigation at the trigger, since the menu is portaled to the end of the page.
+        if (menu.contains(document.activeElement)) anchor.focus({ preventScroll: true });
+        flushSync(onDismiss);
+        return;
+      }
+      if (event.key !== "Escape") return;
       event.preventDefault();
       if (event.repeat) return;
       const restoreFocus = menu.contains(document.activeElement);

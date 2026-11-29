@@ -495,13 +495,24 @@ it("uses official profiles and waits for settings confirmation; forwards command
 
   const readOnly = selectPermission(":read-only");
   await vi.waitFor(() => expect(updates[0]?.permissions).toBe(":read-only"));
-  expect(updates.shift()).toEqual({ threadId: "official", permissions: ":read-only" });
-  settings = { ...settings, activePermissionProfile: { id: ":read-only" } };
+  const readOnlyUpdate = updates.shift();
+  settings = {
+    ...settings,
+    activePermissionProfile: { id: ":read-only" },
+    approvalsReviewer: readOnlyUpdate?.approvalsReviewer ?? settings.approvalsReviewer ?? null,
+  };
   notifySettings();
   await expect(readOnly).resolves.toMatchObject({
     result: { effectivePermissionModeId: ":read-only" },
   });
+  expect(readOnlyUpdate).toEqual({
+    threadId: "official",
+    permissions: ":read-only",
+    approvalsReviewer: "user",
+  });
 
+  // Codex can also resume a read-only Thread with automatic review from another client.
+  settings = { ...settings, approvalsReviewer: "auto_review" };
   const manual = selectPermission(":workspace");
   await vi.waitFor(() => expect(updates[0]?.permissions).toBe(":workspace"));
   const manualUpdate = updates.shift();

@@ -632,13 +632,17 @@ export class NativeClientChannel {
     if (generation !== this.#generationToken) return stale();
     if (approveForMe && "result" in reply) {
       const applied = resultObject(reply);
-      if (!applied || !nativePermissionSettingsMatch(codexApproveForMeSettings, applied))
-        return {
-          error: {
-            code: -32078,
-            message: "Codex did not confirm Approve for me on the new Thread",
-          },
-        };
+      if (!applied || !nativePermissionSettingsMatch(codexApproveForMeSettings, applied)) {
+        let message = "Codex did not confirm Approve for me on the new Thread";
+        const unusedThreadId = stringValue(resultThread(reply)?.id);
+        if (unusedThreadId) {
+          const discarded = await this.#request("thread/delete", { threadId: unusedThreadId });
+          if (generation !== this.#generationToken) return stale();
+          if ("error" in discarded)
+            message += `. Could not discard unused Thread ${unusedThreadId}: ${discarded.error.message}`;
+        }
+        return { error: { code: -32078, message } };
+      }
     }
     const initialTurnsPage =
       method === "thread/turns/list" && (params.cursor === undefined || params.cursor === null);

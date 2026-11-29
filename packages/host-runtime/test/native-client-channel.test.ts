@@ -27,21 +27,31 @@ const listTurnsUnsupportedError = {
 };
 
 it.each([
-  ["auto_review", "on-request", true],
-  ["user", "on-request", false],
-  ["auto_review", "never", false],
+  ["auto_review", "on-request", true, false],
+  ["user", "on-request", false, false],
+  ["auto_review", "never", false, false],
+  ["user", "on-request", false, true],
 ] as const)(
-  "starts Approve for me only when Codex confirms %s / %s",
-  async (reviewer, policy, confirmed) => {
+  "checks startup permissions %s / %s (confirmed: %s, cleanup fails: %s)",
+  async (reviewer, policy, confirmed, cleanupFails) => {
+    const nativeThreads = new Set<string>();
     const channel = new NativeClientChannel({
       events: new ClientChannelEvents(),
       async request(method, params) {
+        if (method === "thread/delete") {
+          expect(params).toEqual({ threadId: thread.id });
+          if (cleanupFails)
+            return { error: { code: -32603, message: "Native storage unavailable" } };
+          nativeThreads.delete(String(params.threadId));
+          return { result: {} };
+        }
         if (method !== "thread/start") throw new Error(`Unexpected native method ${method}`);
         expect(params).toEqual({
           permissions: ":workspace",
           approvalPolicy: "on-request",
           approvalsReviewer: "auto_review",
         });
+        nativeThreads.add(String(thread.id));
         return {
           result: {
             thread,
@@ -65,9 +75,12 @@ it.each([
     } else {
       expect(started).toHaveProperty(
         "error.message",
-        "Codex did not confirm Approve for me on the new Thread",
+        cleanupFails
+          ? "Codex did not confirm Approve for me on the new Thread. Could not discard unused Thread native-thread: Native storage unavailable"
+          : "Codex did not confirm Approve for me on the new Thread",
       );
     }
+    expect([...nativeThreads]).toEqual(confirmed || cleanupFails ? [thread.id] : []);
   },
 );
 

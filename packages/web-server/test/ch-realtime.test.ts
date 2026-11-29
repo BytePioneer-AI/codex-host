@@ -79,6 +79,7 @@ it("projects native goals on open, mutation, notification and reconnect without 
   };
   let holdRead: Promise<void> | undefined;
   let reading = false;
+  let skipReadHolds = 0;
   let holdWrite: Promise<void> | undefined;
   let writing = false;
   let failRead = false;
@@ -88,7 +89,7 @@ it("projects native goals on open, mutation, notification and reconnect without 
     if (params.action === "get") {
       const result = structuredClone({ goal });
       if (failRead) throw new Error("Goal read failed");
-      if (holdRead) {
+      if (holdRead && skipReadHolds-- <= 0) {
         reading = true;
         await holdRead;
       }
@@ -169,6 +170,29 @@ it("projects native goals on open, mutation, notification and reconnect without 
   assert.ok((await oldCommand).ok);
   assert.equal(latest()?.goal?.status, "paused", "an old command read must not undo pause");
 
+  const overlappingRead = Promise.withResolvers<void>();
+  skipReadHolds = 1;
+  holdRead = overlappingRead.promise;
+  reading = false;
+  const oldSnapshot = rpc.dispatch("commands/execute", {
+    args: { agentId: row.id, line: "/goal" },
+  });
+  await wait(() => reading);
+  holdRead = undefined;
+  goal = { ...goal!, status: "complete" };
+  host.changed(row.id, "thread/goal/updated");
+  await wait(() => latest()?.goal?.status === "complete");
+  overlappingRead.resolve();
+  assert.ok((await oldSnapshot).ok);
+  assert.equal(
+    latest()?.goal?.status,
+    "complete",
+    "an old command read must not undo a newer refresh",
+  );
+  goal = { ...goal!, status: "paused" };
+  host.changed(row.id, "thread/goal/updated");
+  await wait(() => latest()?.goal?.status === "paused");
+
   failRead = true;
   host.changed(row.id, "thread/goal/updated");
   await wait(() => latest()?.error === "Goal read failed");
@@ -192,6 +216,31 @@ it("projects native goals on open, mutation, notification and reconnect without 
     timeUsedSeconds: 0,
   };
   host.changed(row.id, "thread/goal/updated");
+  await wait(() => latest()?.goal?.objective === "Read-only transition");
+  assert.ok(
+    (
+      await rpc.dispatch("session/archive", {
+        args: { request: { sessionId: row.id, scope: "single" } },
+      })
+    ).ok,
+  );
+  host.changed(row.id, "thread/status/changed");
+  await wait(() => latest() === null);
+  const archivedCommands = await rpc.dispatch("commands/list", { args: { agentId: row.id } });
+  assert.ok(archivedCommands.ok);
+  assert.ok(!(archivedCommands.value as { name: string }[]).some(({ name }) => name === "goal"));
+  assert.equal(
+    (await rpc.dispatch("commands/execute", { args: { agentId: row.id, line: "/goal pause" } })).ok,
+    false,
+  );
+  assert.ok(
+    (
+      await rpc.dispatch("session/unarchive", {
+        args: { request: { sessionId: row.id, scope: "single" } },
+      })
+    ).ok,
+  );
+  host.changed(row.id, "thread/status/changed");
   await wait(() => latest()?.goal?.objective === "Read-only transition");
   const readonlyRead = Promise.withResolvers<void>();
   holdRead = readonlyRead.promise;

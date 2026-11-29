@@ -946,22 +946,8 @@ export class ChSessions {
     if (this.threads.view(id) !== view)
       throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
     view.log.setProjection("harnessIdentity", { id: harnessId, name });
-    if (
-      harnessId === "codex" &&
-      !view.thread.parentThreadId &&
-      !view.thread.archived &&
-      view.thread.canAcceptDirectInput !== false
-    )
-      void this.nativeGoals.refresh(
-        view,
-        () =>
-          !this.closed &&
-          this.hostOnline &&
-          this.threads.view(id) === view &&
-          !view.thread.archived &&
-          !view.thread.parentThreadId &&
-          view.thread.canAcceptDirectInput !== false,
-      );
+    if (this.currentGoalView(view))
+      void this.nativeGoals.refresh(view, () => this.currentGoalView(view));
     else view.log.setProjection("codexGoal", null);
     this.loadControls(view, harnessId, force, configurationRevision);
     this.loadUsage(view, force);
@@ -2522,6 +2508,7 @@ export class ChSessions {
       this.hostOnline &&
       this.threads.view(id) === view &&
       this.threads.harnessId(id) === "codex" &&
+      !this.workspaces.isArchived(id) &&
       !row.archived &&
       !row.parentThreadId &&
       row.canAcceptDirectInput !== false &&
@@ -2564,6 +2551,7 @@ export class ChSessions {
       !this.hostOnline ||
       row?.parentThreadId ||
       row?.archived ||
+      this.workspaces.isArchived(id) ||
       row?.canAcceptDirectInput === false
       ? "unavailable"
       : "local";
@@ -2676,7 +2664,7 @@ export class ChSessions {
           threadId = await this.commit(draft, operation.objective!);
         }
         const view = await this.view(threadId, true);
-        const revision = this.nativeGoals.revision(view);
+        const read = operation.action === "get" ? this.nativeGoals.beginRead(view) : undefined;
         const { goal } = nativeCodexGoalResultSchema.parse(
           await this.host
             .request(NATIVE_CODEX_GOAL_METHOD, { threadId, ...operation })
@@ -2697,8 +2685,7 @@ export class ChSessions {
             }),
         );
         const commandId = randomUUID();
-        if (this.currentGoalView(view))
-          this.nativeGoals.confirm(view, goal, operation.action === "get" ? revision : undefined);
+        if (this.currentGoalView(view)) this.nativeGoals.confirm(view, goal, read);
         const visible = operation.action === "get" ? view.log.projections.codexGoal : undefined;
         const text = goalReceipt(
           visible ? (visible as { goal: typeof goal }).goal : goal,

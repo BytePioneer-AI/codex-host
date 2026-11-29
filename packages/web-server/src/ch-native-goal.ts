@@ -64,7 +64,7 @@ export function goalReceipt(
 export class ChNativeGoals {
   private readonly states = new WeakMap<
     ChThreadHistory,
-    { revision: number; loading: boolean; dirty: boolean }
+    { revision: number; sequence: number; loading: boolean; dirty: boolean }
   >();
 
   constructor(private readonly host: ChHostClient) {}
@@ -72,19 +72,29 @@ export class ChNativeGoals {
   private state(view: ChThreadHistory) {
     let state = this.states.get(view);
     if (!state) {
-      state = { revision: 0, loading: false, dirty: false };
+      state = { revision: 0, sequence: 0, loading: false, dirty: false };
       this.states.set(view, state);
     }
     return state;
   }
 
-  revision(view: ChThreadHistory): number {
-    return this.state(view).revision;
+  beginRead(view: ChThreadHistory) {
+    const state = this.state(view);
+    return { revision: state.revision, sequence: ++state.sequence };
   }
 
-  confirm(view: ChThreadHistory, goal: NativeCodexGoal | null, readRevision?: number): void {
-    if (readRevision !== undefined && readRevision !== this.revision(view)) return;
-    this.state(view).revision += 1;
+  private currentRead(view: ChThreadHistory, read: { revision: number; sequence: number }) {
+    const state = this.state(view);
+    return read.revision === state.revision && read.sequence === state.sequence;
+  }
+
+  confirm(
+    view: ChThreadHistory,
+    goal: NativeCodexGoal | null,
+    read?: { revision: number; sequence: number },
+  ): void {
+    if (read && !this.currentRead(view, read)) return;
+    if (!read) this.state(view).revision += 1;
     view.log.setProjection("codexGoal", { goal, error: null });
   }
 
@@ -96,7 +106,7 @@ export class ChNativeGoals {
     }
     state.loading = true;
     state.dirty = false;
-    const revision = state.revision;
+    const read = this.beginRead(view);
     try {
       const { goal } = nativeCodexGoalResultSchema.parse(
         await this.host.request(NATIVE_CODEX_GOAL_METHOD, {
@@ -106,10 +116,10 @@ export class ChNativeGoals {
       );
       if (goal && goal.threadId !== view.thread.id)
         throw new Error("Goal belongs to another Thread");
-      if (current() && revision === state.revision)
+      if (current() && this.currentRead(view, read))
         view.log.setProjection("codexGoal", { goal, error: null });
     } catch (error) {
-      if (current() && revision === state.revision) {
+      if (current() && this.currentRead(view, read)) {
         const previous = view.log.projections.codexGoal as NativeCodexGoalView | undefined;
         if (previous?.goal)
           view.log.setProjection("codexGoal", {

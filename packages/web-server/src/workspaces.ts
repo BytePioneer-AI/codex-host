@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
-import type { ThreadCatalogReadParams } from "@codexhost/shared-contracts";
+import type { ProjectHarnessSelection, ThreadCatalogReadParams } from "@codexhost/shared-contracts";
 
 import { type DataDir, requestOf } from "./store.ts";
 import { RpcError, type RpcRegistry, type StreamRegistry, type StreamSink } from "./transport.ts";
@@ -60,7 +60,10 @@ interface PinnedWorkspaceOverride {
 
 interface WorkspaceState {
   /** Web defaults keyed by the stable local Workspace ID. */
-  defaultHarnessIds?: Record<string, string>;
+  harnessPreferences?: Record<
+    string,
+    { selection: ProjectHarnessSelection; lastHarnessId?: string }
+  >;
   /** Web sidebar placement, tied to the official placement it supersedes. */
   projectSectionOverrides?: Record<string, ProjectSectionOverride>;
   /** Web sidebar workspace pins, anchored to the official Desktop pin state they supersede. */
@@ -1074,20 +1077,33 @@ export class Workspaces {
     );
   }
 
-  defaultHarnessId(workspaceId: string): string | null {
+  harnessPreference(workspaceId: string): {
+    selection: ProjectHarnessSelection;
+    lastHarnessId?: string;
+  } {
     this.require(workspaceId);
-    return this.state.defaultHarnessIds?.[workspaceId] ?? null;
+    return this.state.harnessPreferences?.[workspaceId] ?? { selection: { mode: "global" } };
   }
 
-  setDefaultHarnessId(workspaceId: string, harnessId: string | null): void {
-    if (this.defaultHarnessId(workspaceId) === harnessId) return;
-    const defaultHarnessIds =
-      harnessId === null
-        ? Object.fromEntries(
-            Object.entries(this.state.defaultHarnessIds ?? {}).filter(([id]) => id !== workspaceId),
-          )
-        : { ...this.state.defaultHarnessIds, [workspaceId]: harnessId };
-    const state = { ...this.state, defaultHarnessIds };
+  setHarnessSelection(workspaceId: string, selection: ProjectHarnessSelection): void {
+    const current = this.harnessPreference(workspaceId);
+    this.saveHarnessPreference(workspaceId, { ...current, selection });
+  }
+
+  rememberHarness(workspaceId: string, harnessId: string): void {
+    const current = this.harnessPreference(workspaceId);
+    if (current.lastHarnessId === harnessId) return;
+    this.saveHarnessPreference(workspaceId, { ...current, lastHarnessId: harnessId });
+  }
+
+  private saveHarnessPreference(
+    workspaceId: string,
+    preference: { selection: ProjectHarnessSelection; lastHarnessId?: string },
+  ): void {
+    const state = {
+      ...this.state,
+      harnessPreferences: { ...this.state.harnessPreferences, [workspaceId]: preference },
+    };
     this.data.writeJson(FILE, state);
     this.state = state;
   }

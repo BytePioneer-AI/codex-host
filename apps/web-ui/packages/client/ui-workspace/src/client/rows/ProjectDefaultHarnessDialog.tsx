@@ -1,10 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import type { ProjectHarnessSelection } from "@codexhost/shared-contracts";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   Button,
   harnessIconSources,
   IconChevronDownOutlineRegular,
   IconDataOutlineRegular,
-  IconSettingsOutlineRegular,
   Menu,
   Modal,
   RemotePluginIcon,
@@ -14,7 +14,7 @@ import type { WorkspaceBrowserProps } from "../contract/slots.ts";
 import css from "./WorkspaceBrowser.module.css";
 
 interface ProjectDefaultHarness {
-  harnessId: string | null;
+  selection: ProjectHarnessSelection;
   harnesses: { id: string; name: string }[];
 }
 
@@ -30,7 +30,7 @@ function harnessIcon(id: string) {
 }
 
 async function projectDefaultHarness(
-  request: { workspaceId: WorkspaceId; harnessId?: string | null },
+  request: { workspaceId: WorkspaceId; selection?: ProjectHarnessSelection },
   signal?: AbortSignal,
 ): Promise<unknown> {
   const method = "workspace/defaultHarness";
@@ -66,7 +66,9 @@ export function ProjectDefaultHarnessDialog({
   onClose: () => void;
 }) {
   const [config, setConfig] = useState<ProjectDefaultHarness>();
-  const [selection, setSelection] = useState("");
+  const radioName = useId();
+  const [mode, setMode] = useState<ProjectHarnessSelection["mode"]>("global");
+  const [harnessId, setHarnessId] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<"loadFailed" | "saveFailed">();
@@ -78,7 +80,8 @@ export function ProjectDefaultHarnessDialog({
         if (load.signal.aborted) return;
         const config = response as ProjectDefaultHarness;
         setConfig(config);
-        setSelection(config.harnessId ?? "");
+        setMode(config.selection.mode);
+        setHarnessId(config.selection.mode === "manual" ? config.selection.harnessId : "");
       })
       .catch(() => {
         if (!load.signal.aborted) setError("loadFailed");
@@ -86,35 +89,36 @@ export function ProjectDefaultHarnessDialog({
     return () => load.abort();
   }, [workspaceId]);
 
-  const inherit = {
-    id: "",
-    label: t("defaultHarness.inherit"),
-    icon: <IconSettingsOutlineRegular size={16} />,
-  };
-  const items: { id: string; label: string; icon: ReactNode; disabled?: boolean }[] = [
-    inherit,
-    ...(config?.harnesses.map(({ id, name }) => ({ id, label: name, icon: harnessIcon(id) })) ??
-      []),
-  ];
-  if (config?.harnessId && !items.some(({ id }) => id === config.harnessId)) {
+  const items: { id: string; label: string; icon: ReactNode; disabled?: boolean }[] =
+    config?.harnesses.map(({ id, name }) => ({ id, label: name, icon: harnessIcon(id) })) ?? [];
+  const savedHarnessId =
+    config?.selection.mode === "manual" ? config.selection.harnessId : undefined;
+  if (savedHarnessId && !items.some(({ id }) => id === savedHarnessId)) {
+    const id = savedHarnessId;
     items.push({
-      id: config.harnessId,
-      label: t("defaultHarness.unavailable", { name: config.harnessId }),
-      icon: harnessIcon(config.harnessId),
+      id,
+      label: t("defaultHarness.unavailable", { name: id }),
+      icon: harnessIcon(id),
       disabled: true,
     });
   }
-  const selected = items.find(({ id }) => id === selection) ?? inherit;
-  const unchanged = config === undefined || selection === (config.harnessId ?? "");
+  const selected = items.find(({ id }) => id === harnessId);
+  const selection: ProjectHarnessSelection = mode === "manual" ? { mode, harnessId } : { mode };
+  const unchanged =
+    config === undefined ||
+    (mode === config.selection.mode &&
+      (mode !== "manual" ||
+        (config.selection.mode === "manual" && harnessId === config.selection.harnessId)));
+  const invalid = mode === "manual" && (!selected || selected.disabled);
   const close = () => {
     if (!saving) onClose();
   };
   const save = async () => {
-    if (saving || unchanged) return;
+    if (saving || unchanged || invalid) return;
     setSaving(true);
     setError(undefined);
     try {
-      await projectDefaultHarness({ workspaceId, harnessId: selection || null });
+      await projectDefaultHarness({ workspaceId, selection });
       onClose();
     } catch {
       setError("saveFailed");
@@ -134,41 +138,71 @@ export function ProjectDefaultHarnessDialog({
           <Button variant="outline" disabled={saving} onClick={close}>
             {t("cancel")}
           </Button>
-          <Button variant="primary" disabled={saving || unchanged} onClick={() => void save()}>
+          <Button
+            variant="primary"
+            disabled={saving || unchanged || invalid}
+            onClick={() => void save()}
+          >
             {t("defaultHarness.save")}
           </Button>
         </>
       }
     >
       {config ? (
-        <Menu
-          open={menuOpen}
-          portal
-          autoFocus
-          listClassName={css.defaultHarnessMenu}
-          items={items}
-          selectedId={selection}
-          onClose={() => setMenuOpen(false)}
-          onSelect={(id) => {
-            setSelection(id);
-            setMenuOpen(false);
-          }}
-          anchor={
-            <button
-              type="button"
-              className={`${css.renameInput} ${css.defaultHarnessTrigger}`}
-              aria-label={t("defaultHarness.select", { name: selected.label })}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              disabled={saving}
-              onClick={() => setMenuOpen(!menuOpen)}
-            >
-              {selected.icon}
-              <span>{selected.label}</span>
-              <IconChevronDownOutlineRegular size={14} />
-            </button>
-          }
-        />
+        <div className={css.defaultHarnessOptions}>
+          <div role="radiogroup" aria-label={t("defaultHarness.title")}>
+            {(["global", "last", "manual"] as const).map((value) => (
+              <label key={value} className={css.defaultHarnessOption}>
+                <input
+                  type="radio"
+                  name={radioName}
+                  value={value}
+                  checked={mode === value}
+                  disabled={saving}
+                  onChange={() => {
+                    setMode(value);
+                    setMenuOpen(false);
+                  }}
+                />
+                <span>{t(`defaultHarness.${value}`)}</span>
+              </label>
+            ))}
+          </div>
+          {mode === "manual" && (
+            <Menu
+              open={menuOpen}
+              portal
+              autoFocus
+              listClassName={css.defaultHarnessMenu}
+              items={items}
+              selectedId={harnessId}
+              onClose={() => setMenuOpen(false)}
+              onSelect={(id) => {
+                setHarnessId(id);
+                setMenuOpen(false);
+              }}
+              anchor={
+                <button
+                  type="button"
+                  className={`${css.renameInput} ${css.defaultHarnessTrigger}`}
+                  aria-label={
+                    selected
+                      ? t("defaultHarness.select", { name: selected.label })
+                      : t("defaultHarness.choose")
+                  }
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  disabled={saving}
+                  onClick={() => setMenuOpen(!menuOpen)}
+                >
+                  {selected?.icon}
+                  <span>{selected?.label ?? t("defaultHarness.choose")}</span>
+                  <IconChevronDownOutlineRegular size={14} />
+                </button>
+              }
+            />
+          )}
+        </div>
       ) : error === undefined ? (
         <div role="status">{t("defaultHarness.loading")}</div>
       ) : null}

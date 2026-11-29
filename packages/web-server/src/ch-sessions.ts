@@ -1,3 +1,7 @@
+import {
+  projectHarnessId as resolveProjectHarnessId,
+  registerProjectHarnessDefault,
+} from "./project-harness-default.ts";
 import { draftPermissionMode, type DraftConfiguration } from "./draft-configuration.ts";
 /** CH-backed Web facade: canonical Threads are owned/persisted by CH, Web holds only rendering buffers. */
 import { randomUUID } from "node:crypto";
@@ -17,7 +21,6 @@ import {
   webTurnDiffsRequestSchema,
   webToolOutputReferenceSchema,
   encodeHarnessPluginRoute,
-  harnessIdSchema,
   harnessPluginRouteSchema,
   harnessModelSelectionStateSchema,
   harnessModelRefFromKey,
@@ -1165,7 +1168,7 @@ export class ChSessions {
     const projectId = project?.projectId;
     const projectHarnessId =
       !configuration && project
-        ? (this.workspaces.defaultHarnessId(project.workspaceId) ?? undefined)
+        ? resolveProjectHarnessId(this.workspaces, project.workspaceId)
         : undefined;
     if ((request.workspaceId !== undefined || request.cwd !== undefined) && !cwd)
       throw new RpcError("workspace/invalid-path", "Choose a valid computer working directory.");
@@ -1830,38 +1833,7 @@ export class ChSessions {
       };
     });
     rpc.register("session/create", (args) => this.create(args));
-    rpc.register("workspace/defaultHarness", async (args) => {
-      const request = requestOf<{ workspaceId?: unknown; harnessId?: unknown }>(args);
-      if (typeof request?.workspaceId !== "string" || !request.workspaceId)
-        throw new RpcError("workspace/invalid-request", "Choose a project.");
-      const { workspaceId, harnessId } = request;
-      if (
-        harnessId !== undefined &&
-        harnessId !== null &&
-        !harnessIdSchema.safeParse(harnessId).success
-      )
-        throw new RpcError("workspace/invalid-request", "Choose a valid Harness.");
-      if (harnessId === null) {
-        this.workspaces.setDefaultHarnessId(workspaceId, null);
-        return {};
-      }
-      this.workspaces.defaultHarnessId(workspaceId);
-      const catalog = await this.catalog.models().catch((error: unknown) => {
-        if (error instanceof RpcError && error.code === "host/no-harness") return undefined;
-        throw error;
-      });
-      const harnesses =
-        catalog?.groups
-          .filter((group) => group.models.length > 0)
-          .map(({ id, name }) => ({ id, name })) ?? [];
-      if (typeof harnessId === "string") {
-        if (!harnesses.some((option) => option.id === harnessId))
-          throw new RpcError("workspace/harness-unavailable", "This Harness is unavailable.");
-        this.workspaces.setDefaultHarnessId(workspaceId, harnessId);
-        return {};
-      }
-      return { harnessId: this.workspaces.defaultHarnessId(workspaceId), harnesses };
-    });
+    registerProjectHarnessDefault(rpc, this.workspaces, this.catalog);
     rpc.register("session/fork", async (args) => {
       const request = requestOf<{ sessionId: string; atSeq?: number }>(args);
       if (
@@ -2121,6 +2093,19 @@ export class ChSessions {
             : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
         });
+      }
+      // Record only accepted user submissions, including continuations of existing Threads.
+      const project = this.workspaces.ownerOf(threadId);
+      if (project) {
+        try {
+          this.workspaces.rememberHarness(project.workspaceId, owner.harnessId);
+        } catch {
+          // Sending already succeeded; a preference failure must not invite a duplicate send.
+          this.events.emit(
+            "codexhost/preferences-error",
+            "The project's last Harness could not be saved.",
+          );
+        }
       }
       if (draft && !draft.titleRequested) {
         draft.titleRequested = true;

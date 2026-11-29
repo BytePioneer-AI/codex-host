@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -148,10 +148,15 @@ it("persists and applies a project Harness default when opening Web drafts", asy
     ).values.modelSelection.next;
 
   const { sessionId: previous } = await openDraft(workspaceId);
-  await f.call("workspace/defaultHarness", { request: { workspaceId, harnessId: "fake" } });
+  await f.call("workspace/defaultHarness", {
+    request: { workspaceId, selection: { mode: "manual", harnessId: "fake" } },
+  });
   const reopened = new Workspaces(f.data, f.root);
   reopened.syncNativeProjects([{ ...project, name: "Renamed Project" }], new Map(), {});
-  assert.equal(reopened.defaultHarnessId(workspaceId), "fake");
+  assert.deepEqual(reopened.harnessPreference(workspaceId).selection, {
+    mode: "manual",
+    harnessId: "fake",
+  });
 
   const reuse = await f.rpc.dispatch("session/create", {
     args: { request: { workspaceId, sessionId: previous } },
@@ -185,15 +190,127 @@ it("persists and applies a project Harness default when opening Web drafts", asy
   };
   await f.sessions.catalog.inspect("fake", undefined, true);
   assert.equal((await readSelection((await openDraft(workspaceId)).sessionId)).provider, "codex");
-  const config = await f.call<{ harnessId: string; harnesses: { id: string }[] }>(
-    "workspace/defaultHarness",
-    { request: { workspaceId } },
-  );
-  assert.equal(config.harnessId, "fake");
+  const config = await f.call<{
+    selection: { mode: string; harnessId?: string };
+    harnesses: { id: string }[];
+  }>("workspace/defaultHarness", { request: { workspaceId } });
+  assert.deepEqual(config.selection, { mode: "manual", harnessId: "fake" });
   assert.ok(!config.harnesses.some(({ id }) => id === "fake"));
 
-  await f.call("workspace/defaultHarness", { request: { workspaceId, harnessId: null } });
+  await f.call("workspace/defaultHarness", {
+    request: { workspaceId, selection: { mode: "global" } },
+  });
   assert.equal((await readSelection((await openDraft(workspaceId)).sessionId)).provider, "codex");
+});
+
+it("remembers accepted project submissions independently and leaves fixed defaults unchanged", async (t) => {
+  const f = setup(t);
+  const secondRoot = join(f.root, "second");
+  mkdirSync(secondRoot);
+  const projects = [
+    { id: "one", name: "One", rootPaths: [f.root] },
+    { id: "two", name: "Two", rootPaths: [secondRoot] },
+  ];
+  f.workspaces.syncNativeProjects(projects, new Map(), {});
+  const one = nativeProjectWorkspaceId("one"),
+    two = nativeProjectWorkspaceId("two");
+  const open = async (workspaceId: string) =>
+    (await f.call<{ sessionId: string }>("session/create", { request: { workspaceId } })).sessionId;
+  const provider = async (sessionId: string) =>
+    (
+      await f.call<{ values: { modelSelection: { next: { provider: string } } } }>(
+        "session/projections",
+        { request: { sessionId } },
+      )
+    ).values.modelSelection.next.provider;
+  const setMode = (workspaceId: string, selection: object) =>
+    f.call("workspace/defaultHarness", { request: { workspaceId, selection } });
+  const send = (sessionId: string) =>
+    f.call("session/prompt", {
+      request: { sessionId, content: [{ type: "text", text: "isolated preference test" }] },
+    });
+  await f.preferences.remember("codex", { model: { id: "gpt-5.4" } });
+  assert.deepEqual(
+    (
+      await f.call<{ selection: object }>("workspace/defaultHarness", {
+        request: { workspaceId: one },
+      })
+    ).selection,
+    { mode: "global" },
+  );
+  await setMode(one, { mode: "last" });
+  const first = await open(one);
+  assert.equal(await provider(first), "codex");
+  await f.call("session/selectModel", {
+    request: { sessionId: first, provider: "fake", model: "native" },
+  });
+  assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, undefined);
+  await f.preferences.remember("codex", { model: { id: "gpt-5.4" } });
+  assert.equal(await provider(await open(one)), "codex");
+  await send(first);
+  assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, "fake");
+  assert.equal(await provider(await open(one)), "fake");
+  assert.equal(await provider(await open(two)), "codex");
+  const reopened = new Workspaces(f.data, f.root);
+  reopened.syncNativeProjects(projects, new Map(), {});
+  assert.deepEqual(reopened.harnessPreference(one), {
+    selection: { mode: "last" },
+    lastHarnessId: "fake",
+  });
+  await setMode(one, { mode: "manual", harnessId: "codex" });
+  const fixed = await open(one);
+  assert.equal(await provider(fixed), "codex");
+  await f.call("session/selectModel", {
+    request: { sessionId: fixed, provider: "fake", model: "native" },
+  });
+  await send(fixed);
+  assert.equal(await provider(await open(one)), "codex");
+  await setMode(one, { mode: "global" });
+  assert.equal(await provider(await open(one)), "fake");
+  await setMode(one, { mode: "last" });
+  const oldCodex = f.host.add("native-older", f.root);
+  oldCodex.modelProvider = "openai";
+  oldCodex.projectId = "one";
+  f.workspaces.syncNativeProjects(projects, new Map([[oldCodex.id, "one"]]), {});
+  await f.call("session/list", { sessionId: oldCodex.id });
+  assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, "fake");
+  await send(oldCodex.id);
+  assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, "codex");
+  assert.equal(await provider(await open(one)), "codex");
+});
+
+it("rejects invalid project rules and does not remember a rejected submission", async (t) => {
+  const f = setup(t);
+  const project = { id: "one", name: "One", rootPaths: [f.root] };
+  const workspaceId = nativeProjectWorkspaceId(project.id);
+  f.workspaces.syncNativeProjects([project], new Map(), {});
+  for (const selection of [
+    { mode: "manual" },
+    { mode: "manual", harnessId: "missing" },
+    { mode: "last", harnessId: "fake" },
+    { mode: "unknown" },
+  ]) {
+    const result = await f.rpc.dispatch("workspace/defaultHarness", {
+      args: { request: { workspaceId, selection } },
+    });
+    assert.equal(result.ok, false);
+  }
+  await f.call("workspace/defaultHarness", {
+    request: { workspaceId, selection: { mode: "last" } },
+  });
+  const { sessionId } = await f.call<{ sessionId: string }>("session/create", {
+    request: { workspaceId },
+  });
+  const request = f.host.request.bind(f.host);
+  f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "turn/start") throw new Error("Submission rejected");
+    return request<T>(method, params);
+  };
+  const result = await f.rpc.dispatch("session/prompt", {
+    args: { request: { sessionId, content: [{ type: "text", text: "isolated rejection test" }] } },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(f.workspaces.harnessPreference(workspaceId).lastHarnessId, undefined);
 });
 
 for (const preferred of [undefined, "removed-mode", ":workspace"])

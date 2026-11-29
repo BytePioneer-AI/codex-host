@@ -24,8 +24,7 @@
 <p>
   <b><a href="#download--install">Download CodexHost</a></b> &nbsp;·&nbsp;
   <b><a href="https://chost.dev/en">Website →</a></b> &nbsp;·&nbsp;
-  <a href="docs">Docs</a> &nbsp;·&nbsp;
-  <a href="#community">Community</a>
+  <a href="#微信交流群">微信交流群</a>
 </p>
 
 <br />
@@ -375,15 +374,15 @@ Native **Codex** plus **19+ preinstalled coding agents** connected through offic
 
 ---
 
-<a id="community"></a>
+<a id="微信交流群"></a>
 
-## Community
+## 微信交流群
 
+- **微信交流群**：扫码添加微信（备注「CodexHost」）拉你进交流群。
 - **GitHub**: Report bugs or request new agent adapters via [Issues](https://github.com/BytePioneer-AI/codex-host/issues), and share workflows or ideas in [Discussions](https://github.com/BytePioneer-AI/codex-host/discussions).
-- **WeChat Group**: Scan the QR code below with note **"CodexHost"** to join the developer community group.
 
 <details>
-<summary><b>Show WeChat Group QR Code</b></summary>
+<summary><b>查看微信交流群二维码</b></summary>
 
 <br />
 

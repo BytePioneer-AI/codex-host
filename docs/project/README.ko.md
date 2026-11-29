@@ -24,8 +24,7 @@
 <p>
   <b><a href="#다운로드-및-설치">CodexHost 다운로드</a></b> &nbsp;·&nbsp;
   <b><a href="https://chost.dev/en">공식 사이트 →</a></b> &nbsp;·&nbsp;
-  <a href="https://github.com/BytePioneer-AI/codex-host/tree/main/docs">문서</a> &nbsp;·&nbsp;
-  <a href="#커뮤니티">커뮤니티</a>
+  <a href="#微信交流群">微信交流群</a>
 </p>
 
 <br />
@@ -373,15 +372,15 @@ Peer Hub 외에도 공식 Codex Desktop 원격 채널을 재사용해 원격 머
 
 ---
 
-<a id="커뮤니티"></a>
+<a id="微信交流群"></a>
 
-## 커뮤니티
+## 微信交流群
 
+- **微信交流群**：扫码添加微信（备注「CodexHost」）拉你进交流群。
 - **GitHub**: 버그 제보 및 기능 제안은 [Issues](https://github.com/BytePioneer-AI/codex-host/issues), 사용 팁 공유는 [Discussions](https://github.com/BytePioneer-AI/codex-host/discussions)에서 참여하실 수 있습니다.
-- **WeChat 교류 그룹**: 아래 QR 코드를 스캔하고 메모에 **"CodexHost"**를 입력해 주세요.
 
 <details>
-<summary><b>WeChat 그룹 QR 코드 보기</b></summary>
+<summary><b>查看微信交流群二维码</b></summary>
 
 <br />
 

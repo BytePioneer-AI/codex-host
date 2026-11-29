@@ -397,12 +397,24 @@ export interface DesktopSidebarRow {
   isConnected(): boolean;
 }
 
+/** Local Desktop Thread ids mapped to native unread state. Null means the native state is
+ * unavailable; consumers must not treat it as a read acknowledgement. */
+export type DesktopThreadUnreadSnapshot = Readonly<Record<string, boolean | null>>;
+
 export interface DesktopExtensionApiV1 {
   readonly id: string;
   readonly apiVersion: 1;
   readonly signal: AbortSignal;
   sidebar: { observeRows(cb: (rows: readonly DesktopSidebarRow[]) => void): () => void };
-  threads: { watchTree(cb: (tree: ThreadTreeSnapshot) => void): () => void };
+  threads: {
+    watchTree(cb: (tree: ThreadTreeSnapshot) => void): () => void;
+    /** Read-only, client-scoped native unread markers, including Threads without a sidebar row.
+     * Internal native subagent Threads are excluded. Older hosts may omit this method. */
+    watchUnread?(
+      threadIds: readonly string[],
+      cb: (snapshot: DesktopThreadUnreadSnapshot) => void,
+    ): () => void;
+  };
   navigate: { openThread(threadId: string): Promise<void> };
   harnesses: { describe(harnessId: string): { name: string; icon?: string } | undefined };
   dom: {

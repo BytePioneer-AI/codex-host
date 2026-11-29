@@ -132,6 +132,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 - `packages/desktop-control` 的 `RendererDesktopExtensions` 扫描 `$CODEXHOST_DATA_DIR/host-extensions/`，仅注入已启用、声明了 `manifest.desktop` 且未发生槽位冲突的扩展；按 `(activationId, digest)` 做无重载热更新与回收，并将状态写入诊断文件。
 - 槽位：`sidebar.thread-badge`、`sidebar.thread-layout`、`appearance.theme` 同一时间只分配给一个扩展；冲突按 `enabled` 顺序判定，不影响该扩展的 `page`、`widget`、`web` 或 `backend` 能力。
 - 原语包括 `api.sidebar.observeRows`、`api.threads.watchTree`、`api.navigate.openThread`、`api.harnesses.describe`、`api.dom.mount`、`api.dom.mark` / `unmark`、`api.assets.readDataUrl`、`api.storage`、`api.backend.invoke`、`api.settings.registerPage`、`api.signal` 与 `api.track`。
+- `api.threads.watchUnread?.(threadIds, callback)` 只读订阅当前 Desktop 身份下本地会话的原生未读标记，返回以会话 id 为键、值为 `true` / `false` / `null` 的完整快照。订阅后先推送 `null`，原生状态就绪后推送布尔值；`null` 不等于已读。无侧栏行的会话同样可订阅；原生内部子 Agent 返回 `false`。接口不写已读、不打开会话、不另存计数，不将状态加入共享 Host 会话树。返回函数或停用扩展会释放订阅；身份或 Host 变化后重新读取。旧宿主可能没有此方法，扩展应检查可用性。
 
 ### Web 注入（`web`）
 

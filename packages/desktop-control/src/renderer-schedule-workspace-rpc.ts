@@ -4,9 +4,8 @@ import type { RendererHostRoute, RendererHostRouting } from "./renderer-host-rou
 import {
   findRendererHostRpcFamily,
   resolveRendererHostRpc,
-  type RendererHostRpcStore,
 } from "./renderer-host-rpc-discovery.js";
-import { committedReactAncestors } from "./renderer-react-ownership.js";
+import { readRendererAppScope } from "./renderer-app-scope.js";
 import type {
   NativeProjectThreadCreator,
   NativeScheduleWorkspace,
@@ -16,46 +15,13 @@ import type {
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Root useScope handles share one app store. Never borrow a Composer's draft scope. */
 function localAppScope(root: RendererHostRoot) {
-  const scopes = new Map<
-    unknown,
-    { handle: Record<string, unknown>; store: RendererHostRpcStore }
-  >();
-  const seen = new Set<unknown>();
-  for (const main of root.querySelectorAll("main")) {
-    const keys = Object.getOwnPropertyNames(main).filter((key) => key.startsWith("__reactFiber$"));
-    const key = keys[0];
-    if (keys.length !== 1 || !key) continue;
-    for (const fiber of committedReactAncestors(Reflect.get(main, key))) {
-      if (seen.has(fiber)) break;
-      seen.add(fiber);
-      let hook = fiber.memoizedState;
-      for (let n = 0; record(hook) && "next" in hook && n < 150; n++, hook = hook.next) {
-        const handle = record(hook.memoizedState) ? hook.memoizedState.current : null;
-        if (
-          !record(handle) ||
-          !record(handle.node) ||
-          handle.node.parent != null ||
-          !("chain" in handle) ||
-          !("scope" in handle) ||
-          typeof handle.get !== "function" ||
-          typeof handle.set !== "function" ||
-          typeof handle.watch !== "function" ||
-          !(handle.node.familyBindings instanceof Map)
-        )
-          continue;
-        scopes.set(handle.node, { handle, store: handle.node as unknown as RendererHostRpcStore });
-      }
-    }
-  }
-  const scope = scopes.values().next().value;
-  if (scopes.size !== 1 || !scope)
-    throw new Error("Native local app scope is missing or ambiguous");
-  const discovery = findRendererHostRpcFamily(scope.store);
+  const handle = readRendererAppScope(root);
+  if (!handle) throw new Error("Native local app scope is missing or ambiguous");
+  const discovery = findRendererHostRpcFamily(handle.node);
   const rpc = discovery && resolveRendererHostRpc(discovery, "local");
   if (!discovery || !rpc) throw new Error("Native local app RPC is unavailable");
-  return { ...scope, discovery, rpc };
+  return { handle, store: handle.node, discovery, rpc };
 }
 
 /** Desktop's project creator forwards its explicit Model to collaborationMode;

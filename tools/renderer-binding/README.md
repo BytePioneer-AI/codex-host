@@ -89,3 +89,13 @@ Unlike the controlled binding runner above, this entry does not reload, install 
 The check passes synthetic absolute paths through the real token renderer and then the same native normalizer used by media loading. Cases include literal `%`, `%41`, `%25`, `%2F`, `%5C`, encoded Chinese, spaces, `#` / `?`, and a Windows drive path. It checks both the intermediate source and the final path, rather than assuming two calls to a locally implemented decoder. Adapter tests separately cover resolving relative paths and converting `file:` URLs before escaping the filesystem path.
 
 Output is bounded JSON: `pass` with case counts, `mismatch` when native semantics differ, or `unverified` when source structure, exports, or the Renderer cannot be verified. `mismatch` exits nonzero. No native source, user paths, prompts, or transcript is persisted. Record the Desktop version/build with the result using the normal Desktop audit; a successful normalization check is not proof of pixel rendering, Windows filesystem behavior, or SSH media transport.
+
+## Native Thread unread extension API
+
+After building `shared-contracts` and `desktop-control`, verify an already running Desktop with:
+
+```text
+node tools/renderer-binding/thread-unread-probe.mjs --endpoint http://127.0.0.1:9222
+```
+
+This read-only probe runs the current `threads.watchUnread` implementation against the native app scope and checks its snapshot against Desktop's sidebar unread reader. It covers mounted local rows and saved native unread markers, including markers whose Threads have no mounted row, and stops its subscriptions before returning. It neither changes read markers nor opens Threads, mounts UI, installs policies, reloads Desktop, or submits Turns. Only aggregate requested, unmounted, unread and mismatch counts leave the Renderer. `unverified` and `mismatch` exit nonzero. A pass verifies discovery and current native values; read/unread transitions, identity changes and disposal races are covered separately by focused tests.

@@ -136,8 +136,10 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
         }),
       "command: slash source",
     );
-    ctx.remote.$on("commands/change", () => {
-      this.directory.invalidateAll();
+    ctx.remote.$on("commands/change", (sessionId) => {
+      if (sessionId === undefined) this.directory.invalidateAll();
+      else if (this.sessions().binding(sessionId) !== undefined)
+        this.directory.resetSession(sessionId);
     });
     // A preset switch changes which commands one session's agent resolves and
     // registers nothing globally. Drop that key's old composition before

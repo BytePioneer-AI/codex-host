@@ -1103,8 +1103,8 @@ export class ChSessions {
     }
     if ((this.threads.get(id)?.configurationRevision ?? 0) === configurationRevision) {
       const mode = view.ownerSnapshot?.configuration.codexCollaborationMode;
-      view.log.setProjection(
-        "codexPlanMode",
+      this.projectCodexPlanMode(
+        view,
         harnessId === "codex" &&
           !view.thread.parentThreadId &&
           view.thread.canAcceptDirectInput !== false &&
@@ -1298,6 +1298,12 @@ export class ChSessions {
     const projected = this.threads.view(this.id(sessionId))?.log.projections.codexPlanMode;
     return typeof projected === "boolean" ? projected : undefined;
   }
+  private projectCodexPlanMode(view: ChThreadHistory, active: boolean | null): void {
+    const previous = view.log.projections.codexPlanMode;
+    view.log.setProjection("codexPlanMode", active);
+    if (previous !== undefined && (typeof previous === "boolean") !== (active !== null))
+      this.events.emit("commands/change", view.thread.id);
+  }
   private async selectCodexPlanMode(id: string, active: boolean): Promise<void> {
     const mode = active ? "plan" : "default";
     if (this.planChanges.has(id))
@@ -1316,7 +1322,7 @@ export class ChSessions {
         );
       const state = this.threads.ensure(id);
       state.configurationRevision = (state.configurationRevision ?? 0) + 1;
-      state.view?.log.setProjection("codexPlanMode", active);
+      if (state.view) this.projectCodexPlanMode(state.view, active);
     } finally {
       this.planChanges.delete(id);
       this.realtime?.invalidate(id);

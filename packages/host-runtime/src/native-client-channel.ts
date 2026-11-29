@@ -412,7 +412,10 @@ export class NativeClientChannel {
   readonly #startedThreads = new Set<string>();
   readonly #configuration = new Map<string, ReturnType<typeof nativeThreadConfiguration>>();
   readonly #collaborationModes = new Map<string, "plan" | "default">();
-  readonly #unconfirmedModes = new Map<string, { settings: JsonObject; canRead: boolean }>();
+  readonly #unconfirmedModes = new Map<
+    string,
+    { settings: JsonObject; canRead: boolean; firstTurn?: "ready" | "started" }
+  >();
   readonly #settingsListeners = new Set<(value: JsonValue) => void>();
   readonly #changingMode = new Set<string>();
   readonly #sending = new Map<string, number>();
@@ -479,7 +482,11 @@ export class NativeClientChannel {
             this.#deletePending(pending.requestId);
         }
       }
-      if (value.method === "turn/started") this.#interactionErrors.delete(threadId);
+      if (value.method === "turn/started") {
+        this.#interactionErrors.delete(threadId);
+        const pending = this.#unconfirmedModes.get(threadId);
+        if (pending) pending.firstTurn = "started";
+      }
       this.#host.events.changed(threadId, value.method);
       if (asyncQuestionsChanged)
         this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
@@ -601,7 +608,11 @@ export class NativeClientChannel {
     if (method === "codexhost/thread/collaboration-mode/select") {
       if (!threadId || (params.mode !== "plan" && params.mode !== "default"))
         return { error: { code: -32602, message: "A Thread and a valid Codex mode are required" } };
-      if (this.#unconfirmedModes.has(threadId))
+      const pending = this.#unconfirmedModes.get(threadId);
+      if (
+        pending &&
+        (!pending.canRead || pending.firstTurn === "started" || !this.#startedThreads.has(threadId))
+      )
         return {
           error: { code: -32078, message: "Refresh the Thread to confirm Codex plan mode" },
         };
@@ -628,7 +639,13 @@ export class NativeClientChannel {
         method === "thread/queue/start" ||
         method === "codexhost/thread/queue/send-now");
     if (!sending) return this.#dispatchRequest(method, params);
-    if (this.#unconfirmedModes.has(threadId))
+    const pending = this.#unconfirmedModes.get(threadId);
+    if (
+      pending &&
+      (pending.firstTurn !== "ready" ||
+        !this.#startedThreads.has(threadId) ||
+        this.#sending.has(threadId))
+    )
       return { error: { code: -32078, message: "Refresh the Thread to confirm Codex plan mode" } };
     if (this.#changingMode.has(threadId))
       return {
@@ -790,6 +807,10 @@ export class NativeClientChannel {
       reply = { result: this.#items.project(threadId, reply.result) };
     this.observeResponse(method, params, reply);
     if (threadId && !("error" in reply)) {
+      if (method === "turn/start" || method === "thread/queue/start") {
+        const pending = this.#unconfirmedModes.get(threadId);
+        if (pending) pending.firstTurn = "started";
+      }
       if (method === "thread/delete") this.#host.events.changed(threadId, "thread/deleted");
       else if (CHANGED_METHODS.has(method)) this.#host.events.changed(threadId, method);
     }
@@ -837,7 +858,8 @@ export class NativeClientChannel {
       return resumed;
     if (generation !== this.#generationToken)
       return unavailable("Codex reconnected before the mode change. Refresh the conversation.");
-    if (this.#collaborationModes.get(threadId) === mode) return { result: { mode } };
+    const previous = this.#unconfirmedModes.get(threadId);
+    if (!previous && this.#collaborationModes.get(threadId) === mode) return { result: { mode } };
     const configuration = this.#configuration.get(threadId);
     if (!configuration?.resolvedModelLabel) return unavailable("Codex did not confirm the Model");
     const settings = {
@@ -873,17 +895,22 @@ export class NativeClientChannel {
           confirmed = true;
         },
       );
-      return nativeCollaborationMode(applied) === mode && generation === this.#generationToken
-        ? { result: { mode } }
-        : unavailable("Codex did not confirm the mode. Refresh the conversation.");
+      if (nativeCollaborationMode(applied) !== mode || generation !== this.#generationToken)
+        return unavailable("Codex did not confirm the mode. Refresh the conversation.");
+      if (this.#unconfirmedModes.get(threadId) === previous)
+        this.#unconfirmedModes.delete(threadId);
+      return { result: { mode } };
     } catch (error) {
       if (
         !rejected &&
         confirmed &&
         generation === this.#generationToken &&
         this.#collaborationModes.get(threadId) === mode
-      )
+      ) {
+        if (this.#unconfirmedModes.get(threadId) === previous)
+          this.#unconfirmedModes.delete(threadId);
         return { result: { mode } };
+      }
       if (!rejected && generation === this.#generationToken && this.#knownThreads.has(threadId))
         this.#unconfirmedModes.set(threadId, unconfirmed);
       return unavailable(error instanceof Error ? error.message : String(error));
@@ -921,6 +948,7 @@ export class NativeClientChannel {
       let nativeSendError: string | undefined;
       const unconfirmed = this.#unconfirmedModes.get(threadId);
       let modeRecovered = false;
+      let beforeFirstTurn = false;
       if (!this.#resumedThreads.has(threadId) || unconfirmed?.canRead) {
         const params = { threadId, excludeTurns: true };
         const resumed = unconfirmed?.canRead
@@ -935,13 +963,14 @@ export class NativeClientChannel {
             )
           )
             nativeSendError = `${resumed.error.message}. 请先在另一端关闭此会话。`;
-          else if (!(
+          else if (
             unconfirmed?.canRead &&
             this.#startedThreads.has(threadId) &&
             resumed.error.code === -32600 &&
             resumed.error.message === `no rollout found for thread id ${threadId}`
-          ))
-            throw new ClientChannelRequestError(resumed.error.code, resumed.error.message);
+          )
+            beforeFirstTurn = true;
+          else throw new ClientChannelRequestError(resumed.error.code, resumed.error.message);
         } else {
           modeRecovered =
             unconfirmed?.canRead === true &&
@@ -1002,6 +1031,14 @@ export class NativeClientChannel {
       });
       assertGeneration();
       if (publishRecoveredMode) this.#unconfirmedModes.delete(threadId);
+      // The first Turn creates the rollout that resume needs to verify the mode.
+      if (
+        beforeFirstTurn &&
+        pendingMode &&
+        pendingMode === unconfirmed &&
+        pendingMode.firstTurn !== "started"
+      )
+        pendingMode.firstTurn = "ready";
       return compactClientSnapshot(snapshot, options);
     } catch (error) {
       if (generation !== this.#generationToken)

@@ -189,11 +189,8 @@ it("applies the requested draft Plan Mode before any input and restores the Host
     if (mode) next.configuration.codexCollaborationMode = mode;
     return next;
   };
-  const sessions = new ChSessions(
-    host,
-    new Workspaces(new DataDir(root), root),
-    new EventHub(root),
-  );
+  const events = new EventHub(root);
+  const sessions = new ChSessions(host, new Workspaces(new DataDir(root), root), events);
   t.after(() => sessions.close());
   const rpc = new RpcRegistry();
   sessions.register(rpc, new StreamRegistry());
@@ -235,10 +232,45 @@ it("applies the requested draft Plan Mode before any input and restores the Host
     return (response.value as { values: Record<string, unknown> }).values;
   };
   assert.equal((await projections()).codexPlanMode, true);
+  modes.delete(threadId);
+  host.changed(threadId, "thread/settings/update");
+  assert.equal((await projections()).codexPlanMode, null);
+  const list = () => rpc.dispatch("commands/list", { args: { agentId: threadId } });
+  const unavailable = await list();
+  assert.ok(unavailable.ok);
+  assert.deepEqual(
+    (unavailable.value as { name: string }[]).map(({ name }) => name),
+    ["permission"],
+  );
+  const changes: unknown[] = [];
+  await events.handler(
+    {},
+    {
+      id: "commands",
+      closed: false,
+      push(value) {
+        if ((value as { event?: string }).event === "commands/change") changes.push(value);
+      },
+      onClose: (close) => t.after(close),
+      end() {},
+      fail() {},
+    },
+  );
+  modes.set(threadId, "plan");
+  host.changed(threadId, "thread/settings/updated");
+  assert.equal((await projections()).codexPlanMode, true);
+  assert.deepEqual(changes, [{ type: "emit", event: "commands/change", args: [threadId] }]);
+  const restored = await list();
+  assert.ok(restored.ok);
+  assert.deepEqual(
+    (restored.value as { name: string }[]).map(({ name }) => name),
+    ["permission", "plan"],
+  );
   assert.ok((await command(threadId, "/plan off")).ok);
   assert.equal((await projections()).codexPlanMode, false);
   assert.ok((await command(threadId, "/plan")).ok);
   assert.equal((await projections()).codexPlanMode, true);
+  assert.equal(changes.length, 1, "changing an available mode does not invalidate the catalog");
   assert.equal(host.requests.filter(({ method }) => method === "turn/start").length, 1);
 });
 

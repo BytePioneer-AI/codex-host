@@ -942,6 +942,18 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   const failedWrite = { error: { code: -32093, message: "Native outcome unknown" } };
   settingsResponse = Promise.resolve(failedWrite);
   expect(await select("default")).toMatchObject({ error: { message: failedWrite.error.message } });
+  settingsResponse = undefined;
+  const retry = select("plan");
+  await vi.waitFor(() =>
+    expect(issued.at(-1)).toMatchObject({ collaborationMode: { mode: "plan" } }),
+  );
+  notify();
+  expect(await retry).toEqual({ result: { mode: "plan" } });
+  settingsResponse = Promise.resolve(failedWrite);
+  expect(await select("default")).toMatchObject({ error: { message: failedWrite.error.message } });
+  expect(await channel.request("turn/start", { threadId: thread.id, input: [] })).toMatchObject({
+    error: { code: -32078 },
+  });
   expect(await channel.snapshot(thread.id, {})).toMatchObject({
     thread: { id: thread.id },
     turnsPage: { data: [] },
@@ -949,16 +961,18 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   expect(
     (await channel.snapshot(thread.id, {})).configuration.codexCollaborationMode,
   ).toBeUndefined();
-  expect(await channel.request("turn/start", { threadId: thread.id, input: [] })).toMatchObject({
-    error: { code: -32078 },
-  });
+  // Native settings changed, but the notification was lost before the very first Turn.
   mode = "default";
-  notify();
   settingsResponse = undefined;
   expect(await channel.request("turn/start", { threadId: thread.id, input: [] })).toMatchObject({
     result: { turn: { status: "completed" } },
   });
-  mode = "default";
+  expect(await channel.request("turn/start", { threadId: thread.id, input: [] })).toMatchObject({
+    error: { code: -32078 },
+  });
+  expect((await channel.snapshot(thread.id, {})).configuration.codexCollaborationMode).toBe(
+    "default",
+  );
   issued.length = 0;
   queued = true;
   expect(await select("plan")).toMatchObject({

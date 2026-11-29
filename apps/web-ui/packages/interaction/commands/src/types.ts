@@ -7,7 +7,7 @@
  * @module @deepseek-ai/dsh-commands/types
  */
 
-import type { SessionSeq } from "@deepseek-ai/dsh-session/types";
+import type { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import type { CommandDefinitionId, CommandId } from "./brand.ts";
 import type { EncodedImageAttachment } from "@deepseek-ai/dsh-attachment/types";
 
@@ -81,12 +81,12 @@ export type CommandSource = CommandSourceMap[keyof CommandSourceMap];
 declare module "@deepseek-ai/cordis" {
   interface Events {
     /**
-     * A command was registered or unregistered. This is an unfiltered registry
-     * notification because a global or scoped change may affect any UI view.
+     * Command availability changed. With a session ID, replace that session's
+     * catalog before resolving input. Registry changes without an ID affect all views.
      * Observer failures are contained and cannot veto the registry mutation.
      * @mode emit
      */
-    "commands/change"(): void;
+    "commands/change"(sessionId?: SessionId): void;
   }
 }
 

@@ -149,8 +149,26 @@ describe("CodeBuddy native history and output projection", () => {
     ]);
   });
 
-  it("tolerates a missing parent row instead of failing the whole read", () => {
-    const rows = nativeHistoryRows(
+  it("fails closed on a missing parent row in the strict chain", () => {
+    expect(() =>
+      nativeHistoryRows(
+        lines([
+          user,
+          {
+            type: "function_call_result",
+            id: "orphan",
+            parentId: "gone",
+            callId: "call-2",
+            status: "completed",
+            output: "later",
+          },
+        ]),
+      ),
+    ).toThrow("parent is missing");
+  });
+
+  it("tolerates a missing parent row only in the display read", () => {
+    const snapshot = snapshotFromHistory(
       lines([
         user,
         {
@@ -179,8 +197,37 @@ describe("CodeBuddy native history and output projection", () => {
         },
         { ...assistant, id: "next-answer", parentId: "orphan" },
       ]),
+      ref,
+      process.cwd(),
     );
-    expect(rows.map((row) => row.id)).toEqual(["user", "call", "result", "orphan", "next-answer"]);
+    expect(snapshot.turns.map((turn) => turn.items)).toHaveLength(1);
+  });
+
+  it("does not revive a rolled-back branch when resuming above a parent gap", () => {
+    const rows = lines([
+      user,
+      { ...assistant, id: "answer", parentId: "user" },
+      { ...user, id: "old-user", parentId: "answer" },
+      { ...assistant, id: "old-answer", parentId: "old-user" },
+      { type: "resend-fork-notice", id: "rewind", parentId: "answer" },
+      { ...user, id: "new-user", parentId: "gone" },
+    ]);
+    // Strict readers fail closed instead of splicing the physically adjacent branch.
+    expect(() => nativeHistoryRows(rows)).toThrow("parent is missing");
+    const snapshot = snapshotFromHistory(rows, ref, process.cwd());
+    const rendered = JSON.stringify(snapshot.turns);
+    expect(rendered).not.toContain("old-user");
+    expect(rendered).not.toContain("old-answer");
+    expect(rendered).toContain("answer");
+  });
+
+  it("does not misreport a shared missing parent as a parent cycle", () => {
+    const rows = lines([
+      { ...user, id: "first", parentId: "gone" },
+      { ...assistant, id: "second", parentId: "gone" },
+    ]);
+    expect(() => nativeHistoryRows(rows)).toThrow("parent is missing");
+    expect(() => snapshotFromHistory(rows, ref, process.cwd())).not.toThrow();
   });
 
   it("still rejects a native history parent cycle", () => {

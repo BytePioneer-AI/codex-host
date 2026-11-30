@@ -459,56 +459,111 @@ function isNativeCompactionSummary(row: Record<string, unknown>): boolean {
 
 /** Follow the current native parent chain, not every branch in the append-only file. */
 export function nativeHistoryRows(contents: string) {
-  return collectNativeHistoryRows(contents, false);
+  return collectNativeHistoryRows(contents, { followCompactionParent: false });
 }
 
 /** Display history additionally crosses a cache-expired compaction's logical edge so the
  *  pre-compaction conversation remains readable. Administrative readers keep the physical
- *  chain above so existing derived-session provenance stays valid. */
+ *  chain above so existing derived-session provenance stays valid. Only this read-only
+ *  display path tolerates a dangling parent; derivation, provenance checks and rewind
+ *  validation keep failing closed on the same input. */
 function nativeDisplayHistoryRows(contents: string) {
-  return collectNativeHistoryRows(contents, true);
+  return collectNativeHistoryRows(contents, {
+    followCompactionParent: true,
+    tolerateMissingParent: true,
+  });
 }
 
-function collectNativeHistoryRows(contents: string, followCompactionParent: boolean) {
-  const ordered: { id: string; row: Record<string, unknown> }[] = [];
+function collectNativeHistoryRows(
+  contents: string,
+  options: { followCompactionParent?: boolean; tolerateMissingParent?: boolean } = {},
+) {
+  const { followCompactionParent = false, tolerateMissingParent = false } = options;
+  const ordered: { id: string; row: Record<string, unknown>; segment: number }[] = [];
   let leaf = "";
+  let forkAnchor = "";
+  let segment = 0;
   for (const row of parseRows(contents)) {
     if (row.type === "resend-fork-notice") {
       // The notice records the desired branch, but native load may ignore it.
       // Session opening restores this cursor before allowing a new prompt.
       leaf = text(row.parentId);
+      forkAnchor = leaf;
+      segment++;
       continue;
     }
     if (!NATIVE_MESSAGE_TYPES.has(text(row.type))) continue;
     if (!text(row.id))
       throw new CodeBuddyError("protocolError", "Native message is missing its stable ID");
-    ordered.push({ id: text(row.id), row });
+    ordered.push({ id: text(row.id), row, segment });
     leaf = text(row.id);
   }
   const entries = new Map(ordered.map(({ id, row }) => [id, row]));
+  const rowIndex = new Map(ordered.map((entry, index) => [entry.row, index]));
   const chain: Record<string, unknown>[] = [],
     seen = new Set<string>();
+  const resumeAboveGap = (cursor: string): string => {
+    // Resume only within the same fork segment: rows across a resend-fork-notice belong to
+    // a rolled-back branch and must never re-enter the active chain. The candidate also
+    // has to root cleanly inside its segment, so a broken sibling branch is not spliced in.
+    const childIndex = chain.length ? rowIndex.get(chain.at(-1)!)! : ordered.length - 1;
+    const childSegment = ordered[childIndex]?.segment;
+    for (let i = childIndex; i >= 0; i--) {
+      const candidate = ordered[i];
+      if (!candidate || candidate.segment !== childSegment) break;
+      if (candidate.id === cursor || seen.has(candidate.id) || !entries.has(candidate.id)) continue;
+      let probe: string | undefined = candidate.id;
+      const probed = new Set<string>();
+      while (probe && !probed.has(probe)) {
+        probed.add(probe);
+        const parentRow = entries.get(probe);
+        if (!parentRow) {
+          probe = undefined;
+          break;
+        }
+        let parentId = text(parentRow.parentId);
+        if (!parentId && followCompactionParent && isNativeCompactionSummary(parentRow))
+          parentId = text(parentRow.logicalParentId);
+        if (
+          parentId &&
+          ordered.find((entry) => entry.id === parentId)?.segment !== candidate.segment
+        ) {
+          probe = undefined;
+          break;
+        }
+        probe = parentId;
+      }
+      if (probe !== undefined) return candidate.id;
+    }
+    // Nothing roots cleanly inside the current segment: the fork notice re-anchored the
+    // active branch, so resuming from its parent is the one boundary crossing that is safe.
+    if (forkAnchor && entries.has(forkAnchor) && forkAnchor !== cursor && !seen.has(forkAnchor))
+      return forkAnchor;
+    return "";
+  };
   let cursor = leaf;
   while (cursor) {
+    const row = entries.get(cursor);
+    if (!row) {
+      if (!tolerateMissingParent)
+        throw new CodeBuddyError("protocolError", "Native history parent is missing");
+      cursor = resumeAboveGap(cursor);
+      continue;
+    }
     if (seen.has(cursor))
       throw new CodeBuddyError("protocolError", "Native history contains a parent cycle");
     seen.add(cursor);
-    const row = entries.get(cursor);
-    // Long tool-heavy turns can persist a row whose parent was never written (compaction
-    // rewrite or a lost function_call). Resume the walk from the rows above the gap
-    // instead of failing the whole read; parent cycles stay fatal.
-    if (!row) {
-      const child = chain.at(-1);
-      const childIndex = child
-        ? ordered.findIndex(({ row: candidate }) => candidate === child)
-        : -1;
-      cursor = childIndex > 0 ? (ordered[childIndex - 1]?.id ?? "") : "";
-      continue;
-    }
     chain.push(row);
     cursor = text(row.parentId);
     if (!cursor && followCompactionParent && isNativeCompactionSummary(row)) {
       cursor = text(row.logicalParentId);
+      // A missing compaction logical parent ends the walk; never jump across fork
+      // boundaries to physically adjacent rows.
+      if (cursor && !entries.has(cursor)) {
+        if (!tolerateMissingParent)
+          throw new CodeBuddyError("protocolError", "Native compaction parent is missing");
+        cursor = "";
+      }
     }
   }
   return chain.reverse();

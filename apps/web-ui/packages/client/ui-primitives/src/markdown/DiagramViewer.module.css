@@ -5,8 +5,8 @@
   height: 100dvh;
   max-width: none;
   max-height: none;
-  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
-    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  padding: max(env(safe-area-inset-top, 0px), var(--dsh-frame-overlay-top, 0px))
+    env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
   border-radius: 0;
   color: var(--dsw-alias-label-primary);
   font: 13px/20px var(--dsw-font-family);

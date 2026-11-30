@@ -412,6 +412,59 @@ fn version_prints_the_plain_release_version() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+#[cfg(unix)]
+#[test]
+fn onboarding_shell_launch_records_that_the_host_chain_was_not_started() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "codexhost onboarding diagnostics {} {unique}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).expect("create fixture directory");
+    let shell = PathBuf::from("/usr/bin/true");
+    assert!(
+        shell.is_file(),
+        "expected the harmless Unix fixture executable"
+    );
+    let data = root.join("data");
+
+    let output = Command::new(launcher_path())
+        .args(["app", "--onboarding"])
+        .env("HOME", &root)
+        .env("CODEXHOST_DATA_DIR", &data)
+        .env("CODEXHOST_DESKTOP_SHELL_PATH", &shell)
+        .env("CODEXHOST_CONSOLE", "0")
+        .env("CODEXHOST_WEB_SERVICE", "0")
+        .env("DISPLAY", ":codexhost-test")
+        .env_remove("SSH_CONNECTION")
+        .env_remove("SSH_TTY")
+        .output()
+        .expect("run isolated onboarding launch");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let record_path = data.join("diagnostics/launcher-startup-v1.json");
+    let document: serde_json::Value =
+        serde_json::from_slice(&fs::read(record_path).expect("read startup diagnostic"))
+            .expect("parse startup diagnostic");
+    let record = &document["records"][0];
+    assert_eq!(record["outcome"], "ready");
+    let stages = record["stages"].as_array().expect("startup stages");
+    assert_eq!(
+        stages.last().expect("onboarding stage")["name"],
+        "Desktop Shell onboarding launched"
+    );
+    assert!(record["desktop"].is_null());
+
+    fs::remove_dir_all(&root).expect("remove fixture directory");
+}
+
 #[test]
 fn broker_without_a_subcommand_prints_broker_usage() {
     // The npm wrapper appends its runtime options after the user's broker arguments.

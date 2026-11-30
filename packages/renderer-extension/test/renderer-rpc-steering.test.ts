@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { THREAD_STEERING_CONTEXT_PARAM } from "@codexhost/shared-contracts";
+import {
+  THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD,
+  THREAD_STEERING_CONTEXT_PARAM,
+} from "@codexhost/shared-contracts";
+import type { RendererHostRoute } from "@codexhost/desktop-control/renderer-bindings";
 import { installRendererRpcSteering } from "../src/renderer-rpc-steering.js";
 
 const INTERRUPTED = "Interrupted before the steer was accepted.";
@@ -30,6 +34,7 @@ function fixture(delivery = "newTurn", pausedOther = false) {
   let interrupted = false;
   let stopOnStart = false;
   let activeTurnId: string | null = "old";
+  let capability: unknown = { threadReferenceContext: true };
   let executionState: "default" | "unloaded" = "default";
   const native = {
     removeQueuedMessage: vi.fn(async (_thread, id) => {
@@ -95,6 +100,10 @@ function fixture(delivery = "newTurn", pausedOther = false) {
     },
     async sendRequest(method: string, params: unknown): Promise<unknown> {
       requests.push({ method, params });
+      if (method === THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD) {
+        if (capability instanceof Error) throw capability;
+        return capability;
+      }
       if (method === "codexhost/thread/steering/inspect") return { delivery };
       if (fail) throw new Error("Harness rejected input");
       if (method === "turn/start") {
@@ -121,7 +130,12 @@ function fixture(delivery = "newTurn", pausedOther = false) {
     },
   };
   const original = controller.forHost;
-  const dispose = installRendererRpcSteering(controller);
+  const route = {} as RendererHostRoute;
+  let revision = 1;
+  const dispose = installRendererRpcSteering(controller, {
+    forHost: () => route,
+    connectionGeneration: () => ({ owner: route, revision }),
+  });
   if (!dispose) throw new Error("Controller could not be adapted");
   const prepare: Prepare = vi.fn(async (_request, mode) => ({
     conversationId: "thread",
@@ -163,6 +177,13 @@ function fixture(delivery = "newTurn", pausedOther = false) {
     reconnect: () => {
       owner = { ...raw };
     },
+    replaceSshRoute: (response: unknown) => {
+      capability = response;
+      revision++;
+    },
+    respondToProbe: (response: unknown) => {
+      capability = response;
+    },
     idle: (state: "default" | "unloaded" = "default") => {
       activeTurnId = null;
       executionState = state;
@@ -171,6 +192,72 @@ function fixture(delivery = "newTurn", pausedOther = false) {
 }
 
 describe("native RPC steering preparation", () => {
+  it.each([true, false])("tags a native SSH submission with idle=%s", async (idle) => {
+    const f = fixture("official");
+    if (idle) f.idle();
+    const hostId = "remote-ssh-discovered:WSL-NL2SQL";
+    try {
+      await f.controller.forHost(hostId).getTurnCoordinator().sendMessage({}, f.prepare);
+      expect(f.requests.at(-1)).toMatchObject({
+        method: idle ? "turn/start" : "turn/steer",
+        params: {
+          additionalContext: { codexhostSourceHostId: { kind: "application", value: hostId } },
+        },
+      });
+      expect(
+        f.requests.filter(({ method }) => method === THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD),
+      ).toHaveLength(1);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  it.each([
+    ["older", { supportsThreadReferences: true }],
+    ["stock", new Error("Method not found")],
+    ["unsupported relay", { threadReferenceContext: false }],
+  ])("preserves native context when reconnecting to an %s SSH Host", async (_name, response) => {
+    const f = fixture("official");
+    const hostId = "remote-ssh-discovered:WSL-NL2SQL";
+    const send = f.controller.forHost(hostId).getTurnCoordinator();
+    const additionalContext = { existing: { kind: "application", value: "preserved" } };
+    try {
+      await send.sendMessage({}, f.prepare);
+      f.replaceSshRoute(response);
+      await send.sendMessage({}, async (request, mode) => {
+        const prepared = await f.prepare(request, mode);
+        return { ...prepared, steer: { ...prepared.steer, additionalContext } };
+      });
+      expect(f.requests.at(-1)).toMatchObject({ method: "turn/steer" });
+      expect(f.requests.at(-1)?.params).toHaveProperty("additionalContext", additionalContext);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  it("ignores a capability response from a retired SSH generation", async () => {
+    const f = fixture("official");
+    f.idle();
+    const pending = Promise.withResolvers<unknown>();
+    f.respondToProbe(pending.promise);
+    try {
+      const send = f.controller
+        .forHost("remote-ssh-discovered:WSL-NL2SQL")
+        .getTurnCoordinator()
+        .sendMessage({}, f.prepare);
+      await expect
+        .poll(() => f.requests.map(({ method }) => method), { timeout: 500 })
+        .toContain(THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD);
+      f.replaceSshRoute({});
+      pending.resolve({ threadReferenceContext: true });
+      await send;
+      expect(f.requests.at(-1)).toMatchObject({ method: "turn/start" });
+      expect(f.requests.at(-1)?.params).not.toHaveProperty("additionalContext");
+    } finally {
+      f.dispose();
+    }
+  });
+
   it.each([
     ["an idle external Thread", "newTurn", "default"],
     ["an idle Thread with native same-Turn steering", "activeTurn", "default"],

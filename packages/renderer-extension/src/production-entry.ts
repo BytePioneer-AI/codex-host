@@ -13,7 +13,7 @@ Object.defineProperty(window, "__codexhostInstallRpcSteeringV1", {
       return window.__codexhostRpcSteeringV1?.controller === controller;
     const routing = window.__codexhostHostRoutingV1;
     if (!routing) return false;
-    const cleanup = installRendererRpcSteering(controller);
+    const cleanup = installRendererRpcSteering(controller, routing);
     if (!cleanup) return false;
     const originalDispose = routing.dispose;
     const dispose = () => {

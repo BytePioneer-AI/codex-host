@@ -48,7 +48,7 @@ export function resolveWorkBuddyInstallDirectory(
   const paths = targetPath(platform);
   const entries =
     platform === "win32"
-      ? ["WorkBuddy.exe", "WorkBuddy AI.exe", "WorkBuddyAI.exe"]
+      ? ["WorkBuddy-app.exe", "WorkBuddy.exe", "WorkBuddy AI.exe", "WorkBuddyAI.exe"]
       : platform === "darwin"
         ? [paths.join("Contents", "MacOS", "Electron")]
         : platform === "linux"
@@ -134,13 +134,8 @@ export function resolveWorkBuddyBundle(
     if (platform !== "win32" && source === "path" && !explicitExecutable) continue;
     if (platform === "win32" && paths.extname(candidate).toLowerCase() !== ".exe") continue;
     if (!isExecutable(candidate)) continue;
-    const resources =
-      platform === "darwin"
-        ? paths.resolve(paths.dirname(candidate), "..", "Resources")
-        : paths.join(paths.dirname(candidate), "resources");
-    const cli = paths.join(resources, "app.asar.unpacked", "cli", "bin", "codebuddy");
-    if (isExecutable(cli)) return { executable: candidate, cli };
-    // 5.12+ launcher layout: the sibling CLI only exists inside versions/<version>/.
+    // In WorkBuddy 5.12+ launcher layouts, the active app and CLI live under
+    // versions/<version>/; prefer that over any sibling resources/ in the root.
     const launcher = resolveWorkBuddyLauncherLayout(
       paths.dirname(candidate),
       platform,
@@ -148,6 +143,12 @@ export function resolveWorkBuddyBundle(
       subdirectories,
     );
     if (launcher) return launcher;
+    const resources =
+      platform === "darwin"
+        ? paths.resolve(paths.dirname(candidate), "..", "Resources")
+        : paths.join(paths.dirname(candidate), "resources");
+    const cli = paths.join(resources, "app.asar.unpacked", "cli", "bin", "codebuddy");
+    if (isExecutable(cli)) return { executable: candidate, cli };
   }
   return undefined;
 }

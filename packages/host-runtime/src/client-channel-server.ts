@@ -219,7 +219,14 @@ export async function startClientChannelServer(options: {
     token,
     startedAt: Date.now(),
     epoch: options.target.clientEvents.epoch,
-    ...(options.peerDelegation ? { capabilities: { peerDelegation: 1 as const } } : {}),
+    ...(options.peerDelegation || options.nativeSession
+      ? {
+          capabilities: {
+            ...(options.peerDelegation ? { peerDelegation: 1 as const } : {}),
+            ...(options.nativeSession ? { threadReferenceContext: 1 as const } : {}),
+          },
+        }
+      : {}),
   };
   try {
     await mkdir(directory, { recursive: true, mode: 0o700 });

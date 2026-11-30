@@ -166,9 +166,11 @@ it("detects a completed reconnect between reads and leaves SSH routes unchanged"
   try {
     const first = routing.forHost(hostId);
     const sshRoute = routing.forHost(sshId);
+    expect(routing.connectionGeneration?.(sshId)).toEqual({ owner: connection, revision: 1 });
     revision += 2;
     expect(routing.forHost(hostId)).not.toBe(first);
     expect(routing.forHost(sshId)).toBe(sshRoute);
+    expect(routing.connectionGeneration?.(sshId)).toEqual({ owner: connection, revision: 3 });
   } finally {
     routing.dispose();
   }

@@ -153,7 +153,7 @@ export function resolveWorkBuddyLaunch(
   const explicitDesktop =
     explicitExecutable !== undefined &&
     ((platform === "win32" &&
-      /^(?:WorkBuddy|WorkBuddy AI|WorkBuddyAI)\.exe$/iu.test(
+      /^(?:WorkBuddy(?:-app)?|WorkBuddy AI|WorkBuddyAI)\.exe$/iu.test(
         targetPath(platform).basename(explicitExecutable),
       )) ||
       (platform === "darwin" &&

@@ -7,6 +7,7 @@ Repository-specific invariants learned from real regressions and code reviews. K
 - **Forward-compatible schemas for published clients**: When adding fields to persisted data or remote catalog entries read by older releases, check the last published tag (`git show <last-tag>:<path>`) and prefer `z.object(...)` over `z.strictObject(...)` unless strict rejection is explicitly required.
 - **Guard non-semver version strings**: Version comparisons for extensions, catalogs, or releases must handle non-semver / malformed version strings safely instead of throwing or misclassifying upgrade state.
 - **Verify hardcoded external artifact URLs and checksums live**: Before pinning release archive URLs or SHA-256 digests, fetch the live URL and verify the exact SHA-256 matches the published artifact.
+- **Do not treat official `state_5.sqlite` `threads.project_id = NULL` as "no project"**: Legacy and CLI-created official Codex threads store `project_id = NULL` in `state_5.sqlite` (which has no separate `no_project` column) and resolve their workspace via `.codex-global-state.json` `thread-project-assignments` or `cwd` matching `project_roots`. Never drop `thread-project-assignments` or mark a thread as `projectless` solely because `thread/read` returns `projectId: null`.
 
 ## State & Lifecycle
 

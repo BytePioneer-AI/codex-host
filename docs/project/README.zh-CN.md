@@ -24,8 +24,7 @@
 <p>
   <b><a href="#下载与安装">下载 CodexHost</a></b> &nbsp;·&nbsp;
   <b><a href="https://chost.dev">访问官网 →</a></b> &nbsp;·&nbsp;
-  <a href="https://github.com/BytePioneer-AI/codex-host/tree/main/docs">文档</a> &nbsp;·&nbsp;
-  <a href="#社区与交流群">微信交流群</a>
+  <a href="#微信交流群">微信交流群</a>
 </p>
 
 <br />
@@ -375,9 +374,9 @@ CodexHost 的本地 Host 作为唯一真相源常驻运行，你可以按场景�
 
 ---
 
-<a id="社区与交流群"></a>
+<a id="微信交流群"></a>
 
-## 社区与交流群
+## 微信交流群
 
 <table align="center">
   <tr>

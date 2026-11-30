@@ -9,6 +9,7 @@ import {
   threadQuestionsListParamsSchema,
   threadQuestionRespondParamsSchema,
   DELEGATION_READ_METHOD,
+  THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD,
   delegationReadParamsSchema,
   EXTERNAL_THREAD_PREWARM_PARAM,
   THREAD_PREWARM_DISCARD_METHOD,
@@ -78,7 +79,10 @@ import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
 import { NativeAccountObserver } from "./native-account-observer.js";
 import { nativeThreadSupportsReferences } from "./native-thread-reference-capability.js";
 import { normalizeDesktopTitleMcp } from "./native-title-mcp.js";
-import { THREAD_REFERENCE_SOURCE_HOST_PARAM } from "@codexhost/shared-contracts";
+import {
+  THREAD_REFERENCE_SOURCE_HOST_PARAM,
+  threadReferenceSourceHost,
+} from "@codexhost/shared-contracts";
 import { HarnessAccountInspectionCache } from "./harness-accounts.js";
 import type { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1396,9 +1400,10 @@ export class AppServerHost {
       externalRuntime: this.#externalRuntime,
       repository: this.#repository,
       registerExternalThread: (input) => this.#registerExternalThread(input),
-      startExternalTurn: (thread, text, turnId) =>
-        this.#startDelegatedExternalTurn(thread, text, turnId),
-      steerExternalTurn: (thread, text) => this.#steerDelegatedExternalTurn(thread, text),
+      startExternalTurn: (thread, text, turnId, sourceHostId) =>
+        this.#startDelegatedExternalTurn(thread, text, turnId, sourceHostId),
+      steerExternalTurn: (thread, text, sourceHostId) =>
+        this.#steerDelegatedExternalTurn(thread, text, sourceHostId),
       notifyThreadStarted: (thread) => this.#notifyExternalThreadStarted(thread),
       notifyTreeChanged: (threadId) =>
         this.clientEvents.changed(threadId, "codexhost/thread/tree/changed"),
@@ -1515,6 +1520,8 @@ export class AppServerHost {
           const thread = this.#externalRuntime.get(threadId);
           return thread ? this.#executionHosts.get(thread) : undefined;
         },
+        nativeExecutionHostId: (threadId) =>
+          this.#officialRuntimeScope.owner.executionHostId(threadId),
         onThreadIdle: (listener) => {
           this.#threadIdleListeners.add(listener);
           return () => {
@@ -2474,6 +2481,16 @@ export class AppServerHost {
     if (this.#options.externalOnly && request.method === SHARED_DELEGATION_METHOD) {
       const result = await dispatchSharedDelegation(this.#delegationApi, requestObject(request));
       await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+      return;
+    }
+    if (request.method === THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD) {
+      await this.#writer.json(
+        rpcEnvelope(request, {
+          result: {
+            threadReferenceContext: this.#officialRuntimeScope.owner.supportsThreadReferenceContext,
+          },
+        }),
+      );
       return;
     }
     if (request.method === DELEGATION_READ_METHOD) {
@@ -3548,6 +3565,7 @@ export class AppServerHost {
       const turn = await this.#requestOfficial("turn/start", {
         threadId,
         input: [{ type: "text", text: input.task }],
+        ...(input.sourceHostId ? { [THREAD_REFERENCE_SOURCE_HOST_PARAM]: input.sourceHostId } : {}),
         ...nativeSelection,
         ...(thinkingOptionId ? { effort: thinkingOptionId } : {}),
       });
@@ -3632,6 +3650,11 @@ export class AppServerHost {
       throw new DelegationControlError("INTERNAL_ERROR", "Official Thread read returned no result");
     }
     const currentThread = isRecord(current.result.thread) ? current.result.thread : null;
+    const turnInput = {
+      threadId: input.threadId,
+      input: [{ type: "text", text: input.message }],
+      ...(input.sourceHostId ? { [THREAD_REFERENCE_SOURCE_HOST_PARAM]: input.sourceHostId } : {}),
+    };
     if (officialThreadBusy(currentThread)) {
       const latestTurn =
         currentThread && Array.isArray(currentThread.turns) ? currentThread.turns.at(-1) : null;
@@ -3645,9 +3668,8 @@ export class AppServerHost {
         throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
       }
       const response = await this.#requestOfficial("turn/steer", {
-        threadId: input.threadId,
+        ...turnInput,
         expectedTurnId: turnId,
-        input: [{ type: "text", text: input.message }],
       });
       if (isRecord(response.error)) {
         // Explicit rejection is safe to retry; the next send rereads the current Turn.
@@ -3695,10 +3717,7 @@ export class AppServerHost {
         { notStarted: true },
       );
     }
-    const response = await this.#requestOfficial("turn/start", {
-      threadId: input.threadId,
-      input: [{ type: "text", text: input.message }],
-    });
+    const response = await this.#requestOfficial("turn/start", turnInput);
     if (isRecord(response.error)) {
       // app-server answered turn/start with an error, so no Turn was started.
       throw new DelegationControlError(
@@ -7438,6 +7457,7 @@ export class AppServerHost {
     thread: ExternalThread,
     text: string,
     requestedTurnId: string,
+    sourceHostId?: string,
   ): Promise<void> {
     if (this.#externalThreadBusy(thread)) {
       throw new DelegationControlError("THREAD_BUSY", "External Thread already has an active Turn");
@@ -7458,6 +7478,7 @@ export class AppServerHost {
     thread.projectedTerminalTurnId = null;
     thread.projectedTurns.set(turnId, projection);
     thread.responseGates.set(turnId, gate);
+    const restoreExecutionHost = this.#setExecutionHost(thread, sourceHostId);
     try {
       const stored = await this.#repository.find(thread.id);
       await this.#drainPendingAutonomousOutputs(thread);
@@ -7491,6 +7512,7 @@ export class AppServerHost {
       gate.resolve();
       await this.#releaseInjectedText(thread, turnId, injected);
     } catch (error) {
+      restoreExecutionHost();
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.projectedTurns.delete(turnId);
       thread.responseGates.delete(turnId);
@@ -7580,7 +7602,7 @@ export class AppServerHost {
           requestInput(params),
           typeof params.clientUserMessageId === "string" ? params.clientUserMessageId : undefined,
           requestPresentationInput(params),
-          params[THREAD_REFERENCE_SOURCE_HOST_PARAM],
+          threadReferenceSourceHost(params),
         );
         await this.#publishExternalQueue(thread.id);
         await this.#writer.json(
@@ -7606,7 +7628,7 @@ export class AppServerHost {
         undefined,
         typeof params.clientUserMessageId === "string" ? params.clientUserMessageId : undefined,
         clientRequest,
-        params[THREAD_REFERENCE_SOURCE_HOST_PARAM],
+        threadReferenceSourceHost(params),
       );
       try {
         await this.#writer.json(rpcEnvelope(request, { result: { turn: started.turn } }));
@@ -7763,7 +7785,7 @@ export class AppServerHost {
           requestInput(params),
           typeof params.clientUserMessageId === "string" ? params.clientUserMessageId : undefined,
           requestPresentationInput(params),
-          params[THREAD_REFERENCE_SOURCE_HOST_PARAM],
+          threadReferenceSourceHost(params),
         );
         await this.#publishExternalQueue(thread.id);
         await this.#writer.json(
@@ -7935,7 +7957,7 @@ export class AppServerHost {
                 assertActive,
                 item.clientUserMessageId,
                 true,
-                item.sourceHostId,
+                item.sourceHostId ?? this.#executionHosts.get(thread),
               ),
             (input) => this.#insertExternalInput(thread, input),
           )
@@ -7980,7 +8002,11 @@ export class AppServerHost {
   }
 
   /** `thread send --steer` uses the same steering operation as Desktop. */
-  async #steerDelegatedExternalTurn(thread: ExternalThread, text: string): Promise<string> {
+  async #steerDelegatedExternalTurn(
+    thread: ExternalThread,
+    text: string,
+    sourceHostId?: string,
+  ): Promise<string> {
     if (this.#externalSteering.hasPending(thread.id) || !thread.running || !thread.activeTurnId) {
       throw new DelegationControlError("THREAD_BUSY", "Thread is not ready for steering");
     }
@@ -7989,7 +8015,14 @@ export class AppServerHost {
         thread,
         { expectedTurnId: thread.activeTurnId, input: [{ type: "text", text }] },
         (replacementText, assertActive) =>
-          this.#beginExternalInputTurn(thread, replacementText, assertActive, undefined, true),
+          this.#beginExternalInputTurn(
+            thread,
+            replacementText,
+            assertActive,
+            undefined,
+            true,
+            sourceHostId ?? this.#executionHosts.get(thread),
+          ),
         (input) => this.#insertExternalInput(thread, input),
       );
       started.gate.resolve();
@@ -8081,7 +8114,9 @@ export class AppServerHost {
             assertActive,
             typeof params.clientUserMessageId === "string" ? params.clientUserMessageId : undefined,
             String(request.id).startsWith(this.#clientRequestPrefix),
-            queued ? queued.sourceHostId : params[THREAD_REFERENCE_SOURCE_HOST_PARAM],
+            queued
+              ? (queued.sourceHostId ?? this.#executionHosts.get(thread))
+              : threadReferenceSourceHost(params),
           ),
         (input) => this.#insertExternalInput(thread, input),
       );

@@ -375,6 +375,7 @@ export class RemotePeerAttachments {
       response = await peerFetch(activePeer.record, `/api/peer/v1/file?${query.toString()}`, {
         method: "GET",
         timeoutMs: this.requestTimeoutMs,
+        ...activePeer.outboundFetchOptions?.(),
       });
     } catch (error) {
       if (error instanceof RpcError) {

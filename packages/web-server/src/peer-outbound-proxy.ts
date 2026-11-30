@@ -260,7 +260,7 @@ function parseConfiguredProxyUrl(rawProxy: string): URL {
     candidate = `http://${rawProxy}`;
   }
   const parsed = URL.parse(candidate);
-  if (!parsed || !parsed.hostname) {
+  if (!parsed || !parsed.hostname || parsed.port === "0") {
     throw new PeerProxyConfigError("Invalid outbound proxy URL configured in environment");
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -899,6 +899,11 @@ async function nodeFetchViaAdapter(
       ...(signal ? { signal } : {}),
     });
     req.once("error", fail);
+    req.once("upgrade", (_res, socket) => {
+      socket.destroy();
+      req.destroy();
+      fail(new Error("Unexpected HTTP protocol upgrade response"));
+    });
     req.once("response", (res) => {
       const status = res.statusCode ?? 0;
       if (init?.redirect === "error" && REDIRECT_STATUSES.has(status)) {

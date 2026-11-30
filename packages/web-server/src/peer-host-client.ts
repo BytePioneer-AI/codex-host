@@ -546,19 +546,21 @@ export class PeerHostClient {
   async probe() {
     const start = Date.now();
     try {
+      let resolvedAddresses: typeof this.probedAddresses;
       const manifest = c.remotePeerManifestSchema.parse(
         await pinnedPeerGetJson(this.record, "/api/peer/v1/manifest", {
           allowLoopback: this.allowLoopback,
           dnsLookup: this.dnsLookup,
           signal: this.life.signal,
           onResolved: (addresses) => {
-            this.probedAddresses = addresses;
+            resolvedAddresses = addresses;
           },
         }),
       );
       if (this.rejectNodeId !== undefined && manifest.nodeId === this.rejectNodeId) {
         throw Error(SELF_PAIR_ERROR);
       }
+      this.probedAddresses = resolvedAddresses;
       this.manifest = manifest;
       this.manifestVerified = true;
       this.latencyMs = Date.now() - start;

@@ -139,6 +139,11 @@ export type QuotaNoticeHostProps = PropsRuntime<"shell.overlay"> &
 export interface ChatLinks {
   resolve: MarkdownLinkResolver;
   describe?: (href: string) => { title: string; icon: ReactNode } | undefined;
+  /** Resolve a Thread watch notice target on `sessionId`'s host, loading its summary on demand when absent from the list. */
+  watchTarget?: (
+    sessionId: SessionId,
+    threadId: string,
+  ) => { href: string; sessionUrl: string; open: () => void } | undefined;
 }
 
 /** Optional prose file-mention provider consumed by Chat. */

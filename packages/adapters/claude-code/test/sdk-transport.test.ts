@@ -583,6 +583,13 @@ describe("ClaudeSdkTransport Tool interpretation", () => {
     await value.transport.close();
   });
 
+  it("uses the Claude Code default system prompt for formal sessions", async () => {
+    const value = fixture();
+    await value.transport.start();
+    expect(options(value).systemPrompt).toEqual({ type: "preset", preset: "claude_code" });
+    await value.transport.close();
+  });
+
   it("publishes Agent delegation while hiding nested Subagent execution", async () => {
     const value = fixture();
     await value.transport.start();
@@ -1410,6 +1417,7 @@ describe("ClaudeSdkTransport Model control", () => {
         tools: [],
         settingSources: ["user"],
       });
+      expect(options(value)).not.toHaveProperty("systemPrompt");
       expect(options(value).env?.PATH?.split(path.delimiter)).toContain(
         path.dirname(process.execPath),
       );

@@ -612,6 +612,9 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
         pathToClaudeCodeExecutable: executable,
         // Omitted settingSources loads user, project and local settings like the
         // Claude Code CLI, so project CLAUDE.md and .claude/skills apply.
+        // The SDK sends an empty system prompt when this option is omitted; the
+        // Claude Code preset keeps the default prompt consistent with the CLI.
+        systemPrompt: { type: "preset", preset: "claude_code" },
         permissionMode: this.#permissionMode,
         ...(this.#allowDangerouslySkipPermissions ? { allowDangerouslySkipPermissions: true } : {}),
         canUseTool: (toolName, input, options) => this.#canUseTool(toolName, input, options),

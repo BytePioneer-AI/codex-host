@@ -521,3 +521,43 @@ it("reports partial failures without rollback or skipping later descendants", as
   );
   assert.equal(host.archivedIds.size, 0);
 });
+
+it("supplements historical native ancestors via ownership/list without calling thread/inspect", async (t) => {
+  const { host, add, list, call } = fixture(t);
+  nativeCodex(host);
+  const child = add("child");
+  const parent = add("native-parent");
+  parent.modelProvider = "openai";
+  const grandparent = add("native-grandparent");
+  grandparent.modelProvider = "openai";
+  host.parents = { [child.id]: parent.id, [parent.id]: grandparent.id };
+  host.pageIds = new Set([child.id]);
+
+  const page = await list();
+  assert.deepEqual(
+    new Set(page.items.map((row) => row.sessionId)),
+    new Set([child.id, parent.id, grandparent.id]),
+  );
+  assert.equal(
+    host.requests.filter((request) => request.method === "codexhost/thread/inspect").length,
+    0,
+  );
+  assert.deepEqual(
+    host.requests
+      .filter((request) => request.method === "codexhost/thread/ownership/list")
+      .flatMap((request) => request.params.threadIds as string[])
+      .sort(),
+    [grandparent.id, parent.id],
+  );
+
+  host.requests.length = 0;
+  const snapshotsBefore = host.snapshots;
+  await call("session/rename", { sessionId: parent.id, title: "Renamed native parent" });
+  await call("workspace/pinSession", { sessionId: parent.id });
+  assert.equal(
+    host.requests.filter((request) => request.method === "codexhost/thread/inspect").length,
+    0,
+  );
+  assert.equal(host.snapshots, snapshotsBefore);
+  assert.equal(host.threads.get(parent.id)?.name, "Renamed native parent");
+});

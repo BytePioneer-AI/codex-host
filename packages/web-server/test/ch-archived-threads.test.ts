@@ -613,7 +613,12 @@ for (const archived of [true, false]) {
     let held = false;
     host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
       const result = await request<T>(method, params);
-      if (method === "codexhost/thread/inspect" && params.threadId === id && !held) {
+      if (
+        method === "codexhost/thread/ownership/list" &&
+        Array.isArray(params.threadIds) &&
+        params.threadIds.includes(id) &&
+        !held
+      ) {
         held = true;
         entered.resolve(undefined);
         await release.promise;

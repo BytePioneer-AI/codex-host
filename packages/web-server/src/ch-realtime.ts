@@ -108,6 +108,7 @@ export class ChRealtime {
         if (this.online && this.watched.has(event.threadId)) this.callbacks.usage(event.threadId);
         return;
       }
+      if (event.method === "thread/closed") return;
       if (event.method === "thread/archived" || event.method === "thread/unarchived")
         this.callbacks.archived?.(event.threadId, event.method === "thread/archived");
       if (event.method === "thread/deleted") {

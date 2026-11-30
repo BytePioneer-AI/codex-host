@@ -869,14 +869,18 @@ export class OfficialRuntimeOwner {
       ["thread/archive", "thread/unsubscribe", "thread/delete"].includes(method) &&
       typeof params.threadId === "string"
     ) {
+      const threadId = params.threadId;
       if (method === "thread/unsubscribe") {
-        this.#removeObserver(client, params.threadId);
+        this.#removeObserver(client, threadId);
       } else {
-        this.#clearThreadActiveTurns(params.threadId);
-        this.#threadStartOrdinal.delete(params.threadId);
+        this.#clearThreadActiveTurns(threadId);
+        this.#threadStartOrdinal.delete(threadId);
       }
-      client.threads.delete(params.threadId);
-      this.#threadModelSettings.delete(params.threadId);
+      client.threads.delete(threadId);
+      const stillSubscribedByPeer =
+        method === "thread/unsubscribe" &&
+        [...this.#clients].some((other) => other.threads.has(threadId));
+      if (!stillSubscribedByPeer) this.#threadModelSettings.delete(threadId);
     }
     if (
       !["thread/start", "thread/resume", "thread/fork"].includes(method) ||

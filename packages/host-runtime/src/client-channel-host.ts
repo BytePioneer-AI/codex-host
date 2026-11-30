@@ -221,6 +221,10 @@ export class ClientChannelHost {
     this.#native?.observeMessage(value);
   }
 
+  observeNativeThreadUnsubscribed(threadId: string): void {
+    this.#native?.observeThreadUnsubscribed(threadId);
+  }
+
   resetNativeSession(): void {
     this.#titles?.reset();
     this.#native?.resetGeneration();

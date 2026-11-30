@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import {
   IconLoadingOutlineRegular,
@@ -7,6 +7,66 @@ import {
 import { ImageLightbox } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ImageLightboxLabels } from "@deepseek-ai/dsh-client-ui-primitives";
 import css from "./MessageImage.module.css";
+
+const IMAGE_LOAD_MARGIN_PX = 600;
+
+interface SharedImageObserver {
+  readonly observer: IntersectionObserver;
+  readonly callbacks: Map<Element, () => void>;
+}
+
+const imageObservers = new WeakMap<Element, SharedImageObserver>();
+let viewportImageObserver: SharedImageObserver | null = null;
+
+function sharedImageObserverFor(root: Element | null): SharedImageObserver {
+  if (root !== null) {
+    const existing = imageObservers.get(root);
+    if (existing !== undefined) return existing;
+  } else if (viewportImageObserver !== null) {
+    return viewportImageObserver;
+  }
+  const callbacks = new Map<Element, () => void>();
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const onVisible = callbacks.get(entry.target);
+        if (onVisible !== undefined) {
+          callbacks.delete(entry.target);
+          observer.unobserve(entry.target);
+          onVisible();
+        }
+      }
+    },
+    { root, rootMargin: `${IMAGE_LOAD_MARGIN_PX}px 0px` },
+  );
+  const created: SharedImageObserver = { observer, callbacks };
+  if (root !== null) {
+    imageObservers.set(root, created);
+  } else {
+    viewportImageObserver = created;
+  }
+  return created;
+}
+
+function isFrameNearViewport(frame: HTMLElement, scrollport: Element | null): boolean {
+  if (scrollport === null) {
+    const viewHeight = typeof window !== "undefined" ? window.innerHeight : 0;
+    if (viewHeight <= 0) return true;
+    const rect = frame.getBoundingClientRect();
+    if (rect.height <= 0 && rect.width <= 0) return true;
+    return rect.bottom >= -IMAGE_LOAD_MARGIN_PX && rect.top <= viewHeight + IMAGE_LOAD_MARGIN_PX;
+  }
+  if (scrollport.clientHeight <= 0) return true;
+  const rootRect = scrollport.getBoundingClientRect();
+  const rect = frame.getBoundingClientRect();
+  if (rootRect.height <= 0 && rect.height <= 0) return true;
+  if (rootRect.height > 0 && rect.width <= 0 && rect.height <= 0) return false;
+  return (
+    rect.bottom >= rootRect.top - IMAGE_LOAD_MARGIN_PX &&
+    rect.top <= rootRect.bottom + IMAGE_LOAD_MARGIN_PX
+  );
+}
 
 /** Loads a session-authorized durable image URL and may expose a cached URL synchronously. */
 export type ImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
@@ -105,8 +165,16 @@ export function MessageImage({
 }) {
   const preview = "preview" in image ? image.preview : undefined;
   const attachment = "attachment" in image ? image.attachment : undefined;
+  const frameRef = useRef<HTMLButtonElement | null>(null);
   const [loaded, setLoaded] = useState<string | null>(() =>
     attachment === undefined ? null : (load.peek?.(attachment) ?? null),
+  );
+  const [nearViewport, setNearViewport] = useState<boolean>(
+    () =>
+      preview !== undefined ||
+      attachment === undefined ||
+      typeof IntersectionObserver === "undefined" ||
+      load.peek?.(attachment) !== undefined,
   );
   const [error, setError] = useState<"unavailable" | "too-large" | null>(null);
   const [natural, setNatural] = useState<{ width: number; height: number }>();
@@ -115,6 +183,7 @@ export function MessageImage({
   // retry — runs under the same liveness guard and the same reset.
   const [attempt, setAttempt] = useState(0);
   const request = useCallback(() => {
+    setNearViewport(true);
     setAttempt((a) => a + 1);
   }, []);
   const close = useCallback(() => {
@@ -131,12 +200,54 @@ export function MessageImage({
       : singleFit(size);
   }, [dimensions, natural, variant]);
 
+  useLayoutEffect(() => {
+    if (attachment === undefined) return;
+    const cached = load.peek?.(attachment);
+    if (cached !== undefined) {
+      setLoaded(cached);
+      setNearViewport(true);
+      return;
+    }
+    if (nearViewport || typeof IntersectionObserver === "undefined") {
+      if (!nearViewport) setNearViewport(true);
+      return;
+    }
+    const frame = frameRef.current;
+    if (frame === null) return;
+    const scrollport = frame.closest("[data-conversation-scroll]");
+    if (isFrameNearViewport(frame, scrollport)) {
+      setNearViewport(true);
+      return;
+    }
+    const shared = sharedImageObserverFor(scrollport);
+    shared.callbacks.set(frame, () => {
+      setNearViewport(true);
+    });
+    shared.observer.observe(frame);
+    return () => {
+      shared.callbacks.delete(frame);
+      shared.observer.unobserve(frame);
+    };
+  }, [attachment, load, nearViewport]);
+
   useEffect(() => {
     if (attachment === undefined) return;
+    const cached = load.peek?.(attachment) ?? null;
+    if (cached !== null) {
+      setError(null);
+      setLoaded(cached);
+      return;
+    }
+    if (!nearViewport && attempt === 0) {
+      setError(null);
+      setNatural(undefined);
+      setLoaded(null);
+      return;
+    }
     let live = true;
     setError(null);
     setNatural(undefined);
-    setLoaded(load.peek?.(attachment) ?? null);
+    setLoaded(null);
     void load(attachment)
       .then((url) => {
         if (live) setLoaded(url);
@@ -156,7 +267,7 @@ export function MessageImage({
     return () => {
       live = false;
     };
-  }, [attachment, load, attempt]);
+  }, [attachment, load, attempt, nearViewport]);
 
   const src = preview?.url ?? loaded;
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -206,6 +317,7 @@ export function MessageImage({
   return (
     <>
       <button
+        ref={frameRef}
         type="button"
         className={css.frame}
         data-variant={variant}

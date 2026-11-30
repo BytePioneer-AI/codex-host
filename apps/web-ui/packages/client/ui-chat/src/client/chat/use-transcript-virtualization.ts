@@ -23,8 +23,14 @@ import type { ChatSnapshot } from "../contract/snapshot.ts";
 
 /** Minimum weighted item count required before content virtualization activates. */
 export const VIRTUALIZE_THRESHOLD = 48;
-/** Number of newest top-level entries permanently pinned at the transcript tail. */
+/** Maximum number of newest top-level entries permanently pinned at the transcript tail. */
 export const PIN_TAIL = 10;
+/** Maximum weighted member budget across permanently pinned tail entries. */
+export const PIN_TAIL_MAX_WEIGHT = 20;
+/** Minimum newest top-level entries always pinned at the tail regardless of group weight. */
+export const MIN_PIN_TAIL_ENTRIES = 2;
+/** Weighted row budget synchronously mounted on the initial render before IntersectionObserver settles. */
+export const INITIAL_MOUNT_WEIGHT_BUDGET = 24;
 /** Idle timeout before releasing a temporary native-find mount lease. */
 export const FIND_LEASE_TIMEOUT_MS = 15_000;
 /** Hard duration ceiling for a temporary native-find mount lease. */
@@ -162,6 +168,102 @@ function entryWeightOf(entry: RenderEntry, groupedView?: GroupedChatLookup): num
 }
 
 /**
+ * Compute the starting index of the permanently pinned tail slice, bounded by
+ * both entry count (`maxEntries`) and weighted group size (`maxWeight`), while
+ * always retaining at least `minEntries` newest entries for live tail streaming.
+ */
+export function computeTailStartIndex(
+  entries: readonly RenderEntry[],
+  groupedView?: GroupedChatLookup,
+  maxEntries = PIN_TAIL,
+  maxWeight = PIN_TAIL_MAX_WEIGHT,
+  minEntries = MIN_PIN_TAIL_ENTRIES,
+): number {
+  const len = entries.length;
+  if (len <= 0) return 0;
+  const effectiveMax = Math.min(len, Math.max(0, maxEntries));
+  if (effectiveMax <= 0) return len;
+  const effectiveMin = Math.min(effectiveMax, Math.max(0, minEntries));
+  let start = len;
+  let count = 0;
+  let weight = 0;
+  for (let i = len - 1; i >= len - effectiveMax; i -= 1) {
+    const w = entryWeightOf(entries[i]!, groupedView);
+    if (count >= effectiveMin && weight + w > maxWeight) break;
+    start = i;
+    count += 1;
+    weight += w;
+  }
+  return start;
+}
+
+/**
+ * Compute a synchronous bounded mount window for the initial render of a session
+ * before `IntersectionObserver` delivers its first asynchronous callback, preventing
+ * a full-transcript DOM, image, and WebKit graphics-backing spike on session switch.
+ */
+export function computeInitialLandingWindow(
+  entries: readonly RenderEntry[],
+  anchorIndex: number | null,
+  alignTail: boolean,
+  groupedView?: GroupedChatLookup,
+  weightBudget = INITIAL_MOUNT_WEIGHT_BUDGET,
+): FindLeaseWindow | null {
+  const len = entries.length;
+  if (len === 0) return null;
+  const budget = Math.max(1, weightBudget);
+
+  if (anchorIndex !== null && anchorIndex >= 0 && anchorIndex < len) {
+    let start = anchorIndex;
+    let end = anchorIndex;
+    let weight = entryWeightOf(entries[anchorIndex]!, groupedView);
+    while (start > 0 || end < len - 1) {
+      let expanded = false;
+      if (end < len - 1) {
+        const nextW = entryWeightOf(entries[end + 1]!, groupedView);
+        if (weight + nextW <= budget) {
+          end += 1;
+          weight += nextW;
+          expanded = true;
+        }
+      }
+      if (start > 0) {
+        const prevW = entryWeightOf(entries[start - 1]!, groupedView);
+        if (weight + prevW <= budget) {
+          start -= 1;
+          weight += prevW;
+          expanded = true;
+        }
+      }
+      if (!expanded) break;
+    }
+    return { start, end };
+  }
+
+  if (alignTail) {
+    let start = len - 1;
+    let weight = entryWeightOf(entries[start]!, groupedView);
+    while (start > 0) {
+      const prevW = entryWeightOf(entries[start - 1]!, groupedView);
+      if (len - start >= MIN_PIN_TAIL_ENTRIES && weight + prevW > budget) break;
+      start -= 1;
+      weight += prevW;
+    }
+    return { start, end: len - 1 };
+  }
+
+  let end = 0;
+  let weight = entryWeightOf(entries[0]!, groupedView);
+  while (end < len - 1) {
+    const nextW = entryWeightOf(entries[end + 1]!, groupedView);
+    if (end + 1 >= MIN_PIN_TAIL_ENTRIES && weight + nextW > budget) break;
+    end += 1;
+    weight += nextW;
+  }
+  return { start: 0, end };
+}
+
+/**
  * Decide whether transcript content virtualization should activate.
  * Activates above {@link VIRTUALIZE_THRESHOLD} top-level entries, or when there
  * are non-tail entries and weighted group member counts exceed the threshold.
@@ -189,6 +291,8 @@ export interface TranscriptVirtualizationInput {
   readonly groupedView?: GroupedChatLookup | undefined;
   readonly listRef: RefObject<HTMLElement | null>;
   readonly columnRef: RefObject<HTMLElement | null>;
+  /** Whether the reader is currently following the bottom tail of the transcript. */
+  readonly followingTail?: boolean | undefined;
   /** Flow key of the user message currently being edited inline. */
   readonly editingFlowKey?: string | null;
   /** Flow key of the assistant answer currently holding an open selection comment card. */
@@ -301,6 +405,40 @@ export function resolveRevealTargetFlowKey(
 /** Strip the `group:` prefix from a `ChatScrollPosition.anchorKey` to obtain its flow key. */
 export function flowKeyForScrollAnchor(anchorKey: string): string {
   return anchorKey.startsWith("group:") ? anchorKey.slice("group:".length) : anchorKey;
+}
+
+/**
+ * Resolve any top-level or grouped-member anchor/flow key to its enclosing
+ * top-level `entries` index.
+ */
+function resolveAnchorEntryIndex(
+  rawKey: string | null | undefined,
+  entries: readonly RenderEntry[],
+  flowKeyToIndex: ReadonlyMap<string, number>,
+  groupedView: GroupedChatLookup | undefined,
+): number | null {
+  if (rawKey === null || rawKey === undefined || rawKey === "") return null;
+  const normalized = flowKeyForScrollAnchor(rawKey);
+  const direct = flowKeyToIndex.get(normalized);
+  if (direct !== undefined) return direct;
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    if (entry.kind === "node" && entry.key === normalized) return i;
+  }
+  if (groupedView !== undefined) {
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]!;
+      if (entry.kind !== "group") continue;
+      const members = groupedView.groupSource(entry.key).getSnapshot()?.members;
+      if (members === undefined) continue;
+      if (
+        members.some((member) => entryFlowKey(member) === normalized || member.key === normalized)
+      ) {
+        return i;
+      }
+    }
+  }
+  return null;
 }
 
 /** Detect native browser find shortcuts (`Cmd+F` / `Ctrl+F`) without blocking them. */
@@ -576,6 +714,7 @@ export function useTranscriptVirtualization({
   groupedView,
   listRef,
   columnRef,
+  followingTail,
   editingFlowKey = null,
   composingFlowKey = null,
   revealTargetFlowKey = null,
@@ -604,6 +743,7 @@ export function useTranscriptVirtualization({
   const findLeaseStartedAtRef = useRef<number | null>(null);
   const pendingScrollCompensationRef = useRef<PendingScrollCompensation | null>(null);
   const pendingTailRestoreRef = useRef<HTMLElement | null>(null);
+  const latchedSavedAnchorRef = useRef<string | null>(null);
   const scrollVersionRef = useRef(0);
   const onTailScrollClampRef = useRef(onTailScrollClamp);
   onTailScrollClampRef.current = onTailScrollClamp;
@@ -619,6 +759,7 @@ export function useTranscriptVirtualization({
     findLeaseStartedAtRef.current = null;
     pendingScrollCompensationRef.current = null;
     pendingTailRestoreRef.current = null;
+    latchedSavedAnchorRef.current = null;
   }
 
   const [visibleState, setVisibleState] = useState<{
@@ -804,6 +945,7 @@ export function useTranscriptVirtualization({
     const root = list?.closest("[data-conversation-scroll]") ?? list ?? null;
     const observer = new IntersectionObserver(
       (ioEntries) => {
+        if (ioRef.current !== observer) return;
         let changed = false;
         const next = new Set(visibleKeysRef.current);
         for (const ioEntry of ioEntries) {
@@ -985,19 +1127,9 @@ export function useTranscriptVirtualization({
       }
     };
     const pinAnchorKey = (anchorKey: string | null | undefined, following = 0): void => {
-      if (anchorKey === null || anchorKey === undefined || anchorKey === "") return;
-      const normalized = flowKeyForScrollAnchor(anchorKey);
-      const directIdx = flowKeyToIndex.get(normalized);
-      if (directIdx !== undefined) {
-        pinIndexWindow(directIdx, following);
-        return;
-      }
-      for (let i = 0; i < entries.length; i += 1) {
-        const entry = entries[i]!;
-        if (entry.kind === "node" && entry.key === normalized) {
-          pinIndexWindow(i, following);
-          return;
-        }
+      const resolved = resolveAnchorEntryIndex(anchorKey, entries, flowKeyToIndex, groupedView);
+      if (resolved !== null) {
+        pinIndexWindow(resolved, following);
       }
     };
     const pinTurn = (turn: number | null | undefined): void => {
@@ -1033,6 +1165,7 @@ export function useTranscriptVirtualization({
     flowKeyToIndex,
     flowKeys,
     focusedFlowKey,
+    groupedView,
     navigationPin,
     nodeStore,
     revealTargetFlowKey,
@@ -1046,6 +1179,12 @@ export function useTranscriptVirtualization({
     if (start === undefined || end === undefined) return null;
     return start <= end ? { start, end } : { start: end, end: start };
   }, [flowKeyToIndex, selectionRange]);
+
+  const tailStartIndex = useMemo(
+    () => computeTailStartIndex(entries, groupedView),
+    [entries, groupedView],
+  );
+  const effectivePinnedTailCount = Math.max(0, entries.length - tailStartIndex);
 
   const findWindow = useMemo<FindLeaseWindow | null>(() => {
     if (!findLeaseActive) return null;
@@ -1082,10 +1221,11 @@ export function useTranscriptVirtualization({
       entries.length,
       centerIndex,
       findLeaseMaxMountedRows,
-      PIN_TAIL,
+      effectivePinnedTailCount,
       entryWeights,
     );
   }, [
+    effectivePinnedTailCount,
     entries,
     findLeaseActive,
     findLeaseMaxMountedRows,
@@ -1096,10 +1236,57 @@ export function useTranscriptVirtualization({
     visibleKeys,
   ]);
 
+  if (ioSettled) {
+    latchedSavedAnchorRef.current = null;
+  } else if (savedAnchorFlowKey !== null && savedAnchorFlowKey !== undefined) {
+    latchedSavedAnchorRef.current = savedAnchorFlowKey;
+  }
+  const effectiveSavedAnchorFlowKey = savedAnchorFlowKey ?? latchedSavedAnchorRef.current;
+
   const fullMountFindLease = findLeaseActive && findWindow === null;
-  const virtualizing = enabled && ioSettled && !fullMountFindLease;
-  const tailStartIndex = Math.max(0, entries.length - PIN_TAIL);
-  const activeVisibleKeys = virtualizing ? visibleKeys : null;
+  const virtualizing = enabled && !fullMountFindLease;
+  const initialLandingWindow = useMemo<FindLeaseWindow | null>(() => {
+    if (!virtualizing || ioSettled) return null;
+    const resolveKeyIndex = (rawKey: string | null | undefined): number | null =>
+      resolveAnchorEntryIndex(rawKey, entries, flowKeyToIndex, groupedView);
+    const resolveTurnIndex = (turn: number | null | undefined): number | null => {
+      if (turn === null || turn === undefined) return null;
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!;
+        if (entry.kind === "node" && turnOfNode(nodeStore.get(entry.key)) === turn) return i;
+      }
+      return null;
+    };
+    const anchorIndex =
+      resolveKeyIndex(effectiveSavedAnchorFlowKey) ??
+      resolveKeyIndex(revealTargetFlowKey) ??
+      resolveKeyIndex(editingFlowKey) ??
+      resolveKeyIndex(composingFlowKey) ??
+      (navigationPin !== null
+        ? (resolveKeyIndex(navigationPin.anchorKey) ?? resolveTurnIndex(navigationPin.turn))
+        : null) ??
+      resolveTurnIndex(busyTurn);
+    const alignTail =
+      followingTail ??
+      (listRef.current !== null && listRef.current.closest("[data-chat-following-tail]") !== null);
+    return computeInitialLandingWindow(entries, anchorIndex, alignTail, groupedView);
+  }, [
+    busyTurn,
+    composingFlowKey,
+    editingFlowKey,
+    effectiveSavedAnchorFlowKey,
+    entries,
+    flowKeyToIndex,
+    followingTail,
+    groupedView,
+    ioSettled,
+    listRef,
+    navigationPin,
+    nodeStore,
+    revealTargetFlowKey,
+    virtualizing,
+  ]);
+  const activeVisibleKeys = virtualizing && ioSettled ? visibleKeys : null;
   const activePinnedKeys = virtualizing ? pinnedKeys : null;
   const activeSelectionBounds = virtualizing ? selectionBounds : null;
   const activeFindWindow = virtualizing ? findWindow : null;
@@ -1109,6 +1296,13 @@ export function useTranscriptVirtualization({
     (index: number, flowKey: string): boolean => {
       if (!virtualizing) return true;
       if (index >= activeTailStartIndex) return true;
+      if (
+        initialLandingWindow !== null &&
+        index >= initialLandingWindow.start &&
+        index <= initialLandingWindow.end
+      ) {
+        return true;
+      }
       if (
         activeFindWindow !== null &&
         index >= activeFindWindow.start &&
@@ -1132,6 +1326,7 @@ export function useTranscriptVirtualization({
       activeSelectionBounds,
       activeTailStartIndex,
       activeVisibleKeys,
+      initialLandingWindow,
       virtualizing,
     ],
   );
@@ -1321,7 +1516,7 @@ export function useTranscriptVirtualization({
         observed.add(el);
       }
     }
-  }, [currentMountedKeys, enabled]);
+  }, [currentMountedKeys, enabled, sessionId]);
 
   useEffect(() => {
     return () => {
@@ -1385,18 +1580,10 @@ export function useTranscriptVirtualization({
   const isAnchorMounted = useCallback(
     (anchorKey: string): boolean => {
       if (!virtualizing) return true;
-      const normalized = flowKeyForScrollAnchor(anchorKey);
-      const directIdx = flowKeyToIndex.get(normalized);
-      if (directIdx !== undefined) return isMounted(directIdx, normalized);
-      for (let i = 0; i < entries.length; i += 1) {
-        const entry = entries[i]!;
-        if (entry.kind === "node" && entry.key === normalized) {
-          return isMounted(i, flowKeys[i]!);
-        }
-      }
-      return false;
+      const resolved = resolveAnchorEntryIndex(anchorKey, entries, flowKeyToIndex, groupedView);
+      return resolved !== null ? isMounted(resolved, flowKeys[resolved]!) : false;
     },
-    [entries, flowKeyToIndex, flowKeys, isMounted, virtualizing],
+    [entries, flowKeyToIndex, flowKeys, groupedView, isMounted, virtualizing],
   );
 
   const pinNavigationTarget = useCallback(

@@ -33,8 +33,80 @@ import {
 const MAX_MCP_REQUEST_BYTES = 16 * 1024 * 1024;
 // A live client keeps its standalone SSE stream open and reconnects it within seconds.
 const DETACHED_SESSION_TIMEOUT_MS = 30_000;
+// Tool hosts that have only completed discovery (no tools/call yet) hibernate until needed.
+const UNTOUCHED_TOOL_IDLE_TIMEOUT_MS = 2 * 60_000;
+const TOOL_REINIT_TIMEOUT_MS = 10_000;
 const SSE_KEEP_ALIVE_MS = 15_000;
 const TERMINATE_SESSION_TIMEOUT_MS = 2_000;
+
+const STATELESS_MCP_METHODS = new Set([
+  "initialize",
+  "notifications/initialized",
+  "notifications/cancelled",
+  "ping",
+  "tools/list",
+  "resources/list",
+  "resources/templates/list",
+  "prompts/list",
+]);
+
+/**
+ * Self-contained ESM stdio wrapper executed by the signed Desktop Node runtime without loading
+ * the 4.3 MB Host Runtime bundle. Preserves parent/grandparent runtime lineage and 500ms
+ * EOF -> SIGTERM -> SIGKILL shutdown draining.
+ */
+const DESKTOP_MCP_SERVER_WRAPPER_SCRIPT = `
+import { spawn } from "node:child_process";
+const [command, ...args] = JSON.parse(Buffer.from(process.argv[1], "base64").toString("utf8"));
+const child = spawn(command, args, { stdio: "pipe", windowsHide: true });
+let settled = false;
+let exitResult;
+const exitWaiters = [];
+const settle = (res) => {
+  if (settled) return;
+  settled = true;
+  exitResult = res;
+  for (const resolve of exitWaiters.splice(0)) resolve(res);
+};
+let spawned = child.pid !== undefined;
+child.once("spawn", () => { spawned = true; });
+child.on("error", (err) => { if (!spawned && child.pid === undefined) settle({ code: 1, err }); });
+child.once("exit", (code) => settle({ code: code ?? 1 }));
+const waitExit = (ms) => settled ? Promise.resolve(true) : new Promise((r) => {
+  const t = setTimeout(() => r(false), ms);
+  exitWaiters.push(() => { clearTimeout(t); r(true); });
+});
+let stopping;
+const stop = () => {
+  if (settled) return Promise.resolve();
+  stopping ??= (async () => {
+    try { child.stdin.end(); } catch {}
+    if (await waitExit(500)) return;
+    try { child.kill("SIGTERM"); } catch {}
+    if (await waitExit(500)) return;
+    try { child.kill("SIGKILL"); } catch {}
+    await waitExit(500);
+  })();
+  return stopping;
+};
+const interrupt = () => { try { child.kill("SIGINT"); } catch {} void stop(); };
+process.on("SIGINT", interrupt);
+process.on("SIGTERM", stop);
+process.stdin.once("end", stop);
+process.stdin.once("close", stop);
+for (const s of [child.stdin, child.stdout, child.stderr, process.stdin, process.stdout, process.stderr]) {
+  s.on("error", stop);
+}
+process.stdin.pipe(child.stdin);
+child.stdout.pipe(process.stdout, { end: false });
+child.stderr.pipe(process.stderr, { end: false });
+if (process.stdin.readableEnded || process.stdin.destroyed) void stop();
+const final = settled ? exitResult : await new Promise((r) => exitWaiters.push(r));
+process.stdin.unpipe(child.stdin);
+process.stdin.pause();
+child.stdin.destroy();
+process.exitCode = final.code ?? 1;
+`;
 
 interface Profile {
   id: string;
@@ -47,42 +119,57 @@ interface Profile {
   sessions: Map<string, DesktopMcpSession>;
 }
 
-/** One genuine stdio tool process for each standard MCP HTTP session. */
+interface ActiveStdioHandle {
+  readonly transport: StdioClientTransport;
+  readonly closed: PromiseWithResolvers<undefined>;
+  hibernating: boolean;
+  reinitRequestId: string | undefined;
+  reinitDone: PromiseWithResolvers<void> | undefined;
+  reinitAbort: PromiseWithResolvers<never> | undefined;
+}
+
+/** One genuine stdio tool process for each standard MCP HTTP session, hibernating while untouched. */
 class DesktopMcpSession {
   readonly http: WebStandardStreamableHTTPServerTransport;
-  readonly #stdio: StdioClientTransport;
-  readonly #closed = Promise.withResolvers<undefined>();
+  readonly #profile: Profile;
+  readonly #remove: () => void;
   readonly #pending = new Set<RequestId>();
   readonly #queued: JSONRPCMessage[] = [];
+  #stdio: ActiveStdioHandle | undefined;
+  #pendingStartHandle: ActiveStdioHandle | undefined;
+  #startingStdio: Promise<StdioClientTransport> | undefined;
+  #hibernatingStdio: Promise<void> | undefined;
   #outgoing = Promise.resolve();
+  #incoming = Promise.resolve();
   #standaloneReady = false;
   #standaloneGeneration = 0;
-  #closing?: Promise<void>;
-  #starting?: Promise<void>;
+  #closing: Promise<void> | undefined;
+  #starting: Promise<void> | undefined;
   readonly #detachedTimeoutMs: number;
+  readonly #untouchedToolIdleTimeoutMs: number;
+  readonly #toolReinitTimeoutMs: number;
   #connections = 0;
-  #detached?: NodeJS.Timeout;
+  #detached: NodeJS.Timeout | undefined;
+  #idleToolTimer: NodeJS.Timeout | undefined;
+  #forwardedInitializeParams: unknown;
+  #forwardedInitialize = false;
+  #forwardedInitializedNotification = false;
+  #stateful = false;
+  #inFlightIncoming = 0;
 
   constructor(
     profile: Profile,
     remove: () => void,
     detachedTimeoutMs: number,
     sseKeepAliveMs: number,
+    untouchedToolIdleTimeoutMs: number,
+    toolReinitTimeoutMs: number,
   ) {
+    this.#profile = profile;
+    this.#remove = remove;
     this.#detachedTimeoutMs = detachedTimeoutMs;
-    this.#stdio = new StdioClientTransport({
-      command: process.execPath,
-      args: [
-        profile.runtimePath,
-        "--codexhost-desktop-mcp-server",
-        profile.command,
-        ...profile.args,
-      ],
-      env: profile.env,
-      ...(profile.cwd === undefined ? {} : { cwd: profile.cwd }),
-      stderr: "pipe",
-      maxBufferSize: Number.MAX_SAFE_INTEGER,
-    });
+    this.#untouchedToolIdleTimeoutMs = untouchedToolIdleTimeoutMs;
+    this.#toolReinitTimeoutMs = toolReinitTimeoutMs;
     this.http = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: randomUUID,
       onsessioninitialized: (id) => {
@@ -92,42 +179,289 @@ class DesktopMcpSession {
       keepAliveMs: sseKeepAliveMs,
     });
     this.http.onmessage = (message) => {
-      if ("method" in message && "id" in message) this.#pending.add(message.id);
-      if ("method" in message && message.method === "notifications/cancelled") {
-        const id = message.params?.requestId;
-        if (typeof id === "string" || typeof id === "number") this.#pending.delete(id);
-      }
-      void this.#flush()
-        .then(() => this.#stdio.send(message))
-        .catch(() => this.close().catch(() => undefined));
-    };
-    this.#stdio.onmessage = (message) => {
-      this.#outgoing = this.#outgoing
-        .then(() => this.#forward(message))
-        .catch(() => this.close().catch(() => undefined));
-    };
-    this.#stdio.onclose = () => {
-      this.#closed.resolve(undefined);
-      if (this.http.sessionId) profile.sessions.delete(this.http.sessionId);
-      remove();
-      void this.http.close();
+      this.#inFlightIncoming += 1;
+      this.#recordClientArrival(message);
+      this.#incoming = this.#incoming
+        .then(async () => {
+          const stdio = await this.#ensureStdio();
+          await this.#flush();
+          this.#recordForwardedHandshake(message);
+          await stdio.send(message);
+        })
+        .catch(() => {
+          void this.close().catch(() => undefined);
+        })
+        .finally(() => {
+          this.#inFlightIncoming -= 1;
+          this.#scheduleToolIdleHibernate();
+        });
     };
     this.http.onclose = () => {
       void this.close().catch(() => undefined);
     };
-    this.#stdio.stderr?.on("data", () => {});
-    this.#stdio.onerror = () => {
-      void this.close().catch(() => undefined);
+  }
+
+  #cleanupRegistration(): void {
+    if (this.http.sessionId) this.#profile.sessions.delete(this.http.sessionId);
+    this.#remove();
+  }
+
+  #recordForwardedHandshake(message: JSONRPCMessage): void {
+    if (!("method" in message)) return;
+    if (message.method === "initialize") {
+      this.#forwardedInitializeParams = message.params;
+      this.#forwardedInitialize = true;
+    } else if (message.method === "notifications/initialized") {
+      this.#forwardedInitializedNotification = true;
+    }
+  }
+
+  #recordClientArrival(message: JSONRPCMessage): void {
+    clearTimeout(this.#idleToolTimer);
+    this.#idleToolTimer = undefined;
+    if ("method" in message) {
+      if (!STATELESS_MCP_METHODS.has(message.method)) {
+        this.#stateful = true;
+      }
+      if ("id" in message) {
+        this.#pending.add(message.id);
+      }
+      if (message.method === "notifications/cancelled") {
+        const id = message.params?.requestId;
+        if (typeof id === "string" || typeof id === "number") {
+          this.#pending.delete(id);
+          this.#scheduleToolIdleHibernate();
+        }
+      }
+    } else {
+      // Client responses (e.g. elicitation / sampling) imply interactive session state.
+      this.#stateful = true;
+    }
+  }
+
+  #scheduleToolIdleHibernate(): void {
+    clearTimeout(this.#idleToolTimer);
+    this.#idleToolTimer = undefined;
+    if (
+      this.#closing ||
+      this.#stateful ||
+      this.#inFlightIncoming > 0 ||
+      this.#pending.size > 0 ||
+      !this.#stdio ||
+      !this.#forwardedInitialize ||
+      this.#untouchedToolIdleTimeoutMs <= 0
+    ) {
+      return;
+    }
+    this.#idleToolTimer = setTimeout(() => {
+      this.#idleToolTimer = undefined;
+      if (
+        this.#closing ||
+        this.#stateful ||
+        this.#inFlightIncoming > 0 ||
+        this.#pending.size > 0 ||
+        !this.#stdio
+      ) {
+        return;
+      }
+      void this.#hibernateStdio();
+    }, this.#untouchedToolIdleTimeoutMs).unref();
+  }
+
+  #failReinit(handle: ActiveStdioHandle, reason: Error): void {
+    const abort = handle.reinitAbort;
+    const waiter = handle.reinitDone;
+    handle.reinitAbort = undefined;
+    handle.reinitDone = undefined;
+    handle.reinitRequestId = undefined;
+    abort?.reject(reason);
+    waiter?.reject(reason);
+    if (abort || waiter) {
+      handle.hibernating = true;
+      void handle.transport.close().catch(() => undefined);
+    }
+  }
+
+  #createStdioHandle(): ActiveStdioHandle {
+    const encodedTarget = Buffer.from(
+      JSON.stringify([this.#profile.command, ...this.#profile.args]),
+    ).toString("base64");
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [
+        "--max-old-space-size=32",
+        "--input-type=module",
+        "--eval",
+        DESKTOP_MCP_SERVER_WRAPPER_SCRIPT,
+        encodedTarget,
+      ],
+      env: this.#profile.env,
+      ...(this.#profile.cwd === undefined ? {} : { cwd: this.#profile.cwd }),
+      stderr: "pipe",
+      maxBufferSize: Number.MAX_SAFE_INTEGER,
+    });
+    const handle: ActiveStdioHandle = {
+      transport,
+      closed: Promise.withResolvers<undefined>(),
+      hibernating: false,
+      reinitRequestId: undefined,
+      reinitDone: undefined,
+      reinitAbort: undefined,
     };
+    transport.onmessage = (message) => {
+      if (
+        !("method" in message) &&
+        handle.reinitRequestId !== undefined &&
+        message.id === handle.reinitRequestId
+      ) {
+        if ("error" in message) {
+          this.#failReinit(handle, new Error("Desktop MCP tool re-initialization failed"));
+        } else {
+          const waiter = handle.reinitDone;
+          handle.reinitDone = undefined;
+          handle.reinitRequestId = undefined;
+          waiter?.resolve();
+        }
+        return;
+      }
+      this.#outgoing = this.#outgoing
+        .then(() => this.#forward(message))
+        .catch(() => this.close().catch(() => undefined));
+    };
+    transport.onclose = () => {
+      handle.closed.resolve(undefined);
+      this.#failReinit(
+        handle,
+        new Error("Desktop MCP tool exited before re-initialization completed"),
+      );
+      if (this.#stdio === handle) {
+        this.#stdio = undefined;
+      }
+      if (!handle.hibernating && !this.#closing) {
+        this.#cleanupRegistration();
+        void this.http.close();
+      }
+    };
+    transport.stderr?.on("data", () => {});
+    transport.onerror = () => {
+      this.#failReinit(
+        handle,
+        new Error("Desktop MCP tool transport failed during re-initialization"),
+      );
+      if (!handle.hibernating) {
+        void this.close().catch(() => undefined);
+      }
+    };
+    return handle;
+  }
+
+  async #closeStdioHandle(handle: ActiveStdioHandle): Promise<void> {
+    await handle.transport.close();
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(
+        () => reject(new Error("Desktop MCP tool host exit could not be confirmed")),
+        2_000,
+      );
+      void handle.closed.promise.then(() => {
+        clearTimeout(timeout);
+        resolve();
+      });
+    });
+  }
+
+  #hibernateStdio(): Promise<void> {
+    if (this.#hibernatingStdio) return this.#hibernatingStdio;
+    const handle = this.#stdio;
+    if (!handle) return Promise.resolve();
+    handle.hibernating = true;
+    this.#stdio = undefined;
+    this.#startingStdio = undefined;
+    const task = this.#closeStdioHandle(handle)
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.#hibernatingStdio === task) this.#hibernatingStdio = undefined;
+      });
+    this.#hibernatingStdio = task;
+    return task;
+  }
+
+  #ensureStdio(initialStart = false): Promise<StdioClientTransport> {
+    if (this.#stdio) return Promise.resolve(this.#stdio.transport);
+    this.#startingStdio ??= (async () => {
+      await this.#hibernatingStdio?.catch(() => undefined);
+      if (this.#closing) throw new Error("Desktop MCP session is closing");
+      const handle = this.#createStdioHandle();
+      this.#pendingStartHandle = handle;
+      let reinitTimer: NodeJS.Timeout | undefined;
+      try {
+        await handle.transport.start();
+        if (this.#closing) throw new Error("Desktop MCP session is closing");
+        if (!initialStart && this.#forwardedInitialize) {
+          const reinitId = `__codexhost_reinit_${randomUUID()}`;
+          const waiter = Promise.withResolvers<void>();
+          const abort = Promise.withResolvers<never>();
+          // Prevent unhandledRejection when timeout/close fires while send() is backpressured.
+          waiter.promise.catch(() => undefined);
+          abort.promise.catch(() => undefined);
+          handle.reinitRequestId = reinitId;
+          handle.reinitDone = waiter;
+          handle.reinitAbort = abort;
+          reinitTimer = setTimeout(() => {
+            this.#failReinit(handle, new Error("Desktop MCP tool re-initialization timed out"));
+          }, this.#toolReinitTimeoutMs).unref();
+          await Promise.race([
+            (async () => {
+              await handle.transport.send({
+                jsonrpc: "2.0",
+                id: reinitId,
+                method: "initialize",
+                params: (this.#forwardedInitializeParams ?? {
+                  protocolVersion: "2025-11-25",
+                  capabilities: {},
+                  clientInfo: { name: "codexhost-mcp-bridge", version: "1" },
+                }) as Record<string, unknown>,
+              });
+              await waiter.promise;
+              if (this.#forwardedInitializedNotification) {
+                await handle.transport.send({
+                  jsonrpc: "2.0",
+                  method: "notifications/initialized",
+                  params: {},
+                });
+              }
+            })(),
+            abort.promise,
+          ]);
+          handle.reinitAbort = undefined;
+          clearTimeout(reinitTimer);
+          reinitTimer = undefined;
+        }
+        if (this.#closing) throw new Error("Desktop MCP session is closing");
+        this.#stdio = handle;
+        return handle.transport;
+      } catch (error) {
+        handle.hibernating = true;
+        this.#failReinit(handle, error instanceof Error ? error : new Error(String(error)));
+        if (this.#stdio === handle) this.#stdio = undefined;
+        await this.#closeStdioHandle(handle).catch(() => undefined);
+        throw error;
+      } finally {
+        clearTimeout(reinitTimer);
+        if (this.#pendingStartHandle === handle) {
+          this.#pendingStartHandle = undefined;
+        }
+        this.#startingStdio = undefined;
+      }
+    })();
+    return this.#startingStdio;
   }
 
   start(): Promise<void> {
     this.#starting ??= (async () => {
       try {
         await this.http.start();
-        await this.#stdio.start();
+        await this.#ensureStdio(true);
       } catch (error) {
-        this.#closed.resolve(undefined);
         void this.close().catch(() => undefined);
         throw error;
       }
@@ -178,10 +512,17 @@ class DesktopMcpSession {
   async #forward(message: JSONRPCMessage): Promise<void> {
     if (!("method" in message)) {
       await this.http.send(message);
-      if (message.id !== undefined) this.#pending.delete(message.id);
+      if (message.id !== undefined) {
+        this.#pending.delete(message.id);
+        this.#scheduleToolIdleHibernate();
+      }
       await this.#flush();
       return;
     }
+    // Server-initiated requests/notifications indicate active server state; keep tool host pinned.
+    this.#stateful = true;
+    clearTimeout(this.#idleToolTimer);
+    this.#idleToolTimer = undefined;
     if (!this.#standaloneReady && this.#pending.size !== 1) {
       this.#queued.push(message);
       return;
@@ -205,20 +546,29 @@ class DesktopMcpSession {
 
   close(): Promise<void> {
     clearTimeout(this.#detached);
+    clearTimeout(this.#idleToolTimer);
+    this.#idleToolTimer = undefined;
     this.#closing ??= Promise.resolve().then(async () => {
-      await this.#starting?.catch(() => undefined);
-      await this.http.close();
-      await this.#stdio.close();
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(
-          () => reject(new Error("Desktop MCP tool host exit could not be confirmed")),
-          2_000,
-        );
-        void this.#closed.promise.then(() => {
-          clearTimeout(timeout);
-          resolve();
-        });
-      });
+      try {
+        const startingHandle = this.#pendingStartHandle;
+        if (startingHandle) {
+          startingHandle.hibernating = true;
+          this.#failReinit(startingHandle, new Error("Desktop MCP session closed"));
+          void startingHandle.transport.close().catch(() => undefined);
+        }
+        await this.#starting?.catch(() => undefined);
+        await this.#startingStdio?.catch(() => undefined);
+        await this.#hibernatingStdio?.catch(() => undefined);
+        await this.http.close();
+        const active = this.#stdio;
+        this.#stdio = undefined;
+        if (active) {
+          active.hibernating = true;
+          await this.#closeStdioHandle(active);
+        }
+      } finally {
+        this.#cleanupRegistration();
+      }
     });
     return this.#closing;
   }
@@ -323,6 +673,8 @@ export async function createDesktopMcpBridge(options: {
   native?: { executable: string; arguments: readonly string[] };
   detachedSessionTimeoutMs?: number;
   sseKeepAliveMs?: number;
+  untouchedToolIdleTimeoutMs?: number;
+  toolReinitTimeoutMs?: number;
 }): Promise<DesktopMcpBridge | undefined> {
   let nodeReplExecutable: string | undefined;
   try {
@@ -465,6 +817,8 @@ export async function createDesktopMcpBridge(options: {
         },
         options.detachedSessionTimeoutMs ?? DETACHED_SESSION_TIMEOUT_MS,
         sseKeepAliveMs,
+        options.untouchedToolIdleTimeoutMs ?? UNTOUCHED_TOOL_IDLE_TIMEOUT_MS,
+        options.toolReinitTimeoutMs ?? TOOL_REINIT_TIMEOUT_MS,
       );
       sessions.add(created);
       session = created;

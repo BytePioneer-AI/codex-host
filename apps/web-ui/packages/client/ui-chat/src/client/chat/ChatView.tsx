@@ -570,6 +570,7 @@ export function ChatView({
     groupedView: groupedChat,
     listRef: scroll.listRef,
     columnRef: scroll.columnRef,
+    followingTail: scroll.followingTail,
     editingFlowKey,
     composingFlowKey,
     revealTargetFlowKey,

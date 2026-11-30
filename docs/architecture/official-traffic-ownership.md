@@ -17,7 +17,7 @@ Host 夹在 Codex Desktop 与官方 app-server 之间。官方协议的方法和
 
 Desktop 原生 Browser IPC 要求调用进程位于当前 Desktop 的进程树中。本地 macOS 前端识别 Desktop 下发的第一方 Browser `node_repl` MCP 配置，把这些工具服务启动在 Desktop 子进程中，并将其配置转换为经过能力令牌认证的本机 Streamable HTTP MCP。识别限定到所选运行时的真实 `node_repl` 可执行文件及带 Browser 服务的配置。未知配置和远程执行环境仍交给原生处理。
 
-前端通过原生 CLI 的 `mcp list --json` 读取实际启用的本地及插件工具定义。仅为识别出的第一方服务生成临时 stdio 命令覆盖，经认证的 Desktop 上下文传给共享后端，启动记录保留原始参数。`thread/start`、`thread/resume`、`thread/fork` 的显式 MCP 覆盖沿用同一转换。保留请求其余字段、工具审批设置、超时和工具选择。MCP 消息及原生请求元数据按标准传输转发。配置转换在 Desktop 前端发生，共享 Host 继续持有任务执行。
+前端通过原生 CLI 的 `mcp list --json` 读取实际启用的本地及插件工具定义。仅为识别出的第一方服务生成临时 stdio 命令覆盖，经认证的 Desktop 上下文传给共享后端，启动记录保留原始参数。`thread/start`、`thread/resume`、`thread/fork` 的显式 MCP 覆盖沿用同一转换。保留请求其余字段、工具审批设置、超时和工具选择。MCP 消息及原生请求元数据按标准传输转发。每个标准 Streamable HTTP MCP 会话在当前 Desktop 进程树内通过轻量内联脚本启动真实 stdio 工具子进程；仅完成握手与能力列举、尚未发生有状态工具调用或服务端主动通知的子进程在空闲 2 分钟后自动休眠退出，HTTP 会话保持存活并在后续请求到达时透明拉起新子进程、在受限超时内重放已确认的 MCP 握手，一旦进入有状态调用则保持常驻直至会话结束。配置转换在 Desktop 前端发生，共享 Host 继续持有任务执行。
 
 ## Desktop 工具配置的生命周期
 

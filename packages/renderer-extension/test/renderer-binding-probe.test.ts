@@ -670,6 +670,134 @@ describe("Renderer Composer DOM behavior", () => {
       expect(other.getAttribute("aria-hidden")).toBeNull();
       expect(control.nativeModelControl).toBeNull();
     }
+
+    const skeletonLoadingWithOwner = (
+      ownerProps: Record<string, unknown> | null,
+      options: { outsideComposer?: boolean; textContent?: string } = {},
+    ) => {
+      const button = new FakeElement();
+      button.setAttribute(navigation, "reasoning");
+      button.setAttribute("aria-busy", "true");
+      button.setAttribute("aria-label", "Loading model\u2026");
+      button.disabled = true;
+      const placeholder = new FakeElement();
+      placeholder.setAttribute("aria-hidden", "true");
+      placeholder.setAttribute("data-size", "sm");
+      Object.assign(placeholder, {
+        localName: "span",
+        textContent: options.textContent ?? "",
+      });
+      button.children = [placeholder];
+      if (ownerProps) {
+        const hostFiber: Record<string, unknown> = {
+          stateNode: button,
+          memoizedProps: {
+            [navigation]: "reasoning",
+            "aria-busy": true,
+            disabled: true,
+          },
+          child: null,
+        };
+        const ownerFiber: Record<string, unknown> = {
+          stateNode: null,
+          memoizedProps: ownerProps,
+        };
+        const composerFiber: Record<string, unknown> = {
+          stateNode: composer,
+          memoizedProps: {},
+        };
+        const rootFiber: Record<string, unknown> = {
+          stateNode: {},
+          return: null,
+        };
+        (rootFiber.stateNode as Record<string, unknown>).current = rootFiber;
+        const chain = options.outsideComposer
+          ? [rootFiber, ownerFiber, composerFiber, hostFiber]
+          : [rootFiber, composerFiber, ownerFiber, hostFiber];
+        for (let index = 1; index < chain.length; index += 1) {
+          const parent = chain[index - 1]!;
+          const child = chain[index]!;
+          parent.child = child;
+          child.return = parent;
+        }
+        Object.assign(button, { __reactFiber$fixture: hostFiber });
+      }
+      return button;
+    };
+
+    const threadSkeletonLoading = skeletonLoadingWithOwner({
+      conversationId: "thread-1",
+      permissionsHostId: "local",
+      permissionsCwdOverride: null,
+      hasThreadResumeFailed: false,
+      serviceTierDefaults: undefined,
+    });
+    const homeSkeletonLoading = skeletonLoadingWithOwner({
+      conversationId: null,
+      home: { modelSettingsSource: "native" },
+      permissionsHostId: "local",
+      permissionsCwdOverride: null,
+    });
+    const unownedSkeletonLoading = skeletonLoadingWithOwner(null);
+    const skeletonOutsideComposer = skeletonLoadingWithOwner(
+      {
+        conversationId: "thread-1",
+        permissionsHostId: "local",
+        permissionsCwdOverride: null,
+        hasThreadResumeFailed: false,
+      },
+      { outsideComposer: true },
+    );
+    const labeledSkeletonLoading = skeletonLoadingWithOwner(
+      {
+        conversationId: "thread-1",
+        permissionsHostId: "local",
+        permissionsCwdOverride: null,
+        hasThreadResumeFailed: false,
+      },
+      { textContent: "Loading" },
+    );
+
+    live = [
+      threadSkeletonLoading,
+      loading,
+      unownedSkeletonLoading,
+      skeletonOutsideComposer,
+      labeledSkeletonLoading,
+    ];
+    reconcileComposerNativeControls(control, true, true);
+    expect(threadSkeletonLoading.hidden).toBe(true);
+    expect(threadSkeletonLoading.getAttribute("aria-hidden")).toBe("true");
+    for (const button of [
+      loading,
+      unownedSkeletonLoading,
+      skeletonOutsideComposer,
+      labeledSkeletonLoading,
+    ]) {
+      expect(button.hidden).toBe(false);
+      expect(button.getAttribute("aria-hidden")).toBeNull();
+    }
+
+    reconcileComposerNativeControls(control, false, false);
+    expect(threadSkeletonLoading.hidden).toBe(false);
+    expect(threadSkeletonLoading.getAttribute("aria-hidden")).toBeNull();
+
+    live = [homeSkeletonLoading];
+    reconcileComposerNativeControls(control, true, true);
+    expect(homeSkeletonLoading.hidden).toBe(true);
+    expect(homeSkeletonLoading.getAttribute("aria-hidden")).toBe("true");
+
+    for (const other of [replacement, retry, carrierLoading]) {
+      live = [threadSkeletonLoading];
+      reconcileComposerNativeControls(control, true, true);
+      expect(threadSkeletonLoading.hidden).toBe(true);
+      live = [threadSkeletonLoading, other];
+      reconcileComposerNativeControls(control, true, true);
+      expect(threadSkeletonLoading.hidden).toBe(false);
+      expect(threadSkeletonLoading.getAttribute("aria-hidden")).toBeNull();
+      expect(other.hidden).toBe(false);
+      expect(control.nativeModelControl).toBeNull();
+    }
     vi.unstubAllGlobals();
   });
 

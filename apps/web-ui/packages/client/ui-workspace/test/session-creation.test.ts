@@ -30,7 +30,7 @@ function createHarness(options?: {
   onReuse?: (opts: {
     workspaceId?: WorkspaceId;
     sessionId: SessionId;
-    restore?: boolean;
+    matchProjectDefault?: boolean;
   }) => Promise<SessionId>;
 }) {
   const sessionA = SessionId("session-a");
@@ -128,7 +128,9 @@ function createHarness(options?: {
           return options.onReuse({
             ...(opts.workspaceId !== undefined ? { workspaceId: opts.workspaceId } : {}),
             sessionId: opts.sessionId,
-            ...(opts.restore !== undefined ? { restore: opts.restore } : {}),
+            ...(opts.matchProjectDefault !== undefined
+              ? { matchProjectDefault: opts.matchProjectDefault }
+              : {}),
           });
         }
         return opts.sessionId;
@@ -531,8 +533,10 @@ it("skips candidates returning session/busy during workspace blank reuse and fal
       name: "SessionCreateError",
       rpcError: { code, message: code },
     });
+  const matchFlags: Array<boolean | undefined> = [];
   const h = createHarness({
-    onReuse: async ({ sessionId }) => {
+    onReuse: async ({ sessionId, matchProjectDefault }) => {
+      matchFlags.push(matchProjectDefault);
       if (sessionId === blank1) throw createError("session/writer-held");
       if (sessionId === blank2) throw createError("session/busy");
       return sessionId;
@@ -570,4 +574,5 @@ it("skips candidates returning session/busy during workspace blank reuse and fal
   const resolved = await connecting;
   assert.equal(resolved, fresh);
   assert.deepEqual(h.reused, [blank1, blank2]);
+  assert.deepEqual(matchFlags, [true, true]);
 });

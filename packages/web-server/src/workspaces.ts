@@ -6,6 +6,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import {
   THREAD_SECTION_CAPABILITY,
+  desktopProjectPathKey,
   harnessIdSchema,
   projectHarnessSelectionSchema,
   type ClientThreadSectionAppearance,
@@ -13,6 +14,7 @@ import {
   type ThreadCatalogReadParams,
 } from "@codexhost/shared-contracts";
 
+import { nativeProjectRootOwners } from "./ch-project-groups.ts";
 import { type DataDir, requestOf } from "./store.ts";
 import { RpcError, type RpcRegistry, type StreamRegistry, type StreamSink } from "./transport.ts";
 
@@ -1227,10 +1229,26 @@ export class Workspaces {
   }
 
   byPath(path: string): WorkspaceView | undefined {
-    if (this.nativeWorkspaces)
-      return this.nativeWorkspaces.find(
-        (item) => item.projectId && this.nativeRoots.get(item.projectId)?.includes(path),
-      );
+    if (this.nativeWorkspaces) {
+      const key = desktopProjectPathKey(path);
+      const owner = this.nativeRootOwners.get(key);
+      if (owner) return this.byProjectId(owner.projectId);
+      if (this.nativeRootOwners.size > 0) return undefined;
+      const fallback = nativeProjectRootOwners(
+        this.nativeWorkspaces.flatMap((item) =>
+          item.projectId
+            ? [
+                {
+                  id: item.projectId,
+                  name: item.title,
+                  rootPaths: this.nativeRoots.get(item.projectId) ?? [],
+                },
+              ]
+            : [],
+        ),
+      ).get(key);
+      return fallback ? this.byProjectId(fallback.projectId) : undefined;
+    }
     return this.state.items.find((item) => item.path === path);
   }
 

@@ -338,8 +338,8 @@ export interface SessionCreateRequest {
   readonly cwd?: string;
   readonly sessionId?: SessionId;
   readonly agentPreset?: string;
-  /** Reopen the identified draft as saved; it keeps its Harness after the project default changed. */
-  readonly restore?: boolean;
+  /** Require an adopted blank draft to match the project's current default Harness. */
+  readonly matchProjectDefault?: boolean;
 }
 
 /** Session creation response value. */

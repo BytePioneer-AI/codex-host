@@ -343,7 +343,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       return await this.sessions.create({
         ...scope,
         sessionId,
-        ...(restore ? { restore: true } : {}),
+        ...(!restore && workspaceId !== undefined ? { matchProjectDefault: true } : {}),
       });
     } catch (error: unknown) {
       // The CH Host's `session/busy` is not in the client's declared error map; compare as text.

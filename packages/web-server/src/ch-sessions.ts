@@ -1327,7 +1327,7 @@ export class ChSessions {
       cwd?: string;
       workspaceId?: string;
       sessionId?: string;
-      restore?: boolean;
+      matchProjectDefault?: boolean;
     }>(args);
     const workspace = request.workspaceId ? this.workspaces.get(request.workspaceId) : undefined;
     const cwd = request.cwd ?? workspace?.path;
@@ -1352,8 +1352,8 @@ export class ChSessions {
       existing.cwd === cwd &&
       existing.projectId === projectId
     ) {
-      // The project default picks the Harness of new drafts; a restored draft keeps its own.
-      if (!configuration && !request.restore) {
+      // Reusing a blank candidate for a new draft must match the project default; restoring keeps its own.
+      if (!configuration && request.matchProjectDefault) {
         if (existing.projectHarnessId !== projectHarnessId)
           throw new RpcError("session/writer-held", "Start a new draft with the project default.", {
             sessionId: id,
@@ -2346,9 +2346,9 @@ export class ChSessions {
       // Record only accepted user submissions, including continuations of existing Threads.
       const confirmedProjectId = this.rows.get(threadId)?.projectId;
       const project =
-        this.workspaces.usesNativeProjects && confirmedProjectId !== undefined
+        (this.workspaces.usesNativeProjects && confirmedProjectId
           ? this.workspaces.byProjectId(confirmedProjectId)
-          : this.workspaces.ownerOf(threadId);
+          : undefined) ?? this.workspaces.ownerOf(threadId);
       if (project) {
         try {
           this.workspaces.rememberHarness(project.workspaceId, owner.harnessId);

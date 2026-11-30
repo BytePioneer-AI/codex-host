@@ -12,6 +12,7 @@ import {
   HARNESS_PREFERENCES_PATCH_METHOD,
 } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { nativeProjectRootOwners } from "../src/ch-project-groups.ts";
 import { draftPermissionMode } from "../src/draft-configuration.ts";
 import { WebHarnessPreferences } from "../src/harness-preferences.ts";
 import { DataDir } from "../src/store.ts";
@@ -131,11 +132,7 @@ function setup(t: TestContext, preferencesAvailable = true) {
 }
 
 function projectRoots(projects: readonly { id: string; rootPaths: string[] }[]) {
-  return new Map(
-    projects.flatMap((project) =>
-      project.rootPaths.map((path) => [path, { path, projectId: project.id }] as const),
-    ),
-  );
+  return nativeProjectRootOwners(projects.map((project) => ({ ...project, name: project.id })));
 }
 
 it("persists and applies a project Harness default when opening Web drafts", async (t) => {
@@ -172,15 +169,15 @@ it("persists and applies a project Harness default when opening Web drafts", asy
   });
 
   const reuse = await f.rpc.dispatch("session/create", {
-    args: { request: { workspaceId, sessionId: previous } },
+    args: { request: { workspaceId, sessionId: previous, matchProjectDefault: true } },
   });
   assert.ok(!reuse.ok);
   assert.equal(reuse.error.code, "session/writer-held");
   assert.equal((await readSelection(previous)).provider, "codex");
-  // Restoring the saved draft keeps its Harness; only a new draft takes the new default.
+  // Restoring a saved draft without matchProjectDefault (including v0.31.0 Web clients) keeps its Harness.
   assert.deepEqual(
     await f.call("session/create", {
-      request: { workspaceId, sessionId: previous, restore: true },
+      request: { workspaceId, sessionId: previous },
     }),
     { sessionId: previous, agentPreset: "standard" },
   );
@@ -197,14 +194,14 @@ it("persists and applies a project Harness default when opening Web drafts", asy
     request: { sessionId: overridden, provider: "codex", model: "gpt-5.4" },
   });
   const reuseOverridden = await f.rpc.dispatch("session/create", {
-    args: { request: { workspaceId, sessionId: overridden } },
+    args: { request: { workspaceId, sessionId: overridden, matchProjectDefault: true } },
   });
   assert.ok(!reuseOverridden.ok);
   assert.equal(reuseOverridden.error.code, "session/writer-held");
   assert.equal((await readSelection(overridden)).provider, "codex");
   assert.deepEqual(
     await f.call("session/create", {
-      request: { workspaceId, sessionId: overridden, restore: true },
+      request: { workspaceId, sessionId: overridden },
     }),
     { sessionId: overridden, agentPreset: "standard" },
   );
@@ -232,13 +229,13 @@ it("persists and applies a project Harness default when opening Web drafts", asy
   await f.sessions.catalog.inspect("fake", undefined, true);
   // A blank draft still selecting an unavailable configured Harness cannot be reused as a new draft.
   const reuseUnavailable = await f.rpc.dispatch("session/create", {
-    args: { request: { workspaceId, sessionId: staleFake } },
+    args: { request: { workspaceId, sessionId: staleFake, matchProjectDefault: true } },
   });
   assert.ok(!reuseUnavailable.ok);
   assert.equal(reuseUnavailable.error.code, "session/writer-held");
   assert.deepEqual(
     await f.call("session/create", {
-      request: { workspaceId, sessionId: staleFake, restore: true },
+      request: { workspaceId, sessionId: staleFake },
     }),
     { sessionId: staleFake, agentPreset: "standard" },
   );
@@ -246,7 +243,9 @@ it("persists and applies a project Harness default when opening Web drafts", asy
   assert.equal((await readSelection(fallback)).provider, "codex");
   // When the configured Harness is unavailable, reusing the fallback draft stays reusable.
   assert.deepEqual(
-    await f.call("session/create", { request: { workspaceId, sessionId: fallback } }),
+    await f.call("session/create", {
+      request: { workspaceId, sessionId: fallback, matchProjectDefault: true },
+    }),
     { sessionId: fallback, agentPreset: "standard" },
   );
   // Deleting a fallback draft while catalog lookup is in flight must not return the deleted ID.
@@ -266,7 +265,7 @@ it("persists and applies a project Harness default when opening Web drafts", asy
   };
   try {
     const pendingReuse = f.rpc.dispatch("session/create", {
-      args: { request: { workspaceId, sessionId: fallback } },
+      args: { request: { workspaceId, sessionId: fallback, matchProjectDefault: true } },
     });
     await modelsEntered;
     f.sessions.discardUnsubmittedDraft(fallback);
@@ -375,6 +374,76 @@ it("remembers accepted project submissions independently and leaves fixed defaul
   await send(moved.id);
   assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, "codex");
   assert.equal(f.workspaces.harnessPreference(two).lastHarnessId, "fake");
+  // Legacy/CLI Threads with projectId === null still belong to a project via workspace membership.
+  const legacyNull = f.host.add("legacy-null-project", f.root);
+  legacyNull.projectId = null;
+  f.workspaces.syncNativeProjects(
+    projects,
+    new Map([[legacyNull.id, "one"]]),
+    {},
+    projectRoots(projects),
+  );
+  await f.call("session/list", { sessionId: legacyNull.id });
+  await send(legacyNull.id);
+  assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, "fake");
+  assert.equal(await provider(await open(one)), "fake");
+  // A truly projectless Thread (projectId === null and no workspace owner) does not overwrite any project.
+  const projectless = f.host.add(
+    "native-projectless-null",
+    f.root,
+    "native-projectless-null",
+    false,
+  );
+  projectless.modelProvider = "openai";
+  projectless.projectId = null;
+  projectless.workspaceKind = "projectless";
+  await f.call("session/list", { sessionId: projectless.id });
+  await send(projectless.id);
+  assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, "fake");
+  assert.equal(f.workspaces.harnessPreference(two).lastHarnessId, "fake");
+});
+
+it("matches native project defaults by directory with single-root priority and path normalization", async (t) => {
+  const f = setup(t);
+  const extraRoot = join(f.root, "extra");
+  const sharedRoot = join(f.root, "SharedDir");
+  mkdirSync(extraRoot);
+  mkdirSync(sharedRoot);
+  const multi = { id: "multi", name: "Multi", rootPaths: [extraRoot, `${sharedRoot}/`] };
+  const single = { id: "single", name: "Single", rootPaths: [sharedRoot] };
+  const multiId = nativeProjectWorkspaceId(multi.id);
+  const singleId = nativeProjectWorkspaceId(single.id);
+  f.workspaces.syncNativeProjects([multi, single], new Map(), {}, projectRoots([multi, single]));
+  await f.call("workspace/defaultHarness", {
+    request: { workspaceId: multiId, selection: { mode: "manual", harnessId: "codex" } },
+  });
+  await f.call("workspace/defaultHarness", {
+    request: { workspaceId: singleId, selection: { mode: "manual", harnessId: "fake" } },
+  });
+  const readProvider = async (sessionId: string) =>
+    (
+      await f.call<{ values: { modelSelection: { next: { provider: string } } } }>(
+        "session/projections",
+        { request: { sessionId } },
+      )
+    ).values.modelSelection.next.provider;
+  // Multi-root project appears first, yet a dedicated single-root project owns the shared folder.
+  const { sessionId: byShared } = await f.call<{ sessionId: string }>("session/create", {
+    request: { cwd: sharedRoot },
+  });
+  assert.equal(await readProvider(byShared), "fake");
+  // Case and trailing-slash variants still resolve to the owning native project.
+  const { sessionId: byVariant } = await f.call<{ sessionId: string }>("session/create", {
+    request: { cwd: `${sharedRoot.toUpperCase()}/` },
+  });
+  assert.equal(await readProvider(byVariant), "fake");
+  assert.equal(
+    f.workspaces.byPath(`${extraRoot.toUpperCase().replaceAll("/", "\\")}\\`)?.workspaceId,
+    multiId,
+  );
+  // Even when a caller omits precomputed roots, byPath preserves single-root priority.
+  f.workspaces.syncNativeProjects([multi, single], new Map(), {}, new Map());
+  assert.equal(f.workspaces.byPath(`${sharedRoot.toLowerCase()}/`)?.workspaceId, singleId);
 });
 
 it("applies a local Web project's Harness default to drafts opened by directory", async (t) => {

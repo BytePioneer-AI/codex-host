@@ -131,6 +131,7 @@ describe("WorkBuddy app discovery", () => {
       },
       true,
       {
+        readProduct: internationalRelease,
         platform: "win32",
         isExecutable: (candidate) =>
           [launcher, executable, cli].some(
@@ -166,6 +167,7 @@ describe("WorkBuddy app discovery", () => {
       },
       true,
       {
+        readProduct: internationalRelease,
         platform: "win32",
         isExecutable: (candidate) =>
           [launcher, staleRootCli, executable, cli].some(
@@ -195,6 +197,7 @@ describe("WorkBuddy app discovery", () => {
       { USERPROFILE: "C:\\Users\\Test", CODEXHOST_WORKBUDDY_COMMAND: directory },
       false,
       {
+        readProduct: internationalRelease,
         platform: "win32",
         isDirectory: (candidate) => candidate === directory,
         isExecutable: (candidate) =>

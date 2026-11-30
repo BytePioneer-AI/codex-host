@@ -114,6 +114,7 @@ describe("WorkBuddy command invocation", () => {
       },
       true,
       {
+        readProduct: internationalRelease,
         platform: "win32",
         isDirectory: () => false,
         isExecutable: (candidate) =>

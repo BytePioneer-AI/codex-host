@@ -5,7 +5,11 @@ import type {
   HarnessSessionImportCapability,
   HarnessSessionImportSource,
 } from "@codexhost/harness-adapter";
-import { MappingStoreError, type StoredThreadRecordV1 } from "@codexhost/mapping-store";
+import {
+  MappingStoreError,
+  type StoredThreadRecordV1,
+  type StoredThreadSummaryV1,
+} from "@codexhost/mapping-store";
 import {
   mapExternalThreadHarnessError,
   transportModelIdForHarness,
@@ -46,7 +50,7 @@ function fixedError(code: number, message: string): ExternalThreadRpcError {
 }
 
 function importedThread(
-  record: StoredThreadRecordV1,
+  record: StoredThreadSummaryV1,
 ): Extract<HarnessSessionImportOutcome, { ok: true }> {
   return {
     ok: true,
@@ -87,9 +91,9 @@ export class HarnessSessionImporter {
   }
 
   #mappedRecord(
-    records: readonly StoredThreadRecordV1[],
+    records: readonly StoredThreadSummaryV1[],
     nativeSessionId: string,
-  ): StoredThreadRecordV1 | undefined {
+  ): StoredThreadSummaryV1 | undefined {
     return records.find(
       (record) =>
         !record.subagent &&
@@ -99,7 +103,7 @@ export class HarnessSessionImporter {
     );
   }
 
-  #existing(record: StoredThreadRecordV1): HarnessSessionImportOutcome {
+  #existing(record: StoredThreadSummaryV1): HarnessSessionImportOutcome {
     return record.state === "ready"
       ? importedThread(record)
       : {
@@ -136,7 +140,7 @@ export class HarnessSessionImporter {
         return { ok: false, error: fixedError(-32082, "Harness Session list is invalid") };
       }
       const mapped = new Set(
-        (await this.#repository.list()).flatMap((record) =>
+        (await this.#repository.listSummaries()).flatMap((record) =>
           !record.subagent && record.state === "ready"
             ? [record.nativeSessionRef, record.importSourceRef].flatMap((ref) =>
                 ref?.harnessId === this.#harnessId ? [ref.nativeSessionId] : [],
@@ -190,9 +194,9 @@ export class HarnessSessionImporter {
   }
 
   async #import(nativeSessionId: string): Promise<HarnessSessionImportOutcome> {
-    let records: StoredThreadRecordV1[];
+    let records: StoredThreadSummaryV1[];
     try {
-      records = await this.#repository.list();
+      records = await this.#repository.listSummaries();
     } catch {
       return { ok: false, error: fixedError(-32081, "Session mappings could not be read") };
     }
@@ -212,7 +216,7 @@ export class HarnessSessionImporter {
     }
     // Another request may have committed while native discovery was in flight.
     try {
-      records = await this.#repository.list();
+      records = await this.#repository.listSummaries();
     } catch {
       return { ok: false, error: fixedError(-32081, "Session mappings could not be read") };
     }
@@ -271,7 +275,10 @@ export class HarnessSessionImporter {
         .catch((cleanupError) => this.#diagnose(cleanupError));
       if (error instanceof MappingStoreError && error.code === "DUPLICATE_NATIVE_SESSION") {
         try {
-          const winner = this.#mappedRecord(await this.#repository.list(), nativeSessionId);
+          const winner = this.#mappedRecord(
+            await this.#repository.listSummaries(),
+            nativeSessionId,
+          );
           if (winner) return importedThread(winner);
         } catch (readError) {
           this.#diagnose(readError);

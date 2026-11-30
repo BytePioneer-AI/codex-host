@@ -1,5 +1,5 @@
 import type { JsonObject } from "@codexhost/protocol-core";
-import type { StoredSectionPlacementV1, StoredThreadRecordV1 } from "@codexhost/mapping-store";
+import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import {
   findOfficialSection,
@@ -20,7 +20,7 @@ function pinError(response: JsonObject): string {
 
 /** Workspace metadata projects membership from the same canonical placements without starting Codex. */
 export function externalPinIds(
-  records: readonly StoredThreadRecordV1[],
+  records: readonly StoredThreadSummaryV1[],
   placements: readonly StoredSectionPlacementV1[],
 ): string[] {
   const visible = new Set(
@@ -44,7 +44,7 @@ export class ThreadPins {
 
   async list(): Promise<string[]> {
     const [records, placements] = await Promise.all([
-      this.repository.list(),
+      this.repository.listSummaries(),
       this.repository.listSectionPlacements(),
     ]);
     const externalIds = new Set(placements.map((entry) => String(entry.hostThreadId)));
@@ -68,7 +68,7 @@ export class ThreadPins {
 
   async set(threadId: string, pinned: boolean): Promise<string[]> {
     const [records, placements] = await Promise.all([
-      this.repository.list(),
+      this.repository.listSummaries(),
       this.repository.listSectionPlacements(),
     ]);
     const record = records.find((entry) => entry.hostThreadId === threadId);

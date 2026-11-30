@@ -1196,7 +1196,7 @@ export class AppServerHost {
       },
       environment: () => this.#options.environment ?? process.env,
       waitForPlugins: () => this.#waitForPlugins(),
-      listRecords: () => this.#repository.list(),
+      listRecords: () => this.#repository.listSummaries(),
       listSectionPlacements: async () =>
         this.#sectionDefinitions.project(await this.#repository.listSectionPlacements()),
       locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
@@ -4972,7 +4972,7 @@ export class AppServerHost {
 
   /** Clear External assignments to a project official Codex reported as deleted. */
   async #clearDeletedProjectAssignments(projectId: string): Promise<void> {
-    const records = await this.#repository.list();
+    const records = await this.#repository.listSummaries();
     for (const record of records) {
       if (record.projectId !== projectId) continue;
       // A concurrent Desktop update may have reassigned the Thread since the listing.
@@ -8798,24 +8798,20 @@ export class AppServerHost {
     }
     if (event.type === "subagent.transcript.changed") {
       const nativeSubagentId = event.nativeSubagentId;
-      const record = (await this.#repository.list()).find(
-        (candidate) =>
-          candidate.subagent?.parentHostThreadId === thread.id &&
-          candidate.subagent.nativeSubagentId === nativeSubagentId &&
-          candidate.nativeSessionRef?.nativeSessionId ===
-            thread.record.nativeSessionRef?.nativeSessionId,
+      const record = await this.#repository.findSubagent(
+        thread.id,
+        nativeSubagentId,
+        thread.record.nativeSessionRef?.nativeSessionId ?? null,
       );
       if (record) await this.#refreshOpenSubagentThread(record.hostThreadId, false);
       return;
     }
     if (event.type === "subagent.state.changed") {
       const nativeSubagentId = event.nativeSubagentId;
-      const record = (await this.#repository.list()).find(
-        (candidate) =>
-          candidate.subagent?.parentHostThreadId === thread.id &&
-          candidate.subagent.nativeSubagentId === nativeSubagentId &&
-          candidate.nativeSessionRef?.nativeSessionId ===
-            thread.record.nativeSessionRef?.nativeSessionId,
+      const record = await this.#repository.findSubagent(
+        thread.id,
+        nativeSubagentId,
+        thread.record.nativeSessionRef?.nativeSessionId ?? null,
       );
       if (!record) return;
       const status = event.status === "pending" || event.status === "running" ? "active" : "idle";

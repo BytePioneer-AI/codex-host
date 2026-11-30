@@ -1453,3 +1453,111 @@ it("does not discard organization metadata when optional usage cache is invalid"
   expect(record?.usageMeasurements).toBeUndefined();
   await reopened.close();
 });
+
+it("indexes subagents by parent and hydrates evicted turnMappings from disk beyond the LRU cap", async () => {
+  const directory = await temporaryStoreDirectory();
+  const store = new MappingStore({ directory });
+  await store.initialize();
+  const parentId = hostThreadIdSchema.parse("parent-lru");
+  const childId = hostThreadIdSchema.parse("child-lru");
+  await store.createProvisional({
+    hostThreadId: parentId,
+    createRequestId: "req-parent-lru",
+    harnessId: harnessIdSchema.parse("pi"),
+    cwd: "/workspace",
+    transportModelId: "codexhost/pi-native",
+    ephemeral: false,
+    historyMode: "legacy",
+  });
+  await store.commitReady({
+    hostThreadId: parentId,
+    nativeSessionRef: nativeSessionRefSchema.parse({
+      harnessId: "pi",
+      nativeSessionId: "native-parent-lru",
+      formatVersion: 1,
+    }),
+    turnMappings: [
+      {
+        hostTurnId: hostTurnIdSchema.parse("turn-parent-1"),
+        nativeTurnRef: {
+          harnessId: harnessIdSchema.parse("pi"),
+          nativeSessionId: "native-parent-lru",
+          nativeTurnKey: "native-turn-parent-1",
+          formatVersion: 1,
+        },
+      },
+    ],
+  });
+  await store.createProvisional({
+    hostThreadId: childId,
+    createRequestId: "req-child-lru",
+    harnessId: harnessIdSchema.parse("pi"),
+    cwd: "/workspace",
+    transportModelId: "codexhost/pi-native",
+    ephemeral: false,
+    historyMode: "legacy",
+    subagent: {
+      parentHostThreadId: parentId,
+      nativeSubagentId: "sub-lru-1",
+    },
+  });
+  await store.commitReady({
+    hostThreadId: childId,
+    nativeSessionRef: nativeSessionRefSchema.parse({
+      harnessId: "pi",
+      nativeSessionId: "native-parent-lru",
+      formatVersion: 1,
+    }),
+  });
+  await expect(
+    store.findSubagentThread(parentId, "sub-lru-1", "native-parent-lru"),
+  ).resolves.toMatchObject({ hostThreadId: childId });
+  await expect(
+    store.findSubagentThread(parentId, "sub-lru-1", "other-session"),
+  ).resolves.toBeNull();
+  await expect(store.listSubagentThreads(parentId)).resolves.toHaveLength(1);
+
+  // Exceed the 128-thread turnMappings LRU cache so parentId is evicted and must hydrate from disk.
+  for (let index = 0; index < 132; index += 1) {
+    const id = hostThreadIdSchema.parse(`lru-thread-${index}`);
+    const nativeSessionId = `native-lru-${index}`;
+    await store.createProvisional({
+      hostThreadId: id,
+      createRequestId: `req-lru-${index}`,
+      harnessId: harnessIdSchema.parse("pi"),
+      cwd: "/workspace",
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "legacy",
+    });
+    await store.commitReady({
+      hostThreadId: id,
+      nativeSessionRef: nativeSessionRefSchema.parse({
+        harnessId: "pi",
+        nativeSessionId,
+        formatVersion: 1,
+      }),
+      turnMappings: [
+        {
+          hostTurnId: hostTurnIdSchema.parse(`turn-lru-${index}`),
+          nativeTurnRef: {
+            harnessId: harnessIdSchema.parse("pi"),
+            nativeSessionId,
+            nativeTurnKey: `native-turn-lru-${index}`,
+            formatVersion: 1,
+          },
+        },
+      ],
+    });
+  }
+
+  const summaries = await store.listThreadSummaries();
+  expect(summaries).toHaveLength(134);
+  expect(summaries.every((entry) => !("turnMappings" in entry))).toBe(true);
+  const hydrated = await store.getThread(parentId);
+  expect(hydrated?.turnMappings.map((entry) => entry.hostTurnId)).toEqual(["turn-parent-1"]);
+  await store.removeThread(childId);
+  await expect(store.findSubagentThread(parentId, "sub-lru-1")).resolves.toBeNull();
+  await expect(store.listSubagentThreads(parentId)).resolves.toEqual([]);
+  await store.close();
+});

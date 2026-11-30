@@ -1,7 +1,7 @@
 import path from "node:path";
 import { homedir } from "node:os";
 import { readDesktopGlobalState } from "@codexhost/desktop-control";
-import type { StoredSectionPlacementV1, StoredThreadRecordV1 } from "@codexhost/mapping-store";
+import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import {
   clientWorkspaceSnapshotSchema,
   desktopProjectDefinitions,
@@ -133,7 +133,7 @@ function desktopSectionProjects(state: Record<string, unknown>): Record<string, 
 /** Combine requested native GUI facts with this owner's canonical no-project records. */
 export async function readExternalWorkspaceSnapshot(
   environment: NodeJS.ProcessEnv,
-  threads: readonly StoredThreadRecordV1[],
+  threads: readonly StoredThreadSummaryV1[],
   placements: readonly StoredSectionPlacementV1[],
   nativeThreadIds: readonly string[] = [],
   nativeProjects?: ClientWorkspaceSnapshot["projects"],

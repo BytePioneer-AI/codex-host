@@ -11,13 +11,18 @@ export type RemoteFileReferencesSearch = (
 
 /** Bounded workspace cache shared by local Threads and their drafts, with remote Peer delegation. */
 export class WebFileReferences {
-  private readonly cache = new WorkspaceFileSearchCache();
+  private readonly cache: WorkspaceFileSearchCache;
+  private readonly ownsCache: boolean;
   private readonly lifetime = new AbortController();
 
   constructor(
     private readonly workspace: (sessionId: string) => string | undefined,
     private remoteSearch?: RemoteFileReferencesSearch,
-  ) {}
+    cache?: WorkspaceFileSearchCache,
+  ) {
+    this.cache = cache ?? new WorkspaceFileSearchCache();
+    this.ownsCache = cache === undefined;
+  }
 
   setRemoteSearch(search: RemoteFileReferencesSearch | undefined): void {
     this.remoteSearch = search;
@@ -49,6 +54,6 @@ export class WebFileReferences {
 
   close(): void {
     this.lifetime.abort();
-    this.cache.close();
+    if (this.ownsCache) this.cache.close();
   }
 }

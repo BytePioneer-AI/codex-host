@@ -14,6 +14,8 @@ interface State {
   activeTurnId: string | null;
 }
 
+const MAX_OBSERVED_SESSION_STATES = 128;
+
 /** Generic read-only bridge. Native protocol and storage formats remain plugin-owned. */
 export class ObservedSessionUsage {
   readonly #states = new Map<string, State>();
@@ -228,8 +230,21 @@ export class ObservedSessionUsage {
         activeTurnId: null,
       };
       this.#states.set(id, state);
+      this.#pruneStates(id);
+    } else {
+      this.#states.delete(id);
+      this.#states.set(id, state);
     }
     return state;
+  }
+
+  #pruneStates(protectedId?: string): void {
+    if (this.#states.size <= MAX_OBSERVED_SESSION_STATES) return;
+    for (const [id, state] of this.#states) {
+      if (this.#states.size <= MAX_OBSERVED_SESSION_STATES) break;
+      if (id === protectedId || state.activeTurnId !== null || this.#pending.has(id)) continue;
+      this.#states.delete(id);
+    }
   }
 
   async close(): Promise<void> {

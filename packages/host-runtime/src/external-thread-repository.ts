@@ -50,6 +50,12 @@ export interface ExternalThreadStore {
   getThread(hostThreadId: HostThreadId): Promise<StoredThreadRecordV1 | null>;
   listThreads(): Promise<StoredThreadRecordV1[]>;
   listThreadSummaries(): Promise<StoredThreadSummaryV1[]>;
+  findSubagentThread?(
+    parentHostThreadId: HostThreadId,
+    nativeSubagentId: string,
+    nativeSessionId?: string | null,
+  ): Promise<StoredThreadSummaryV1 | null>;
+  listSubagentThreads?(parentHostThreadId?: HostThreadId): Promise<StoredThreadSummaryV1[]>;
   getThreadByCreateRequest(createRequestId: string): Promise<StoredThreadRecordV1 | null>;
   getDelegation(delegationId: HostThreadId): Promise<StoredDelegationRecordV1 | null>;
   getDelegationByChild(childHostThreadId: HostThreadId): Promise<StoredDelegationRecordV1 | null>;
@@ -179,6 +185,27 @@ export class ExternalThreadRepository {
   /** Catalog reads; Turn mappings are omitted. */
   listSummaries(): Promise<StoredThreadSummaryV1[]> {
     return this.store.listThreadSummaries();
+  }
+
+  /** Indexed lookup for a Subagent Thread owned by a parent Host Thread. */
+  async findSubagent(
+    parentHostThreadId: HostThreadId,
+    nativeSubagentId: string,
+    nativeSessionId?: string | null,
+  ): Promise<StoredThreadSummaryV1 | null> {
+    if (this.store.findSubagentThread) {
+      return this.store.findSubagentThread(parentHostThreadId, nativeSubagentId, nativeSessionId);
+    }
+    const summaries = await this.store.listThreadSummaries();
+    return (
+      summaries.find(
+        (candidate) =>
+          candidate.subagent?.parentHostThreadId === parentHostThreadId &&
+          candidate.subagent.nativeSubagentId === nativeSubagentId &&
+          (nativeSessionId === undefined ||
+            (candidate.nativeSessionRef?.nativeSessionId ?? null) === nativeSessionId),
+      ) ?? null
+    );
   }
 
   listSectionPlacements(): Promise<StoredSectionPlacementV1[]> {

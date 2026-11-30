@@ -108,8 +108,23 @@ export interface MappingStoreOptions {
   beforeReplace?: (record: StoredThreadRecordV1) => Promise<void> | void;
 }
 
+const MAX_CACHED_TURN_MAPPING_THREADS = 128;
+
 function cloneRecord<T>(record: T): T {
-  return JSON.parse(JSON.stringify(record)) as T;
+  return structuredClone(record);
+}
+
+function toThreadSummary(record: StoredThreadRecordV1): StoredThreadSummaryV1 {
+  const { turnMappings: _turnMappings, ...summary } = record;
+  return summary;
+}
+
+function hydrateRecord(
+  summary: StoredThreadSummaryV1,
+  turnMappings: StoredTurnMappingV1[],
+): StoredThreadRecordV1 {
+  const { createdAt, updatedAt, ...rest } = summary;
+  return { ...rest, turnMappings, createdAt, updatedAt } as StoredThreadRecordV1;
 }
 
 function isAbandonedProvisionalThread(record: StoredThreadRecordV1): boolean {
@@ -212,7 +227,9 @@ function withoutUnparsedUrlCredentials(value: string): string {
 }
 
 /** The Desktop metadata file content for a record, or null when it carries none. */
-function threadMetadataOf(record: StoredThreadRecordV1): StoredThreadMetadataV1 | null {
+function threadMetadataOf(
+  record: Pick<StoredThreadSummaryV1, (typeof THREAD_METADATA_FIELDS)[number] | "hostThreadId">,
+): StoredThreadMetadataV1 | null {
   const fields = Object.fromEntries(
     THREAD_METADATA_FIELDS.filter((name) => record[name] !== undefined).map((name) => [
       name,
@@ -301,12 +318,15 @@ export class MappingStore {
   readonly #quarantineDirectory: string;
   readonly #sectionsDirectory: string;
   readonly #threadsDirectory: string;
-  readonly #records = new Map<HostThreadId, StoredThreadRecordV1>();
+  readonly #records = new Map<HostThreadId, StoredThreadSummaryV1>();
+  readonly #hasTurnMappings = new Set<HostThreadId>();
+  readonly #turnMappingsCache = new Map<HostThreadId, StoredTurnMappingV1[]>();
   readonly #delegations = new Map<HostThreadId, StoredDelegationRecordV1>();
   readonly #delegationRequests = new Map<string, HostThreadId>();
   readonly #delegationChildren = new Map<HostThreadId, HostThreadId>();
   readonly #createRequests = new Map<string, HostThreadId>();
   readonly #nativeSessions = new Map<string, HostThreadId>();
+  readonly #subagentsByParent = new Map<HostThreadId, Set<HostThreadId>>();
   readonly #hostTurns = new Map<HostTurnId, HostThreadId>();
   readonly #nativeTurns = new Map<string, HostTurnId>();
   #sectionPlacements: StoredSectionPlacementV1[] = [];
@@ -402,7 +422,9 @@ export class MappingStore {
           await this.#writeMetadataFile(record.hostThreadId, threadMetadataOf(record));
           await this.#replaceFile(primary, record, false);
         }
-        this.#records.set(record.hostThreadId, record);
+        this.#validateGlobal(record, record.hostThreadId);
+        this.#storeRecord(record);
+        this.#indexRecord(record);
       }
       // An older release may have removed a Thread without knowing about its metadata file.
       await Promise.all(
@@ -435,6 +457,7 @@ export class MappingStore {
       });
       for await (const { name, file, record } of delegationReads) {
         if (record) {
+          this.#indexDelegation(record);
           this.#delegations.set(record.delegationId, record);
         } else {
           const quarantine = path.join(
@@ -483,16 +506,17 @@ export class MappingStore {
         ).catch(() => undefined);
         this.#supersededSessions = [];
       }
-      this.#rebuildIndexes();
       this.#initialized = true;
     } catch (error) {
       // A retry on this instance must reload from disk, not reuse a partial load.
       this.#records.clear();
+      this.#hasTurnMappings.clear();
+      this.#turnMappingsCache.clear();
       this.#delegations.clear();
       this.#sectionPlacements = [];
       this.#threadHandoffs.clear();
       this.#supersededSessions = [];
-      this.#rebuildIndexes();
+      this.#clearIndexes();
       await this.close().catch(() => undefined);
       throw error;
     }
@@ -500,23 +524,67 @@ export class MappingStore {
 
   async getThread(hostThreadId: HostThreadId): Promise<StoredThreadRecordV1 | null> {
     this.#requireInitialized();
-    const record = this.#records.get(hostThreadId);
+    const record = await this.#loadRecord(hostThreadId, true, true);
     return record ? cloneRecord(record) : null;
   }
 
   async listThreads(): Promise<StoredThreadRecordV1[]> {
     this.#requireInitialized();
-    return [...this.#records.values()].map(cloneRecord);
+    const ids = [...this.#records.keys()];
+    const records: StoredThreadRecordV1[] = [];
+    for (const id of ids) {
+      const record = await this.#loadRecord(id, false, true);
+      if (record) records.push(cloneRecord(record));
+    }
+    return records;
   }
 
   /** Every Thread without Turn mappings, which dominate record size and no catalog reads. */
   async listThreadSummaries(): Promise<StoredThreadSummaryV1[]> {
     this.#requireInitialized();
-    return [...this.#records.values()].map((record) => {
-      const summary: Partial<StoredThreadRecordV1> = { ...record };
-      delete summary.turnMappings;
-      return cloneRecord(summary as StoredThreadSummaryV1);
-    });
+    return [...this.#records.values()].map(cloneRecord);
+  }
+
+  /** Indexed lookup for a Subagent Thread owned by a parent Host Thread. */
+  async findSubagentThread(
+    parentHostThreadId: HostThreadId,
+    nativeSubagentId: string,
+    nativeSessionId?: string | null,
+  ): Promise<StoredThreadSummaryV1 | null> {
+    this.#requireInitialized();
+    const childIds = this.#subagentsByParent.get(parentHostThreadId);
+    if (!childIds) return null;
+    for (const childId of childIds) {
+      const candidate = this.#records.get(childId);
+      if (!candidate?.subagent) continue;
+      if (candidate.subagent.nativeSubagentId !== nativeSubagentId) continue;
+      if (
+        nativeSessionId !== undefined &&
+        (candidate.nativeSessionRef?.nativeSessionId ?? null) !== nativeSessionId
+      ) {
+        continue;
+      }
+      return cloneRecord(candidate);
+    }
+    return null;
+  }
+
+  /** Indexed listing of Subagent Thread summaries, optionally scoped to one parent Host Thread. */
+  async listSubagentThreads(parentHostThreadId?: HostThreadId): Promise<StoredThreadSummaryV1[]> {
+    this.#requireInitialized();
+    const results: StoredThreadSummaryV1[] = [];
+    const groups =
+      parentHostThreadId !== undefined
+        ? [this.#subagentsByParent.get(parentHostThreadId)]
+        : this.#subagentsByParent.values();
+    for (const childIds of groups) {
+      if (!childIds) continue;
+      for (const childId of childIds) {
+        const candidate = this.#records.get(childId);
+        if (candidate?.subagent) results.push(cloneRecord(candidate));
+      }
+    }
+    return results;
   }
 
   async getThreadByCreateRequest(createRequestId: string): Promise<StoredThreadRecordV1 | null> {
@@ -593,8 +661,8 @@ export class MappingStore {
       updatedAt: timestamp,
     }) as StoredDelegationRecordV1;
     await this.#replaceDelegationFile(record);
+    this.#indexDelegation(record);
     this.#delegations.set(record.delegationId, record);
-    this.#rebuildIndexes();
     return cloneRecord(record);
   }
 
@@ -618,15 +686,17 @@ export class MappingStore {
     }) as StoredDelegationRecordV1;
     await this.#replaceDelegationFile(next);
     this.#delegations.set(delegationId, next);
-    this.#rebuildIndexes();
     return cloneRecord(next);
   }
 
   async removeDelegation(delegationId: HostThreadId): Promise<void> {
     this.#requireInitialized();
+    const current = this.#delegations.get(delegationId);
     await rm(this.#delegationPath(delegationId), { force: true });
-    this.#delegations.delete(delegationId);
-    this.#rebuildIndexes();
+    if (current) {
+      this.#unindexDelegation(current);
+      this.#delegations.delete(delegationId);
+    }
   }
 
   async findThreadByTurn(hostTurnId: HostTurnId): Promise<StoredThreadRecordV1 | null> {
@@ -641,7 +711,7 @@ export class MappingStore {
     await this.#enqueue(async () => {
       const existingThreadId = this.#createRequests.get(input.createRequestId);
       if (existingThreadId) {
-        const existing = this.#records.get(existingThreadId);
+        const existing = await this.#loadRecord(existingThreadId);
         if (!existing) throw new MappingStoreError("IO_ERROR", "Create request index is stale");
         result = cloneRecord(existing);
         return;
@@ -821,7 +891,7 @@ export class MappingStore {
     const parsed = usageMeasurementsSchema.parse(values);
     let result: StoredThreadRecordV1 | undefined;
     await this.#enqueue(async () => {
-      const current = this.#records.get(hostThreadId);
+      const current = await this.#loadRecord(hostThreadId);
       if (!current)
         throw new MappingStoreError("THREAD_NOT_FOUND", "External Thread was not found");
       result = current;
@@ -857,7 +927,7 @@ export class MappingStore {
       else delete next.usageMeasurements;
       if (sameJson(current.usageMeasurements, next.usageMeasurements)) return;
       await this.#writeMetadataFile(hostThreadId, threadMetadataOf(next));
-      this.#records.set(hostThreadId, next);
+      this.#records.set(hostThreadId, toThreadSummary(next));
       result = next;
     });
     if (!result) throw new MappingStoreError("IO_ERROR", "Measurement update produced no record");
@@ -1260,7 +1330,7 @@ export class MappingStore {
   }
 
   async #remove(hostThreadId: HostThreadId): Promise<void> {
-    const current = this.#records.get(hostThreadId);
+    const current = await this.#loadRecord(hostThreadId, false);
     if (!current) return;
     await rm(this.#recordPath(hostThreadId), { force: true });
     try {
@@ -1272,8 +1342,10 @@ export class MappingStore {
       await this.#replaceFile(this.#recordPath(hostThreadId), current, false);
       throw error;
     }
+    this.#unindexRecord(current);
     this.#records.delete(hostThreadId);
-    this.#rebuildIndexes();
+    this.#hasTurnMappings.delete(hostThreadId);
+    this.#turnMappingsCache.delete(hostThreadId);
     if (this.#threadHandoffs.has(hostThreadId)) {
       const next = new Map(this.#threadHandoffs);
       next.delete(hostThreadId);
@@ -1288,6 +1360,7 @@ export class MappingStore {
   async close(): Promise<void> {
     await this.#writeTail;
     this.#initialized = false;
+    this.#turnMappingsCache.clear();
     try {
       const current = JSON.parse(await readFile(this.#lockPath, "utf8")) as Partial<LockRecord>;
       if (current.instanceId === this.#instanceId) await rm(this.#lockPath, { force: true });
@@ -1306,7 +1379,7 @@ export class MappingStore {
     this.#requireInitialized();
     let result: StoredThreadRecordV1 | null = null;
     await this.#enqueue(async () => {
-      const current = this.#records.get(hostThreadId);
+      const current = await this.#loadRecord(hostThreadId);
       if (!current)
         throw new MappingStoreError("THREAD_NOT_FOUND", "External Thread was not found");
       const changed = change(cloneRecord(current));
@@ -1339,8 +1412,9 @@ export class MappingStore {
           throw error;
         }
       }
-      this.#records.set(hostThreadId, next);
-      this.#rebuildIndexes();
+      this.#unindexRecord(current);
+      this.#storeRecord(next);
+      this.#indexRecord(next);
       result = cloneRecord(next);
     });
     if (!result) throw new MappingStoreError("IO_ERROR", "Thread update produced no result");
@@ -1397,8 +1471,8 @@ export class MappingStore {
         await rm(this.#metadataPath(record.hostThreadId), { force: true }).catch(() => undefined);
       throw error;
     }
-    this.#records.set(record.hostThreadId, record);
-    this.#rebuildIndexes();
+    this.#storeRecord(record);
+    this.#indexRecord(record);
   }
 
   async #replaceFile(
@@ -1651,34 +1725,196 @@ export class MappingStore {
     }
   }
 
-  #rebuildIndexes(): void {
+  #storeRecord(record: StoredThreadRecordV1): void {
+    this.#records.set(record.hostThreadId, toThreadSummary(record));
+    if (record.turnMappings.length > 0) {
+      this.#hasTurnMappings.add(record.hostThreadId);
+      this.#setCachedTurnMappings(record.hostThreadId, record.turnMappings);
+    } else {
+      this.#hasTurnMappings.delete(record.hostThreadId);
+      this.#turnMappingsCache.delete(record.hostThreadId);
+    }
+  }
+
+  #setCachedTurnMappings(hostThreadId: HostThreadId, turnMappings: StoredTurnMappingV1[]): void {
+    this.#turnMappingsCache.delete(hostThreadId);
+    this.#turnMappingsCache.set(hostThreadId, turnMappings);
+    while (this.#turnMappingsCache.size > MAX_CACHED_TURN_MAPPING_THREADS) {
+      const oldest = this.#turnMappingsCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.#turnMappingsCache.delete(oldest);
+    }
+  }
+
+  async #readTurnMappingsFromDisk(
+    hostThreadId: HostThreadId,
+  ): Promise<{ revision: number; turnMappings: StoredTurnMappingV1[] }> {
+    const fileName = `${hostThreadId}.json`;
+    const parsed = await this.#readRecord(this.#recordPath(hostThreadId), fileName);
+    return { revision: parsed.revision, turnMappings: parsed.turnMappings };
+  }
+
+  async #loadRecord(
+    hostThreadId: HostThreadId,
+    promoteCache = true,
+    syncWrites = false,
+  ): Promise<StoredThreadRecordV1 | null> {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const summary = this.#records.get(hostThreadId);
+      if (!summary) return null;
+      if (!this.#hasTurnMappings.has(hostThreadId)) {
+        return hydrateRecord(summary, []);
+      }
+      const cached = this.#turnMappingsCache.get(hostThreadId);
+      if (cached !== undefined) {
+        if (promoteCache) this.#setCachedTurnMappings(hostThreadId, cached);
+        return hydrateRecord(summary, cached);
+      }
+      if (syncWrites) {
+        await this.#writeTail;
+        const afterWrite = this.#records.get(hostThreadId);
+        if (!afterWrite) return null;
+        if (afterWrite !== summary) continue;
+        const cachedAfterWrite = this.#turnMappingsCache.get(hostThreadId);
+        if (cachedAfterWrite !== undefined) {
+          if (promoteCache) this.#setCachedTurnMappings(hostThreadId, cachedAfterWrite);
+          return hydrateRecord(afterWrite, cachedAfterWrite);
+        }
+      }
+      let loaded: { revision: number; turnMappings: StoredTurnMappingV1[] };
+      try {
+        loaded = await this.#readTurnMappingsFromDisk(hostThreadId);
+      } catch (error) {
+        if (syncWrites && systemErrorCode(error) === "ENOENT") {
+          await this.#writeTail;
+          if (!this.#records.has(hostThreadId)) return null;
+          if (attempt < 3) continue;
+        }
+        throw error;
+      }
+      const current = this.#records.get(hostThreadId);
+      if (!current) return null;
+      if (current !== summary) continue;
+      if (loaded.revision !== current.revision) {
+        if (syncWrites && attempt < 3) {
+          await this.#writeTail;
+          continue;
+        }
+        throw new MappingStoreError(
+          "IO_ERROR",
+          "Mapping Store record revision mismatch while loading Turn mappings",
+        );
+      }
+      if (promoteCache) this.#setCachedTurnMappings(hostThreadId, loaded.turnMappings);
+      return hydrateRecord(current, loaded.turnMappings);
+    }
+    const summary = this.#records.get(hostThreadId);
+    if (!summary) return null;
+    if (!this.#hasTurnMappings.has(hostThreadId)) return hydrateRecord(summary, []);
+    const cached = this.#turnMappingsCache.get(hostThreadId);
+    if (cached !== undefined) return hydrateRecord(summary, cached);
+    if (syncWrites) {
+      await this.#writeTail;
+      const afterWrite = this.#records.get(hostThreadId);
+      if (!afterWrite) return null;
+      const cachedAfterWrite = this.#turnMappingsCache.get(hostThreadId);
+      if (cachedAfterWrite !== undefined) return hydrateRecord(afterWrite, cachedAfterWrite);
+    }
+    const loaded = await this.#readTurnMappingsFromDisk(hostThreadId);
+    const current = this.#records.get(hostThreadId);
+    if (!current) return null;
+    if (loaded.revision !== current.revision) {
+      throw new MappingStoreError(
+        "IO_ERROR",
+        "Mapping Store record revision mismatch while loading Turn mappings",
+      );
+    }
+    if (current === summary && promoteCache) {
+      this.#setCachedTurnMappings(hostThreadId, loaded.turnMappings);
+    }
+    return hydrateRecord(current, loaded.turnMappings);
+  }
+
+  #clearIndexes(): void {
     this.#createRequests.clear();
     this.#delegationRequests.clear();
     this.#delegationChildren.clear();
     this.#nativeSessions.clear();
+    this.#subagentsByParent.clear();
     this.#hostTurns.clear();
     this.#nativeTurns.clear();
-    for (const delegation of this.#delegations.values()) {
-      if (this.#delegationChildren.has(delegation.childHostThreadId)) {
-        throw new MappingStoreError("MAPPING_CONFLICT", "Delegation child Thread is duplicated");
+  }
+
+  #indexDelegation(delegation: StoredDelegationRecordV1): void {
+    if (this.#delegationChildren.has(delegation.childHostThreadId)) {
+      throw new MappingStoreError("MAPPING_CONFLICT", "Delegation child Thread is duplicated");
+    }
+    if (delegation.requestId && this.#delegationRequests.has(delegation.requestId)) {
+      throw new MappingStoreError("MAPPING_CONFLICT", "Delegation Request ID is duplicated");
+    }
+    this.#delegationChildren.set(delegation.childHostThreadId, delegation.delegationId);
+    if (delegation.requestId) {
+      this.#delegationRequests.set(delegation.requestId, delegation.delegationId);
+    }
+  }
+
+  #unindexDelegation(delegation: StoredDelegationRecordV1): void {
+    if (this.#delegationChildren.get(delegation.childHostThreadId) === delegation.delegationId) {
+      this.#delegationChildren.delete(delegation.childHostThreadId);
+    }
+    if (
+      delegation.requestId &&
+      this.#delegationRequests.get(delegation.requestId) === delegation.delegationId
+    ) {
+      this.#delegationRequests.delete(delegation.requestId);
+    }
+  }
+
+  #indexRecord(record: StoredThreadRecordV1): void {
+    this.#createRequests.set(record.createRequestId, record.hostThreadId);
+    if (record.nativeSessionRef && !record.subagent) {
+      this.#nativeSessions.set(nativeSessionKey(record.nativeSessionRef), record.hostThreadId);
+    }
+    if (record.subagent) {
+      let children = this.#subagentsByParent.get(record.subagent.parentHostThreadId);
+      if (!children) {
+        children = new Set();
+        this.#subagentsByParent.set(record.subagent.parentHostThreadId, children);
       }
-      this.#delegationChildren.set(delegation.childHostThreadId, delegation.delegationId);
-      if (delegation.requestId) {
-        if (this.#delegationRequests.has(delegation.requestId)) {
-          throw new MappingStoreError("MAPPING_CONFLICT", "Delegation Request ID is duplicated");
-        }
-        this.#delegationRequests.set(delegation.requestId, delegation.delegationId);
+      children.add(record.hostThreadId);
+    }
+    for (const mapping of record.turnMappings) {
+      this.#hostTurns.set(mapping.hostTurnId, record.hostThreadId);
+      this.#nativeTurns.set(nativeTurnKey(mapping), mapping.hostTurnId);
+    }
+  }
+
+  #unindexRecord(record: StoredThreadRecordV1): void {
+    if (this.#createRequests.get(record.createRequestId) === record.hostThreadId) {
+      this.#createRequests.delete(record.createRequestId);
+    }
+    if (record.nativeSessionRef && !record.subagent) {
+      const key = nativeSessionKey(record.nativeSessionRef);
+      if (this.#nativeSessions.get(key) === record.hostThreadId) {
+        this.#nativeSessions.delete(key);
       }
     }
-    for (const record of this.#records.values()) {
-      this.#validateGlobal(record, record.hostThreadId);
-      this.#createRequests.set(record.createRequestId, record.hostThreadId);
-      if (record.nativeSessionRef && !record.subagent) {
-        this.#nativeSessions.set(nativeSessionKey(record.nativeSessionRef), record.hostThreadId);
+    if (record.subagent) {
+      const children = this.#subagentsByParent.get(record.subagent.parentHostThreadId);
+      if (children) {
+        children.delete(record.hostThreadId);
+        if (children.size === 0) {
+          this.#subagentsByParent.delete(record.subagent.parentHostThreadId);
+        }
       }
-      for (const mapping of record.turnMappings) {
-        this.#hostTurns.set(mapping.hostTurnId, record.hostThreadId);
-        this.#nativeTurns.set(nativeTurnKey(mapping), mapping.hostTurnId);
+    }
+    for (const mapping of record.turnMappings) {
+      if (this.#hostTurns.get(mapping.hostTurnId) === record.hostThreadId) {
+        this.#hostTurns.delete(mapping.hostTurnId);
+      }
+      const key = nativeTurnKey(mapping);
+      if (this.#nativeTurns.get(key) === mapping.hostTurnId) {
+        this.#nativeTurns.delete(key);
       }
     }
   }

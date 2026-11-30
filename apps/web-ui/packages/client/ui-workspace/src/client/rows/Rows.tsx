@@ -22,6 +22,7 @@ import {
   IconFolderCloseRegular,
   IconFolderOpenRegular,
   IconNewChatOutlineRegular,
+  IconSettingsOutlineRegular,
   IconPinFillRegular,
   IconPinOutlineRegular,
   IconQueueOutlineRegular,
@@ -220,7 +221,14 @@ export function ProjectRowItem({
   onCreate: () => void;
   pin?: { pinned: boolean; toggle: () => void } | undefined;
   /** Local Workspace actions; absent for the ungrouped bucket and remote Workspaces. */
-  actions?: { rename: () => void; moveToSection?: () => void; delete: () => void } | undefined;
+  actions?:
+    | {
+        rename: () => void;
+        defaultHarness?: (returnFocusTo: HTMLElement | null) => void;
+        moveToSection?: () => void;
+        delete: () => void;
+      }
+    | undefined;
   /** Present only for real Workspace rows in the grouped view. */
   drag?: WorkspaceRowDragProps | undefined;
   /** Whether to show remote host accent rail and tag when viewing multiple hosts. */
@@ -255,6 +263,7 @@ export function ProjectRowItem({
   const showRemoteIndicator = showHost && row.workspaceId !== undefined && row.remote !== undefined;
   const [menuOpen, setMenuOpen] = useState(false);
   const [contextPoint, setContextPoint] = useState<DOMRect | null>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const pinLabel = t(pin?.pinned ? "menu.unpinWorkspace" : "menu.pinWorkspace");
   const PinIcon = pin?.pinned ? IconPinFillRegular : IconPinOutlineRegular;
   const workspaceMenuItems = [
@@ -262,6 +271,15 @@ export function ProjectRowItem({
     ...(actions
       ? [
           { id: "rename", label: t("rename"), icon: <IconEditOutlineRegular /> },
+          ...(actions.defaultHarness
+            ? [
+                {
+                  id: "defaultHarness",
+                  label: t("defaultHarness.title"),
+                  icon: <IconSettingsOutlineRegular />,
+                },
+              ]
+            : []),
           ...(actions.moveToSection
             ? [{ id: "move", label: t("menu.moveToSection"), icon: <IconFolderCloseRegular /> }]
             : []),
@@ -364,6 +382,7 @@ export function ProjectRowItem({
               setMenuOpen(false);
               if (id === "pin") pin?.toggle();
               if (id === "rename") actions?.rename();
+              if (id === "defaultHarness") actions?.defaultHarness?.(menuTriggerRef.current);
               if (id === "move") actions?.moveToSection?.();
               if (id === "delete") actions?.delete();
             }}
@@ -372,6 +391,7 @@ export function ProjectRowItem({
             getAnchorRect={contextPoint === null ? undefined : () => contextPoint}
             anchor={
               <button
+                ref={menuTriggerRef}
                 type="button"
                 className={css.iconButton}
                 aria-label={t("actions.workspace.aria", { name: label })}

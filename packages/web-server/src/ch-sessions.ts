@@ -1,3 +1,7 @@
+import {
+  projectHarnessId as resolveProjectHarnessId,
+  registerProjectHarnessDefault,
+} from "./project-harness-default.ts";
 import { draftPermissionMode, type DraftConfiguration } from "./draft-configuration.ts";
 /** CH-backed Web facade: canonical Threads are owned/persisted by CH, Web holds only rendering buffers. */
 import { randomUUID } from "node:crypto";
@@ -115,6 +119,7 @@ interface Draft {
   id: string;
   cwd?: string;
   projectId?: string;
+  projectHarnessId?: string;
   selection: ModelSelection;
   permissionModeId?: string;
   codexPlanMode?: boolean;
@@ -1392,14 +1397,23 @@ export class ChSessions {
     args: Record<string, unknown>,
     configuration?: DraftConfiguration,
   ): Promise<{ sessionId: string; agentPreset: string }> {
-    const request = requestOf<{ cwd?: string; workspaceId?: string; sessionId?: string }>(args);
+    const request = requestOf<{
+      cwd?: string;
+      workspaceId?: string;
+      sessionId?: string;
+      matchProjectDefault?: boolean;
+    }>(args);
     const workspace = request.workspaceId ? this.workspaces.get(request.workspaceId) : undefined;
     const cwd = request.cwd ?? workspace?.path;
+    const byCwd = cwd ? this.workspaces.byPath(resolve(cwd)) : undefined;
     const projectId =
       workspace?.projectId ??
-      (cwd && this.workspaces.usesNativeProjects
-        ? this.workspaces.byPath(resolve(cwd))?.projectId
-        : undefined);
+      (cwd && this.workspaces.usesNativeProjects ? byCwd?.projectId : undefined);
+    const project = workspace ?? byCwd;
+    const projectHarnessId =
+      !configuration && project
+        ? resolveProjectHarnessId(this.workspaces, project.workspaceId)
+        : undefined;
     if ((request.workspaceId !== undefined || request.cwd !== undefined) && !cwd)
       throw new RpcError("workspace/invalid-path", "Choose a valid computer working directory.");
     const id = request.sessionId ?? `draft-${randomUUID()}`;
@@ -1411,14 +1425,47 @@ export class ChSessions {
       !existing.started &&
       existing.cwd === cwd &&
       existing.projectId === projectId
-    )
+    ) {
+      // Reusing a blank candidate for a new draft must match the project default; restoring keeps its own.
+      if (!configuration && request.matchProjectDefault) {
+        if (existing.projectHarnessId !== projectHarnessId)
+          throw new RpcError("session/writer-held", "Start a new draft with the project default.", {
+            sessionId: id,
+          });
+        if (projectHarnessId !== undefined) {
+          const preferences = this.preferences?.get().catch(() => undefined);
+          const expected = (
+            await this.catalog.models(false, undefined, preferences, projectHarnessId)
+          ).default;
+          if (this.closed) throw new RpcError("session/closed", "Web sessions are closing.");
+          if (
+            this.drafts.get(id) !== existing ||
+            existing.canonicalId ||
+            existing.creating ||
+            existing.started
+          )
+            throw new RpcError("session/busy", "This Session already exists; start a new draft.");
+          if (
+            (project
+              ? resolveProjectHarnessId(this.workspaces, project.workspaceId)
+              : undefined) !== projectHarnessId ||
+            existing.selection.provider !== expected?.provider
+          )
+            throw new RpcError(
+              "session/writer-held",
+              "Start a new draft with the project default.",
+              { sessionId: id },
+            );
+        }
+      }
       return { sessionId: id, agentPreset: "standard" };
+    }
     if (existing || this.rows.has(id))
       throw new RpcError("session/busy", "This Session already exists; start a new draft.");
     const preferences = configuration ? undefined : this.preferences?.get().catch(() => undefined);
     const selection =
       configuration?.selection ??
-      (await this.catalog.models(false, undefined, preferences)).default;
+      (await this.catalog.models(false, undefined, preferences, projectHarnessId)).default;
     if (!selection)
       throw new RpcError(
         "host/no-harness",
@@ -1428,6 +1475,7 @@ export class ChSessions {
       id,
       ...(cwd ? { cwd } : {}),
       ...(projectId ? { projectId } : {}),
+      ...(projectHarnessId ? { projectHarnessId } : {}),
       selection,
       createdAt: Date.now(),
     };
@@ -2112,6 +2160,7 @@ export class ChSessions {
       };
     });
     rpc.register("session/create", (args) => this.create(args));
+    registerProjectHarnessDefault(rpc, this.workspaces, this.catalog);
     rpc.register("session/fork", async (args) => {
       const request = requestOf<{ sessionId: string; atSeq?: number }>(args);
       if (
@@ -2377,6 +2426,26 @@ export class ChSessions {
             : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
         });
+      }
+      // Record only accepted user submissions, including continuations of existing Threads.
+      const row = this.rows.get(threadId);
+      const confirmedProjectId = row?.projectId;
+      const project =
+        row?.workspaceKind === "projectless"
+          ? undefined
+          : ((this.workspaces.usesNativeProjects && confirmedProjectId
+              ? this.workspaces.byProjectId(confirmedProjectId)
+              : undefined) ?? this.workspaces.ownerOf(threadId));
+      if (project) {
+        try {
+          this.workspaces.rememberHarness(project.workspaceId, owner.harnessId);
+        } catch {
+          // Sending already succeeded; a preference failure must not invite a duplicate send.
+          this.events.emit(
+            "codexhost/preferences-error",
+            "The project's last Harness could not be saved.",
+          );
+        }
       }
       if (draft && !draft.titleRequested) {
         draft.titleRequested = true;

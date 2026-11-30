@@ -19,6 +19,14 @@ export const harnessDefaultConfigurationSchema = z
     (value) => Boolean(value.model || value.thinkingOptionId || value.permissionModeId),
     "A default configuration must contain a preference",
   );
+/** How a project's new conversations choose their initial Harness. */
+export const projectHarnessSelectionSchema = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("global") }),
+  z.strictObject({ mode: z.literal("last") }),
+  z.strictObject({ mode: z.literal("manual"), harnessId: harnessIdSchema }),
+]);
+export type ProjectHarnessSelection = z.input<typeof projectHarnessSelectionSchema>;
+
 export const newThreadDefaultsSchema = z.strictObject({
   lastHarness: harnessIdSchema.optional(),
   byHarness: z.record(preferenceHarnessKey, harnessDefaultConfigurationSchema),

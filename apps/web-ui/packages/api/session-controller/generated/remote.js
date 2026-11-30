@@ -210,6 +210,7 @@ const _deepseek_ai_dsh_api_session_controller_session_create_parameter_0$schema 
   'cwd': z.string().readonly().optional(),
   'sessionId': z.intersection(z.string(), z.unknown()).readonly().optional(),
   'agentPreset': z.string().readonly().optional(),
+  'matchProjectDefault': z.boolean().readonly().optional(),
 }))
 let _deepseek_ai_dsh_api_session_controller_session_create_result$schema$value
 const _deepseek_ai_dsh_api_session_controller_session_create_result$schema = () => (_deepseek_ai_dsh_api_session_controller_session_create_result$schema$value ??= z.object({

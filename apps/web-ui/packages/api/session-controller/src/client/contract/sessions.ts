@@ -85,12 +85,15 @@ export interface ISessions {
   /**
    * Create or adopt a Session on the Host.
    * @param opts - target workspace, directory, and optional preallocated identity.
+   *   `matchProjectDefault` rejects adopting a blank draft whose Harness no longer matches
+   *   the project's current default.
    * @returns the catalogued identity; retain it before borrowing its binding.
    */
   create(opts?: {
     workspaceId?: WorkspaceId;
     cwd?: string;
     sessionId?: SessionId;
+    matchProjectDefault?: boolean;
   }): Promise<SessionId>;
   /**
    * Resolve an already discovered direct-parent address without opening it.

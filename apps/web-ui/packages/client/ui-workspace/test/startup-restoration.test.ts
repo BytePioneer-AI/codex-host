@@ -332,6 +332,42 @@ it("still restores a live persisted draft across page reload without creating a 
   assert.equal(h.createdCalls.length, 0);
 });
 
+it("restores a saved workspace blank draft without requesting project-default rejection", async () => {
+  const savedDraft = SessionId("draft-ws-1");
+  const ws1 = "ws-1" as WorkspaceId;
+  const h = createHarness({
+    savedSessionId: savedDraft,
+    createdIds: [savedDraft],
+    workspaceItems: [
+      {
+        workspaceId: ws1,
+        path: "/tmp/ws-1",
+        title: "WS 1",
+        sessionIds: [savedDraft],
+        createdAt: "2026-01-01",
+        updatedAt: "2026-01-01",
+      },
+    ],
+    initialSessions: {
+      [savedDraft]: {
+        id: savedDraft,
+        displayTitle: "New chat",
+        cwd: "/tmp/ws-1",
+        running: false,
+        blank: true,
+        updatedAt: Date.now(),
+        retainedBy: {},
+      },
+    },
+    loadSummary: async () => {},
+  });
+
+  await flushMicrotasks();
+
+  assert.deepEqual(h.retainedMain, [savedDraft]);
+  assert.deepEqual(h.createdCalls, [{ workspaceId: ws1, sessionId: savedDraft }]);
+});
+
 it("keeps saved selection and retryable error state on transient startup failures", async () => {
   const realSession = SessionId("real-session-1");
   let online = false;

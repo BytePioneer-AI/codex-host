@@ -870,6 +870,66 @@
   color: var(--dsw-alias-label-dimmed);
 }
 
+.defaultHarnessOptions {
+  display: flex;
+  flex-direction: column;
+}
+
+.defaultHarnessOptions > [role="radiogroup"] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.defaultHarnessOption {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  font-size: 14px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+
+.defaultHarnessOption input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--dsw-alias-label-primary);
+}
+
+.defaultHarnessTrigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  margin-left: 26px;
+  width: calc(100% - 26px);
+  text-align: start;
+  cursor: pointer;
+}
+
+.defaultHarnessTrigger:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-secondary);
+  outline-offset: 2px;
+}
+
+.defaultHarnessTrigger > :is(svg, img) {
+  flex: none;
+}
+
+.defaultHarnessTrigger > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.defaultHarnessMenu {
+  width: min(332px, calc(100vw - 64px));
+}
+
 .renameError {
   margin-top: 8px;
   font-size: 12px;

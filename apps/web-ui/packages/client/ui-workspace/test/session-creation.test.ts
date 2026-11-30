@@ -26,7 +26,13 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function createHarness() {
+function createHarness(options?: {
+  onReuse?: (opts: {
+    workspaceId?: WorkspaceId;
+    sessionId: SessionId;
+    matchProjectDefault?: boolean;
+  }) => Promise<SessionId>;
+}) {
   const sessionA = SessionId("session-a");
   const sessionB = SessionId("session-b");
   const ws1 = "ws-1" as WorkspaceId;
@@ -118,6 +124,15 @@ function createHarness() {
     create: async (opts) => {
       if (opts?.sessionId !== undefined) {
         reused.push(opts.sessionId);
+        if (options?.onReuse !== undefined) {
+          return options.onReuse({
+            ...(opts.workspaceId !== undefined ? { workspaceId: opts.workspaceId } : {}),
+            sessionId: opts.sessionId,
+            ...(opts.matchProjectDefault !== undefined
+              ? { matchProjectDefault: opts.matchProjectDefault }
+              : {}),
+          });
+        }
         return opts.sessionId;
       }
       const next = createQueue.shift();
@@ -507,4 +522,57 @@ it("clears main view when an open remote session is explicitly removed, without 
   h.service.openSession(h.sessionA);
   h.emitRemoved(h.sessionA);
   assert.equal(h.releasedMain.includes(h.sessionA), false);
+});
+
+it("skips candidates returning session/busy during workspace blank reuse and falls back to creating a fresh draft", async () => {
+  const blank1 = SessionId("blank-1");
+  const blank2 = SessionId("blank-2");
+  const fresh = SessionId("blank-fresh");
+  const createError = (code: string): Error =>
+    Object.assign(new Error(code), {
+      name: "SessionCreateError",
+      rpcError: { code, message: code },
+    });
+  const matchFlags: Array<boolean | undefined> = [];
+  const h = createHarness({
+    onReuse: async ({ sessionId, matchProjectDefault }) => {
+      matchFlags.push(matchProjectDefault);
+      if (sessionId === blank1) throw createError("session/writer-held");
+      if (sessionId === blank2) throw createError("session/busy");
+      return sessionId;
+    },
+  });
+  h.service.openSession(h.sessionA);
+  const prevWorkspaces = h.workspacesStore.getSnapshot();
+  h.workspacesStore.set({
+    ...prevWorkspaces,
+    items: [
+      {
+        ...prevWorkspaces.items[0]!,
+        sessionIds: [blank1, blank2],
+      },
+    ],
+  });
+  h.listStore.update((draft) => {
+    draft.ids = [blank1, blank2, ...draft.ids];
+    for (const id of [blank1, blank2]) {
+      draft.byId[id] = {
+        id,
+        displayTitle: id,
+        cwd: "/tmp/ws-1",
+        running: false,
+        blank: true,
+        updatedAt: 5,
+        retainedBy: {},
+      };
+    }
+  });
+  const created = deferred<SessionId>();
+  h.createQueue.push(created);
+  const connecting = h.service.connectWorkspace(h.ws1);
+  created.resolve(fresh);
+  const resolved = await connecting;
+  assert.equal(resolved, fresh);
+  assert.deepEqual(h.reused, [blank1, blank2]);
+  assert.deepEqual(matchFlags, [true, true]);
 });

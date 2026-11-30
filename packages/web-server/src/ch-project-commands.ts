@@ -49,7 +49,7 @@ export function nativeProjectCommands(
             path,
           });
         const absolute = resolve(expanded);
-        const existing = workspaces.byPath(absolute);
+        const existing = workspaces.byExactPath(absolute);
         if (existing) return { workspace: existing, created: false };
         const { project } = await host.request<{ project: { id: string } }>("project/create", {
           name: basename(absolute) || absolute,
@@ -86,6 +86,7 @@ export function nativeProjectCommands(
           );
         workspaces.removeFromDisplayOrder(workspaceId);
         workspaces.removePinnedWorkspaceOverride(workspaceId);
+        workspaces.removeHarnessPreference(workspaceId);
         return { deleted: true };
       }),
     insertBefore: (workspaceId, beforeWorkspaceId) =>

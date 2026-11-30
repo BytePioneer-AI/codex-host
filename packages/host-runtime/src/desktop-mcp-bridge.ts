@@ -155,6 +155,7 @@ class DesktopMcpSession {
   #forwardedInitialize = false;
   #forwardedInitializedNotification = false;
   #stateful = false;
+  #inFlightIncoming = 0;
 
   constructor(
     profile: Profile,
@@ -178,6 +179,7 @@ class DesktopMcpSession {
       keepAliveMs: sseKeepAliveMs,
     });
     this.http.onmessage = (message) => {
+      this.#inFlightIncoming += 1;
       this.#recordClientArrival(message);
       this.#incoming = this.#incoming
         .then(async () => {
@@ -185,12 +187,13 @@ class DesktopMcpSession {
           await this.#flush();
           this.#recordForwardedHandshake(message);
           await stdio.send(message);
-          if ("method" in message && !("id" in message)) {
-            this.#scheduleToolIdleHibernate();
-          }
         })
         .catch(() => {
           void this.close().catch(() => undefined);
+        })
+        .finally(() => {
+          this.#inFlightIncoming -= 1;
+          this.#scheduleToolIdleHibernate();
         });
     };
     this.http.onclose = () => {
@@ -214,16 +217,14 @@ class DesktopMcpSession {
   }
 
   #recordClientArrival(message: JSONRPCMessage): void {
+    clearTimeout(this.#idleToolTimer);
+    this.#idleToolTimer = undefined;
     if ("method" in message) {
       if (!STATELESS_MCP_METHODS.has(message.method)) {
         this.#stateful = true;
-        clearTimeout(this.#idleToolTimer);
-        this.#idleToolTimer = undefined;
       }
       if ("id" in message) {
         this.#pending.add(message.id);
-        clearTimeout(this.#idleToolTimer);
-        this.#idleToolTimer = undefined;
       }
       if (message.method === "notifications/cancelled") {
         const id = message.params?.requestId;
@@ -235,8 +236,6 @@ class DesktopMcpSession {
     } else {
       // Client responses (e.g. elicitation / sampling) imply interactive session state.
       this.#stateful = true;
-      clearTimeout(this.#idleToolTimer);
-      this.#idleToolTimer = undefined;
     }
   }
 
@@ -246,6 +245,7 @@ class DesktopMcpSession {
     if (
       this.#closing ||
       this.#stateful ||
+      this.#inFlightIncoming > 0 ||
       this.#pending.size > 0 ||
       !this.#stdio ||
       !this.#forwardedInitialize ||
@@ -255,7 +255,15 @@ class DesktopMcpSession {
     }
     this.#idleToolTimer = setTimeout(() => {
       this.#idleToolTimer = undefined;
-      if (this.#closing || this.#stateful || this.#pending.size > 0 || !this.#stdio) return;
+      if (
+        this.#closing ||
+        this.#stateful ||
+        this.#inFlightIncoming > 0 ||
+        this.#pending.size > 0 ||
+        !this.#stdio
+      ) {
+        return;
+      }
       void this.#hibernateStdio();
     }, this.#untouchedToolIdleTimeoutMs).unref();
   }
@@ -388,7 +396,6 @@ class DesktopMcpSession {
       try {
         await handle.transport.start();
         if (this.#closing) throw new Error("Desktop MCP session is closing");
-        this.#stdio = handle;
         if (!initialStart && this.#forwardedInitialize) {
           const reinitId = `__codexhost_reinit_${randomUUID()}`;
           const waiter = Promise.withResolvers<void>();
@@ -429,6 +436,8 @@ class DesktopMcpSession {
           clearTimeout(reinitTimer);
           reinitTimer = undefined;
         }
+        if (this.#closing) throw new Error("Desktop MCP session is closing");
+        this.#stdio = handle;
         return handle.transport;
       } catch (error) {
         handle.hibernating = true;

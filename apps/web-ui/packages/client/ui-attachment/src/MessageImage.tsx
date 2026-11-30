@@ -61,6 +61,7 @@ function isFrameNearViewport(frame: HTMLElement, scrollport: Element | null): bo
   const rootRect = scrollport.getBoundingClientRect();
   const rect = frame.getBoundingClientRect();
   if (rootRect.height <= 0 && rect.height <= 0) return true;
+  if (rootRect.height > 0 && rect.width <= 0 && rect.height <= 0) return false;
   return (
     rect.bottom >= rootRect.top - IMAGE_LOAD_MARGIN_PX &&
     rect.top <= rootRect.bottom + IMAGE_LOAD_MARGIN_PX

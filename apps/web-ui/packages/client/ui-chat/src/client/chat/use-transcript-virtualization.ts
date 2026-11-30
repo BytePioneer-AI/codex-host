@@ -743,6 +743,7 @@ export function useTranscriptVirtualization({
   const findLeaseStartedAtRef = useRef<number | null>(null);
   const pendingScrollCompensationRef = useRef<PendingScrollCompensation | null>(null);
   const pendingTailRestoreRef = useRef<HTMLElement | null>(null);
+  const latchedSavedAnchorRef = useRef<string | null>(null);
   const scrollVersionRef = useRef(0);
   const onTailScrollClampRef = useRef(onTailScrollClamp);
   onTailScrollClampRef.current = onTailScrollClamp;
@@ -758,6 +759,7 @@ export function useTranscriptVirtualization({
     findLeaseStartedAtRef.current = null;
     pendingScrollCompensationRef.current = null;
     pendingTailRestoreRef.current = null;
+    latchedSavedAnchorRef.current = null;
   }
 
   const [visibleState, setVisibleState] = useState<{
@@ -1234,6 +1236,13 @@ export function useTranscriptVirtualization({
     visibleKeys,
   ]);
 
+  if (ioSettled) {
+    latchedSavedAnchorRef.current = null;
+  } else if (savedAnchorFlowKey !== null && savedAnchorFlowKey !== undefined) {
+    latchedSavedAnchorRef.current = savedAnchorFlowKey;
+  }
+  const effectiveSavedAnchorFlowKey = savedAnchorFlowKey ?? latchedSavedAnchorRef.current;
+
   const fullMountFindLease = findLeaseActive && findWindow === null;
   const virtualizing = enabled && !fullMountFindLease;
   const initialLandingWindow = useMemo<FindLeaseWindow | null>(() => {
@@ -1249,7 +1258,7 @@ export function useTranscriptVirtualization({
       return null;
     };
     const anchorIndex =
-      resolveKeyIndex(savedAnchorFlowKey) ??
+      resolveKeyIndex(effectiveSavedAnchorFlowKey) ??
       resolveKeyIndex(revealTargetFlowKey) ??
       resolveKeyIndex(editingFlowKey) ??
       resolveKeyIndex(composingFlowKey) ??
@@ -1265,6 +1274,7 @@ export function useTranscriptVirtualization({
     busyTurn,
     composingFlowKey,
     editingFlowKey,
+    effectiveSavedAnchorFlowKey,
     entries,
     flowKeyToIndex,
     followingTail,
@@ -1274,7 +1284,6 @@ export function useTranscriptVirtualization({
     navigationPin,
     nodeStore,
     revealTargetFlowKey,
-    savedAnchorFlowKey,
     virtualizing,
   ]);
   const activeVisibleKeys = virtualizing && ioSettled ? visibleKeys : null;

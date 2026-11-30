@@ -11,6 +11,36 @@ export const USAGE_CACHE_VERSION = 9;
 const USAGE_CACHE_SCHEMA_REVISION = "2";
 
 const SQLITE_HEADER = "SQLite format 3\0";
+const SQLITE_BUSY_TIMEOUT_MS = 5_000;
+
+function openUsageDatabase(filePath: string, readOnly: boolean): DatabaseSync {
+  const db = readOnly ? new DatabaseSync(filePath, { readOnly: true }) : new DatabaseSync(filePath);
+  try {
+    db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};`);
+    return db;
+  } catch (error) {
+    try {
+      db.close();
+    } catch {
+      // Ignore close failures.
+    }
+    throw error;
+  }
+}
+
+function isSqliteBusyError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const candidate = error as { errcode?: unknown; errstr?: unknown; message?: unknown };
+  if (candidate.errcode === 5 || candidate.errcode === 6) return true;
+  const text =
+    `${typeof candidate.errstr === "string" ? candidate.errstr : ""} ${typeof candidate.message === "string" ? candidate.message : ""}`.toLowerCase();
+  return (
+    text.includes("database is locked") ||
+    text.includes("database is busy") ||
+    text.includes("sqlite_busy") ||
+    text.includes("sqlite_locked")
+  );
+}
 
 const SCHEMA_SQL = `
   PRAGMA journal_mode = DELETE;
@@ -382,7 +412,7 @@ export function readPersistedHarnessCache(
 ): HarnessUsageCache | null {
   let db: DatabaseSync | null = null;
   try {
-    db = new DatabaseSync(filePath, { readOnly: true });
+    db = openUsageDatabase(filePath, true);
     const versionRow = db.prepare("SELECT value FROM meta WHERE key = 'version'").get() as
       { value?: unknown } | undefined;
     const schemaRow = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get() as
@@ -680,7 +710,7 @@ async function persistHarnessCacheSerial(
         try {
           let db: DatabaseSync | null = null;
           try {
-            db = new DatabaseSync(temporary);
+            db = openUsageDatabase(temporary, false);
             writeBatchToDatabase(db, snapshotUpserts, deleteSet, true);
           } finally {
             db?.close();
@@ -693,7 +723,7 @@ async function persistHarnessCacheSerial(
       } else {
         let db: DatabaseSync | null = null;
         try {
-          db = new DatabaseSync(filePath);
+          db = openUsageDatabase(filePath, false);
           writeBatchToDatabase(db, snapshotUpserts, deleteSet, false);
         } finally {
           db?.close();
@@ -758,7 +788,7 @@ export function* iterateDeduplicatedHarnessEntries(
   if (cache.persistedOnDisk && cache.stagedUpserts.size === 0 && cache.stagedDeletes.size === 0) {
     let db: DatabaseSync | null = null;
     try {
-      db = new DatabaseSync(filePath, { readOnly: true });
+      db = openUsageDatabase(filePath, true);
       const intern = createStringInterner();
       const stmt =
         utcBounds === null
@@ -772,9 +802,11 @@ export function* iterateDeduplicatedHarnessEntries(
         if (parsed !== null) yield parsed;
       }
       return;
-    } catch {
-      dropUnstagedFingerprints(cache);
-      onCorrupt?.();
+    } catch (error) {
+      if (!isSqliteBusyError(error)) {
+        dropUnstagedFingerprints(cache);
+        onCorrupt?.();
+      }
       return;
     } finally {
       try {
@@ -811,7 +843,7 @@ export function* iterateDeduplicatedHarnessEntries(
   if (cache.persistedOnDisk) {
     let db: DatabaseSync | null = null;
     try {
-      db = new DatabaseSync(filePath, { readOnly: true });
+      db = openUsageDatabase(filePath, true);
       const intern = createStringInterner();
       const stmt = db.prepare(SELECT_ALL_ENTRIES_SQL);
       const iterator = stmt.iterate() as IterableIterator<PersistedEntryRow>;
@@ -828,9 +860,11 @@ export function* iterateDeduplicatedHarnessEntries(
         const parsed = rowToEntry(row, intern);
         if (parsed !== null && withinUtcBounds(parsed)) yield parsed;
       }
-    } catch {
-      dropUnstagedFingerprints(cache);
-      onCorrupt?.();
+    } catch (error) {
+      if (!isSqliteBusyError(error)) {
+        dropUnstagedFingerprints(cache);
+        onCorrupt?.();
+      }
     } finally {
       try {
         db?.close();

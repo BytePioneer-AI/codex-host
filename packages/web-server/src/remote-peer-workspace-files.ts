@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts";
+import { peerOutboundFetch } from "./peer-outbound-proxy.ts";
 import type { PeerHostClient } from "./peer-host-client.ts";
 import {
   MAX_PEER_SEARCH_QUERY_LENGTH,
@@ -15,7 +16,8 @@ import { RpcError, type StreamSink } from "./transport.ts";
 import type { WorkspaceDownloadGrant, WorkspaceDownloadTickets } from "./workspace-file-actions.ts";
 import type { FileReferenceCandidate } from "./workspace-file-search.ts";
 
-export type PeerWorkspaceFileEndpoint = Pick<PeerHostClient, "record" | "state" | "manifest">;
+export type PeerWorkspaceFileEndpoint = Pick<PeerHostClient, "record" | "state" | "manifest"> &
+  Partial<Pick<PeerHostClient, "outboundFetchOptions">>;
 
 export interface RemoteWorkspaceFileSessionResolver {
   resolveDraftCanonicalId(sessionId: string): {
@@ -545,13 +547,14 @@ export class RemotePeerWorkspaceFiles {
     const params = new URLSearchParams({ threadId: resolved.threadId, q: query });
 
     try {
-      const upstream = await fetch(
+      const upstream = await peerOutboundFetch(
         `${resolved.peer.record.origin}/api/peer/v1/workspace-files/search?${params.toString()}`,
         {
           method: "GET",
           redirect: "error",
           headers: { authorization: `Bearer ${resolved.peer.record.token}` },
           signal: combinedSignal,
+          ...resolved.peer.outboundFetchOptions?.(),
         },
       );
 
@@ -721,7 +724,7 @@ export class RemotePeerWorkspaceFiles {
     ]);
 
     try {
-      const upstream = await fetch(
+      const upstream = await peerOutboundFetch(
         `${resolved.peer.record.origin}/api/peer/v1/workspace-files/rpc`,
         {
           method: "POST",
@@ -732,6 +735,7 @@ export class RemotePeerWorkspaceFiles {
           },
           body: rewrittenBody,
           signal,
+          ...resolved.peer.outboundFetchOptions?.(),
         },
       );
 
@@ -925,13 +929,14 @@ export class RemotePeerWorkspaceFiles {
     const timer = setTimeout(() => timeoutController.abort(), this.downloadHandshakeTimeoutMs);
     const signal = AbortSignal.any([browserAbort.signal, timeoutController.signal]);
     try {
-      const upstream = await fetch(
+      const upstream = await peerOutboundFetch(
         `${resolved.peer.record.origin}/api/peer/v1/workspace-files/download?${query.toString()}`,
         {
           method: "HEAD",
           redirect: "error",
           headers: { authorization: `Bearer ${resolved.peer.record.token}` },
           signal,
+          ...resolved.peer.outboundFetchOptions?.(),
         },
       );
       if (browserAbort.signal.aborted || response.destroyed) return true;
@@ -1019,13 +1024,14 @@ export class RemotePeerWorkspaceFiles {
 
     const query = new URLSearchParams({ threadId: resolved.threadId, path });
     try {
-      const upstream = await fetch(
+      const upstream = await peerOutboundFetch(
         `${resolved.peer.record.origin}/api/peer/v1/workspace-files/download?${query.toString()}`,
         {
           method: isHead ? "HEAD" : "GET",
           redirect: "error",
           headers: { authorization: `Bearer ${resolved.peer.record.token}` },
           signal,
+          ...resolved.peer.outboundFetchOptions?.(),
         },
       );
       // Handshake succeeded; switch from handshake timeout to per-chunk idle timeout.

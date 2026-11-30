@@ -1,8 +1,5 @@
 import * as c from "@codexhost/shared-contracts";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
-import { isIP, type LookupFunction } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { PeerChTransport } from "./peer-ch-host-client.ts";
 import {
@@ -12,7 +9,17 @@ import {
   resolveAndValidatePeerHost,
   type PeerDnsLookup,
   type PeerRecord,
+  type PeerResolvedAddress,
 } from "./peer-host-store.ts";
+import {
+  createPinnedLookup,
+  isDnsResolutionError,
+  openPeerHttpRequest,
+  peerOutboundFetch,
+  PeerProxyConfigError,
+  resolvePeerProxyUrl,
+  type PeerOutboundFetchInit,
+} from "./peer-outbound-proxy.ts";
 import { peerRequestError, readPeerJson } from "./peer-request-error.ts";
 import { RpcError } from "./transport.ts";
 
@@ -29,6 +36,9 @@ export interface PeerFetchInit {
   duplex?: "half";
   /** Bound only the initial response handshake by timeoutMs (used for streaming endpoints). */
   stream?: boolean;
+  allowLoopback?: boolean | undefined;
+  dnsLookup?: PeerDnsLookup | undefined;
+  resolvedAddresses?: readonly PeerResolvedAddress[] | undefined;
 }
 
 function isRawBodyInit(body: BodyInit | object): body is BodyInit {
@@ -78,15 +88,20 @@ export async function peerFetch(
   }
   const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
   try {
-    const requestInit: RequestInit & { duplex?: "half" } = {
+    const requestInit: PeerOutboundFetchInit = {
       method: init.method ?? "GET",
       redirect: "error",
       headers,
       ...(requestBody === undefined ? {} : { body: requestBody }),
       ...(init.duplex === undefined ? {} : { duplex: init.duplex }),
       ...(signal === undefined ? {} : { signal }),
+      ...(init.allowLoopback === undefined ? {} : { allowLoopback: init.allowLoopback }),
+      ...(init.dnsLookup === undefined ? {} : { dnsLookup: init.dnsLookup }),
+      ...(init.resolvedAddresses === undefined
+        ? {}
+        : { resolvedAddresses: init.resolvedAddresses }),
     };
-    const res = await fetch(record.origin + path, requestInit);
+    const res = await peerOutboundFetch(record.origin + path, requestInit);
     if (res.ok || (res.status === 304 && headers.has("if-none-match"))) return res;
     const failure = await res
       .json()
@@ -144,9 +159,10 @@ function parsePeerErrorPayload(payload: unknown): { message: string; code?: numb
 }
 
 /**
- * Perform a pinned-IP GET request for peer probing: resolves DNS once, validates every returned
- * address against the SSRF/loopback policy, connects strictly to the verified IP(s) while
- * preserving the original `Host` header and HTTPS TLS SNI, and refuses all HTTP redirects.
+ * Perform an SSRF-validated GET request for peer probing: validates the target host and any locally
+ * resolved DNS addresses against the SSRF/loopback policy, routes through the user's configured
+ * proxy when applicable (with connection reuse), or connects strictly to the pinned verified IP(s)
+ * on direct paths while preserving `Host` / TLS SNI and refusing all HTTP redirects.
  */
 async function pinnedPeerGetJson(
   record: PeerRecord,
@@ -156,50 +172,38 @@ async function pinnedPeerGetJson(
     dnsLookup?: PeerDnsLookup | undefined;
     signal?: AbortSignal;
     timeoutMs?: number;
+    onResolved?: (addresses: readonly PeerResolvedAddress[] | undefined) => void;
   } = {},
 ): Promise<unknown> {
   if (!record.enabled) throw new RpcError("remote/offline", "Remote peer is disabled");
   const url = parsePeerUrl(record.origin + path, {
     allowLoopback: options.allowLoopback === true,
   });
-  const verified = await resolveAndValidatePeerHost(url, {
-    allowLoopback: options.allowLoopback === true,
-    dnsLookup: options.dnsLookup,
-  });
+  const candidateProxy = resolvePeerProxyUrl(url);
+  let verified: readonly PeerResolvedAddress[] | undefined;
+  try {
+    verified = await resolveAndValidatePeerHost(url, {
+      allowLoopback: options.allowLoopback === true,
+      dnsLookup: options.dnsLookup,
+    });
+  } catch (err) {
+    if (
+      err instanceof PeerHostPolicyError ||
+      !candidateProxy ||
+      options.dnsLookup !== undefined ||
+      !isDnsResolutionError(err)
+    ) {
+      throw err;
+    }
+  }
+  options.onResolved?.(verified);
+  const proxy = verified
+    ? resolvePeerProxyUrl(url, { resolvedAddresses: verified })
+    : candidateProxy;
 
   const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? 8_000);
   const signal = options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
-  const bareHostname =
-    url.hostname.startsWith("[") && url.hostname.endsWith("]")
-      ? url.hostname.slice(1, -1)
-      : url.hostname;
-
-  const pinnedLookup: LookupFunction = (_hostname, lookupOptions, callback) => {
-    const opts = typeof lookupOptions === "object" && lookupOptions !== null ? lookupOptions : {};
-    if (opts.all) {
-      callback(
-        null,
-        verified.map((entry) => ({ address: entry.address, family: entry.family })),
-      );
-      return;
-    }
-    const family = typeof lookupOptions === "number" ? lookupOptions : opts.family;
-    const match =
-      family === 4 || family === 6
-        ? verified.find((entry) => entry.family === family)
-        : verified[0];
-    if (!match) {
-      callback(
-        Object.assign(new Error("No verified address matches requested IP family"), {
-          code: "ENOTFOUND",
-        }),
-        "",
-        4,
-      );
-      return;
-    }
-    callback(null, match.address, match.family);
-  };
+  const pinnedLookup = verified ? createPinnedLookup(verified) : undefined;
 
   return await new Promise<unknown>((resolve, reject) => {
     let settled = false;
@@ -214,28 +218,16 @@ async function pinnedPeerGetJson(
       resolve(value);
     };
 
-    const requestOptions = {
-      protocol: url.protocol,
-      hostname: bareHostname,
-      ...(url.port ? { port: Number(url.port) } : {}),
-      path: `${url.pathname}${url.search}`,
+    const req = openPeerHttpRequest(url, {
       method: "GET",
       headers: {
-        host: url.host,
         authorization: "Bearer " + record.token,
         "content-type": "application/json",
       },
-      agent: false,
-      lookup: pinnedLookup,
+      ...(proxy ? { proxy } : {}),
+      ...(!proxy && pinnedLookup ? { lookup: pinnedLookup } : {}),
       signal,
-    };
-    const req =
-      url.protocol === "https:"
-        ? httpsRequest({
-            ...requestOptions,
-            ...(isIP(bareHostname) === 0 ? { servername: bareHostname } : {}),
-          })
-        : httpRequest(requestOptions);
+    });
 
     req.on("error", () => {
       fail(new RpcError("remote/offline", "Remote peer is unreachable"));
@@ -331,6 +323,7 @@ export class PeerHostClient {
   private readonly rejectNodeId: string | undefined;
   private readonly allowLoopback: boolean;
   private readonly dnsLookup: PeerDnsLookup | undefined;
+  private probedAddresses: readonly PeerResolvedAddress[] | undefined;
   private readonly fullKnownTurns = new Map<string, Map<string, string>>();
   private readonly truncatedKnownTurns = new Map<string, Map<string, string>>();
   private knownTurnsEpoch: string | undefined;
@@ -512,6 +505,20 @@ export class PeerHostClient {
     };
   }
 
+  outboundFetchOptions(): Pick<
+    PeerOutboundFetchInit,
+    "allowLoopback" | "dnsLookup" | "resolvedAddresses"
+  > {
+    return {
+      allowLoopback: this.allowLoopback,
+      ...(this.probedAddresses !== undefined
+        ? { resolvedAddresses: this.probedAddresses }
+        : this.dnsLookup !== undefined
+          ? { dnsLookup: this.dnsLookup }
+          : {}),
+    };
+  }
+
   private fetch(path: PeerFetchPath, method = "GET", body?: unknown, streamSignal?: AbortSignal) {
     return peerFetch(this.record, path, {
       method,
@@ -519,6 +526,7 @@ export class PeerHostClient {
       ...(streamSignal
         ? { stream: true, signal: AbortSignal.any([streamSignal, this.life.signal]) }
         : { signal: this.life.signal }),
+      ...this.outboundFetchOptions(),
     });
   }
 
@@ -538,16 +546,21 @@ export class PeerHostClient {
   async probe() {
     const start = Date.now();
     try {
+      let resolvedAddresses: typeof this.probedAddresses;
       const manifest = c.remotePeerManifestSchema.parse(
         await pinnedPeerGetJson(this.record, "/api/peer/v1/manifest", {
           allowLoopback: this.allowLoopback,
           dnsLookup: this.dnsLookup,
           signal: this.life.signal,
+          onResolved: (addresses) => {
+            resolvedAddresses = addresses;
+          },
         }),
       );
       if (this.rejectNodeId !== undefined && manifest.nodeId === this.rejectNodeId) {
         throw Error(SELF_PAIR_ERROR);
       }
+      this.probedAddresses = resolvedAddresses;
       this.manifest = manifest;
       this.manifestVerified = true;
       this.latencyMs = Date.now() - start;
@@ -555,8 +568,10 @@ export class PeerHostClient {
       this.state = this.streamOnline ? "connected" : "connecting";
     } catch (e) {
       this.manifestVerified = false;
+      this.probedAddresses = undefined;
       if (
         e instanceof PeerHostPolicyError ||
+        e instanceof PeerProxyConfigError ||
         (e instanceof Error && e.message === SELF_PAIR_ERROR)
       ) {
         delete this.manifest;
@@ -695,6 +710,7 @@ export class PeerHostClient {
   close() {
     this.life.abort();
     this.manifestVerified = false;
+    this.probedAddresses = undefined;
     this.record = { ...this.record, token: "" };
     this.initialConnection.resolve(undefined);
     this.setStreamOffline();
@@ -716,6 +732,7 @@ export class PeerHostClient {
       body: params,
       timeoutMs: 15_000,
       signal: this.life.signal,
+      ...this.outboundFetchOptions(),
     });
     const result = c.remotePeerIntroduceResultSchema.safeParse(
       await response.json().catch(() => undefined),
@@ -799,6 +816,7 @@ export class PeerHostClient {
       },
       signal,
       timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
+      ...this.outboundFetchOptions(),
     });
     let payload: unknown;
     try {

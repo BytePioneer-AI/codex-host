@@ -58,7 +58,7 @@
 - **双向与多机网格互配**：
   - `add` 支持可选 `pairBack`、`meshPeerIds` 与 `selfOrigin`，在主添加完成后由当前 Hub 作为介绍人并发向目标节点与所选已有节点调用 `POST /api/peer/v1/peers`（按 `public > relay > tailscale-funnel > tailscale-https > lan` 优先级解析本机可共享地址并校验自定义 `selfOrigin` 属于本机已公布地址），互配部分跳过或失败不回滚主添加，结果以凭据脱敏后的逐项 `pairing` 报告返回。
   - `syncMesh` 支持对已有远端主机按需批量补做双向互配（`includeSelf`）或两两互通（`includeMesh`）；`list` 摘要包含可选 `supportsPeerPairing`、`pairedBack` 与 `linkedPeerIds`（基于对方 `manifest.peerNodes` 与本机已配置远端主机求交得到的跨机出边，不暴露第三方节点信息），`test` 摘要包含 `supportsPeerPairing` 与 `pairedBack`。
-- **SSRF 防护**：默认拒绝回连本机回环地址（`localhost`、`127.0.0.0/8`、`[::1]`）、未指定地址（`0.0.0.0/8`、`::`）以及常见链路本地 / 云元数据地址（`169.254.0.0/16`、`fe80::/10`、`metadata.google.internal`、`metadata.goog`、`fd00:ec2::254`）；仅在显式配置 `CODEXHOST_ALLOW_LOOPBACK_PEERS=1`（本地双节点开发/测试）时放行回环地址。
+- **SSRF 防护与用户代理遵循**：默认拒绝回连本机回环地址（`localhost`、`127.0.0.0/8`、`[::1]`）、未指定地址（`0.0.0.0/8`、`::`）以及常见链路本地 / 云元数据地址（`169.254.0.0/16`、`fe80::/10`、`metadata.google.internal`、`metadata.goog`、`fd00:ec2::254`）；仅在显式配置 `CODEXHOST_ALLOW_LOOPBACK_PEERS=1`（本地双节点开发/测试）时放行回环地址。在通过上述主机与解析策略校验后，Hub 发往远端 Peer 的所有出站请求（含 `manifest` 周期探测、实时事件流、RPC、附件与工作区文件转发）统一遵循用户的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 及系统代理配置（支持 `NO_PROXY` 中的 CIDR 网段规则如 `192.168.0.0/16`、`10.0.0.0/8`，并对回环、`*.local` 与 Tailscale `100.64.0.0/10` 地址保持直连；无协议前缀的 `host:port` 默认按 HTTP 代理处理（HTTP Peer 走代理转发，HTTPS Peer 走 CONNECT 隧道），配置了无效或不支持协议的代理 URL 时 fail-closed 拒绝而不静默直连，仅在本机 DNS 解析失败且已配置有效代理时交由代理侧解析；`NODE_USE_ENV_PROXY=0` 可显式关闭环境变量代理）。
 
 ## Web 界面入口
 

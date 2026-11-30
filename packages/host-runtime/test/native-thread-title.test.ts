@@ -15,12 +15,21 @@ function fixture() {
     complete: false,
     status: "completed",
     configuration: { result: { config: { mcp_servers: {} } } } as NativeClientReply,
+    models: {
+      result: {
+        data: [
+          { model: "gpt-5.6-sol", displayName: "GPT-5.6 Sol" },
+          { model: "gpt-5.6-luna", displayName: "GPT-5.6 Luna" },
+        ],
+      },
+    } as NativeClientReply,
     startFailure: undefined as NativeClientReply | undefined,
     threadId: undefined as string | undefined,
   };
   const diagnose = vi.fn();
   const request = vi.fn(async (method: string, params: JsonObject): Promise<NativeClientReply> => {
     if (method === "config/read") return state.configuration;
+    if (method === "model/list") return state.models;
     if (method === "thread/start")
       return (
         state.startFailure ??
@@ -58,6 +67,7 @@ it("accepts a completed structured title arriving before the start acknowledgeme
   expect(f.request).toHaveBeenCalledWith(
     "thread/start",
     expect.objectContaining({
+      model: "gpt-5.6-luna",
       ephemeral: true,
       permissions: ":read-only",
       approvalPolicy: "never",
@@ -241,3 +251,84 @@ it("discards a result after the official connection changes without unsubscribin
   f.state.complete = true;
   expect(await f.titles.generate(input)).toBe("Timer repair");
 });
+
+it.each<{
+  name: string;
+  data: JsonObject[];
+  expectedModel: string;
+  expectedEffort: string;
+}>([
+  {
+    name: "prefers visible luna model over mini and hidden luna",
+    data: [
+      { model: "gpt-5.4-mini", displayName: "GPT-5.4 Mini" },
+      { model: "gpt-5.6-luna", displayName: "GPT-5.6-Luna", hidden: true },
+      {
+        model: "gpt-6-luna",
+        displayName: "GPT-6-Luna",
+        supportedReasoningEfforts: [{ reasoningEffort: "minimal" }, { reasoningEffort: "low" }],
+      },
+      { model: "gpt-5.6-luna", displayName: "GPT-5.6-Luna" },
+    ],
+    expectedModel: "gpt-6-luna",
+    expectedEffort: "minimal",
+  },
+  {
+    name: "falls back to mini when no luna model is listed",
+    data: [
+      { model: "gpt-6.2-sol", displayName: "GPT-6.2-Sol" },
+      {
+        model: "gpt-5.4-mini",
+        displayName: "GPT-5.4 Mini",
+        supportedReasoningEfforts: [{ reasoningEffort: "medium" }],
+      },
+    ],
+    expectedModel: "gpt-5.4-mini",
+    expectedEffort: "medium",
+  },
+])("selects lightweight title model: $name", async ({ data, expectedModel, expectedEffort }) => {
+  const f = fixture();
+  f.state.complete = true;
+  f.state.models = { result: { data } };
+  expect(await f.titles.generate(input)).toBe("Timer repair");
+  expect(f.request).toHaveBeenCalledWith(
+    "thread/start",
+    expect.objectContaining({ model: expectedModel }),
+  );
+  expect(f.request).toHaveBeenCalledWith(
+    "turn/start",
+    expect.objectContaining({ effort: expectedEffort }),
+  );
+});
+
+it.each<{ reply: NativeClientReply; reason: string }>([
+  { reply: { error: { code: -32603, message: "unavailable" } }, reason: "rpc_error" },
+  { reply: { result: { data: "not-an-array" } }, reason: "invalid_response" },
+  {
+    reply: {
+      result: {
+        data: [
+          { model: "gpt-5.6-sol", displayName: "GPT-5.6 Sol" },
+          { model: "gpt-5.6-terra", displayName: "GPT-5.6 Terra" },
+        ],
+      },
+    },
+    reason: "no_lightweight_model",
+  },
+])(
+  "skips title generation without falling back to the default model when model/list reports $reason",
+  async ({ reply, reason }) => {
+    const f = fixture();
+    f.state.complete = true;
+    f.state.models = reply;
+    expect(await f.titles.generate(input)).toBeNull();
+    expect(f.request).not.toHaveBeenCalledWith("thread/start", expect.anything());
+    expect(f.request).not.toHaveBeenCalledWith("turn/start", expect.anything());
+    expect(f.diagnose).toHaveBeenCalledExactlyOnceWith({
+      stage: "model/list",
+      reason,
+      jobId: expect.any(Number),
+      ...("error" in reply ? { rpcCode: reply.error.code } : {}),
+    });
+  },
+);

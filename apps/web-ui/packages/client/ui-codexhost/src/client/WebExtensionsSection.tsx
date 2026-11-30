@@ -462,9 +462,7 @@ export function WebExtensionsSection({
   }, [refreshList]);
 
   const runExtensionMutation = useCallback(
-    async <
-      T extends { readonly conflict?: boolean } | void = { readonly conflict?: boolean } | void,
-    >(
+    async <T = void,>(
       extensionId: string,
       action: ExtensionPendingAction,
       operation: () => Promise<T>,
@@ -500,7 +498,12 @@ export function WebExtensionsSection({
         if (!mountedRef.current) return true;
         const refreshed = await refreshList(undefined, { force: true });
         if (!mountedRef.current) return true;
-        if (outcome && outcome.conflict) {
+        if (
+          typeof outcome === "object" &&
+          outcome !== null &&
+          "conflict" in outcome &&
+          outcome.conflict
+        ) {
           publishFeedback({ tone: "warning", text: t("extensions.error.stale") });
           return false;
         }

@@ -150,6 +150,9 @@ function itemOf(
 ): HostItem | undefined {
   const itemId = item.id;
   switch (item.type) {
+    case "plan":
+      if (typeof item.text !== "string" || !item.text.trim()) return undefined;
+      return { type: "agentMessage", itemId, text: projectText(item.text) };
     case "agentMessage":
       return {
         type: "agentMessage",

@@ -7,6 +7,7 @@ import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { FakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
 
@@ -159,4 +160,196 @@ it("omits unavailable Codex, exposes inspection errors and restores its entry af
     (await sessions.catalog.models()).groups.map((group) => group.id),
     ["codex", "fake"],
   );
+});
+
+it("applies the requested draft Plan Mode before any input and restores the Host's confirmed mode", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "web-codex-plan-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChChannel());
+  const modes = new Map<string, "plan" | "default">();
+  const native = host.request.bind(host);
+  let rejectMode = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "collaborationMode/list")
+      return { data: [{ mode: "plan" }, { mode: "default" }] } as T;
+    if (method === "experimentalFeature/list")
+      return { data: [{ name: "goals", enabled: true }] } as T;
+    if (method === "codexhost/thread/collaboration-mode/select") {
+      host.requests.push({ method, params });
+      if (rejectMode) throw new Error("Fixture: settings rejected");
+      modes.set(String(params.threadId), params.mode as "plan" | "default");
+      return { mode: params.mode } as T;
+    }
+    return native<T>(method, params);
+  };
+  const snapshot = host.snapshot.bind(host);
+  host.snapshot = async (id, options) => {
+    const next = await snapshot(id, options);
+    const mode = modes.get(id);
+    if (mode) next.configuration.codexCollaborationMode = mode;
+    return next;
+  };
+  const events = new EventHub(root);
+  const sessions = new ChSessions(host, new Workspaces(new DataDir(root), root), events);
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  sessions.registerCommands(rpc);
+  const call = (method: string, request: object) => rpc.dispatch(method, { args: { request } });
+  const command = (id: string, line: string) =>
+    rpc.dispatch("commands/execute", { args: { agentId: id, line } });
+  const created = await call("session/create", { cwd: root });
+  assert.ok(created.ok);
+  const { sessionId } = created.value as { sessionId: string };
+  const catalog = await rpc.dispatch("commands/list", { args: { agentId: sessionId } });
+  assert.ok(catalog.ok);
+  assert.deepEqual(
+    (catalog.value as { name: string }[]).map(({ name }) => name),
+    ["permission", "plan", "goal"],
+  );
+  assert.match(JSON.stringify(await command(sessionId, "/plan bad")), /session\/plan-argument/);
+  assert.ok((await command(sessionId, "/plan")).ok);
+  assert.equal(host.threads.size, 0);
+  const prompt = { sessionId, content: [{ type: "text", text: "Plan a demo" }] };
+  rejectMode = true;
+  assert.equal((await call("session/prompt", prompt)).ok, false);
+  assert.equal(
+    host.requests.some(({ method }) => method === "turn/start"),
+    false,
+  );
+  rejectMode = false;
+  assert.ok((await call("session/prompt", prompt)).ok);
+  const threadId = [...host.threads.keys()][0];
+  assert.ok(threadId);
+  assert.equal(modes.get(threadId), "plan");
+  assert.deepEqual(
+    host.requests.filter(({ method }) => method === "turn/start").map(({ params }) => params.input),
+    [[{ type: "text", text: "Plan a demo", text_elements: [] }]],
+  );
+  const projections = async () => {
+    const response = await call("session/projections", { sessionId: threadId });
+    assert.ok(response.ok);
+    return (response.value as { values: Record<string, unknown> }).values;
+  };
+  assert.equal((await projections()).codexPlanMode, true);
+  modes.delete(threadId);
+  host.changed(threadId, "thread/settings/update");
+  assert.equal((await projections()).codexPlanMode, null);
+  const list = () => rpc.dispatch("commands/list", { args: { agentId: threadId } });
+  const unavailable = await list();
+  assert.ok(unavailable.ok);
+  assert.deepEqual(
+    (unavailable.value as { name: string }[]).map(({ name }) => name),
+    ["permission"],
+  );
+  const changes: unknown[] = [];
+  await events.handler(
+    {},
+    {
+      id: "commands",
+      closed: false,
+      push(value) {
+        if ((value as { event?: string }).event === "commands/change") changes.push(value);
+      },
+      onClose: (close) => t.after(close),
+      end() {},
+      fail() {},
+    },
+  );
+  modes.set(threadId, "plan");
+  host.changed(threadId, "thread/settings/updated");
+  assert.equal((await projections()).codexPlanMode, true);
+  assert.deepEqual(changes, [{ type: "emit", event: "commands/change", args: [threadId] }]);
+  const restored = await list();
+  assert.ok(restored.ok);
+  assert.deepEqual(
+    (restored.value as { name: string }[]).map(({ name }) => name),
+    ["permission", "plan"],
+  );
+  assert.ok((await command(threadId, "/plan off")).ok);
+  assert.equal((await projections()).codexPlanMode, false);
+  assert.ok((await command(threadId, "/plan")).ok);
+  assert.equal((await projections()).codexPlanMode, true);
+  assert.equal(changes.length, 1, "changing an available mode does not invalidate the catalog");
+  assert.equal(host.requests.filter(({ method }) => method === "turn/start").length, 1);
+});
+
+it("keeps draft Plan Mode coherent across capability reads, selection changes and removal", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "web-plan-draft-race-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChChannel());
+  const native = host.request.bind(host);
+  let gate: Promise<void> | undefined;
+  let reading = () => {};
+  let capabilityReads = 0;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "collaborationMode/list") {
+      capabilityReads++;
+      const pending = gate;
+      reading();
+      await pending;
+      return { data: [{ mode: "plan" }, { mode: "default" }] } as T;
+    }
+    return native<T>(method, params);
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  sessions.registerCommands(rpc);
+  const call = (method: string, request: object) => rpc.dispatch(method, { args: { request } });
+  const created = await call("session/create", { cwd: root });
+  assert.ok(created.ok);
+  const { sessionId } = created.value as { sessionId: string };
+  const held = () => {
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<void>();
+    gate = pending.promise;
+    reading = started.resolve;
+    return {
+      started: started.promise,
+      release: () => {
+        gate = undefined;
+        pending.resolve();
+      },
+    };
+  };
+  const summaryGate = held();
+  const summary = call("session/projections", { sessionId });
+  await summaryGate.started;
+  assert.ok(
+    (await call("session/selectModel", { sessionId, provider: "fake", model: "fake-model" })).ok,
+  );
+  summaryGate.release();
+  const projected = await summary;
+  assert.ok(projected.ok);
+  const values = (projected.value as { values: Record<string, unknown> }).values;
+  assert.deepEqual(values.harnessIdentity, { id: "fake", name: "CH Harness" });
+  assert.equal(values.codexPlanMode, null);
+  assert.equal(capabilityReads, 1);
+  assert.ok(
+    (await call("session/selectModel", { sessionId, provider: "codex", model: "gpt-5.4" })).ok,
+  );
+  for (const change of [
+    () => sessions.discardUnsubmittedDraft(sessionId),
+    () => sessions.close(),
+  ]) {
+    // Reuse the caller-provided draft identity to exercise replacement/removal as well as shutdown.
+    await sessions.prepareDraft(
+      { sessionId, cwd: root },
+      { selection: { provider: "codex", model: "gpt-5.4" } },
+    );
+    const commandGate = held();
+    const command = rpc.dispatch("commands/execute", {
+      args: { agentId: sessionId, line: "/plan" },
+    });
+    await commandGate.started;
+    await change();
+    commandGate.release();
+    assert.equal((await command).ok, false, "a removed or closed draft cannot confirm plan mode");
+  }
 });

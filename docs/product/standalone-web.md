@@ -6,6 +6,8 @@ Web 与 Codex Desktop 在同一仓库开发，浏览器通过 `packages/web-serv
 
 已有原生 Codex 会话不需要“导入”即可查看历史、续聊、停止当前 Turn、重命名和归档。浏览器只是同一运行时的客户端，不为每个原生会话启动新的 `codex app-server`，也不把原生 ID 转成外部 Harness ID。消息、任务状态和待处理交互通过共享通道重新同步；断线后不自动重发结果未知的写请求。模型、Thinking 和权限可在 Web 切换，仅在官方 `thread/settings/updated` 确认后显示已生效；权限选项来自官方档案列表。官方 Thread 支持共享队列、`/compact`、`/review`、Skill 菜单、同目录 Fork、置顶和用量，Web 不开放其历史回退。
 
+在支持原生计划模式的本地 Codex 会话中，可以在斜杠菜单选择「计划」，或直接输入 `/plan` 并提交来切换模式。`/plan on` 和 `/plan off` 分别开启和退出计划模式。计划态的「计划」芯片也可退出。新会话在首条消息前应用草稿选择。已有会话切换后等待 Codex 确认，已有消息队列或运行中的 Turn 结束后才能切换。刷新会恢复 Codex 已确认的模式。如果 Codex 已创建会话但尚未写入历史，且模式更新的结果未知，刷新后可按 Codex 当前设置发送首条消息，随后从原生会话恢复模式和命令菜单。查看方案后，关闭计划模式并发送下一条指令即可开始执行。规划中的提问继续使用会话内的提问卡片。
+
 Codex 的 Fast 选项仅在官方 `model/list` 为当前 Model 的 `serviceTiers` 声明 `priority` 时显示，不根据 Model 名、Thinking 或旧 `additionalSpeedTiers` 推断能力。普通和 Fast 复用公共 `fastModel` 引用契约，对应同一原生 Model；Host 将开启转换为 `serviceTier: "priority"`，显式关闭转换为 `serviceTier: null`。未指定 Model 选择时不覆盖官方默认或恢复配置。创建响应、恢复响应和 `thread/settings/updated` 中确认的档位决定选中状态，Desktop 的配置变化也会同步。
 
 当当前 Host 的官方模型目录声明 `ultrafast` 时，Web 输入框旁的闪电会显示当前响应速度，并打开包含标准、Fast（若支持）和 Ultrafast 的菜单。切换保留同一个原生模型和 Thinking，通过原生设置选择档位。模型下拉菜单与 `/model` 也提供「模型名 · Ultrafast」。使用 Ultrafast 时，从模型下拉或 `/model` 选择基础模型，或从闪电菜单选择标准，都会清除显式档位并保留 Thinking。SSH 和 Remote Control 会话使用各自远端 Host 的目录与设置确认。

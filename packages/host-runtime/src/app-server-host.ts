@@ -348,6 +348,7 @@ import {
   isAutomaticCodexReviewer,
 } from "./codex-runtime/native-permission-presets.js";
 import {
+  nativeThreadConfiguration,
   updateNativeThreadSettings,
   nativeDraftSkillCommands,
   nativeThreadCommands,
@@ -6057,14 +6058,14 @@ export class AppServerHost {
         settings.approvalsReviewer === undefined &&
         isRecord(resumed.result) &&
         isAutomaticCodexReviewer(resumed.result.approvalsReviewer);
-      const configuration = await updateNativeThreadSettings(
+      const applied = await updateNativeThreadSettings(
         (method, params) => this.#requestOfficial(method, params),
         this.#nativeSettingsNotifications,
         threadId,
         useUserReviewer ? { ...settings, approvalsReviewer: "user" } : settings,
       );
       await this.#writer.json(
-        rpcEnvelope(request, { result: jsonValueSchema.parse(configuration) }),
+        rpcEnvelope(request, { result: jsonValueSchema.parse(nativeThreadConfiguration(applied)) }),
       );
       this.clientEvents.changed(threadId, "thread/settings/updated");
     } catch (error) {

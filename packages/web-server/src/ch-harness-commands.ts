@@ -15,6 +15,13 @@ export const permissionCommand = {
   input: { hint: "<mode>" },
 };
 
+export const codexPlanCommand = {
+  definitionId: "@deepseek-ai/dsh-plan-mode",
+  name: "plan",
+  description: "Enter or leave native Codex Plan Mode",
+  input: { hint: "[on|off]" },
+};
+
 export function requireDirectCommand(catalog: HarnessCommandCatalog, commandId: string) {
   const command = catalog.commands.find((item) => item.id === commandId);
   if (!command || (command.argumentMode !== "none" && command.invocation !== "/compact"))

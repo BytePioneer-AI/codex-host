@@ -40,7 +40,7 @@ import type { CommandDescriptor } from "./directory.ts";
 import { CommandDirectory } from "./directory.ts";
 import { PopupSelectController } from "./popup.ts";
 import { builtinRowFace, sectionRows } from "./presentation.ts";
-import { claimToken } from "./resolution.ts";
+import { builtinCommandName, claimToken } from "./resolution.ts";
 import type { TokenSegment } from "./popup.ts";
 
 declare module "@deepseek-ai/dsh-api-session-controller/client" {
@@ -403,7 +403,11 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
       if (envelope.attachments > 0 && desc.input.attachments !== true) refuseAttachments();
       return { claim: this.leadingClaim(desc, session, token.slice(1)) };
     }
-    if (!bare) return undefined;
+    if (!bare) {
+      if (builtinCommandName(desc) !== "plan") return undefined;
+      if (envelope.attachments > 0) refuseAttachments();
+      return { claim: this.leadingClaim(desc, session, typedName) };
+    }
     if (envelope.attachments > 0) refuseAttachments();
     this.consumeVia(session.sessionId, { via: "enter", token });
     this.runDetached(desc, session, canonical);

@@ -646,7 +646,6 @@ export const InputBar = memo(function InputBar({
   const hint = ((): string | null => {
     if (rawHint === null) return null;
     const commandName = input?.claim?.name ?? "";
-    if (commandName === "plan" && typeof codexPlanMode === "boolean") return t("hint.codexPlan");
     const hintKey = `hint.${commandName === "goal" && hasGoal ? "goal.active" : commandName}`;
     // Dynamic lookup by claimed command name: unknown commands miss the
     // dictionary and keep the machine's own hint, so the call is wide.

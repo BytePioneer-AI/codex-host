@@ -207,6 +207,11 @@ it("applies the requested draft Plan Mode before any input and restores the Host
     (catalog.value as { name: string }[]).map(({ name }) => name),
     ["permission", "plan", "goal"],
   );
+  assert.equal(
+    (catalog.value as Array<{ name: string; input?: unknown }>).find(({ name }) => name === "plan")
+      ?.input,
+    undefined,
+  );
   assert.match(JSON.stringify(await command(sessionId, "/plan bad")), /session\/plan-argument/);
   assert.ok((await command(sessionId, "/plan")).ok);
   assert.equal(host.threads.size, 0);
@@ -272,6 +277,35 @@ it("applies the requested draft Plan Mode before any input and restores the Host
   assert.equal((await projections()).codexPlanMode, true);
   assert.equal(changes.length, 1, "changing an available mode does not invalidate the catalog");
   assert.equal(host.requests.filter(({ method }) => method === "turn/start").length, 1);
+
+  // Starting a default-mode Codex Thread (without toggling /plan on the draft) keeps /plan available.
+  const defaultDraft = await call("session/create", { cwd: root });
+  assert.ok(defaultDraft.ok);
+  const defaultDraftId = (defaultDraft.value as { sessionId: string }).sessionId;
+  assert.ok(
+    (
+      await call("session/prompt", {
+        sessionId: defaultDraftId,
+        content: [{ type: "text", text: "Hello default thread" }],
+      })
+    ).ok,
+  );
+  const defaultThreadId = [...host.threads.keys()].at(-1)!;
+  assert.notEqual(defaultThreadId, threadId);
+  modes.set(defaultThreadId, "default");
+  const defaultProj = await call("session/projections", { sessionId: defaultThreadId });
+  assert.ok(defaultProj.ok);
+  assert.equal(
+    (defaultProj.value as { values: Record<string, unknown> }).values.codexPlanMode,
+    false,
+  );
+  const defaultCatalog = await rpc.dispatch("commands/list", {
+    args: { agentId: defaultThreadId },
+  });
+  assert.ok(defaultCatalog.ok);
+  assert.ok((defaultCatalog.value as { name: string }[]).some(({ name }) => name === "plan"));
+  assert.ok((await command(defaultThreadId, "/plan")).ok);
+  assert.equal(modes.get(defaultThreadId), "plan");
 });
 
 it("keeps draft Plan Mode coherent across capability reads, selection changes and removal", async (t) => {

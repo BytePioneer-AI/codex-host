@@ -879,17 +879,20 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   let model = "gpt-5.4";
   let effort = "medium";
   const issued: JsonObject[] = [];
-  const settings = () => ({
+  const startSettings = () => ({
     model,
     effort,
     serviceTier: "priority",
+  });
+  const settings = () => ({
+    ...startSettings(),
     collaborationMode: { mode, settings: { model, reasoning_effort: effort } },
   });
   const channel = new NativeClientChannel({
     events: new ClientChannelEvents(),
     respond: async () => {},
     async request(method, params): Promise<NativeClientReply> {
-      if (method === "thread/start") return { result: { thread, ...settings() } };
+      if (method === "thread/start") return { result: { thread, ...startSettings() } };
       if (method === "thread/resume")
         return resumeUnavailable
           ? { error: { code: -32603, message: "Native mode is temporarily unavailable" } }
@@ -932,6 +935,9 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   expect(await channel.request("thread/start", { cwd: thread.cwd })).toMatchObject({
     result: { thread },
   });
+  expect((await channel.snapshot(thread.id, {})).configuration.codexCollaborationMode).toBe(
+    "default",
+  );
   const fresh = select("plan");
   await vi.waitFor(() =>
     expect(issued.at(-1)).toMatchObject({ collaborationMode: { mode: "plan" } }),
@@ -1090,6 +1096,99 @@ it("confirms Codex Plan Mode from native settings, fences sends, and restores fr
   responseAfterNotification.resolve(unknownWrite);
   expect(await confirmedExit).toEqual({ result: { mode: "default" } });
   expect(await send()).toMatchObject({ result: { turn: { status: "completed" } } });
+});
+
+it("defaults omitted/null collaborationMode on start and resume, preserves unconfirmed fences, and resumes forked Threads", async () => {
+  const makeThread = (id: string) => ({
+    id,
+    cwd: "/demo",
+    modelProvider: "openai",
+    createdAt: 1,
+    updatedAt: 1,
+    status: { type: "idle" },
+    turns: [],
+  });
+  const threads = new Map([
+    ["resume-null", makeThread("resume-null")],
+    ["resume-omitted", makeThread("resume-omitted")],
+    ["fork-source", makeThread("fork-source")],
+    ["fork-child", makeThread("fork-child")],
+  ]);
+  const resumePayloads = new Map<string, JsonObject>([
+    [
+      "resume-null",
+      { thread: threads.get("resume-null")!, model: "gpt-5.4", collaborationMode: null },
+    ],
+    ["resume-omitted", { thread: threads.get("resume-omitted")!, model: "gpt-5.4" }],
+    [
+      "fork-child",
+      {
+        thread: threads.get("fork-child")!,
+        model: "gpt-5.4",
+        collaborationMode: { mode: "plan", settings: { model: "gpt-5.4", reasoning_effort: null } },
+      },
+    ],
+  ]);
+  const calls: string[] = [];
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => {},
+    async request(method, params): Promise<NativeClientReply> {
+      calls.push(`${method}:${String(params.threadId ?? "")}`);
+      if (method === "thread/resume") {
+        const id = String(params.threadId);
+        return { result: resumePayloads.get(id) ?? { thread: makeThread(id), model: "gpt-5.4" } };
+      }
+      if (method === "thread/fork")
+        return { result: { thread: threads.get("fork-child")!, model: "gpt-5.4" } };
+      if (method === "thread/read")
+        return { result: { thread: threads.get(String(params.threadId))! } };
+      if (method === "thread/turns/list") return { result: { data: [], nextCursor: null } };
+      if (method === "thread/queue/list") return { result: { data: [] } };
+      if (method === "thread/settings/update")
+        return { error: { code: -32093, message: "Native outcome unknown" } };
+      return { error: { code: -32601, message: `Unexpected ${method}` } };
+    },
+  });
+
+  // Normal resume with explicit null or omitted collaborationMode defaults to "default".
+  expect((await channel.snapshot("resume-null", {})).configuration.codexCollaborationMode).toBe(
+    "default",
+  );
+  expect((await channel.snapshot("resume-omitted", {})).configuration.codexCollaborationMode).toBe(
+    "default",
+  );
+
+  // Unknown write outcome: null collaborationMode confirms "default"; omitted keeps the fence.
+  expect(
+    await channel.request("codexhost/thread/collaboration-mode/select", {
+      threadId: "resume-null",
+      mode: "plan",
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
+  expect((await channel.snapshot("resume-null", {})).configuration.codexCollaborationMode).toBe(
+    "default",
+  );
+
+  expect(
+    await channel.request("codexhost/thread/collaboration-mode/select", {
+      threadId: "resume-omitted",
+      mode: "plan",
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
+  expect(
+    (await channel.snapshot("resume-omitted", {})).configuration.codexCollaborationMode,
+  ).toBeUndefined();
+
+  // thread/fork omits collaborationMode; snapshot resumes once to read the authoritative mode.
+  calls.length = 0;
+  expect(await channel.request("thread/fork", { threadId: "fork-source" })).toMatchObject({
+    result: { thread: { id: "fork-child" } },
+  });
+  expect((await channel.snapshot("fork-child", {})).configuration.codexCollaborationMode).toBe(
+    "plan",
+  );
+  expect(calls.filter((entry) => entry === "thread/resume:fork-child")).toHaveLength(1);
 });
 
 it.each(["turn/start", "thread/queue/add", "thread/queue/start"])(

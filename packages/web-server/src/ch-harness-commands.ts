@@ -19,7 +19,6 @@ export const codexPlanCommand = {
   definitionId: "@deepseek-ai/dsh-plan-mode",
   name: "plan",
   description: "Enter or leave native Codex Plan Mode",
-  input: { hint: "[on|off]" },
 };
 
 export function requireDirectCommand(catalog: HarnessCommandCatalog, commandId: string) {

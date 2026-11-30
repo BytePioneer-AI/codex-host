@@ -561,9 +561,12 @@ export class NativeClientChannel {
       if (threadId) this.#forgetThread(threadId);
       return;
     }
+    const result = resultObject(reply) ?? {};
+    const mode = nativeCollaborationMode(result);
     if (thread && typeof thread.id === "string") {
       this.noteThread(thread.id);
-      if (opensThread) this.#resumedThreads.add(thread.id);
+      if (opensThread && (method !== "thread/fork" || mode !== undefined))
+        this.#resumedThreads.add(thread.id);
       if (method === "thread/start") this.#startedThreads.add(thread.id);
     }
     if (threadId) {
@@ -577,10 +580,17 @@ export class NativeClientChannel {
     const configuredThreadId =
       typeof thread?.id === "string" ? thread.id : method === "thread/fork" ? undefined : threadId;
     if (opensThread && configuredThreadId) {
-      const result = resultObject(reply);
-      this.#configuration.set(configuredThreadId, nativeThreadConfiguration(result ?? {}));
-      const mode = nativeCollaborationMode(result ?? {});
-      if (mode) this.#collaborationModes.set(configuredThreadId, mode);
+      this.#configuration.set(configuredThreadId, nativeThreadConfiguration(result));
+      const resolvedMode =
+        mode ??
+        (method === "thread/start" ||
+        (method === "thread/resume" &&
+          (result.collaborationMode === null ||
+            (!Object.hasOwn(result, "collaborationMode") &&
+              !this.#unconfirmedModes.has(configuredThreadId))))
+          ? "default"
+          : undefined);
+      if (resolvedMode) this.#collaborationModes.set(configuredThreadId, resolvedMode);
       if (method === "thread/fork") this.#host.events.changed(configuredThreadId, method);
     }
     if (method === "thread/list") {
@@ -972,10 +982,12 @@ export class NativeClientChannel {
             beforeFirstTurn = true;
           else throw new ClientChannelRequestError(resumed.error.code, resumed.error.message);
         } else {
+          const resumedResult = resultObject(resumed) ?? {};
           modeRecovered =
             unconfirmed?.canRead === true &&
             resultThread(resumed)?.id === threadId &&
-            nativeCollaborationMode(resultObject(resumed) ?? {}) !== undefined;
+            (nativeCollaborationMode(resumedResult) !== undefined ||
+              resumedResult.collaborationMode === null);
           if (modeRecovered && this.#unconfirmedModes.get(threadId) === unconfirmed)
             this.observeResponse("thread/resume", params, resumed);
         }

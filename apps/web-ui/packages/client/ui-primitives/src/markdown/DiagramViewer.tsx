@@ -32,12 +32,20 @@ export function DiagramViewer({
   readonly onClose: () => void;
 }): ReactNode {
   const viewport = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
   const drag = useRef<{ x: number; y: number; left: number; top: number }>();
   const [fit, setFit] = useState(1);
   const [zoom, setZoom] = useState<number | null>(null);
   const [download, setDownload] = useState<"idle" | "busy" | "failed">("idle");
   const scale = zoom ?? fit;
   const minimum = Math.min(0.1, fit);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const element = viewport.current;
@@ -59,6 +67,7 @@ export function DiagramViewer({
     setDownload("busy");
     try {
       const blob = await diagramPng(image, dark);
+      if (!mounted.current) return;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
@@ -70,7 +79,7 @@ export function DiagramViewer({
       window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
       setDownload("idle");
     } catch {
-      setDownload("failed");
+      if (mounted.current) setDownload("failed");
     }
   };
 
@@ -124,6 +133,11 @@ export function DiagramViewer({
         onPointerDown={(event) => {
           if (event.pointerType !== "mouse" || event.button !== 0) return;
           const element = event.currentTarget;
+          const bounds = element.getBoundingClientRect();
+          const x = event.clientX - bounds.left - element.clientLeft;
+          const y = event.clientY - bounds.top - element.clientTop;
+          // Leave scrollbar tracks, thumbs, and borders to the browser.
+          if (x < 0 || y < 0 || x >= element.clientWidth || y >= element.clientHeight) return;
           drag.current = {
             x: event.clientX,
             y: event.clientY,

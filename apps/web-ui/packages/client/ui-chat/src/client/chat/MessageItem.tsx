@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   parseAnnotatedMessage,
   parseThreadWatchNotice,
@@ -229,6 +230,7 @@ function UserStyleBubble({
   previewAttachments,
   references,
   links,
+  sessionId,
   editor,
   t,
 }: {
@@ -236,6 +238,7 @@ function UserStyleBubble({
   /** Selected passages the message carried, shown above the bubble. */
   responseAnnotations?: readonly ResponseAnnotation[] | undefined;
   links?: ChatLinks | undefined;
+  sessionId?: SessionId | undefined;
   editor?: ReactNode;
   renderMessageImages: ChatNodeOwnerProps["renderMessageImages"];
   /** Optional IconActions (or similar) below the bubble; receives the joined text. */
@@ -323,7 +326,7 @@ function UserStyleBubble({
               }}
             >
               {notice ? (
-                <ThreadWatchNotice entries={notice} links={links} t={t} />
+                <ThreadWatchNotice entries={notice} links={links} sessionId={sessionId} t={t} />
               ) : (
                 projectUserText(text, referenceLabels, skillNames, "skill", references)
               )}
@@ -469,8 +472,12 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
   messageEditing,
   useProjection,
   links,
+  sessionId,
   t,
-}: ChatNodeViewProps<"user" | "steering"> & { links?: ChatLinks | undefined }) {
+}: ChatNodeViewProps<"user" | "steering"> & {
+  links?: ChatLinks | undefined;
+  sessionId?: SessionId | undefined;
+}) {
   const data = node.data;
   const turn =
     node.location.kind === "turn" || node.location.kind === "step"
@@ -487,6 +494,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
       }
       references={{ openFile, openSkill }}
       links={links}
+      sessionId={sessionId}
       renderMessageImages={renderMessageImages}
       responseAnnotations={data.responseAnnotations}
       {...(data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels })}

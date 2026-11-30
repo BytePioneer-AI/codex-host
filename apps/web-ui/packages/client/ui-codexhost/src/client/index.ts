@@ -61,6 +61,7 @@ import {
   THREAD_LINK_PATTERN,
   localThreadId,
   threadReferenceOf,
+  threadReferenceUri,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
@@ -367,6 +368,27 @@ export function apply(ctx: ClientContext): void {
     registerHarnessDiscovery(scope);
     registerSkillLibrary(scope);
   });
+  const hostIdOfSession = (sessionId: SessionId): string => {
+    const row = ctx.sessions.list.getSnapshot().byId[sessionId];
+    const fromRow =
+      row?.projectionValues?.threadReference?.hostId ?? row?.projectionValues?.remoteHost?.hostId;
+    if (fromRow) return fromRow;
+    const raw = String(sessionId);
+    if (raw.startsWith("web-remote:")) {
+      try {
+        const base64 = raw.slice("web-remote:".length).replaceAll("-", "+").replaceAll("_", "/");
+        const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+        const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
+        const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+        if (Array.isArray(parsed) && typeof parsed[0] === "string" && parsed[0]) {
+          return parsed[0];
+        }
+      } catch {
+        // Malformed remote SessionId falls back to local.
+      }
+    }
+    return "local";
+  };
   const localTarget = (href: string) => {
     const threadId = localThreadId(href);
     if (threadId === undefined) return;
@@ -386,6 +408,22 @@ export function apply(ctx: ClientContext): void {
           sessionId: target.sessionId,
           list: ctx.sessions.list,
         }),
+      };
+    },
+    watchTarget: (sessionId, threadId) => {
+      const hostId = hostIdOfSession(sessionId);
+      const href = threadReferenceUri({ threadId, hostId, title: "" });
+      const resolved = localThreadId(href);
+      if (resolved === undefined) return;
+      const targetSessionId = resolved as SessionId;
+      const destination = new URL(window.location.href);
+      destination.searchParams.set("session", targetSessionId);
+      return {
+        href,
+        sessionUrl: destination.href,
+        open: () => {
+          ctx.uiWorkspace.openSession(targetSessionId);
+        },
       };
     },
     resolve: Object.assign(

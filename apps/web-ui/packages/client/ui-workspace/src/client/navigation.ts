@@ -355,6 +355,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   openSession(target: SessionTarget): void {
+    if (
+      typeof target === "string" &&
+      this.workspaces.list.getSnapshot().archivedSessionIds.includes(target)
+    ) {
+      this.notify({ kind: "archivedNotOpenable" });
+      return;
+    }
     const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal]);
     this.opening.set({ state: "idle" });
     this.retryOpen = undefined;
@@ -370,6 +377,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       target,
       navigation,
       () => {
+        if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(target)) {
+          this.notify({ kind: "archivedNotOpenable" });
+          return;
+        }
         this.replaceMain(target, navigation, "reveal");
       },
       () => this.openSession(target),

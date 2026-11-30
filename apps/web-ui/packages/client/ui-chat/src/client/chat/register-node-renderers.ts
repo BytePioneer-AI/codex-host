@@ -1,5 +1,6 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ChatPresentationPolicy } from "../presentation-policy.ts";
 import { NS } from "../locale.ts";
 import { AssistantNodeView } from "./AssistantNodeView.tsx";
@@ -35,7 +36,7 @@ export function registerChatNodeRenderers(
         name: "conversation.chat.node",
         key: "user",
         locale: NS,
-        inject: () => ({ links: ctx.get("chatLinks") }),
+        inject: (sessionId: SessionId) => ({ links: ctx.get("chatLinks"), sessionId }),
       },
       UserMessageNodeView,
     ),
@@ -46,7 +47,7 @@ export function registerChatNodeRenderers(
         name: "conversation.chat.node",
         key: "steering",
         locale: NS,
-        inject: () => ({ links: ctx.get("chatLinks") }),
+        inject: (sessionId: SessionId) => ({ links: ctx.get("chatLinks"), sessionId }),
       },
       UserMessageNodeView,
     ),

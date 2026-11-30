@@ -42,12 +42,27 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.title {
+.title,
+.titleLink {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--dsw-alias-label-primary);
+}
+
+.titleLink {
+  text-decoration: none;
+}
+
+.titleLink:hover {
+  text-decoration: underline;
+}
+
+.titleLink:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 
 .outcome,
@@ -89,7 +104,8 @@
     flex-wrap: wrap;
   }
 
-  .title {
+  .title,
+  .titleLink {
     flex: 1 1 calc(100% - 52px);
   }
 

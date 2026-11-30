@@ -9,15 +9,16 @@ export function isNativeModelCarrierLoadingButton(button: HTMLButtonElement): bo
   )
     return false;
 
-  // Desktop renders the Model label as the span's first text node, followed by optional Thinking.
-  // While the native model configuration is still loading and no model name is known yet, the
-  // span renders as a text-less skeleton placeholder instead.
+  // A loading-state span counts as a skeleton only when it carries no visible
+  // text at all: either its first child is not a text node (icon/nested
+  // markup) with an otherwise empty label, or the text node itself is blank.
+  // A button that renders any non-empty, non-route text is not a skeleton.
   let skeleton = false;
   for (const label of button.children) {
     if (label.localName !== "span") continue;
     const text = label.firstChild;
     if (text?.nodeName !== "#text") {
-      skeleton = true;
+      if (!(label.textContent ?? "").trim()) skeleton = true;
       continue;
     }
     try {

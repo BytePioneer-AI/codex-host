@@ -487,7 +487,7 @@ describe("Renderer Composer DOM behavior", () => {
       readonly attributes = new Map<string, string>();
       children: {
         localName: string;
-        firstChild: { nodeName: string; nodeValue: string };
+        firstChild: { nodeName: string; nodeValue: string } | null;
         textContent: string;
       }[] = [];
       className = "";
@@ -565,8 +565,24 @@ describe("Renderer Composer DOM behavior", () => {
     skeletonLoading.children = [
       {
         localName: "span",
-        firstChild: { nodeName: "span" },
+        firstChild: { nodeName: "span", nodeValue: "" },
         textContent: "",
+      },
+    ];
+    const emptySpanSkeletonLoading = new FakeElement();
+    emptySpanSkeletonLoading.setAttribute(navigation, "reasoning");
+    emptySpanSkeletonLoading.setAttribute("aria-busy", "true");
+    emptySpanSkeletonLoading.disabled = true;
+    emptySpanSkeletonLoading.children = [{ localName: "span", firstChild: null, textContent: "" }];
+    const iconWithTextLoading = new FakeElement();
+    iconWithTextLoading.setAttribute(navigation, "reasoning");
+    iconWithTextLoading.setAttribute("aria-busy", "true");
+    iconWithTextLoading.disabled = true;
+    iconWithTextLoading.children = [
+      {
+        localName: "span",
+        firstChild: { nodeName: "span", nodeValue: "" },
+        textContent: "Model",
       },
     ];
     const nested = new FakeElement();
@@ -673,6 +689,23 @@ describe("Renderer Composer DOM behavior", () => {
     reconcileComposerNativeControls(control, true, true);
     expect(skeletonLoading.hidden).toBe(true);
     expect(skeletonLoading.getAttribute("aria-hidden")).toBe("true");
+
+    live = [emptySpanSkeletonLoading];
+    reconcileComposerNativeControls(control, true, true);
+    expect(emptySpanSkeletonLoading.hidden).toBe(true);
+    expect(emptySpanSkeletonLoading.getAttribute("aria-hidden")).toBe("true");
+
+    live = [];
+    reconcileComposerNativeControls(control, false, false);
+    expect(emptySpanSkeletonLoading.hidden).toBe(false);
+    expect(emptySpanSkeletonLoading.getAttribute("aria-hidden")).toBeNull();
+    expect(control.nativeModelControl).toBeNull();
+
+    live = [iconWithTextLoading];
+    reconcileComposerNativeControls(control, true, true);
+    expect(iconWithTextLoading.hidden).toBe(false);
+    expect(iconWithTextLoading.getAttribute("aria-hidden")).toBeNull();
+    expect(control.nativeModelControl).toBeNull();
     vi.unstubAllGlobals();
   });
 

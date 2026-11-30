@@ -36,13 +36,69 @@ function mcpOverrides(
   return overrides;
 }
 
-type TitleRequestStage = "config/read" | "thread/start" | "turn/start";
+type TitleRequestStage = "config/read" | "model/list" | "thread/start" | "turn/start";
 type TitleFailure =
   | { stage: TitleRequestStage; reason: "rpc_error" | "invalid_transport"; rpcCode: number }
   | { stage: TitleRequestStage; reason: "request_failed" | "invalid_response" }
   | { stage: "config/read"; reason: "unsafe_mcp_name" }
+  | { stage: "model/list"; reason: "no_lightweight_model" }
   | { stage: "timeout"; reason: "timed_out" };
 export type NativeTitleDiagnostic = TitleFailure & { jobId: number; threadId?: string };
+
+interface TitleModelChoice {
+  model: string;
+  effort: string;
+}
+
+const LIGHTWEIGHT_MODEL_TIERS: readonly ((text: string) => boolean)[] = [
+  (text) => text.includes("luna"),
+  (text) => /(?:^|[^a-z0-9])mini(?:[^a-z0-9]|$)/u.test(text),
+];
+const PREFERRED_EFFORTS = ["none", "minimal", "low"] as const;
+
+function pickEffort(candidate: JsonObject): string {
+  const supported = Array.isArray(candidate.supportedReasoningEfforts)
+    ? candidate.supportedReasoningEfforts
+        .map((option) =>
+          object(option) && typeof option.reasoningEffort === "string"
+            ? option.reasoningEffort.trim()
+            : "",
+        )
+        .filter((effort) => effort.length > 0)
+    : [];
+  if (supported.length === 0) return "low";
+  for (const preferred of PREFERRED_EFFORTS) {
+    if (supported.includes(preferred)) return preferred;
+  }
+  return supported[0]!;
+}
+
+function pickTitleModel(
+  modelList: JsonObject,
+): TitleModelChoice | "invalid_response" | "no_lightweight_model" {
+  if (!Array.isArray(modelList.data)) return "invalid_response";
+  const candidates: Array<{ model: string; text: string; hidden: boolean; effort: string }> = [];
+  for (const item of modelList.data) {
+    if (!object(item) || typeof item.model !== "string" || !item.model.trim()) continue;
+    const text = [item.displayName, item.model, item.id]
+      .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+      .join(" ")
+      .toLowerCase();
+    candidates.push({
+      model: item.model.trim(),
+      text,
+      hidden: item.hidden === true,
+      effort: pickEffort(item),
+    });
+  }
+  for (const matches of LIGHTWEIGHT_MODEL_TIERS) {
+    const chosen =
+      candidates.find((entry) => !entry.hidden && matches(entry.text)) ??
+      candidates.find((entry) => matches(entry.text));
+    if (chosen) return { model: chosen.model, effort: chosen.effort };
+  }
+  return "no_lightweight_model";
+}
 
 interface TitleJob {
   id: number;
@@ -155,8 +211,16 @@ export class NativeThreadTitles {
         this.#report(job, { stage: "config/read", reason: mcp });
         return null;
       }
+      const modelList = await this.#request(job, "model/list", {});
+      if (!modelList || !this.#current(job)) return null;
+      const selected = pickTitleModel(modelList);
+      if (typeof selected === "string") {
+        this.#report(job, { stage: "model/list", reason: selected });
+        return null;
+      }
       const started = await this.#request(job, "thread/start", {
         cwd: input.cwd,
+        model: selected.model,
         ephemeral: true,
         threadSource: "thread_title",
         approvalPolicy: "never",
@@ -176,7 +240,7 @@ export class NativeThreadTitles {
           "features.enable_fanout": false,
           "features.shell_snapshot": false,
           web_search: "disabled",
-          model_reasoning_effort: "low",
+          model_reasoning_effort: selected.effort,
         },
       });
       if (!started) return null;
@@ -197,7 +261,7 @@ export class NativeThreadTitles {
           },
         ],
         outputSchema: TITLE_SCHEMA,
-        effort: "low",
+        effort: selected.effort,
       });
       if (!response) return null;
       if (object(response.turn) && typeof response.turn.id === "string")

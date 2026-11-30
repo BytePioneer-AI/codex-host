@@ -18,6 +18,7 @@ import {
   closeFixture,
   createFixture,
   startPiThread,
+  startPiTurn,
   writeRequest,
 } from "./app-server-host-fixture.js";
 
@@ -27,6 +28,10 @@ interface NativeRow {
   createdAt: number;
   updatedAt: number;
   recencyAt: number;
+  model?: string;
+  reasoningEffort?: string;
+  /** Start times of the Thread's Turns, oldest first; set for a running Thread. */
+  turns?: number[];
 }
 
 const row = (id: string, time: number, cwd = "/synthetic"): NativeRow => ({
@@ -59,7 +64,10 @@ function nativePage(rows: NativeRow[], params: JsonObject): JsonObject {
   const data = matches.slice(0, Number(params.limit));
   const last = data.at(-1);
   return {
-    data: data.map((entry) => ({ ...entry, status: { type: "idle" } })),
+    data: data.map(({ turns, ...entry }) => ({
+      ...entry,
+      status: { type: turns ? "active" : "idle" },
+    })),
     nextCursor:
       last && data.length < matches.length
         ? Buffer.from(JSON.stringify(last)).toString("base64url")
@@ -106,6 +114,17 @@ async function fixture(
                 const params = request.params as JsonObject;
                 requests.push(params);
                 result = nativePage(source.rows, params);
+              }
+              if (request.method === "thread/turns/list") {
+                const params = request.params as JsonObject;
+                const turns =
+                  source.rows.find((entry) => entry.id === params.threadId)?.turns ?? [];
+                result = {
+                  data: turns
+                    .map((startedAt, index) => ({ id: `turn-${index}`, startedAt }))
+                    .reverse(),
+                  nextCursor: null,
+                };
               }
               stdout.write(`${JSON.stringify({ id: request.id, result })}\n`);
             }
@@ -188,6 +207,72 @@ async function allPages(registry: DelegationControlRegistry, input: ThreadListIn
 }
 
 describe("delegation Thread list native pagination", () => {
+  it("lists every workspace below --cwd-prefix with Model, Thinking and the running Turn", async () => {
+    const source = {
+      rows: [
+        {
+          ...row("running", 100, "/work/proj"),
+          model: "gpt-6.2-sol",
+          reasoningEffort: "high",
+          turns: [10, 20, 30],
+        },
+        {
+          ...row("worktree", 90, "/work/proj/worktrees/a"),
+          model: "gpt-6.2-astra",
+          reasoningEffort: "xhigh",
+        },
+        row("sibling", 80, "/work/projector"),
+        row("other", 70, "/other"),
+      ],
+    };
+    const f = await fixture([source]);
+    try {
+      const listed = await f.registry.list({
+        cwdPrefix: "/work/proj",
+        limit: 25,
+        sort: "created-desc",
+      });
+      expect(listed.threads).toEqual([
+        expect.objectContaining({
+          threadId: "running",
+          model: "gpt-6.2-sol",
+          thinking: "high",
+          turnCount: 3,
+          turnStartedAt: new Date(30_000).toISOString(),
+        }),
+        expect.objectContaining({
+          threadId: "worktree",
+          model: "gpt-6.2-astra",
+          thinking: "xhigh",
+        }),
+      ]);
+      expect(listed.threads[1]).not.toHaveProperty("turnCount");
+      expect(f.requests.at(-1)?.cwd).toBeNull();
+
+      const host = f.hosts[0];
+      if (!host) throw new Error("Missing Host");
+      const externalId = await startPiThread(host);
+      const before = Date.now();
+      await startPiTurn(host, externalId, 2);
+      const external = await f.registry.list({
+        cwdPrefix: "/synthetic",
+        limit: 25,
+        sort: "created-desc",
+      });
+      expect(external.threads).toEqual([
+        expect.objectContaining({ threadId: externalId, status: "running", turnCount: 1 }),
+      ]);
+      expect(Date.parse(external.threads[0]?.turnStartedAt ?? "")).toBeGreaterThanOrEqual(
+        before - 1_000,
+      );
+      await expect(
+        f.registry.list({ cwdPrefix: "/work", cwd: "/work", limit: 25, sort: "created-desc" }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    } finally {
+      await f.close();
+    }
+  });
+
   it("uses one catalog for shared Remote Control backends, including external Threads", async () => {
     const source = { rows: [row("native100", 100), row("native90", 90), row("native80", 80)] };
     const f = await fixture([source, source], { sharedBackend: true, catalog: true });

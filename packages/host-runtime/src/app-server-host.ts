@@ -298,6 +298,7 @@ import type {
   DelegationStartInput,
   DelegationStartResult,
   DelegationThreadListResult,
+  DelegationThreadStatus,
   DelegationThreadSnapshot,
   DelegationPendingQuestion,
   PersistedDelegationLookup,
@@ -314,6 +315,13 @@ import type {
 } from "./delegation-types.js";
 import { exportDelegationThread, type ThreadExportInput } from "./delegation-thread-export.js";
 import { projectDelegationThreadSnapshot } from "./delegation-snapshot.js";
+import {
+  externalSelectionDetails,
+  externalTurnDetails,
+  officialSelectionDetails,
+  officialTurnDetails,
+  type ThreadListDetails,
+} from "./delegation-thread-list-details.js";
 import { rememberNativeListSeconds } from "./delegation-thread-list-merge.js";
 import { QuestionInteractions } from "./question-interactions.js";
 import type { NativeAsyncQuestions } from "./native-async-questions.js";
@@ -4535,7 +4543,10 @@ export class AppServerHost {
     };
     const decoded = decodeThreadListRequest(request);
     if (!decoded) throw new Error("Delegation thread/list request could not be decoded");
-    const { records, sharedOwners, officialImportTimes } = await this.#localThreadCatalog();
+    const [{ records, sharedOwners, officialImportTimes }, delegations] = await Promise.all([
+      this.#localThreadCatalog(),
+      this.#repository.listDelegations(),
+    ]);
     const result = await aggregateThreadList({
       query: decoded,
       records,
@@ -4550,36 +4561,96 @@ export class AppServerHost {
       requestOfficialPage: async (params) =>
         officialThreadListPageFromResponse(await this.#requestOfficial("thread/list", params)),
     });
-    return {
-      threads: result.data.flatMap((entry) => {
+    const parents = new Map<string, string>(
+      delegations.map((delegation) => [
+        delegation.childHostThreadId,
+        delegation.parentHostThreadId,
+      ]),
+    );
+    const threads = await Promise.all(
+      result.data.flatMap((entry) => {
         if (typeof entry.id !== "string") return [];
-        const record = records.find((candidate) => candidate.hostThreadId === entry.id);
+        const threadId = entry.id;
+        const cwd = typeof entry.cwd === "string" ? entry.cwd : undefined;
+        const record = records.find((candidate) => candidate.hostThreadId === threadId);
+        const harnessId = sharedOwners?.get(threadId) ?? record?.harnessId ?? "codex";
         const status =
           isRecord(entry.status) && entry.status.type === "active" ? "running" : "completed";
+        const parentThreadId =
+          parents.get(threadId) ??
+          (typeof entry.parentThreadId === "string" ? entry.parentThreadId : undefined);
         return [
-          rememberNativeListSeconds(
-            {
-              threadId: entry.id,
-              harnessId: sharedOwners?.get(entry.id) ?? record?.harnessId ?? "codex",
-              deepLink: `codex://threads/${entry.id}`,
-              status,
-              ...(typeof entry.cwd === "string" ? { cwd: entry.cwd } : {}),
-              ...(typeof entry.name === "string"
-                ? { title: entry.name }
-                : typeof entry.preview === "string"
-                  ? { title: entry.preview }
-                  : {}),
-              // The Registry merges several sessions by these, so keep the fields the page sorted by.
-              ...listTimestamp("createdAt", entry.createdAt),
-              ...listTimestamp("updatedAt", entry.updatedAt),
-              ...listTimestamp("recencyAt", entry.recencyAt),
-            },
-            // Seconds a Date cannot hold are left off the row but still order the merge.
-            nativeSeconds(entry),
+          this.#threadListDetails(entry, harnessId, record, status).then((details) =>
+            rememberNativeListSeconds(
+              {
+                threadId,
+                harnessId,
+                deepLink: `codex://threads/${threadId}`,
+                status,
+                ...(cwd !== undefined ? { cwd } : {}),
+                ...(typeof entry.name === "string"
+                  ? { title: entry.name }
+                  : typeof entry.preview === "string"
+                    ? { title: entry.preview }
+                    : {}),
+                // The Registry merges several sessions by these, so keep the fields the page sorted by.
+                ...listTimestamp("createdAt", entry.createdAt),
+                ...listTimestamp("updatedAt", entry.updatedAt),
+                ...listTimestamp("recencyAt", entry.recencyAt),
+                ...(parentThreadId ? { parentThreadId } : {}),
+                ...details,
+              },
+              // Seconds a Date cannot hold are left off the row but still order the merge.
+              nativeSeconds(entry),
+            ),
           ),
         ];
       }),
-      nextCursor: result.nextCursor,
+    );
+    return { threads, nextCursor: result.nextCursor };
+  }
+
+  /** Model and Thinking for a listed Thread, and its Turn count and start while it runs. */
+  async #threadListDetails(
+    entry: JsonObject,
+    harnessId: string,
+    record: StoredThreadSummaryV1 | undefined,
+    status: DelegationThreadStatus,
+  ): Promise<ThreadListDetails> {
+    if (!record && harnessId !== "codex") {
+      // Another Host's shared External Thread: only the selection its row carries is known here.
+      return typeof entry.model === "string"
+        ? externalSelectionDetails(harnessId, entry.model)
+        : {};
+    }
+    if (!record) {
+      const selection = officialSelectionDetails(entry);
+      if (status !== "running") return selection;
+      const turns = await officialTurnDetails((params) =>
+        this.#requestOfficial("thread/turns/list", { threadId: entry.id as string, ...params }),
+      ).catch(() => ({}));
+      return { ...selection, ...turns };
+    }
+    const live = this.#externalRuntime.get(record.hostThreadId);
+    const selection = externalSelectionDetails(
+      record.harnessId,
+      live?.transportModelId ?? record.transportModelId,
+    );
+    if (status !== "running") return selection;
+    const full = await this.#repository.find(record.hostThreadId);
+    if (!full) return selection;
+    const activeTurnId = live?.activeTurnId;
+    const startedAtMs = activeTurnId
+      ? live.projectedTurns.get(activeTurnId)?.projector.startedAtMs
+      : undefined;
+    return {
+      ...selection,
+      ...externalTurnDetails(
+        full,
+        activeTurnId
+          ? { turnId: activeTurnId, ...(startedAtMs !== undefined ? { startedAtMs } : {}) }
+          : undefined,
+      ),
     };
   }
 

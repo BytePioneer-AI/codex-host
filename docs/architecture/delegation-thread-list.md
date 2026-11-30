@@ -2,6 +2,19 @@
 
 `codexhost thread list` 列出当前 Host Runtime 中指定工作区的 native Codex 与外部 Harness Thread，默认使用调用进程的 cwd、`created-desc` 排序和 25 条页大小，最大 100 条。`--parent` 则按委派关系列出子 Thread。把 `nextCursor` 原样传给下一次请求；`null` 表示本次遍历结束。
 
+## 跨工作树与每行的选择、轮次
+
+协调多条线的 Agent 要用一条命令看到各 worktree 下的子 Thread，以及它们实际用的 Model、Thinking、跑了多少轮、当前这一轮跑了多久，才能发现跨目录的孤儿执行者、错派的模型、高轮复用和卡住的 Turn。
+
+- `--cwd-prefix <dir>` 列出工作区是该目录或其下任意目录的 Thread，`/` 即全部。Registry 不带 cwd 读取全部工作区，再按路径包含关系过滤（`/work/proj` 包含 `/work/proj/worktrees/a`，不包含 `/work/projector`）。页内过滤不补足，一页可能少于 `limit` 条甚至为空，仍按 `nextCursor` 继续直到 `null`。在 Registry 一处过滤，单注册、catalog 和多来源归并都不需要改动续读逻辑；在各来源内过滤会让多来源归并在前缀罕见时撞上每来源 256 页的请求界限。它不能与 `--cwd`、`--parent`、`--client`、`--ref`、`--host` 同时使用。
+- 工作区列表（不带 `--parent`、`--client`、`--ref`）的每一行增加：
+  - `parentThreadId`：委派记录中的父 Thread；没有委派记录的 native Codex 子 Thread 用 Codex 自己报告的父 Thread。
+  - `model`、`thinking`：native Codex 取官方 `thread/list` 行的 `model`、`reasoningEffort`；外部 Harness 取 Thread 当前的传输选择（已加载时用内存中的值，否则用 Mapping Store 记录），格式与 `delegate start` 报告的一致。
+- 只有 running 的行再增加 `turnCount`（含正在跑的一轮）和 `turnStartedAt`（正在跑的一轮的开始时间）：
+  - native Codex 用官方 `thread/turns/list`（`itemsView: "notLoaded"`，倒序，每页 100）读出全部 Turn 计数，并取最新一轮的 `startedAt`；不读取 Codex 会话文件。读取失败时这一行不带这两个字段。
+  - 外部 Harness 用 Mapping Store 记录的 Turn 映射与失败 Turn，加上尚未落盘的当前 Turn 计数；开始时间取 Host 投影当前 Turn 时记下的时间，Thread 未加载时不带。
+  - 只给 running 行，是因为 native Codex 的计数要读出整条 Thread 的 Turn 列表；巡查要看的孤儿、高轮复用、错派和卡轮都是在跑的 Thread，开销因此只与在跑的 Thread 数相关。
+
 ## 数据来源与归属
 
 - `--parent` 请求交给拥有该父 Thread 的注册。返回状态以持久化 Delegation 状态为基础，并在读取时叠加 Host 当前运行中的外部 Turn（含停止后重发中的替换）以及共享官方后端的活跃 Turn，避免已终结子 Thread 在后续执行或替换期间仍显示持久化终态。

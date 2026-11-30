@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { performance } from "node:perf_hooks";
 import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
 import {
@@ -29,6 +30,7 @@ import {
   type ThreadAnswerResult,
   type ThreadCancelInput,
   type ThreadCancelResult,
+  type DelegationThreadListItem,
   type ThreadListInput,
   type ThreadReadInput,
   type ThreadSendInput,
@@ -42,6 +44,7 @@ import {
   listSortSeconds,
   mergeThreadListPages,
 } from "./delegation-thread-list-merge.js";
+import { withinCwdPrefix } from "./delegation-thread-list-details.js";
 import { DelegationWatchService, type ClientEventSink } from "./delegation-watch.js";
 import type { DelegationWatchStore } from "./delegation-watch-store.js";
 import { clientOrigin, isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
@@ -885,12 +888,38 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
 
   async list(input: ThreadListInput): Promise<DelegationThreadListResult> {
     const authContext = getCallerAuthContext(input);
-    const { hostId, callerThreadId, client, ref, ...rest } = input;
+    const { hostId, callerThreadId, client, ref, cwdPrefix, ...rest } = input;
     if (client !== undefined && rest.parentThreadId)
       throw new DelegationControlError(
         "INVALID_ARGUMENT",
         "--client and --parent cannot be combined",
       );
+    if (cwdPrefix !== undefined) {
+      if (typeof cwdPrefix !== "string" || !path.isAbsolute(cwdPrefix))
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "--cwd-prefix must be an absolute path",
+        );
+      if (
+        rest.cwd !== undefined ||
+        rest.parentThreadId ||
+        client !== undefined ||
+        ref !== undefined ||
+        hostId !== undefined
+      )
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "--cwd-prefix cannot be combined with --cwd, --parent, --client, --ref or --host",
+        );
+      // Every workspace is listed and filtered here, so a page may hold fewer rows than its limit.
+      const page = await this.#list(rest);
+      return {
+        ...page,
+        threads: await this.#withRefs(
+          page.threads.filter((thread) => withinCwdPrefix(thread.cwd, cwdPrefix)),
+        ),
+      };
+    }
     if (isRemoteHostId(hostId)) {
       const result = await this.#callRemotePeer<DelegationThreadListResult>(
         hostId,
@@ -917,14 +946,15 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     const page = await this.#list(
       client !== undefined ? { ...rest, parentThreadId: clientOrigin(client) } : rest,
     );
-    if (!this.#refs) return page;
+    return { ...page, threads: await this.#withRefs(page.threads) };
+  }
+
+  async #withRefs(threads: DelegationThreadListItem[]): Promise<DelegationThreadListItem[]> {
     const refs = this.#refs;
-    return {
-      ...page,
-      threads: await Promise.all(
-        page.threads.map(async (thread) => withRefs(thread, await refs.get(thread.threadId))),
-      ),
-    };
+    if (!refs) return threads;
+    return Promise.all(
+      threads.map(async (thread) => withRefs(thread, await refs.get(thread.threadId))),
+    );
   }
 
   /** Threads carrying a reference, newest first; each row is read from its owning session. */

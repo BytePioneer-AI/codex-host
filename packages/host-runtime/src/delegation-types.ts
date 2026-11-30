@@ -331,6 +331,8 @@ export interface ThreadListInput {
   callerThreadId?: string;
   hostId?: string;
   cwd?: string;
+  /** Threads whose workspace is this directory or below it, across worktrees. */
+  cwdPrefix?: string;
   parentThreadId?: string;
   /** Threads an external client started without a parent Thread. */
   client?: string;
@@ -360,6 +362,15 @@ export interface DelegationThreadListItem {
   /** Set by native rows; recency-* sorts order by it, falling back to updatedAt. */
   recencyAt?: string;
   refs?: string[];
+  /** Thread that delegated this one: the Delegation parent, else native Codex's own parent. */
+  parentThreadId?: string;
+  /** Workspace listing only: the Thread's current Model and Thinking selection. */
+  model?: string;
+  thinking?: string;
+  /** Workspace listing of a running Thread only: Turns so far, including the running one. */
+  turnCount?: number;
+  /** Workspace listing of a running Thread only: when the running Turn started. */
+  turnStartedAt?: string;
 }
 
 export interface DelegationThreadListResult {

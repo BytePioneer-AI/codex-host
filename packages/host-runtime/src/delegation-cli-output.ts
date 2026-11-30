@@ -263,13 +263,31 @@ export function compactDelegationOutput(
     case "thread list": {
       const result = body as DelegationThreadListResult;
       return {
-        threads: result.threads.map(({ deepLink, harnessId, status, title, cwd }) => ({
-          thread: deepLink,
-          harnessId,
-          status,
-          ...(title ? { title } : {}),
-          ...(cwd ? { cwd } : {}),
-        })),
+        threads: result.threads.map(
+          ({
+            deepLink,
+            harnessId,
+            status,
+            title,
+            cwd,
+            parentThreadId,
+            model,
+            thinking,
+            turnCount,
+            turnStartedAt,
+          }) => ({
+            thread: deepLink,
+            harnessId,
+            status,
+            ...(title ? { title } : {}),
+            ...(cwd ? { cwd } : {}),
+            ...(parentThreadId ? { parent: targetLink(parentThreadId) } : {}),
+            ...(model ? { model } : {}),
+            ...(thinking ? { thinking } : {}),
+            ...(turnCount !== undefined ? { turnCount } : {}),
+            ...(turnStartedAt ? { turnStartedAt } : {}),
+          }),
+        ),
         nextCursor: result.nextCursor,
       };
     }

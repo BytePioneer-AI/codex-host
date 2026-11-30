@@ -40,6 +40,8 @@ export interface DesktopExtensionCardOptions {
   readonly downloads?: number | undefined;
   readonly trustTier?: DesktopExtensionTrustTier | undefined;
   readonly statusState?: DesktopExtensionStatus["state"] | undefined;
+  readonly statusDotOverride?: { readonly tone: "neutral"; readonly label: string } | undefined;
+  readonly stateBadge?: { readonly tone: "neutral"; readonly label: string } | undefined;
   readonly update?:
     | {
         readonly version?: string | undefined;
@@ -100,6 +102,8 @@ export function renderDesktopExtensionCard(options: DesktopExtensionCardOptions)
     downloads,
     trustTier,
     statusState,
+    statusDotOverride,
+    stateBadge,
     update,
     description,
     attention,
@@ -169,6 +173,19 @@ export function renderDesktopExtensionCard(options: DesktopExtensionCardOptions)
     dot.setAttribute("aria-label", copy.states[statusState]);
     dot.title = copy.states[statusState];
     titleGroup.append(dot);
+  } else if (statusDotOverride) {
+    const dot = createEl(document, "span", "settings-extensions-card__status-dot");
+    dot.dataset.tone = statusDotOverride.tone;
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", statusDotOverride.label);
+    dot.title = statusDotOverride.label;
+    titleGroup.append(dot);
+  }
+
+  if (stateBadge) {
+    const badge = createEl(document, "span", "settings-extensions-state-badge", stateBadge.label);
+    badge.dataset.tone = stateBadge.tone;
+    titleGroup.append(badge);
   }
 
   const compatLabel =

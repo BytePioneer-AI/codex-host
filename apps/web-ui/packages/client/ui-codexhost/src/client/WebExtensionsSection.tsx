@@ -43,6 +43,7 @@ import {
   capabilityFilterLabel,
   catalogCapabilities,
   categoryLabelForLocale,
+  findDesktopSlotConflictForExtension,
   formatManagementError,
   hasHostCatalogUpdate,
   hostDescription,
@@ -461,12 +462,16 @@ export function WebExtensionsSection({
   }, [refreshList]);
 
   const runExtensionMutation = useCallback(
-    async (
+    async <T = void,>(
       extensionId: string,
       action: ExtensionPendingAction,
-      operation: () => Promise<{ readonly conflict?: boolean } | void>,
+      operation: () => Promise<T>,
       options?: {
         readonly successText?: string;
+        readonly resolveFeedback?: (
+          refreshed: HostExtensionsListResult | null,
+          outcome: T,
+        ) => Feedback | null;
         readonly onSuccess?: () => void;
         readonly onFailure?: () => void;
       },
@@ -491,15 +496,25 @@ export function WebExtensionsSection({
       try {
         const outcome = await operation();
         if (!mountedRef.current) return true;
-        await refreshList(undefined, { force: true });
+        const refreshed = await refreshList(undefined, { force: true });
         if (!mountedRef.current) return true;
-        if (outcome && outcome.conflict) {
+        if (
+          typeof outcome === "object" &&
+          outcome !== null &&
+          "conflict" in outcome &&
+          outcome.conflict
+        ) {
           publishFeedback({ tone: "warning", text: t("extensions.error.stale") });
           return false;
         }
         options?.onSuccess?.();
-        if (options?.successText) {
-          publishFeedback({ tone: "success", text: options.successText });
+        const resolvedFeedback = options?.resolveFeedback
+          ? options.resolveFeedback(refreshed, outcome)
+          : options?.successText
+            ? { tone: "success" as const, text: options.successText }
+            : null;
+        if (resolvedFeedback) {
+          publishFeedback(resolvedFeedback);
         }
         return true;
       } catch (cause: unknown) {
@@ -529,19 +544,25 @@ export function WebExtensionsSection({
 
   const runManualInstall = useCallback(
     async (
-      operation: () => Promise<void>,
-      options: { readonly successText: string; readonly onSuccess?: () => void },
+      operation: () => Promise<HostExtensionInstallation & { readonly replaced: boolean }>,
+      options: {
+        readonly resolveFeedback: (
+          installed: HostExtensionInstallation & { readonly replaced: boolean },
+          refreshed: HostExtensionsListResult | null,
+        ) => Feedback;
+        readonly onSuccess?: () => void;
+      },
     ): Promise<boolean> => {
       if (recoveringRef.current || manualInstallingRef.current) return false;
       manualInstallingRef.current = true;
       setManualInstalling(true);
       setInstallError(null);
       try {
-        await operation();
+        const installed = await operation();
         if (!mountedRef.current) return true;
-        await refreshList(undefined, { force: true });
+        const refreshed = await refreshList(undefined, { force: true });
         if (!mountedRef.current) return true;
-        setFeedback({ tone: "success", text: options.successText });
+        setFeedback(options.resolveFeedback(installed, refreshed));
         options.onSuccess?.();
         return true;
       } catch (cause: unknown) {
@@ -753,21 +774,57 @@ export function WebExtensionsSection({
     );
   };
 
+  const buildInstallFeedback = (
+    installed: HostExtensionInstallation & { readonly replaced: boolean },
+    refreshed: HostExtensionsListResult | null,
+    fallbackName: string,
+  ): Feedback => {
+    const item = refreshed?.extensions.find((entry) => entry.id === installed.id);
+    const name = item
+      ? hostDisplayName(item, contentLocale, catalogById.get(item.id))
+      : resolveLocalizedExtensionText(installed.manifest.name, contentLocale) || fallbackName;
+    if (item && !item.enabled) {
+      const conflictId = refreshed
+        ? findDesktopSlotConflictForExtension(item, refreshed)
+        : undefined;
+      if (conflictId) {
+        const otherItem = refreshed?.extensions.find((entry) => entry.id === conflictId);
+        const other = otherItem
+          ? hostDisplayName(otherItem, contentLocale, catalogById.get(conflictId))
+          : conflictId;
+        return { tone: "warning", text: t("extensions.installedSlotConflict", { name, other }) };
+      }
+      return { tone: "warning", text: t("extensions.installedDisabled", { name }) };
+    }
+    if (installed.replaced) {
+      return {
+        tone: "success",
+        text: t("extensions.updatedSuccess", {
+          name,
+          version: installed.manifest.version.replace(/^v/u, ""),
+        }),
+      };
+    }
+    return { tone: "success", text: t("extensions.installedSuccess", { name }) };
+  };
+
   const handleInstallMarket = (entry: HostExtensionCatalogEntry) => {
     const name = resolveLocalizedExtensionText(entry.name, contentLocale);
     void runExtensionMutation(
       entry.id,
       "install",
       async () => {
-        await hostExtensionsApi.install({
+        const installed = await hostExtensionsApi.install({
           source: {
             type: "catalog",
             id: entry.id,
           },
         });
+        return { installed };
       },
       {
-        successText: t("extensions.installedSuccess", { name }),
+        resolveFeedback: (refreshed, outcome) =>
+          buildInstallFeedback(outcome.installed, refreshed, name),
       },
     );
   };
@@ -865,41 +922,33 @@ export function WebExtensionsSection({
 
   const handleManualInstall = (request: InstallWebExtensionRequest): Promise<boolean> => {
     if (request.kind === "zip") {
-      return runManualInstall(
-        async () => {
-          await hostExtensionsApi.uploadZip(request.file);
+      return runManualInstall(() => hostExtensionsApi.uploadZip(request.file), {
+        resolveFeedback: (installed, refreshed) =>
+          buildInstallFeedback(installed, refreshed, request.file.name),
+        onSuccess: () => {
+          setInstallOpen(false);
+          setActiveView("installed");
         },
-        {
-          successText: t("extensions.installedSuccess", { name: request.file.name }),
-          onSuccess: () => {
-            setInstallOpen(false);
-            setActiveView("installed");
-          },
-        },
-      );
+      });
     }
     if (request.kind === "github") {
-      return runManualInstall(
-        async () => {
-          await hostExtensionsApi.install({ source: request.source });
+      return runManualInstall(() => hostExtensionsApi.install({ source: request.source }), {
+        resolveFeedback: (installed, refreshed) =>
+          buildInstallFeedback(installed, refreshed, request.source.repository),
+        onSuccess: () => {
+          setInstallOpen(false);
+          setActiveView("installed");
         },
-        {
-          successText: t("extensions.installedSuccess", { name: request.source.repository }),
-          onSuccess: () => {
-            setInstallOpen(false);
-            setActiveView("installed");
-          },
-        },
-      );
+      });
     }
     return runManualInstall(
-      async () => {
-        await hostExtensionsApi.install({
+      () =>
+        hostExtensionsApi.install({
           source: { type: "localDir", localDir: request.localDir },
-        });
-      },
+        }),
       {
-        successText: t("extensions.installedSuccess", { name: request.localDir }),
+        resolveFeedback: (installed, refreshed) =>
+          buildInstallFeedback(installed, refreshed, request.localDir),
         onSuccess: () => {
           setInstallOpen(false);
           setActiveView("installed");
@@ -946,45 +995,77 @@ export function WebExtensionsSection({
     const isUpdating = entryAction === "update";
     const controlsDisabled = isEntryBusy || recovering || !canMutate;
     const desktopOnly = entry.targets.includes("desktop") && !entry.targets.includes("web");
+    const installState = !installed
+      ? "available"
+      : updateAvailable && validInstalled
+        ? "update"
+        : installed.enabled
+          ? "installed"
+          : "installed-disabled";
 
-    const actionButton = !installed ? (
-      <button
-        type="button"
-        className={css.quietInstallButton}
-        disabled={controlsDisabled}
-        aria-busy={isInstalling}
-        onClick={() => handleInstallMarket(entry)}
-      >
-        {t(isInstalling ? "extensions.installing" : "extensions.install")}
-      </button>
-    ) : updateAvailable && validInstalled ? (
-      <button
-        type="button"
-        className={css.updateButton}
-        disabled={controlsDisabled}
-        aria-busy={isUpdating}
-        title={t("extensions.updateToVersion", { version: entry.version.replace(/^v/u, "") })}
-        onClick={() => handleUpdate(validInstalled, entry)}
-      >
-        {!isUpdating && <UpdateArrowIcon />}
-        <span>{t(isUpdating ? "extensions.updating" : "extensions.update")}</span>
-      </button>
-    ) : (
-      <button
-        type="button"
-        className={layout === "featured" ? css.featuredInstalledButton : css.installedButton}
-        disabled={isEntryBusy || recovering}
-        title={t("extensions.installedBadge")}
-        aria-label={t("extensions.installedBadge")}
-        onClick={() => {
-          setModalFeedback(null);
-          setSelectedRef({ kind: "market", id: entry.id });
-        }}
-      >
-        <InstalledCheckIcon />
-        {layout !== "featured" && <span>{t("extensions.installedBadge")}</span>}
-      </button>
-    );
+    const actionButton =
+      installState === "available" ? (
+        <button
+          type="button"
+          className={css.quietInstallButton}
+          data-action="install"
+          disabled={controlsDisabled}
+          aria-busy={isInstalling}
+          onClick={() => handleInstallMarket(entry)}
+        >
+          {t(isInstalling ? "extensions.installing" : "extensions.install")}
+        </button>
+      ) : installState === "update" && validInstalled ? (
+        <button
+          type="button"
+          className={css.updateButton}
+          data-action="update"
+          disabled={controlsDisabled}
+          aria-busy={isUpdating}
+          title={t("extensions.updateToVersion", { version: entry.version.replace(/^v/u, "") })}
+          onClick={() => handleUpdate(validInstalled, entry)}
+        >
+          {!isUpdating && <UpdateArrowIcon />}
+          <span>{t(isUpdating ? "extensions.updating" : "extensions.update")}</span>
+        </button>
+      ) : installState === "installed-disabled" ? (
+        <button
+          type="button"
+          className={css.installedDisabledButton}
+          data-action="installed-disabled"
+          disabled={isEntryBusy || recovering}
+          title={t("extensions.installedDisabledBadge")}
+          aria-label={t("extensions.installedDisabledBadge")}
+          onClick={() => {
+            setModalFeedback(null);
+            setSelectedRef({ kind: "market", id: entry.id });
+          }}
+        >
+          <span className={css.installedOffDot} aria-hidden="true" />
+          <span>{t("extensions.installedDisabledBadge")}</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          className={layout === "featured" ? css.featuredInstalledButton : css.installedButton}
+          data-action="installed"
+          disabled={isEntryBusy || recovering}
+          title={t("extensions.installedBadge")}
+          aria-label={t("extensions.installedBadge")}
+          onClick={() => {
+            setModalFeedback(null);
+            setSelectedRef({ kind: "market", id: entry.id });
+          }}
+        >
+          <InstalledCheckIcon />
+          {layout !== "featured" && <span>{t("extensions.installedBadge")}</span>}
+        </button>
+      );
+
+    const marketStatusDot =
+      installState === "update" && installed && !installed.enabled
+        ? { tone: "neutral" as const, label: t("extensions.installedDisabledBadge") }
+        : undefined;
 
     return (
       <WebExtensionCard
@@ -993,6 +1074,7 @@ export function WebExtensionsSection({
         extensionId={entry.id}
         cardKind="market"
         layout={layout}
+        installState={installState}
         displayName={displayName}
         description={description}
         iconUrl={resolveHostIconUrl(installed, entry)}
@@ -1003,6 +1085,7 @@ export function WebExtensionsSection({
         downloads={entry.downloads}
         trustTier={entry.trustTier}
         categories={entry.categories}
+        statusDot={marketStatusDot}
         update={
           updateAvailable && validInstalled
             ? {
@@ -1071,6 +1154,10 @@ export function WebExtensionsSection({
             : undefined;
 
     const canOpenPage = Boolean(validItem && validItem.enabled && validItem.manifest.page);
+    const stateBadge =
+      item.state === "valid" && !item.enabled && !statusDot
+        ? { tone: "neutral" as const, label: t("extensions.disabled") }
+        : undefined;
 
     return (
       <WebExtensionCard
@@ -1091,6 +1178,7 @@ export function WebExtensionsSection({
           desktopOnly ? t("extensions.platform.desktopOnlyShort") : undefined
         }
         statusDot={statusDot}
+        stateBadge={stateBadge}
         update={
           validItem && catalogEntry && hasHostCatalogUpdate(validItem, catalogEntry)
             ? {

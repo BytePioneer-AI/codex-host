@@ -3,6 +3,7 @@ import {
   hostExtensionCapabilities,
   hostExtensionGitHubSourceSchema,
   hostExtensionTargets,
+  resolveDesktopExtensionSlots,
   resolveLocalizedExtensionText,
   type DesktopExtensionCategory,
   type DesktopExtensionSlot,
@@ -13,6 +14,7 @@ import {
   type HostExtensionInstallSource,
   type HostExtensionListItem,
   type HostExtensionTarget,
+  type HostExtensionsListResult,
 } from "@codexhost/shared-contracts";
 import {
   desktopExtensionsChinese,
@@ -560,6 +562,24 @@ export function overlappingSlots(
   if (!otherSlots || otherSlots.length === 0) return targetSlots;
   const shared = targetSlots.filter((slot) => otherSlots.includes(slot));
   return shared.length > 0 ? shared : targetSlots;
+}
+
+export function findDesktopSlotConflictForExtension(
+  item: HostExtensionListItem,
+  list: HostExtensionsListResult,
+): string | undefined {
+  if (item.state !== "valid") return undefined;
+  if (item.desktopConflictWith) return item.desktopConflictWith;
+  if (!item.manifest.desktop || !item.manifest.slots?.length) return undefined;
+  return resolveDesktopExtensionSlots(
+    [...list.configuration.enabled.filter((id) => id !== item.id), item.id],
+    list.extensions
+      .filter(
+        (entry): entry is HostExtensionValidItem =>
+          entry.state === "valid" && Boolean(entry.manifest.desktop),
+      )
+      .map(({ id, manifest }) => ({ id, slots: manifest.slots ?? [] })),
+  ).conflicts.get(item.id);
 }
 
 export function isToggleBlocked(item: HostExtensionListItem): boolean {

@@ -4,6 +4,7 @@ import {
   hostExtensionCapabilities,
   hostExtensionGitHubSourceSchema,
   hostExtensionTargets,
+  resolveDesktopExtensionSlots,
   resolveLocalizedExtensionText,
   type DesktopExtensionCategory,
   type DesktopExtensionSettingField,
@@ -14,6 +15,7 @@ import {
   type HostExtensionListItem,
   type HostExtensionManifestV2,
   type HostExtensionTarget,
+  type HostExtensionsListResult,
   type JsonObject,
   type JsonValue,
 } from "@codexhost/shared-contracts";
@@ -348,6 +350,24 @@ export function needsAttention(item: HostExtensionListItem): boolean {
   return (
     item.state !== "valid" || item.backendState === "failed" || Boolean(item.desktopConflictWith)
   );
+}
+
+export function findDesktopSlotConflictForExtension(
+  item: HostExtensionListItem,
+  list: HostExtensionsListResult,
+): string | undefined {
+  if (item.state !== "valid") return undefined;
+  if (item.desktopConflictWith) return item.desktopConflictWith;
+  if (!item.manifest.desktop || !item.manifest.slots?.length) return undefined;
+  return resolveDesktopExtensionSlots(
+    [...list.configuration.enabled.filter((id) => id !== item.id), item.id],
+    list.extensions
+      .filter(
+        (entry): entry is HostExtensionValidItem =>
+          entry.state === "valid" && Boolean(entry.manifest.desktop),
+      )
+      .map(({ id, manifest }) => ({ id, slots: manifest.slots ?? [] })),
+  ).conflicts.get(item.id);
 }
 
 export function categoryLabelForLocale(

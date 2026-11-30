@@ -1067,4 +1067,335 @@ describe("Unified Host extensions marketplace and 3-source import modal", () => 
 
     mounted.dispose();
   });
+
+  it("distinguishes installed-enabled from installed-disabled cards in Featured and Row layouts and reports accurate install feedback", async () => {
+    const featuredEnabled: HostExtensionCatalogEntry = {
+      ...CATALOG_TREE,
+      id: "ext-featured-on",
+      version: "1.0.0",
+      featured: true,
+      featuredOrder: 1,
+      name: { en: "Featured On", "zh-CN": "精选已启用" },
+    };
+    const featuredDisabled: HostExtensionCatalogEntry = {
+      ...CATALOG_THEME,
+      id: "ext-featured-off",
+      version: "1.0.0",
+      featured: true,
+      featuredOrder: 2,
+      name: { en: "Featured Off", "zh-CN": "精选未启用" },
+    };
+    const communityDisabled: HostExtensionCatalogEntry = {
+      ...CATALOG_THEME,
+      id: "ext-community-off",
+      version: "1.0.0",
+      featured: false,
+      name: { en: "Community Off", "zh-CN": "社区未启用" },
+    };
+    const slotRival: HostExtensionCatalogEntry = {
+      ...CATALOG_TREE,
+      id: "ext-slot-rival",
+      version: "1.0.0",
+      featured: false,
+      name: { en: "Slot Rival", "zh-CN": "槽位冲突插件" },
+    };
+    const autoEnabledExt: HostExtensionCatalogEntry = {
+      ...CATALOG_THEME,
+      id: "ext-auto-on",
+      version: "1.0.0",
+      featured: false,
+      name: { en: "Auto Enabled", "zh-CN": "自动启用插件" },
+    };
+    const brokenBackendExt: HostExtensionCatalogEntry = {
+      ...CATALOG_THEME,
+      id: "ext-broken-backend",
+      version: "1.0.0",
+      featured: false,
+      name: { en: "Broken Backend", "zh-CN": "后台异常插件" },
+    };
+
+    let installedList: HostExtensionsListResult = {
+      revision: 1,
+      configuration: { revision: 1, enabled: ["ext-featured-on"] },
+      diagnostics: [],
+      extensions: [
+        {
+          state: "valid",
+          id: "ext-featured-on",
+          activationId: "act-on",
+          digest: HASH_A,
+          installedAt: "2026-07-01T00:00:00.000Z",
+          enabled: true,
+          manifest: {
+            manifestVersion: 2,
+            id: "ext-featured-on",
+            name: featuredEnabled.name,
+            version: "1.0.0",
+            description: featuredEnabled.description,
+            desktop: { apiVersion: 1, script: "desktop.js" },
+            slots: ["sidebar.thread-layout"],
+          },
+        },
+        {
+          state: "valid",
+          id: "ext-featured-off",
+          activationId: "act-off-1",
+          digest: HASH_B,
+          installedAt: "2026-07-01T00:00:00.000Z",
+          enabled: false,
+          manifest: {
+            manifestVersion: 2,
+            id: "ext-featured-off",
+            name: featuredDisabled.name,
+            version: "1.0.0",
+            description: featuredDisabled.description,
+            web: { apiVersion: 1, entry: "web.mjs" },
+          },
+        },
+        {
+          state: "valid",
+          id: "ext-community-off",
+          activationId: "act-off-2",
+          digest: HASH_C,
+          installedAt: "2026-07-01T00:00:00.000Z",
+          enabled: false,
+          manifest: {
+            manifestVersion: 2,
+            id: "ext-community-off",
+            name: communityDisabled.name,
+            version: "1.0.0",
+            description: communityDisabled.description,
+            web: { apiVersion: 1, entry: "web.mjs" },
+          },
+        },
+      ],
+    };
+
+    const installHostExtension = vi.fn(
+      async ({ source }: { source: { type: string; id?: string } }) => {
+        const id = source.id ?? "unknown";
+        if (id === "ext-auto-on") {
+          installedList = {
+            ...installedList,
+            revision: installedList.revision + 1,
+            configuration: {
+              revision: installedList.configuration.revision + 1,
+              enabled: [...installedList.configuration.enabled, id],
+            },
+            extensions: [
+              ...installedList.extensions,
+              {
+                state: "valid",
+                id,
+                activationId: "act-auto",
+                digest: HASH_C,
+                installedAt: "2026-07-02T00:00:00.000Z",
+                enabled: true,
+                manifest: {
+                  manifestVersion: 2,
+                  id,
+                  name: autoEnabledExt.name,
+                  version: "1.0.0",
+                  description: autoEnabledExt.description,
+                  web: { apiVersion: 1, entry: "web.mjs" },
+                },
+              },
+            ],
+          };
+          return {
+            id,
+            activationId: "act-auto",
+            digest: HASH_C,
+            installedAt: "2026-07-02T00:00:00.000Z",
+            manifest: {
+              manifestVersion: 2 as const,
+              id,
+              name: autoEnabledExt.name,
+              version: "1.0.0",
+              description: autoEnabledExt.description,
+              web: { apiVersion: 1 as const, entry: "web.mjs" },
+            },
+            replaced: false,
+          };
+        }
+        if (id === "ext-slot-rival") {
+          installedList = {
+            ...installedList,
+            revision: installedList.revision + 1,
+            extensions: [
+              ...installedList.extensions,
+              {
+                state: "valid",
+                id,
+                activationId: "act-rival",
+                digest: HASH_B,
+                installedAt: "2026-07-02T00:00:00.000Z",
+                enabled: false,
+                manifest: {
+                  manifestVersion: 2,
+                  id,
+                  name: slotRival.name,
+                  version: "1.0.0",
+                  description: slotRival.description,
+                  desktop: { apiVersion: 1, script: "desktop.js" },
+                  slots: ["sidebar.thread-layout"],
+                },
+              },
+            ],
+          };
+          return {
+            id,
+            activationId: "act-rival",
+            digest: HASH_B,
+            installedAt: "2026-07-02T00:00:00.000Z",
+            manifest: {
+              manifestVersion: 2 as const,
+              id,
+              name: slotRival.name,
+              version: "1.0.0",
+              description: slotRival.description,
+              desktop: { apiVersion: 1 as const, script: "desktop.js" },
+              slots: ["sidebar.thread-layout" as const],
+            },
+            replaced: false,
+          };
+        }
+        installedList = {
+          ...installedList,
+          revision: installedList.revision + 1,
+          extensions: [
+            ...installedList.extensions,
+            {
+              state: "valid",
+              id,
+              activationId: "act-broken",
+              digest: HASH_C,
+              installedAt: "2026-07-02T00:00:00.000Z",
+              enabled: false,
+              backendState: "inactive",
+              manifest: {
+                manifestVersion: 2,
+                id,
+                name: brokenBackendExt.name,
+                version: "1.0.0",
+                description: brokenBackendExt.description,
+                web: { apiVersion: 1, entry: "web.mjs" },
+                backend: { apiVersion: 1, entry: "worker.mjs" },
+              },
+            },
+          ],
+        };
+        return {
+          id,
+          activationId: "act-broken",
+          digest: HASH_C,
+          installedAt: "2026-07-02T00:00:00.000Z",
+          manifest: {
+            manifestVersion: 2 as const,
+            id,
+            name: brokenBackendExt.name,
+            version: "1.0.0",
+            description: brokenBackendExt.description,
+            web: { apiVersion: 1 as const, entry: "web.mjs" },
+            backend: { apiVersion: 1 as const, entry: "worker.mjs" },
+          },
+          replaced: false,
+        };
+      },
+    );
+
+    const mounted = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => installedList),
+      listHostExtensionCatalog: vi.fn(async () =>
+        sampleCatalog({
+          extensions: [
+            featuredEnabled,
+            featuredDisabled,
+            communityDisabled,
+            slotRival,
+            autoEnabledExt,
+            brokenBackendExt,
+          ],
+        }),
+      ),
+      installHostExtension,
+    }));
+
+    await vi.waitFor(() => expect(textOf(mounted.content)).toContain("精选未启用"));
+
+    const findCard = (id: string) =>
+      must(
+        descendants(mounted.content).find(
+          (el) => el.tagName === "article" && el.dataset.extensionId === id,
+        ),
+      );
+    const findBanner = () =>
+      must(
+        descendants(mounted.content).find((el) =>
+          el.className.includes("settings-extensions__banner"),
+        ),
+      );
+
+    // Featured enabled vs Featured disabled vs Row disabled.
+    const onCard = findCard("ext-featured-on");
+    expect(onCard.dataset.installState).toBe("installed");
+    const onBtn = must(
+      descendants(onCard).find(
+        (el) => el.tagName === "button" && el.dataset.action === "installed",
+      ),
+    );
+    expect(onBtn.getAttribute("aria-label")).toBe("已安装");
+
+    const featuredOffCard = findCard("ext-featured-off");
+    expect(featuredOffCard.dataset.installState).toBe("installed-disabled");
+    const featuredOffBtn = must(
+      descendants(featuredOffCard).find(
+        (el) => el.tagName === "button" && el.dataset.action === "installed-disabled",
+      ),
+    );
+    expect(textOf(featuredOffBtn)).toContain("已安装 · 未启用");
+    expect(featuredOffBtn.getAttribute("aria-label")).toBe("已安装 · 未启用");
+
+    const rowOffCard = findCard("ext-community-off");
+    expect(rowOffCard.dataset.installState).toBe("installed-disabled");
+    const rowOffBtn = must(
+      descendants(rowOffCard).find(
+        (el) => el.tagName === "button" && el.dataset.action === "installed-disabled",
+      ),
+    );
+    expect(textOf(rowOffBtn)).toContain("已安装 · 未启用");
+
+    // 1) Auto-enabled install -> success banner "已安装并启用".
+    must(
+      descendants(findCard("ext-auto-on")).find(
+        (el) => el.tagName === "button" && el.dataset.action === "install",
+      ),
+    ).dispatchBubbling("click");
+    await vi.waitFor(() => expect(textOf(findBanner())).toContain("已安装并启用“自动启用插件”"));
+    expect(findBanner().dataset.tone).toBe("success");
+    expect(findCard("ext-auto-on").dataset.installState).toBe("installed");
+
+    // 2) Desktop slot conflict -> warning banner naming conflicting extension, card shows installed-disabled.
+    must(
+      descendants(findCard("ext-slot-rival")).find(
+        (el) => el.tagName === "button" && el.dataset.action === "install",
+      ),
+    ).dispatchBubbling("click");
+    await vi.waitFor(() => expect(textOf(findBanner())).toContain("槽位冲突"));
+    expect(findBanner().dataset.tone).toBe("warning");
+    expect(textOf(findBanner())).toContain("精选已启用");
+    expect(findCard("ext-slot-rival").dataset.installState).toBe("installed-disabled");
+
+    // 3) Fallback disabled (e.g. broken backend rollback) -> warning banner explaining currently disabled.
+    must(
+      descendants(findCard("ext-broken-backend")).find(
+        (el) => el.tagName === "button" && el.dataset.action === "install",
+      ),
+    ).dispatchBubbling("click");
+    await vi.waitFor(() => expect(textOf(findBanner())).toContain("当前未启用"));
+    expect(findBanner().dataset.tone).toBe("warning");
+    expect(findCard("ext-broken-backend").dataset.installState).toBe("installed-disabled");
+
+    mounted.dispose();
+  });
 });

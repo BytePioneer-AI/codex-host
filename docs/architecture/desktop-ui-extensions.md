@@ -30,8 +30,8 @@ $CODEXHOST_DATA_DIR/                       # 默认 ~/.codexhost/
       ...                                  # 后端自由写入的扩展数据目录（ctx.dataDir）
 ```
 
-- `host-extensions/` 独立于 Harness 插件目录，发现和安装不执行任何扩展代码；必须显式启用才会激活。
-- 安装、更新与卸载都在代次目录上原子完成；更新生成新的 `activationId` 与 `digest`，保留已有启用状态与 `host-extension-data/<id>/` 中的独立设置和数据。
+- `host-extensions/` 独立于 Harness 插件目录，发现阶段不执行任何扩展代码。通过 `codexhost/extensions/install` 首次安装扩展后，共享 Host 会在无 Desktop 槽位冲突且可选 `backend` 正常启动的前提下自动写入 `enabled.json` 并激活；若存在 Desktop 槽位冲突或 `backend` 启动失败，则保留为已安装未启用状态并记录诊断。
+- 安装、更新与卸载都在代次目录上原子完成；覆盖重装与更新生成新的 `activationId` 与 `digest`，保留已有启停状态与 `host-extension-data/<id>/` 中的独立设置和数据。
 - 路径穿越、`..`、符号链接越界和 POSIX 组/他用户可写权限均会被发现和安装校验拒绝。
 - **Codex Desktop 默认目录扩展一次性种子安装**：本机 Codex Desktop 首次连接或启动 Host 时，Host 在后台非阻塞地下载并校验经审核锁定的发布包（固定版本号与 SHA-256，当前为 `sidebar-thread-tree` `0.1.5`；安装来源仍记录为 `source: { type: "catalog", id }` 以便用户后续主动在市场中手动升级），安装并启用后发布变更通知供运行中的 Desktop 窗口即时热注入，并把已处理 ID 记录在 `$CODEXHOST_DATA_DIR/host-extensions/.default-extensions.json`。该流程遵循以下约束：
   - 仅在已记录标记前执行一次；用户手动禁用、卸载、恢复（`disableAll`）或磁盘已存在同名安装时，记录为已处理且不覆写、不强启。
@@ -210,7 +210,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
   - `GET` / `HEAD /api/extensions/catalog-icon?id=<id>`：向 Host 请求已校验并缓存的市场图标字节，返回私有缓存头、`X-Content-Type-Options: nosniff` 与 `Cross-Origin-Resource-Policy: same-origin`；
   - `GET` / `HEAD /api/extensions/assets/:id/:activationId/:digest/*`：向 Host 请求资产并返回 `Cache-Control: private, max-age=31536000, immutable`、`X-Content-Type-Options: nosniff`、`Cross-Origin-Resource-Policy: same-origin`；对缺失、代次不匹配及 `backend.entry` 统一返回 `404`。
 - **Console 转发（`packages/console-server`）**：`/api/extensions/*` 写操作转发至共享 Host RPC，共享 Host 未运行时返回 `503`；只读列表与市场查询在离线时支持直接读取磁盘/拉取目录。
-- **双端统一 UI**：Desktop「设置 → 插件」和 Web「插件」工作区内的插件中心提供一致的导航与布局。顶部标题右侧保留「制作插件」与「导入插件」，下方单行吸顶导航按「全部 / 已安装 (N) / 分类」排列，右侧收纳搜索、能力与内容语言「筛选」浮层及「更多（刷新/复制目录/紧急恢复）」菜单。默认市场首页展示 3 列「精选推荐」卡片（优先目录显式 `featured: true` 按 `featuredOrder` 排序，未标记时按官方、下载量、图标、跨平台、Star 与 ID 稳定兜底前 3）与 2 列无框「社区扩展」列表；「已安装」页采用 2 列无框列表并保留启停开关、更新按钮、打开页面入口与异常提示。市场图标在 Web 走 `/api/extensions/catalog-icon` 代理，在 Desktop 走 `codexhost/extensions/catalogIcon` RPC 内存缓存，已安装扩展优先复用本地 `iconDataUrl`。卡片仅在跨端不适用时提示「仅桌面端 / 仅 Web 端」，完整平台与能力徽章、截图画廊及 `settingsSchema` 设置表单在插件详情弹窗中展示。Desktop 侧栏也支持旧版 `api.settings.registerPage` 自定义页；同一扩展声明了 `page` 时优先展示独立页面。
+- **双端统一 UI**：Desktop「设置 → 插件」和 Web「插件」工作区内的插件中心提供一致的导航与布局。顶部标题右侧保留「制作插件」与「导入插件」，下方单行吸顶导航按「全部 / 已安装 (N) / 分类」排列，右侧收纳搜索、能力与内容语言「筛选」浮层及「更多（刷新/复制目录/紧急恢复）」菜单。默认市场首页展示 3 列「精选推荐」卡片（优先目录显式 `featured: true` 按 `featuredOrder` 排序，未标记时按官方、下载量、图标、跨平台、Star 与 ID 稳定兜底前 3）与 2 列无框「社区扩展」列表，卡片区分未安装、已安装（已启用）、已安装未启用与可更新状态；「已安装」页采用 2 列无框列表并保留启停开关、未启用标签、更新按钮、打开页面入口与异常提示。市场图标在 Web 走 `/api/extensions/catalog-icon` 代理，在 Desktop 走 `codexhost/extensions/catalogIcon` RPC 内存缓存，已安装扩展优先复用本地 `iconDataUrl`。卡片仅在跨端不适用时提示「仅桌面端 / 仅 Web 端」，完整平台与能力徽章、截图画廊及 `settingsSchema` 设置表单在插件详情弹窗中展示。Desktop 侧栏也支持旧版 `api.settings.registerPage` 自定义页；同一扩展声明了 `page` 时优先展示独立页面。
 
 ## 作者与打包指南
 
@@ -222,4 +222,4 @@ npx tsc -b packages/harness-plugin-files
 node tools/build-desktop-extension.mjs "$EXTENSION_SOURCE_DIR" "<输出目录>"
 ```
 
-含 `page`、`widget`、`web` 或 `backend` 的统一扩展直接将 `manifest.json` 与构建后的 `.mjs`/`.css`/静态资源打入 `.zip`（或在开发期通过本机目录 `localDir` 安装），在 Desktop 或 Web 的「插件」中心导入并启用即可跨端生效。
+含 `page`、`widget`、`web` 或 `backend` 的统一扩展直接将 `manifest.json` 与构建后的 `.mjs`/`.css`/静态资源打入 `.zip`（或在开发期通过本机目录 `localDir` 安装），在 Desktop 或 Web 的「插件」中心导入安装后即自动跨端启用（存在槽位冲突或后台启动失败时保留为未启用状态）。

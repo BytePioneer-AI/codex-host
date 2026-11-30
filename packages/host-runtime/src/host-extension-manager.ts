@@ -296,10 +296,41 @@ export class HostExtensionManager {
         const installed = await this.#run(async () => {
           const committed = await staged.commit({ expectedDigest: null });
           this.#userTouchedIds.add(committed.id);
-          // An enabled ID can survive a damaged/missing install; honor the selection.
           try {
-            if ((await readHostExtensionConfiguration(this.dataDir)).enabled.includes(committed.id))
+            const alreadyEnabled = (
+              await readHostExtensionConfiguration(this.dataDir)
+            ).enabled.includes(committed.id);
+            if (committed.replaced) {
+              // Overwrite reinstall preserves the user's enabled/disabled choice.
+              await this.#stop(committed.id);
+              if (alreadyEnabled) await this.#startBackend(committed);
+            } else if (alreadyEnabled) {
+              // An enabled ID can survive a damaged/missing install; honor the selection.
+              await this.#stop(committed.id);
               await this.#startBackend(committed);
+            } else {
+              const conflictWith = await this.#findDesktopSlotConflict(committed);
+              if (conflictWith !== undefined) {
+                this.diagnose(
+                  `Host extension ${committed.id} was installed without enabling due to Desktop slot conflict with ${conflictWith}`,
+                );
+              } else {
+                await updateHostExtensionConfiguration(this.dataDir, {
+                  action: "enable",
+                  id: committed.id,
+                });
+                if (!(await this.#startBackend(committed))) {
+                  this.diagnose(
+                    `Host extension ${committed.id} backend failed to start after install; reverting to disabled`,
+                  );
+                  await this.#stop(committed.id);
+                  await updateHostExtensionConfiguration(this.dataDir, {
+                    action: "disable",
+                    id: committed.id,
+                  });
+                }
+              }
+            }
           } finally {
             this.#publish();
           }
@@ -560,22 +591,7 @@ export class HostExtensionManager {
             }
             throw error;
           }
-          const { configuration, installations } = await discoverHostExtensions(this.dataDir);
-          const conflictWith =
-            committed.manifest.desktop && committed.manifest.slots?.length
-              ? resolveDesktopExtensionSlots(
-                  [
-                    ...configuration.enabled.filter((entry) => entry !== committed.id),
-                    committed.id,
-                  ],
-                  installations
-                    .filter(({ manifest }) => manifest.desktop)
-                    .map(({ id: extensionId, manifest }) => ({
-                      id: extensionId,
-                      slots: manifest.slots ?? [],
-                    })),
-                ).conflicts.get(committed.id)
-              : undefined;
+          const conflictWith = await this.#findDesktopSlotConflict(committed);
           if (conflictWith !== undefined) {
             this.diagnose(
               `Default Desktop extension ${id} was installed without enabling due to slot conflict with ${conflictWith}`,
@@ -605,6 +621,21 @@ export class HostExtensionManager {
         `Default Desktop extension ${id} could not be installed: ${formatDiagnosticError(error)}`,
       );
     }
+  }
+
+  async #findDesktopSlotConflict(
+    entry: HostExtensionDiskInstallation,
+  ): Promise<string | undefined> {
+    if (!entry.manifest.desktop || !entry.manifest.slots?.length) return undefined;
+    const { configuration, installations } = await discoverHostExtensions(this.dataDir, {
+      includeScreenshots: false,
+    });
+    return resolveDesktopExtensionSlots(
+      [...configuration.enabled.filter((id) => id !== entry.id), entry.id],
+      installations
+        .filter(({ manifest }) => manifest.desktop)
+        .map(({ id, manifest }) => ({ id, slots: manifest.slots ?? [] })),
+    ).conflicts.get(entry.id);
   }
 
   async #location({ id, activationId }: HostExtensionsRpcParams<typeof RPC.settingsGet>) {

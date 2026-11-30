@@ -1,5 +1,5 @@
 import type { HostApprovalInteraction, HostQuestionInteraction } from "@codexhost/harness-adapter";
-import type { StoredSectionPlacementV1, StoredThreadRecordV1 } from "@codexhost/mapping-store";
+import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import {
   decodeExternalTransportSelection,
   jsonRpcRequestSchema,
@@ -113,7 +113,7 @@ export interface ClientChannelHostDependencies {
   readonly interactions: ClientInteractionSource;
   environment(): NodeJS.ProcessEnv;
   waitForPlugins(): Promise<void>;
-  listRecords(): Promise<readonly StoredThreadRecordV1[]>;
+  listRecords(): Promise<readonly StoredThreadSummaryV1[]>;
   listSectionPlacements(): Promise<readonly StoredSectionPlacementV1[]>;
   locateExternalThread(threadId: string): Promise<ExternalThreadLocation>;
   loadedThread(threadId: string): ExternalThread | undefined;

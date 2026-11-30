@@ -233,6 +233,7 @@ class ReadonlySnapshotSession implements HarnessSession {
 
   async close(): Promise<void> {
     this.#channel.end();
+    this.#lastSnapshot = { turns: [] };
   }
 }
 
@@ -344,6 +345,7 @@ export class ExternalThreadRuntime {
         (input.idleRelease?.canRelease(thread) ?? false),
       onClosed: async (thread) => {
         await this.persistUsageMeasurements(thread);
+        await this.#retireSubagents(thread);
         await input.idleRelease?.onClosed?.(thread);
       },
       diagnose: input.diagnose,
@@ -767,9 +769,78 @@ export class ExternalThreadRuntime {
           }
         }
         const record = location.record;
-        if (record.subagent || !record.nativeSessionRef) return { kind: "unsupported" };
+        if (!record.nativeSessionRef) return { kind: "unsupported" };
         const harnessId = record.harnessId as ExternalHarnessId;
         const adapter = this.#adapters.get(harnessId);
+        if (record.subagent) {
+          if (this.#subagentRunning(record.hostThreadId) || !adapter?.subagents) {
+            return { kind: "unsupported" };
+          }
+          const readSubagentCold = async (
+            current: StoredThreadRecordV1,
+            attempt = 0,
+          ): Promise<ExternalThreadColdRead> => {
+            const subagent = current.subagent;
+            const parent = current.nativeSessionRef as NativeSessionRef | undefined;
+            if (!subagent || !parent || !adapter.subagents) return { kind: "unsupported" };
+            const snapshot = await adapter.subagents.readSnapshot({
+              parent,
+              nativeSubagentId: subagent.nativeSubagentId,
+              cwd: current.cwd,
+            });
+            const latest = await this.#repository.find(current.hostThreadId);
+            if (
+              attempt < 2 &&
+              latest?.state === "ready" &&
+              latest.subagent &&
+              latest.nativeSessionRef &&
+              JSON.stringify(latest.nativeSessionRef) !== JSON.stringify(parent)
+            ) {
+              return readSubagentCold(latest, attempt + 1);
+            }
+            if (!snapshot.ok) {
+              if (snapshot.error.code === "unsupported") return { kind: "unsupported" };
+              return {
+                kind: "error",
+                error: mapExternalThreadHarnessError(snapshot.error, "read"),
+              };
+            }
+            const aligned = await this.#repository.alignSnapshot(current, snapshot.value);
+            const storedSelection = decodeExternalTransportSelection(
+              aligned.record.harnessId,
+              aligned.record.transportModelId,
+            );
+            const snapshotState = snapshot.value.state;
+            const effectiveModel = snapshotState?.effectiveModel ?? storedSelection?.model;
+            const effectiveThinkingOptionId =
+              snapshotState?.effectiveThinkingOptionId ?? storedSelection?.thinkingOptionId;
+            const effectivePermissionModeId =
+              snapshotState?.effectivePermissionModeId ?? storedSelection?.permissionModeId;
+            const sessionId = await this.#repository.sessionTreeId(aligned.record);
+            const thread = externalThreadValue({
+              record: aligned.record,
+              turns: aligned.turns,
+              sessionId,
+            });
+            return {
+              kind: "cold",
+              record: aligned.record,
+              sessionId,
+              thread,
+              turns: aligned.turns,
+              historicalPlans: aligned.historicalPlans,
+              persistentPlan:
+                snapshot.value.persistentPlan === true ||
+                this.#persistentPlanHarnesses.has(harnessId),
+              configuration: {
+                ...(effectiveModel ? { effectiveModel } : {}),
+                ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
+                ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
+              },
+            };
+          };
+          return readSubagentCold(record);
+        }
         if (!adapter?.readSnapshot) return { kind: "unsupported" };
         const snapshot = await adapter.readSnapshot({
           nativeRef: record.nativeSessionRef as NativeSessionRef,

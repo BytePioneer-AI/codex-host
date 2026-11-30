@@ -501,4 +501,95 @@ describe("external Thread idle release", () => {
     f.idle.stop();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("retires loaded child subagents when their parent is idle-released and serves idle subagents via stateless cold reads", async () => {
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const readSubagentSnapshot = vi.fn(async () => ({
+      ok: true as const,
+      value: { turns: [] },
+    }));
+    adapter.subagents = {
+      readSnapshot: readSubagentSnapshot,
+    };
+    const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const parentSession = opened.value;
+    const nativeSessionRef = parentSession.initialState.nativeRef!;
+    const parentId = hostThreadIdSchema.parse("parent-idle-sub");
+    const childId = hostThreadIdSchema.parse("child-idle-sub");
+    const parentRecord: StoredThreadRecordV1 = {
+      formatVersion: 1,
+      revision: 1,
+      hostThreadId: parentId,
+      createRequestId: "create-parent-idle-sub",
+      harnessId: adapter.harnessId,
+      state: "ready",
+      nativeSessionRef,
+      cwd: "/synthetic",
+      title: "Parent",
+      archived: false,
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "legacy",
+      turnMappings: [],
+      createdAt: "2026-09-15T00:00:00.000Z",
+      updatedAt: "2026-09-15T00:00:00.000Z",
+    } as StoredThreadRecordV1;
+    const childRecord: StoredThreadRecordV1 = {
+      ...parentRecord,
+      hostThreadId: childId,
+      createRequestId: "create-child-idle-sub",
+      title: "Child",
+      subagent: { parentHostThreadId: parentId, nativeSubagentId: "sub-1" },
+    };
+    const records = new Map<string, StoredThreadRecordV1>([
+      [parentId, parentRecord],
+      [childId, childRecord],
+    ]);
+    const repository = {
+      find: async (id: string) => records.get(id) ?? null,
+      alignSnapshot: async (record: StoredThreadRecordV1) => ({
+        record,
+        turns: [],
+        historicalPlans: new Map(),
+      }),
+      sessionTreeId: async () => parentId,
+    } as unknown as ExternalThreadRepository;
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", adapter]]),
+      repository,
+      consumeOutputs: async (thread) => {
+        for await (const output of thread.session.outputs) void output;
+      },
+      diagnose: vi.fn(),
+      idleRelease: {
+        queue: new DesktopRequestQueue(),
+        canRelease: () => true,
+      },
+    });
+    runtime.register({
+      record: parentRecord,
+      session: parentSession,
+      sessionId: parentId,
+      thread: { id: parentId },
+      turns: [],
+    });
+
+    // Cold read on an unloaded idle subagent must not retain a session in runtime.
+    const cold = await runtime.readCold(childId);
+    expect(cold.kind).toBe("cold");
+    expect(runtime.get(childId)).toBeUndefined();
+    expect(readSubagentSnapshot).toHaveBeenCalledTimes(1);
+
+    // Resolving the subagent loads it; idle-releasing the parent retires the child too.
+    const resolvedChild = await runtime.resolve(childId);
+    expect(resolvedChild.kind).toBe("external");
+    expect(runtime.get(childId)).toBeDefined();
+
+    runtime.idleRelease.configure({ enabled: true, timeoutMinutes: 10 });
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    expect(runtime.get(parentId)).toBeUndefined();
+    expect(runtime.get(childId)).toBeUndefined();
+    runtime.idleRelease.stop();
+  });
 });

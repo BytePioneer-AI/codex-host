@@ -53,7 +53,10 @@ export interface PeerWorkspaceFilesDeps {
   searchCache?: WorkspaceFileSearchCache;
 }
 
-const defaultPeerSearchCache = new WorkspaceFileSearchCache();
+let defaultPeerSearchCache: WorkspaceFileSearchCache | undefined;
+function getDefaultPeerSearchCache(): WorkspaceFileSearchCache {
+  return (defaultPeerSearchCache ??= new WorkspaceFileSearchCache());
+}
 const MAX_RPC_BODY_BYTES = 1024 * 1024;
 const MAX_OFFICE_INPUT_BYTES = 50 * 1024 * 1024;
 const OFFICE_EXTENSIONS = new Set<string>(["doc", "docx", "xls", "xlsx", "ppt", "pptx"]);
@@ -701,7 +704,7 @@ async function handleSearch(
     return;
   }
 
-  const cache = deps.searchCache ?? defaultPeerSearchCache;
+  const cache = deps.searchCache ?? getDefaultPeerSearchCache();
   try {
     const items = await cache.list(validated.realRoot, query, signal);
     if (signal.aborted || response.destroyed) return;

@@ -211,6 +211,8 @@ type BatchArtifact = ComboArtifact & { descriptor: WebBootBatch };
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
 /** Generated request URLs stay below conservative browser and intermediary request-target limits. */
 const MAX_COMBO_URL_BYTES = 3 * 1024;
+/** Avoid pinning a second wrapped Buffer copy of multi-MB lazy chunks (e.g. PDF/Excel). */
+const MAX_CACHED_CHUNK_RESPONSE_BYTES = 256 * 1024;
 const HASH_REVISION_LENGTH = 12;
 const COMBO_REVISION_PLACEHOLDER = "0".repeat(HASH_REVISION_LENGTH);
 
@@ -1206,15 +1208,16 @@ export class ClientModuleRegistry extends Service {
       fileName,
       bundle,
     });
-    const response: LazyResponse = sourceMap
-      ? {
-          body: lazyBody(() => buildComboSourceMap([resource()], this.readSourceMap, fileName)),
-          contentType: "application/json; charset=utf-8",
-        }
-      : {
-          body: lazyBody(() => buildComboScript([resource()], sourceMapUrl)),
-          contentType: "text/javascript; charset=utf-8",
-        };
+    const buildBody = sourceMap
+      ? () => buildComboSourceMap([resource()], this.readSourceMap, fileName)
+      : () => buildComboScript([resource()], sourceMapUrl);
+    const contentType = sourceMap
+      ? "application/json; charset=utf-8"
+      : "text/javascript; charset=utf-8";
+    if (bundle.length > MAX_CACHED_CHUNK_RESPONSE_BYTES) {
+      return { body: buildBody, contentType };
+    }
+    const response: LazyResponse = { body: lazyBody(buildBody), contentType };
     this.responses.set(resourceUrl, response);
     return response;
   }

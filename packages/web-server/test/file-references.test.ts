@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { it } from "node:test";
 import { WebFileReferences } from "../src/file-references.ts";
+import { WorkspaceFileSearchCache } from "../src/workspace-file-search.ts";
 import { RpcRegistry } from "../src/transport.ts";
 
 it("isolates workspace indexes, refreshes edits, and releases discovery at shutdown", async (t) => {
@@ -48,4 +49,30 @@ it("isolates workspace indexes, refreshes edits, and releases discovery at shutd
   });
   assert.equal(unknown.ok, false);
   service.close();
+});
+
+it("evicts idle workspace search indexes after idleTtlMs and preserves shared cache across consumer close", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "web-file-references-ttl-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, "alpha.ts"), "a");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const shared = new WorkspaceFileSearchCache({ idleTtlMs: 5_000, refreshIntervalMs: 60_000 });
+  t.after(() => shared.close());
+  const service = new WebFileReferences(() => root, undefined, shared);
+  const rpc = new RpcRegistry();
+  service.register(rpc);
+  const first = await rpc.dispatch("fileReferences/list", {
+    args: { agentId: "s1", query: "alpha" },
+  });
+  assert.equal(first.ok, true);
+  assert.deepEqual(first.ok ? first.value : undefined, [{ path: "alpha.ts", kind: "file" }]);
+
+  // Closing a consumer that borrows a shared cache must leave the shared cache usable.
+  service.close();
+  await writeFile(join(root, "beta.ts"), "b");
+  // Advance past idleTtlMs so the stale index is evicted and rebuilt from scratch.
+  now += 5_001;
+  const rebuilt = await shared.list(root, "beta", new AbortController().signal);
+  assert.deepEqual(rebuilt, [{ path: "beta.ts", kind: "file" }]);
 });

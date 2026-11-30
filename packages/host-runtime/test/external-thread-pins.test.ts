@@ -210,7 +210,7 @@ it("moves official pins around External anchors without changing either owner's 
 it("does not expose orphan External placements as official pins", async () => {
   const { fixture, threadId } = await setup(["official"]);
   await set(fixture, threadId, true);
-  vi.spyOn(fixture.mappingStore, "listThreads").mockResolvedValue([]);
+  vi.spyOn(fixture.mappingStore, "listThreadSummaries").mockResolvedValue([]);
   expect(await read(fixture)).toEqual({ result: { threadIds: ["official"] } });
 });
 

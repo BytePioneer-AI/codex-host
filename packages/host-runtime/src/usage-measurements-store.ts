@@ -22,6 +22,7 @@ interface BufferedSnapshot {
 }
 // Several native Desktop connections may observe the same Thread in one Host process.
 const writes = new Map<string, Promise<void>>();
+const MAX_CACHED_MEASUREMENT_SNAPSHOTS = 128;
 
 /** Native-session measurement snapshot. record() is memory-only; no timers or append writes. */
 export class UsageMeasurementsStore {
@@ -47,8 +48,20 @@ export class UsageMeasurementsStore {
     if (!state) {
       state = { values: {}, revision: 0, dirty: false };
       this.snapshots.set(file, state);
+      this.pruneSnapshots(file);
+    } else {
+      this.snapshots.delete(file);
+      this.snapshots.set(file, state);
     }
     return state;
+  }
+  private pruneSnapshots(protectedFile?: string): void {
+    if (this.snapshots.size <= MAX_CACHED_MEASUREMENT_SNAPSHOTS) return;
+    for (const [file, snapshot] of this.snapshots) {
+      if (this.snapshots.size <= MAX_CACHED_MEASUREMENT_SNAPSHOTS) break;
+      if (file === protectedFile || snapshot.dirty || writes.has(file)) continue;
+      this.snapshots.delete(file);
+    }
   }
   private merge(target: StoredUsageMeasurements, source: StoredUsageMeasurements): void {
     const outputTimings = mergeUsageOutputTimings(target.outputTimings, source.outputTimings);
@@ -206,6 +219,7 @@ export class UsageMeasurementsStore {
       .finally(() => {
         this.pending.delete(task);
         if (writes.get(file) === task) writes.delete(file);
+        this.pruneSnapshots();
       });
     writes.set(file, task);
     this.pending.add(task);

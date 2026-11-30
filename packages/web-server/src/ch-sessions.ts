@@ -71,6 +71,7 @@ import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.
 import { ChAttachments } from "./ch-attachments.ts";
 import { ChFileInputs, type FileUploadTiming } from "./ch-file-inputs.ts";
 import { WebFileReferences, type RemoteFileReferencesSearch } from "./file-references.ts";
+import type { WorkspaceFileSearchCache } from "./workspace-file-search.ts";
 import { type WebFiles, WEB_FILE_INPUT } from "./web-files.ts";
 import { ChRealtime } from "./ch-realtime.ts";
 import { ChInteractions } from "./ch-interactions.ts";
@@ -132,7 +133,7 @@ interface Draft {
 }
 
 export class ChSessions {
-  private readonly fileReferences = new WebFileReferences((id) => this.fileWorkspaceRoot(id));
+  private readonly fileReferences: WebFileReferences;
   readonly catalog: ChHarnessCatalog;
   private readonly editing = new ChThreadEditing();
   private readonly pins: ChPinnedThreads;
@@ -183,7 +184,13 @@ export class ChSessions {
     private readonly preferences?: WebHarnessPreferences,
     harnesses?: ReadonlySet<string>,
     private readonly openFile?: (path: unknown, action?: "reveal") => Promise<{ opened: true }>,
+    fileSearchCache?: WorkspaceFileSearchCache,
   ) {
+    this.fileReferences = new WebFileReferences(
+      (id) => this.fileWorkspaceRoot(id),
+      undefined,
+      fileSearchCache,
+    );
     this.nativeGoals = new ChNativeGoals(host);
     this.catalog = new ChHarnessCatalog(host, events, displayEntries, preferences, harnesses);
     this.attachments = images ? new ChAttachments(images, files) : undefined;

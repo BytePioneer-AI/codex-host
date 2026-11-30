@@ -817,8 +817,14 @@ export class HarnessDelegationCoordinator {
     if (!input.parentThreadId) return this.#listOfficial(input);
     const parent = hostThreadIdSchema.parse(input.parentThreadId);
     const delegations = await this.#repository.listDelegations(parent);
-    const records = await this.#repository.list();
-    const byId = new Map(records.map((record) => [record.hostThreadId, record] as const));
+    const records = await Promise.all(
+      delegations.map((delegation) => this.#repository.find(delegation.childHostThreadId)),
+    );
+    const byId = new Map(
+      records
+        .filter((record): record is NonNullable<typeof record> => record !== null)
+        .map((record) => [record.hostThreadId, record] as const),
+    );
     const active = new Set(this.#activeOverlayThreadIds());
     const rows = delegations.map((delegation) => {
       const record = byId.get(delegation.childHostThreadId);

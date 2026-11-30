@@ -558,6 +558,17 @@ describe("Renderer Composer DOM behavior", () => {
     carrierLoading.setAttribute("aria-hidden", "false");
     const malformedLoading = loadingWithLabel("codexhost/plugin-v1@7069");
     const embeddedCarrierLoading = loadingWithLabel(`Model: ${carrier}`);
+    const skeletonLoading = new FakeElement();
+    skeletonLoading.setAttribute(navigation, "reasoning");
+    skeletonLoading.setAttribute("aria-busy", "true");
+    skeletonLoading.disabled = true;
+    skeletonLoading.children = [
+      {
+        localName: "span",
+        firstChild: { nodeName: "span" },
+        textContent: "",
+      },
+    ];
     const nested = new FakeElement();
     nested.setAttribute(navigation, "reasoning");
     nested.closest = () => ({}) as Element;
@@ -645,10 +656,12 @@ describe("Renderer Composer DOM behavior", () => {
     expect(retry.hidden).toBe(false);
     expect(control.nativeModelControl).toBeNull();
 
-    live = [carrierLoading, loading, malformedLoading, embeddedCarrierLoading];
+    live = [carrierLoading, loading, malformedLoading, embeddedCarrierLoading, skeletonLoading];
     reconcileComposerNativeControls(control, true, true);
     expect(carrierLoading.hidden).toBe(true);
     expect(carrierLoading.getAttribute("aria-hidden")).toBe("true");
+    expect(skeletonLoading.hidden).toBe(true);
+    expect(skeletonLoading.getAttribute("aria-hidden")).toBe("true");
     for (const button of [loading, malformedLoading, embeddedCarrierLoading]) {
       expect(button.hidden).toBe(false);
       expect(button.getAttribute("aria-hidden")).toBeNull();

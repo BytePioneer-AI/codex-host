@@ -10,14 +10,22 @@ export function isNativeModelCarrierLoadingButton(button: HTMLButtonElement): bo
     return false;
 
   // Desktop renders the Model label as the span's first text node, followed by optional Thinking.
+  // While the native model configuration is still loading and no model name is known yet, the
+  // span renders as a text-less skeleton placeholder instead.
+  let skeleton = false;
   for (const label of button.children) {
+    if (label.localName !== "span") continue;
     const text = label.firstChild;
-    if (label.localName !== "span" || text?.nodeName !== "#text") continue;
+    if (text?.nodeName !== "#text") {
+      skeleton = true;
+      continue;
+    }
     try {
       if (decodeHarnessPluginRoute(text.nodeValue)) return true;
     } catch {
       // Malformed labels are not route carriers.
     }
+    if (!(label.textContent ?? "").trim()) skeleton = true;
   }
-  return false;
+  return skeleton;
 }

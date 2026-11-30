@@ -16,7 +16,8 @@ import { RpcError, type StreamSink } from "./transport.ts";
 import type { WorkspaceDownloadGrant, WorkspaceDownloadTickets } from "./workspace-file-actions.ts";
 import type { FileReferenceCandidate } from "./workspace-file-search.ts";
 
-export type PeerWorkspaceFileEndpoint = Pick<PeerHostClient, "record" | "state" | "manifest">;
+export type PeerWorkspaceFileEndpoint = Pick<PeerHostClient, "record" | "state" | "manifest"> &
+  Partial<Pick<PeerHostClient, "outboundFetchOptions">>;
 
 export interface RemoteWorkspaceFileSessionResolver {
   resolveDraftCanonicalId(sessionId: string): {
@@ -553,6 +554,7 @@ export class RemotePeerWorkspaceFiles {
           redirect: "error",
           headers: { authorization: `Bearer ${resolved.peer.record.token}` },
           signal: combinedSignal,
+          ...resolved.peer.outboundFetchOptions?.(),
         },
       );
 
@@ -733,6 +735,7 @@ export class RemotePeerWorkspaceFiles {
           },
           body: rewrittenBody,
           signal,
+          ...resolved.peer.outboundFetchOptions?.(),
         },
       );
 
@@ -933,6 +936,7 @@ export class RemotePeerWorkspaceFiles {
           redirect: "error",
           headers: { authorization: `Bearer ${resolved.peer.record.token}` },
           signal,
+          ...resolved.peer.outboundFetchOptions?.(),
         },
       );
       if (browserAbort.signal.aborted || response.destroyed) return true;
@@ -1027,6 +1031,7 @@ export class RemotePeerWorkspaceFiles {
           redirect: "error",
           headers: { authorization: `Bearer ${resolved.peer.record.token}` },
           signal,
+          ...resolved.peer.outboundFetchOptions?.(),
         },
       );
       // Handshake succeeded; switch from handshake timeout to per-chunk idle timeout.

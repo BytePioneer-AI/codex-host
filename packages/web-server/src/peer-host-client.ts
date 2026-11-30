@@ -1,8 +1,6 @@
 import * as c from "@codexhost/shared-contracts";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
-import { isIP, type LookupFunction } from "node:net";
+import type { LookupFunction } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { PeerChTransport } from "./peer-ch-host-client.ts";
 import {
@@ -12,7 +10,13 @@ import {
   resolveAndValidatePeerHost,
   type PeerDnsLookup,
   type PeerRecord,
+  type PeerResolvedAddress,
 } from "./peer-host-store.ts";
+import {
+  openPeerHttpRequest,
+  peerOutboundFetch,
+  resolvePeerProxyUrl,
+} from "./peer-outbound-proxy.ts";
 import { peerRequestError, readPeerJson } from "./peer-request-error.ts";
 import { RpcError } from "./transport.ts";
 
@@ -86,7 +90,7 @@ export async function peerFetch(
       ...(init.duplex === undefined ? {} : { duplex: init.duplex }),
       ...(signal === undefined ? {} : { signal }),
     };
-    const res = await fetch(record.origin + path, requestInit);
+    const res = await peerOutboundFetch(record.origin + path, requestInit);
     if (res.ok || (res.status === 304 && headers.has("if-none-match"))) return res;
     const failure = await res
       .json()
@@ -144,9 +148,10 @@ function parsePeerErrorPayload(payload: unknown): { message: string; code?: numb
 }
 
 /**
- * Perform a pinned-IP GET request for peer probing: resolves DNS once, validates every returned
- * address against the SSRF/loopback policy, connects strictly to the verified IP(s) while
- * preserving the original `Host` header and HTTPS TLS SNI, and refuses all HTTP redirects.
+ * Perform an SSRF-validated GET request for peer probing: validates the target host and any locally
+ * resolved DNS addresses against the SSRF/loopback policy, routes through the user's configured
+ * proxy when applicable (with connection reuse), or connects strictly to the pinned verified IP(s)
+ * on direct paths while preserving `Host` / TLS SNI and refusing all HTTP redirects.
  */
 async function pinnedPeerGetJson(
   record: PeerRecord,
@@ -162,44 +167,54 @@ async function pinnedPeerGetJson(
   const url = parsePeerUrl(record.origin + path, {
     allowLoopback: options.allowLoopback === true,
   });
-  const verified = await resolveAndValidatePeerHost(url, {
-    allowLoopback: options.allowLoopback === true,
-    dnsLookup: options.dnsLookup,
-  });
+  const candidateProxy = resolvePeerProxyUrl(url);
+  let verified: readonly PeerResolvedAddress[] | undefined;
+  try {
+    verified = await resolveAndValidatePeerHost(url, {
+      allowLoopback: options.allowLoopback === true,
+      dnsLookup: options.dnsLookup,
+    });
+  } catch (err) {
+    if (err instanceof PeerHostPolicyError || !candidateProxy || options.dnsLookup !== undefined) {
+      throw err;
+    }
+  }
+  const proxy = verified
+    ? resolvePeerProxyUrl(url, { resolvedAddresses: verified })
+    : candidateProxy;
 
   const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? 8_000);
   const signal = options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
-  const bareHostname =
-    url.hostname.startsWith("[") && url.hostname.endsWith("]")
-      ? url.hostname.slice(1, -1)
-      : url.hostname;
 
-  const pinnedLookup: LookupFunction = (_hostname, lookupOptions, callback) => {
-    const opts = typeof lookupOptions === "object" && lookupOptions !== null ? lookupOptions : {};
-    if (opts.all) {
-      callback(
-        null,
-        verified.map((entry) => ({ address: entry.address, family: entry.family })),
-      );
-      return;
-    }
-    const family = typeof lookupOptions === "number" ? lookupOptions : opts.family;
-    const match =
-      family === 4 || family === 6
-        ? verified.find((entry) => entry.family === family)
-        : verified[0];
-    if (!match) {
-      callback(
-        Object.assign(new Error("No verified address matches requested IP family"), {
-          code: "ENOTFOUND",
-        }),
-        "",
-        4,
-      );
-      return;
-    }
-    callback(null, match.address, match.family);
-  };
+  const pinnedLookup: LookupFunction | undefined = verified
+    ? (_hostname, lookupOptions, callback) => {
+        const opts =
+          typeof lookupOptions === "object" && lookupOptions !== null ? lookupOptions : {};
+        if (opts.all) {
+          callback(
+            null,
+            verified.map((entry) => ({ address: entry.address, family: entry.family })),
+          );
+          return;
+        }
+        const family = typeof lookupOptions === "number" ? lookupOptions : opts.family;
+        const match =
+          family === 4 || family === 6
+            ? verified.find((entry) => entry.family === family)
+            : verified[0];
+        if (!match) {
+          callback(
+            Object.assign(new Error("No verified address matches requested IP family"), {
+              code: "ENOTFOUND",
+            }),
+            "",
+            4,
+          );
+          return;
+        }
+        callback(null, match.address, match.family);
+      }
+    : undefined;
 
   return await new Promise<unknown>((resolve, reject) => {
     let settled = false;
@@ -214,28 +229,16 @@ async function pinnedPeerGetJson(
       resolve(value);
     };
 
-    const requestOptions = {
-      protocol: url.protocol,
-      hostname: bareHostname,
-      ...(url.port ? { port: Number(url.port) } : {}),
-      path: `${url.pathname}${url.search}`,
+    const req = openPeerHttpRequest(url, {
       method: "GET",
       headers: {
-        host: url.host,
         authorization: "Bearer " + record.token,
         "content-type": "application/json",
       },
-      agent: false,
-      lookup: pinnedLookup,
+      ...(proxy ? { proxy } : {}),
+      ...(!proxy && pinnedLookup ? { lookup: pinnedLookup } : {}),
       signal,
-    };
-    const req =
-      url.protocol === "https:"
-        ? httpsRequest({
-            ...requestOptions,
-            ...(isIP(bareHostname) === 0 ? { servername: bareHostname } : {}),
-          })
-        : httpRequest(requestOptions);
+    });
 
     req.on("error", () => {
       fail(new RpcError("remote/offline", "Remote peer is unreachable"));

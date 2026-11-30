@@ -90,7 +90,6 @@ import {
 } from "./acp-projection.js";
 import { AntigravitySessionUsageTracker } from "./acp-usage.js";
 import { resolveAntigravityExecutable } from "./command.js";
-import { antigravityDelegationInstructions } from "./delegation.js";
 import { forkAntigravitySession, nativeConversationDbPath, validNativeSessionRef } from "./fork.js";
 import {
   parseAntigravityModels,
@@ -587,10 +586,6 @@ export class AntigravitySession implements HarnessSession {
     return Promise.resolve(this.#options.quota.read(this.#creditsModelId));
   }
 
-  #delegationPrompt(): { systemPromptAppend?: string } {
-    const prompt = antigravityDelegationInstructions(this.#options.environment);
-    return prompt ? { systemPromptAppend: prompt } : {};
-  }
   #newTransport(skipPermissions: boolean): AntigravityAcpTransportLike {
     const options: AntigravityAcpTransportOptions = {
       cwd: this.#options.cwd,
@@ -634,7 +629,6 @@ export class AntigravitySession implements HarnessSession {
         kind: ref ? "resume" : "create",
         ...(ref ? { sessionId: ref.nativeSessionId } : {}),
         cwd: this.#options.cwd,
-        ...this.#delegationPrompt(),
       });
       if (ref && opened.sessionId !== ref.nativeSessionId)
         throw new AntigravityTransportError(

@@ -9,7 +9,6 @@ import type {
   AntigravityAcpTransportLike,
   AntigravityAcpTransportOptions,
 } from "../src/acp-types.js";
-import { antigravityDelegationInstructions } from "../src/delegation.js";
 import { minimalTrajectoryMetadataBlob } from "../src/fork.js";
 import {
   answerStep,
@@ -119,10 +118,10 @@ describe("unattended native policy", () => {
         skipPermissions: true,
         environment: { CODEXHOST_THREAD_ID: "derived" },
       });
-      expect(writableOpen).toMatchObject({
+      expect(writableOpen).toEqual({
         kind: "resume",
+        sessionId: expect.any(String),
         cwd: home,
-        systemPromptAppend: expect.stringContaining("CODEXHOST_RUNTIME_TOKEN"),
       });
       expect(JSON.stringify(opens)).not.toContain("private-token");
       expect(result.value.initialState.nativeRef?.locator).toMatchObject({
@@ -136,12 +135,4 @@ describe("unattended native policy", () => {
       ).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
     },
   );
-  it("does not advertise delegation with an incomplete environment", () => {
-    expect(
-      antigravityDelegationInstructions({
-        CODEXHOST_CLI_PATH: "private-cli",
-        CODEXHOST_RUNTIME_TOKEN: "secret",
-      }),
-    ).toBeUndefined();
-  });
 });

@@ -1589,7 +1589,7 @@ describe("Antigravity ACP Session", () => {
       }),
     ).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
   });
-  it("propagates merged Session environment and only variable names in delegation instructions", async () => {
+  it("propagates merged Session environment without appending a custom-agent system prompt", async () => {
     const { adapter, transports } = fixture({
       environment: {
         CODEXHOST_CLI_PATH: "private-cli",
@@ -1598,24 +1598,30 @@ describe("Antigravity ACP Session", () => {
         CODEXHOST_THREAD_ID: "base",
       },
     });
+    const nativeRef = ref();
     const { session } = await sessionOf(
       await adapter.open({
         kind: "resume",
         cwd: process.cwd(),
-        nativeRef: ref(),
+        nativeRef,
         environment: { CODEXHOST_THREAD_ID: "thread-override" },
       }),
     );
     if (!(session instanceof AntigravitySession)) throw new Error("Expected AntigravitySession");
     await session.initialize();
     const transport = required(transports[0]);
-    expect(transport.options.environment?.CODEXHOST_THREAD_ID).toBe("thread-override");
-    const prompt = required(transport.openSession.mock.calls[0]?.[0].systemPromptAppend);
-    for (const value of ["private-cli", "private-endpoint", "secret-token", "thread-override"])
-      expect(prompt).not.toContain(value);
-    expect(prompt).toContain("CODEXHOST_RUNTIME_TOKEN");
-    expect(prompt).toContain("harness inspect --help");
-    expect(prompt).toContain("the exact advertised Model Ref for the requested speed");
+    expect(transport.options.environment).toMatchObject({
+      CODEXHOST_CLI_PATH: "private-cli",
+      CODEXHOST_RUNTIME_ENDPOINT: "private-endpoint",
+      CODEXHOST_RUNTIME_TOKEN: "secret-token",
+      CODEXHOST_THREAD_ID: "thread-override",
+    });
+    const openInput = required(transport.openSession.mock.calls[0]?.[0]);
+    expect(openInput).toEqual({
+      kind: "resume",
+      sessionId: nativeRef.nativeSessionId,
+      cwd: process.cwd(),
+    });
   });
   it("reads cold SQLite history, then resumes with the saved configuration for writing", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "agy-history-resume-"));

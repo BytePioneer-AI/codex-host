@@ -47,7 +47,7 @@
 | B13 | 会话用量 | 原生有则必做 | P1 | 支持 | `src/acp-usage.ts` | `test/acp-usage.test.ts`；实测 `PromptResponse.usage` 与 `usage_update` | 合并缓存输入与推理输出口径，实时上报上下文窗口与 Token 快照 |
 | B14 | 请求级计量 | 原生有则必做 | P2 | 支持 | `src/acp-usage.ts`、`src/native-request-timing.ts` | `test/acp-usage.test.ts`、`test/native-request-timing.test.ts`；真实转录与 SQLite 只读回放 | 输出已含思考；无工具调用且计时核验通过的请求以首个可见输出至生成结束计非思考 Token（`timedOutputTokens`）；思考数无法确认、全部为思考或整块工具参数时仅保留用量、不参与 TPS 或均值；客户端回退仍限零思考单请求；Turn 内按历史与本轮已完成请求累计费用，不计正在生成的请求，缺失用量仍声明不完整；重复回放不重复计费 |
 | B15 | 接收委派 | 必做（验证项） | P1 | 支持 | `src/antigravity-adapter.ts` | `test/antigravity-adapter.test.ts` | 满足 A8 可写恢复 + B4 无人值守执行 + 环境变量传播 |
-| B16 | 向下委派 | 原生有则必做 | P2 | 支持 | `src/delegation.ts`、`src/antigravity-adapter.ts` | `test/antigravity-adapter.test.ts`；实测 `_meta.antigravity.systemPrompt.append` | 注入环境变量并通过原生 `systemPrompt.append` 告知变量名 |
+| B16 | 向下委派 | 原生有则必做 | P2 | 支持 | `src/antigravity-adapter.ts` | `test/antigravity-adapter.test.ts`；实测 `agy` `agentScript=false` | 透传 `CODEXHOST_*` 环境变量并复用宿主预装的 `codexhost-delegation` Skill，不传 `_meta.antigravity.systemPrompt.append` 以保持默认 Agent 1× 配额计费 |
 | B17 | 原生自动标题 | 原生有则必做 | P1 | 支持 | `src/native-title.ts`、`src/antigravity-adapter.ts` | `test/antigravity-adapter.test.ts`（`native session titles` 组）；`test/native-title.real.test.ts`（`CODEXHOST_RUN_ANTIGRAVITY_TITLE_REAL=1`，`agy 1.5.16` 实测：懒恢复零进程读库、新会话实时 `session.info` 标题）；`conversation_summaries.db` 只读核查（Issue #818 调查） | 通过 ACP `session_info_update`（投影为 `session.info`）实时上报 `session.title.changed`（新建 Session 严格晚于首次 `session.state.changed`）；懒 `resume` 与成功轮末兜底只读 `conversation_summaries.db` 的 `title` 列（绝不回退 `preview`），已发布实时标题后丢弃迟到的查库结果，并沿用 Host `ifUnnamed` 契约仅补齐未命名或首句截断回退标题、不覆盖手动命名 |
 | C1 | 展示元数据 | 必做 | P1 | 支持 | `manifest.json`、`src/permission-modes.ts` | `test/plugin.test.ts` | 含图标、链接与中英文权限模式文案 |
 | C2 | 手动安装指引 | 必做 | P1 | 支持 | `manifest.json` | `test/plugin.test.ts` | macOS/Linux 与 Windows 官方安装脚本及登录提示 |
@@ -92,4 +92,4 @@
 | 插件加载 | `npm run build:typescript && npx vitest run -c tests/vitest.config.js packages/host-runtime/test/installed-harness-plugins.test.ts` | 插件打包与真实 Cordis Loader 加载通过 |
 | Host 集成 | 独立 `CODEXHOST_DATA_DIR` 下 `HostRuntime` 全链路隔离验收（预热草稿配置选择、多轮对话、文件 Diff 与审批、Host 重启冷恢复、跨目录 Fork、Rollback、会话导入、会话与全局用量计价） | 5 阶段全链路实测全部通过，退出后 `agy acp` 残留进程为 0 |
 | 真实原生验收 | `CODEXHOST_RUN_ANTIGRAVITY_QUESTION_REAL=1 npx vitest run -c tests/vitest.config.js packages/host-runtime/test/antigravity-question.real.test.ts` | 1/1 通过（真实 `elicitation/create` 回答、中途取消 `interaction.closed` 顺序、`session/resume` 恢复） |
-| Desktop / 委派 | 向下委派（`CODEXHOST_*` 环境变量与 `_meta.antigravity.systemPrompt.append`）与无人值守接收委派（`unattended-full-access` + `session/resume`）单测及 Host 协议投影校验 | 通过（未改动用户正在运行的 Desktop 进程） |
+| Desktop / 委派 | 向下委派（`CODEXHOST_*` 环境变量透传，无 `systemPrompt.append`）与无人值守接收委派（`unattended-full-access` + `session/resume`）单测及 Host 协议投影校验 | 通过（未改动用户正在运行的 Desktop 进程） |

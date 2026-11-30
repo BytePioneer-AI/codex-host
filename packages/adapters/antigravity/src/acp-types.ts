@@ -170,7 +170,6 @@ export interface AntigravityOpenAcpSessionInput {
   kind: "create" | "resume";
   sessionId?: string;
   cwd: string;
-  systemPromptAppend?: string;
   additionalDirectories?: string[];
 }
 

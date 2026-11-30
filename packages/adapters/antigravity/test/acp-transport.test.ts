@@ -247,13 +247,12 @@ describe("native ACP stdio transport", () => {
     });
     expect(value.skipPermissions).toBe(true);
   });
-  it("creates sessions with system append, roots, tier and queued commands", async () => {
+  it("creates sessions with roots, tier and queued commands without custom agent systemPrompt metadata", async () => {
     const value = transport();
     const { opened } = await value.openSession({
       kind: "create",
       cwd: "/repo",
       additionalDirectories: ["/extra"],
-      systemPromptAppend: "Be concise",
     });
     expect(value.sessionId).toBe("native");
     expect(opened.tier).toEqual({ id: "pro", name: "Pro", upgradeUri: "https://example.com" });
@@ -262,7 +261,6 @@ describe("native ACP stdio transport", () => {
         cwd: "/repo",
         mcpServers: [],
         additionalDirectories: ["/extra"],
-        _meta: { antigravity: { systemPrompt: { append: "Be concise" } } },
       },
     ]);
     const sessionEvents: AntigravityAcpEvent[] = [];
@@ -278,7 +276,6 @@ describe("native ACP stdio transport", () => {
       kind: "create",
       cwd: "/repo",
       additionalDirectories: [],
-      systemPromptAppend: "",
     });
     expect(opened.models?.availableModels.map(({ name }) => JSON.parse(name))).toEqual([
       {

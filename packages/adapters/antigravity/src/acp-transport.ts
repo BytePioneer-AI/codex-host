@@ -284,9 +284,6 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
       ...(input.additionalDirectories?.length
         ? { additionalDirectories: input.additionalDirectories }
         : {}),
-      ...(input.systemPromptAppend
-        ? { _meta: { antigravity: { systemPrompt: { append: input.systemPromptAppend } } } }
-        : {}),
     };
     try {
       let request: Promise<unknown>;

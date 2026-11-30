@@ -34,8 +34,11 @@ import androidx.lifecycle.lifecycleScope
 import ai.bytepioneer.codexhost.android.core.AuthResult
 import ai.bytepioneer.codexhost.android.core.AuthSessionClient
 import ai.bytepioneer.codexhost.android.core.HostProfile
+import ai.bytepioneer.codexhost.android.core.NetworkLossAction
 import ai.bytepioneer.codexhost.android.core.Origin
+import ai.bytepioneer.codexhost.android.core.RenderProcessRecovery
 import ai.bytepioneer.codexhost.android.core.SessionAuthRecovery
+import ai.bytepioneer.codexhost.android.core.SessionNetworkRecovery
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.CircularProgressIndicator
@@ -75,10 +78,25 @@ internal class SessionWebActivity : NativeActivity() {
     private val uploads = AttachmentPicker(this) { tell(R.string.picker_error) }
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val networkListener = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = runOnUiThread {
+            if (!isFinishing && !isDestroyed) maybeAutoReconnectOnNetwork()
+        }
+
         override fun onLost(network: Network) = runOnUiThread {
-            if (!isFinishing && !isDestroyed && !revoked && isOnline().not()) {
-                connection?.cancel()
-                showError(R.string.offline)
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            when (
+                SessionNetworkRecovery.onNetworkLost(
+                    opened = opened,
+                    online = isOnline(),
+                    revoked = revoked,
+                )
+            ) {
+                NetworkLossAction.IGNORE,
+                NetworkLossAction.KEEP_LIVE_WEBVIEW -> Unit
+                NetworkLossAction.SHOW_OFFLINE_AND_AWAIT_NETWORK -> {
+                    connection?.cancel()
+                    showError(R.string.offline, retryOnNetwork = true)
+                }
             }
         }
     }
@@ -90,6 +108,10 @@ internal class SessionWebActivity : NativeActivity() {
     private var web: WebView? = null
     private var popup: WebView? = null
     private var failed = false
+    private var retryWhenOnline = false
+    private var reconnectOnResume = false
+    private var autoRecoveredRendererCrash = false
+    private var pageFinishedAtMillis: Long? = null
     private var authRecovery: SessionAuthRecovery = SessionAuthRecovery.Ready
     private var revoked = false
     private var opened = false
@@ -152,7 +174,14 @@ internal class SessionWebActivity : NativeActivity() {
 
         findViewById<View>(R.id.hostPill).setOnClickListener { switcherSheet.show() }
         findViewById<MaterialButton>(R.id.switchCoverButton).setOnClickListener { switcherSheet.show() }
-        retry.setOnClickListener { if (revoked) pairAgain() else connect() }
+        retry.setOnClickListener {
+            if (revoked) {
+                pairAgain()
+            } else {
+                autoRecoveredRendererCrash = false
+                connect()
+            }
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -177,7 +206,27 @@ internal class SessionWebActivity : NativeActivity() {
     override fun onResume() {
         super.onResume()
         refreshHostUi()
+        if (reconnectOnResume && !revoked) {
+            reconnectOnResume = false
+            connect()
+        } else {
+            maybeAutoReconnectOnNetwork()
+        }
         ApkUpdater.resumePendingInstall(this)
+    }
+
+    private fun maybeAutoReconnectOnNetwork() {
+        if (
+            SessionNetworkRecovery.shouldAutoRetryOnNetworkAvailable(
+                opened = opened,
+                retryWhenOnline = retryWhenOnline,
+                connecting = connection?.isActive == true,
+                revoked = revoked,
+                online = isOnline(),
+            )
+        ) {
+            connect()
+        }
     }
 
     private fun isOnline() = connectivity?.activeNetwork != null
@@ -228,6 +277,9 @@ internal class SessionWebActivity : NativeActivity() {
         revoked = false
         opened = false
         failed = false
+        retryWhenOnline = false
+        reconnectOnResume = false
+        autoRecoveredRendererCrash = false
         authRecovery = SessionAuthRecovery.Ready
         retry.setText(R.string.retry)
         updateHostNameCache()
@@ -239,6 +291,8 @@ internal class SessionWebActivity : NativeActivity() {
         if (connection?.isActive == true || revoked || isFinishing) return
         authRecovery = SessionAuthRecovery.Ready
         failed = false
+        retryWhenOnline = false
+        reconnectOnResume = false
         bridgeMounted = false
         fallbackJob?.cancel()
         fallbackJob = null
@@ -256,7 +310,7 @@ internal class SessionWebActivity : NativeActivity() {
                 origin = selected
                 val token = stored.token
                 if (token == null) return@launch showRevoked()
-                if (!isOnline()) return@launch showError(R.string.offline)
+                if (!isOnline()) return@launch showError(R.string.offline, retryOnNetwork = true)
                 BrowserBoundary.initialize(uiExecutor)
                 BrowserBoundary.prepareHost(applicationContext, id)
                 val cookies = BrowserBoundary.cookiesFor(id)
@@ -285,7 +339,10 @@ internal class SessionWebActivity : NativeActivity() {
                             return@launch
                         }
                         AuthResult.RateLimited -> return@launch showError(R.string.rate_limited)
-                        AuthResult.Unavailable -> return@launch showError(if (isOnline()) R.string.host_unreachable else R.string.offline)
+                        AuthResult.Unavailable -> return@launch showError(
+                            if (isOnline()) R.string.host_unreachable else R.string.offline,
+                            retryOnNetwork = true,
+                        )
                         AuthResult.Rejected -> return@launch showError(R.string.host_rejected)
                     }
                 }
@@ -293,7 +350,7 @@ internal class SessionWebActivity : NativeActivity() {
                     BrowserBoundary.allow(proxyOwner, selected, uiExecutor)
                     networkConfigured = true
                 }
-                if (!isOnline()) return@launch showError(R.string.offline)
+                if (!isOnline()) return@launch showError(R.string.offline, retryOnNetwork = true)
                 val browser = web ?: createWebView(selected)
                 browser.loadUrl(selected.url.toString())
             } catch (cancelled: CancellationException) {
@@ -363,6 +420,8 @@ internal class SessionWebActivity : NativeActivity() {
         override fun onPageCommitVisible(view: WebView, url: String) {
             if (web !== view || failed || Origin.parse(url) != selected) return
             authRecovery = authRecovery.onPageVisible(SystemClock.elapsedRealtime())
+            retryWhenOnline = false
+            reconnectOnResume = false
             sessionState = SessionState.CONNECTED
             updatePillStatusDot()
             view.isVisible = true
@@ -372,6 +431,13 @@ internal class SessionWebActivity : NativeActivity() {
             if (!opened) {
                 opened = true
                 if (runCatching { store.markOpened(id) }.isFailure) tell(R.string.storage_error)
+            }
+        }
+
+        override fun onPageFinished(view: WebView, url: String) {
+            if (web !== view || failed || !opened || Origin.parse(url) != selected) return
+            if (pageFinishedAtMillis == null) {
+                pageFinishedAtMillis = SystemClock.elapsedRealtime()
             }
         }
 
@@ -390,8 +456,17 @@ internal class SessionWebActivity : NativeActivity() {
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (web === view && !failed && request.isForMainFrame) {
-                showError(if (isOnline()) R.string.host_unreachable else R.string.offline)
+            if (
+                web === view &&
+                !failed &&
+                !opened &&
+                request.isForMainFrame &&
+                Origin.parse(request.url.toString()) == selected
+            ) {
+                showError(
+                    if (isOnline()) R.string.host_unreachable else R.string.offline,
+                    retryOnNetwork = true,
+                )
             }
         }
 
@@ -402,8 +477,31 @@ internal class SessionWebActivity : NativeActivity() {
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             if (web === view) {
+                val stableSession = SessionNetworkRecovery.isRendererSessionStable(
+                    pageFinishedAtMillis = pageFinishedAtMillis,
+                    nowMillis = SystemClock.elapsedRealtime(),
+                )
                 closeWebView()
-                showError(R.string.web_session_error)
+                if (stableSession) autoRecoveredRendererCrash = false
+                val activityStarted = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+                when (
+                    SessionNetworkRecovery.onRenderProcessGone(
+                        didCrash = detail.didCrash(),
+                        activityStarted = activityStarted,
+                        autoRecoveredCrash = autoRecoveredRendererCrash,
+                        stableSession = stableSession,
+                    )
+                ) {
+                    RenderProcessRecovery.RECONNECT_ON_RESUME -> {
+                        reconnectOnResume = true
+                        showConnectingCover()
+                    }
+                    RenderProcessRecovery.RECONNECT_NOW -> {
+                        if (detail.didCrash()) autoRecoveredRendererCrash = true
+                        connect()
+                    }
+                    RenderProcessRecovery.SHOW_ERROR -> showError(R.string.web_session_error)
+                }
             }
             return true
         }
@@ -461,8 +559,11 @@ internal class SessionWebActivity : NativeActivity() {
         refreshHostUi()
     }
 
-    private fun showError(text: Int, canRetry: Boolean = true) {
+    private fun showError(text: Int, canRetry: Boolean = true, retryOnNetwork: Boolean = false) {
+        opened = false
+        pageFinishedAtMillis = null
         failed = true
+        retryWhenOnline = retryOnNetwork && canRetry && !revoked
         sessionState = SessionState.ERROR
         updatePillStatusDot()
         fallbackJob?.cancel()
@@ -566,6 +667,8 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     private fun closeWebView() {
+        opened = false
+        pageFinishedAtMillis = null
         closePopup()
         uploads.close()
         val browser = web ?: return

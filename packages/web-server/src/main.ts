@@ -37,7 +37,7 @@ import { serveWorkspaceVideo } from "./workspace-video.ts";
 import { createBrowserWebSocketServer } from "./browser-websocket.ts";
 import { createWebServer } from "./http-server.ts";
 import { compressResponse } from "./compression.ts";
-import { IMMUTABLE_CACHE, sendAsset as send } from "./static-response.ts";
+import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-response.ts";
 
 import { registerAccessTokenRpc } from "./access-token-rpc.ts";
 import {
@@ -984,24 +984,15 @@ const server = createWebServer((request, response) => {
       return;
     }
     if (pathname === "/" || pathname === "/index.html") {
-      const builtInOnly = new URL(url, "http://localhost").searchParams.get("extensions") === "off";
-      const source = (builtInOnly ? recoveryAssets : assets).index();
-      const index =
-        !builtInOnly && pluginRuntime !== undefined
-          ? { ...source, body: Buffer.from(pluginRuntime.renderIndex(source.body.toString())) }
-          : source;
-      await send(
-        request,
-        response,
-        auth === undefined
-          ? index
-          : {
-              ...index,
-              body: Buffer.from(
-                String(index.body).replace("<head>", `<head>${SWITCH_TOKEN_SCRIPT}`),
-              ),
-            },
-      );
+      await sendShellIndex(request, response, {
+        url,
+        assets,
+        recoveryAssets,
+        ...(pluginRuntime === undefined
+          ? {}
+          : { renderIndex: (html) => pluginRuntime.renderIndex(html) }),
+        ...(auth === undefined ? {} : { headScript: SWITCH_TOKEN_SCRIPT }),
+      });
       return;
     }
     if (pathname === "/plugins/events" && pluginRuntime !== undefined) {
@@ -1069,7 +1060,9 @@ const server = createWebServer((request, response) => {
       response,
       assets.dist(pathname),
       pathname.startsWith("/assets/") ? IMMUTABLE_CACHE : undefined,
-      pathname === "/codexhost-settings.js",
+      pathname === "/sw.js" ||
+        pathname === "/manifest.webmanifest" ||
+        pathname === "/codexhost-settings.js",
     );
   })().catch((error: unknown) => {
     console.error("[http] request failed", error);

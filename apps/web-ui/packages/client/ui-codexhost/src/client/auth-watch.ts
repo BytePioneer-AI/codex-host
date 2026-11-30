@@ -10,8 +10,23 @@ import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { disableNotifications, isShellNotificationMode } from "./notifications.ts";
 
 const PROBE_INTERVAL_MS = 5_000;
+const SHELL_CACHE_NAME = "codexhost-shell-v1";
 
 export const computerOffline = createSnapshotStore(false);
+
+async function clearCachedAppShell(): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    navigator.serviceWorker?.controller?.postMessage({ type: "codexhost/clear-shell-cache" });
+  } catch {
+    // Ignore detached worker controllers.
+  }
+  try {
+    await window.caches?.delete(SHELL_CACHE_NAME);
+  } catch {
+    // Ignore restricted Cache Storage environments.
+  }
+}
 
 let tokenRenewals = 0;
 const renewalListeners = new Set<() => void>();
@@ -82,12 +97,16 @@ export function watchAuthentication(state: ConnectionHandle["state"]): () => voi
     }
     // A suspended or replaced probe cannot publish evidence or reload the page.
     if (request !== current || !canProbe()) return;
-    request = undefined;
     clearTimeout(timer);
     if (unauthorized) {
+      await clearCachedAppShell();
+      if (request !== current) return;
+      request = undefined;
+      if (!canProbe()) return;
       window.location.reload();
       return;
     }
+    request = undefined;
     if (reachable) {
       unreachable = 0;
       computerOffline.set(false);
@@ -141,6 +160,7 @@ export async function signOut(): Promise<void> {
   }
   const response = await fetch("api/auth/logout", { method: "POST", credentials: "same-origin" });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+  await clearCachedAppShell();
   window.dispatchEvent(new Event("codexhost:sign-out"));
   window.location.reload();
 }

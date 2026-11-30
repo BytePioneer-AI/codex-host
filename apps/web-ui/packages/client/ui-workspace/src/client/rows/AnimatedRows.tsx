@@ -230,7 +230,9 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     );
     if (anchor === null) return;
     const delta =
-      anchor.getBoundingClientRect().top - list.getBoundingClientRect().top - snapshot.anchorViewportTop;
+      anchor.getBoundingClientRect().top -
+      list.getBoundingClientRect().top -
+      snapshot.anchorViewportTop;
     if (delta === 0) return;
     const max = list.scrollHeight - list.clientHeight;
     list.scrollTop = Math.min(Math.max(list.scrollTop + delta, 0), max);

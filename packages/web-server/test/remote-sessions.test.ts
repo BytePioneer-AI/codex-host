@@ -331,6 +331,51 @@ it("archives and undoes through workspace RPCs without losing local archives or 
   assert.equal(writes.length, 3);
 });
 
+it("archives a remote session without requiring a pre-archive history read", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "remote-archive-no-read-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const workspaces = new Workspaces(new DataDir(directory), directory);
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  workspaces.register(rpc, streams);
+  const row = {
+    id: "unreadable",
+    cwd: "/private/remote",
+    name: "Unreadable remote",
+    modelProvider: "codexhost",
+    createdAt: 1,
+    updatedAt: 2,
+    status: { type: "idle" },
+    turns: [],
+  };
+  const archived = new Set<string>();
+  const remote = new RemoteSessions(
+    new EventHub("archive-no-read"),
+    async (op) => {
+      if (op.kind === "hosts") return [{ hostId: "remote-control:a", online: true, epoch: "e1" }];
+      if (op.kind === "list")
+        return { data: archived.has(op.hostId) ? [] : [row], nextCursor: null };
+      if (op.kind === "read") throw new RpcError("host/rejected", "External Session unavailable");
+      if (op.kind === "archive") {
+        if (op.archived) archived.add(op.hostId);
+        else archived.delete(op.hostId);
+        return { result: {} };
+      }
+      throw new Error(`unexpected op ${op.kind}`);
+    },
+    workspaces,
+  );
+  t.after(() => remote.close());
+  remote.install(rpc, streams);
+  await remote.refresh();
+  const sessionId = remoteSessionId("remote-control:a", "unreadable");
+  const result = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId } },
+  });
+  assert.deepEqual(result, { ok: true, value: { archivedSessionIds: [sessionId] } });
+  assert.equal(archived.has("remote-control:a"), true);
+});
+
 function fixture(readError?: Error) {
   const calls: RemoteSessionOperation[] = [];
   let offline = false,

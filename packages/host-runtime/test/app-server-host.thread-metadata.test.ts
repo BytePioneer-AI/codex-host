@@ -697,6 +697,51 @@ describe("External Thread metadata updates", () => {
     await expect(fixture.mappingStore.getThread(hostThreadId)).resolves.toMatchObject({
       archived: false,
     });
+
+    // An unloaded provisional record (for example, an in-progress import or discarded
+    // provisional Thread) remains archivable on both Desktop and client-channel routes,
+    // while unarchiving still requires a recoverable Session.
+    const unloadedId = hostThreadIdSchema.parse("unloaded-creating-thread");
+    await fixture.mappingStore.createProvisional({
+      hostThreadId: unloadedId,
+      createRequestId: "unloaded-creating-request",
+      harnessId: harnessIdSchema.parse("pi"),
+      cwd: "/workspace",
+      title: "Unloaded provisional",
+      transportModelId: "codexhost/pi",
+      ephemeral: false,
+      historyMode: "paginated",
+      importSourceRef: {
+        harnessId: harnessIdSchema.parse("pi"),
+        nativeSessionId: "import-source-1",
+        formatVersion: 1,
+      },
+    });
+    await expect(
+      fixture.host.handleClientRequest("thread/archive", { threadId: unloadedId }),
+    ).resolves.toEqual({ result: {} });
+    await expect(fixture.mappingStore.getThread(unloadedId)).resolves.toMatchObject({
+      state: "creating",
+      archived: true,
+    });
+
+    writeRequest(fixture.desktopInput, {
+      id: 22,
+      method: "thread/archive",
+      params: { threadId: unloadedId },
+    });
+    await expect(
+      fixture.collector.waitFor((message) => requestId(message, 22)),
+    ).resolves.toMatchObject({ result: {} });
+
+    writeRequest(fixture.desktopInput, {
+      id: 23,
+      method: "thread/unarchive",
+      params: { threadId: unloadedId },
+    });
+    await expect(
+      fixture.collector.waitFor((message) => requestId(message, 23)),
+    ).resolves.toMatchObject({ error: { code: -32079 } });
     await stopFixture(fixture);
   });
 

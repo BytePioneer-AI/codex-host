@@ -1868,7 +1868,23 @@ export class ChSessions {
         this.rows.set(id, thread);
         this.threads.setHarness(id, harnessId);
       }
-      const owner = await this.owner(id);
+      const knownHarness = this.threads.harnessId(id);
+      let owner: { owner: "codex" | "external"; harnessId: string };
+      try {
+        owner = await this.owner(id);
+      } catch (error) {
+        if (
+          archived &&
+          knownHarness &&
+          knownHarness !== "codex" &&
+          error instanceof RpcError &&
+          error.code === "host/rejected"
+        ) {
+          owner = { owner: "external", harnessId: knownHarness };
+        } else {
+          throw error;
+        }
+      }
       if (this.archiveOperations.get(id) !== operation) return;
       try {
         await this.host.request(archived ? "thread/archive" : "thread/unarchive", { threadId: id });

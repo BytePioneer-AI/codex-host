@@ -115,7 +115,10 @@ export interface ClientChannelHostDependencies {
   waitForPlugins(): Promise<void>;
   listRecords(): Promise<readonly StoredThreadRecordV1[]>;
   listSectionPlacements(): Promise<readonly StoredSectionPlacementV1[]>;
-  locateExternalThread(threadId: string): Promise<ExternalThreadLocation>;
+  locateExternalThread(
+    threadId: string,
+    options?: { allowUnavailableForArchive?: boolean },
+  ): Promise<ExternalThreadLocation>;
   loadedThread(threadId: string): ExternalThread | undefined;
   readColdExternalThread?(threadId: string): Promise<ExternalThreadColdRead>;
   /** History served to clients, including the live snapshot of a non-ephemeral active Turn. */
@@ -293,7 +296,10 @@ export class ClientChannelHost {
         };
     }
     if (typeof params.threadId === "string" && method !== "codexhost/thread/sections/move") {
-      const location = await this.#host.locateExternalThread(params.threadId);
+      const location = await this.#host.locateExternalThread(
+        params.threadId,
+        method === "thread/archive" ? { allowUnavailableForArchive: true } : undefined,
+      );
       if (method === NATIVE_CODEX_GOAL_METHOD && location.kind !== "official")
         return { error: { code: -32078, message: "Goals require a local native Codex Thread" } };
       const official = location.kind === "official" ? OFFICIAL_METHODS[method] : undefined;

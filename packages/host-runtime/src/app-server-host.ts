@@ -1199,7 +1199,7 @@ export class AppServerHost {
       listRecords: () => this.#repository.list(),
       listSectionPlacements: async () =>
         this.#sectionDefinitions.project(await this.#repository.listSectionPlacements()),
-      locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
+      locateExternalThread: (threadId, options) => this.#locateExternalThread(threadId, options),
       loadedThread: (threadId) => this.#externalRuntime?.get(threadId),
       readColdExternalThread: (threadId) =>
         this.#externalRuntime.idleRelease.runOperation(
@@ -1632,7 +1632,7 @@ export class AppServerHost {
       routeCallbacks: this.#options,
       routeObservationTracker: this.#routeObservationTracker,
       pendingOfficialTurnStarts: this.#pendingOfficialTurnStarts,
-      locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
+      locateExternalThread: (threadId, options) => this.#locateExternalThread(threadId, options),
       resolveExternalThread: (threadId) => this.#resolveExternalThread(threadId),
       readColdExternalThread: (threadId) => this.#readColdExternalThread(threadId),
       writeResolutionError: (request, resolution) =>
@@ -4905,6 +4905,9 @@ export class AppServerHost {
       // A loaded Thread whose deferred native Session never arrived (its first Turn
       // failed first) is still on Desktop's list and must remain archivable.
       true,
+      // Archiving only persists MappingStore metadata; unloaded provisional or
+      // failed-idle-release records must still be archivable.
+      archived,
     );
     if (!updated) return;
     await this.#writer.json(
@@ -5009,6 +5012,7 @@ export class AppServerHost {
     write: (hostThreadId: StoredThreadRecordV1["hostThreadId"]) => Promise<StoredThreadRecordV1>,
     failureMessage: string,
     allowProvisional = false,
+    allowUnavailable = false,
   ): Promise<{ record: StoredThreadRecordV1; thread: JsonObject } | null> {
     const hasNativeSession =
       location.record.state === "ready" && location.record.nativeSessionRef !== undefined;
@@ -5018,7 +5022,12 @@ export class AppServerHost {
       (location.record.pendingInjectedText?.length ?? 0) > 0;
     // Host metadata may precede a Harness's deferred native Session while the
     // loaded Thread owns the provisional record or pending context is persisted.
-    if (!hasNativeSession && !hasDeferredPendingContext && !(allowProvisional && location.thread)) {
+    if (
+      !allowUnavailable &&
+      !hasNativeSession &&
+      !hasDeferredPendingContext &&
+      !(allowProvisional && location.thread)
+    ) {
       await this.#writer.json(rpcError(request, -32079, "External Native Session is unavailable"));
       return null;
     }
@@ -6694,8 +6703,11 @@ export class AppServerHost {
     return this.#externalRuntime.register(input);
   }
 
-  async #locateExternalThread(threadId: string): Promise<ExternalThreadLocation> {
-    const location = await this.#externalRuntime.locate(threadId);
+  async #locateExternalThread(
+    threadId: string,
+    options?: { allowUnavailableForArchive?: boolean },
+  ): Promise<ExternalThreadLocation> {
+    const location = await this.#externalRuntime.locate(threadId, options);
     if (location.kind === "external") this.#client.noteExternalThread(threadId);
     return location;
   }

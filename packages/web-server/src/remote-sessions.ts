@@ -3695,12 +3695,18 @@ export class RemoteSessions {
       if (!this.closed) void this.refresh(identity.hostId).catch(() => undefined);
       return {};
     }
-    if (method === "session/unarchive" || method === "workspace/unarchiveSession") {
+    if (
+      method === "session/archive" ||
+      method === "workspace/archiveSession" ||
+      method === "session/unarchive" ||
+      method === "workspace/unarchiveSession"
+    ) {
+      const archived = method === "session/archive" || method === "workspace/archiveSession";
       const identity = remoteSessionIdentity(id);
       if (!identity) throw new RpcError("remote/identity-invalid", "Remote identity required");
       let entry = this.entries.get(id);
       let epoch = this.hosts.get(identity.hostId)?.epoch ?? entry?.epoch;
-      if (!epoch) {
+      if (!epoch && !this.listing) {
         await this.refresh(identity.hostId);
         entry = this.entries.get(id);
         epoch = this.hosts.get(identity.hostId)?.epoch ?? entry?.epoch;
@@ -3716,13 +3722,13 @@ export class RemoteSessions {
         kind: "archive",
         ...identity,
         epoch,
-        archived: false,
+        archived,
       };
       this.archiveWrites++;
       this.archiveRevision++;
       try {
         if (peerSource && request.scope !== "single") {
-          await this.archivePeer(peerSource, identity.hostId, identity.threadId, epoch, false);
+          await this.archivePeer(peerSource, identity.hostId, identity.threadId, epoch, archived);
         } else {
           await this.invoke(operation);
         }
@@ -3735,15 +3741,23 @@ export class RemoteSessions {
         }
       }
       if (peerSource) {
-        peerSource.setArchived(identity.threadId, false);
-        this.peerArchivedIds.get(identity.hostId)?.delete(identity.threadId);
+        peerSource.setArchived(identity.threadId, archived);
+        const peerArchived = this.peerArchivedIds.get(identity.hostId) ?? new Set<string>();
+        if (archived) peerArchived.add(identity.threadId);
+        else peerArchived.delete(identity.threadId);
+        this.peerArchivedIds.set(identity.hostId, peerArchived);
       }
       if (entry) {
-        entry.archived = false;
-        this.syncArchives();
+        // Keep the confirmed row for undo even after it leaves the active catalog.
+        entry.archived = archived;
       }
+      this.syncArchives();
+      if (archived && this.dropPeerPinnedThreads(identity.hostId, [identity.threadId])) {
+        this.syncPins();
+      }
+      // A failed read cannot turn an acknowledged mutation into a rejected write.
       await this.read(id).catch(() => undefined);
-      return method === "workspace/unarchiveSession"
+      return method === "workspace/archiveSession" || method === "workspace/unarchiveSession"
         ? { archivedSessionIds: this.syncArchives() }
         : { accepted: true };
     }
@@ -3850,72 +3864,15 @@ export class RemoteSessions {
         this.titleRequests.delete(id);
         operation = { kind: "rename", ...base, name: String(request.title ?? "") };
         break;
-      case "session/archive":
-      case "session/unarchive":
-      case "workspace/archiveSession":
-      case "workspace/unarchiveSession":
-        operation = {
-          kind: "archive",
-          ...base,
-          archived: method === "session/archive" || method === "workspace/archiveSession",
-        };
-        break;
       default:
         throw new RpcError(
           "remote/unsupported",
           "This operation is unavailable for remote Threads",
         );
     }
-    if (operation.kind === "archive") {
-      this.archiveWrites++;
-      this.archiveRevision++;
-    }
-    const peerSource =
-      operation.kind === "archive" ? this.peers?.source(entry.identity.hostId) : undefined;
-    try {
-      if (operation.kind === "archive" && peerSource && request.scope !== "single") {
-        await this.archivePeer(
-          peerSource,
-          entry.identity.hostId,
-          entry.identity.threadId,
-          entry.epoch,
-          operation.archived,
-        );
-      } else {
-        await this.invoke(operation);
-      }
-    } finally {
-      if (operation.kind === "archive") {
-        this.archiveWrites--;
-        this.archiveRevision++;
-        if (!this.hasActiveWrites && !this.closed && !this.listing && this.hasPendingRefresh()) {
-          this.refreshPending = false;
-          void this.startRefresh().catch(() => undefined);
-        }
-      }
-    }
-    if (operation.kind === "archive") {
-      // Keep the confirmed row for undo even after it leaves the active catalog.
-      entry.archived = operation.archived;
-      if (peerSource) {
-        peerSource.setArchived(entry.identity.threadId, operation.archived);
-        const peerArchived = this.peerArchivedIds.get(entry.identity.hostId) ?? new Set<string>();
-        if (operation.archived) peerArchived.add(entry.identity.threadId);
-        else peerArchived.delete(entry.identity.threadId);
-        this.peerArchivedIds.set(entry.identity.hostId, peerArchived);
-      }
-      this.syncArchives();
-      if (
-        operation.archived &&
-        this.dropPeerPinnedThreads(entry.identity.hostId, [entry.identity.threadId])
-      ) {
-        this.syncPins();
-      }
-    }
+    await this.invoke(operation);
     // A failed read cannot turn an acknowledged mutation into a rejected write.
     await this.read(id).catch(() => undefined);
-    if (method === "workspace/archiveSession" || method === "workspace/unarchiveSession")
-      return { archivedSessionIds: this.syncArchives() };
     return method === "session/rename"
       ? { title: request.title, seq: view.log.lastSeq }
       : { accepted: true };

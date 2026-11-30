@@ -144,6 +144,18 @@
   }
 }
 
+/* Use the solid fallback for iOS phone composers that can disappear on initial paint. */
+@supports (-webkit-touch-callout: none) {
+  :global(body [data-phone]) .card {
+    background: var(--dsw-specific-input-major);
+    box-shadow: var(--dsw-elevation-soft);
+  }
+
+  :global(body [data-phone]) .card::before {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   :global(body[data-codexhost-wallpaper]) .card,
   :global([data-phone]) .card {

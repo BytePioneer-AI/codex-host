@@ -24,6 +24,7 @@ import {
   THREAD_CATALOG_READ_METHOD,
   threadCatalogReadParamsSchema,
   threadArchiveConfirmParamsSchema,
+  clientThreadTreeSchema,
 } from "@codexhost/shared-contracts";
 import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
@@ -2704,7 +2705,9 @@ export class AppServerHost {
     if (request.method === "codexhost/thread/tree/read") {
       this.#dispatchDesktopReply(request, async () => {
         await this.#waitForPlugins();
-        await this.#writer.json(await this.#threadTree.handle(request));
+        await this.#writer.json(
+          await this.#threadTree.handle(request, await this.#sharedTreeParents()),
+        );
       });
       return;
     }
@@ -6692,6 +6695,20 @@ export class AppServerHost {
     unsubmittedPrewarm?: boolean;
   }): ExternalThread {
     return this.#externalRuntime.register(input);
+  }
+
+  async #sharedTreeParents(): Promise<Readonly<Record<string, string>> | undefined> {
+    const watched = this.#treeWatch.ownerParents();
+    if (watched) return watched;
+    const shared = this.#options.sharedThreads;
+    if (!shared) return undefined;
+    try {
+      const reply = await shared.request("codexhost/thread/tree/read", {});
+      const parsed = clientThreadTreeSchema.safeParse(reply.result);
+      return parsed.success ? parsed.data.parents : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async #locateExternalThread(threadId: string): Promise<ExternalThreadLocation> {

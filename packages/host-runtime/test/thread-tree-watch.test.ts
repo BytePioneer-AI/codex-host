@@ -12,6 +12,8 @@ import {
 } from "@codexhost/shared-contracts";
 import { expect, it, vi } from "vitest";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
+import type { SharedThreadBridge } from "../src/shared-thread-bridge.js";
+import { ThreadTree } from "../src/thread-tree.js";
 import { ThreadTreeWatch, limitTreeEdges } from "../src/thread-tree-watch.js";
 
 it("detects native archives on a cold watch even when status arrived first", async () => {
@@ -440,6 +442,93 @@ it("omits deleted external handoff sources and notifies when slow on-demand offi
     });
   } finally {
     stopEvents();
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+it("merges shared owner parents into ThreadTreeWatch snapshots while excluding locally pinned children", async () => {
+  vi.useFakeTimers();
+  const parentId = hostThreadIdSchema.parse("parent-thread");
+  const sharedChild = hostThreadIdSchema.parse("shared-child");
+  const pinnedChild = hostThreadIdSchema.parse("pinned-shared-child");
+  const claude = harnessIdSchema.parse("claude");
+  const send = vi.fn<(message: JsonObject) => Promise<void>>(async () => {});
+  let ownerListener:
+    ((snapshot: ReturnType<typeof threadTreeSnapshotSchema.parse> | null) => void) | undefined;
+  const shared = {
+    options: { delegateCreates: true },
+    knowsTreeOwner: (id: string) => id === sharedChild || id === pinnedChild,
+    watchTree: (listener: typeof ownerListener) => {
+      ownerListener = listener;
+      return () => {
+        ownerListener = undefined;
+      };
+    },
+  } as unknown as SharedThreadBridge;
+  const tree = new ThreadTree({ listDelegations: async () => [] } as never, async () => [
+    pinnedChild,
+  ]);
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree,
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    shared,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => ({
+      result: { thread: { id, name: "Parent thread", status: { type: "idle" } } },
+    }),
+    send,
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  try {
+    await watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
+    const initial = threadTreeWatchResultSchema.parse(send.mock.lastCall?.[0].result);
+    expect(initial.snapshot.parents).toEqual({});
+
+    ownerListener?.(
+      threadTreeSnapshotSchema.parse({
+        revision: 1,
+        parents: { [sharedChild]: parentId, [pinnedChild]: parentId },
+        handoffs: {},
+        nodes: {
+          [sharedChild]: {
+            harnessId: claude,
+            title: "Shared subagent",
+            status: "running",
+            archived: false,
+          },
+          [pinnedChild]: {
+            harnessId: claude,
+            title: "Pinned child",
+            status: "idle",
+            archived: false,
+          },
+          [parentId]: {
+            harnessId: harnessIdSchema.parse("codex"),
+            status: "idle",
+            archived: false,
+          },
+        },
+        truncated: false,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(300);
+    const update = send.mock.lastCall?.[0];
+    expect(update?.method).toBe(THREAD_TREE_SNAPSHOT_METHOD);
+    const snapshot = threadTreeWatchResultSchema.parse(update?.params).snapshot;
+    expect(snapshot.parents).toEqual({ [sharedChild]: parentId });
+    expect(snapshot.nodes[sharedChild]).toMatchObject({
+      harnessId: claude,
+      title: "Shared subagent",
+      status: "running",
+    });
+    expect(snapshot.nodes[pinnedChild]).toBeUndefined();
+  } finally {
     watch.close();
     vi.useRealTimers();
   }

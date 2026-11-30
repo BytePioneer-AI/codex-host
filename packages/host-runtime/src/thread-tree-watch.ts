@@ -306,6 +306,10 @@ export class ThreadTreeWatch {
     this.#stopEvents();
   }
 
+  ownerParents(): Readonly<Record<string, string>> | undefined {
+    return this.#owner?.parents;
+  }
+
   /** On-demand read for Web extension clients without creating a long-lived desktop subscription. */
   async readSnapshot(): Promise<ThreadTreeSnapshot> {
     if (this.#closed) {
@@ -363,7 +367,7 @@ export class ThreadTreeWatch {
 
   async #snapshot(initial: boolean, onDemand = false) {
     const [{ parents }, records, storedHandoffs] = await Promise.all([
-      this.options.tree.read(),
+      this.options.tree.read(this.#owner?.parents),
       this.options.repository.listSummaries(),
       this.options.repository.listThreadHandoffs?.() ?? Promise.resolve([]),
     ]);

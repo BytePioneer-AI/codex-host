@@ -565,6 +565,122 @@ describe("tool lifecycle and file changes", () => {
       });
     },
   );
+  it("extracts PascalCase Antigravity subagent inputs, role, and JSON/content conversationId without losing args on null updates", () => {
+    const { tools, spawned } = tracker();
+    const childId = "22222222-2222-4222-8222-222222222222";
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "spawn-pascal",
+      name: "default_api:invoke_subagent",
+      rawInput: {
+        Prompt: "Inspect repository",
+        Role: "Codebase Researcher",
+        TypeName: "research",
+        Model: "flash",
+      },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "spawn-pascal",
+      rawInput: null,
+      rawOutput: null,
+      content: [
+        {
+          type: "content",
+          content: {
+            type: "text",
+            text: `Created subagent: ${JSON.stringify({
+              parent_id: "aaaaaaaa-1234-4123-8123-123456789abc",
+              conversationId: childId,
+            })}`,
+          },
+        },
+      ],
+      status: "completed",
+    });
+    expect(spawned).toHaveBeenCalledExactlyOnceWith(childId, expect.anything());
+    expect(tools.completedSnapshots()[0]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        operation: "spawn",
+        prompt: "Inspect repository",
+        subagents: [
+          {
+            subagentId: childId,
+            nativeSubagentId: childId,
+            role: "Codebase Researcher",
+            description: "Codebase Researcher",
+            model: "flash",
+            reasoningEffort: "high",
+            status: "completed",
+          },
+        ],
+      },
+    });
+
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "send-pascal",
+      name: "send_message",
+      rawInput: { Recipient: childId, Message: "Continue checking" },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "send-pascal",
+      rawOutput: JSON.stringify(JSON.stringify({ conversationId: childId })),
+      status: "completed",
+    });
+    expect(spawned).toHaveBeenCalledTimes(2);
+    expect(tools.completedSnapshots()[1]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        operation: "send",
+        prompt: "Continue checking",
+        subagents: [{ nativeSubagentId: childId, status: "completed" }],
+      },
+    });
+  });
+  it("defers live spawn completion until a trailing update delivers conversationId", () => {
+    const events: HostEvent[] = [];
+    const spawned = vi.fn();
+    const tools = new AntigravityToolTracker({
+      turnId,
+      cwd,
+      emit: (event) => events.push(event),
+      onSubagentSpawned: spawned,
+      deferUnresolvedSubagentCompletion: true,
+    });
+    const childId = "33333333-3333-4333-8333-333333333333";
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "late-spawn",
+      name: "invoke_subagent",
+      rawInput: { Prompt: "Run checks", Role: "Verifier" },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "late-spawn",
+      status: "completed",
+    });
+    expect(tools.completedSnapshots()).toEqual([]);
+    expect(spawned).not.toHaveBeenCalled();
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "late-spawn",
+      rawOutput: JSON.stringify({ conversationId: childId }),
+    });
+    expect(spawned).toHaveBeenCalledExactlyOnceWith(childId, expect.anything());
+    expect(tools.completedSnapshots()[0]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        subagents: [{ subagentId: childId, nativeSubagentId: childId, status: "completed" }],
+      },
+      outcome: { status: "succeeded" },
+    });
+  });
 });
 
 describe("history replay", () => {

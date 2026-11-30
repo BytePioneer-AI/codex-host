@@ -14,22 +14,30 @@ export class ThreadTree {
     private readonly pinnedThreadIds: () => Promise<readonly string[]>,
   ) {}
 
-  async read(): Promise<ClientThreadTree> {
+  async read(extraParents?: Readonly<Record<string, string>>): Promise<ClientThreadTree> {
     const delegations = await this.repository.listDelegations();
-    const pinned = new Set(delegations.length ? await this.pinnedThreadIds() : []);
+    const entries: Array<[string, string]> = delegations.map((entry) => [
+      entry.childHostThreadId,
+      entry.parentHostThreadId,
+    ]);
+    if (extraParents) {
+      const localChildren = new Set(entries.map(([child]) => child));
+      for (const [child, parent] of Object.entries(extraParents)) {
+        if (!localChildren.has(child)) entries.push([child, parent]);
+      }
+    }
+    const pinned = new Set(entries.length ? await this.pinnedThreadIds() : []);
     return {
       parents: Object.fromEntries(
-        delegations
-          .filter(
-            (entry) =>
-              !pinned.has(entry.childHostThreadId) && !isSyntheticOrigin(entry.parentHostThreadId),
-          )
-          .map((entry) => [entry.childHostThreadId, entry.parentHostThreadId]),
+        entries.filter(([child, parent]) => !pinned.has(child) && !isSyntheticOrigin(parent)),
       ),
     };
   }
 
-  async handle(request: JsonRpcRequest): Promise<JsonObject> {
+  async handle(
+    request: JsonRpcRequest,
+    extraParents?: Readonly<Record<string, string>>,
+  ): Promise<JsonObject> {
     const parsed = clientThreadTreeReadParamsSchema.safeParse(request.params ?? {});
     if (!parsed.success)
       return rpcEnvelope(request, {
@@ -40,7 +48,7 @@ export class ThreadTree {
         },
       });
     try {
-      return rpcEnvelope(request, { result: await this.read() });
+      return rpcEnvelope(request, { result: await this.read(extraParents) });
     } catch (error) {
       return rpcEnvelope(request, {
         error: {

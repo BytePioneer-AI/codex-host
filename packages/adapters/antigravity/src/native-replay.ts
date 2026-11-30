@@ -4,6 +4,14 @@ import { readProtoFields, type ProtoField } from "./native-protobuf.js";
 import { nativeStepCreatedAtMs } from "./native-request-timing.js";
 import { nativeConversationDbPath } from "./native-turn-boundaries.js";
 import { isTimestampInPromptWindows, type AntigravityPromptWindow } from "./prompt-windows.js";
+import { compactToolName } from "./tool-projection.js";
+
+export interface NativeSubagentSpawn {
+  readonly stepIndex: number;
+  readonly toolCallId: string;
+  readonly args?: unknown;
+  readonly rawOutput: string;
+}
 
 export interface DecodeNativeHistoryOptions {
   readonly promptWindows?:
@@ -259,6 +267,87 @@ export async function readNativeTurnCompactions(
       if (event) compactions.push(event);
     }
     return compactions;
+  } catch {
+    return [];
+  } finally {
+    db.close();
+  }
+}
+
+/** Read committed `invoke_subagent` tool steps for the active foreground Turn after a watermark. */
+export async function readNativeSubagentSpawns(
+  dbPath: string,
+  afterStepIndex: number,
+  inPromptWindow?: (createdAtMs: number | undefined) => boolean,
+): Promise<NativeSubagentSpawn[]> {
+  const { DatabaseSync } = await import("node:sqlite");
+  let db: DatabaseSync;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+  } catch {
+    return [];
+  }
+  try {
+    db.exec("BEGIN");
+    if (db.prepare("PRAGMA user_version").get()?.user_version !== 1) return [];
+    const spawns: NativeSubagentSpawn[] = [];
+    const foregroundRuns = new Set<string>();
+    const wakeRuns = new Set<string>();
+    const hasMetadata = (db.prepare("PRAGMA table_info(steps)").all() as { name?: unknown }[]).some(
+      (column) => column.name === "metadata",
+    );
+    for (const row of db
+      .prepare(
+        `SELECT idx, step_type, status, step_payload${
+          hasMetadata
+            ? `, CASE WHEN step_type = ${SYSTEM_MESSAGE} THEN metadata END AS metadata`
+            : ""
+        } FROM steps
+         WHERE idx > ? AND step_type IN (${USER_INPUT}, ${SYSTEM_MESSAGE}, ${GENERIC_TOOL})
+         ORDER BY idx`,
+      )
+      .iterate(afterStepIndex)) {
+      const idx = Number(row.idx);
+      const step = message(row.step_payload);
+      const metadata = nested(step, 5);
+      const stepRun = textField(metadata, 12);
+      if (row.step_type === USER_INPUT) {
+        if (stepRun) foregroundRuns.add(stepRun);
+        continue;
+      }
+      if (IN_FLIGHT.has(Number(row.status))) continue;
+      if (row.step_type === SYSTEM_MESSAGE) {
+        if (!stepRun || foregroundRuns.has(stepRun)) continue;
+        if (
+          row.status === DONE &&
+          !wakeRuns.has(stepRun) &&
+          (planContinuationType(step) !== undefined ||
+            inPromptWindow?.(nativeStepCreatedAtMs(row.metadata)))
+        ) {
+          foregroundRuns.add(stepRun);
+        } else {
+          wakeRuns.add(stepRun);
+        }
+        continue;
+      }
+      if (row.status !== DONE) continue;
+      if (stepRun && wakeRuns.has(stepRun)) continue;
+      if (stepRun && foregroundRuns.size > 0 && !foregroundRuns.has(stepRun)) continue;
+      const call = nested(metadata, 4);
+      const toolCallId = textField(call, 1);
+      const name = textField(call, 2);
+      if (!toolCallId || compactToolName(name) !== "invokesubagent") continue;
+      const rawOutput = textField(nested(nested(step, 140), 2), 1);
+      if (!rawOutput) continue;
+      const args = argsValue(textField(call, 3));
+      spawns.push({
+        stepIndex: idx,
+        toolCallId,
+        ...(args !== undefined ? { args } : {}),
+        rawOutput,
+      });
+    }
+    return spawns;
   } catch {
     return [];
   } finally {

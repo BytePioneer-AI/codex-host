@@ -135,13 +135,12 @@ WorkBuddy 插件复用经过验证的 CodeBuddy ACP Session 语义，但保持�
 | Usage | 读取原生模型请求用量，上下文窗口沿用 ACP 当前会话预算，不替换为模型最大支持值。确认模型改变时旧上下文失效，累计用量保留；重复确认同一模型不清除其新用量。未实现账号总额度，也不把 credits 推断为美元。 |
 | Native history | 从隔离的 WorkBuddy 原生历史读取当前父链，保留持久化用户消息 ID；缺失、歧义、损坏或不完整状态不会伪装成成功。 |
 | Native subagents | 投影原生 Agent 子任务状态，并从同一 WorkBuddy 数据根读取受约束的只读子 Thread；派生 Session 会固定并复制已保留 Agent 结果引用的子 Transcript 前缀。这不等于获得 Desktop 私有任务或连接器。 |
-| Autonomous Turn | 国内 CLI 2.147.0 静态包含无需外部 Prompt 的后台 drain 与自主 Turn 开始/结束通知；共用 Session 尚未分配对应公共 Turn，未声明 `autonomousTurns.observe`。这是未完成 P1；依赖共用 CodeBuddy Session 的独立 PR，合入后再提国内版 PR，详见[能力清单](../../../packages/adapters/workbuddy-cn/CAPABILITIES.md#b12-原生依据与-p1-结论)。 |
+| Autonomous Turn | 国内 CLI 2.147.0 静态包含无需外部 Prompt 的后台 drain 与自主 Turn 开始/结束通知；共用 Session 已声明 `autonomousTurns.observe`，按受限实时观测接入：同一连接的公告至 `session_end` 为一轮，不分配 `nativeTurnRef`，不从历史推断终态或分组，重开后的历史可能与实时分组不同。仅静态核对内置 CLI，未真实触发后台任务。详见[能力清单](../../../packages/adapters/workbuddy-cn/CAPABILITIES.md#b12-原生依据与接入核对)。 |
 | Slash commands | 暴露固定且可安全映射的 `/compact` 与 `/init`。命令目录在 Adapter 与 Session 之间保持一致；会切换 Session、脱离当前 Thread 或依赖原生 UI 的命令不通过 Host 暴露。 |
 | Context compaction | `/compact` 交给原生 WorkBuddy 执行；只有原生历史持久化了成功的压缩记录才投影成功的 `contextCompaction` Item。自动压缩保留在触发它的原 Turn 内。 |
 | Fork | 创建独立、可继续写入的 WorkBuddy Native Session，精确保留所选 checkpoint 及以前的完整 Turn。支持同目录和跨目录，来源 Session 不被修改。 |
 | Revise previous message | 通过 `rollbackLastTurn` 创建独立、可写的新 Session，并精确移除一个完整的最后 Turn；源 Session 保持不变，Model、Thinking 和 Permission Mode 会继承或采用显式修订设置。 |
 | Cross-Harness delegation | 普通持久化 WorkBuddy Thread 的委派 CLI 发现、凭据传递以及创建、读取、等待、继续、取消路径已接线；这与 WorkBuddy 自身的 Agent 子任务是两套独立能力。由于尚未完成已登录 WorkBuddy 的递归调用验收，README 暂不标记支持。 |
-| Native autonomous Turns | 受限支持实时观测：同一连接的公告至 `session_end` 为一轮，串行区间分别暂存；自主 Turn 不分配 `nativeTurnRef`，不从历史推断终态或分组。重开后的历史可能与实时分组不同。仅静态核对内置 CLI，未真实触发后台任务。 |
 | Images | 当前公共 Turn 输入仍为文本；CLI 声明图像能力不等于 Host 已提供图片输入。 |
 
 上述“已实现”表示 Adapter 的协议和公共契约路径已接线，不表示本轮完成了认证后的付费在线验收。尤其是 Model 目录、权限名称、历史格式和子 Agent 事件仍须在已登录的目标账号与实际 WorkBuddy 版本上复核；运行时以原生响应为准，不把 2.137.1 的观察结果硬编码为永久产品能力。

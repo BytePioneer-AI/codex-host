@@ -22,4 +22,4 @@
 
 - [x] 4.1 更新 WorkBuddy 功能文档、发现与插件运行架构文档、`docs/index.md`，说明两版身份、发现规则、配置隔离与未验证边界。验证：`docs/index.md` 的链接指向存在的文档（人工核对）；`npm run format:check`、`npm run lint`、`npm run typecheck` 对本次代码改动退出 0。
 - [ ] 4.2 国内版真机验收：macOS WorkBuddy 5.6.2 / 内置 CLI 2.147.0 的真实对话、历史、Fork/修订、认证与 Native Ref，以及 Windows 安装布局与连接页。验证：记录 App/CLI 版本、平台和实际结果；受控 fixture 结论不得替代。当前仅静态确认国内版 CLI 包含公开 `--fork-session` 模式与 rollback 扩展，未在线执行。
-- [ ] 4.3 外部依赖：B12 自主 Turn 是未完成 P1，由共用 CodeBuddy Session 的独立 PR 实现；该 PR 合入后再提国内版 PR，本分支不实现。验证：依赖接入原生开始/结束通知、公共 Turn 身份、活动 Turn 互斥、历史与关闭，声明和行为一致；国内版沿用其结果，保留未完成标记直至依赖合入。详见插件 `CAPABILITIES.md`。
+- [x] 4.3 外部依赖：B12 自主 Turn 由共用 CodeBuddy Session 的独立 PR #1034 实现并随上游 `main` 合入；本分支变基后沿用其结果，不在国内版插件重复实现。验证：`global` 与 `cn` 参数化 Session 均声明 `autonomousTurns.observe`，共用 Session 自主 Turn 测试与 Host 集成测试通过；国内版真实后台运行验收仍属 4.2。详见插件 `CAPABILITIES.md`。

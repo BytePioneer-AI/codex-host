@@ -626,6 +626,7 @@ describe("WorkBuddy release Harness identity", () => {
         forkAcrossCwd: true,
         rollbackLastTurn: true,
       });
+      expect(created.value.capabilities.autonomousTurns).toEqual({ observe: true });
       await created.value.close();
 
       const foreignRef = nativeSessionRefSchema.parse({

@@ -1,6 +1,6 @@
 /**
  * The per-tab context menu, opened by a secondary press on the chip. It carries
- * the close gesture and whatever the embedder appends; the copy and float
+ * the close gestures and whatever the embedder appends; the copy and float
  * gestures have no menu item — copying is an embedder API, floating is a drag
  * released clear of the surface. A menu that would hold no item at all renders
  * no popup, so a secondary press on a chip with nothing to offer shows nothing.
@@ -17,7 +17,7 @@
 import { MenuSurface } from "@deepseek-ai/dsh-client-ui-primitives";
 import { Children, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import {
   focusWithoutRing,
   modalSelector,
@@ -28,6 +28,7 @@ import css from "./dockkit.module.css";
 
 /** Gap between the opening control and the menu, and the viewport margin kept clear. */
 const MENU_GAP = 4;
+const ENABLED_MENU_ITEM = '[role="menuitem"]:not(:disabled):not([aria-disabled="true"])';
 
 /** What the menu offers, where it anchors, and how it closes. */
 export interface TabMenuProps {
@@ -36,6 +37,12 @@ export interface TabMenuProps {
   readonly anchor: HTMLElement;
   /** Close the tab; `undefined` removes the kit's item, leaving the extras only. */
   readonly onClose: (() => void) | undefined;
+  readonly bulkActions: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly disabled: boolean;
+    readonly onSelect: () => void;
+  }[];
   /** Dismiss without acting. */
   readonly onDismiss: () => void;
   /** Embedder items, rendered after the kit's own; absent means none. */
@@ -53,23 +60,53 @@ function placeMenu(anchor: HTMLElement, menu: HTMLElement): CSSProperties {
     rect.left + width + MENU_GAP > window.innerWidth
       ? Math.max(MENU_GAP, rect.right - width)
       : rect.left;
-  return { top: rect.bottom + MENU_GAP, left };
+  const top =
+    rect.bottom + menu.offsetHeight + MENU_GAP > window.innerHeight
+      ? Math.max(MENU_GAP, rect.top - menu.offsetHeight - MENU_GAP)
+      : rect.bottom + MENU_GAP;
+  return { top, left };
 }
 
 /** The actions menu body, anchored to the control that opened it. */
-export function TabMenu({ labels, anchor, onClose, onDismiss, extras }: TabMenuProps): ReactNode {
+export function TabMenu({
+  labels,
+  anchor,
+  onClose,
+  bulkActions,
+  onDismiss,
+  extras,
+}: TabMenuProps): ReactNode {
   const self = useRef<HTMLDivElement | null>(null);
   const [position, setPosition] = useState<CSSProperties | undefined>(undefined);
-  const hasItems = onClose !== undefined || Children.toArray(extras).some((item) => item !== "");
+  const hasItems =
+    onClose !== undefined ||
+    bulkActions.some((action) => !action.disabled) ||
+    Children.toArray(extras).some((item) => item !== "");
 
   useLayoutEffect(() => {
+    if (!hasItems) {
+      onDismiss();
+      return;
+    }
     if (self.current === null) return;
-    setPosition(placeMenu(anchor, self.current));
-  }, [anchor, hasItems]);
+    // An extension slot may mount an empty wrapper instead of an action.
+    if (!self.current.querySelector(ENABLED_MENU_ITEM)) {
+      onDismiss();
+      return;
+    }
+    const measured = placeMenu(anchor, self.current);
+    setPosition((previous) =>
+      previous?.top === measured.top && previous?.left === measured.left ? previous : measured,
+    );
+  }, [anchor, hasItems, onDismiss]);
+
+  useEffect(() => {
+    if (position === undefined) return;
+    self.current?.querySelector<HTMLElement>(ENABLED_MENU_ITEM)?.focus();
+  }, [anchor, position]);
 
   useEffect(() => {
     const menu = self.current;
-    /* v8 ignore next -- the ref is attached by effect time: the menu renders unconditionally. */
     if (menu === null) return undefined;
     const document = menu.ownerDocument;
     const composition = observeComposition(document);
@@ -77,15 +114,35 @@ export function TabMenu({ labels, anchor, onClose, onDismiss, extras }: TabMenuP
       if (
         composition.guards(event) ||
         event.defaultPrevented ||
-        event.key !== "Escape" ||
         event.ctrlKey ||
         event.altKey ||
         event.metaKey ||
-        event.shiftKey
+        (event.shiftKey && event.key !== "Tab")
       )
         return;
       const top = [...document.querySelectorAll(modalSelector)].at(-1);
       if (top !== menu) return;
+      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+        const items = [...menu.querySelectorAll<HTMLElement>(ENABLED_MENU_ITEM)];
+        if (items.length === 0) return;
+        const index = items.findIndex((item) => item === document.activeElement);
+        const next =
+          event.key === "Home"
+            ? 0
+            : event.key === "End" || (event.key === "ArrowUp" && index < 0)
+              ? items.length - 1
+              : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        event.preventDefault();
+        items[next]?.focus();
+        return;
+      }
+      if (event.key === "Tab") {
+        // Start native tab navigation at the trigger, since the menu is portaled to the end of the page.
+        if (menu.contains(document.activeElement)) anchor.focus({ preventScroll: true });
+        flushSync(onDismiss);
+        return;
+      }
+      if (event.key !== "Escape") return;
       event.preventDefault();
       if (event.repeat) return;
       const restoreFocus = menu.contains(document.activeElement);
@@ -141,6 +198,19 @@ export function TabMenu({ labels, anchor, onClose, onDismiss, extras }: TabMenuP
           {labels.closeTab}
         </button>
       )}
+      {bulkActions.map((action) => (
+        <button
+          key={action.id}
+          type="button"
+          role="menuitem"
+          className={css.menuItem}
+          data-dockkit-menu-action={action.id}
+          disabled={action.disabled}
+          onClick={action.onSelect}
+        >
+          {action.label}
+        </button>
+      ))}
       {/* Embedder items last: the kit's own item is the same in every menu, so
           a reader looks for it in the same place every time. */}
       {extras}

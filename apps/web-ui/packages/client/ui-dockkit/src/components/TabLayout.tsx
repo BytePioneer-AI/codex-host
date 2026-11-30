@@ -31,9 +31,13 @@ interface TabHostProps extends LayoutProps {
   readonly pane: PaneNode;
   readonly column: number;
   readonly floats: ReturnType<typeof useFloatGestures>;
-  readonly focusRequest: MutableRefObject<
-    { readonly tabId: TabId; readonly origin: Element | null } | undefined
-  >;
+  readonly focusRequest: MutableRefObject<TabFocusRequest | undefined>;
+}
+
+interface TabFocusRequest {
+  readonly tabId: TabId | undefined;
+  readonly paneId: PaneNode["id"];
+  readonly origin: Element | null;
 }
 
 /** A tab's ancestors stay identical across selection, pane moves and floating. */
@@ -64,7 +68,7 @@ function TabHost({
     const focused = document.activeElement;
     if (!visible && focused instanceof HTMLElement && section.contains(focused)) focused.blur();
     const request = focusRequest.current;
-    if (!visible || request?.tabId !== tab.id) return;
+    if (!visible || request?.paneId !== pane.id) return;
     focusRequest.current = undefined;
     // Preserve deliberate focus taken by another control or the newly shown body.
     if (
@@ -76,10 +80,10 @@ function TabHost({
       return;
     const strip = section.querySelector("[data-dockkit-strip]");
     const chip = [...(strip?.querySelectorAll<HTMLElement>("[data-dockkit-tab]") ?? [])].find(
-      (element) => element.dataset.dockkitTab === tab.id,
+      (element) => element.dataset.dockkitTab === (request.tabId ?? tab.id),
     );
     chip?.focus({ preventScroll: true });
-  }, [visible, tab.id, focusRequest]);
+  }, [visible, tab.id, pane.id, pane.tabs, focusRequest]);
   // Electron emits a non-bubbling focus event on the webview element.
   useEffect(() => {
     const element = body.current as HTMLDivElement;
@@ -145,7 +149,15 @@ function TabHost({
                 drag={floats.drag}
               />
             ) : (
-              <TabStrip state={state} pane={pane} callbacks={callbacks} />
+              <TabStrip
+                state={state}
+                pane={pane}
+                callbacks={callbacks}
+                active={visible}
+                onStripReplacement={(tabId, origin) => {
+                  focusRequest.current = { tabId, paneId: pane.id, origin };
+                }}
+              />
             ))}
         </div>
         <div ref={body} className={clsx(css.tabHostBody, floating ? css.floatBody : css.paneBody)}>
@@ -174,15 +186,16 @@ function TabHost({
  */
 export function TabLayout(props: LayoutProps): ReactNode {
   const { state, callbacks, preview } = props;
-  const focusRequest = useRef<{ readonly tabId: TabId; readonly origin: Element | null }>();
+  const focusRequest = useRef<TabFocusRequest>();
   const tabCallbacks: PaneCallbacks = {
     ...callbacks,
     onFocusTab: (tabId) => {
       // Only changing the selected body replaces its strip; pane-only focus does not.
+      const pane = findTabPane(state, tabId);
       focusRequest.current =
-        findTabPane(state, tabId).activeTabId === tabId
+        pane.activeTabId === tabId
           ? undefined
-          : { tabId, origin: document.activeElement };
+          : { tabId, paneId: pane.id, origin: document.activeElement };
       callbacks.onFocusTab(tabId);
     },
   };

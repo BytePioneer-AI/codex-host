@@ -5,7 +5,7 @@
  *
  * A chip is a capsule carrying one control, its close, shown over its right
  * end while the chip is active, hovered, or focused; the context menu
- * (secondary press) carries the same close plus whatever the embedder appends.
+ * (secondary press) carries close actions plus whatever the embedder appends.
  * Both close routes draw only while the embedder's `canCloseTab` allows, and
  * a pane's lone chip whose close is withheld draws quiet — no capsule, no
  * hover fill — since there is nothing to select against and nothing to do to
@@ -20,15 +20,18 @@
  * `canAddTab` allows), the pane's split control, and the embedder's chrome keep
  * their width and their place at the strip's end.
  */
-import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import clsx from "clsx";
 import {
   IconCloseFillRegular,
   IconPlusOutlineRegular,
+  Button,
+  focusWithoutRing,
+  Modal,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { DockZone, LayoutState, PaneNode, TabId } from "../contract/types.ts";
+import type { DockZone, LayoutState, PaneNode, TabId, TabRecord } from "../contract/types.ts";
 import { getTab } from "../engine/tree.ts";
 import type { PaneCallbacks, SplitBlock } from "./render.ts";
 import { TabMenu } from "./TabMenu.tsx";
@@ -234,12 +237,39 @@ function splitBlockedTitle(labels: PaneCallbacks["labels"], block: SplitBlock): 
 }
 
 /** @param props - pane state and gestures. @returns its tab strip without a content container. */
-export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
+export function TabStrip({
+  state,
+  pane,
+  callbacks,
+  active = true,
+  onStripReplacement,
+}: TabPanelProps & {
+  readonly active?: boolean;
+  readonly onStripReplacement?: (tabId: TabId | undefined, origin: Element | null) => void;
+}): ReactNode {
   // The open context menu and the chip that opened it; the menu positions
   // itself against that chip from its portal.
   const [menu, setMenu] = useState<
-    { readonly tabId: TabId; readonly anchor: HTMLElement } | undefined
+    { readonly tabId: TabId; readonly tab: TabRecord; readonly anchor: HTMLElement } | undefined
   >(undefined);
+  const [closeAll, setCloseAll] = useState<{
+    readonly tab: TabRecord;
+    readonly targets: readonly TabRecord[];
+  }>();
+  useEffect(() => {
+    if (!active) {
+      setMenu(undefined);
+      setCloseAll(undefined);
+      return;
+    }
+    if (menu && (state.tabs[menu.tabId] !== menu.tab || !pane.tabs.includes(menu.tabId)))
+      setMenu(undefined);
+    if (
+      closeAll &&
+      (state.tabs[closeAll.tab.id] !== closeAll.tab || !pane.tabs.includes(closeAll.tab.id))
+    )
+      setCloseAll(undefined);
+  }, [state.tabs, pane.tabs, menu, closeAll, active]);
   // The mounted chips by tab, for the keys that move focus between them.
   const [chips] = useState(() => new Map<TabId, HTMLElement>());
   const stripTabs = useRef<HTMLDivElement | null>(null);
@@ -256,6 +286,19 @@ export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
   const activate = (tabId: TabId): void => {
     if (state.activePaneId === pane.id && pane.activeTabId === tabId) return;
     callbacks.onFocusTab(tabId);
+  };
+
+  const closeTabs = (targets: readonly TabRecord[]): void => {
+    if (!active) return;
+    // Close through the embedder, including each content type's resource cleanup.
+    for (const target of [...targets].reverse()) {
+      if (
+        pane.tabs.includes(target.id) &&
+        state.tabs[target.id] === target &&
+        callbacks.canCloseTab(target.id)
+      )
+        callbacks.onCloseTab(target.id);
+    }
   };
 
   const focusChip = (tabId: TabId): void => {
@@ -300,6 +343,8 @@ export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
               <div
                 role="tab"
                 aria-selected={selected}
+                aria-haspopup="menu"
+                aria-expanded={menu?.tab === tab}
                 tabIndex={selected ? 0 : -1}
                 className={clsx(
                   css.tab,
@@ -354,6 +399,17 @@ export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
                   // Keys on the chip's nested close control are that control's.
                   if (event.target !== event.currentTarget) return;
                   if (
+                    !event.nativeEvent.isComposing &&
+                    !event.ctrlKey &&
+                    !event.altKey &&
+                    !event.metaKey &&
+                    (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
+                  ) {
+                    event.preventDefault();
+                    setMenu({ tabId, tab, anchor: event.currentTarget });
+                    return;
+                  }
+                  if (
                     event.altKey ||
                     event.ctrlKey ||
                     event.metaKey ||
@@ -375,7 +431,7 @@ export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
                 onContextMenu={(event) => {
                   event.preventDefault();
                   const anchor = event.currentTarget;
-                  setMenu((current) => (current?.tabId === tabId ? undefined : { tabId, anchor }));
+                  setMenu((current) => (current?.tab === tab ? undefined : { tabId, tab, anchor }));
                 }}
               >
                 <TabTitle>{callbacks.renderTabTitle?.(tab) ?? tab.title}</TabTitle>
@@ -407,7 +463,7 @@ export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
                     </button>
                   </Tooltip>
                 )}
-                {menu?.tabId === tabId && (
+                {active && menu?.tab === tab && (
                   <TabMenu
                     labels={callbacks.labels}
                     anchor={menu.anchor}
@@ -422,6 +478,52 @@ export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
                     onDismiss={() => {
                       setMenu(undefined);
                     }}
+                    bulkActions={[
+                      {
+                        id: "close-others",
+                        label: callbacks.labels.closeOtherTabs,
+                        disabled: !pane.tabs.some(
+                          (id) => id !== tabId && callbacks.canCloseTab(id),
+                        ),
+                        onSelect: () => {
+                          focusWithoutRing(menu.anchor);
+                          setMenu(undefined);
+                          activate(tabId);
+                          closeTabs(
+                            pane.tabs.filter((id) => id !== tabId).map((id) => getTab(state, id)),
+                          );
+                        },
+                      },
+                      {
+                        id: "close-right",
+                        label: callbacks.labels.closeTabsToRight,
+                        disabled: !pane.tabs
+                          .slice(index + 1)
+                          .some((id) => callbacks.canCloseTab(id)),
+                        onSelect: () => {
+                          focusWithoutRing(menu.anchor);
+                          setMenu(undefined);
+                          const targets = pane.tabs.slice(index + 1);
+                          if (
+                            pane.activeTabId !== undefined &&
+                            targets.includes(pane.activeTabId) &&
+                            callbacks.canCloseTab(pane.activeTabId)
+                          )
+                            onStripReplacement?.(tabId, menu.anchor);
+                          closeTabs(targets.map((id) => getTab(state, id)));
+                        },
+                      },
+                      {
+                        id: "close-all",
+                        label: callbacks.labels.closeAllTabs,
+                        disabled: !pane.tabs.some((id) => callbacks.canCloseTab(id)),
+                        onSelect: () => {
+                          focusWithoutRing(menu.anchor);
+                          setMenu(undefined);
+                          setCloseAll({ tab, targets: pane.tabs.map((id) => getTab(state, id)) });
+                        },
+                      },
+                    ]}
                     extras={callbacks.renderTabMenuItems?.(tab, () => {
                       setMenu(undefined);
                     })}
@@ -503,6 +605,50 @@ export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
           {callbacks.chrome}
         </div>
       )}
+      {active &&
+        closeAll !== undefined &&
+        state.tabs[closeAll.tab.id] === closeAll.tab &&
+        pane.tabs.includes(closeAll.tab.id) && (
+          <div style={{ display: "contents" }} onClick={(event) => event.stopPropagation()}>
+            <Modal
+              open
+              title={callbacks.labels.closeAllTabsTitle}
+              description={callbacks.labels.closeAllTabsDescription}
+              closeLabel={callbacks.labels.cancel}
+              onClose={() => setCloseAll(undefined)}
+              footer={
+                <>
+                  <Button
+                    variant="outline"
+                    data-modal-autofocus
+                    onClick={() => setCloseAll(undefined)}
+                  >
+                    {callbacks.labels.cancel}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    onClick={() => {
+                      if (
+                        closeAll.targets.some(
+                          (target) =>
+                            (target === closeAll.tab || target.id === pane.activeTabId) &&
+                            pane.tabs.includes(target.id) &&
+                            state.tabs[target.id] === target &&
+                            callbacks.canCloseTab(target.id),
+                        )
+                      )
+                        onStripReplacement?.(undefined, document.activeElement);
+                      setCloseAll(undefined);
+                      closeTabs(closeAll.targets);
+                    }}
+                  >
+                    {callbacks.labels.closeAllTabs}
+                  </Button>
+                </>
+              }
+            />
+          </div>
+        )}
     </div>
   );
 }

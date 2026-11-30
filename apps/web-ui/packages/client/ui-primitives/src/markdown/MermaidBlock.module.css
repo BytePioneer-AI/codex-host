@@ -6,8 +6,39 @@
   overflow: hidden;
 }
 
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px 0 20px;
+}
+
+.expand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.expand:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (pointer: coarse) {
+  .expand {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 .title {
-  padding: 12px 20px 0;
   color: var(--dsw-alias-label-secondary);
   font: 12px/18px var(--dsw-font-family);
 }

@@ -1,9 +1,5 @@
 import type { HostApprovalInteraction, HostQuestionInteraction } from "@codexhost/harness-adapter";
-import type {
-  StoredSectionPlacementV1,
-  StoredThreadRecordV1,
-  StoredThreadSummaryV1,
-} from "@codexhost/mapping-store";
+import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import {
   decodeExternalTransportSelection,
   jsonRpcRequestSchema,

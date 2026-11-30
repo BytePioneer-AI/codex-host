@@ -182,8 +182,11 @@ export interface WebExtensionCardProps {
   readonly categories?: readonly DesktopExtensionCategory[] | undefined;
   /** Only shown when the extension is incompatible with the current host (e.g. Desktop-only in Web). */
   readonly incompatiblePlatformLabel?: string | undefined;
+  readonly installState?: "available" | "installed" | "installed-disabled" | "update" | undefined;
   readonly statusDot?:
-    { readonly tone: "info" | "warning" | "danger"; readonly label: string } | undefined;
+    | { readonly tone: "info" | "warning" | "danger" | "neutral"; readonly label: string }
+    | undefined;
+  readonly stateBadge?: { readonly tone: "neutral"; readonly label: string } | undefined;
   readonly update?:
     { readonly version: string; readonly label: string; readonly action?: ReactNode } | undefined;
   readonly attention?: { readonly tone: "warning" | "danger"; readonly text: string } | undefined;
@@ -209,7 +212,9 @@ export function WebExtensionCard({
   trustTier,
   categories,
   incompatiblePlatformLabel,
+  installState,
   statusDot,
+  stateBadge,
   update,
   attention,
   secondaryAction,
@@ -281,6 +286,11 @@ export function WebExtensionCard({
           aria-label={statusDot.label}
           title={statusDot.label}
         />
+      )}
+      {stateBadge !== undefined && (
+        <span className={css.stateBadge} data-tone={stateBadge.tone}>
+          {stateBadge.label}
+        </span>
       )}
       {incompatiblePlatformLabel && (
         <span className={css.compatHint} data-platform="desktop">
@@ -372,6 +382,7 @@ export function WebExtensionCard({
       data-extension-id={extensionId}
       data-card-kind={cardKind}
       data-layout={layout}
+      data-install-state={installState}
       data-busy={busy ? "true" : undefined}
       data-update-available={update ? "true" : undefined}
       tabIndex={0}

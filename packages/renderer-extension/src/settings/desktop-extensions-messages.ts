@@ -94,6 +94,7 @@ export interface DesktopExtensionsMessages {
   readonly updating: string;
   readonly updateToVersion: string;
   readonly installedBadge: string;
+  readonly installedDisabledBadge: string;
   readonly uninstall: string;
   readonly uninstalling: string;
   readonly uninstallConfirmPrompt: string;
@@ -107,6 +108,8 @@ export interface DesktopExtensionsMessages {
   readonly marketplaceFallbackNotice: string;
   readonly marketplaceLoadFailed: string;
   readonly installedSuccess: string;
+  readonly installedSlotConflict: string;
+  readonly installedDisabled: string;
   readonly updatedSuccess: string;
   readonly uninstalledSuccess: string;
   readonly installFailed: string;
@@ -315,6 +318,7 @@ export const desktopExtensionsEnglish: DesktopExtensionsMessages = Object.freeze
   updating: "Updating…",
   updateToVersion: "Update to v{version}",
   installedBadge: "Installed",
+  installedDisabledBadge: "Installed · Off",
   uninstall: "Uninstall",
   uninstalling: "Uninstalling…",
   uninstallConfirmPrompt: "Remove this plugin?",
@@ -330,7 +334,11 @@ export const desktopExtensionsEnglish: DesktopExtensionsMessages = Object.freeze
   marketplaceFallbackNotice:
     "The remote catalog is unreachable. You can still install plugins from GitHub, a ZIP, or a local directory.",
   marketplaceLoadFailed: "Could not load plugin marketplace: {message}",
-  installedSuccess: "Installed “{name}” (v{version}). Enable it when ready.",
+  installedSuccess: "Installed and enabled “{name}” (v{version}).",
+  installedSlotConflict:
+    "Installed “{name}” (v{version}), but left it disabled because a Desktop slot conflicts with {other}. Disable {other} first to enable it.",
+  installedDisabled:
+    "Installed “{name}” (v{version}), currently disabled. Review or enable it in Installed.",
   updatedSuccess: "Updated “{name}” to v{version}.",
   uninstalledSuccess: "Uninstalled “{name}”.",
   installFailed: "Could not install plugin: {message}",
@@ -556,6 +564,7 @@ export const desktopExtensionsChinese: DesktopExtensionsMessages = Object.freeze
   updating: "更新中…",
   updateToVersion: "更新到 v{version}",
   installedBadge: "已安装",
+  installedDisabledBadge: "已安装 · 未启用",
   uninstall: "卸载",
   uninstalling: "卸载中…",
   uninstallConfirmPrompt: "确认卸载此插件？",
@@ -569,7 +578,10 @@ export const desktopExtensionsChinese: DesktopExtensionsMessages = Object.freeze
     "可点击刷新获取最新目录，或通过 GitHub、本地 .zip 包或本地目录导入。",
   marketplaceFallbackNotice: "远端市场目录暂不可达。你仍可通过 GitHub、ZIP 或本地目录安装插件。",
   marketplaceLoadFailed: "无法加载插件市场：{message}",
-  installedSuccess: "已安装“{name}”（v{version}），可按需开启。",
+  installedSuccess: "已安装并启用“{name}”（v{version}）。",
+  installedSlotConflict:
+    "已安装“{name}”（v{version}），但因与 {other} 存在 Desktop 槽位冲突暂未启用，请先禁用 {other} 后再启用。",
+  installedDisabled: "已安装“{name}”（v{version}），当前未启用，可前往「已安装」查看或手动启用。",
   updatedSuccess: "已将“{name}”更新至 v{version}。",
   uninstalledSuccess: "已卸载“{name}”。",
   installFailed: "安装插件失败：{message}",

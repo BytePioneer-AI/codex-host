@@ -620,6 +620,7 @@ export const en = {
   "extensions.installedUpdatesAvailable": "Plugin updates available",
   "extensions.updateToVersion": "Update to v{version}",
   "extensions.installedBadge": "Installed",
+  "extensions.installedDisabledBadge": "Installed · Off",
   "extensions.incompatibleBadge": "Incompatible",
   "extensions.empty": "No plugins installed",
   "extensions.emptyHint":
@@ -730,7 +731,11 @@ export const en = {
   "extensions.marketStaleNotice":
     "Could not refresh the remote catalog; showing cached marketplace results.",
   "extensions.marketLoadFailed": "Could not load Marketplace: {message}",
-  "extensions.installedSuccess": "Installed “{name}”. Enable it when ready.",
+  "extensions.installedSuccess": "Installed and enabled “{name}”.",
+  "extensions.installedSlotConflict":
+    "Installed “{name}”, but left it disabled because a Desktop slot conflicts with “{other}”. Disable “{other}” in Installed to enable it.",
+  "extensions.installedDisabled":
+    "Installed “{name}”, currently disabled. Review or enable it in Installed.",
   "extensions.updatedSuccess": "Updated “{name}” to v{version}.",
   "extensions.uninstalledSuccess": "Uninstalled “{name}”.",
   "extensions.savedEnabled": "Enabled “{name}”.",
@@ -769,7 +774,7 @@ export const en = {
   "extensions.installDialog.localDirHint":
     "Enter the absolute path of a plugin directory containing manifest.json on the computer running Host.",
   "extensions.installDialog.nativeTrustWarning":
-    "Plugins run trusted UI code and optional Node.js backends on this computer (not sandboxed) and start disabled after install. Only install packages you trust.",
+    "Plugins run trusted UI code and optional Node.js backends on this computer (not sandboxed) and are enabled automatically after install. Only install packages you trust.",
   "extensions.installDialog.errorZipSuffix": "Only .zip packages are supported.",
   "extensions.installDialog.errorZipEmpty": "The selected .zip file is empty.",
   "extensions.installDialog.errorZipTooLarge": "The selected .zip exceeds the {limit} limit.",
@@ -1366,6 +1371,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "extensions.installedUpdatesAvailable": "有插件可更新",
   "extensions.updateToVersion": "更新到 v{version}",
   "extensions.installedBadge": "已安装",
+  "extensions.installedDisabledBadge": "已安装 · 未启用",
   "extensions.incompatibleBadge": "不兼容",
   "extensions.empty": "还没有安装插件",
   "extensions.emptyHint":
@@ -1474,7 +1480,10 @@ export const zh: Record<ImportLocaleKey, string> = {
     "可点击刷新获取最新目录，或通过本地 .zip、GitHub 或本地目录导入。",
   "extensions.marketStaleNotice": "远端市场目录刷新失败，当前显示上次缓存数据。",
   "extensions.marketLoadFailed": "无法加载插件市场：{message}",
-  "extensions.installedSuccess": "已安装“{name}”，可按需开启。",
+  "extensions.installedSuccess": "已安装并启用“{name}”。",
+  "extensions.installedSlotConflict":
+    "已安装“{name}”，但因与“{other}”存在 Desktop 槽位冲突暂未启用。可在「已安装」中先停用“{other}”后再启用。",
+  "extensions.installedDisabled": "已安装“{name}”，当前未启用，可前往「已安装」查看或手动启用。",
   "extensions.updatedSuccess": "已将“{name}”更新至 v{version}。",
   "extensions.uninstalledSuccess": "已卸载“{name}”。",
   "extensions.savedEnabled": "已启用“{name}”。",
@@ -1511,7 +1520,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "extensions.installDialog.localDirHint":
     "输入运行 Host 的电脑上包含 manifest.json 的插件目录绝对路径。",
   "extensions.installDialog.nativeTrustWarning":
-    "插件会运行可信界面代码及可选本机 Node.js 后台（非沙箱），新安装的插件默认处于禁用状态，请仅安装来源可信的包。",
+    "插件会运行可信界面代码及可选本机 Node.js 后台（非沙箱），安装后默认自动启用，请仅安装来源可信的包。",
   "extensions.installDialog.errorZipSuffix": "仅支持 .zip 格式的插件包。",
   "extensions.installDialog.errorZipEmpty": "所选 .zip 文件为空。",
   "extensions.installDialog.errorZipTooLarge": "所选 .zip 文件超过 {limit} 上限。",

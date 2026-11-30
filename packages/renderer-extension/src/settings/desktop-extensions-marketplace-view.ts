@@ -109,7 +109,13 @@ export function renderDesktopExtensionsMarketplaceGrid(
     const displayName = catalogDisplayName(entry, contentLocale);
     const installed = installedById.get(entry.id);
     const updateAvailable = hasCatalogUpdate(installed, entry);
-    const installState = installed ? (updateAvailable ? "update" : "installed") : "available";
+    const installState = installed
+      ? updateAvailable
+        ? "update"
+        : installed.enabled
+          ? "installed"
+          : "installed-disabled"
+      : "available";
     const entryAction = pendingMutations.get(entry.id) ?? null;
     const isBusyCard = entryAction !== null;
     const controlsDisabled = isBusyCard || globalBusy;
@@ -140,6 +146,15 @@ export function renderDesktopExtensionsMarketplaceGrid(
       );
       actionButton.setAttribute("aria-busy", String(updatingThis));
       actionButton.disabled = controlsDisabled || !canInstall;
+    } else if (installState === "installed-disabled") {
+      actionButton.className = "settings-extensions-btn-installed-disabled";
+      actionButton.dataset.action = "installed-disabled";
+      actionButton.title = copy.installedDisabledBadge;
+      actionButton.setAttribute("aria-label", copy.installedDisabledBadge);
+      const offDot = createEl(document, "span", "settings-extensions-btn-installed-disabled__dot");
+      offDot.setAttribute("aria-hidden", "true");
+      actionButton.append(offDot, createEl(document, "span", "", copy.installedDisabledBadge));
+      actionButton.disabled = controlsDisabled;
     } else {
       const isFeaturedLayout = layout === "featured";
       actionButton.className = isFeaturedLayout
@@ -202,6 +217,10 @@ export function renderDesktopExtensionsMarketplaceGrid(
           : entry.version,
       downloads: entry.downloads,
       trustTier: entry.trustTier,
+      statusDotOverride:
+        installState === "update" && installed && !installed.enabled
+          ? { tone: "neutral", label: copy.installedDisabledBadge }
+          : undefined,
       update:
         updateAvailable && installed?.state === "valid"
           ? {

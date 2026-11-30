@@ -83,7 +83,7 @@ function TabHost({
       (element) => element.dataset.dockkitTab === (request.tabId ?? tab.id),
     );
     chip?.focus({ preventScroll: true });
-  }, [visible, tab.id, pane.id, focusRequest]);
+  }, [visible, tab.id, pane.id, pane.tabs, focusRequest]);
   // Electron emits a non-bubbling focus event on the webview element.
   useEffect(() => {
     const element = body.current as HTMLDivElement;

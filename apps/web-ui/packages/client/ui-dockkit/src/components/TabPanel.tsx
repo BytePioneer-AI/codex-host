@@ -609,7 +609,7 @@ export function TabStrip({
         closeAll !== undefined &&
         state.tabs[closeAll.tab.id] === closeAll.tab &&
         pane.tabs.includes(closeAll.tab.id) && (
-          <div onClick={(event) => event.stopPropagation()}>
+          <div style={{ display: "contents" }} onClick={(event) => event.stopPropagation()}>
             <Modal
               open
               title={callbacks.labels.closeAllTabsTitle}
@@ -628,13 +628,14 @@ export function TabStrip({
                   <Button
                     variant="primary"
                     onClick={() => {
-                      const selected = pane.activeTabId;
                       if (
-                        selected !== undefined &&
                         closeAll.targets.some(
-                          (target) => target.id === selected && state.tabs[selected] === target,
-                        ) &&
-                        callbacks.canCloseTab(selected)
+                          (target) =>
+                            (target === closeAll.tab || target.id === pane.activeTabId) &&
+                            pane.tabs.includes(target.id) &&
+                            state.tabs[target.id] === target &&
+                            callbacks.canCloseTab(target.id),
+                        )
                       )
                         onStripReplacement?.(undefined, document.activeElement);
                       setCloseAll(undefined);

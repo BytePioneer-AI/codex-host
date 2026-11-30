@@ -22,6 +22,8 @@ import {
 } from "./common.js";
 import { permissionLocalizations } from "./permission-presentation.js";
 
+const CUSTOM_LOCAL_MODEL_PREFIX = "custom-local:";
+
 export const CODEBUDDY_CAPABILITIES: HarnessSessionCapabilities = {
   configuration: {
     selectModel: true,
@@ -73,6 +75,15 @@ export function configuration(
   }));
   const currentModelRef = modelRef(text(model.currentValue));
   let currentModel = models.find((item) => item.ref.id === currentModelRef.id);
+  if (
+    !currentModel &&
+    !profile.allowUnlistedModelSelection &&
+    !currentModelRef.id.startsWith(CUSTOM_LOCAL_MODEL_PREFIX)
+  ) {
+    currentModel = models.find(
+      (item) => item.ref.id === `${CUSTOM_LOCAL_MODEL_PREFIX}${currentModelRef.id}`,
+    );
+  }
   if (!currentModel && profile.allowUnlistedModelSelection) {
     currentModel = { ref: currentModelRef, label: text(model.currentValue) };
     models.push(currentModel);
@@ -115,6 +126,11 @@ export function configuration(
 
 type Configuration = ReturnType<typeof configuration>;
 
+function effectiveOptionValue(config: Configuration, id: string): unknown {
+  if (id === "model") return config.state.effectiveModel?.id;
+  return config.options.find((option) => option.id === id)?.currentValue;
+}
+
 export async function selectConfiguration(
   config: Configuration | undefined,
   id: string,
@@ -143,8 +159,7 @@ export async function restoreConfiguration(
     ["thought_level", saved.effectiveThinkingOptionId],
     ["mode", saved.effectivePermissionModeId],
   ] as const;
-  const matches = (id: string, value: string) =>
-    config.options.some((option) => option.id === id && option.currentValue === value);
+  const matches = (id: string, value: string) => effectiveOptionValue(config, id) === value;
   for (const [id, value] of selections) {
     if (value && !matches(id, value))
       config = await selectConfiguration(config, id, value, profile, request);
@@ -164,7 +179,7 @@ export function confirmedConfiguration(
   profile: CodeBuddyRuntimeProfile = CODEBUDDY_RUNTIME_PROFILE,
 ) {
   const result = configuration(record(response).configOptions, profile);
-  if (result.options.find((option) => option.id === id)?.currentValue !== value) {
+  if (effectiveOptionValue(result, id) !== value) {
     throw new CodeBuddyError("protocolError", `ACP did not confirm ${id}`);
   }
   return result;

@@ -660,6 +660,141 @@ describe("CodeBuddy native Adapter", () => {
     });
   });
 
+  it.each(["custom-local:scnet/SCNet-Max", "scnet/SCNet-Max"] as const)(
+    "resolves bare custom-local currentValue without extra resets (confirm reply: %s)",
+    async (confirmedModelReply) => {
+      const customLocalOptions = (currentModel = "scnet/SCNet-Max", thought = "low") =>
+        configOptions(currentModel, "default", thought).map((option) =>
+          option.id === "model"
+            ? {
+                ...option,
+                options: [
+                  ...option.options,
+                  { value: "custom-local:scnet/SCNet-Max", name: "SCNet-Max" },
+                ],
+              }
+            : option,
+        );
+      const configureCalls: Array<{ clientIndex: number; id: string; value: string }> = [];
+      const { adapter } = setup({}, (client, index) => {
+        client.options = customLocalOptions();
+        const configure = client.configure.bind(client);
+        client.configure = async (sessionId, id, value) => {
+          configureCalls.push({ clientIndex: index, id, value });
+          const nextValue =
+            id === "model" && value === "custom-local:scnet/SCNet-Max"
+              ? confirmedModelReply
+              : value;
+          return configure(sessionId, id, nextValue);
+        };
+      });
+
+      const inspected = await adapter.inspect();
+      expect(inspected).toMatchObject({
+        status: "ready",
+        catalog: {
+          defaultModel: modelRef("custom-local:scnet/SCNet-Max"),
+        },
+      });
+      if (inspected.status !== "ready") throw Error("Expected ready CodeBuddy inspection");
+      expect(inspected.catalog.models.map((item) => item.ref.id)).toEqual([
+        "native/model",
+        "other",
+        "custom-local:scnet/SCNet-Max",
+      ]);
+      expect(
+        inspected.catalog.models.find((item) => item.ref.id === "custom-local:scnet/SCNet-Max"),
+      ).toMatchObject({
+        label: "SCNet-Max",
+        supportedThinkingOptionIds: ["low", "high"],
+      });
+
+      const session = await create(adapter);
+      expect(session.initialState).toMatchObject({
+        effectiveModel: modelRef("custom-local:scnet/SCNet-Max"),
+        resolvedModelLabel: "SCNet-Max",
+      });
+      // Bare model IDs remain rejected as unlisted selections; callers must send the listed ACP ID.
+      expect(
+        await session.execute({ type: "model.select", model: modelRef("scnet/SCNet-Max") }),
+      ).toMatchObject({
+        error: {
+          code: "invalidRequest",
+          message: expect.stringContaining("Unavailable CodeBuddy"),
+        },
+      });
+
+      const events = collect(session);
+      expect(
+        await session.execute({
+          type: "thinking.select",
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+        }),
+      ).toMatchObject({ ok: true });
+      const start = turn("stopped", "hold");
+      await session.execute(start);
+      await session.execute({ type: "turn.cancel", turnId: start.turnId });
+      await events.completed();
+
+      // Recovery opens client #2 (index 0 was inspect, index 1 was initial open).
+      expect(await session.execute(turn("followup"))).toMatchObject({ ok: true });
+      expect((await events.completed(2))[1]).toMatchObject({
+        event: { outcome: { status: "succeeded" } },
+      });
+      expect(
+        configureCalls.filter((call) => call.clientIndex === 2).map(({ id, value }) => [id, value]),
+      ).toEqual([["thought_level", "high"]]);
+
+      // Switching away and back sends the canonical custom-local ID to ACP and accepts
+      // either the canonical ID or bare ID in ACP's confirmation response.
+      expect(
+        await session.execute({ type: "model.select", model: modelRef("other") }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await session.execute({
+          type: "model.select",
+          model: modelRef("custom-local:scnet/SCNet-Max"),
+        }),
+      ).toMatchObject({ ok: true });
+      expect(configureCalls.at(-1)).toMatchObject({
+        id: "model",
+        value: "custom-local:scnet/SCNet-Max",
+      });
+      expect(await session.readSnapshot()).toMatchObject({
+        value: {
+          state: {
+            effectiveModel: modelRef("custom-local:scnet/SCNet-Max"),
+            resolvedModelLabel: "SCNet-Max",
+            effectiveThinkingOptionId: "high",
+          },
+        },
+      });
+    },
+  );
+
+  it.each(["unlisted/model", "custom-local:unlisted/model"])(
+    "still rejects unlisted ACP currentValue %s",
+    async (currentModel) => {
+      const { adapter } = setup({}, (client) => {
+        client.options = configOptions(currentModel);
+      });
+      expect(await adapter.inspect()).toMatchObject({
+        status: "unavailable",
+        error: {
+          code: "protocolError",
+          message: expect.stringContaining("ACP did not report a valid current Model"),
+        },
+      });
+      expect(await adapter.open({ kind: "create", cwd: process.cwd() })).toMatchObject({
+        ok: false,
+        error: {
+          code: "protocolError",
+          message: expect.stringContaining("ACP did not report a valid current Model"),
+        },
+      });
+    },
+  );
+
   it("confirms native configuration and rejects an unacknowledged selection", async () => {
     const { adapter, native } = setup();
     const session = await create(adapter);

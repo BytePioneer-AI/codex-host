@@ -8,8 +8,13 @@ import type { TokenBucket } from "./bandwidth.js";
 import type { Usage } from "./usage.js";
 import { log } from "./log.js";
 
+const MAX_PHONE_CONNECTIONS = 128;
 /** Idle deadline for a non-ACME-validation phone connection; refreshed on each forwarded byte. */
 const IDLE_TIMEOUT_MS = 30 * 60_000;
+/** Start OS TCP keepalive probing after 60s of silence to reclaim silently dropped links. */
+const KEEP_ALIVE_INITIAL_DELAY_MS = 60_000;
+/** Bound how long a half-closed phone socket may hold a slot after the computer stream finishes. */
+const HALF_CLOSE_TIMEOUT_MS = 15_000;
 
 export function forward(
   socket: Socket,
@@ -21,12 +26,15 @@ export function forward(
   onConnection?: RelayOptions["onConnection"],
 ): void {
   const validation = usage.exceeded && acme;
-  if (agent.phones.size >= 32 || (usage.exceeded && (!validation || usage.acmeRemaining === 0))) {
+  if (
+    agent.phones.size >= MAX_PHONE_CONNECTIONS ||
+    (usage.exceeded && (!validation || usage.acmeRemaining === 0))
+  ) {
     socket.destroy();
     return;
   }
   socket.setNoDelay(true);
-  socket.setKeepAlive(true);
+  socket.setKeepAlive(true, KEEP_ALIVE_INITIAL_DELAY_MS);
   const id = randomUUID();
   const stream = agent.session.request({
     ":method": "POST",
@@ -59,6 +67,7 @@ export function forward(
     stream.destroy();
   };
   const deadline = setTimeout(abort, validation ? 10_000 : IDLE_TIMEOUT_MS);
+  let halfCloseTimer: NodeJS.Timeout | undefined;
   let bytes = 0;
   const account = (size: number, direction: "upload" | "download") => {
     if (!validation) deadline.refresh();
@@ -82,8 +91,14 @@ export function forward(
   stream.once("close", () => {
     if (stream.rstCode !== 0) abort();
   });
+  socket.once("finish", () => {
+    if (!socket.destroyed && !socket.readableEnded) {
+      halfCloseTimer = setTimeout(abort, HALF_CLOSE_TIMEOUT_MS);
+    }
+  });
   socket.once("close", () => {
     clearTimeout(deadline);
+    clearTimeout(halfCloseTimer);
     agent.phones.delete(socket);
     agent.authentications.delete(id);
     if (!socket.readableEnded || !socket.writableFinished) stream.destroy();

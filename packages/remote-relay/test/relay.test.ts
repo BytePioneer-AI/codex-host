@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { connect as netConnect, createServer, type AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createServer as createTlsServer, type ConnectionOptions } from "node:tls";
 import { connect, constants } from "node:http2";
@@ -26,7 +27,6 @@ beforeEach(async () => {
     controlHost: "relay.test",
     cert: `${certDirectory}/cert.pem`,
     key: keyPath,
-    ipConnectionLimit: 100,
   });
   relay.server.listen(4480, "127.0.0.1");
   await once(relay.server, "listening");
@@ -120,7 +120,7 @@ describe("phone forwarding", () => {
     },
   );
 
-  it("rejects connection 33 while preserving the first 32", async () => {
+  it("rejects connection 129 while preserving the first 128", async () => {
     const tls = createTlsServer(credentials);
     const agent = await fakeAgent({
       tcp: (stream) => {
@@ -128,13 +128,65 @@ describe("phone forwarding", () => {
       },
     });
     await agent.registered;
-    const phones = Array.from({ length: 32 }, () => phone(agent.hostname));
+    const phones = Array.from({ length: 128 }, () => phone(agent.hostname));
     await Promise.all(phones.map((client) => once(client, "secureConnect")));
     const extra = phone(agent.hostname);
     await new Promise<void>((resolve) => extra.once("close", () => resolve()));
-    expect(agent.streams).toHaveLength(32);
+    expect(agent.streams).toHaveLength(128);
     expect(phones.every((client) => !client.destroyed)).toBe(true);
     phones.forEach((client) => client.destroy());
+  });
+
+  it("reclaims 128 half-open phone slots 15s after the computer stream ends without phone FIN", async () => {
+    const tls = createTlsServer(credentials, (socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => socket.end("ok"));
+    });
+    let mode: "half-close" | "tls" = "half-close";
+    const agent = await fakeAgent({
+      tcp: (stream) => {
+        if (mode === "half-close") {
+          stream.once("data", () => stream.end("bye"));
+        } else {
+          tls.emit("connection", stream);
+        }
+      },
+    });
+    await agent.registered;
+
+    const capture = createServer();
+    capture.listen(0, "127.0.0.1");
+    await once(capture, "listening");
+    const accepted = once(capture, "connection");
+    const probe = phone(agent.hostname, undefined, (capture.address() as AddressInfo).port);
+    const [capturedSocket] = await accepted;
+    const [hello] = await once(capturedSocket, "data");
+    probe.destroy();
+    capturedSocket.destroy();
+    await new Promise<void>((resolve) => capture.close(() => resolve()));
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const halfOpen = Array.from({ length: 128 }, () => {
+      const client = netConnect({ host: "127.0.0.1", port: 4480, allowHalfOpen: true });
+      client.on("error", () => {});
+      client.resume();
+      client.write(hello);
+      return client;
+    });
+    await Promise.all(halfOpen.map((client) => once(client, "end")));
+
+    await vi.advanceTimersByTimeAsync(14_999);
+    const blocked = phone(agent.hostname);
+    await new Promise<void>((resolve) => blocked.once("close", () => resolve()));
+
+    await vi.advanceTimersByTimeAsync(1);
+    mode = "tls";
+    const allowed = phone(agent.hostname);
+    await once(allowed, "secureConnect");
+    const response = collect(allowed);
+    allowed.write("hello");
+    expect((await response).toString()).toBe("ok");
+    for (const client of halfOpen) client.destroy();
   });
 
   it.each([

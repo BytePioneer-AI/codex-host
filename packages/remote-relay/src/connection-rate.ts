@@ -2,7 +2,7 @@ export class ConnectionRateLimiter {
   private entries = new Map<string, { attempts: number[]; bannedUntil: number }>();
 
   constructor(
-    private limit = 50,
+    private limit = 500,
     private window = 10_000,
     private banDuration = 10_000,
   ) {

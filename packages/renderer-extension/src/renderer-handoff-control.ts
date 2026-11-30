@@ -605,14 +605,11 @@ export function installRendererHandoffControl(
   };
 
   const canOpenForComposer = (composer: Element): boolean => {
-    const sendButton = sendButtonWithin(composer);
     if (
       disposed ||
       orbitComposerKind(composer) !== "codex" ||
       hasNativeComposerRequest(composer) ||
       !isComposerVisible(composer, ownerWindow) ||
-      !sendButton ||
-      !isComposerVisible(sendButton, ownerWindow) ||
       !resolveThreadId(composer)
     )
       return false;

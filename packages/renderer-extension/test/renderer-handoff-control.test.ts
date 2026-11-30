@@ -642,15 +642,21 @@ describe("installRendererHandoffControl", () => {
     }
   });
 
-  it("supports agent-picker integration with mountTrigger=false and explicit target preselection", async () => {
+  it("opens picker handoff with an idle composer showing voice chat instead of Send", async () => {
     const dom = createConversationDom("thread-picker-handoff", { externalControls: true });
+    const voiceButton = dom.composer.querySelector("button");
+    if (!voiceButton) throw new Error("Expected composer button");
+    voiceButton.type = "button";
+    voiceButton.setAttribute("aria-label", "开启语音聊天");
     const client = createMockClient({
+      currentHostId: () => "remote-ssh-discovered:fixture",
       listHarnessPlugins: vi.fn(async () => ({
         plugins: [claudePlugin, antigravityPlugin],
       })),
     });
     const control = installRendererHandoffControl({
       getClient: () => client,
+      getHostId: () => "remote-ssh-discovered:fixture",
       getLocale: () => "zh-CN",
       mountTrigger: false,
     });

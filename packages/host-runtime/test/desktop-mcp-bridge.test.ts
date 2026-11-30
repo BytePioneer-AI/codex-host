@@ -38,7 +38,14 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-async function setup(options: { detachedSessionTimeoutMs?: number; sseKeepAliveMs?: number } = {}) {
+async function setup(
+  options: {
+    detachedSessionTimeoutMs?: number;
+    sseKeepAliveMs?: number;
+    untouchedToolIdleTimeoutMs?: number;
+    toolReinitTimeoutMs?: number;
+  } = {},
+) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "desktop-mcp-test-")));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const events = path.join(root, "events.jsonl");
@@ -1268,3 +1275,201 @@ it("reaps stalled standalone SSE sessions without interrupting long-running POST
   // Once the POST finishes with no SSE attached, the session is reaped normally.
   await vi.waitFor(() => expect(() => process.kill(second.pid, 0)).toThrow(), { timeout: 6_000 });
 }, 20_000);
+
+it("hibernates untouched MCP tool processes while SSE stays open and wakes transparently on tools/call", async () => {
+  const f = await setup({ untouchedToolIdleTimeoutMs: 250 });
+  const { client } = await f.connect();
+
+  // Discovery only (initialize + notifications/initialized + tools/list): no stateful tools/call yet.
+  expect((await client.listTools()).tools.map((tool) => tool.name)).toContain("echo");
+  const initialStarted = (await f.records()).find((record) => record.event === "started");
+  const initialPid = Number(initialStarted?.pid);
+  expect(initialPid).toBeGreaterThan(0);
+
+  // While the client keeps its SSE stream open, the untouched tool host hibernates after 250ms.
+  await vi.waitFor(() => expect(() => process.kill(initialPid, 0)).toThrow(), { timeout: 6_000 });
+
+  // Later tools/call transparently respawns and re-initializes the tool host, then pins it as stateful.
+  const firstCall = jsonObjectSchema.parse(
+    (await client.callTool({ name: "echo", arguments: { input: "after-wake" } })).structuredContent,
+  );
+  const wokenPid = Number(firstCall.pid);
+  expect(wokenPid).toBeGreaterThan(0);
+  expect(wokenPid).not.toBe(initialPid);
+  expect(firstCall).toMatchObject({
+    arguments: { input: "after-wake" },
+    calls: 1,
+  });
+
+  // Once stateful, the woken tool host stays pinned across the idle window to preserve REPL state.
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(() => process.kill(wokenPid, 0)).not.toThrow();
+  const secondCall = jsonObjectSchema.parse(
+    (await client.callTool({ name: "echo", arguments: { input: "still-pinned" } }))
+      .structuredContent,
+  );
+  expect(secondCall).toMatchObject({ pid: wokenPid, calls: 2 });
+}, 20_000);
+
+it("delivers post-hibernate notifications/initialized once and settles close() when wake-up reinit exits or hangs", async () => {
+  // 1. notifications/initialized arriving after hibernation must not be sent twice.
+  const f1 = await setup({ untouchedToolIdleTimeoutMs: 120, detachedSessionTimeoutMs: 5_000 });
+  const url1 = String((f1.config.args as string[])[2]);
+  const headers1 = {
+    ...f1.headers(),
+    accept: "application/json, text/event-stream",
+    "content-type": "application/json",
+  };
+  const initRes = await fetch(url1, {
+    method: "POST",
+    headers: headers1,
+    body: JSON.stringify(initializationRequest),
+  });
+  expect(initRes.status).toBe(200);
+  await initRes.text();
+  const sessionId1 = initRes.headers.get("mcp-session-id")!;
+  const firstPid = Number((await f1.records()).find((r) => r.event === "started")?.pid);
+  await vi.waitFor(() => expect(() => process.kill(firstPid, 0)).toThrow(), { timeout: 4_000 });
+
+  const ackRes = await fetch(url1, {
+    method: "POST",
+    headers: { ...headers1, "mcp-session-id": sessionId1 },
+    body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }),
+  });
+  expect(ackRes.status).toBe(202);
+  await vi.waitFor(
+    async () => {
+      const received = (await f1.records()).filter((r) => r.event === "received");
+      expect(received.map((r) => r.method)).toEqual([
+        "initialize",
+        "initialize",
+        "notifications/initialized",
+      ]);
+    },
+    { timeout: 4_000 },
+  );
+
+  // 2. Wake-up reinit child exit or hang must never deadlock bridge.close().
+  for (const mode of ["exit", "hang"] as const) {
+    const f = await setup({
+      untouchedToolIdleTimeoutMs: 100,
+      toolReinitTimeoutMs: 250,
+      detachedSessionTimeoutMs: 5_000,
+    });
+    const rewritten = await f.rewrite({
+      ...f.server,
+      env: { ...f.server.env, FIXTURE_REINIT_BEHAVIOR: mode },
+    });
+    const cfg = jsonObjectSchema.parse(rewritten.params.config["mcp_servers.node_repl"]);
+    const url = String((cfg.args as string[])[2]);
+    const hdrs = {
+      ...f.headers(cfg),
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+    };
+    const res = await fetch(url, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify(initializationRequest),
+    });
+    expect(res.status).toBe(200);
+    await res.text();
+    const sid = res.headers.get("mcp-session-id")!;
+    const pid0 = Number((await f.records()).find((r) => r.event === "started")?.pid);
+    await vi.waitFor(() => expect(() => process.kill(pid0, 0)).toThrow(), { timeout: 4_000 });
+
+    // Trigger wake-up that will exit or hang inside initialize replay, then close the bridge.
+    void fetch(url, {
+      method: "POST",
+      headers: { ...hdrs, "mcp-session-id": sid },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: { name: "echo", arguments: {} },
+      }),
+    }).catch(() => undefined);
+
+    await vi.waitFor(
+      async () => expect((await f.records()).some((r) => r.event === `reinit-${mode}`)).toBe(true),
+      { timeout: 4_000 },
+    );
+    const reinitPid = Number((await f.records()).find((r) => r.event === `reinit-${mode}`)?.pid);
+    const closeStarted = Date.now();
+    await cleanup.pop()!();
+    expect(Date.now() - closeStarted).toBeLessThan(3_000);
+    await vi.waitFor(() => expect(() => process.kill(reinitPid, 0)).toThrow(), { timeout: 4_000 });
+  }
+
+  // 3. Stdin pipe backpressure during initialize replay must time out without unhandledRejection or close() hang.
+  let unhandled = false;
+  const onUnhandled = () => {
+    unhandled = true;
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const f = await setup({
+      untouchedToolIdleTimeoutMs: 100,
+      toolReinitTimeoutMs: 250,
+      detachedSessionTimeoutMs: 5_000,
+    });
+    const flagPath = path.join(tmpdir(), `mcp-bp-${process.pid}-${Date.now()}.flag`);
+    cleanup.push(() => rm(flagPath, { force: true }));
+    const rewritten = await f.rewrite({
+      ...f.server,
+      env: { ...f.server.env, FIXTURE_BACKPRESSURE_FLAG: flagPath },
+    });
+    const cfg = jsonObjectSchema.parse(rewritten.params.config["mcp_servers.node_repl"]);
+    const url = String((cfg.args as string[])[2]);
+    const hdrs = {
+      ...f.headers(cfg),
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+    };
+    const bigInit = {
+      ...initializationRequest,
+      params: {
+        ...initializationRequest.params,
+        capabilities: { padding: "x".repeat(2 * 1024 * 1024) },
+      },
+    };
+    const res = await fetch(url, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify(bigInit),
+    });
+    expect(res.status).toBe(200);
+    await res.text();
+    const sid = res.headers.get("mcp-session-id")!;
+    const pid0 = Number((await f.records()).find((r) => r.event === "started")?.pid);
+    await vi.waitFor(() => expect(() => process.kill(pid0, 0)).toThrow(), { timeout: 4_000 });
+
+    void fetch(url, {
+      method: "POST",
+      headers: { ...hdrs, "mcp-session-id": sid },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: { name: "echo", arguments: {} },
+      }),
+    }).catch(() => undefined);
+
+    await vi.waitFor(
+      async () =>
+        expect((await f.records()).some((r) => r.event === "reinit-backpressure")).toBe(true),
+      { timeout: 4_000 },
+    );
+    const bpPid = Number((await f.records()).find((r) => r.event === "reinit-backpressure")?.pid);
+    // Wait past toolReinitTimeoutMs so timeout fires while transport.send() is backpressured.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const closeStarted = Date.now();
+    await cleanup.pop()!();
+    await cleanup.pop()!();
+    expect(Date.now() - closeStarted).toBeLessThan(3_000);
+    await vi.waitFor(() => expect(() => process.kill(bpPid, 0)).toThrow(), { timeout: 4_000 });
+    expect(unhandled).toBe(false);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+}, 30_000);

@@ -24,11 +24,16 @@ import {
   FIND_LEASE_MAX_DURATION_MS,
   FIND_LEASE_MAX_MOUNTED_ROWS,
   FIND_LEASE_TIMEOUT_MS,
+  INITIAL_MOUNT_WEIGHT_BUDGET,
+  MIN_PIN_TAIL_ENTRIES,
   PIN_TAIL,
+  PIN_TAIL_MAX_WEIGHT,
   VIRTUALIZE_OVERSCAN_MARGIN,
   VIRTUALIZE_THRESHOLD,
   computeFindLeaseWindow,
+  computeInitialLandingWindow,
   computeOverscanMargin,
+  computeTailStartIndex,
   entryFlowKey,
   flowKeyForAnswerKey,
   resolveRevealTargetFlowKey,
@@ -39,6 +44,12 @@ import {
   type NavigationPinTarget,
   type TranscriptVirtualization,
 } from "../src/client/chat/use-transcript-virtualization.ts";
+import { computeNearViewportMarginPx } from "../src/client/chat/near-viewport.ts";
+import {
+  MessageImage,
+  type ImageLoader,
+  type MessageImageLabels,
+} from "@deepseek-ai/dsh-client-ui-attachment/src/MessageImage.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -349,6 +360,7 @@ function VirtualizedTranscriptHarness({
     groupedView,
     listRef,
     columnRef,
+    followingTail,
     editingFlowKey,
     revealTargetFlowKey,
     savedAnchorFlowKey,
@@ -423,7 +435,13 @@ function buildEntries(count: number): {
 }
 
 function findVirtualizationIO(instances: MockIOInstance[]): MockIOInstance | undefined {
-  return instances.findLast((instance) => instance.options?.rootMargin?.endsWith("px 0px"));
+  const nearDefaultMargin = `${computeNearViewportMarginPx(0)}px 0px`;
+  return instances.findLast(
+    (instance) =>
+      instance.options?.rootMargin?.endsWith("px 0px") &&
+      instance.options.rootMargin !== nearDefaultMargin &&
+      instance.options.rootMargin !== "600px 0px",
+  );
 }
 
 describe("transcript row-shell content virtualization and find lease", () => {
@@ -769,8 +787,10 @@ describe("transcript row-shell content virtualization and find lease", () => {
     });
 
     const io = findVirtualizationIO(mockIO.instances)!;
-    // Before first IO callback settles, all rows remain mounted.
-    expect(container.querySelectorAll("[data-rendered-body]")).toHaveLength(total);
+    // Before first IO callback settles, only the bounded initial landing window + tail are mounted.
+    expect(container.querySelectorAll("[data-rendered-body]")).toHaveLength(
+      INITIAL_MOUNT_WEIGHT_BUDGET + PIN_TAIL,
+    );
     await act(async () => {
       io.emit([
         {
@@ -875,6 +895,9 @@ describe("transcript row-shell content virtualization and find lease", () => {
     });
     expect(handle.findLeaseActive).toBe(true);
 
+    // Reset the reused DOM stub's live height so only a leaked heightsRef cache could return 192px.
+    mockRowHeight(row3, 0);
+
     await act(async () => {
       root.render(
         createElement(VirtualizedTranscriptHarness, {
@@ -888,8 +911,10 @@ describe("transcript row-shell content virtualization and find lease", () => {
       );
     });
     expect(handle.findLeaseActive).toBe(false);
-    // Session switch resets ioSettled so the new session stays mounted until its first IO settles.
-    expect(container.querySelectorAll("[data-rendered-body]")).toHaveLength(total);
+    // Session switch resets ioSettled so the new session mounts only its bounded landing window until IO settles.
+    expect(container.querySelectorAll("[data-rendered-body]")).toHaveLength(
+      INITIAL_MOUNT_WEIGHT_BUDGET + PIN_TAIL,
+    );
     const nextIo = findVirtualizationIO(mockIO.instances)!;
     const nextSessionRow3 = container.querySelector<HTMLElement>('[data-chat-flow-key="node-3"]')!;
     await act(async () => {
@@ -1009,7 +1034,9 @@ describe("transcript row-shell content virtualization and find lease", () => {
     });
     expect(handle.active).toBe(true);
     expect(handle.findLeaseActive).toBe(false);
-    expect(container.querySelectorAll("[data-rendered-body]")).toHaveLength(total);
+    expect(container.querySelectorAll("[data-rendered-body]")).toHaveLength(
+      INITIAL_MOUNT_WEIGHT_BUDGET + PIN_TAIL,
+    );
   });
 
   it("handles Cmd+A (selectNode(column)) and downward selection past column bottom without clamping to row 0", () => {
@@ -1395,7 +1422,7 @@ describe("transcript row-shell content virtualization and find lease", () => {
             sessionId: "s-no-io",
             entries,
             nodes,
-            withConversationScroll: false,
+            withConversationScroll: true,
             onHandle: (h) => {
               handle = h;
             },
@@ -1404,6 +1431,9 @@ describe("transcript row-shell content virtualization and find lease", () => {
       });
       expect(handle?.active).toBe(false);
       expect(container.querySelectorAll("[data-rendered-body]")).toHaveLength(
+        VIRTUALIZE_THRESHOLD + 10,
+      );
+      expect(container.querySelectorAll("[data-chat-near-viewport]")).toHaveLength(
         VIRTUALIZE_THRESHOLD + 10,
       );
     } finally {
@@ -1508,6 +1538,9 @@ describe("transcript row-shell content virtualization and find lease", () => {
     const scroller = container.querySelector<HTMLElement>("[data-conversation-scroll]")!;
     const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-chat-flow-key]"));
     const row0 = rows[0]!;
+    const clampTriggerRow = rows[total - PIN_TAIL - 1]!;
+    expect(row0.hasAttribute("data-chat-virtualized")).toBe(true);
+    expect(clampTriggerRow.hasAttribute("data-chat-virtualized")).toBe(false);
 
     for (const row of rows) {
       Object.defineProperty(row, "getBoundingClientRect", {
@@ -1522,7 +1555,7 @@ describe("transcript row-shell content virtualization and find lease", () => {
     Object.defineProperty(scroller, "scrollTop", {
       configurable: true,
       get: () => {
-        if (!simulatedClamp && row0.hasAttribute("data-chat-virtualized")) {
+        if (!simulatedClamp && clampTriggerRow.hasAttribute("data-chat-virtualized")) {
           simulatedClamp = true;
           scrollTopValue = 1800;
         }
@@ -1569,7 +1602,7 @@ describe("transcript row-shell content virtualization and find lease", () => {
     const io = findVirtualizationIO(mockIO.instances)!;
     const scroller = container.querySelector<HTMLElement>("[data-conversation-scroll]")!;
     const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-chat-flow-key]"));
-    const row0 = rows[0]!;
+    const clampTriggerRow = rows[total - PIN_TAIL - 1]!;
 
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 5000 });
     Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
@@ -1578,7 +1611,7 @@ describe("transcript row-shell content virtualization and find lease", () => {
     Object.defineProperty(scroller, "scrollTop", {
       configurable: true,
       get: () => {
-        if (!simulatedClamp && row0.hasAttribute("data-chat-virtualized")) {
+        if (!simulatedClamp && clampTriggerRow.hasAttribute("data-chat-virtualized")) {
           simulatedClamp = true;
           scrollTopValue = 1200;
         }
@@ -2128,5 +2161,362 @@ describe("transcript row-shell content virtualization and find lease", () => {
     // When total weight fits within maxMountedRows, still returns null (full mount).
     const lightWeights = Array.from({ length: 80 }, () => 2);
     expect(computeFindLeaseWindow(80, 40, 160, 10, lightWeights)).toBeNull();
+  });
+
+  it("synchronously bounds first-render mount window across cold and warm session switches without full-mounting", async () => {
+    const total = 240;
+    const { entries, nodes } = buildEntries(total);
+
+    // 1. Tail-following open mounts only the bounded tail landing window on Frame 1 (before IO settles).
+    await act(async () => {
+      root.render(
+        createElement(VirtualizedTranscriptHarness, {
+          sessionId: "s-switch-1",
+          entries,
+          nodes,
+          followingTail: true,
+        }),
+      );
+    });
+    const firstRenderBodies = container.querySelectorAll("[data-rendered-body]");
+    expect(firstRenderBodies.length).toBeLessThanOrEqual(INITIAL_MOUNT_WEIGHT_BUDGET);
+    expect(
+      container.querySelector('[data-chat-flow-key="node-0"] [data-rendered-body]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(`[data-chat-flow-key="node-${total - 1}"] [data-rendered-body]`),
+    ).not.toBeNull();
+    // Unmounted shells must NOT retain data-chat-near-viewport.
+    expect(
+      container
+        .querySelector('[data-chat-flow-key="node-0"]')
+        ?.hasAttribute("data-chat-near-viewport"),
+    ).toBe(false);
+
+    // 2. Switching to another session with a saved mid-transcript anchor mounts only the bounded window around that anchor + tail.
+    await act(async () => {
+      root.render(
+        createElement(VirtualizedTranscriptHarness, {
+          sessionId: "s-switch-2",
+          entries,
+          nodes,
+          followingTail: false,
+          savedAnchorFlowKey: "node-90",
+        }),
+      );
+    });
+    const anchorBodies = container.querySelectorAll("[data-rendered-body]");
+    expect(anchorBodies.length).toBeLessThanOrEqual(INITIAL_MOUNT_WEIGHT_BUDGET + PIN_TAIL);
+    expect(
+      container.querySelector('[data-chat-flow-key="node-90"] [data-rendered-body]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-chat-flow-key="node-0"] [data-rendered-body]'),
+    ).toBeNull();
+
+    // 3. Repeated rapid session switches keep mounted DOM count flat with zero cumulative growth.
+    for (let round = 0; round < 10; round += 1) {
+      await act(async () => {
+        root.render(
+          createElement(VirtualizedTranscriptHarness, {
+            sessionId: `s-soak-${round}`,
+            entries,
+            nodes,
+            followingTail: true,
+          }),
+        );
+      });
+      expect(container.querySelectorAll("[data-rendered-body]").length).toBeLessThanOrEqual(
+        INITIAL_MOUNT_WEIGHT_BUDGET,
+      );
+    }
+
+    // 4. Pixel near-viewport margin never uses width-relative `%` and caps heavy tail groups.
+    expect(computeNearViewportMarginPx(900)).toBeGreaterThanOrEqual(240);
+    expect(computeNearViewportMarginPx(900)).toBeLessThanOrEqual(720);
+    const nearIo = mockIO.instances.find((inst) => inst.options?.rootMargin === "440px 0px");
+    expect(nearIo).toBeDefined();
+
+    const heavyGroups = new Map<string, GroupSnapshot<ProcessGroupData>>();
+    const heavyEntries: RenderEntry[] = [];
+    for (let g = 0; g < 12; g += 1) {
+      const key = `g-${g}` as GroupKey;
+      const members = Array.from({ length: 15 }, (_, m) => ({
+        kind: "node" as const,
+        key: `m-${g}-${m}` as NodeKey,
+      }));
+      heavyGroups.set(key, {
+        key,
+        members,
+        data: { turn: g + 1, closed: true, summary: { counts: [] } },
+      });
+      heavyEntries.push({ kind: "group", key });
+    }
+    const heavyLookup: GroupedChatLookup = {
+      groupSource: (key) => ({ getSnapshot: () => heavyGroups.get(key) }),
+    };
+    const tailStart = computeTailStartIndex(heavyEntries, heavyLookup);
+    expect(heavyEntries.length - tailStart).toBe(MIN_PIN_TAIL_ENTRIES);
+    expect(PIN_TAIL_MAX_WEIGHT).toBeGreaterThanOrEqual(PIN_TAIL);
+    expect(computeInitialLandingWindow(heavyEntries, null, true, heavyLookup)).toEqual({
+      start: heavyEntries.length - MIN_PIN_TAIL_ENTRIES,
+      end: heavyEntries.length - 1,
+    });
+  });
+
+  it("defers historical MessageImage attachment reads until near the scrollport while serving cached images immediately", async () => {
+    const labels: MessageImageLabels = {
+      image: "Image",
+      open: "Open",
+      openNamed: (name) => `Open ${name}`,
+      loading: "Loading",
+      loadFailed: "Retry",
+      tooLarge: "Too large",
+      lightbox: { close: "Close", zoomIn: "+", zoomOut: "-", resetZoom: "1:1" },
+    };
+    const attachmentOffscreen = {
+      attachmentId: "att-offscreen",
+      mediaType: "image/png",
+      bytes: 1024,
+      width: 800,
+      height: 600,
+    };
+    const attachmentCached = {
+      attachmentId: "att-cached",
+      mediaType: "image/png",
+      bytes: 1024,
+      width: 400,
+      height: 300,
+    };
+    const loadCalls: string[] = [];
+    const loader = Object.assign(
+      vi.fn(async (att: { attachmentId: string }) => {
+        loadCalls.push(att.attachmentId);
+        return `blob:${att.attachmentId}`;
+      }),
+      {
+        peek: (att: { attachmentId: string }) =>
+          att.attachmentId === "att-cached" ? "blob:cached-ready" : undefined,
+      },
+    ) as unknown as ImageLoader;
+
+    const scrollHost = document.createElement("div");
+    scrollHost.setAttribute("data-conversation-scroll", "");
+    Object.defineProperty(scrollHost, "clientHeight", { configurable: true, value: 600 });
+    Object.defineProperty(scrollHost, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 800, width: 800 }),
+    });
+    container.appendChild(scrollHost);
+
+    const origButtonGBR = HTMLButtonElement.prototype.getBoundingClientRect;
+    HTMLButtonElement.prototype.getBoundingClientRect = function () {
+      if (this.closest("[data-test-offscreen]") !== null) {
+        return { top: 2400, bottom: 2640, height: 240, left: 0, right: 240, width: 240 } as DOMRect;
+      }
+      return { top: 100, bottom: 340, height: 240, left: 0, right: 240, width: 240 } as DOMRect;
+    };
+
+    const imgRoot = createRoot(scrollHost);
+    try {
+      await act(async () => {
+        imgRoot.render(
+          createElement(
+            React.Fragment,
+            null,
+            createElement(
+              "div",
+              { "data-test-offscreen": "" },
+              createElement(MessageImage, {
+                image: { attachment: attachmentOffscreen as never },
+                load: loader,
+                variant: "single",
+                labels,
+              }),
+            ),
+            createElement(
+              "div",
+              { "data-test-cached": "" },
+              createElement(MessageImage, {
+                image: { attachment: attachmentCached as never },
+                load: loader,
+                variant: "single",
+                labels,
+              }),
+            ),
+          ),
+        );
+      });
+
+      const offscreenWrap = scrollHost.querySelector("[data-test-offscreen]")!;
+      const cachedWrap = scrollHost.querySelector("[data-test-cached]")!;
+
+      // Offscreen image did NOT call load(); cached image rendered <img> immediately without load().
+      expect(loadCalls).toEqual([]);
+      expect(cachedWrap.querySelector("img")?.getAttribute("src")).toBe("blob:cached-ready");
+      expect(offscreenWrap.querySelector("img")).toBeNull();
+
+      // Scroll offscreen image into the 600px image observer margin: load() fires once and renders.
+      const imageIo = mockIO.instances.find((inst) => inst.options?.rootMargin === "600px 0px");
+      expect(imageIo).toBeDefined();
+      const frameBtn = offscreenWrap.querySelector("button")!;
+      await act(async () => {
+        imageIo!.emit([{ target: frameBtn, isIntersecting: true }]);
+      });
+      expect(loadCalls).toEqual(["att-offscreen"]);
+      expect(offscreenWrap.querySelector("img")?.getAttribute("src")).toBe("blob:att-offscreen");
+    } finally {
+      HTMLButtonElement.prototype.getBoundingClientRect = origButtonGBR;
+      await act(async () => {
+        imgRoot.unmount();
+      });
+    }
+  });
+
+  it("mounts enclosing group for grouped-member savedAnchorFlowKey and ignores stale disconnected IO callbacks", async () => {
+    const total = 60;
+    const { entries: baseEntries, nodes } = buildEntries(total);
+    const memberKey = "step-member-28" as NodeKey;
+    const memberNode = makeAssistantProcessNode(memberKey, 29, 290, 1);
+    nodes.set(memberKey, memberNode);
+    const groupKey = "group-28" as GroupKey;
+    const groups = new Map<string, GroupSnapshot<ProcessGroupData>>([
+      [
+        groupKey,
+        {
+          key: groupKey,
+          data: { status: "closed", summary: { tools: 1, files: 0, commands: 0 } },
+          members: [{ kind: "node", key: memberKey }],
+        } as unknown as GroupSnapshot<ProcessGroupData>,
+      ],
+    ]);
+    const entries: RenderEntry[] = baseEntries.map((item, idx) =>
+      idx === 28 ? { kind: "group", key: groupKey } : item,
+    );
+
+    let handle!: TranscriptVirtualization;
+    await act(async () => {
+      root.render(
+        createElement(VirtualizedTranscriptHarness, {
+          sessionId: "s-group-anchor-1",
+          entries,
+          nodes,
+          groups,
+          savedAnchorFlowKey: memberKey,
+          onHandle: (h) => {
+            handle = h;
+          },
+        }),
+      );
+    });
+
+    const firstIo = findVirtualizationIO(mockIO.instances)!;
+    // Index 28 is outside both head (0..23) and tail (50..59), yet its enclosing group is mounted
+    // synchronously on Frame 1 because savedAnchorFlowKey names its inner member.
+    expect(handle.isMounted(28, groupKey)).toBe(true);
+    expect(handle.isAnchorMounted(memberKey)).toBe(true);
+
+    // Switch session without savedAnchorFlowKey, then fire a stale callback on the old disconnected IO.
+    await act(async () => {
+      root.render(
+        createElement(VirtualizedTranscriptHarness, {
+          sessionId: "s-group-anchor-2",
+          entries,
+          nodes,
+          groups,
+          followingTail: true,
+          onHandle: (h) => {
+            handle = h;
+          },
+        }),
+      );
+    });
+
+    const mountedBeforeStale = container.querySelectorAll("[data-rendered-body]").length;
+    const row0 = container.querySelector<HTMLElement>('[data-chat-flow-key="node-0"]')!;
+    await act(async () => {
+      firstIo.emit([{ target: row0, isIntersecting: true }]);
+    });
+    // Stale observer callback must neither settle IO nor mark node-0 visible in the new session.
+    expect(handle.isMounted(0, "node-0")).toBe(false);
+    expect(container.querySelectorAll("[data-rendered-body]")).toHaveLength(mountedBeforeStale);
+
+    // Settle IO on the new session so node-0 unmounts, then fire a stale near-viewport IO callback:
+    // unobserved virtualized shells must ignore queued near-viewport records.
+    const secondIo = findVirtualizationIO(mockIO.instances)!;
+    const nearViewportIo = mockIO.instances.find(
+      (inst) => inst.options?.rootMargin === "440px 0px",
+    );
+    await act(async () => {
+      secondIo.emit([{ target: row0, isIntersecting: false }]);
+    });
+    expect(row0.hasAttribute("data-chat-near-viewport")).toBe(false);
+    await act(async () => {
+      nearViewportIo?.emit([{ target: row0, isIntersecting: true }]);
+    });
+    expect(row0.hasAttribute("data-chat-near-viewport")).toBe(false);
+  });
+
+  it("aligns Cmd+F find lease window seamlessly against weight-capped pinned tail without leaving a gap", async () => {
+    const nodes = new Map<string, ChatConversationViewNode>();
+    const groups = new Map<string, GroupSnapshot<ProcessGroupData>>();
+    const entries: RenderEntry[] = [];
+    for (let i = 0; i < 50; i += 1) {
+      const n = makeUserNode(i, i + 1);
+      nodes.set(n.key, n);
+      entries.push({ kind: "node", key: n.key });
+    }
+    // Append 10 heavy groups (weight 12 each -> total weight > 160, pinned tail shrinks to 2 entries: 58, 59).
+    for (let g = 50; g < 60; g += 1) {
+      const groupKey = `heavy-tail-${g}` as GroupKey;
+      const members: NodeReference[] = [];
+      for (let m = 0; m < 12; m += 1) {
+        const mk = `ht-${g}-${m}` as NodeKey;
+        nodes.set(mk, makeAssistantProcessNode(mk, g + 1, g * 20 + m, m + 1));
+        members.push({ kind: "node", key: mk });
+      }
+      groups.set(groupKey, {
+        key: groupKey,
+        data: { status: "closed", summary: { tools: 12, files: 0, commands: 0 } },
+        members,
+      } as unknown as GroupSnapshot<ProcessGroupData>);
+      entries.push({ kind: "group", key: groupKey });
+    }
+
+    let handle!: TranscriptVirtualization;
+    await act(async () => {
+      root.render(
+        createElement(VirtualizedTranscriptHarness, {
+          sessionId: "s-heavy-tail-find",
+          entries,
+          nodes,
+          groups,
+          followingTail: true,
+          onHandle: (h) => {
+            handle = h;
+          },
+        }),
+      );
+    });
+
+    const io = findVirtualizationIO(mockIO.instances)!;
+    const row57 = container.querySelector<HTMLElement>('[data-chat-flow-key="heavy-tail-57"]')!;
+    await act(async () => {
+      io.emit([{ target: row57, isIntersecting: true }]);
+    });
+    // Now emit non-intersecting for row57 while focusing row57 or keeping center at 57 via Cmd+F:
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true }),
+      );
+    });
+    expect(handle.findLeaseActive).toBe(true);
+    // Index 56 was never marked IO-intersecting; only a find lease aligned against the actual
+    // 2-entry weighted tail (58..59) instead of fixed PIN_TAIL=10 mounts rows 50..56!
+    expect(handle.isMounted(55, "heavy-tail-55")).toBe(true);
+    expect(handle.isMounted(56, "heavy-tail-56")).toBe(true);
+    expect(handle.isMounted(57, "heavy-tail-57")).toBe(true);
+    expect(handle.isMounted(58, "heavy-tail-58")).toBe(true);
+    expect(handle.isMounted(59, "heavy-tail-59")).toBe(true);
   });
 });

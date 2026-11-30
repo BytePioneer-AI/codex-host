@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
@@ -8,7 +7,6 @@ import type {
   HarnessUsageEntry,
   HarnessUsageStatisticsCapability,
 } from "@codexhost/harness-adapter";
-import { parseHarnessUsageEntry } from "@codexhost/harness-adapter/usage-statistics";
 import type {
   UsageStatisticsParams,
   UsageStatisticsRange,
@@ -19,11 +17,20 @@ import type {
 
 import { withHostSessionTitles, type UsageSessionTitleRecord } from "./usage-session-titles.js";
 import { readUsageStatisticsSources } from "./usage-statistics-sources.js";
+import { createUsageStatisticsCalendar, shiftUsageDate } from "./usage-statistics-calendar.js";
 import {
-  createUsageStatisticsCalendar,
-  shiftUsageDate,
-  type UsageStatisticsCalendar,
-} from "./usage-statistics-calendar.js";
+  USAGE_CACHE_VERSION,
+  createHarnessUsageCache,
+  iterateDeduplicatedHarnessEntries,
+  persistHarnessCache,
+  readPersistedHarnessCache,
+  removeHarnessSource,
+  stageHarnessSource,
+  usageCacheFilePath,
+  verifyPersistedHarnessCache,
+  type HarnessUsageCache,
+  type UtcRangeBounds,
+} from "./usage-statistics-store.js";
 
 import {
   cacheWrite1hPrice,
@@ -32,14 +39,13 @@ import {
   type ModelPriceLookup,
 } from "./model-prices.js";
 
-/** Bump when a reader's output changes meaning, so cached parses are read again. */
-const CACHE_VERSION = 8;
 const STALE_AFTER_MS = 10_000;
-/** Without a request for this long, the parsed entries leave memory until the next request. */
+/** Without a request for this long, the parsed fingerprints leave memory until the next request. */
 const IDLE_RELEASE_MS = 10 * 60_000;
-/** At most one rewrite of a Harness's cache file per interval while its sessions keep growing. */
+/** At most one checkpoint flush of a Harness's cache per interval while its sessions keep growing. */
 const PERSIST_INTERVAL_MS = 60_000;
 const TOKENS_PER_PRICE_UNIT = 1_000_000;
+const HOUR_MS = 3_600_000;
 
 export interface UsageStatisticsSource {
   harness: string;
@@ -54,111 +60,22 @@ export interface UsageStatisticsOptions {
   diagnose?: (message: string) => void;
 }
 
-interface CachedSource {
-  fingerprint: string;
-  entries: readonly HarnessUsageEntry[];
-}
-
-interface HarnessIndex {
-  timeZone: string;
-  seen: Set<string>;
-  entries: IndexedEntry[];
-  indexedSources: number;
-  appendable: boolean;
-}
-
-interface HarnessCache {
-  sources: Map<string, CachedSource>;
-  persistedAtMs: number;
-  persistAttemptedAtMs: number;
-  dirty: boolean;
-  index: HarnessIndex | null;
-}
-
-type CompactEntry = [
-  string,
-  number,
-  string | null,
-  number,
-  number | null,
-  number | null,
-  number | null,
-  number,
-  number | null,
-  string | null,
-  string | null,
-  number | null,
-  number | null,
-  boolean,
-  string | null,
-];
-
-function compact(entry: HarnessUsageEntry): CompactEntry {
-  return [
-    entry.id,
-    entry.occurredAtMs,
-    entry.model ?? null,
-    entry.inputTokens,
-    entry.cachedInputTokens ?? null,
-    entry.cacheWriteInputTokens ?? null,
-    entry.cacheWrite1hInputTokens ?? null,
-    entry.outputTokens,
-    entry.reasoningOutputTokens ?? null,
-    entry.sessionId ?? null,
-    entry.cwd ?? null,
-    entry.costUsd ?? null,
-    entry.credits ?? null,
-    entry.tokensUnknown === true,
-    entry.sessionTitle ?? null,
-  ];
-}
-
-/** One string per distinct value: Models and directories repeat across many thousand entries. */
-function interner(): (value: unknown) => unknown {
-  const seen = new Map<string, string>();
-  return (value) => {
-    if (typeof value !== "string") return value;
-    const known = seen.get(value);
-    if (known !== undefined) return known;
-    seen.set(value, value);
-    return value;
-  };
-}
-
-function expand(value: unknown, intern: (value: unknown) => unknown): HarnessUsageEntry | null {
-  if (!Array.isArray(value) || value.length !== 15) return null;
-  const [id, occurredAtMs, model, input, cached, written, written1h, output, reasoning] = value;
-  const [sessionId, cwd, costUsd, credits, tokensUnknown, sessionTitle] = value.slice(9);
-  return parseHarnessUsageEntry({
-    id,
-    occurredAtMs,
-    ...(model !== null ? { model: intern(model) } : {}),
-    inputTokens: input,
-    ...(cached !== null ? { cachedInputTokens: cached } : {}),
-    ...(written !== null ? { cacheWriteInputTokens: written } : {}),
-    ...(written1h !== null ? { cacheWrite1hInputTokens: written1h } : {}),
-    outputTokens: output,
-    ...(reasoning !== null ? { reasoningOutputTokens: reasoning } : {}),
-    ...(sessionId !== null ? { sessionId: intern(sessionId) } : {}),
-    ...(cwd !== null ? { cwd: intern(cwd) } : {}),
-    ...(costUsd !== null ? { costUsd } : {}),
-    ...(credits !== null ? { credits } : {}),
-    ...(tokensUnknown === true ? { tokensUnknown } : {}),
-    ...(sessionTitle !== null ? { sessionTitle: intern(sessionTitle) } : {}),
-  });
-}
-
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** A request once deduplicated, with its query-timezone calendar position worked out once. */
-interface IndexedEntry {
-  harness: string;
-  entry: HarnessUsageEntry;
-  date: string;
-  weekday: number;
-  hour: number;
+function parseIsoDateUtcMs(date: string): number {
+  const [year, month, day] = date.split("-").map(Number);
+  return Date.UTC(year ?? 1970, (month ?? 1) - 1, day ?? 1);
+}
+
+function computeUtcRangeBounds(from: string | null, to: string): UtcRangeBounds | null {
+  if (from === null) return null;
+  // Pad generously around UTC midnights to cover all IANA offsets (UTC-12..UTC+14) and DST shifts.
+  return {
+    minMs: parseIsoDateUtcMs(from) - 36 * HOUR_MS,
+    maxMs: parseIsoDateUtcMs(to) + 60 * HOUR_MS,
+  };
 }
 
 const SESSIONS_PER_MEASURE = 50;
@@ -275,31 +192,29 @@ export function usageEntryCostUsd(
 
 /**
  * Machine-wide usage from the Harnesses' local storage. Each source is parsed once per
- * fingerprint and kept on disk; a request copied into several sources (a fork, a resume) is
- * counted once; cost is priced when read, so a new or changed price restates history.
+ * fingerprint and stored incrementally in SQLite; a request copied into several sources (a fork,
+ * a resume) is counted once; cost is priced when read, so a new or changed price restates history.
  */
 export class UsageStatistics {
   readonly #options: UsageStatisticsOptions;
   readonly #directory: string;
   readonly #abort = new AbortController();
-  readonly #caches = new Map<string, HarnessCache>();
+  readonly #caches = new Map<string, HarnessUsageCache>();
   readonly #failures = new Map<string, string>();
   #sources: (() => readonly UsageStatisticsSource[]) | null = null;
   #readThreadTitles: (() => Promise<readonly UsageSessionTitleRecord[]>) | undefined;
   #loaded: Promise<void> | null = null;
   #refreshing: Promise<void> | null = null;
   #refreshedAtMs = 0;
+  #invalidationEpoch = 0;
   #modelLabels = new Map<string, Readonly<Record<string, string>>>();
   #progress = { sources: 0, read: 0 };
   #requestedAtMs = 0;
   #releaseTimer: NodeJS.Timeout | undefined;
-  /** Bumped whenever a cached parse is added, replaced or removed. */
-  #generation = 0;
-  #index: { generation: number; timeZone: string; entries: IndexedEntry[] } | null = null;
 
   constructor(options: UsageStatisticsOptions) {
     this.#options = options;
-    this.#directory = path.join(options.directory, `v${CACHE_VERSION}`);
+    this.#directory = path.join(options.directory, `v${USAGE_CACHE_VERSION}`);
   }
 
   /** Attach native storage and, optionally, fresh persisted Desktop title metadata. */
@@ -318,7 +233,7 @@ export class UsageStatistics {
 
   /**
    * What is known now; a stale result starts a background refresh for the next request. The
-   * first request, and the first after an idle release, waits for the disk cache to be read.
+   * first request, and the first after an idle release, waits for the disk cache metadata.
    */
   async get(params: UsageStatisticsParams | UsageStatisticsRange): Promise<UsageStatisticsResult> {
     this.#requestedAtMs = this.#now();
@@ -331,11 +246,24 @@ export class UsageStatistics {
         this.#caches.delete(harness);
         this.#failures.delete(harness);
         this.#modelLabels.delete(harness);
-        this.#generation += 1;
       }
     }
+    let invalidated = false;
+    for (const [harness, cache] of this.#caches) {
+      if (!(await verifyPersistedHarnessCache(this.#file(harness), cache))) {
+        invalidated = true;
+      }
+    }
+    if (invalidated) {
+      this.#invalidateCacheEpoch();
+    }
     const now = this.#now();
-    if (!this.#refreshing && now - this.#refreshedAtMs > STALE_AFTER_MS) this.#startRefresh();
+    if (
+      !this.#refreshing &&
+      (this.#refreshedAtMs === 0 || now - this.#refreshedAtMs > STALE_AFTER_MS)
+    ) {
+      this.#startRefresh();
+    }
     const result = this.#aggregate(
       typeof params === "string" ? { range: params } : params,
       now,
@@ -351,9 +279,16 @@ export class UsageStatistics {
     return result;
   }
 
-  /** Completes the current refresh, for tests and callers that need a settled result. */
+  /** Completes the current refresh (including any recovery pass), for tests and settled callers. */
   async settled(): Promise<void> {
-    await this.#refreshing;
+    while (this.#refreshing) {
+      await this.#refreshing;
+    }
+  }
+
+  #invalidateCacheEpoch(): void {
+    this.#invalidationEpoch += 1;
+    this.#refreshedAtMs = 0;
   }
 
   #now(): number {
@@ -394,7 +329,6 @@ export class UsageStatistics {
         this.#caches.clear();
         this.#failures.clear();
         this.#modelLabels.clear();
-        this.#index = null;
         this.#progress = { sources: 0, read: 0 };
         this.#refreshedAtMs = 0;
         this.#loaded = null;
@@ -405,14 +339,18 @@ export class UsageStatistics {
   }
 
   #startRefresh(): void {
-    this.#refreshing = this.#refresh()
+    const epochAtStart = this.#invalidationEpoch;
+    this.#refreshing = this.#refresh(epochAtStart)
       .catch((error: unknown) => this.#options.diagnose?.(`Usage statistics: ${message(error)}`))
       .finally(() => {
         this.#refreshing = null;
+        if (!this.#abort.signal.aborted && this.#invalidationEpoch !== epochAtStart) {
+          this.#startRefresh();
+        }
       });
   }
 
-  async #refresh(): Promise<void> {
+  async #refresh(epochAtStart: number): Promise<void> {
     const signal = this.#abort.signal;
     const listed: Array<{
       harness: string;
@@ -463,10 +401,12 @@ export class UsageStatistics {
     }
     for (const { harness, capability, ids } of listed) {
       const cache = this.#cache(harness);
+      await verifyPersistedHarnessCache(this.#file(harness), cache);
+      if (signal.aborted) return;
       const present = new Set(ids.map(({ id }) => id));
       let failed: string | null = null;
       const pending = ids.filter(
-        ({ id, fingerprint }) => cache.sources.get(id)?.fingerprint !== fingerprint,
+        ({ id, fingerprint }) => cache.fingerprints.get(id) !== fingerprint,
       );
       this.#progress.read += ids.length - pending.length;
       let checkpointFromMs =
@@ -476,11 +416,7 @@ export class UsageStatistics {
         for await (const result of readUsageStatisticsSources(capability, pending, signal)) {
           const { id, fingerprint } = result.source;
           if ("entries" in result) {
-            const replacing = cache.sources.has(id);
-            cache.sources.set(id, { fingerprint, entries: result.entries });
-            cache.dirty = true;
-            if (replacing && cache.index) cache.index.appendable = false;
-            this.#generation += 1;
+            stageHarnessSource(cache, id, fingerprint, result.entries);
           } else if ("error" in result) failed ??= message(result.error);
           else present.delete(id);
           this.#progress.read += 1;
@@ -499,41 +435,37 @@ export class UsageStatistics {
         if (signal.aborted) return;
         throw error;
       }
-      for (const id of cache.sources.keys()) {
+      for (const id of new Set([...cache.fingerprints.keys(), ...cache.sourceOrds.keys()])) {
         if (!present.has(id)) {
-          cache.sources.delete(id);
-          cache.dirty = true;
-          cache.index = null;
-          this.#generation += 1;
+          removeHarnessSource(cache, id);
         }
       }
       if (failed) this.#failures.set(harness, failed);
+      const missingOnDiskWithoutBackoff =
+        !cache.persistedOnDisk && cache.persistAttemptedAtMs <= cache.persistedAtMs;
       if (
+        missingOnDiskWithoutBackoff ||
         this.#now() - Math.max(cache.persistedAtMs, cache.persistAttemptedAtMs) >=
-        PERSIST_INTERVAL_MS
+          PERSIST_INTERVAL_MS
       )
         await this.#persist(harness, cache);
     }
-    this.#refreshedAtMs = this.#now();
+    if (this.#invalidationEpoch === epochAtStart) {
+      this.#refreshedAtMs = this.#now();
+    }
   }
 
-  #cache(harness: string): HarnessCache {
+  #cache(harness: string): HarnessUsageCache {
     let cache = this.#caches.get(harness);
     if (!cache) {
-      cache = {
-        sources: new Map(),
-        persistedAtMs: 0,
-        persistAttemptedAtMs: 0,
-        dirty: false,
-        index: null,
-      };
+      cache = createHarnessUsageCache();
       this.#caches.set(harness, cache);
     }
     return cache;
   }
 
   #file(harness: string): string {
-    return path.join(this.#directory, `${encodeURIComponent(harness)}.json`);
+    return usageCacheFilePath(this.#directory, harness);
   }
 
   #load(): Promise<void> {
@@ -550,36 +482,16 @@ export class UsageStatistics {
       return;
     }
     for (const name of names) {
-      if (!name.endsWith(".json")) continue;
-      const harness = decodeURIComponent(name.slice(0, -".json".length));
+      if (!name.endsWith(".sqlite")) continue;
+      let harness: string;
       try {
-        const value: unknown = JSON.parse(await readFile(path.join(this.#directory, name), "utf8"));
-        if (
-          typeof value !== "object" ||
-          value === null ||
-          !Array.isArray((value as { sources?: unknown }).sources)
-        )
-          continue;
-        const cache = this.#cache(harness);
-        const intern = interner();
-        for (const source of (value as { sources: unknown[] }).sources) {
-          if (!Array.isArray(source) || source.length !== 3) continue;
-          const [id, fingerprint, entries] = source;
-          if (typeof id !== "string" || typeof fingerprint !== "string" || !Array.isArray(entries))
-            continue;
-          const replacing = cache.sources.has(id);
-          cache.sources.set(id, {
-            fingerprint,
-            entries: entries
-              .map((entry) => expand(entry, intern))
-              .filter((entry): entry is HarnessUsageEntry => entry !== null),
-          });
-          if (replacing && cache.index) cache.index.appendable = false;
-          this.#generation += 1;
-        }
-        cache.persistedAtMs = this.#now();
+        harness = decodeURIComponent(name.slice(0, -".sqlite".length));
       } catch {
-        // A broken cache file is rebuilt from native storage.
+        continue;
+      }
+      const loaded = readPersistedHarnessCache(path.join(this.#directory, name), this.#now());
+      if (loaded) {
+        this.#caches.set(harness, loaded);
       }
       await yieldToEventLoop();
     }
@@ -598,7 +510,7 @@ export class UsageStatistics {
     }
     for (const name of names) {
       const version = /^v(\d+)$/.exec(name)?.[1];
-      if (version === undefined || Number(version) >= CACHE_VERSION - 1) continue;
+      if (version === undefined || Number(version) >= USAGE_CACHE_VERSION - 1) continue;
       await rm(path.join(this.#options.directory, name), { recursive: true, force: true }).catch(
         (error: unknown) =>
           this.#options.diagnose?.(`Usage statistics old cache ${name}: ${message(error)}`),
@@ -606,77 +518,15 @@ export class UsageStatistics {
     }
   }
 
-  async #persist(harness: string, cache: HarnessCache): Promise<void> {
+  async #persist(harness: string, cache: HarnessUsageCache): Promise<void> {
     if (!cache.dirty) return;
-    const file = this.#file(harness);
-    const temporary = `${file}.${randomUUID()}.tmp`;
     try {
-      await mkdir(this.#directory, { recursive: true });
-      const sources = [...cache.sources].map(([id, source]) => [
-        id,
-        source.fingerprint,
-        source.entries.map(compact),
-      ]);
-      cache.dirty = false;
-      await writeFile(temporary, JSON.stringify({ version: CACHE_VERSION, sources }));
-      await rename(temporary, file);
-      const persistedAtMs = this.#now();
-      cache.persistedAtMs = persistedAtMs;
-      cache.persistAttemptedAtMs = persistedAtMs;
+      await persistHarnessCache(this.#file(harness), cache, this.#now());
     } catch (error) {
       cache.dirty = true;
       cache.persistAttemptedAtMs = this.#now();
       this.#options.diagnose?.(`Usage statistics cache for ${harness}: ${message(error)}`);
-    } finally {
-      await rm(temporary, { force: true }).catch(() => undefined);
     }
-  }
-
-  /** Every request once, per Harness in source order, in the requested calendar. */
-  #indexed(calendar: UsageStatisticsCalendar): IndexedEntry[] {
-    if (this.#index?.generation === this.#generation && this.#index.timeZone === calendar.timeZone)
-      return this.#index.entries;
-    const entries: IndexedEntry[] = [];
-    for (const [harness, cache] of this.#caches) {
-      let harnessIndex = cache.index;
-      if (
-        !harnessIndex ||
-        harnessIndex.timeZone !== calendar.timeZone ||
-        !harnessIndex.appendable
-      ) {
-        const seen = new Set<string>();
-        const parsedEntries: IndexedEntry[] = [];
-        for (const { entries: parsed } of cache.sources.values()) {
-          for (const entry of parsed) {
-            if (seen.has(entry.id)) continue;
-            seen.add(entry.id);
-            parsedEntries.push({ harness, entry, ...calendar.at(entry.occurredAtMs) });
-          }
-        }
-        harnessIndex = {
-          timeZone: calendar.timeZone,
-          seen,
-          entries: parsedEntries,
-          indexedSources: cache.sources.size,
-          appendable: true,
-        };
-        cache.index = harnessIndex;
-      } else if (harnessIndex.indexedSources < cache.sources.size) {
-        let index = 0;
-        for (const { entries: parsed } of cache.sources.values()) {
-          if (index++ < harnessIndex.indexedSources) continue;
-          for (const entry of parsed) {
-            if (harnessIndex.seen.has(entry.id)) continue;
-            harnessIndex.seen.add(entry.id);
-            harnessIndex.entries.push({ harness, entry, ...calendar.at(entry.occurredAtMs) });
-          }
-        }
-        harnessIndex.indexedSources = cache.sources.size;
-      }
-      for (const item of harnessIndex.entries) entries.push(item);
-    }
-    this.#index = { generation: this.#generation, timeZone: calendar.timeZone, entries };
-    return entries;
   }
 
   #aggregate(
@@ -752,93 +602,104 @@ export class UsageStatistics {
       totals: UsageStatisticsTotals;
     };
     const sessionsByHarness = new Map<string, Map<string, SessionGroup>>();
+    const utcBounds = computeUtcRangeBounds(from, to);
+    let cacheCorruptedDuringRead = false;
 
-    for (const indexed of this.#indexed(calendar)) {
-      const { harness, entry, date } = indexed;
-      if (!inRange(date)) continue;
-      const model = entry.model ?? null;
-      const project = entry.cwd ?? null;
-      harnesses.add(harness);
-      models.add(model);
-      if (model !== null && modelLabelCount < 4096) {
-        let harnessLabels = modelLabelsByHarness.get(harness);
-        if (!harnessLabels) {
-          harnessLabels = new Map();
-          modelLabelsByHarness.set(harness, harnessLabels);
+    for (const [harness, cache] of this.#caches) {
+      for (const entry of iterateDeduplicatedHarnessEntries(
+        this.#file(harness),
+        cache,
+        utcBounds,
+        () => {
+          cacheCorruptedDuringRead = true;
+        },
+      )) {
+        const { date, weekday, hour } = calendar.at(entry.occurredAtMs);
+        if (!inRange(date)) continue;
+        const model = entry.model ?? null;
+        const project = entry.cwd ?? null;
+        harnesses.add(harness);
+        models.add(model);
+        if (model !== null && modelLabelCount < 4096) {
+          let harnessLabels = modelLabelsByHarness.get(harness);
+          if (!harnessLabels) {
+            harnessLabels = new Map();
+            modelLabelsByHarness.set(harness, harnessLabels);
+          }
+          if (!harnessLabels.has(model)) {
+            const labels = this.#modelLabels.get(harness);
+            const label = labels && Object.hasOwn(labels, model) ? labels[model] : undefined;
+            harnessLabels.set(model, { harness, model, label: label ?? model });
+            modelLabelCount += 1;
+          }
         }
-        if (!harnessLabels.has(model)) {
-          const labels = this.#modelLabels.get(harness);
-          const label = labels && Object.hasOwn(labels, model) ? labels[model] : undefined;
-          harnessLabels.set(model, { harness, model, label: label ?? model });
-          modelLabelCount += 1;
+        projects.add(project);
+        if (harnessFilter !== null && harness !== harnessFilter) continue;
+        if (modelFilter !== undefined && model !== modelFilter) continue;
+        if (projectFilter !== undefined && project !== projectFilter) continue;
+        const cost = costOf(entry);
+        let harnessDaily = dailyByHarness.get(harness);
+        if (!harnessDaily) {
+          harnessDaily = new Map();
+          dailyByHarness.set(harness, harnessDaily);
         }
-      }
-      projects.add(project);
-      if (harnessFilter !== null && harness !== harnessFilter) continue;
-      if (modelFilter !== undefined && model !== modelFilter) continue;
-      if (projectFilter !== undefined && project !== projectFilter) continue;
-      const cost = costOf(entry);
-      let harnessDaily = dailyByHarness.get(harness);
-      if (!harnessDaily) {
-        harnessDaily = new Map();
-        dailyByHarness.set(harness, harnessDaily);
-      }
-      addEntry(bucket(harnessDaily, date), entry, cost);
-      if (day !== null && date !== day) continue;
-      addEntry(totals, entry, cost);
-      let harnessCredits = creditsByHarness.get(harness);
-      if (!harnessCredits) {
-        harnessCredits = new Map();
-        creditsByHarness.set(harness, harnessCredits);
-      }
-      let creditGroup = harnessCredits.get(model);
-      if (!creditGroup) {
-        creditGroup = { harness, model, credits: 0, reportedRequests: 0, requests: 0 };
-        harnessCredits.set(model, creditGroup);
-      }
-      creditGroup.requests += 1;
-      if (entry.credits !== undefined) {
-        creditGroup.credits += entry.credits;
-        creditGroup.reportedRequests += 1;
-      }
-      addEntry(bucket(hourly, indexed.weekday * 24 + indexed.hour), entry, cost);
-      addEntry(bucket(byHarness, harness), entry, cost);
-      addEntry(bucket(byModel, model), entry, cost);
-      if (entry.costUsd !== undefined && userPriceOf(entry.model) === null) {
-        harnessPriced.set(model, (harnessPriced.get(model) ?? 0) + 1);
-      }
-      addEntry(bucket(byProject, project), entry, cost);
-      if (entry.sessionId !== undefined) {
-        let harnessSessions = sessionsByHarness.get(harness);
-        if (!harnessSessions) {
-          harnessSessions = new Map();
-          sessionsByHarness.set(harness, harnessSessions);
+        addEntry(bucket(harnessDaily, date), entry, cost);
+        if (day !== null && date !== day) continue;
+        addEntry(totals, entry, cost);
+        let harnessCredits = creditsByHarness.get(harness);
+        if (!harnessCredits) {
+          harnessCredits = new Map();
+          creditsByHarness.set(harness, harnessCredits);
         }
-        let session = harnessSessions.get(entry.sessionId);
-        if (!session) {
-          session = {
-            harness,
-            sessionId: entry.sessionId,
-            project,
-            models: new Map(),
-            firstAtMs: entry.occurredAtMs,
-            lastAtMs: entry.occurredAtMs,
-            totals: emptyTotals(),
-          };
-          harnessSessions.set(entry.sessionId, session);
+        let creditGroup = harnessCredits.get(model);
+        if (!creditGroup) {
+          creditGroup = { harness, model, credits: 0, reportedRequests: 0, requests: 0 };
+          harnessCredits.set(model, creditGroup);
         }
-        session.project ??= project;
-        if (
-          entry.sessionTitle &&
-          (session.titleAtMs === undefined || entry.occurredAtMs >= session.titleAtMs)
-        ) {
-          session.title = entry.sessionTitle;
-          session.titleAtMs = entry.occurredAtMs;
+        creditGroup.requests += 1;
+        if (entry.credits !== undefined) {
+          creditGroup.credits += entry.credits;
+          creditGroup.reportedRequests += 1;
         }
-        if (model !== null) session.models.set(model, (session.models.get(model) ?? 0) + 1);
-        session.firstAtMs = Math.min(session.firstAtMs, entry.occurredAtMs);
-        session.lastAtMs = Math.max(session.lastAtMs, entry.occurredAtMs);
-        addEntry(session.totals, entry, cost);
+        addEntry(bucket(hourly, weekday * 24 + hour), entry, cost);
+        addEntry(bucket(byHarness, harness), entry, cost);
+        addEntry(bucket(byModel, model), entry, cost);
+        if (entry.costUsd !== undefined && userPriceOf(entry.model) === null) {
+          harnessPriced.set(model, (harnessPriced.get(model) ?? 0) + 1);
+        }
+        addEntry(bucket(byProject, project), entry, cost);
+        if (entry.sessionId !== undefined) {
+          let harnessSessions = sessionsByHarness.get(harness);
+          if (!harnessSessions) {
+            harnessSessions = new Map();
+            sessionsByHarness.set(harness, harnessSessions);
+          }
+          let session = harnessSessions.get(entry.sessionId);
+          if (!session) {
+            session = {
+              harness,
+              sessionId: entry.sessionId,
+              project,
+              models: new Map(),
+              firstAtMs: entry.occurredAtMs,
+              lastAtMs: entry.occurredAtMs,
+              totals: emptyTotals(),
+            };
+            harnessSessions.set(entry.sessionId, session);
+          }
+          session.project ??= project;
+          if (
+            entry.sessionTitle &&
+            (session.titleAtMs === undefined || entry.occurredAtMs >= session.titleAtMs)
+          ) {
+            session.title = entry.sessionTitle;
+            session.titleAtMs = entry.occurredAtMs;
+          }
+          if (model !== null) session.models.set(model, (session.models.get(model) ?? 0) + 1);
+          session.firstAtMs = Math.min(session.firstAtMs, entry.occurredAtMs);
+          session.lastAtMs = Math.max(session.lastAtMs, entry.occurredAtMs);
+          addEntry(session.totals, entry, cost);
+        }
       }
     }
 
@@ -885,6 +746,11 @@ export class UsageStatistics {
       )
       .slice(0, SESSIONS_PER_MEASURE)
       .map(toSession);
+
+    if (cacheCorruptedDuringRead) {
+      this.#invalidateCacheEpoch();
+      if (!this.#refreshing) this.#startRefresh();
+    }
 
     // A model without a price may have been listed since the table was fetched.
     if (unlistedModel) this.#options.prices.missing();

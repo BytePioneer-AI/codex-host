@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const waiting = new Map();
@@ -16,10 +16,29 @@ if (process.env.FIXTURE_IGNORE_SHUTDOWN === "1") {
   setInterval(() => {}, 1_000);
 }
 record({ event: "started", pid: process.pid, parent: process.ppid });
+if (process.env.FIXTURE_BACKPRESSURE_FLAG) {
+  if (existsSync(process.env.FIXTURE_BACKPRESSURE_FLAG)) {
+    record({ event: "reinit-backpressure", pid: process.pid });
+    process.stdin.pause();
+    setInterval(() => {}, 1_000);
+    await new Promise(() => {});
+  }
+  writeFileSync(process.env.FIXTURE_BACKPRESSURE_FLAG, String(process.pid));
+}
 for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line);
   record({ event: "received", method: message.method });
   if (message.method === "initialize") {
+    const isReinit = String(message.id).startsWith("__codexhost_reinit_");
+    if (isReinit && process.env.FIXTURE_REINIT_BEHAVIOR === "exit") {
+      record({ event: "reinit-exit", pid: process.pid });
+      process.exit(1);
+    }
+    if (isReinit && process.env.FIXTURE_REINIT_BEHAVIOR === "hang") {
+      record({ event: "reinit-hang", pid: process.pid });
+      setInterval(() => {}, 1_000);
+      continue;
+    }
     send({
       id: message.id,
       result: {

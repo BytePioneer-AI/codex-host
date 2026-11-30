@@ -324,7 +324,7 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
   const rootRef = useSearchableHidden(outerHidden, revealOuter);
   const foldMemoryRef = useRef<Map<string, boolean> | null>(null);
   if (foldMemoryRef.current === null) foldMemoryRef.current = new Map();
-  useNearViewport(rootRef, members !== undefined);
+  useNearViewport(rootRef, Boolean(mounted) && members !== undefined && !outerHidden);
   useLayoutEffect(() => {
     if (registerRow === undefined || members === undefined) return;
     const element = rootRef.current;

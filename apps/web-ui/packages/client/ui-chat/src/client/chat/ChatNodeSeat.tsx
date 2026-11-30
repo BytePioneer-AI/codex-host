@@ -359,7 +359,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     if (processMember) setOpen(true);
   }, [processMember, setOpen]);
   const wrapperRef = useSearchableHidden(processHidden, revealProcess);
-  useNearViewport(wrapperRef, node !== undefined);
+  useNearViewport(wrapperRef, Boolean(mounted) && node !== undefined && !processHidden);
   const flowKey =
     routedNode === undefined
       ? undefined

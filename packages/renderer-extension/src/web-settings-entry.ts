@@ -107,6 +107,19 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
     checkUpdate: () => modelClient.checkUpdate(),
     startUpdate: () => modelClient.startUpdate(),
     readUpdateStatus: () => modelClient.readUpdateStatus(),
+    getMacOsSigningStatus: () => modelClient.getMacOsSigningStatus?.() ?? Promise.resolve(null),
+    setupMacOsSigning: () => {
+      if (!modelClient.setupMacOsSigning) {
+        return Promise.reject(new Error("macOS local signing is unavailable"));
+      }
+      return modelClient.setupMacOsSigning();
+    },
+    removeMacOsSigning: () => {
+      if (!modelClient.removeMacOsSigning) {
+        return Promise.reject(new Error("macOS local signing is unavailable"));
+      }
+      return modelClient.removeMacOsSigning();
+    },
     getReleaseAnnouncement: (params?: { manual?: boolean }) =>
       modelClient.getReleaseAnnouncement?.(params) ?? Promise.resolve(null),
   };

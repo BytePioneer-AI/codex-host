@@ -23,6 +23,12 @@ export async function snapshotPackagedHost(distribution: string, data: string): 
   try {
     await mkdir(join(staging, "app"));
     await cp(join(distribution, "app/host-runtime.mjs"), join(staging, "app/host-runtime.mjs"));
+    for (const helper of ["app/desktop-mcp-client.mjs", "app/desktop-mcp-server.mjs"]) {
+      const source = join(distribution, helper);
+      if ((await stat(source).catch(() => null))?.isFile()) {
+        await cp(source, join(staging, helper));
+      }
+    }
     for (const directory of ["native", "adapters"]) {
       await cp(join(distribution, directory), join(staging, directory), {
         recursive: true,

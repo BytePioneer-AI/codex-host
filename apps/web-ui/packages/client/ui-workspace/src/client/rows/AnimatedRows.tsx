@@ -28,6 +28,9 @@ interface RowPosition {
 interface RowSnapshot {
   positions: Map<string, RowPosition>;
   removed: Map<string, RowPosition>;
+  /** Content-space top of the anchor row, used to cancel scroll drift. */
+  anchorContentTop: number;
+  anchorKey: string | null;
 }
 
 function sameRows(previous: AnimatedRowsProps, next: AnimatedRowsProps): boolean {
@@ -95,7 +98,21 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       );
       removed.set(key, { ...row, element: clone });
     }
-    return { positions, removed };
+    // Anchor on the first fully visible row that survives the commit, so the
+    // scroll offset can be restored before the movement animation reads the
+    // new positions. Without this, a height change above the viewport (for
+    // example the same thread expanding in another section) slides every row
+    // in view, and WebKit's own scroll anchoring only sometimes corrects it.
+    let anchorKey: string | null = null;
+    let anchorContentTop = 0;
+    for (const [key, row] of positions) {
+      if (!nextKeys.has(key)) continue;
+      if (row.rect.top < viewport.top || row.rect.bottom > viewport.bottom) continue;
+      anchorKey = key;
+      anchorContentTop = row.rect.top - viewport.top + list.scrollTop;
+      break;
+    }
+    return { positions, removed, anchorContentTop, anchorKey };
   }
 
   override componentDidUpdate(
@@ -117,6 +134,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     this.cancelMovements();
     const list = this.list.current as HTMLDivElement;
     const overlay = this.overlay.current as HTMLDivElement;
+    this.restoreScroll(snapshot, list);
     const viewport = list.getBoundingClientRect();
     const origin = overlay.getBoundingClientRect();
     const positions = this.readPositions();
@@ -177,6 +195,28 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   override componentWillUnmount(): void {
     this.clear();
+  }
+
+  /**
+   * Re-applies the scroll offset the commit displaced, before the movement
+   * animation reads the new positions. A height change above the viewport
+   * shifts every visible row; compensating here keeps the row the user
+   * interacted with stationary instead of animating the shift as a glide.
+   */
+  private restoreScroll(snapshot: RowSnapshot, list: HTMLDivElement): void {
+    if (snapshot.anchorKey === null) return;
+    const anchor = list.querySelector<HTMLElement>(
+      `[data-row-key="${CSS.escape(snapshot.anchorKey)}"]`,
+    );
+    if (anchor === null) return;
+    const delta =
+      anchor.getBoundingClientRect().top -
+      list.getBoundingClientRect().top +
+      list.scrollTop -
+      snapshot.anchorContentTop;
+    if (delta === 0) return;
+    const max = list.scrollHeight - list.clientHeight;
+    list.scrollTop = Math.min(Math.max(list.scrollTop + delta, 0), max);
   }
 
   private readPositions(): Map<string, RowPosition> {

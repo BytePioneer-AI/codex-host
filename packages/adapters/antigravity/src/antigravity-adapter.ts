@@ -90,7 +90,7 @@ import {
 } from "./acp-projection.js";
 import { AntigravitySessionUsageTracker } from "./acp-usage.js";
 import { resolveAntigravityExecutable } from "./command.js";
-import { antigravityDelegationInstructions } from "./delegation.js";
+import { writeAntigravityDelegationSkill } from "./delegation.js";
 import { forkAntigravitySession, nativeConversationDbPath, validNativeSessionRef } from "./fork.js";
 import {
   parseAntigravityModels,
@@ -587,9 +587,13 @@ export class AntigravitySession implements HarnessSession {
     return Promise.resolve(this.#options.quota.read(this.#creditsModelId));
   }
 
-  #delegationPrompt(): { systemPromptAppend?: string } {
-    const prompt = antigravityDelegationInstructions(this.#options.environment);
-    return prompt ? { systemPromptAppend: prompt } : {};
+  /** Best effort: a read-only workspace still opens, just without delegation instructions. */
+  async #prepareDelegationSkill(): Promise<void> {
+    try {
+      await writeAntigravityDelegationSkill(this.#options.cwd, this.#options.environment);
+    } catch {
+      // Delegation instructions are optional; never block the Session on them.
+    }
   }
   #newTransport(skipPermissions: boolean): AntigravityAcpTransportLike {
     const options: AntigravityAcpTransportOptions = {
@@ -630,11 +634,11 @@ export class AntigravitySession implements HarnessSession {
         return;
       }
       const ref = this.nativeRef ?? this.#options.nativeRef;
+      await this.#prepareDelegationSkill();
       const { opened } = await transport.openSession({
         kind: ref ? "resume" : "create",
         ...(ref ? { sessionId: ref.nativeSessionId } : {}),
         cwd: this.#options.cwd,
-        ...this.#delegationPrompt(),
       });
       if (ref && opened.sessionId !== ref.nativeSessionId)
         throw new AntigravityTransportError(

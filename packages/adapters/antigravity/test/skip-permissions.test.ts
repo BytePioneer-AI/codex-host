@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { harnessPermissionModeIdSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
@@ -9,7 +9,10 @@ import type {
   AntigravityAcpTransportLike,
   AntigravityAcpTransportOptions,
 } from "../src/acp-types.js";
-import { antigravityDelegationInstructions } from "../src/delegation.js";
+import {
+  antigravityDelegationInstructions,
+  antigravityDelegationSkillPath,
+} from "../src/delegation.js";
 import { minimalTrajectoryMetadataBlob } from "../src/fork.js";
 import {
   answerStep,
@@ -122,8 +125,11 @@ describe("unattended native policy", () => {
       expect(writableOpen).toMatchObject({
         kind: "resume",
         cwd: home,
-        systemPromptAppend: expect.stringContaining("CODEXHOST_RUNTIME_TOKEN"),
       });
+      const skill = await readFile(antigravityDelegationSkillPath(home), "utf8");
+      expect(skill).toContain("CODEXHOST_RUNTIME_TOKEN");
+      expect(skill).not.toContain("private-token");
+      expect(skill).toContain("the exact advertised Model Ref for the requested speed");
       expect(JSON.stringify(opens)).not.toContain("private-token");
       expect(result.value.initialState.nativeRef?.locator).toMatchObject({
         executionPolicy: "unattended-full-access",

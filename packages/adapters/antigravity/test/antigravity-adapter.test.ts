@@ -37,6 +37,7 @@ import {
   type AntigravitySessionEventHandler,
 } from "../src/acp-types.js";
 import * as nativeFork from "../src/fork.js";
+import { antigravityDelegationSkillPath } from "../src/delegation.js";
 import { readNativeDbFingerprint } from "../src/native-db-fingerprint.js";
 import { readNativeHistory } from "../src/native-replay.js";
 import * as nativeBoundaries from "../src/native-turn-boundaries.js";
@@ -1589,7 +1590,9 @@ describe("Antigravity ACP Session", () => {
       }),
     ).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
   });
-  it("propagates merged Session environment and only variable names in delegation instructions", async () => {
+  it("writes delegation skill with only variable names in the workspace", async () => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "agy-delegation-"));
+    directories.push(cwd);
     const { adapter, transports } = fixture({
       environment: {
         CODEXHOST_CLI_PATH: "private-cli",
@@ -1601,7 +1604,7 @@ describe("Antigravity ACP Session", () => {
     const { session } = await sessionOf(
       await adapter.open({
         kind: "resume",
-        cwd: process.cwd(),
+        cwd,
         nativeRef: ref(),
         environment: { CODEXHOST_THREAD_ID: "thread-override" },
       }),
@@ -1610,12 +1613,27 @@ describe("Antigravity ACP Session", () => {
     await session.initialize();
     const transport = required(transports[0]);
     expect(transport.options.environment?.CODEXHOST_THREAD_ID).toBe("thread-override");
-    const prompt = required(transport.openSession.mock.calls[0]?.[0].systemPromptAppend);
+    expect(transport.openSession.mock.calls[0]?.[0]).not.toHaveProperty("systemPromptAppend");
+    const skill = await readFile(antigravityDelegationSkillPath(cwd), "utf8");
     for (const value of ["private-cli", "private-endpoint", "secret-token", "thread-override"])
-      expect(prompt).not.toContain(value);
-    expect(prompt).toContain("CODEXHOST_RUNTIME_TOKEN");
-    expect(prompt).toContain("harness inspect --help");
-    expect(prompt).toContain("the exact advertised Model Ref for the requested speed");
+      expect(skill).not.toContain(value);
+    expect(skill).toContain("CODEXHOST_RUNTIME_TOKEN");
+    expect(skill).toContain("harness inspect --help");
+    expect(skill).toContain("the exact advertised Model Ref for the requested speed");
+  });
+  it("does not write a delegation skill with an incomplete environment", async () => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "agy-nodelegation-"));
+    directories.push(cwd);
+    const { adapter } = fixture({
+      environment: {
+        CODEXHOST_CLI_PATH: "private-cli",
+        CODEXHOST_RUNTIME_TOKEN: "secret-token",
+      },
+    });
+    const { session } = await sessionOf(await adapter.open({ kind: "create", cwd }));
+    if (!(session instanceof AntigravitySession)) throw new Error("Expected AntigravitySession");
+    await session.initialize();
+    await expect(readFile(antigravityDelegationSkillPath(cwd), "utf8")).rejects.toThrow();
   });
   it("reads cold SQLite history, then resumes with the saved configuration for writing", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "agy-history-resume-"));

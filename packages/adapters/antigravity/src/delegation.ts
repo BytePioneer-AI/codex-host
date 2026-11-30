@@ -1,3 +1,6 @@
+import { mkdir, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+
 const DELEGATION_ENVIRONMENT_KEYS = [
   "CODEXHOST_CLI_PATH",
   "CODEXHOST_RUNTIME_ENDPOINT",
@@ -16,4 +19,41 @@ export function antigravityDelegationInstructions(
   return DELEGATION_ENVIRONMENT_KEYS.every((key) => environment[key])
     ? ANTIGRAVITY_DELEGATION_INSTRUCTIONS
     : undefined;
+}
+
+export const ANTIGRAVITY_DELEGATION_SKILL_NAME = "codexhost-delegation";
+
+/**
+ * Workspace skill carrying the delegation instructions. Workspace rules and
+ * skills keep the trajectory on the default Agent (`agentScript=false`), while
+ * injecting `_meta.antigravity.systemPrompt.append` makes the Antigravity CLI
+ * create a custom Agent that is billed at a higher quota rate.
+ */
+export function antigravityDelegationSkillPath(cwd: string): string {
+  return path.join(cwd, ".agents", "skills", ANTIGRAVITY_DELEGATION_SKILL_NAME, "SKILL.md");
+}
+
+/** Writes the delegation skill into the Session workspace; idempotent per file. */
+export async function writeAntigravityDelegationSkill(
+  cwd: string,
+  environment: NodeJS.ProcessEnv,
+): Promise<void> {
+  if (!antigravityDelegationInstructions(environment)) return;
+  const file = antigravityDelegationSkillPath(cwd);
+  try {
+    if ((await stat(file)).isFile()) return;
+  } catch {
+    // Missing skill: create it below.
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  const frontmatter = [
+    "---",
+    `name: ${ANTIGRAVITY_DELEGATION_SKILL_NAME}`,
+    "description: >-",
+    "  Cross-Harness delegation to other agents through the codexhost CLI from this",
+    "  Antigravity Session. Use when the user asks to delegate work to another harness or agent.",
+    "---",
+    "",
+  ].join("\n");
+  await writeFile(file, `${frontmatter}${ANTIGRAVITY_DELEGATION_INSTRUCTIONS}\n`, "utf8");
 }

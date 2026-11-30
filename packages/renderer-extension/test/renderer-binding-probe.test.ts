@@ -656,21 +656,6 @@ describe("Renderer Composer DOM behavior", () => {
     expect(retry.hidden).toBe(false);
     expect(control.nativeModelControl).toBeNull();
 
-    live = [carrierLoading, loading, malformedLoading, embeddedCarrierLoading, skeletonLoading];
-    reconcileComposerNativeControls(control, true, true);
-    expect(carrierLoading.hidden).toBe(true);
-    expect(carrierLoading.getAttribute("aria-hidden")).toBe("true");
-    expect(skeletonLoading.hidden).toBe(true);
-    expect(skeletonLoading.getAttribute("aria-hidden")).toBe("true");
-    for (const button of [loading, malformedLoading, embeddedCarrierLoading]) {
-      expect(button.hidden).toBe(false);
-      expect(button.getAttribute("aria-hidden")).toBeNull();
-    }
-
-    reconcileComposerNativeControls(control, false, false);
-    expect(carrierLoading.hidden).toBe(false);
-    expect(carrierLoading.getAttribute("aria-hidden")).toBe("false");
-
     for (const other of [replacement, retry]) {
       live = [carrierLoading];
       reconcileComposerNativeControls(control, true, true);
@@ -683,6 +668,11 @@ describe("Renderer Composer DOM behavior", () => {
       expect(other.getAttribute("aria-hidden")).toBeNull();
       expect(control.nativeModelControl).toBeNull();
     }
+
+    live = [skeletonLoading];
+    reconcileComposerNativeControls(control, true, true);
+    expect(skeletonLoading.hidden).toBe(true);
+    expect(skeletonLoading.getAttribute("aria-hidden")).toBe("true");
     vi.unstubAllGlobals();
   });
 

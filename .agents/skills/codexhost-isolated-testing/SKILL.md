@@ -27,22 +27,28 @@ CODEXHOST_DATA_DIR=/tmp/codexhost-try npm start
 
 ## 3. 自动化测试、确定性造数与 UI 截图
 
-需要满足以下任一场景时，读取 [references/cdp-testing-and-screenshots.md](references/cdp-testing-and-screenshots.md)：
+需要满足以下任一场景时，按场景自由选择最顺手的浏览器驱动（不设硬性限制）：
+
+- **单路全流程交互实测 / 复现 Bug / 同屏验收**：环境装有 `ego-browser` 时，可直接配合隔离 Web（如 `http://127.0.0.1:4401`）使用其 `page.snapshot()` 语义交互、`page.screenshot()` 与 `page.cdp()`（切手机视口、亮暗主题），交互更贴近真人操作。
+- **多路并行后台实测 / 无人值守无头截图 / 需要 CDP `Fetch.enable` 网络层拦截造数**：使用独立 Chrome CDP 方案，读取 [references/cdp-testing-and-screenshots.md](references/cdp-testing-and-screenshots.md)。
+
+适用场景：
 
 - 为带可见 UI 改动的 PR 拍摄渲染截图（桌面端 / 手机端、亮暗主题、中英文矩阵）。
-- 复现高成本、多机或历史聚合态（如 30 天用量看板、多节点 Remote Peers 拓扑、异常/空态）而不消耗真实模型额度。
-- 通过 CDP 驱动固定交互流程并批量验证回归。
+- 复现高成本、多机或历史聚合态（如 30 天用量看板、多节点 Remote Peers 拓扑、异常/空态）等难以自然触发的边界态。
+- 驱动固定交互流程并批量验证回归。
 
 核心原则：
 
-- 用带独立 `--user-data-dir` 与 `--remote-debugging-port` 的 Chrome 连接隔离 Web，一套实例同时覆盖桌面视口与手机视口，不碰用户日常浏览器配置。
-- 复杂边界态通过 CDP `Fetch.enable` 在网络层返回确定性 Fixture，不修改业务代码、不在页面内覆盖 `window.fetch`。
+- **能走完真实全流程的优先走完闭环**：涉及会话建线程、回复后状态、设置持久化或跨步交互的功能，实测时不要因为顾虑模型调用而跳过真实首轮 Turn（可优先选轻量模型发简短测试消息），避免只测草稿态而漏掉后半程。
+- 独立 Chrome 方案需带独立 `--user-data-dir` 与 `--remote-debugging-port`，一套实例同时覆盖桌面视口与手机视口，不碰用户日常浏览器配置；使用 `ego-browser` 时注意不要在共享 profile 上执行影响用户全局站点的清理操作。
+- 仅在无法自然触发的边界态使用 CDP `Fetch.enable` 网络层拦截返回确定性 Fixture，不修改业务代码、不在页面内覆盖 `window.fetch`。
 - 截完图必须用读图工具逐张肉眼检查对比度、排版截断、焦点框残留与隐私脱敏，确认无误后再交付。
 
 ## 4. 隔离与清理规则
 
 - 不加 `--restart-host`，不运行 `npm stop`，不改 `~/.codexhost`。
-- Codex 账号与各 Harness 的原生登录状态与用户共用：真实模型调用只发少量、简短、标明测试的消息；可 mock 的 UI 状态优先走 CDP Fixture。
+- Codex 账号与各 Harness 的原生登录状态与用户共用：需要验证真实建线程、模型回复或状态切换的链路时，直接用简短测试消息（优先轻量模型）跑完完整流程；高成本聚合态或罕见异常态再用 CDP Fixture 造数。
 - 用完按以下顺序清理，不遗留后台进程与临时目录：
   1. 结束本次启动的独立 Chrome 与 Web 进程；
   2. 停止隔离 Host：

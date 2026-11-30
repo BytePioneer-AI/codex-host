@@ -149,6 +149,51 @@ describe("CodeBuddy native history and output projection", () => {
     ]);
   });
 
+  it("tolerates a missing parent row instead of failing the whole read", () => {
+    const rows = nativeHistoryRows(
+      lines([
+        user,
+        {
+          type: "function_call",
+          id: "call",
+          parentId: "user",
+          callId: "call-1",
+          name: "Bash",
+          arguments: { command: "pwd" },
+        },
+        {
+          type: "function_call_result",
+          id: "result",
+          parentId: "call",
+          callId: "call-1",
+          status: "completed",
+          output: "workspace",
+        },
+        {
+          type: "function_call_result",
+          id: "orphan",
+          parentId: "gone",
+          callId: "call-2",
+          status: "completed",
+          output: "later",
+        },
+        { ...assistant, id: "next-answer", parentId: "orphan" },
+      ]),
+    );
+    expect(rows.map((row) => row.id)).toEqual(["user", "call", "result", "orphan", "next-answer"]);
+  });
+
+  it("still rejects a native history parent cycle", () => {
+    expect(() =>
+      nativeHistoryRows(
+        lines([
+          { ...user, id: "a", parentId: "b" },
+          { type: "function_call", id: "b", parentId: "a", name: "Bash" },
+        ]),
+      ),
+    ).toThrow("parent cycle");
+  });
+
   it.each([
     "Do not delete files; only review.",
     "<user_query>Only review.</user_query>",
@@ -741,9 +786,10 @@ describe("CodeBuddy native history and output projection", () => {
     const snapshot = snapshotFromHistory(lines([user, old, assistant]), ref, process.cwd());
     expect(snapshot.turns[0]?.items).toMatchObject([{ item: { text: "ok" } }]);
     expect(snapshot.turns[0]?.nativeTurnRef.nativeTurnKey).toBe("user");
-    expect(() =>
-      snapshotFromHistory(lines([user, { ...assistant, parentId: "missing" }]), ref, process.cwd()),
-    ).toThrow("parent is missing");
+    expect(
+      snapshotFromHistory(lines([user, { ...assistant, parentId: "missing" }]), ref, process.cwd())
+        .turns,
+    ).toHaveLength(1);
     expect(() => snapshotFromHistory('{"incomplete":', ref, process.cwd())).toThrow(
       "invalid record",
     );

@@ -470,7 +470,7 @@ function nativeDisplayHistoryRows(contents: string) {
 }
 
 function collectNativeHistoryRows(contents: string, followCompactionParent: boolean) {
-  const entries = new Map<string, Record<string, unknown>>();
+  const ordered: { id: string; row: Record<string, unknown> }[] = [];
   let leaf = "";
   for (const row of parseRows(contents)) {
     if (row.type === "resend-fork-notice") {
@@ -482,24 +482,33 @@ function collectNativeHistoryRows(contents: string, followCompactionParent: bool
     if (!NATIVE_MESSAGE_TYPES.has(text(row.type))) continue;
     if (!text(row.id))
       throw new CodeBuddyError("protocolError", "Native message is missing its stable ID");
-    entries.set(text(row.id), row);
+    ordered.push({ id: text(row.id), row });
     leaf = text(row.id);
   }
+  const entries = new Map(ordered.map(({ id, row }) => [id, row]));
   const chain: Record<string, unknown>[] = [],
     seen = new Set<string>();
-  while (leaf) {
-    if (seen.has(leaf))
+  let cursor = leaf;
+  while (cursor) {
+    if (seen.has(cursor))
       throw new CodeBuddyError("protocolError", "Native history contains a parent cycle");
-    seen.add(leaf);
-    const row = entries.get(leaf);
-    if (!row) throw new CodeBuddyError("protocolError", "Native history parent is missing");
+    seen.add(cursor);
+    const row = entries.get(cursor);
+    // Long tool-heavy turns can persist a row whose parent was never written (compaction
+    // rewrite or a lost function_call). Resume the walk from the rows above the gap
+    // instead of failing the whole read; parent cycles stay fatal.
+    if (!row) {
+      const child = chain.at(-1);
+      const childIndex = child
+        ? ordered.findIndex(({ row: candidate }) => candidate === child)
+        : -1;
+      cursor = childIndex > 0 ? (ordered[childIndex - 1]?.id ?? "") : "";
+      continue;
+    }
     chain.push(row);
-    leaf = text(row.parentId);
-    if (!leaf && followCompactionParent && isNativeCompactionSummary(row)) {
-      const logicalParent = text(row.logicalParentId);
-      if (logicalParent && !entries.has(logicalParent))
-        throw new CodeBuddyError("protocolError", "Native compaction parent is missing");
-      leaf = logicalParent;
+    cursor = text(row.parentId);
+    if (!cursor && followCompactionParent && isNativeCompactionSummary(row)) {
+      cursor = text(row.logicalParentId);
     }
   }
   return chain.reverse();

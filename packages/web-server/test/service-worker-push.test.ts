@@ -238,3 +238,154 @@ it("lets API navigation requests bypass the offline fetch wrapper", async () => 
   assert.equal(typeof pageResponse?.then, "function");
   assert.deepEqual(await pageResponse, { status: 200 });
 });
+
+it("serves cached App Shell immediately on mobile wakeup, revalidates in background, and purges cache on 401 or sign-out", async () => {
+  interface MockResponse {
+    status: number;
+    redirected?: boolean;
+    bodyText: string;
+    headers: { get(name: string): string | null };
+    clone(): MockResponse;
+  }
+
+  function makeHtmlResponse(status: number, bodyText: string): MockResponse {
+    return {
+      status,
+      redirected: false,
+      bodyText,
+      headers: {
+        get(name: string) {
+          return name.toLowerCase() === "content-type" ? "text/html; charset=utf-8" : null;
+        },
+      },
+      clone() {
+        return makeHtmlResponse(status, bodyText);
+      },
+    };
+  }
+
+  const buckets = new Map<string, Map<string, MockResponse>>();
+  const cachesStub = {
+    async open(name: string) {
+      let bucket = buckets.get(name);
+      if (!bucket) {
+        bucket = new Map();
+        buckets.set(name, bucket);
+      }
+      return {
+        async match(key: string | { url: string }) {
+          const hit = bucket.get(typeof key === "string" ? key : key.url);
+          return hit?.clone();
+        },
+        async put(key: string | { url: string }, value: MockResponse) {
+          bucket.set(typeof key === "string" ? key : key.url, value.clone());
+        },
+        async keys() {
+          return [...bucket.keys()];
+        },
+        async delete(key: string) {
+          return bucket.delete(key);
+        },
+      };
+    },
+    async delete(name: string) {
+      return buckets.delete(name);
+    },
+    async keys() {
+      return [...buckets.keys()];
+    },
+  };
+
+  let nextFetch: () => Promise<MockResponse> = async () => makeHtmlResponse(200, "<html>v1</html>");
+  const fetchCalls: Array<{ url: string; cache?: string }> = [];
+  const handlers = new Map<string, (event: Record<string, unknown>) => void>();
+
+  runInNewContext(source, {
+    URL,
+    Response,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    caches: cachesStub,
+    navigator: { language: "zh-CN", onLine: true },
+    fetch: async (input: string | { url: string }, init?: { cache?: string }) => {
+      fetchCalls.push({
+        url: typeof input === "string" ? input : input.url,
+        ...(init?.cache === undefined ? {} : { cache: init.cache }),
+      });
+      return nextFetch();
+    },
+    self: {
+      caches: cachesStub,
+      location: { href: "https://host.example/web/sw.js" },
+      addEventListener(type: string, handler: (event: Record<string, unknown>) => void) {
+        handlers.set(type, handler);
+      },
+      registration: { scope: "https://host.example/web/" },
+    },
+  });
+
+  const onFetch = handlers.get("fetch");
+  const onMessage = handlers.get("message");
+  assert.ok(onFetch);
+  assert.ok(onMessage);
+
+  async function runNavigate(url: string, cacheMode = "default") {
+    let reply: Promise<MockResponse> | undefined;
+    const background: Array<Promise<unknown>> = [];
+    onFetch?.({
+      request: { mode: "navigate", method: "GET", url, cache: cacheMode },
+      respondWith(promise: Promise<MockResponse>) {
+        reply = promise;
+      },
+      waitUntil(promise: Promise<unknown>) {
+        background.push(promise);
+      },
+    });
+    assert.ok(reply);
+    const response = await reply;
+    await Promise.all(background);
+    return response;
+  }
+
+  // 1. Initial authenticated navigation populates the App Shell cache.
+  const first = await runNavigate("https://host.example/web/");
+  assert.equal(first.status, 200);
+  assert.equal(first.bodyText, "<html>v1</html>");
+  assert.equal(fetchCalls.length, 1);
+
+  // 2. Wakeup navigation while cellular/VPN is temporarily failing still returns v1 shell immediately (not 503 offline page).
+  nextFetch = async () => {
+    throw new Error("Load failed while interface wakes up");
+  };
+  const wakeupOffline = await runNavigate("https://host.example/web/?session=abc");
+  assert.equal(wakeupOffline.status, 200);
+  assert.equal(wakeupOffline.bodyText, "<html>v1</html>");
+
+  // 3. Background revalidation updates the cached shell to v2 for subsequent opens.
+  nextFetch = async () => makeHtmlResponse(200, "<html>v2</html>");
+  const staleHit = await runNavigate("https://host.example/web/");
+  assert.equal(staleHit.bodyText, "<html>v1</html>");
+  const updatedHit = await runNavigate("https://host.example/web/");
+  assert.equal(updatedHit.bodyText, "<html>v2</html>");
+
+  // 4. Local ?token= exchange never reads or writes the cached App Shell.
+  nextFetch = async () => makeHtmlResponse(401, "<html>token rejected</html>");
+  const tokenExchange = await runNavigate("https://host.example/web/?token=bad");
+  assert.equal(tokenExchange.status, 401);
+  assert.equal(buckets.has("codexhost-shell-v1"), false);
+
+  // 5. Re-seed shell, then verify explicit clear-shell-cache message purges it before sign-out reload.
+  nextFetch = async () => makeHtmlResponse(200, "<html>v2</html>");
+  await runNavigate("https://host.example/web/");
+  assert.equal(buckets.has("codexhost-shell-v1"), true);
+  let clearTask: Promise<unknown> | undefined;
+  onMessage?.({
+    data: { type: "codexhost/clear-shell-cache" },
+    waitUntil(promise: Promise<unknown>) {
+      clearTask = promise;
+    },
+  });
+  await clearTask;
+  assert.equal(buckets.has("codexhost-shell-v1"), false);
+});

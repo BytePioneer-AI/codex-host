@@ -1069,7 +1069,11 @@ const server = createWebServer((request, response) => {
       response,
       assets.dist(pathname),
       pathname.startsWith("/assets/") ? IMMUTABLE_CACHE : undefined,
-      pathname === "/codexhost-settings.js",
+      pathname === "/" ||
+        pathname === "/index.html" ||
+        pathname === "/sw.js" ||
+        pathname === "/manifest.webmanifest" ||
+        pathname === "/codexhost-settings.js",
     );
   })().catch((error: unknown) => {
     console.error("[http] request failed", error);

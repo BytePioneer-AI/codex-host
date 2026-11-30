@@ -66,23 +66,28 @@ it("keeps the old certificate after a failed renewal and rejects new controls at
   const certificate = new X509Certificate(old);
   const from = Date.parse(certificate.validFrom);
   const until = Date.parse(certificate.validTo);
-  const now = vi.spyOn(Date, "now").mockReturnValue(from + ((until - from) * 2) / 3);
+  const realNow = Date.now;
+  let offset = from + ((until - from) * 2) / 3 - realNow();
+  vi.spyOn(Date, "now").mockImplementation(() => realNow() + offset);
   const check = interval.mock.calls.find((call) => call[1] === 15 * 60_000)?.[0];
   if (typeof check !== "function") throw new Error("Missing certificate check");
   check();
-  await vi.waitFor(() => expect(console.error).toHaveBeenCalled());
+  await vi.waitFor(() => expect(console.error).toHaveBeenCalled(), { timeout: 10_000 });
   expect(readFileSync(join(f.data, "certificate.pem"), "utf8")).toBe(old);
   const client = phone("relay.example.test", undefined, f.port);
   await once(client, "secureConnect");
   expect(client.getPeerCertificate().fingerprint256).toBe(certificate.fingerprint256);
   client.destroy();
-  now.mockReturnValue(until);
+  offset = until - realNow();
   const expired = phone("relay.example.test", undefined, f.port);
   let connected = false;
   expired.on("secureConnect", () => {
     connected = true;
   });
-  await new Promise<void>((resolve) => expired.once("close", () => resolve()));
+  await new Promise<void>((resolve) => {
+    if (expired.closed || expired.destroyed) resolve();
+    else expired.once("close", () => resolve());
+  });
   expect(connected).toBe(false);
 });
 

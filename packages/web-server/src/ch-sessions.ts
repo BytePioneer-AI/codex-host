@@ -1801,8 +1801,12 @@ export class ChSessions {
           void this.reconcileBackgroundInteractions(row.id);
         }
       } else {
-        this.syncedRunningInteractions.delete(row.id);
-        if (this.interactions?.hasPending(row.id) && !this.threads.view(row.id)) {
+        const wasSyncedRunning = this.syncedRunningInteractions.delete(row.id);
+        if (
+          wasSyncedRunning &&
+          this.interactions?.hasPending(row.id) &&
+          !this.threads.view(row.id)
+        ) {
           void this.reconcileBackgroundInteractions(row.id);
         }
       }

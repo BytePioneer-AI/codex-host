@@ -203,7 +203,7 @@ export async function fetchCachedCatalogIcon({
         }
         iconRetryAt.delete(hash);
         const entry = rememberIcon(hash, { mimeType, bytes });
-        void atomicWriteFile(diskFile, bytes);
+        await atomicWriteFile(diskFile, bytes).catch(() => undefined);
         return entry;
       } catch (error) {
         iconRetryAt.set(hash, Date.now() + ICON_FAIL_BACKOFF_MS);

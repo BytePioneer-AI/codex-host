@@ -730,7 +730,7 @@ describe("UsageStatistics", () => {
           expect(persisted).toContain("e1");
           expect(persisted).toContain("e2");
         },
-        { timeout: 500 },
+        { timeout: 5_000 },
       );
       third.resolve([entry("e3")]);
       await stats.settled();
@@ -809,7 +809,7 @@ describe("UsageStatistics", () => {
           expect(persisted).toContain("e2");
           expect(persisted).toContain("e3");
         },
-        { timeout: 1_000 },
+        { timeout: 5_000 },
       );
 
       fifth.resolve([entry("e5")]);

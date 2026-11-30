@@ -7,12 +7,18 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+/* The top inset belongs to the head row, not .root: macOS window dragging is owned
+   by a row's own box, so an inset above that box leaves a top strip no drag region
+   covers. The row spans the full width and holds the page tabs, if any. */
+.head {
+  flex: none;
   padding-top: calc(20px + var(--dsh-frame-top-clearance, 0px));
 }
 
 .tabList {
   display: flex;
-  flex: none;
   align-items: center;
   gap: 4px;
   margin: 0 var(--plugin-workspace-gutter) 12px;
@@ -86,12 +92,15 @@
   padding-bottom: max(12px, env(safe-area-inset-bottom));
 }
 
-:global([data-windows-titlebar]) .root {
+:global([data-windows-titlebar]) .head {
   padding-top: 20px;
 }
 
 :global([data-phone]) .root {
   --plugin-workspace-foot: max(12px, env(safe-area-inset-bottom));
+}
+
+:global([data-phone]) .head {
   padding-top: max(52px, calc(env(safe-area-inset-top) + 48px));
 }
 

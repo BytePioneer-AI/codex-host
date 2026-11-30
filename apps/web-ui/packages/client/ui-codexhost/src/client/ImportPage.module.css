@@ -2,7 +2,10 @@
   height: 100%;
   overflow-y: auto;
   box-sizing: border-box;
-  padding: calc(36px + var(--dsh-frame-top-clearance, 0px)) clamp(16px, 4vw, 48px) 56px;
+  /* Inline and bottom insets only: the top inset belongs to the head row (`.header`).
+     macOS window dragging is owned by a row's own box, so an inset above that box
+     leaves a top strip no drag region covers. */
+  padding: 0 clamp(16px, 4vw, 48px) 56px;
 }
 
 .inner {
@@ -13,7 +16,8 @@
   gap: 16px;
 }
 
-/* Header: title block on the left, refresh on the right; stacks on narrow widths. */
+/* Header: title block on the left, refresh on the right; stacks on narrow widths.
+   It starts at the window's top edge and owns the window drag over its own box. */
 .header {
   display: flex;
   align-items: flex-start;
@@ -21,6 +25,7 @@
   gap: 16px;
   flex-wrap: wrap;
   margin-bottom: 4px;
+  padding-top: calc(36px + var(--dsh-frame-top-clearance, 0px));
 }
 
 .heading {

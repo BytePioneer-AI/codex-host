@@ -165,7 +165,7 @@ export function ImportPage({ openSession, t }: ImportPageProps): ReactNode {
   return (
     <div className={css.page}>
       <div className={css.inner}>
-        <header className={css.header}>
+        <header className={css.header} data-window-drag>
           <div className={css.heading}>
             <h1 className={css.title}>{t("title")}</h1>
             <p className={css.subtitle}>{t("subtitle")}</p>

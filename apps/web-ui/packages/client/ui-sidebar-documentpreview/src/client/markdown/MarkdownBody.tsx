@@ -64,6 +64,14 @@ export function MarkdownBody({
   const codeLabel = t("codeBlock.title");
   const wrapLabel = t("codeBlock.wrap");
   const unwrapLabel = t("codeBlock.unwrap");
+  const expand = t("markdown.mermaid.expand");
+  const close = t("markdown.mermaid.close");
+  const zoomIn = t("markdown.mermaid.zoomIn");
+  const zoomOut = t("markdown.mermaid.zoomOut");
+  const fit = t("markdown.mermaid.fit");
+  const download = t("markdown.mermaid.download");
+  const downloading = t("markdown.mermaid.downloading");
+  const downloadFailed = t("markdown.mermaid.downloadFailed");
   const diagram = t("markdown.mermaid.diagram");
   const source = t("markdown.mermaid.source");
   const failed = t("markdown.mermaid.failed");
@@ -71,9 +79,39 @@ export function MarkdownBody({
     () => ({
       code: { copyLabel, copiedLabel, toolbarLabels: { codeLabel, wrapLabel, unwrapLabel } },
       footnotes,
-      mermaid: { diagram, source, failed },
+      mermaid: {
+        diagram,
+        source,
+        failed,
+        expand,
+        close,
+        zoomIn,
+        zoomOut,
+        fit,
+        download,
+        downloading,
+        downloadFailed,
+      },
     }),
-    [copyLabel, copiedLabel, footnotes, codeLabel, wrapLabel, unwrapLabel, diagram, source, failed],
+    [
+      copyLabel,
+      copiedLabel,
+      footnotes,
+      codeLabel,
+      wrapLabel,
+      unwrapLabel,
+      diagram,
+      source,
+      failed,
+      expand,
+      close,
+      zoomIn,
+      zoomOut,
+      fit,
+      download,
+      downloading,
+      downloadFailed,
+    ],
   );
   const text = content.kind === "text" ? content.text : "";
   const split = useMemo(() => splitFrontmatter(text), [text]);

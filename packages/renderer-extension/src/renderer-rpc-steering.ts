@@ -1,6 +1,15 @@
-import { THREAD_STEERING_CONTEXT_PARAM } from "@codexhost/shared-contracts";
+import {
+  isDesktopSshHostId,
+  THREAD_REFERENCE_SOURCE_HOST_PARAM,
+  THREAD_STEERING_CONTEXT_PARAM,
+} from "@codexhost/shared-contracts";
+import type { RendererHostRouting } from "@codexhost/desktop-control/renderer-bindings";
 import { prepareRpcSteeringQueue } from "./renderer-rpc-steering-queue.js";
 import { inspectRendererSteeringDelivery } from "./renderer-steering-delivery.js";
+import {
+  captureThreadReferenceGeneration,
+  supportsThreadReferenceContext,
+} from "./renderer-thread-reference-context.js";
 
 type Method = (...args: unknown[]) => unknown;
 type Rpc = Record<PropertyKey, unknown>;
@@ -18,14 +27,32 @@ const invoke = (target: Rpc, name: string, ...args: unknown[]) =>
   Reflect.apply(Reflect.get(target, name) as Method, target, args);
 const running = (state: unknown): boolean =>
   record(state) && (state.inProgress === true || !!state.activeTurnId);
-const context = (previous: unknown, marker: Marker) => ({
-  ...(record(previous) ? previous : {}),
-  [THREAD_STEERING_CONTEXT_PARAM]: { kind: "application", value: JSON.stringify(marker) },
+const withApplicationContext = (params: Record<string, unknown>, key: string, value: string) => ({
+  ...params,
+  additionalContext: {
+    ...(record(params.additionalContext) ? params.additionalContext : {}),
+    [key]: { kind: "application", value },
+  },
 });
+
+function withReferenceHost(prepared: Record<string, unknown>, hostId: string) {
+  const stamp = (params: Record<string, unknown>) =>
+    withApplicationContext(params, THREAD_REFERENCE_SOURCE_HOST_PARAM, hostId);
+  return {
+    ...prepared,
+    ...(record(prepared.steer) ? { steer: stamp(prepared.steer) } : {}),
+    ...(record(prepared.start) && record(prepared.start.request)
+      ? { start: { ...prepared.start, request: stamp(prepared.start.request) } }
+      : {}),
+  };
+}
 
 /** Keep native preparation and submission in the main process. Adapt the
  * Renderer-owned RPC call/prepare boundary rather than rebuilding its Manager. */
-export function installRendererRpcSteering(value: unknown): (() => void) | null {
+export function installRendererRpcSteering(
+  value: unknown,
+  routing?: Pick<RendererHostRouting, "forHost" | "connectionGeneration">,
+): (() => void) | null {
   if (!record(value) || typeof value.forHost !== "function") return null;
   const descriptor = Object.getOwnPropertyDescriptor(value, "forHost");
   if (!descriptor?.writable) return null;
@@ -118,18 +145,30 @@ export function installRendererRpcSteering(value: unknown): (() => void) | null 
             const callback = args[index];
             if (typeof callback !== "function")
               throw new Error("Native submission preparation is unavailable");
+            const route = isDesktopSshHostId(hostId) ? routing?.forHost(hostId) : null;
+            const isSameGeneration = route && captureThreadReferenceGeneration(routing, hostId);
+            let capability: Promise<boolean> | undefined;
+            const stamp = async (prepared: Record<string, unknown>) => {
+              if (!isSameGeneration?.() || routing?.forHost(hostId) !== route) return prepared;
+              capability ??= supportsThreadReferenceContext((method, params) =>
+                invoke(rpc, "sendRequest", method, params),
+              );
+              const supported = await capability;
+              current();
+              return supported && isSameGeneration() && routing?.forHost(hostId) === route
+                ? withReferenceHost(prepared, hostId)
+                : prepared;
+            };
             let marker: Marker | null = null;
             let threadId: string | undefined;
             let messageId: string | undefined;
             let finish: Awaited<ReturnType<typeof prepareRpcSteeringQueue>> | undefined;
             const apply = (prepared: Record<string, unknown>) => {
               if (!marker || !record(prepared.steer)) return prepared;
+              const value = JSON.stringify(marker);
               const result = {
                 ...prepared,
-                steer: {
-                  ...prepared.steer,
-                  additionalContext: context(prepared.steer.additionalContext, marker),
-                },
+                steer: withApplicationContext(prepared.steer, THREAD_STEERING_CONTEXT_PARAM, value),
               };
               if (marker.delivery !== "newTurn") return result;
               if (!record(prepared.start) || !record(prepared.start.request))
@@ -139,39 +178,40 @@ export function installRendererRpcSteering(value: unknown): (() => void) | null 
                 afterInactiveTurnId: marker.expectedTurnId,
                 start: {
                   ...prepared.start,
-                  request: {
-                    ...prepared.start.request,
-                    additionalContext: context(prepared.start.request.additionalContext, marker),
-                  },
+                  request: withApplicationContext(
+                    prepared.start.request,
+                    THREAD_STEERING_CONTEXT_PARAM,
+                    value,
+                  ),
                 },
               };
             };
             const prepare: Method = async (...input) => {
               current();
-              const prepared: unknown = await callback(...input);
+              const raw: unknown = await callback(...input);
               current();
-              if (!record(prepared)) throw new Error("Native submission preparation is malformed");
-              if (marker) return apply(prepared);
+              if (!record(raw)) throw new Error("Native submission preparation is malformed");
+              if (marker) return apply(await stamp(raw));
               if (
                 input[1] !== "steer" ||
-                !record(prepared.steer) ||
-                typeof prepared.conversationId !== "string"
+                !record(raw.steer) ||
+                typeof raw.conversationId !== "string"
               )
-                return prepared;
-              threadId = prepared.conversationId;
+                return stamp(raw);
+              threadId = raw.conversationId;
               // Native prepares in "steer" mode first even for an idle Thread, then asks
               // for start preparation. An idle Thread has nothing to steer, so stay out.
               const execution = await invoke(rpc, "getThreadExecutionState", threadId);
               current();
-              if (!running(execution)) return prepared;
-              const delivery = await inspect(threadId, prepared.steer.input);
-              if (delivery === "official") return prepared;
-              const restore = prepared.steer.restoreMessage;
+              if (!running(execution)) return stamp(raw);
+              const delivery = await inspect(threadId, raw.steer.input);
+              if (delivery === "official") return stamp(raw);
+              const restore = raw.steer.restoreMessage;
               messageId =
                 record(restore) && typeof restore.id === "string" ? restore.id : undefined;
-              const clientId = prepared.steer.clientUserMessageId ?? messageId;
+              const clientId = raw.steer.clientUserMessageId ?? messageId;
               marker = await target(threadId, clientId, delivery);
-              if (delivery === "activeTurn") return apply(prepared);
+              if (delivery === "activeTurn") return apply(await stamp(raw));
               if (!messageId) throw new Error("Native queued message identity is unavailable");
               finish = await prepareRpcSteeringQueue(
                 hostId,
@@ -183,7 +223,7 @@ export function installRendererRpcSteering(value: unknown): (() => void) | null 
               const start: unknown = await callback(input[0], "start");
               current();
               if (!record(start)) throw new Error("Native start preparation is malformed");
-              return apply(start);
+              return apply(await stamp(start));
             };
             const forwarded = [...args];
             forwarded[index] = prepare;

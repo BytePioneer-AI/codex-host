@@ -141,7 +141,7 @@ async function preserveQueuedFollowUps(
 export function installRendererExternalSteering(
   target: unknown,
   sendTurnStart?: (params: unknown, send: (params: unknown) => unknown) => unknown,
-  prepareTurnInput?: (params: unknown) => unknown,
+  prepareTurnInput?: (params: unknown, send: (params: unknown) => unknown) => unknown,
 ): (() => void) | null {
   if (!isManager(target)) return null;
   const manager = target;
@@ -156,10 +156,7 @@ export function installRendererExternalSteering(
   >();
   let disposed = false;
 
-  const send: RendererMethod = function (method, params, options) {
-    if ((method === "turn/start" || method === "turn/steer") && prepareTurnInput) {
-      params = prepareTurnInput(params);
-    }
+  const sendPrepared: RendererMethod = function (method, params, options) {
     const messageId = isRecord(params) ? params.clientUserMessageId : null;
     const route =
       typeof messageId === "string" && isRecord(params)
@@ -225,6 +222,11 @@ export function installRendererExternalSteering(
         },
       };
     });
+  };
+  const send: RendererMethod = function (method, params, options) {
+    return prepareTurnInput && (method === "turn/start" || method === "turn/steer")
+      ? prepareTurnInput(params, (prepared) => sendPrepared(method, prepared, options))
+      : sendPrepared(method, params, options);
   };
 
   const inspectDelivery = (threadId: string, text: string | undefined) =>

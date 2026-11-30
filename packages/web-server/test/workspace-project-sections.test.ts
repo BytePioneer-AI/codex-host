@@ -198,27 +198,24 @@ it("keeps the last confirmed project section through partial Desktop reads", asy
   assert.equal(ownerOf(two), undefined);
 });
 
-it("rejects a first move until the project's official source is known", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "project-section-unknown-"));
+it("allows moving a project into sections absent from Desktop renderer metadata", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "project-section-web-created-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const { refresh, follow, move } = setup(root);
-  refresh({ b: [], c: [] });
-  const frames = await follow();
-  for (const sectionId of ["b", null]) {
-    const result = await move({ workspaceId: one, sectionId });
-    assert.equal(result.ok, false);
-    if (!result.ok) assert.match(result.error.message, /refresh/i);
-  }
-  assert.equal(frames.length, 1);
-  refresh({ a: ["one"], b: [], c: [] });
-  assert.deepEqual(frames.at(-1)?.[0]?.workspaceIds, [one]);
-  assert.equal((await move({ workspaceId: one, sectionId: "b" })).ok, true);
-  refresh({ b: [], c: [] });
-  assert.equal((await move({ workspaceId: two, sectionId: "b" })).ok, true);
-  assert.deepEqual(frames.at(-1)?.[1]?.workspaceIds, [one, two]);
+  const first = setup(root);
+  // Sections created in CodexHost Web or Web-only setups have no Desktop renderer atom rows.
+  first.refresh({});
+  const frames = await first.follow();
+  assert.deepEqual(await first.move({ workspaceId: one, sectionId: "b" }), {
+    ok: true,
+    value: { sectionId: "b" },
+  });
+  assert.deepEqual(frames.at(-1)?.[1]?.workspaceIds, [one]);
   const restarted = setup(root);
-  restarted.refresh({ b: [], c: [] });
-  assert.equal((await restarted.move({ workspaceId: two, sectionId: "c" })).ok, true);
+  restarted.refresh({});
+  const next = await restarted.follow();
+  assert.deepEqual(next[0]?.[1]?.workspaceIds, [one]);
+  // If Desktop later places the project in an official section, CodexHost yields to Desktop.
   restarted.refresh({ a: ["one"], b: [], c: [] });
-  assert.deepEqual((await restarted.follow())[0]?.[2]?.workspaceIds, [two]);
+  assert.deepEqual(next.at(-1)?.[0]?.workspaceIds, [one]);
+  assert.equal(next.at(-1)?.[1]?.workspaceIds, undefined);
 });

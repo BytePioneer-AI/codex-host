@@ -37,11 +37,11 @@ export interface RelayOptions {
   rate?: number;
   dailyQuota?: number;
   maxConnections?: number;
-  /** New TCP connections per IP within the sliding window; defaults to 10. */
+  /** New TCP connections per IP within the sliding window; defaults to 500. */
   ipConnectionLimit?: number;
   /** Sliding window in milliseconds; defaults to 10,000. */
   ipConnectionWindow?: number;
-  /** Cooldown in milliseconds; defaults to 60,000. */
+  /** Cooldown in milliseconds; defaults to 10,000. */
   ipBanDuration?: number;
   certificateDirectory?: string;
   externalAccount?: (request: {

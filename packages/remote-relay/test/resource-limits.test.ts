@@ -57,7 +57,7 @@ afterEach(async () => {
 
 describe("per-IP connection rate limits", () => {
   it.each([
-    { mode: "defaults", options: {}, limit: 50, ban: 10_000 },
+    { mode: "defaults", options: {}, limit: 500, ban: 10_000 },
     {
       mode: "configured limits",
       options: { ipConnectionLimit: 3, ipConnectionWindow: 2_000, ipBanDuration: 1_000 },
@@ -80,12 +80,15 @@ describe("per-IP connection rate limits", () => {
       await once(client, "secureConnect");
 
       // Computer, phone and closed connections without a ClientHello share the same budget.
-      for (let index = 2; index < limit; index++) {
-        const pending = rawConnection(relay.port);
-        await once(pending, "connect");
-        await expectConnections(relay, 3);
-        pending.destroy();
+      let used = 2;
+      while (used < limit) {
+        const batchSize = Math.min(25, limit - used);
+        const batch = Array.from({ length: batchSize }, () => rawConnection(relay.port));
+        await Promise.all(batch.map((pending) => once(pending, "connect")));
+        await expectConnections(relay, 2 + batchSize);
+        for (const pending of batch) pending.destroy();
         await expectConnections(relay, 2);
+        used += batchSize;
       }
 
       const rejected = rawConnection(relay.port);

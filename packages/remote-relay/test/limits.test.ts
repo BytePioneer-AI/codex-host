@@ -262,8 +262,8 @@ describe("bandwidth and UTC quota", () => {
     allowed.destroy();
   });
 
-  it("keeps over-quota ACME connections inside the 32-connection limit", async () => {
-    await start({ dailyQuota: 1, ipConnectionLimit: 100 });
+  it("keeps over-quota ACME connections inside the 128-connection limit", async () => {
+    await start({ dailyQuota: 1 });
     const tls = createTlsServer({ ...credentials, ALPNProtocols: ["acme-tls/1"] });
     const agent = await fakeAgent({
       port: 4482,
@@ -273,7 +273,7 @@ describe("bandwidth and UTC quota", () => {
     });
     await agent.registered;
     await closed(phone(agent.hostname, undefined, 4482));
-    const validations = Array.from({ length: 32 }, () =>
+    const validations = Array.from({ length: 128 }, () =>
       phone(agent.hostname, ["acme-tls/1"], 4482),
     );
     await Promise.all(validations.map((socket) => once(socket, "secureConnect")));
@@ -282,10 +282,8 @@ describe("bandwidth and UTC quota", () => {
     validations.forEach((socket) => socket.destroy());
   });
 
-  it("releases 32 stalled ClientHello connections so a new phone can receive a response", async () => {
-    // This test deliberately opens many connections from one IP to simulate a slot-exhaustion
-    // attempt; raise the per-IP limit so the unrelated rate limiter doesn't interfere.
-    await start({ ipConnectionLimit: 100 });
+  it("releases 128 stalled ClientHello connections so a new phone can receive a response", async () => {
+    await start();
     const tls = createTlsServer({ ...credentials, handshakeTimeout: 0 }, (socket) => {
       socket.on("error", () => {});
       socket.once("data", () => socket.end("ok"));
@@ -311,13 +309,13 @@ describe("bandwidth and UTC quota", () => {
     await new Promise<void>((resolve) => capture.close(() => resolve()));
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    const stalled = Array.from({ length: 32 }, () => {
+    const stalled = Array.from({ length: 128 }, () => {
       const client = connect(4482, "127.0.0.1");
       client.on("error", () => {});
       client.write(hello);
       return client;
     });
-    // Receiving the computer's TLS response proves all 32 slots are forwarding.
+    // Receiving the computer's TLS response proves all 128 slots are forwarding.
     await Promise.all(stalled.map((client) => once(client, "data")));
     await closed(phone(agent.hostname, undefined, 4482));
     const ended = Promise.all(stalled.map(closed));

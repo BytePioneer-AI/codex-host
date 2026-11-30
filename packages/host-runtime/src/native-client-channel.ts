@@ -35,6 +35,7 @@ import {
   nativeElicitationApproval,
   nativeElicitationApprovalResponse,
 } from "./native-elicitation.js";
+import { isNativeThreadActivityMethod } from "./native-thread-idle-release.js";
 
 export type NativeClientReply =
   { result: JsonValue } | { error: { code: number; message: string } };
@@ -59,6 +60,11 @@ export interface NativeClientChannelDependencies {
   desktopConnected?(): boolean;
   readThreadHandoff?(threadId: string): Promise<ThreadHandoffMetadata | null>;
   readThreadRoleSnapshot?(threadId: string): Promise<ThreadRoleSnapshot | null>;
+  runThreadOperation?<T>(
+    threadId: string,
+    operation: () => Promise<T>,
+    options?: { touch?: boolean },
+  ): Promise<T>;
 }
 
 interface PendingNativeInteraction {
@@ -387,7 +393,6 @@ const RESUME_BEFORE = new Set([
   "turn/steer",
   "turn/interrupt",
   "thread/revert",
-  "thread/queue/list",
   "thread/queue/add",
   "thread/queue/update",
   "thread/queue/delete",
@@ -479,22 +484,30 @@ export class NativeClientChannel {
         }
       }
       if (value.method === "thread/started") this.#startedThreads.add(threadId);
-      if (value.method === "thread/closed") {
+      const statusUnloaded =
+        value.method === "thread/status/changed" &&
+        isRecord(params.status) &&
+        params.status.type === "notLoaded";
+      if (value.method === "thread/closed" || statusUnloaded) {
         this.#collaborationModes.delete(threadId);
         this.#unconfirmedModes.delete(threadId);
         this.#resumedThreads.delete(threadId);
         this.#startedThreads.delete(threadId);
+        this.#configuration.delete(threadId);
       }
       const endedTurn =
         value.method === "turn/completed" && isRecord(params.turn) ? params.turn.id : undefined;
+      let clearedPending = false;
       if (value.method === "thread/closed" || typeof endedTurn === "string") {
         for (const pending of this.#pending.values()) {
           if (
             pending.kind === "question" &&
             pending.threadId === threadId &&
             (value.method === "thread/closed" || pending.params.turnId === endedTurn)
-          )
+          ) {
             this.#deletePending(pending.requestId);
+            clearedPending = true;
+          }
         }
       }
       if (value.method === "turn/started") {
@@ -502,7 +515,8 @@ export class NativeClientChannel {
         const pending = this.#unconfirmedModes.get(threadId);
         if (pending) pending.firstTurn = "started";
       }
-      this.#host.events.changed(threadId, value.method);
+      if (!statusUnloaded) this.#host.events.changed(threadId, value.method);
+      if (clearedPending) this.#host.events.changed(threadId, "serverRequest/resolved");
       if (asyncQuestionsChanged)
         this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
     }
@@ -586,9 +600,14 @@ export class NativeClientChannel {
     if (threadId) {
       this.noteThread(threadId);
       if (method === "thread/resume") this.#resumedThreads.add(threadId);
-      if (method === "thread/archive") {
+      if (method === "thread/archive" || method === "thread/unsubscribe") {
         this.#resumedThreads.delete(threadId);
         this.#startedThreads.delete(threadId);
+        if (method === "thread/unsubscribe") {
+          this.#configuration.delete(threadId);
+          this.#collaborationModes.delete(threadId);
+          this.#unconfirmedModes.delete(threadId);
+        }
       }
     }
     const configuredThreadId =
@@ -623,6 +642,12 @@ export class NativeClientChannel {
       } catch {
         return { error: { code: -32090, message: "Native Codex is unavailable" } };
       }
+    }
+    const threadId = threadIdFromParams(params);
+    if (threadId && this.#host.runThreadOperation) {
+      return this.#host.runThreadOperation(threadId, () => this.#request(method, params), {
+        touch: isNativeThreadActivityMethod(method),
+      });
     }
     return this.#request(method, params);
   }
@@ -1098,6 +1123,17 @@ export class NativeClientChannel {
         throw new ClientChannelRequestError(-32090, "Native Codex is unavailable");
       });
     }
+    const run = () => this.#snapshot(threadId, options, extras);
+    return this.#host.runThreadOperation
+      ? this.#host.runThreadOperation(threadId, run, { touch: false })
+      : run();
+  }
+
+  async #snapshot(
+    threadId: string,
+    options: ClientSnapshotOptions,
+    extras?: NativeSnapshotExtras,
+  ): Promise<ClientThreadSnapshot> {
     const cursor = this.#host.events.cursor;
     const generation = this.#generationToken;
     const assertGeneration = () => {
@@ -1316,6 +1352,14 @@ export class NativeClientChannel {
     this.#unconfirmedResponses.delete(pending.requestId);
     this.#host.events.changed(pending.threadId, "serverRequest/resolved");
     return true;
+  }
+
+  observeThreadUnsubscribed(threadId: string): void {
+    this.#collaborationModes.delete(threadId);
+    this.#unconfirmedModes.delete(threadId);
+    this.#resumedThreads.delete(threadId);
+    this.#startedThreads.delete(threadId);
+    this.#configuration.delete(threadId);
   }
 
   resetGeneration(): void {

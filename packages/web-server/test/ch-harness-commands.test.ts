@@ -41,9 +41,11 @@ it("preserves live/static/unspecified catalogs and native metadata without creat
   }
   assert.ok(
     host.requests.every((r) =>
-      ["codexhost/thread/inspect", "thread/read", "codexhost/thread/commands/inspect"].includes(
-        r.method,
-      ),
+      [
+        "codexhost/thread/ownership/list",
+        "thread/read",
+        "codexhost/thread/commands/inspect",
+      ].includes(r.method),
     ),
   );
   assert.equal(host.threads.size, 1);
@@ -81,11 +83,12 @@ it("allows official ownership but rejects unbound drafts, read-only children and
   thread.canAcceptDirectInput = true;
   const request = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> =>
-    method === "codexhost/thread/inspect"
+    method === "codexhost/thread/ownership/list"
       ? ({
-          owner: "codex",
-          locked: false,
-          history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+          threads: ((params.threadIds as string[] | undefined) ?? []).map((threadId) => ({
+            threadId,
+            owner: "codex",
+          })),
         } as T)
       : request<T>(method, params);
   assert.equal((await inspect()).ok, true);

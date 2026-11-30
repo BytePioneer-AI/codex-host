@@ -315,6 +315,39 @@ it("coalesces changes, reconciles a change during snapshot read, and stops readi
   assert.equal(host.snapshots, count);
 });
 
+it("ignores thread/closed without re-snapshotting a followed Thread or refreshing the catalog", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-realtime-closed-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  host.add("thread", root);
+  const events = new EventHub(root),
+    sessions = new ChSessions(host, new Workspaces(new DataDir(root), root), events),
+    rpc = new RpcRegistry(),
+    streams = new Streams();
+  t.after(() => sessions.close());
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+  const follow = sink();
+  t.after(() => follow.sink.end());
+  await streams.endpoints.get("session/follow")?.(
+    { request: { address: { sessionId: "thread" } } },
+    follow.sink,
+  );
+  // Let the initial hello catalog debounce settle before asserting on thread/closed.
+  await delay(150);
+  const snapshotsBefore = host.snapshots;
+  const catalogBefore = host.requests.filter(
+    (request) => request.method === "codexhost/thread/catalog/read",
+  ).length;
+  host.changed("thread", "thread/closed");
+  await delay(200);
+  assert.equal(host.snapshots, snapshotsBefore);
+  assert.equal(
+    host.requests.filter((request) => request.method === "codexhost/thread/catalog/read").length,
+    catalogBefore,
+  );
+});
+
 it("refreshes followed usage after a read fails with a newer invalidation pending", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-usage-refresh-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

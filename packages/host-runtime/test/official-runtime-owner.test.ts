@@ -328,6 +328,56 @@ it.each([
   },
 );
 
+it("preserves Fork model settings when one client unsubscribes while another client remains subscribed", async () => {
+  const f = fixture();
+  const desktop = f.attach();
+  const shared = f.attach();
+  try {
+    await f.owner.start();
+    await desktop.client.initialize(initialization);
+    await shared.client.initialize(initialization);
+    f.gate.initialized();
+    f.connection(0, 0).setResponse((request) => ({
+      id: request.id ?? null,
+      result: {
+        thread: { id: "source" },
+        model: "desktop-model",
+        modelProvider: "source-provider",
+        reasoningEffort: "high",
+        serviceTier: "priority",
+      },
+    }));
+    f.connection(0, 1).setResponse((request) => ({
+      id: request.id ?? null,
+      result:
+        request.method === "thread/unsubscribe"
+          ? { status: "unsubscribed" }
+          : {
+              thread: { id: "source" },
+              model: "desktop-model",
+              modelProvider: "source-provider",
+              reasoningEffort: "high",
+              serviceTier: "priority",
+            },
+    }));
+    await desktop.client.request("thread/resume", { threadId: "source" });
+    await shared.client.request("thread/resume", { threadId: "source" });
+    await shared.client.request("thread/unsubscribe", { threadId: "source" });
+    await desktop.client.request("thread/fork", { threadId: "source" });
+    expect(f.connection(0, 0).requests.at(-1)?.params).toEqual({
+      threadId: "source",
+      model: "desktop-model",
+      modelProvider: "source-provider",
+      serviceTier: "priority",
+      config: { model_reasoning_effort: "high" },
+    });
+  } finally {
+    await f.owner.stop();
+    desktop.client.close();
+    shared.client.close();
+  }
+});
+
 it("does not replace source Model settings with an invalid Fork identity", async () => {
   const f = fixture();
   const { client } = f.attach();

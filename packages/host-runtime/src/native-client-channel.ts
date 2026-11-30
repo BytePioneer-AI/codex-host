@@ -565,8 +565,7 @@ export class NativeClientChannel {
     const mode = nativeCollaborationMode(result);
     if (thread && typeof thread.id === "string") {
       this.noteThread(thread.id);
-      if (opensThread && (method !== "thread/fork" || mode !== undefined))
-        this.#resumedThreads.add(thread.id);
+      if (opensThread) this.#resumedThreads.add(thread.id);
       if (method === "thread/start") this.#startedThreads.add(thread.id);
     }
     if (threadId) {
@@ -959,7 +958,11 @@ export class NativeClientChannel {
       const unconfirmed = this.#unconfirmedModes.get(threadId);
       let modeRecovered = false;
       let beforeFirstTurn = false;
-      if (!this.#resumedThreads.has(threadId) || unconfirmed?.canRead) {
+      if (
+        !this.#resumedThreads.has(threadId) ||
+        unconfirmed?.canRead ||
+        (!this.#collaborationModes.has(threadId) && !unconfirmed)
+      ) {
         const params = { threadId, excludeTurns: true };
         const resumed = unconfirmed?.canRead
           ? await this.#host.request("thread/resume", params)

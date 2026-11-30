@@ -228,6 +228,7 @@ it("captures the native snapshot cursor before resume/read I/O and keeps real co
     effectiveModel: { id: "gpt-5.4" },
     effectiveThinkingOptionId: "high",
     effectivePermissionModeId: ":workspace",
+    codexCollaborationMode: "default",
   });
   expect(calls).toEqual(["thread/resume", "thread/read", "thread/turns/list"]);
   expect(request).toHaveBeenCalledWith("thread/resume", {
@@ -482,7 +483,10 @@ it("serves client inspection and snapshots from confirmed configuration without 
     threadId: "native-thread",
     excludeTurns: true,
   });
-  expect((await channel.snapshot("native-thread", {})).configuration).toEqual(before);
+  expect((await channel.snapshot("native-thread", {})).configuration).toEqual({
+    ...before,
+    codexCollaborationMode: "default",
+  });
   expect(
     await channel.request("codexhost/thread/inspect", { threadId: "native-thread" }),
   ).toMatchObject({ result: before });
@@ -505,7 +509,10 @@ it("serves client inspection and snapshots from confirmed configuration without 
   expect(
     await channel.request("codexhost/thread/inspect", { threadId: "native-thread" }),
   ).toMatchObject({ result: after });
-  expect((await channel.snapshot("native-thread", {})).configuration).toEqual(after);
+  expect((await channel.snapshot("native-thread", {})).configuration).toEqual({
+    ...after,
+    codexCollaborationMode: "default",
+  });
   expect(calls.filter((method) => method === "thread/resume")).toHaveLength(1);
 });
 

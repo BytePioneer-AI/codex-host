@@ -2344,11 +2344,14 @@ export class ChSessions {
         });
       }
       // Record only accepted user submissions, including continuations of existing Threads.
-      const confirmedProjectId = this.rows.get(threadId)?.projectId;
+      const row = this.rows.get(threadId);
+      const confirmedProjectId = row?.projectId;
       const project =
-        (this.workspaces.usesNativeProjects && confirmedProjectId
-          ? this.workspaces.byProjectId(confirmedProjectId)
-          : undefined) ?? this.workspaces.ownerOf(threadId);
+        row?.workspaceKind === "projectless"
+          ? undefined
+          : ((this.workspaces.usesNativeProjects && confirmedProjectId
+              ? this.workspaces.byProjectId(confirmedProjectId)
+              : undefined) ?? this.workspaces.ownerOf(threadId));
       if (project) {
         try {
           this.workspaces.rememberHarness(project.workspaceId, owner.harnessId);

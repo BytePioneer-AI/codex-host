@@ -1228,6 +1228,21 @@ export class Workspaces {
     this.saveHarnessPreferences({ ...this.harnessPreferencesRecord(), [workspaceId]: preference });
   }
 
+  byExactPath(path: string): WorkspaceView | undefined {
+    if (this.nativeWorkspaces) {
+      let multiRootMatch: WorkspaceView | undefined;
+      for (const item of this.nativeWorkspaces) {
+        if (!item.projectId) continue;
+        const roots = this.nativeRoots.get(item.projectId);
+        if (!roots?.includes(path)) continue;
+        if (roots.length === 1) return item;
+        multiRootMatch ??= item;
+      }
+      return multiRootMatch;
+    }
+    return this.state.items.find((item) => item.path === path);
+  }
+
   byPath(path: string): WorkspaceView | undefined {
     if (this.nativeWorkspaces) {
       const key = desktopProjectPathKey(path);

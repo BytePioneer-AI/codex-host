@@ -401,6 +401,18 @@ it("remembers accepted project submissions independently and leaves fixed defaul
   await send(projectless.id);
   assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, "fake");
   assert.equal(f.workspaces.harnessPreference(two).lastHarnessId, "fake");
+  // A Thread newly unassigned to projectless must not write to its stale sidebar project.
+  const unassigned = f.host.add("native-unassigned-projectless", f.root);
+  unassigned.modelProvider = "openai";
+  unassigned.projectId = "one";
+  f.workspaces.updateNativeProjectMember(unassigned.id, "one");
+  unassigned.projectId = null;
+  unassigned.workspaceKind = "projectless";
+  await f.call("session/list", { sessionId: unassigned.id });
+  assert.equal(f.workspaces.ownerOf(unassigned.id)?.workspaceId, one);
+  await send(unassigned.id);
+  assert.equal(f.workspaces.harnessPreference(one).lastHarnessId, "fake");
+  assert.equal(f.workspaces.harnessPreference(two).lastHarnessId, "fake");
 });
 
 it("matches native project defaults by directory with single-root priority and path normalization", async (t) => {
@@ -444,6 +456,9 @@ it("matches native project defaults by directory with single-root priority and p
   // Even when a caller omits precomputed roots, byPath preserves single-root priority.
   f.workspaces.syncNativeProjects([multi, single], new Map(), {}, new Map());
   assert.equal(f.workspaces.byPath(`${sharedRoot.toLowerCase()}/`)?.workspaceId, singleId);
+  // Exact lookup used by workspace creation keeps distinct-case paths separate on case-sensitive disks.
+  assert.equal(f.workspaces.byExactPath(sharedRoot)?.workspaceId, singleId);
+  assert.equal(f.workspaces.byExactPath(sharedRoot.toLowerCase()), undefined);
 });
 
 it("applies a local Web project's Harness default to drafts opened by directory", async (t) => {

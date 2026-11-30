@@ -4,6 +4,9 @@ const SHELL_CACHE = "codexhost-shell-v1";
 const ASSET_CACHE = "codexhost-assets-v1";
 const MAX_ASSET_ENTRIES = 96;
 const requestTimeout = 10_000;
+let shellCacheGeneration = 0;
+let shellCacheQueue = Promise.resolve();
+const inFlightRevalidations = new Set();
 
 function cachesStore() {
   return typeof caches !== "undefined" ? caches : self.caches;
@@ -13,10 +16,23 @@ function scopeBaseUrl() {
   return new URL(self.registration?.scope || "./", self.location?.href || "https://localhost/");
 }
 
-async function clearShellCache() {
-  const store = cachesStore();
-  if (!store) return;
-  await store.delete(SHELL_CACHE).catch(() => false);
+function enqueueShellCache(task) {
+  const next = shellCacheQueue.then(task, task);
+  shellCacheQueue = next.catch(() => undefined);
+  return next;
+}
+
+function clearShellCache() {
+  shellCacheGeneration += 1;
+  for (const controller of inFlightRevalidations) {
+    controller.abort();
+  }
+  inFlightRevalidations.clear();
+  return enqueueShellCache(async () => {
+    const store = cachesStore();
+    if (!store) return;
+    await store.delete(SHELL_CACHE).catch(() => false);
+  });
 }
 
 self.addEventListener("install", () => {
@@ -79,7 +95,7 @@ function isImmutableBundle(url, scope) {
 
 function isCacheableShellNavigation(request, url, scope) {
   if ((request.method ?? "GET") !== "GET") return false;
-  if (url.searchParams.has("token")) return false;
+  if (url.searchParams.has("token") || url.searchParams.has("extensions")) return false;
   const indexPathname = new URL("index.html", scope).pathname;
   return url.pathname === scope.pathname || url.pathname === indexPathname;
 }
@@ -91,19 +107,24 @@ function isHtmlShellResponse(response) {
   return contentType.includes("text/html");
 }
 
-async function putShellCache(shellKey, response) {
+function putShellCache(shellKey, response, expectedGeneration) {
   const store = cachesStore();
-  if (!store || !isHtmlShellResponse(response)) return;
-  try {
-    const cache = await store.open(SHELL_CACHE);
-    await cache.put(shellKey, response.clone());
-  } catch {
-    // Quota or private-browsing storage restrictions must never break navigation.
-  }
+  if (!store || !isHtmlShellResponse(response)) return Promise.resolve();
+  if (expectedGeneration !== shellCacheGeneration) return Promise.resolve();
+  const copy = response.clone();
+  return enqueueShellCache(async () => {
+    if (expectedGeneration !== shellCacheGeneration) return;
+    try {
+      const cache = await store.open(SHELL_CACHE);
+      if (expectedGeneration !== shellCacheGeneration) return;
+      await cache.put(shellKey, copy);
+    } catch {
+      // Quota or private-browsing storage restrictions must never break navigation.
+    }
+  });
 }
 
-async function fetchWithTimeout(request, init) {
-  const controller = new AbortController();
+async function fetchWithTimeout(request, init, controller = new AbortController()) {
   const timer = setTimeout(() => controller.abort(), requestTimeout);
   try {
     return init === undefined
@@ -115,15 +136,21 @@ async function fetchWithTimeout(request, init) {
 }
 
 async function revalidateShell(request, shellKey) {
+  const generation = shellCacheGeneration;
+  const controller = new AbortController();
+  inFlightRevalidations.add(controller);
   try {
-    const response = await fetchWithTimeout(request, { cache: "no-cache" });
+    const response = await fetchWithTimeout(request, { cache: "no-cache" }, controller);
+    if (generation !== shellCacheGeneration) return;
     if (response.status === 401) {
       await clearShellCache();
       return;
     }
-    await putShellCache(shellKey, response);
+    await putShellCache(shellKey, response, generation);
   } catch {
     // Keep the cached shell while cellular/VPN wakes up; WebSocket recovery handles live state.
+  } finally {
+    inFlightRevalidations.delete(controller);
   }
 }
 
@@ -147,6 +174,7 @@ async function navigate(event) {
     }
   }
 
+  const generation = shellCacheGeneration;
   try {
     const response = await fetchWithTimeout(request);
     if (response.status === 401) {
@@ -164,7 +192,7 @@ async function navigate(event) {
       return offlineResponse();
     }
     if (shellEligible && isHtmlShellResponse(response)) {
-      event.waitUntil?.(putShellCache(shellKey, response.clone()));
+      event.waitUntil?.(putShellCache(shellKey, response, generation));
     }
     return response;
   } catch {

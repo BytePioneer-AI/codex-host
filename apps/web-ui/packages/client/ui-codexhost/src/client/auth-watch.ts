@@ -97,13 +97,16 @@ export function watchAuthentication(state: ConnectionHandle["state"]): () => voi
     }
     // A suspended or replaced probe cannot publish evidence or reload the page.
     if (request !== current || !canProbe()) return;
-    request = undefined;
     clearTimeout(timer);
     if (unauthorized) {
       await clearCachedAppShell();
+      if (request !== current) return;
+      request = undefined;
+      if (!canProbe()) return;
       window.location.reload();
       return;
     }
+    request = undefined;
     if (reachable) {
       unreachable = 0;
       computerOffline.set(false);

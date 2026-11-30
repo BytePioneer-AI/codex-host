@@ -13,6 +13,8 @@ internal enum class RenderProcessRecovery {
 }
 
 internal object SessionNetworkRecovery {
+    const val RENDERER_CRASH_STABILITY_WINDOW_MS = 10_000L
+
     /**
      * Once a session page has committed visibly (`opened`), keep the live WebView mounted across
      * transient Wi-Fi/cellular/VPN handoffs and background network drops so the Web UI's own
@@ -35,17 +37,25 @@ internal object SessionNetworkRecovery {
         online: Boolean,
     ): Boolean = !opened && retryWhenOnline && !connecting && !revoked && online
 
+    fun isRendererSessionStable(pageFinishedAtMillis: Long?, nowMillis: Long): Boolean =
+        pageFinishedAtMillis != null &&
+            nowMillis - pageFinishedAtMillis >= RENDERER_CRASH_STABILITY_WINDOW_MS
+
     /**
      * Recover automatically when Android reclaims a backgrounded WebView renderer process, while
-     * bounding foreground renderer crash recovery to a single automatic attempt to avoid loops.
+     * bounding foreground renderer crash recovery to a single automatic attempt until the user
+     * retries or the session remains stably loaded past [RENDERER_CRASH_STABILITY_WINDOW_MS].
      */
     fun onRenderProcessGone(
         didCrash: Boolean,
         activityStarted: Boolean,
         autoRecoveredCrash: Boolean,
+        stableSession: Boolean = false,
     ): RenderProcessRecovery {
         if (!activityStarted) return RenderProcessRecovery.RECONNECT_ON_RESUME
-        if (!didCrash || !autoRecoveredCrash) return RenderProcessRecovery.RECONNECT_NOW
+        if (!didCrash || !autoRecoveredCrash || stableSession) {
+            return RenderProcessRecovery.RECONNECT_NOW
+        }
         return RenderProcessRecovery.SHOW_ERROR
     }
 }

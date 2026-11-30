@@ -49,3 +49,33 @@ export async function sendAsset(
     })
     .end(compressed.body);
 }
+
+export interface ShellIndexSources {
+  url: string;
+  assets: { index(): AssetResponse };
+  recoveryAssets: { index(): AssetResponse };
+  renderIndex?: (html: string) => string;
+  headScript?: string;
+}
+
+export async function sendShellIndex(
+  request: IncomingMessage,
+  response: ServerResponse,
+  sources: ShellIndexSources,
+): Promise<void> {
+  const builtInOnly =
+    new URL(sources.url, "http://localhost").searchParams.get("extensions") === "off";
+  const source = (builtInOnly ? sources.recoveryAssets : sources.assets).index();
+  const rendered =
+    !builtInOnly && sources.renderIndex !== undefined
+      ? { ...source, body: Buffer.from(sources.renderIndex(source.body.toString())) }
+      : source;
+  const document =
+    sources.headScript === undefined
+      ? rendered
+      : {
+          ...rendered,
+          body: Buffer.from(String(rendered.body).replace("<head>", `<head>${sources.headScript}`)),
+        };
+  await sendAsset(request, response, document, undefined, true);
+}

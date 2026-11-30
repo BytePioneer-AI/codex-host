@@ -1796,6 +1796,9 @@ fn desktop_route(
 
 fn launch_app(shell: Option<&Path>, onboarding: bool) -> Result<(), Box<dyn Error>> {
     services::open_app(shell, onboarding)?;
+    if onboarding {
+        startup_record::stage("Desktop Shell onboarding launched");
+    }
     startup_record::finish(StartupOutcome::Ready, None);
     console::show_for_launch(None);
     Ok(())

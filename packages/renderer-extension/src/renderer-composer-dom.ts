@@ -57,7 +57,7 @@ import {
   type RendererHarnessCommandControl,
 } from "./renderer-harness-command-control.js";
 import { observeRendererCompactComposer } from "./renderer-trigger-chip-style.js";
-import { isNativeModelCarrierLoadingButton } from "./renderer-native-model-loading.js";
+import { isNativeModelLoadingButton } from "./renderer-native-model-loading.js";
 import { isNativeModelRetryButton } from "./renderer-native-model-retry.js";
 
 export { CONTROL_ATTRIBUTE };
@@ -361,7 +361,7 @@ function nativeModelControlForComposer(composer: Element): HTMLElement | null {
       button.closest(CODEX_COMPOSER_SELECTOR) === composer &&
       (isNativeModelControlCandidate(button) ||
         isNativeModelRetryButton(button, composer) ||
-        isNativeModelCarrierLoadingButton(button)),
+        isNativeModelLoadingButton(button, composer)),
   );
   return candidates.length === 1 ? (candidates[0] ?? null) : null;
 }

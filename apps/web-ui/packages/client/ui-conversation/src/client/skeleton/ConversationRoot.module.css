@@ -841,6 +841,9 @@ button.crumb:hover {
 
 .root[data-phase="active"] .composerSeat,
 .embeddedBody[data-content-phase="active"] .composerSeat {
+  /* Keep the footer at the floor even while the Session view has no
+     flex-growing occupant during a content transition. */
+  margin-top: auto;
   position: sticky;
   bottom: 0;
   /* Above markdown CodeBlock sticky banners (z-index 6) so the footer never

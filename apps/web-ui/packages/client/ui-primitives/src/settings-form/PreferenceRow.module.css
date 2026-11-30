@@ -84,7 +84,9 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .choice:hover {
+  .choice:hover:not([aria-pressed="true"]):not([aria-checked="true"]):not(
+      [aria-disabled="true"]
+    ):not(:active) {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 }

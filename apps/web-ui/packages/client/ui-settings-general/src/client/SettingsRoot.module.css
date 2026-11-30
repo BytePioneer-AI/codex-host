@@ -179,6 +179,7 @@
 
 .navCell.active {
   background: var(--dsw-specific-sidebar-nav-item-active);
+  transition: none;
 }
 
 .navIcon {
@@ -255,15 +256,15 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .trigger:hover {
+  .trigger:hover:not(:active) {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 
-  .navCell:hover {
-    background: var(--dsw-specific-sidebar-nav-item-hover);
+  .navCell:hover:not(.active):not(:active) {
+    background: var(--dsw-alias-interactive-bg-hover);
   }
 
-  .close:hover {
+  .close:hover:not(:active) {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 }

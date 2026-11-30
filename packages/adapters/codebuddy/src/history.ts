@@ -506,9 +506,14 @@ function collectNativeHistoryRows(
     // Resume only within the same fork segment: rows across a resend-fork-notice belong to
     // a rolled-back branch and must never re-enter the active chain. The candidate also
     // has to root cleanly inside its segment, so a broken sibling branch is not spliced in.
-    const childIndex = chain.length ? rowIndex.get(chain.at(-1)!)! : ordered.length - 1;
-    const childSegment = ordered[childIndex]?.segment;
-    for (let i = childIndex; i >= 0; i--) {
+    // An empty chain means the leaf itself is missing — typically a trailing
+    // resend-fork-notice whose parent is absent. Use the scan-end segment, not
+    // the last physical message, so a rolled-back branch behind that notice is
+    // not treated as the active segment.
+    const childIndex = chain.length ? rowIndex.get(chain.at(-1)!) : undefined;
+    const childSegment = childIndex !== undefined ? ordered[childIndex]?.segment : segment;
+    const start = childIndex ?? ordered.length - 1;
+    for (let i = start; i >= 0; i--) {
       const candidate = ordered[i];
       if (!candidate || candidate.segment !== childSegment) break;
       if (candidate.id === cursor || seen.has(candidate.id) || !entries.has(candidate.id)) continue;

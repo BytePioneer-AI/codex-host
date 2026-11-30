@@ -221,6 +221,46 @@ describe("CodeBuddy native history and output projection", () => {
     expect(rendered).toContain("answer");
   });
 
+  it("does not revive a rolled-back branch when a trailing fork notice has a missing parent", () => {
+    const rows = lines([
+      user,
+      { ...assistant, id: "answer", parentId: "user" },
+      { ...user, id: "old-user", parentId: "answer" },
+      { ...assistant, id: "old-answer", parentId: "old-user" },
+      { type: "resend-fork-notice", id: "rewind", parentId: "gone" },
+    ]);
+    expect(() => nativeHistoryRows(rows)).toThrow("parent is missing");
+    const snapshot = snapshotFromHistory(rows, ref, process.cwd());
+    const rendered = JSON.stringify(snapshot.turns);
+    expect(rendered).not.toContain("old-user");
+    expect(rendered).not.toContain("old-answer");
+    expect(snapshot.turns).toHaveLength(0);
+  });
+
+  it("stops at a missing compaction logical parent instead of jumping to a physical neighbor", () => {
+    const after = {
+      ...assistant,
+      id: "after",
+      parentId: "cmp",
+      content: [{ type: "output_text", text: "resumed" }],
+    };
+    const rows = lines([
+      user,
+      assistant,
+      { ...preMessageCompaction, logicalParentId: "gone" },
+      after,
+    ]);
+    expect(nativeHistoryRows(rows).map((row) => row.id)).toEqual(["cmp", "after"]);
+    const snapshot = snapshotFromHistory(rows, ref, process.cwd(), nativeCommandProfile);
+    const rendered = JSON.stringify(snapshot.turns);
+    // Display stops at the dangling logical parent instead of splicing the
+    // physically preceding turn back in. The compaction row is internal, so
+    // the truncated chain does not open a user Turn.
+    expect(rendered).not.toContain("hi");
+    expect(rendered).not.toContain("ok");
+    expect(snapshot.turns).toHaveLength(0);
+  });
+
   it("does not misreport a shared missing parent as a parent cycle", () => {
     const rows = lines([
       { ...user, id: "first", parentId: "gone" },

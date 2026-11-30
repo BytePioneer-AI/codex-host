@@ -164,7 +164,14 @@ export function ProjectDefaultHarnessDialog({
                     setMenuOpen(false);
                   }}
                 />
-                <span>{t(`defaultHarness.${value}`)}</span>
+                <span className={css.defaultHarnessOptionText}>
+                  <span className={css.defaultHarnessOptionTitle}>
+                    {t(`defaultHarness.${value}`)}
+                  </span>
+                  <span className={css.defaultHarnessOptionDesc}>
+                    {t(`defaultHarness.${value}.desc`)}
+                  </span>
+                </span>
               </label>
             ))}
           </div>

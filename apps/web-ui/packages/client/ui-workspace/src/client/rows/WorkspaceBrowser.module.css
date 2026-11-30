@@ -883,7 +883,7 @@
 
 .defaultHarnessOption {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   min-height: 28px;
   font-size: 14px;
@@ -892,10 +892,31 @@
 }
 
 .defaultHarnessOption input {
+  flex: none;
   width: 16px;
   height: 16px;
-  margin: 0;
+  margin: 2px 0 0;
   accent-color: var(--dsw-alias-label-primary);
+}
+
+.defaultHarnessOptionText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.defaultHarnessOptionTitle {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.defaultHarnessOptionDesc {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .defaultHarnessTrigger {

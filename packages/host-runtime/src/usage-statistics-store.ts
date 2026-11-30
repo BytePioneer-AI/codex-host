@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, open, rename, rm, stat } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type * as NodeSqlite from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 
 import type { HarnessUsageEntry } from "@codexhost/harness-adapter";
 import { parseHarnessUsageEntry } from "@codexhost/harness-adapter/usage-statistics";
@@ -12,9 +14,21 @@ const USAGE_CACHE_SCHEMA_REVISION = "2";
 
 const SQLITE_HEADER = "SQLite format 3\0";
 const SQLITE_BUSY_TIMEOUT_MS = 5_000;
+const requireNodeBuiltin = createRequire(import.meta.url);
+let databaseSyncConstructor: typeof DatabaseSync | undefined;
+
+function loadDatabaseSync(): typeof DatabaseSync {
+  if (databaseSyncConstructor) return databaseSyncConstructor;
+  const sqlite = requireNodeBuiltin("node:sqlite") as typeof NodeSqlite;
+  databaseSyncConstructor = sqlite.DatabaseSync;
+  return databaseSyncConstructor;
+}
 
 function openUsageDatabase(filePath: string, readOnly: boolean): DatabaseSync {
-  const db = readOnly ? new DatabaseSync(filePath, { readOnly: true }) : new DatabaseSync(filePath);
+  const DatabaseSyncCtor = loadDatabaseSync();
+  const db = readOnly
+    ? new DatabaseSyncCtor(filePath, { readOnly: true })
+    : new DatabaseSyncCtor(filePath);
   try {
     db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};`);
     return db;

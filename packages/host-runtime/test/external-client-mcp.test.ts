@@ -130,6 +130,7 @@ describe("external client MCP endpoint", () => {
       "thread_answer",
       "thread_cancel",
       "thread_watch",
+      "thread_unwatch",
       "thread_watches",
       "events_poll",
     ]);

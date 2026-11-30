@@ -103,7 +103,13 @@ Link labels use the observed title (Thread id if unavailable); a suffix after " 
 --timeout-ms defaults to 1740000 (29 min). timedOut means the Thread had not reached a terminal state, which also covers a Harness that stopped without reporting it; watch again to keep waiting. unreadable means reads failed for 60 s (90 s for remote Peers), so the state is unknown.
 state=watching means registered. state=alreadyTerminal means the Thread was not running and state=alreadyNeedsInput means it already has an unanswered Question: nothing was registered, nothing will be sent, and the response already includes pendingQuestions. After answering, watch again for the next Question or the end of the Turn.
 A busy notified Thread is notified after its Turn ends (retried for up to 6 hours); notifications due together arrive as one message. THREAD_BUSY is never treated as delivered.
-A watch is one-shot with no standalone unsubscribe command; an accepted thread cancel removes all watches on the watched Thread. Watching the same pair again while it is still watched returns that watch; once it has stopped, a new watch covers the next stop and any pending notification is still delivered. Watches are stored and resume after a Host Runtime restart; a notification whose delivery was in progress when the Runtime stopped is sent again, so a restart may repeat one. A local Turn that was running when the Runtime restarted is reported as interrupted, because the restart ended its Harness process; remote Peer watches report the remote Thread's actual state after a local restart.`,
+A watch is one-shot. thread unwatch removes watches without stopping the watched Thread; an accepted thread cancel removes all watches on the watched Thread. Watching the same pair again while it is still watched returns that watch; once it has stopped, a new watch covers the next stop and any pending notification is still delivered. Watches are stored and resume after a Host Runtime restart; a notification whose delivery was in progress when the Runtime stopped is sent again, so a restart may repeat one. A local Turn that was running when the Runtime restarted is reported as interrupted, because the restart ended its Harness process; remote Peer watches report the remote Thread's actual state after a local restart.`,
+  "thread unwatch": `codexhost thread unwatch --notify <thread> [<thread>] [--format json|compact|text]
+Remove the watches that would notify the --notify Thread, so it is not woken, for example when a successor takes over its work. The watched Threads keep running. With a positional Thread, only the watch on that Thread is removed.
+--notify is required and never defaults to the caller. Watching, pendingDelivery and undeliverable watches are removed.
+Mailbox messages sent to the --notify Thread are kept. A mailbox message it sent with --watch true is still delivered; only the watch registered after delivery is removed (state afterDelivery).
+removed lists each removed watch with its state. inFlight lists notifications already being sent; they cannot be withdrawn.
+To hand watched work to another Thread, run thread unwatch --notify <old>, then thread watch <thread> --notify <new> for each Thread taken over.`,
   "thread watches": `codexhost thread watches [--format json|compact|text]
 List watches that have not been delivered: watching, pendingDelivery (waiting for the notified Thread), or undeliverable (with the reason). Delivered watches are removed.
 Entries include taskName when known, threadStatus when readable, and watchedForMs since registration (including downtime). Text prints one watch per line.`,
@@ -145,6 +151,7 @@ export const DELEGATION_HELP = `usage:
   codexhost thread wait <thread>
   codexhost thread answer <thread> --interaction <id> --answers-file <file>
   codexhost thread watch <thread>
+  codexhost thread unwatch --notify <thread> [<thread>]
   codexhost thread watches
   codexhost thread list
   codexhost group list [--thread <threadId>]

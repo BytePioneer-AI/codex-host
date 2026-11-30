@@ -70,6 +70,7 @@ export function assertDelegationTextCommand(command: string): void {
     case "thread wait":
     case "thread answer":
     case "thread watch":
+    case "thread unwatch":
     case "thread watches":
     case "thread list":
       return;

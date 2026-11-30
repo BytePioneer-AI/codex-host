@@ -12,6 +12,8 @@ import {
   type ThreadCancelResult,
   type ThreadSendMailboxResult,
   type ThreadSendResult,
+  type ThreadUnwatchInput,
+  type ThreadUnwatchResult,
   type ThreadWatchInput,
   type ThreadWatchListResult,
   type ThreadWatchOutcome,
@@ -511,6 +513,41 @@ export class DelegationWatchService {
           },
         ),
     };
+  }
+
+  /**
+   * Stop notifying a Thread, so one whose work was handed over is not woken by it. Mailbox
+   * messages to it were sent by others and stay; a message it sent with a watch is still
+   * delivered and loses only the watch that would notify it afterwards. A notification already
+   * being sent cannot be withdrawn and is reported instead.
+   */
+  async unwatch(input: ThreadUnwatchInput): Promise<ThreadUnwatchResult> {
+    await this.#ready;
+    const { notifyThreadId, threadId } = input;
+    if (typeof notifyThreadId !== "string" || !notifyThreadId.trim())
+      throw new DelegationControlError("INVALID_ARGUMENT", "Notified Thread is required");
+    const removed: ThreadUnwatchResult["removed"] = [];
+    const inFlight: ThreadUnwatchResult["inFlight"] = [];
+    for (const watch of [...this.#watches]) {
+      if (threadId !== undefined && watch.threadId !== threadId) continue;
+      const mail = watch.message !== undefined;
+      const notifies = mail
+        ? watch.watchAfterDelivery?.notifyThreadId === notifyThreadId
+        : watch.notifyThreadId === notifyThreadId;
+      if (!notifies) continue;
+      if (watch.delivering) {
+        inFlight.push({ threadId: watch.threadId });
+      } else if (mail) {
+        delete watch.watchAfterDelivery;
+        removed.push({ threadId: watch.threadId, state: "afterDelivery" });
+        void this.#persist(watch);
+      } else {
+        removed.push({ threadId: watch.threadId, state: watch.state });
+        this.#remove(watch);
+      }
+    }
+    await this.#writes;
+    return { notifyThreadId, ...(threadId !== undefined ? { threadId } : {}), removed, inFlight };
   }
 
   /** Hold notifications until cancellation is decided; only an accepted cancel drops watches. */

@@ -478,6 +478,59 @@ describe("WorkBuddy Adapter identity", () => {
     });
   });
 
+  it("keeps unlisted Windows product-file Model selection distinct from a custom-local option", async () => {
+    const optionsWithCustomLocal = configOptions.map((option) =>
+      option.id === "model"
+        ? {
+            ...option,
+            options: [
+              ...option.options,
+              { value: "custom-local:glm-5.2", name: "Custom Local GLM-5.2" },
+            ],
+          }
+        : option,
+    );
+    const adapter = new WorkBuddyAdapter({
+      platform: "win32",
+      clientFactory: () => ({
+        initialize: async () => ({ protocolVersion: 1 }),
+        open: async (_cwd, sessionId) => ({
+          sessionId: sessionId ?? "workbuddy-native",
+          configOptions: optionsWithCustomLocal,
+        }),
+        configure: async (_sessionId, id, value) => ({
+          configOptions: optionsWithCustomLocal.map((option) => ({
+            ...option,
+            currentValue: option.id === id ? value : option.currentValue,
+          })),
+        }),
+        prompt: async () => ({ stopReason: "end_turn" }),
+        cancel: async () => {},
+        answer: async () => {},
+        close: async () => {},
+      }),
+      productModels: async () => [{ id: "glm-5.2", name: "GLM-5.2" }],
+    });
+    adapters.push(adapter);
+
+    const opened = await adapter.open({
+      kind: "create",
+      cwd: process.cwd(),
+      environment: {},
+      model: modelRef("glm-5.2"),
+    });
+
+    expect(opened).toMatchObject({
+      ok: true,
+      value: {
+        initialState: {
+          effectiveModel: modelRef("glm-5.2"),
+          resolvedModelLabel: "glm-5.2",
+        },
+      },
+    });
+  });
+
   it("keeps macOS on the ACP catalog and rejects Models omitted by ACP", async () => {
     const adapter = new WorkBuddyAdapter({
       platform: "darwin",

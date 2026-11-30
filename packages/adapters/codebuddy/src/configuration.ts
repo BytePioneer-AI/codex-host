@@ -74,11 +74,16 @@ export function configuration(
     label: text(option.name),
   }));
   const currentModelRef = modelRef(text(model.currentValue));
-  let currentModel =
-    models.find((item) => item.ref.id === currentModelRef.id) ??
-    (!currentModelRef.id.startsWith(CUSTOM_LOCAL_MODEL_PREFIX)
-      ? models.find((item) => item.ref.id === `${CUSTOM_LOCAL_MODEL_PREFIX}${currentModelRef.id}`)
-      : undefined);
+  let currentModel = models.find((item) => item.ref.id === currentModelRef.id);
+  if (
+    !currentModel &&
+    !profile.allowUnlistedModelSelection &&
+    !currentModelRef.id.startsWith(CUSTOM_LOCAL_MODEL_PREFIX)
+  ) {
+    currentModel = models.find(
+      (item) => item.ref.id === `${CUSTOM_LOCAL_MODEL_PREFIX}${currentModelRef.id}`,
+    );
+  }
   if (!currentModel && profile.allowUnlistedModelSelection) {
     currentModel = { ref: currentModelRef, label: text(model.currentValue) };
     models.push(currentModel);

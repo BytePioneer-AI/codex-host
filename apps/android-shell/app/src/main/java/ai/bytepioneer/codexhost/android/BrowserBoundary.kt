@@ -38,6 +38,16 @@ internal object BrowserBoundary {
         WebViewCompat.addDocumentStartJavaScript(view, WEBVIEW_COMPAT_POLYFILL_JS, setOf(origin.address))
     }
 
+    fun installNotificationsBridge(view: WebView, origin: Origin): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
+        WebViewCompat.addDocumentStartJavaScript(view, WEBVIEW_NOTIFICATIONS_BRIDGE_JS, setOf(origin.address))
+        return true
+    }
+
+    fun injectNotificationsBridgeFallback(view: WebView) {
+        view.evaluateJavascript(WEBVIEW_NOTIFICATIONS_BRIDGE_JS, null)
+    }
+
     fun cookiesFor(id: String): CookieManager =
         if (supportsMultiProfile()) {
             ProfileStore.getInstance().getOrCreateProfile(id).cookieManager
@@ -277,6 +287,119 @@ internal object BrowserBoundary {
               };
             }
           }
+        })();
+    """.trimIndent()
+
+    // Exposes the standard native-shell notification bridge (`window.__codexhostNotifications`)
+    // backed by the zero-credential Android JavaScriptInterface (`__codexhostAndroidNotifications`).
+    private val WEBVIEW_NOTIFICATIONS_BRIDGE_JS = """
+        (function () {
+          if (window.__codexhostNotifications) return;
+          var nativeBridge = window.__codexhostAndroidNotifications;
+          if (!nativeBridge) return;
+
+          var clickListeners = new Set();
+          var pendingClick = null;
+          var nextRequestId = 1;
+          var pendingPermissions = Object.create(null);
+
+          function normalizePermission(value) {
+            return value === "granted" || value === "denied" || value === "prompt" || value === "unsupported"
+              ? value
+              : "unsupported";
+          }
+
+          window.__codexhostResolveNotificationPermission = function (requestId, permission) {
+            var resolver = pendingPermissions[requestId];
+            if (!resolver) return;
+            delete pendingPermissions[requestId];
+            resolver(normalizePermission(permission));
+          };
+
+          window.__codexhostDispatchNotificationClick = function (payload) {
+            var normalized =
+              payload && typeof payload === "object" && typeof payload.sessionId === "string" && payload.sessionId.length > 0
+                ? { sessionId: payload.sessionId }
+                : {};
+            try {
+              window.dispatchEvent(new CustomEvent("codexhost://notification-click", { detail: normalized }));
+            } catch (_e) {}
+            if (clickListeners.size === 0) {
+              pendingClick = normalized;
+              return;
+            }
+            clickListeners.forEach(function (listener) {
+              try {
+                listener(normalized);
+              } catch (_e) {}
+            });
+          };
+
+          window.__CODEXHOST_NATIVE_SHELL__ = true;
+          window.__codexhostNotifications = Object.freeze({
+            getState: function () {
+              try {
+                var parsed = JSON.parse(String(nativeBridge.getStateJson() || "{}"));
+                return Promise.resolve({
+                  enabled: Boolean(parsed.enabled),
+                  permission: normalizePermission(parsed.permission)
+                });
+              } catch (_e) {
+                return Promise.resolve({ enabled: false, permission: "unsupported" });
+              }
+            },
+            requestPermission: function () {
+              return new Promise(function (resolve) {
+                var id = nextRequestId++;
+                pendingPermissions[id] = resolve;
+                try {
+                  nativeBridge.requestPermission(id);
+                } catch (_e) {
+                  delete pendingPermissions[id];
+                  resolve("unsupported");
+                }
+              });
+            },
+            setEnabled: function (enabled) {
+              try {
+                return Promise.resolve(Boolean(nativeBridge.setEnabled(Boolean(enabled))));
+              } catch (_e) {
+                return Promise.resolve(false);
+              }
+            },
+            send: function (payload) {
+              try {
+                var kind = payload && typeof payload.kind === "string" ? payload.kind : "turn";
+                var title = payload && typeof payload.title === "string" ? payload.title : "";
+                var body = payload && typeof payload.body === "string" ? payload.body : "";
+                var tag = payload && typeof payload.tag === "string" ? payload.tag : "";
+                var sessionId = payload && typeof payload.sessionId === "string" ? payload.sessionId : "";
+                return Promise.resolve(Boolean(nativeBridge.send(kind, title, body, tag, sessionId)));
+              } catch (_e) {
+                return Promise.resolve(false);
+              }
+            },
+            onClick: function (listener) {
+              if (typeof listener !== "function") return function () {};
+              clickListeners.add(listener);
+              if (pendingClick !== null) {
+                var queued = pendingClick;
+                pendingClick = null;
+                try {
+                  listener(queued);
+                } catch (_e) {}
+              }
+              return function () {
+                clickListeners.delete(listener);
+              };
+            },
+            openSystemSettings: function () {
+              try {
+                nativeBridge.openSettings();
+              } catch (_e) {}
+              return Promise.resolve();
+            }
+          });
         })();
     """.trimIndent()
 }

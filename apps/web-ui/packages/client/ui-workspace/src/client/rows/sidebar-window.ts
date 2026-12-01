@@ -22,12 +22,14 @@ export function sidebarWindow<T extends SidebarRow>(
   limit: number,
   currentId?: string,
   revealId?: string,
+  options?: { readonly keepPinned?: boolean },
 ): { rows: readonly T[]; hiddenCount: number; ordinaryCount: number } {
+  const keepPinned = options?.keepPinned ?? true;
   let ordinary = 0;
   const rows = sessions.filter((session) => {
     if (
       session.blank ||
-      session.pinned ||
+      (keepPinned && session.pinned) ||
       session.running ||
       session.runningSubagentCount > 0 ||
       session.pendingInteraction !== undefined ||

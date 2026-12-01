@@ -71,6 +71,13 @@ export function isSupportedDeepSeekVersion(version: string): boolean {
   return parsed !== undefined && MINIMUM !== undefined && compareSemVer(parsed, MINIMUM) >= 0;
 }
 
+/** The per-execution shellEnv bridge requires DSH 0.2.2-rc.5 or newer. */
+export function supportsDeepSeekDelegationBridge(version: string): boolean {
+  const parsed = parseSemVer(version);
+  const minimum = parseSemVer("0.2.2-rc.5");
+  return parsed !== undefined && minimum !== undefined && compareSemVer(parsed, minimum) >= 0;
+}
+
 /** Session Format V4 rules, bound to the probed CLI version that native locators record. */
 export interface DeepSeekModernProfile {
   readonly version: DeepSeekModernVersion;

@@ -112,6 +112,9 @@ class FakeConnection implements ModernConnectionLike {
   closeCalls = 0;
   readonly openWebUi = vi.fn(() => Promise.resolve());
   readonly flushSession = vi.fn(() => Promise.resolve());
+  readonly setSessionEnvironment = vi.fn((_sessionId: string, _environment?: NodeJS.ProcessEnv) =>
+    Promise.resolve(),
+  );
   updateQueueResult: ModernRemoteResult<unknown> = { ok: true, value: { accepted: true } };
   stderrTail = "";
   autoOpenJournal = true;
@@ -629,6 +632,132 @@ function setup(
 
 describe("DSH V4 session operations", () => {
   const locator = { dshVersion: "0.1.7-rc.1" };
+
+  it("binds create and resume to their caller environment and awaits revocation on close", async () => {
+    const cwd = path.resolve("fixture-delegation");
+    const { adapter, connection } = setup(["delegation"], { version: "0.2.2-rc.5" });
+    connection.journalSnapshots.set(
+      "session-delegation",
+      exactJournalSnapshot({ sessionId: "session-delegation", cwd, events: [] }),
+    );
+    const firstEnvironment = { CODEXHOST_THREAD_ID: "first-thread" };
+    const opened = await adapter.open({ kind: "create", cwd, environment: firstEnvironment });
+    expect(opened.ok, opened.ok ? undefined : JSON.stringify(opened.error)).toBe(true);
+    if (!opened.ok) {
+      throw new Error("Session creation failed");
+    }
+    expect(connection.setSessionEnvironment).toHaveBeenLastCalledWith(
+      "session-delegation",
+      firstEnvironment,
+    );
+    const nativeRef = opened.value.initialState.nativeRef;
+    if (!nativeRef) {
+      throw new Error("Native Session reference missing");
+    }
+    let release: (() => void) | undefined;
+    connection.setSessionEnvironment.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    let closed = false;
+    const closing = opened.value.close().then(() => {
+      closed = true;
+    });
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    expect(closed).toBe(false);
+    const reopening = await adapter.open({
+      kind: "resume",
+      cwd,
+      nativeRef,
+      environment: { CODEXHOST_THREAD_ID: "premature-thread" },
+    });
+    if (reopening.ok) {
+      await reopening.value.close();
+    }
+    release?.();
+    await closing;
+    expect(reopening).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+    expect(connection.setSessionEnvironment).toHaveBeenLastCalledWith("session-delegation");
+    const secondEnvironment = { CODEXHOST_THREAD_ID: "second-thread" };
+    const resumed = await adapter.open({
+      kind: "resume",
+      cwd,
+      nativeRef,
+      environment: secondEnvironment,
+    });
+    expect(resumed.ok).toBe(true);
+    expect(connection.setSessionEnvironment).toHaveBeenLastCalledWith(
+      "session-delegation",
+      secondEnvironment,
+    );
+    if (resumed.ok) {
+      connection.setSessionEnvironment.mockRejectedValueOnce(
+        new ModernRemoteConnectionError("unavailable", "Delegation revocation failed"),
+      );
+      await expect(resumed.value.close()).rejects.toThrow("Delegation revocation failed");
+    }
+    connection.setSessionEnvironment.mockRejectedValueOnce(
+      new ModernRemoteConnectionError("unavailable", "Delegation cleanup failed"),
+    );
+    const rejected = await adapter.open({
+      kind: "resume",
+      cwd,
+      nativeRef,
+      environment: {},
+    });
+    expect(rejected).toMatchObject({ ok: false, error: { code: "unavailable" } });
+    await adapter.close();
+  });
+
+  it("handles background revocation failure until the faulted Session is closed", async () => {
+    const cwd = path.resolve("fixture-fault-revocation");
+    const { adapter, connection } = setup(["revocation"], { version: "0.2.2-rc.5" });
+    connection.journalSnapshots.set(
+      "session-revocation",
+      exactJournalSnapshot({ sessionId: "session-revocation", cwd, events: [] }),
+    );
+    const opened = await adapter.open({ kind: "create", cwd });
+    if (!opened.ok) {
+      throw new Error(opened.error.message);
+    }
+    const outputs = lifecycleOutputs(opened.value);
+    const revocationError = new ModernRemoteConnectionError(
+      "unavailable",
+      "Delegation revocation failed (HTTP 503)",
+    );
+    const revoking = Promise.withResolvers<void>();
+    connection.setSessionEnvironment.mockImplementationOnce(async () => {
+      revoking.resolve();
+      throw revocationError;
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const follow = connection.follows.get("session-revocation");
+      if (!follow) {
+        throw new Error("Session journal was not opened");
+      }
+      follow.push(liveEvent(99, "turn/start", { turn: 1 }));
+      await expect(outputs.next()).resolves.toMatchObject({
+        value: { kind: "event", event: { type: "session.faulted" } },
+      });
+      await revoking.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      await expect(opened.value.close()).rejects.toBe(revocationError);
+      await expect(opened.value.close()).rejects.toBe(revocationError);
+      await expect(adapter.inspect()).resolves.toMatchObject({ status: "ready" });
+    } finally {
+      await opened.value.close().catch(() => undefined);
+      process.off("unhandledRejection", onUnhandled);
+      await adapter.close();
+    }
+  });
 
   it("creates and resumes a V4 Session with an exact versioned reference", async () => {
     const cwd = path.resolve("fixture-v4-create");

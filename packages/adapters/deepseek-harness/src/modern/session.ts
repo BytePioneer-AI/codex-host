@@ -327,7 +327,7 @@ export interface ModernHarnessSessionOptions {
   readonly recoveryOpenTimeoutMs?: number;
   readonly promptCorrelationGraceMs?: number;
   readonly acceptedCorrelationTimeoutMs?: number;
-  readonly onClosed?: () => void;
+  readonly onClosed?: () => void | Promise<void>;
   readonly flushSession?: () => Promise<void>;
   /**
    * Returns the active fault teardown Promise for the owning managed `dsh web` connection, or
@@ -374,7 +374,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   readonly #recoveryOpenTimeoutMs: number;
   readonly #promptCorrelationGraceMs: number;
   readonly #acceptedCorrelationTimeoutMs: number;
-  readonly #onClosed: () => void;
+  readonly #onClosed: () => void | Promise<void>;
   readonly #flushSession: (() => Promise<void>) | undefined;
   readonly #managedProcessStop: (() => Promise<void> | undefined) | undefined;
   readonly #fallbackModel: HarnessModelRef;
@@ -2889,6 +2889,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#abortOperations();
     this.#nativeCloseTerminal?.();
     this.#localClosePromise ??= this.#performFault(failure, acceptedPending);
+    // Observe background cleanup while preserving its failure for close().
+    void this.#localClosePromise.catch(() => undefined);
   }
 
   async #performFault(failure: HarnessError, acceptedPending: PendingPrompt[]): Promise<void> {
@@ -2947,7 +2949,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#emit({ type: "session.faulted", error: failure });
     this.#channel.end();
     await Promise.allSettled([this.#journal.close(), this.#pumpPromise]);
-    this.#notifyClosed();
+    await this.#notifyClosed();
   }
 
   async #performClose(): Promise<void> {
@@ -3065,7 +3067,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       flushFailure = error;
       stopFailure ??= error;
     }
-    this.#notifyClosed();
+    await this.#notifyClosed();
     if (stopFailure) {
       this.#closeStopUnconfirmed = !flushFailure;
       throw stopFailure;
@@ -3117,14 +3119,12 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     pending.correlationTimer = undefined;
   }
 
-  #notifyClosed(): void {
-    if (this.#closedNotified) return;
-    this.#closedNotified = true;
-    try {
-      this.#onClosed();
-    } catch {
-      // Adapter bookkeeping cannot break Session terminal convergence.
+  async #notifyClosed(): Promise<void> {
+    if (this.#closedNotified) {
+      return;
     }
+    this.#closedNotified = true;
+    await this.#onClosed();
   }
 
   #emit(event: Extract<HarnessOutput, { kind: "event" }>["event"]): void {

@@ -4,6 +4,7 @@ import path from "node:path";
 import { readFile } from "node:fs/promises";
 import type { Readable, Writable } from "node:stream";
 
+import { deepSeekDelegationEnvironment } from "./deepseek-delegation-environment.js";
 import { delegationCliHelp, type DelegationCliCommand } from "./delegation-cli-help.js";
 import {
   parseDelegationArguments,
@@ -233,7 +234,7 @@ export async function runDelegationCli(input: {
 }): Promise<number> {
   const output = input.output ?? process.stdout;
   const diagnosticOutput = input.diagnosticOutput ?? process.stderr;
-  const environment = input.environment ?? process.env;
+  const environment = deepSeekDelegationEnvironment(input.environment ?? process.env);
   try {
     const [group, command, ...rest] = input.arguments;
     const help = delegationCliHelp(input.arguments);

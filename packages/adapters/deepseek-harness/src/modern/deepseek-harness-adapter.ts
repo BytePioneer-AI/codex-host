@@ -63,6 +63,7 @@ import {
 import { loadModernPermissionModeCatalog, ModernPermissionModeError } from "./permission-modes.js";
 import {
   deepSeekModernProfile,
+  supportsDeepSeekDelegationBridge,
   type DeepSeekModernVersion,
   type DeepSeekModernProfile,
 } from "../profiles/profile.js";
@@ -129,6 +130,7 @@ export interface ModernConnectionLike extends ModernJournalRemote {
     options?: ModernRemoteCallOptions,
   ): Promise<ModernRemoteResult<T>>;
   connect(): Promise<void>;
+  setSessionEnvironment?(sessionId: string, environment?: NodeJS.ProcessEnv): Promise<void>;
   onFault(listener: (error: ModernRemoteConnectionError) => void): () => void;
   openWebUi?(): Promise<void>;
   flushSession(sessionId: string, signal?: AbortSignal): Promise<void>;
@@ -203,6 +205,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
       onFault?: (error: HarnessError) => void;
     } = {
       ...options,
+      delegationBridge: supportsDeepSeekDelegationBridge(options.version),
     };
     delete connectionOptions.version;
     delete connectionOptions.onFault;
@@ -485,6 +488,8 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
         });
       }
 
+      await this.#connection.setSessionEnvironment?.(sessionId, input.environment);
+      this.#assertAccepting();
       const openedSession = new ModernHarnessSession({
         remote: this.#connection,
         journal,
@@ -516,11 +521,15 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
         ...(this.#options.acceptedCorrelationTimeoutMs === undefined
           ? {}
           : { acceptedCorrelationTimeoutMs: this.#options.acceptedCorrelationTimeoutMs }),
-        onClosed: () => {
+        onClosed: async () => {
           detachControl?.();
           detachControl = undefined;
-          this.#sessionIds.delete(sessionId);
           this.#sessions.delete(openedSession);
+          try {
+            await this.#connection.setSessionEnvironment?.(sessionId);
+          } finally {
+            this.#sessionIds.delete(sessionId);
+          }
         },
       });
       session = openedSession;
@@ -539,6 +548,9 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     } catch (error) {
       await session?.close().catch(() => undefined);
       await journal?.close().catch(() => undefined);
+      if (!session && reservedSessionId) {
+        await this.#connection.setSessionEnvironment?.(reservedSessionId).catch(() => undefined);
+      }
       detachControl?.();
       if (reservedSessionId) this.#sessionIds.delete(reservedSessionId);
       const failure = toHarnessError(error, "nativeFailure");

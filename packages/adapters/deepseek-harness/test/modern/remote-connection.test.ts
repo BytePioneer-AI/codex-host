@@ -260,6 +260,66 @@ function harness(
 }
 
 describe("DeepSeek Harness Modern Web Remote connection", () => {
+  it("clears incomplete environments after failed revocation and rejects failed cleanup", async () => {
+    const environment = {
+      CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1234",
+      CODEXHOST_RUNTIME_TOKEN: "cht_old-thread.synthetic",
+      CODEXHOST_THREAD_ID: "old-thread",
+      CODEXHOST_CLI_PATH: "/fixture/cli",
+    };
+    type Binding = {
+      sessionId: string;
+      environment: Record<string, string> | null;
+    };
+    const updates: Binding[] = [];
+    let rejectRevocation = false;
+    const fetch = vi.fn<ModernRemoteConnectionDependencies["fetch"]>((_url, init) => {
+      if (init.method === "GET") {
+        return Promise.resolve(authResponse());
+      }
+      const request = JSON.parse(String(init.body)) as {
+        rpcId: string;
+        payload: { args: Binding };
+      };
+      updates.push(request.payload.args);
+      if (request.payload.args.environment === null && rejectRevocation) {
+        return Promise.resolve(jsonResponse({ error: "unavailable" }, 503));
+      }
+      return Promise.resolve(
+        jsonResponse({
+          type: "server-response",
+          rpcId: request.rpcId,
+          result: { ok: true },
+        }),
+      );
+    });
+    const { connection } = harness(fetch, {
+      connectionOptions: { delegationBridge: true, environment },
+    });
+    const sessionId = "reused-session";
+    try {
+      await connection.setSessionEnvironment(sessionId, environment);
+      expect(updates).toEqual([{ sessionId, environment }]);
+
+      rejectRevocation = true;
+      await expect(connection.setSessionEnvironment(sessionId)).rejects.toMatchObject({
+        code: "unavailable",
+      });
+      await expect(
+        connection.setSessionEnvironment(sessionId, { CODEXHOST_THREAD_ID: "new-thread" }),
+      ).rejects.toMatchObject({ code: "unavailable" });
+
+      rejectRevocation = false;
+      for (const incomplete of [{}, { CODEXHOST_THREAD_ID: "new-thread" }]) {
+        updates.length = 0;
+        await connection.setSessionEnvironment(sessionId, incomplete);
+        expect(updates).toEqual([{ sessionId, environment: null }]);
+      }
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("flushes a Session through authenticated HEAD without reading or downloading its archive", async () => {
     const cancelled = vi.fn();
     const response = new Response(new ReadableStream({ cancel: cancelled }), {
@@ -1034,6 +1094,31 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
 
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
     expect(setup.killProcessTree).toHaveBeenCalledOnce();
+  });
+
+  it("does not start a process when closed during delegation bridge preparation", async () => {
+    const setup = harness(vi.fn(), {
+      child: fakeChild({ exitOnTerm: false }),
+      closeTimeoutMs: 1,
+      killProcessTree: () => {
+        throw new Error("Tree termination failed");
+      },
+      connectionOptions: {
+        delegationBridge: true,
+        environment: {
+          CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1234",
+          CODEXHOST_RUNTIME_TOKEN: "cht_thread.synthetic",
+        },
+      },
+    });
+
+    const connecting = setup.connection.connect();
+    const closing = setup.connection.close();
+    const [connected, closed] = await Promise.allSettled([connecting, closing]);
+
+    expect(setup.spawn).not.toHaveBeenCalled();
+    expect(connected).toMatchObject({ status: "rejected", reason: { code: "cancelled" } });
+    expect(closed).toMatchObject({ status: "fulfilled" });
   });
 
   it("rejects close when the managed process survives tree termination", async () => {

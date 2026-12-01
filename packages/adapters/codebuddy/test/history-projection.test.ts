@@ -994,6 +994,19 @@ describe("CodeBuddy native history and output projection", () => {
       totalCredits: 0.12,
     });
   });
+  it("tolerates a broken parent link in the display/usage read while strict rows fail closed", () => {
+    const history = lines([
+      user,
+      assistant,
+      { ...user, id: "orphan-user", parentId: "missing-parent" },
+      { ...assistant, id: "orphan-answer", parentId: "orphan-user" },
+    ]);
+    expect(() => nativeHistoryRows(history)).toThrow(/parent is missing/u);
+    // Display projection and usage accounting must not fail the whole read.
+    expect(() => snapshotFromHistory(history, ref, "/work").turns.length).not.toThrow();
+    expect(snapshotFromHistory(history, ref, "/work").turns.length).toBeGreaterThan(0);
+    expect(() => historyUsage(history)).not.toThrow();
+  });
   it("does not expose partial arguments as output, deduplicates tool_call, and retains a failed tool", () => {
     const events: HostEvent[] = [];
     const output = new CodeBuddyTurnOutput(hostTurnIdSchema.parse("turn"), process.cwd(), (event) =>

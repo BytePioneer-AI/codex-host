@@ -340,7 +340,7 @@ describe("official Codex delegation thread/started announcement (#1474)", () => 
     const delegated = await api.start({
       harnessId: "codex",
       parentThreadId,
-      cwd: gui.directory,
+      cwd: gui.mappingStoreDirectory,
       task: "Direct Desktop delegation",
       taskName: "Direct task",
     });

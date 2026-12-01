@@ -127,13 +127,15 @@ function parseTimestampMs(value: unknown): number | undefined {
 function entryTimestampRange(
   entries: readonly OmpEntry[],
 ): { startedAtMs: number; completedAtMs: number } | undefined {
+  const lastAssistantIndex = entries.findLastIndex((entry) => messageRole(entry) === "assistant");
+  const bounded = lastAssistantIndex >= 0 ? entries.slice(0, lastAssistantIndex + 1) : entries;
   let startedAtMs: number | undefined;
   let completedAtMs: number | undefined;
-  for (const entry of entries) {
+  for (const entry of bounded) {
     const ts = parseTimestampMs(message(entry)?.timestamp) ?? parseTimestampMs(entry.timestamp);
     if (ts === undefined) continue;
     startedAtMs ??= ts;
-    completedAtMs = Math.max(startedAtMs, ts);
+    completedAtMs = Math.max(completedAtMs ?? startedAtMs, startedAtMs, ts);
   }
   return startedAtMs !== undefined && completedAtMs !== undefined
     ? { startedAtMs, completedAtMs }

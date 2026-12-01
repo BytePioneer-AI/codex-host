@@ -749,7 +749,7 @@ describe("Pi active-branch history", () => {
     expect(item()).not.toHaveProperty("durationMs");
   });
 
-  it("extracts historical turn startedAtMs and completedAtMs from entries", () => {
+  it("extracts historical turn startedAtMs and completedAtMs without including post-assistant metadata", () => {
     const snapshot = mapPiSnapshot(
       {
         entries: [
@@ -770,8 +770,16 @@ describe("Pi active-branch history", () => {
               content: [{ type: "text", text: "second" }],
             },
           },
+          {
+            type: "custom",
+            id: "meta-1",
+            parentId: "assistant-1",
+            timestamp: "2026-11-20T10:10:00.000Z",
+            customType: "plugin-state",
+            data: {},
+          },
         ],
-        leafId: "assistant-1",
+        leafId: "meta-1",
       },
       state,
     );

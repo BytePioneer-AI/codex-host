@@ -690,6 +690,93 @@ describe("history replay", () => {
       },
     ]);
   });
+  it("does not split active text or reasoning on in-place tool.update in the same Turn", () => {
+    const [turn] = projectReplayedEventsToTurns({
+      nativeSessionId: "native",
+      cwd,
+      events: [
+        { type: "user.text", text: "summarize", nativeTurnIndex: 0 },
+        {
+          type: "tool.call",
+          toolCallId: "bg-1",
+          name: "run_command",
+          kind: "execute",
+          args: { command: "sleep 1" },
+          status: "pending",
+        },
+        { type: "agent.thought", text: "Think " },
+        { type: "tool.update", toolCallId: "bg-1", status: "in_progress", rawOutput: "tick\n" },
+        { type: "agent.thought", text: "more" },
+        { type: "agent.text", text: "| Col A | Col B |\n| --- | --- |\n" },
+        { type: "tool.update", toolCallId: "bg-1", status: "completed", rawOutput: "tick\ndone\n" },
+        { type: "agent.text", text: "| 1 | 2 |\n" },
+      ],
+    });
+    expect(turn?.items.map(({ item }) => item.type)).toEqual([
+      "commandExecution",
+      "reasoning",
+      "agentMessage",
+    ]);
+    expect(turn?.items[0]).toMatchObject({
+      item: { type: "commandExecution", exitCode: 0, output: "tick\ndone\n" },
+      outcome: { status: "succeeded" },
+    });
+    expect(turn?.items[1]?.item).toMatchObject({ type: "reasoning", text: "Think more" });
+    expect(turn?.items[2]?.item).toMatchObject({
+      type: "agentMessage",
+      text: "| Col A | Col B |\n| --- | --- |\n| 1 | 2 |\n",
+    });
+  });
+  it("still splits active text when a new tool or first derived fileChange starts", () => {
+    const [turn] = projectReplayedEventsToTurns({
+      nativeSessionId: "native",
+      cwd,
+      events: [
+        { type: "user.text", text: "edit", nativeTurnIndex: 0 },
+        { type: "tool.call", toolCallId: "edit-1", name: "edit_file", status: "in_progress" },
+        { type: "agent.text", text: "Part 1" },
+        {
+          type: "tool.update",
+          toolCallId: "edit-1",
+          status: "in_progress",
+          content: [{ type: "diff", path: "a.ts", oldText: "old\n", newText: "new\n" }],
+        },
+        { type: "agent.text", text: "Part 2" },
+        {
+          type: "tool.update",
+          toolCallId: "edit-1",
+          status: "completed",
+          content: [{ type: "diff", path: "a.ts", oldText: "old\n", newText: "newer\n" }],
+        },
+        { type: "agent.text", text: " continued" },
+        {
+          type: "tool.update",
+          toolCallId: "unknown-tool",
+          name: "view_file",
+          status: "completed",
+          rawOutput: "ok",
+        },
+        { type: "agent.text", text: "Part 3" },
+        { type: "tool.call", toolCallId: "new-call", name: "view_file", status: "completed" },
+        { type: "agent.text", text: "Part 4" },
+      ],
+    });
+    expect(turn?.items.map(({ item }) => item.type)).toEqual([
+      "toolExecution",
+      "agentMessage",
+      "fileChange",
+      "agentMessage",
+      "toolExecution",
+      "agentMessage",
+      "toolExecution",
+      "agentMessage",
+    ]);
+    expect(
+      turn?.items
+        .filter(({ item }) => item.type === "agentMessage")
+        .map(({ item }) => (item as { text: string }).text),
+    ).toEqual(["Part 1", "Part 2 continued", "Part 3", "Part 4"]);
+  });
 });
 
 it("merges live commands with built-ins and ignores duplicates/invalid names", () => {

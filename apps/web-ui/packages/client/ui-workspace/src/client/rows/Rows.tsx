@@ -43,6 +43,7 @@ import {
   threadReferenceInsert,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { SessionRowContent } from "./SessionRowContent.tsx";
+import { InvertedClickGuard } from "./inverted-click.ts";
 import { sessionStatuses, SessionStatusDots } from "./session-status.tsx";
 import css from "./Rows.module.css";
 import { HostBadge } from "./HostBadge.tsx";
@@ -701,6 +702,20 @@ export function SessionNodeItem({
   const reference = !row.blank ? row.reference : undefined;
   const draggable = reorderable || reference !== undefined;
   const dragged = useRef(false);
+  // See inverted-click.ts: recovers first presses whose events arrive in
+  // inverted order in the macOS desktop shell.
+  const clickGuard = useRef(new InvertedClickGuard());
+  const fallbackTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(fallbackTimer.current), []);
+  const activateRow = () => {
+    if (dragged.current) return;
+    if (selected && !row.archived && node.tree?.descendantCount) {
+      if (expanded) markCompletionsRead(node.tree.descendantIds);
+      toggle(node.id, !expanded, childGroupId);
+      return;
+    }
+    onOpen(node.id);
+  };
   const [menuOpen, setMenuOpen] = useState(false);
   const [contextPoint, setContextPoint] = useState<DOMRect | null>(null);
   // The menu's open state, bound into the row entries' `useMenuOpenState` hook.
@@ -759,15 +774,24 @@ export function SessionNodeItem({
       aria-description={row.archived ? t("toast.archivedNotOpenable") : undefined}
       onPointerDown={() => {
         dragged.current = false;
+        clickGuard.current.down();
+      }}
+      onPointerUp={() => {
+        // The macOS desktop shell can deliver pointerup before pointerdown
+        // (WebKit bug 219670), which suppresses the synthetic click and makes
+        // a single press look ignored. An orphaned pointerup schedules a short
+        // fallback so the row still activates; a real click cancels it.
+        if (!clickGuard.current.orphanUp()) return;
+        window.clearTimeout(fallbackTimer.current);
+        fallbackTimer.current = window.setTimeout(() => {
+          if (!clickGuard.current.needsFallback()) return;
+          activateRow();
+        }, 32);
       }}
       onClick={() => {
-        if (dragged.current) return;
-        if (selected && !row.archived && node.tree?.descendantCount) {
-          if (expanded) markCompletionsRead(node.tree.descendantIds);
-          toggle(node.id, !expanded, childGroupId);
-          return;
-        }
-        onOpen(node.id);
+        clickGuard.current.clicked();
+        window.clearTimeout(fallbackTimer.current);
+        activateRow();
       }}
       draggable={draggable}
       onDragStart={

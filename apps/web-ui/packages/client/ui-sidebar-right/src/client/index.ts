@@ -81,6 +81,7 @@ export type {
   SidebarRightTabNavigation,
   SidebarRightTabPlacement,
   SidebarRightGuideEntryOwnerProps,
+  SidebarRightStripActionOwnerProps,
 } from "./contract/slots.ts";
 export type {
   SidebarRightNavigationParams,
@@ -309,6 +310,7 @@ export function apply(ctx: ClientContext): void {
               inject: { hooks: { tabInfo: tabInfoFactory } },
             },
             "sidebar.right.tab.menu.item": { kind: "list", scope: "session" },
+            "sidebar.right.strip.action": { kind: "list", scope: "session" },
           },
           store,
           inject: (sessionId): SidebarRightInjected => ({

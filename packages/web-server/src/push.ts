@@ -34,10 +34,16 @@ export interface PushMessage {
 
 const KEYS_FILE = "push-keys.json";
 const SUBSCRIPTIONS_FILE = "push-subscriptions.json";
+const SETTINGS_FILE = "push-settings.json";
+
+export interface PushPreferences {
+  suppressSubagentNotifications: boolean;
+}
 
 export class PushNotifier {
   private readonly keys: { publicKey: string; privateKey: string };
   private subscriptions: StoredSubscription[];
+  private preferences: PushPreferences;
 
   constructor(
     private readonly data: DataDir,
@@ -52,10 +58,27 @@ export class PushNotifier {
     }
     webpush.setVapidDetails(subject, this.keys.publicKey, this.keys.privateKey);
     this.subscriptions = data.readJson<StoredSubscription[]>(SUBSCRIPTIONS_FILE, []);
+    const storedSettings = data.readJson<Partial<PushPreferences>>(SETTINGS_FILE, {});
+    this.preferences = {
+      suppressSubagentNotifications: storedSettings.suppressSubagentNotifications === true,
+    };
   }
 
   get subscriptionCount(): number {
     return this.subscriptions.length;
+  }
+
+  get suppressSubagentNotifications(): boolean {
+    return this.preferences.suppressSubagentNotifications;
+  }
+
+  setSuppressSubagentNotifications(value: boolean): PushPreferences {
+    const next = Boolean(value);
+    if (this.preferences.suppressSubagentNotifications !== next) {
+      this.preferences = { suppressSubagentNotifications: next };
+      this.data.writeJson(SETTINGS_FILE, this.preferences);
+    }
+    return { ...this.preferences };
   }
 
   private save(): void {
@@ -84,7 +107,14 @@ export class PushNotifier {
     rpc.register("codexhost/pushConfig", () => ({
       publicKey: this.keys.publicKey,
       subscriptions: this.subscriptions.length,
+      suppressSubagentNotifications: this.preferences.suppressSubagentNotifications,
     }));
+    rpc.register("codexhost/pushPreferences", (args) => {
+      if (typeof args.suppressSubagentNotifications === "boolean") {
+        return this.setSuppressSubagentNotifications(args.suppressSubagentNotifications);
+      }
+      return { ...this.preferences };
+    });
     rpc.register("codexhost/pushSubscribe", (args, context) => {
       const subscription = (args.subscription ??
         (args.request as { subscription?: unknown } | undefined)?.subscription) as

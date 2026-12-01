@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import webpush from "web-push";
-import { PushNotifier } from "../src/push.ts";
+import type { HostClientUpdate } from "@codexhost/desktop-control";
+import { ChPushNotifications, isSubagentSnapshotThread } from "../src/ch-push-notifications.ts";
+import { PushNotifier, type PushMessage } from "../src/push.ts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
 
@@ -203,4 +205,166 @@ it("keeps subscriptions after a timeout so later notifications can succeed", asy
   assert.equal(push.subscriptionCount, 1);
   assert.equal(log.mock.calls.length, 1);
   assert.equal(await push.notify(message), 1);
+});
+
+it("persists suppressSubagentNotifications via codexhost/pushPreferences and exposes it in pushConfig", async (t) => {
+  const { data, push } = fixture(t);
+  const rpc = new RpcRegistry();
+  push.register(rpc);
+
+  assert.equal(push.suppressSubagentNotifications, false);
+  assert.deepEqual(await rpc.dispatch("codexhost/pushPreferences", { args: {} }), {
+    ok: true,
+    value: { suppressSubagentNotifications: false },
+  });
+
+  const configBefore = await rpc.dispatch("codexhost/pushConfig", { args: {} });
+  assert.equal(configBefore.ok, true);
+  if (configBefore.ok) {
+    assert.equal(
+      (configBefore.value as { suppressSubagentNotifications?: boolean })
+        .suppressSubagentNotifications,
+      false,
+    );
+  }
+
+  assert.deepEqual(
+    await rpc.dispatch("codexhost/pushPreferences", {
+      args: { suppressSubagentNotifications: true },
+    }),
+    { ok: true, value: { suppressSubagentNotifications: true } },
+  );
+  assert.equal(push.suppressSubagentNotifications, true);
+
+  const reloaded = new PushNotifier(data);
+  assert.equal(reloaded.suppressSubagentNotifications, true);
+});
+
+it("suppresses all notifications (turn, error, approval, question) for subagent threads when enabled", async () => {
+  assert.equal(isSubagentSnapshotThread({ parentThreadId: "parent-1" }), true);
+  assert.equal(isSubagentSnapshotThread({ source: { subAgent: { id: "sub-1" } } }), true);
+  assert.equal(isSubagentSnapshotThread({ source: "cli" }), false);
+
+  let listener: ((event: HostClientUpdate) => void) | undefined;
+  const snapshots = new Map<string, Record<string, unknown>>();
+  const host = {
+    subscribe: (fn: (event: HostClientUpdate) => void) => {
+      listener = fn;
+      return () => {};
+    },
+    snapshot: async (threadId: string) => snapshots.get(threadId) as never,
+  };
+  const onlineSent: PushMessage[] = [];
+  const pushSent: PushMessage[] = [];
+  let suppress = true;
+  const delegatedChildren = new Set(["child-tree"]);
+  const notifications = new ChPushNotifications(
+    host as never,
+    {
+      subscriptionCount: 1,
+      notify: async (message) => {
+        pushSent.push(message);
+        return 1;
+      },
+    },
+    {
+      onNotification: (message) => onlineSent.push(message),
+      hasListeners: () => true,
+      suppressSubagentNotifications: () => suppress,
+      isSubagentThread: async (threadId) => delegatedChildren.has(threadId),
+    },
+  );
+
+  const epoch = "00000000-0000-0000-0000-000000000001";
+  const makeSnapshot = (
+    id: string,
+    extraThread: Record<string, unknown>,
+    status: "completed" | "failed",
+    interaction?: { requestId: string; kind: "approval" | "question" },
+  ) => ({
+    cursor: { epoch, sequence: 1 },
+    thread: {
+      id,
+      cwd: "/tmp",
+      modelProvider: "openai",
+      createdAt: 1,
+      updatedAt: 2,
+      status: { type: "idle" },
+      name: id,
+      turns: [],
+      ...extraThread,
+    },
+    turnsPage: {
+      data: [{ id: `${id}-turn-1`, status, items: [] }],
+      nextCursor: null,
+    },
+    configuration: {},
+    interactions: interaction ? [interaction] : [],
+  });
+
+  snapshots.set("root-thread", makeSnapshot("root-thread", {}, "completed"));
+  snapshots.set(
+    "child-parent-field",
+    makeSnapshot("child-parent-field", { parentThreadId: "root-thread" }, "failed", {
+      requestId: "req-1",
+      kind: "approval",
+    }),
+  );
+  snapshots.set(
+    "child-source",
+    makeSnapshot("child-source", { source: { subAgent: "explore" } }, "completed", {
+      requestId: "req-2",
+      kind: "question",
+    }),
+  );
+  snapshots.set("child-tree", makeSnapshot("child-tree", {}, "completed"));
+
+  listener?.({ type: "connection", online: true });
+  listener?.({ type: "hello", cursor: { epoch, sequence: 0 }, reset: false });
+
+  let seq = 1;
+  for (const [threadId, method] of [
+    ["child-parent-field", "turn/completed"],
+    ["child-parent-field", "item/commandExecution/requestApproval"],
+    ["child-source", "turn/completed"],
+    ["child-source", "codexhost/thread/questions/updated"],
+    ["child-tree", "turn/completed"],
+    ["root-thread", "turn/completed"],
+  ] as const) {
+    listener?.({
+      type: "changed",
+      threadId,
+      method,
+      cursor: { epoch, sequence: seq++ },
+    });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  assert.deepEqual(
+    onlineSent.map((m) => m.sessionId),
+    ["root-thread"],
+  );
+  assert.deepEqual(
+    pushSent.map((m) => m.sessionId),
+    ["root-thread"],
+  );
+
+  // Turning suppression off delivers subsequent subagent notifications again.
+  suppress = false;
+  listener?.({
+    type: "changed",
+    threadId: "child-tree",
+    method: "turn/completed",
+    cursor: { epoch, sequence: seq++ },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(
+    onlineSent.map((m) => m.sessionId),
+    ["root-thread", "child-tree"],
+  );
+  assert.deepEqual(
+    pushSent.map((m) => m.sessionId),
+    ["root-thread", "child-tree"],
+  );
+  notifications.close();
 });

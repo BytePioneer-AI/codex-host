@@ -543,8 +543,9 @@ export class ThreadTreeWatch {
             (this.#subscriptions.size > 0 || allowEmptySubscriptions) &&
             generation === this.#officialGeneration
           ) {
-            // During a cooldown, set by this batch or another one, no new request goes out.
-            if (Date.now() < this.#officialRetryAt) break;
+            // During a cooldown, set by this batch or another one, no new request goes out. A batch
+            // with a failed request sends nothing more, even once the cooldown has ended.
+            if (failed || Date.now() < this.#officialRetryAt) break;
             const id = batch.shift();
             if (!id) break;
             if (this.#read.has(id)) continue;

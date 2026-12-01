@@ -738,3 +738,51 @@ it("sends no new requests from any batch during a cooldown and keeps doubling it
     vi.useRealTimers();
   }
 });
+
+it("sends nothing more from a batch whose request failed, even after the cooldown ends", async () => {
+  vi.useFakeTimers();
+  const requests: string[] = [];
+  const slow = Promise.withResolvers<void>();
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: {
+      readWithDelegations: async () => ({
+        delegations: {},
+        parents: Object.fromEntries(["a", "b", "c", "d", "e"].map((id) => [id, "root"])),
+      }),
+    },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      requests.push(id);
+      if (id === "root" || id === "b" || id === "c") {
+        await slow.promise;
+        return { result: { thread: { id, name: `${id} title`, status: { type: "idle" } } } };
+      }
+      throw new Error("native Codex is unavailable");
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  try {
+    const pending = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(200);
+    await pending;
+    // a fails at once; root, b and c stay in flight, with d and e queued behind them.
+    expect([...requests].sort()).toEqual(["a", "b", "c", "root"]);
+    // The reads in flight succeed only after the 5 s cooldown has ended.
+    await vi.advanceTimersByTimeAsync(6_000);
+    slow.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).not.toContain("d");
+    expect(requests).not.toContain("e");
+  } finally {
+    watch.close();
+    vi.useRealTimers();
+  }
+});

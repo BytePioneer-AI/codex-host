@@ -4,7 +4,7 @@ import {
   desktopExtensionHttpUrlSchema,
   isGitHubDesktopExtensionZipballUrl,
 } from "@codexhost/shared-contracts";
-import { Client, EnvHttpProxyAgent, fetch as fetchWithDispatcher, type Dispatcher } from "undici";
+import { Client, ProxyAgent, fetch as fetchWithDispatcher, type Dispatcher } from "undici";
 
 const githubHeaders = {
   accept: "application/vnd.github+json",
@@ -58,8 +58,29 @@ function createPinnedLookup(addresses: readonly PinnedLookupAddress[]): LookupFu
   };
 }
 
-function configuredHttpsProxy(): URL | undefined {
-  if (process.env.NODE_USE_ENV_PROXY?.trim() === "0") return undefined;
+function matchesNoProxy(target: URL): boolean {
+  const entries = process.env.no_proxy ?? process.env.NO_PROXY ?? "";
+  const hostname = target.hostname.replace(/^\[(.+)\]$/u, "$1").replace(/\.$/u, "");
+  const port = Number(target.port || "443");
+  return entries
+    .toLowerCase()
+    .split(/[,\s]+/u)
+    .some((entry) => {
+      if (!entry) return false;
+      const match = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/u.exec(entry);
+      if (match && Number(match[3]) !== port) return false;
+      const host = (match?.[1] ?? match?.[2] ?? entry).replace(/^\[(.+)\]$/u, "$1");
+      const domain = host.replace(/^\*?\./u, "").replace(/\.$/u, "");
+      return (
+        host === "*" ||
+        (!host.startsWith("*.") && !host.startsWith(".") && hostname === domain) ||
+        hostname.endsWith(`.${domain}`)
+      );
+    });
+}
+
+function configuredHttpsProxy(target: URL): URL | undefined {
+  if (process.env.NODE_USE_ENV_PROXY?.trim() === "0" || matchesNoProxy(target)) return undefined;
   const raw =
     process.env.https_proxy?.trim() ||
     process.env.HTTPS_PROXY?.trim() ||
@@ -83,7 +104,7 @@ function createPinnedHttpsDispatcher(
   if (target.protocol !== "https:" || addresses.length === 0)
     throw new ExtensionDownloadError("Unsafe download URL");
   const connect = { lookup: createPinnedLookup(addresses) };
-  const proxy = configuredHttpsProxy();
+  const proxy = configuredHttpsProxy(target);
   if (!proxy) return new Client(target.origin, { connect, autoSelectFamily: true });
 
   // Pin the proxy's CONNECT target as well. The inner HTTPS request keeps the original origin,
@@ -91,11 +112,8 @@ function createPinnedHttpsDispatcher(
   const address = addresses[attempt % addresses.length]!;
   const ip = address.family === 6 ? `[${address.address}]` : address.address;
   const authority = `${ip}:${target.port || "443"}`;
-  return new EnvHttpProxyAgent({
-    connect,
-    autoSelectFamily: true,
-    httpProxy: "",
-    httpsProxy: proxy.href,
+  return new ProxyAgent({
+    uri: proxy.href,
     clientFactory: (origin, options) =>
       new Client(origin, options).compose(
         (dispatch) => (request, handler) =>

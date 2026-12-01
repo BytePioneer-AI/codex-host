@@ -25,7 +25,7 @@ async function listen(server: Server) {
   return address.port;
 }
 
-it.each(["direct", "proxy", "proxy retry", "NO_PROXY"])(
+it.each(["direct", "proxy", "proxy retry", "NO_PROXY", "NO_PROXY with unsupported proxy"] as const)(
   "pins HTTPS connections and preserves the origin identity (%s)",
   async (route) => {
     const hostname = "catalog.relay.test";
@@ -69,9 +69,11 @@ it.each(["direct", "proxy", "proxy retry", "NO_PROXY"])(
     const proxyPort = await listen(proxy);
     vi.stubEnv("NODE_USE_ENV_PROXY", route === "direct" ? "0" : "1");
     vi.stubEnv("https_proxy", "");
-    vi.stubEnv("HTTPS_PROXY", `http://127.0.0.1:${proxyPort}`);
-    vi.stubEnv("no_proxy", route === "NO_PROXY" ? hostname : "");
-    vi.stubEnv("NO_PROXY", route === "NO_PROXY" ? hostname : "");
+    const protocol = route === "NO_PROXY with unsupported proxy" ? "socks5" : "http";
+    vi.stubEnv("HTTPS_PROXY", `${protocol}://127.0.0.1:${proxyPort}`);
+    const bypass = route.startsWith("NO_PROXY") ? `${hostname}:${port}` : "";
+    vi.stubEnv("no_proxy", bypass);
+    vi.stubEnv("NO_PROXY", bypass);
 
     const lookups: unknown[] = [];
     const servernames: unknown[] = [];
@@ -117,6 +119,7 @@ it.each(["direct", "proxy", "proxy retry", "NO_PROXY"])(
         [ipv6, ipv6],
       ],
       NO_PROXY: [],
+      "NO_PROXY with unsupported proxy": [],
     };
     expect(authorities).toEqual(expectedAuthorities[route]);
     expect(lookups).toEqual(route.startsWith("proxy") ? [] : [verified]);

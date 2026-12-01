@@ -38,6 +38,8 @@ const allowedRuntimePackages = new Set([
   "graceful-fs",
   "retry",
   "signal-exit",
+  // Per-request DNS pinning and proxy tunnels for Desktop extension catalog images.
+  "undici",
 ]);
 
 function normalizedInputPath(value) {

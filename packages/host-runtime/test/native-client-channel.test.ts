@@ -985,7 +985,7 @@ it("drops native pending interactions and subscriptions on backend generation re
   expect(channel.interactions("native-thread")).toEqual([]);
 });
 
-it("bridges native thread/revert to thread/rollback after checking the last turn boundary", async () => {
+it("bridges native thread/revert to thread/rollback via thread/turns/list and rejects concurrent reverts", async () => {
   const { channel, request, events } = snapshotChannel();
   const changed = vi.spyOn(events, "changed");
   request.mockResolvedValueOnce({
@@ -993,8 +993,13 @@ it("bridges native thread/revert to thread/rollback after checking the last turn
       thread: {
         ...thread,
         status: { type: "idle" },
-        turns: [{ id: "turn-1", status: "completed", items: [] }],
       },
+    },
+  });
+  request.mockResolvedValueOnce({
+    result: {
+      data: [{ id: "turn-1", status: "completed", items: [] }],
+      nextCursor: null,
     },
   });
   expect(
@@ -1002,24 +1007,43 @@ it("bridges native thread/revert to thread/rollback after checking the last turn
   ).toMatchObject({ error: { code: -32081 } });
   expect(changed).not.toHaveBeenCalledWith("native-thread", "thread/reverted");
 
+  let releaseRollback!: (reply: NativeClientReply) => void;
   request.mockResolvedValueOnce({
     result: {
       thread: {
         ...thread,
         status: { type: "idle" },
-        turns: [{ id: "turn-1", status: "completed", items: [] }],
       },
     },
   });
   request.mockResolvedValueOnce({
-    result: { thread: { id: "native-thread", turns: [] } },
+    result: {
+      data: [{ id: "turn-1", status: "completed", items: [] }],
+      nextCursor: null,
+    },
   });
+  request.mockImplementationOnce(
+    () =>
+      new Promise<NativeClientReply>((resolve) => {
+        releaseRollback = resolve;
+      }),
+  );
+
+  const first = channel.request("thread/revert", {
+    threadId: "native-thread",
+    beforeTurnId: "turn-1",
+  });
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith("thread/rollback", {
+      threadId: "native-thread",
+      numTurns: 1,
+    }),
+  );
   expect(
     await channel.request("thread/revert", { threadId: "native-thread", beforeTurnId: "turn-1" }),
-  ).toEqual({ result: { thread: { id: "native-thread", turns: [] } } });
-  expect(request).toHaveBeenLastCalledWith("thread/rollback", {
-    threadId: "native-thread",
-    numTurns: 1,
-  });
+  ).toMatchObject({ error: { code: -32078 } });
+
+  releaseRollback({ result: { thread: { id: "native-thread", turns: [] } } });
+  expect(await first).toEqual({ result: { thread: { id: "native-thread", turns: [] } } });
   expect(changed).toHaveBeenCalledWith("native-thread", "thread/reverted");
 });

@@ -430,6 +430,7 @@ export class NativeClientChannel {
   readonly #unconfirmedResponses = new Set<string>();
   readonly #interactionErrors = new Map<string, string>();
   readonly #goalWrites = new Set<string>();
+  readonly #reverts = new Set<string>();
   #generationToken = 0;
 
   constructor(host: NativeClientChannelDependencies) {
@@ -844,38 +845,66 @@ export class NativeClientChannel {
     if (!threadId || !beforeTurnId) {
       return { error: { code: -32602, message: "threadId and beforeTurnId are required" } };
     }
-    const read = await this.#host.request("thread/read", { threadId, includeTurns: true });
-    if (generation !== this.#generationToken) return stale();
-    if ("error" in read) return read;
-    const thread = resultThread(read);
-    if (
-      thread?.id !== threadId ||
-      thread.parentThreadId ||
-      thread.canAcceptDirectInput === false ||
-      (isRecord(thread.status) && thread.status.type === "active")
-    ) {
-      return {
-        error: { code: -32081, message: "Cannot revert an active or read-only Codex Thread" },
-      };
+    if (this.#reverts.has(threadId)) {
+      return { error: { code: -32078, message: "A Codex revert is already in progress" } };
     }
-    const turns = Array.isArray(thread.turns) ? thread.turns : [];
-    const lastTurn = turns.at(-1);
-    if (!isRecord(lastTurn) || lastTurn.id !== beforeTurnId) {
-      return {
-        error: {
-          code: -32081,
-          message: "Edit boundary changed; only the latest settled Turn can be reverted",
-        },
-      };
+    this.#reverts.add(threadId);
+    try {
+      const read = await this.#host.request("thread/read", { threadId, includeTurns: false });
+      if (generation !== this.#generationToken) return stale();
+      if ("error" in read) return read;
+      const thread = resultThread(read);
+      if (
+        thread?.id !== threadId ||
+        thread.parentThreadId ||
+        thread.canAcceptDirectInput === false ||
+        (isRecord(thread.status) && thread.status.type === "active")
+      ) {
+        return {
+          error: { code: -32081, message: "Cannot revert an active or read-only Codex Thread" },
+        };
+      }
+      const listed = await this.#host.request("thread/turns/list", {
+        threadId,
+        limit: 1,
+        sortDirection: "desc",
+        itemsView: "summary",
+      });
+      if (generation !== this.#generationToken) return stale();
+      let lastTurn: unknown;
+      if ("error" in listed) {
+        if (listed.error.code === -32601 && listed.error.message === LIST_TURNS_UNSUPPORTED_ERROR) {
+          const full = await this.#host.request("thread/read", { threadId, includeTurns: true });
+          if (generation !== this.#generationToken) return stale();
+          if ("error" in full) return full;
+          const fullThread = resultThread(full);
+          lastTurn = Array.isArray(fullThread?.turns) ? fullThread.turns.at(-1) : undefined;
+        } else {
+          return listed;
+        }
+      } else {
+        const data = resultObject(listed)?.data;
+        lastTurn = Array.isArray(data) ? data[0] : undefined;
+      }
+      if (!isRecord(lastTurn) || lastTurn.id !== beforeTurnId) {
+        return {
+          error: {
+            code: -32081,
+            message: "Edit boundary changed; only the latest settled Turn can be reverted",
+          },
+        };
+      }
+      if (lastTurn.status === "inProgress") {
+        return { error: { code: -32081, message: "Cannot revert an in-progress Turn" } };
+      }
+      const reply = await this.#host.request("thread/rollback", { threadId, numTurns: 1 });
+      if (generation !== this.#generationToken) return stale();
+      if ("error" in reply) return reply;
+      this.#host.events.changed(threadId, "thread/reverted");
+      return { result: { thread: { id: threadId, turns: [] } } };
+    } finally {
+      this.#reverts.delete(threadId);
     }
-    if (lastTurn.status === "inProgress") {
-      return { error: { code: -32081, message: "Cannot revert an in-progress Turn" } };
-    }
-    const reply = await this.#host.request("thread/rollback", { threadId, numTurns: 1 });
-    if (generation !== this.#generationToken) return stale();
-    if ("error" in reply) return reply;
-    this.#host.events.changed(threadId, "thread/reverted");
-    return { result: { thread: { id: threadId, turns: [] } } };
   }
 
   async #selectCollaborationMode(

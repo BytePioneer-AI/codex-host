@@ -3112,39 +3112,118 @@ describe("Renderer Updates page", () => {
     scope.dispose();
   });
 
-  it.each(["succeeded", "failed"] as const)(
-    "shows opaque Host stop output after %s, as text",
-    async (phase) => {
-      const serviceStopOutput =
-        "Host stopped; interrupted 7 running task(s)\n<script>not markup</script>\n";
-      const client = {
-        checkUpdate: vi.fn(async () => updateCheck({ ...updateStatus(phase), serviceStopOutput })),
-        startUpdate: vi.fn(),
-        readUpdateStatus: vi.fn(async () => ({ status: null })),
-      };
-      const page = createDefaultRendererSettingsPages(
-        rendererSettingsMessages("zh-CN"),
-        () => client,
-      ).find(({ id }) => id === "updates");
-      if (!page) throw new Error("Updates page is not registered");
-      const document = new FakeDocument();
-      const content = document.createElement("main");
-      const scope = new RendererSettingsPageScope();
-      const cleanup = page.mount({
-        content: content as unknown as HTMLElement,
-        signal: scope.signal,
-        runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
-      });
-      await vi.waitFor(() =>
-        expect(elementWithClass(content, "settings-update-service-stop-output").textContent).toBe(
-          serviceStopOutput,
-        ),
+  it("shows opaque Host stop output after failure, as text", async () => {
+    const serviceStopOutput =
+      "Host stopped; interrupted 7 running task(s)\n<script>not markup</script>\n";
+    const client = {
+      checkUpdate: vi.fn(async () => updateCheck({ ...updateStatus("failed"), serviceStopOutput })),
+      startUpdate: vi.fn(),
+      readUpdateStatus: vi.fn(async () => ({ status: null })),
+    };
+    const page = createDefaultRendererSettingsPages(
+      rendererSettingsMessages("zh-CN"),
+      () => client,
+    ).find(({ id }) => id === "updates");
+    if (!page) throw new Error("Updates page is not registered");
+    const document = new FakeDocument();
+    const content = document.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+    await vi.waitFor(() =>
+      expect(elementWithClass(content, "settings-update-service-stop-output").textContent).toBe(
+        serviceStopOutput,
+      ),
+    );
+    expect(elementWithClass(content, "settings-update-panel").dataset.inline).toBeUndefined();
+    cleanup?.();
+    scope.dispose();
+  });
+
+  it("keeps failed Host stop output visible when release check fails", async () => {
+    const serviceStopOutput = "Shared Host stopped; interrupted 2 running task(s)\n";
+    const client = {
+      checkUpdate: vi.fn(async () => ({
+        ...updateCheck({ ...updateStatus("failed"), serviceStopOutput }),
+        latestVersion: null,
+        updateAvailable: false,
+        installationAvailable: false,
+        error: "GitHub release check failed",
+      })),
+      startUpdate: vi.fn(),
+      readUpdateStatus: vi.fn(async () => ({ status: null })),
+    };
+    const page = createDefaultRendererSettingsPages(
+      rendererSettingsMessages("zh-CN"),
+      () => client,
+    ).find(({ id }) => id === "updates");
+    if (!page) throw new Error("Updates page is not registered");
+    const document = new FakeDocument();
+    const content = document.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+    await vi.waitFor(() => {
+      const panel = elementWithClass(content, "settings-update-panel");
+      expect(panel.dataset.updateState).toBe("error");
+      expect(elementWithClass(content, "settings-update-service-stop-output").textContent).toBe(
+        serviceStopOutput,
       );
-      expect(elementWithClass(content, "settings-update-panel").dataset.inline).toBeUndefined();
-      cleanup?.();
-      scope.dispose();
-    },
-  );
+      expect(visibleText(panel)).toContain("GitHub release check failed");
+    });
+    expect(elementWithClass(content, "settings-update-panel").dataset.inline).toBeUndefined();
+    cleanup?.();
+    scope.dispose();
+  });
+
+  it("hides Host stop output after a succeeded update when already up to date", async () => {
+    const serviceStopOutput = "Shared Host stopped; interrupted 0 running task(s)\n";
+    const client = {
+      checkUpdate: vi.fn(async () => ({
+        ...updateCheck({ ...updateStatus("succeeded", "macos-dmg"), serviceStopOutput }),
+        currentVersion: "1.2.3",
+        installation: "macos-dmg" as const,
+        latestVersion: "1.2.3",
+        updateAvailable: false,
+      })),
+      startUpdate: vi.fn(),
+      readUpdateStatus: vi.fn(async () => ({ status: null })),
+    };
+    const page = createDefaultRendererSettingsPages(
+      rendererSettingsMessages("zh-CN"),
+      () => client,
+    ).find(({ id }) => id === "updates");
+    if (!page) throw new Error("Updates page is not registered");
+    const document = new FakeDocument();
+    const content = document.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+    await vi.waitFor(() => {
+      const panel = elementWithClass(content, "settings-update-panel");
+      expect(panel.dataset.updateState).toBe("current");
+      expect(visibleText(panel)).toContain("当前已是最新版本。");
+    });
+    expect(
+      descendants(content).find(
+        (element) => element.className === "settings-update-service-stop-output",
+      ),
+    ).toBeUndefined();
+    expect(visibleText(elementWithClass(content, "settings-update-panel"))).not.toContain(
+      "Shared Host stopped",
+    );
+    cleanup?.();
+    scope.dispose();
+  });
 
   it("shows only the Update action before an update starts and ignores stale success state", async () => {
     const client = {

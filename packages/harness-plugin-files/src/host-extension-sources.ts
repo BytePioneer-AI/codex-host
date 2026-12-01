@@ -1,3 +1,4 @@
+import { lookup as dnsLookupDefault } from "node:dns/promises";
 import { lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import path from "node:path";
@@ -57,10 +58,12 @@ function isPrivateOrLoopbackIPv4(a: number, b: number): boolean {
   return (
     a === 0 ||
     a === 10 ||
+    (a === 100 && b >= 64 && b <= 127) || // CGNAT 100.64.0.0/10
     a === 127 ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168)
+    (a === 192 && b === 168) ||
+    a >= 224 // multicast & reserved 224.0.0.0/4..240.0.0.0/4
   );
 }
 
@@ -91,13 +94,21 @@ function parseIPv6Groups(host: string): number[] | null {
   return [...left, ...Array<number>(missing).fill(0), ...right];
 }
 
-function isPrivateOrLoopbackHostname(rawHostname: string): boolean {
+function normalizeHostname(rawHostname: string): string {
   const unbracketed =
     rawHostname.startsWith("[") && rawHostname.endsWith("]")
       ? rawHostname.slice(1, -1)
       : rawHostname;
-  const host = unbracketed.toLowerCase().replace(/\.+$/u, "");
-  if (!host || host === "localhost" || host.endsWith(".localhost")) return true;
+  return unbracketed.toLowerCase().replace(/\.+$/u, "");
+}
+
+function stripIpv6Zone(host: string): string {
+  const zoneIndex = host.indexOf("%");
+  return zoneIndex === -1 ? host : host.slice(0, zoneIndex);
+}
+
+function isPrivateOrLoopbackIp(rawAddress: string): boolean {
+  const host = stripIpv6Zone(normalizeHostname(rawAddress));
   const ipVersion = isIP(host);
   if (ipVersion === 4) {
     const octets = host.split(".").map(Number);
@@ -110,15 +121,59 @@ function isPrivateOrLoopbackHostname(rawHostname: string): boolean {
     if (isZeroPrefix7 && (groups[7] === 0 || groups[7] === 1)) return true;
     if ((groups[0]! & 0xfe00) === 0xfc00) return true; // fc00::/7
     if ((groups[0]! & 0xffc0) === 0xfe80) return true; // fe80::/10
+    if ((groups[0]! & 0xff00) === 0xff00) return true; // ff00::/8 multicast
     if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
       return isPrivateOrLoopbackIPv4(groups[6]! >> 8, groups[6]! & 0xff);
     }
+    // NAT64 well-known prefix 64:ff9b::/96 embeds an IPv4 address in the low 32 bits.
+    if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) {
+      return isPrivateOrLoopbackIPv4(groups[6]! >> 8, groups[6]! & 0xff);
+    }
+    // NAT64 local-use prefix 64:ff9b:1::/48 is private.
+    if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) {
+      return true;
+    }
+    return false;
   }
+  return true;
+}
+
+function isPrivateOrLoopbackHostname(rawHostname: string): boolean {
+  const host = normalizeHostname(rawHostname);
+  if (!host || host === "localhost" || host.endsWith(".localhost")) return true;
+  if (isIP(stripIpv6Zone(host))) return isPrivateOrLoopbackIp(host);
   return false;
 }
 
-const publicHttpsDownload = (url: URL) =>
-  httpsDownload(url) && !isPrivateOrLoopbackHostname(url.hostname);
+export type CatalogImageDnsLookup = (
+  hostname: string,
+) => Promise<readonly { readonly address: string }[]>;
+
+const DNS_MISS_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "EAI_NODATA"]);
+
+function createPublicHttpsAllowUrl(
+  dnsLookup: CatalogImageDnsLookup = (hostname) =>
+    dnsLookupDefault(hostname, { all: true, verbatim: true }),
+) {
+  return async (url: URL): Promise<boolean> => {
+    if (!httpsDownload(url) || isPrivateOrLoopbackHostname(url.hostname)) return false;
+    const host = normalizeHostname(url.hostname);
+    if (isIP(stripIpv6Zone(host))) return true;
+    try {
+      const addresses = await dnsLookup(host);
+      if (addresses.length === 0) return false;
+      return addresses.every((entry) => !isPrivateOrLoopbackIp(entry.address));
+    } catch (error) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error
+          ? String((error as { code?: unknown }).code)
+          : "";
+      // Allow proxy-resolved or offline/stubbed hostnames when local DNS has no records,
+      // while rejecting any hostname that resolves to a private, loopback, or reserved IP.
+      return DNS_MISS_CODES.has(code);
+    }
+  };
+}
 const githubDownload = (url: URL) =>
   httpsDownload(url) &&
   [
@@ -207,10 +262,12 @@ function createCatalogImageCache({
     dataDir,
     url,
     signal,
+    dnsLookup,
   }: {
     dataDir: string;
     url: string;
     signal?: AbortSignal | undefined;
+    dnsLookup?: CatalogImageDnsLookup | undefined;
   }): Promise<CachedCatalogIcon> {
     const parsedUrl = desktopExtensionHttpUrlSchema.safeParse(url);
     if (!parsedUrl.success) {
@@ -255,7 +312,7 @@ function createCatalogImageCache({
             maxBytes,
             { accept: "image/webp,image/png,image/jpeg,*/*;q=0.5" },
             {
-              allowUrl: publicHttpsDownload,
+              allowUrl: createPublicHttpsAllowUrl(dnsLookup),
               allowContentType,
               timeoutMs,
               retries,
@@ -349,24 +406,28 @@ export async function fetchCachedCatalogIcon({
   dataDir,
   iconUrl,
   signal,
+  dnsLookup,
 }: {
   dataDir: string;
   iconUrl: string;
   signal?: AbortSignal | undefined;
+  dnsLookup?: CatalogImageDnsLookup | undefined;
 }): Promise<CachedCatalogIcon> {
-  return fetchCatalogIconImage({ dataDir, url: iconUrl, signal });
+  return fetchCatalogIconImage({ dataDir, url: iconUrl, signal, dnsLookup });
 }
 
 export async function fetchCachedCatalogScreenshot({
   dataDir,
   screenshotUrl,
   signal,
+  dnsLookup,
 }: {
   dataDir: string;
   screenshotUrl: string;
   signal?: AbortSignal | undefined;
+  dnsLookup?: CatalogImageDnsLookup | undefined;
 }): Promise<CachedCatalogScreenshot> {
-  return fetchCatalogScreenshotImage({ dataDir, url: screenshotUrl, signal });
+  return fetchCatalogScreenshotImage({ dataDir, url: screenshotUrl, signal, dnsLookup });
 }
 
 function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {

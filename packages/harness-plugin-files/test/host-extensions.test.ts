@@ -940,3 +940,76 @@ it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and ove
     fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: privateRedirectUrl }),
   ).rejects.toThrow("Unsafe download URL");
 });
+
+it("blocks CGNAT/NAT64 literals and hostnames resolving via DNS to private/loopback IPs including redirects", async () => {
+  const stamp = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+
+  const dnsPrivateUrl = `https://rebind-local.example/${stamp}.png`;
+  const dnsMixedUrl = `https://mixed-record.example/${stamp}.png`;
+  const dnsCgnatUrl = `https://cgnat-record.example/${stamp}.png`;
+  const dnsNat64Url = `https://nat64-record.example/${stamp}.png`;
+  const redirectToDnsPrivateUrl = `https://public-edge.example/${stamp}-redirect.png`;
+  const dnsPublicUrl = `https://public-cdn.example/${stamp}-ok.png`;
+
+  const dnsTable: Record<string, readonly { address: string }[]> = {
+    "rebind-local.example": [{ address: "127.0.0.1" }],
+    "mixed-record.example": [{ address: "93.184.216.34" }, { address: "169.254.169.254" }],
+    "cgnat-record.example": [{ address: "100.64.0.10" }],
+    "nat64-record.example": [{ address: "64:ff9b::127.0.0.1" }],
+    "public-edge.example": [{ address: "93.184.216.34" }],
+    "public-cdn.example": [{ address: "93.184.216.34" }],
+  };
+  const dnsLookup = async (hostname: string) => dnsTable[hostname] ?? [];
+
+  const fetchedUrls: string[] = [];
+  vi.stubGlobal("fetch", async (request: string) => {
+    fetchedUrls.push(request);
+    if (request === redirectToDnsPrivateUrl) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: dnsPrivateUrl },
+      });
+    }
+    if (request === dnsPublicUrl) {
+      return new Response(png, { status: 200, headers: { "content-type": "image/png" } });
+    }
+    throw new Error(`Unexpected fetch to blocked URL: ${request}`);
+  });
+
+  for (const literalBlocked of [
+    `https://100.64.0.1/${stamp}.png`,
+    `https://224.0.0.1/${stamp}.png`,
+    `https://[64:ff9b::127.0.0.1]/${stamp}.png`,
+    `https://[64:ff9b:1::1]/${stamp}.png`,
+    `https://[ff02::1]/${stamp}.png`,
+  ]) {
+    await expect(
+      fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: literalBlocked, dnsLookup }),
+    ).rejects.toThrow("Unsafe download URL");
+  }
+
+  for (const dnsBlocked of [dnsPrivateUrl, dnsMixedUrl, dnsCgnatUrl, dnsNat64Url]) {
+    await expect(
+      fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: dnsBlocked, dnsLookup }),
+    ).rejects.toThrow("Unsafe download URL");
+  }
+  expect(fetchedUrls).toEqual([]);
+
+  await expect(
+    fetchCachedCatalogScreenshot({
+      dataDir,
+      screenshotUrl: redirectToDnsPrivateUrl,
+      dnsLookup,
+    }),
+  ).rejects.toThrow("Unsafe download URL");
+  expect(fetchedUrls).toEqual([redirectToDnsPrivateUrl]);
+
+  const ok = await fetchCachedCatalogScreenshot({
+    dataDir,
+    screenshotUrl: dnsPublicUrl,
+    dnsLookup,
+  });
+  expect(ok.mimeType).toBe("image/png");
+  expect(ok.bytes.equals(png)).toBe(true);
+});

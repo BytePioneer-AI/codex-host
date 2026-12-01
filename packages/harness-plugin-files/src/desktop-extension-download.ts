@@ -22,7 +22,7 @@ export class ExtensionHttpError extends ExtensionDownloadError {
 
 export interface ExtensionDownloadOptions {
   signal?: AbortSignal | undefined;
-  allowUrl: (url: URL) => boolean;
+  allowUrl: (url: URL) => boolean | Promise<boolean>;
   allowContentType?: ((contentType: string | null) => boolean) | undefined;
   timeoutMs?: number | undefined;
   idleTimeoutMs?: number | undefined;
@@ -86,8 +86,10 @@ export async function downloadExtensionBytes(
       let target = new URL(initialTarget.href);
       let response: Response;
       for (let redirects = 0; ; redirects++) {
-        if (!allowUrl(target) || target.username || target.password)
+        if (!(await allowUrl(target)) || target.username || target.password)
           throw new ExtensionDownloadError("Unsafe download URL");
+        if (signal.aborted)
+          throw new ExtensionDownloadError("Download aborted", { cause: signal.reason });
         resetIdle();
         response = await fetch(target.href, {
           signal,

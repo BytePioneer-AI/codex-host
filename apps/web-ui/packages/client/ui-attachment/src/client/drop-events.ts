@@ -33,14 +33,30 @@ export function installDocumentDropEvents(
   dragDepth: { current: number },
   setDragActive: (active: boolean) => void,
 ): () => void {
+  // A drag the page started from its own draggable="true" element (sidebar rows,
+  // Thread rows) is never a file drop. WebKit on macOS can replay an earlier
+  // image drag's file data into every later element drag of the same view, so
+  // `types` alone would show these drags as files. A source that left the
+  // document can no longer receive dragend, so it stops counting.
+  let elementDragSource: Element | null = null;
   const fileTransfer = (event: globalThis.DragEvent): DataTransfer | null => {
     const dataTransfer = event.dataTransfer;
     if (dataTransfer === null || !dataTransfer.types.includes("Files")) return null;
+    if (elementDragSource?.isConnected) return null;
     return dataTransfer;
   };
   const reset = (): void => {
     dragDepth.current = 0;
     setDragActive(false);
+  };
+  const onDragStart = (event: globalThis.DragEvent): void => {
+    const source = event.target;
+    elementDragSource =
+      source instanceof Element && source.getAttribute("draggable") === "true" ? source : null;
+  };
+  const onDragEnd = (): void => {
+    elementDragSource = null;
+    reset();
   };
   const onDragEnter = (event: globalThis.DragEvent): void => {
     if (fileTransfer(event) === null) return;
@@ -79,16 +95,19 @@ export function installDocumentDropEvents(
       onAddFiles(files, droppedDirectories(dataTransfer, files));
     }
   };
+  // Capture: a row's own handler may stop the event before it bubbles here.
+  document.addEventListener("dragstart", onDragStart, true);
   document.addEventListener("dragenter", onDragEnter);
   document.addEventListener("dragover", onDragOver);
   document.addEventListener("dragleave", onDragLeave);
   document.addEventListener("drop", onDrop);
-  window.addEventListener("dragend", reset);
+  window.addEventListener("dragend", onDragEnd, true);
   return () => {
+    document.removeEventListener("dragstart", onDragStart, true);
     document.removeEventListener("dragenter", onDragEnter);
     document.removeEventListener("dragover", onDragOver);
     document.removeEventListener("dragleave", onDragLeave);
     document.removeEventListener("drop", onDrop);
-    window.removeEventListener("dragend", reset);
+    window.removeEventListener("dragend", onDragEnd, true);
   };
 }

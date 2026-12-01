@@ -666,7 +666,15 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
 
   /** Adapter-owned local teardown drain after fault; never waits on managed process exit. */
   async waitForFaultCleanup(): Promise<void> {
-    await this.#localClosePromise?.catch(() => undefined);
+    try {
+      await this.#localClosePromise;
+    } catch (error) {
+      // The Adapter confirms native stop after this drain, without replacing cleanup failures.
+      if (!this.#closedNotificationFailed && (this.#faulted || this.#closeStopUnconfirmed)) {
+        return;
+      }
+      throw error;
+    }
   }
 
   /** Adapter-owned transport/control fault convergence. */

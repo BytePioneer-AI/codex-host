@@ -830,6 +830,83 @@ describe("DSH V4 session operations", () => {
     },
   );
 
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    "reports fault revocation failure (closing first: %s, connection close fails: %s)",
+    async (closeFirst, connectionFails) => {
+      const cwd = path.resolve("fixture-adapter-fault-revocation");
+      const { adapter, connection } = setup(["revocation"], { version: "0.2.2-rc.5" });
+      connection.journalSnapshots.set(
+        "session-revocation",
+        exactJournalSnapshot({ sessionId: "session-revocation", cwd, events: [] }),
+      );
+      const revoking = Promise.withResolvers<void>();
+      const revocation = Promise.withResolvers<void>();
+      try {
+        const opened = await adapter.open({ kind: "create", cwd });
+        if (!opened.ok) {
+          throw new Error(opened.error.message);
+        }
+        const revocationError = new ModernRemoteConnectionError(
+          "unavailable",
+          "Delegation revocation failed (HTTP 503)",
+        );
+        const connectionError = new Error("Managed process stop failed");
+        if (connectionFails) {
+          connection.closeError = connectionError;
+        }
+        connection.setSessionEnvironment.mockImplementationOnce(() => {
+          revoking.resolve();
+          return revocation.promise;
+        });
+        let sessionClose: Promise<unknown> | undefined;
+        if (closeFirst) {
+          sessionClose = opened.value.close().catch((error: unknown) => error);
+          await revoking.promise;
+        }
+        connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+        const closing = adapter.close();
+        let settled = false;
+        const observed = closing.then(
+          () => {
+            settled = true;
+            return undefined;
+          },
+          (error: unknown) => {
+            settled = true;
+            return error;
+          },
+        );
+        await revoking.promise;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(settled).toBe(false);
+        expect(connection.timeline).not.toContain("connection.close");
+        revocation.reject(revocationError);
+        const failure = await observed;
+        expect(connection.timeline).toContain("connection.close");
+        if (connectionFails) {
+          expect(failure).toBeInstanceOf(AggregateError);
+          expect((failure as AggregateError).errors).toEqual([revocationError, connectionError]);
+          expect((failure as Error).message).toContain(revocationError.message);
+          expect((failure as Error).message).toContain(connectionError.message);
+        } else {
+          expect(failure).toBe(revocationError);
+        }
+        await expect(adapter.close()).rejects.toBe(failure);
+        if (sessionClose) {
+          expect(await sessionClose).toBe(revocationError);
+        }
+      } finally {
+        revocation.resolve();
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
   it("retains a new reservation while an earlier failed open drains", async () => {
     const { adapter, connection } = setup(["reservation"], { version: "0.2.2-rc.5" });
     try {
@@ -3465,8 +3542,13 @@ describe("Modern DeepSeek Harness Adapter", () => {
         expect(failure.message).toContain(primaryMessage);
         expect(failure.message).toContain(revocationError.message);
         await expect(opened.value.close()).rejects.toBe(failure);
+        if (stage === "fault") {
+          await expect(adapter.close()).rejects.toBe(failure);
+        } else {
+          await expect(adapter.close()).resolves.toBeUndefined();
+        }
       } finally {
-        await adapter.close();
+        await adapter.close().catch(() => undefined);
       }
     },
   );

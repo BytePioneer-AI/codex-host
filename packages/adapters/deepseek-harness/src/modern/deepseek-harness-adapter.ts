@@ -524,10 +524,10 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
         onClosed: async () => {
           detachControl?.();
           detachControl = undefined;
-          this.#sessions.delete(openedSession);
           try {
             await this.#connection.setSessionEnvironment?.(sessionId);
           } finally {
+            this.#sessions.delete(openedSession);
             this.#sessionIds.delete(sessionId);
           }
         },
@@ -980,7 +980,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     this.#lifetime.abort(new Error("DeepSeek Harness Adapter closed"));
     this.#removeConnectionFaultListener();
     const sessions = [...this.#sessions];
-    await Promise.allSettled(
+    const sessionResults = await Promise.allSettled(
       sessions.map((session) => {
         session.fault(failure);
         return session.waitForFaultCleanup();
@@ -988,7 +988,23 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     );
     await this.#events.close().catch(() => undefined);
     await this.#control.close().catch(() => undefined);
-    await this.#connection.close();
+    const [connectionResult] = await Promise.allSettled([this.#connection.close()]);
+    const failures: unknown[] = [...sessionResults, connectionResult].flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (failures.length === 1) {
+      throw failures[0];
+    }
+    if (failures.length > 1) {
+      throw new AggregateError(
+        failures,
+        redactModernCredential(
+          `DeepSeek Harness fault cleanup failed: ${failures
+            .map((error) => (error instanceof Error ? error.message : "Cleanup failed"))
+            .join("; ")}`,
+        ),
+      );
+    }
   }
 
   async #performNormalClose(): Promise<void> {

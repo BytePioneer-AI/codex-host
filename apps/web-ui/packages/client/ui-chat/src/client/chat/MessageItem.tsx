@@ -15,6 +15,8 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { MessageImageSource } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import {
+  IconChevronDownOutlineRegular,
+  IconChevronUpOutlineRegular,
   IconEditOutlineRegular,
   fileExtension,
   FileTypeIcon,
@@ -40,6 +42,7 @@ import { MessageIconActions } from "./MessageIconActions.tsx";
 import { clampMultiClickSelection } from "./response-selection.ts";
 import { useTurnMessageTime } from "./turn-message-time.ts";
 import { SentMessageEditor } from "./SentMessageEditor.tsx";
+import { useUserBubbleCollapse } from "./use-user-bubble-collapse.ts";
 import css from "./MessageItem.module.css";
 
 type UserImage = Extract<UserMessageNode["content"][number], { type: "image" }>;
@@ -262,6 +265,8 @@ function UserStyleBubble({
   const truncated = (total: number): string => t("json.truncated", { total });
   const showBubble = text !== "" || rest.length > 0;
   const notice = parseThreadWatchNotice(text);
+  const canCollapse = !notice && !editor && showBubble;
+  const collapse = useUserBubbleCollapse(canCollapse, `${text}\0${String(rest.length)}`);
   return (
     <div
       className={notice ? css.noticeRow : css.userRow}
@@ -318,28 +323,79 @@ function UserStyleBubble({
           </div>
         )}
         {editor ??
-          (showBubble && (
-            <div
-              className={notice ? undefined : css.bubble}
-              onClick={(event) => {
-                if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
-              }}
-            >
-              {notice ? (
+          (showBubble &&
+            (notice ? (
+              <div
+                onClick={(event) => {
+                  if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
+                }}
+              >
                 <ThreadWatchNotice entries={notice} links={links} sessionId={sessionId} t={t} />
-              ) : (
-                projectUserText(text, referenceLabels, skillNames, "skill", references)
-              )}
-              {rest.map((block, i) => (
-                <JsonBlock
-                  key={i}
-                  label={t("message.extraBlock")}
-                  payload={block}
-                  truncatedLabel={truncated}
-                />
-              ))}
-            </div>
-          ))}
+                {rest.map((block, i) => (
+                  <JsonBlock
+                    key={i}
+                    label={t("message.extraBlock")}
+                    payload={block}
+                    truncatedLabel={truncated}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div
+                ref={collapse.bubbleRef}
+                className={
+                  collapse.collapsible ? `${css.bubble} ${css.bubbleCollapsible}` : css.bubble
+                }
+                data-user-bubble-collapsed={collapse.collapsed || undefined}
+              >
+                <div
+                  ref={collapse.contentRef}
+                  className={
+                    collapse.collapsed
+                      ? `${css.bubbleContent} ${css.bubbleContentCollapsed}`
+                      : css.bubbleContent
+                  }
+                  onClick={(event) => {
+                    if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
+                  }}
+                >
+                  {projectUserText(text, referenceLabels, skillNames, "skill", references)}
+                  {rest.map((block, i) => (
+                    <JsonBlock
+                      key={i}
+                      label={t("message.extraBlock")}
+                      payload={block}
+                      truncatedLabel={truncated}
+                    />
+                  ))}
+                </div>
+                {collapse.collapsible && (
+                  <div
+                    className={
+                      collapse.expanded
+                        ? `${css.bubbleToggleRow} ${css.bubbleToggleRowExpanded}`
+                        : css.bubbleToggleRow
+                    }
+                    data-user-bubble-toggle-row
+                  >
+                    <button
+                      type="button"
+                      className={css.bubbleToggle}
+                      aria-expanded={collapse.expanded}
+                      data-user-bubble-toggle
+                      onClick={collapse.toggle}
+                    >
+                      <span>{collapse.expanded ? t("message.collapse") : t("message.expand")}</span>
+                      {collapse.expanded ? (
+                        <IconChevronUpOutlineRegular className={css.bubbleToggleIcon} />
+                      ) : (
+                        <IconChevronDownOutlineRegular className={css.bubbleToggleIcon} />
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )))}
         {referenceLabels.length > 0 && (
           <div className={css.referenceSummary}>
             {t("message.referenceSummary", {

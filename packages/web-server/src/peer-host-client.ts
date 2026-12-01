@@ -233,6 +233,12 @@ async function pinnedPeerGetJson(
       fail(new RpcError("remote/offline", "Remote peer is unreachable"));
     });
 
+    req.once("upgrade", (_res, socket) => {
+      socket.destroy();
+      req.destroy();
+      fail(new RpcError("remote/offline", "Remote peer is unreachable"));
+    });
+
     req.on("response", (res) => {
       const status = res.statusCode ?? 0;
       if (status >= 300 && status < 400) {

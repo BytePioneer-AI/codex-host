@@ -291,6 +291,7 @@ export class RemotePeerAttachments {
       method: "POST",
       body: validated.data,
       timeoutMs: this.requestTimeoutMs,
+      ...activePeer.outboundFetchOptions?.(),
     });
     const payload = await readPeerJson(
       response,

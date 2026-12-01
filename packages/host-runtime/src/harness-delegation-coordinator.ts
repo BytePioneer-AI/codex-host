@@ -739,7 +739,9 @@ export class HarnessDelegationCoordinator {
   async #readExternalThread(threadId: string, includeLiveItems = false) {
     const loaded = this.#externalRuntime.get(threadId);
     if (!loaded || loaded.sessionUnavailable) {
-      const cold = await this.#externalRuntime.readCold(threadId);
+      const cold = await this.#externalRuntime.readCold(threadId, {
+        allowEphemeralRestore: true,
+      });
       if (cold.kind === "error") throw externalThreadError(cold.error);
       if (cold.kind === "official") {
         throw new DelegationControlError("THREAD_NOT_FOUND", "Thread was not found");
@@ -757,7 +759,7 @@ export class HarnessDelegationCoordinator {
       touch: false,
     });
     if (!this.#externalThreadBusy(thread) && !historyFresh) {
-      const error = await this.#externalRuntime.refresh(thread);
+      const error = await this.#externalRuntime.refresh(thread, { preserveUpdatedAt: true });
       if (error?.code === -32075) throw externalThreadError(error);
       // A Harness that died cannot serve its native history, but the Host already
       // projected the terminal Turn. Report that Turn only while it is still the

@@ -998,6 +998,7 @@ export class MappingStore {
   async reconcileTurnMappings(
     hostThreadId: HostThreadId,
     mappings: StoredTurnMappingV1[],
+    options?: { preserveUpdatedAt?: boolean },
   ): Promise<StoredThreadRecordV1> {
     const reconcile = (current: StoredThreadRecordV1): StoredThreadRecordV1 | null => {
       if (current.state !== "ready" || !current.nativeSessionRef) {
@@ -1042,9 +1043,13 @@ export class MappingStore {
     };
     // Clients sort by updatedAt. Rewriting what the Harness records about the same Turns, such as
     // checkpoints a newer Harness version writes, is not conversation activity; adding, removing
-    // or reordering Turns is.
-    return this.#update(hostThreadId, reconcile, (current, next) =>
-      sameTurns(current.turnMappings, next.turnMappings),
+    // or reordering Turns is unless a read-only reconciliation explicitly preserves recency.
+    return this.#update(
+      hostThreadId,
+      reconcile,
+      options?.preserveUpdatedAt === true
+        ? true
+        : (current, next) => sameTurns(current.turnMappings, next.turnMappings),
     );
   }
 
@@ -1080,8 +1085,11 @@ export class MappingStore {
     hostThreadId: HostThreadId,
     transportModelId: string,
   ): Promise<StoredThreadRecordV1> {
-    return this.#update(hostThreadId, (current) =>
-      current.transportModelId === transportModelId ? null : { ...current, transportModelId },
+    return this.#update(
+      hostThreadId,
+      (current) =>
+        current.transportModelId === transportModelId ? null : { ...current, transportModelId },
+      true,
     );
   }
 

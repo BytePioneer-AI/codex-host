@@ -91,6 +91,7 @@ export interface ExternalThreadStore {
   reconcileTurnMappings(
     hostThreadId: HostThreadId,
     mappings: StoredTurnMappingV1[],
+    options?: { preserveUpdatedAt?: boolean },
   ): Promise<StoredThreadRecordV1>;
   setTitle: MappingStore["setTitle"];
   touch(hostThreadId: HostThreadId): Promise<StoredThreadRecordV1>;
@@ -567,6 +568,7 @@ export class ExternalThreadRepository {
     record: StoredThreadRecordV1,
     snapshot: HostThreadSnapshot,
     failures = record.failedTurns ?? [],
+    options?: { preserveUpdatedAt?: boolean },
   ): Promise<AlignedExternalSnapshot> {
     const nativeSessionRef = record.nativeSessionRef;
     // Some Harnesses establish their native identity only on the first Turn.
@@ -627,7 +629,11 @@ export class ExternalThreadRepository {
         return !persisted || !sameMapping(mapping, persisted);
       });
     const nextRecord = mappingsChanged
-      ? await this.store.reconcileTurnMappings(record.hostThreadId, orderedMappings)
+      ? options?.preserveUpdatedAt
+        ? await this.store.reconcileTurnMappings(record.hostThreadId, orderedMappings, {
+            preserveUpdatedAt: true,
+          })
+        : await this.store.reconcileTurnMappings(record.hostThreadId, orderedMappings)
       : record;
     return this.#projectSnapshot(nextRecord, snapshot, undefined, failures);
   }

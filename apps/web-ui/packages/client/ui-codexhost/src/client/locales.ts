@@ -869,6 +869,12 @@ export const en = {
     "No test notification was sent. Check your connection and retry; if it keeps happening, turn notifications off and on again.",
   "notifications.testFailed":
     "Could not send a test notification. Check your connection and try again.",
+  "notifications.subagent.title": "Ignore subagent notifications",
+  "notifications.subagent.on":
+    "All notifications from delegated or subagent threads (completed, failed, approvals, and questions) are muted and not forwarded.",
+  "notifications.subagent.off":
+    "Notifications from delegated and subagent threads are delivered alongside top-level threads.",
+  "notifications.subagent.failed": "Could not update subagent notification setting.",
   "desktop.label": "Desktop screenshot",
   "desktop.primary": "Connected computer · Main display",
   "desktop.refresh": "Take another screenshot",
@@ -1600,6 +1606,11 @@ export const zh: Record<ImportLocaleKey, string> = {
   "notifications.testSent": "测试通知已提交到这台设备，请检查通知中心。",
   "notifications.testNotSent": "测试通知未发送。请检查连接后重试；若仍失败，请关闭再重新开启通知。",
   "notifications.testFailed": "无法发送测试通知。请检查连接后重试。",
+  "notifications.subagent.title": "忽略子会话通知",
+  "notifications.subagent.on":
+    "已屏蔽委派/子会话的全部通知（含完成、失败、待授权与待回答），不再接收或转发。",
+  "notifications.subagent.off": "当前会接收并转发委派/子会话的通知；开启后仅保留主会话通知。",
+  "notifications.subagent.failed": "无法更新子会话通知设置，请重试。",
   "desktop.label": "桌面截图",
   "desktop.primary": "当前连接的电脑 · 主屏",
   "desktop.refresh": "重新截图",

@@ -353,7 +353,16 @@ export const accessTokenApi = {
 };
 
 export const pushApi = {
-  config: () => call<{ publicKey: string; subscriptions: number }>("codexhost/pushConfig", {}),
+  config: () =>
+    call<{
+      publicKey: string;
+      subscriptions: number;
+      suppressSubagentNotifications?: boolean;
+    }>("codexhost/pushConfig", {}),
+  preferences: () =>
+    call<{ suppressSubagentNotifications: boolean }>("codexhost/pushPreferences", {}),
+  setPreferences: (input: { suppressSubagentNotifications: boolean }) =>
+    call<{ suppressSubagentNotifications: boolean }>("codexhost/pushPreferences", input),
   subscribe: (subscription: PushSubscriptionJSON) =>
     call<{ subscribed: boolean }>("codexhost/pushSubscribe", {
       subscription,

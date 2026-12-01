@@ -2,6 +2,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
+import { pushApi } from "./api.ts";
 import {
   disableNotifications,
   enableNotifications,
@@ -26,6 +27,9 @@ export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
   const [testing, setTesting] = useState(false);
   const [testSent, setTestSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [suppressSubagent, setSuppressSubagent] = useState<boolean | null>(null);
+  const [subagentBusy, setSubagentBusy] = useState(false);
+  const [subagentError, setSubagentError] = useState<string | null>(null);
   const bridge = getShellNotificationBridge();
   const shellMode = bridge !== undefined;
   const openSystemSettings = bridge?.openSystemSettings;
@@ -35,9 +39,16 @@ export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
       void notificationState().then(setState, () => {
         setState("unsupported");
       });
+      void pushApi.preferences().then(
+        (prefs) => {
+          setSuppressSubagent(prefs.suppressSubagentNotifications === true);
+        },
+        () => {
+          // Older servers without codexhost/pushPreferences omit the subagent filter row.
+        },
+      );
     };
     refresh();
-    if (!shellMode) return;
     window.addEventListener("focus", refresh);
     return () => {
       window.removeEventListener("focus", refresh);
@@ -96,55 +107,102 @@ export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
     });
   };
 
+  const toggleSuppressSubagent = (): void => {
+    if (suppressSubagent === null) return;
+    const next = !suppressSubagent;
+    setSubagentBusy(true);
+    setSubagentError(null);
+    void pushApi
+      .setPreferences({ suppressSubagentNotifications: next })
+      .then(
+        (prefs) => {
+          setSuppressSubagent(prefs.suppressSubagentNotifications === true);
+        },
+        () => {
+          setSubagentError(t("notifications.subagent.failed"));
+        },
+      )
+      .finally(() => setSubagentBusy(false));
+  };
+
   return (
-    <div className={css.row}>
-      <div className={css.rowText}>
-        <div className={css.title}>{t("notifications.title")}</div>
-        <div className={css.desc} role={error !== null ? "alert" : testSent ? "status" : undefined}>
-          {description}
-        </div>
-      </div>
-      {state === "denied" && openSystemSettings !== undefined && (
-        <div className={css.actions}>
-          <button
-            type="button"
-            className={css.button}
-            disabled={busy || testing}
-            onClick={() => {
-              openSettings();
-            }}
+    <>
+      <div className={css.row}>
+        <div className={css.rowText}>
+          <div className={css.title}>{t("notifications.title")}</div>
+          <div
+            className={css.desc}
+            role={error !== null ? "alert" : testSent ? "status" : undefined}
           >
-            {t("notifications.openSettings")}
-          </button>
+            {description}
+          </div>
         </div>
-      )}
-      {(state === "off" || state === "on") && (
-        <div className={css.actions}>
-          {state === "on" && (
+        {state === "denied" && openSystemSettings !== undefined && (
+          <div className={css.actions}>
             <button
               type="button"
               className={css.button}
               disabled={busy || testing}
-              aria-busy={testing}
               onClick={() => {
-                test();
+                openSettings();
               }}
             >
-              {t(testing ? "notifications.testing" : "notifications.test")}
+              {t("notifications.openSettings")}
             </button>
-          )}
-          <button
-            type="button"
-            className={css.button}
-            disabled={busy || testing}
-            onClick={() => {
-              run(state === "on" ? disableNotifications : enableNotifications);
-            }}
-          >
-            {state === "on" ? t("notifications.disable") : t("notifications.enable")}
-          </button>
+          </div>
+        )}
+        {(state === "off" || state === "on") && (
+          <div className={css.actions}>
+            {state === "on" && (
+              <button
+                type="button"
+                className={css.button}
+                disabled={busy || testing}
+                aria-busy={testing}
+                onClick={() => {
+                  test();
+                }}
+              >
+                {t(testing ? "notifications.testing" : "notifications.test")}
+              </button>
+            )}
+            <button
+              type="button"
+              className={css.button}
+              disabled={busy || testing}
+              onClick={() => {
+                run(state === "on" ? disableNotifications : enableNotifications);
+              }}
+            >
+              {state === "on" ? t("notifications.disable") : t("notifications.enable")}
+            </button>
+          </div>
+        )}
+      </div>
+      {suppressSubagent !== null && (
+        <div className={css.row}>
+          <div className={css.rowText}>
+            <div className={css.title}>{t("notifications.subagent.title")}</div>
+            <div className={css.desc} role={subagentError !== null ? "alert" : undefined}>
+              {subagentError ??
+                t(suppressSubagent ? "notifications.subagent.on" : "notifications.subagent.off")}
+            </div>
+          </div>
+          <div className={css.actions}>
+            <button
+              type="button"
+              className={css.button}
+              disabled={subagentBusy}
+              aria-pressed={suppressSubagent}
+              onClick={() => {
+                toggleSuppressSubagent();
+              }}
+            >
+              {t(suppressSubagent ? "notifications.disable" : "notifications.enable")}
+            </button>
+          </div>
         </div>
       )}
-    </div>
+    </>
   );
 }

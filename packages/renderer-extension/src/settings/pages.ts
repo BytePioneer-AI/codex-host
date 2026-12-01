@@ -770,6 +770,7 @@ function updatesPage(
           !backgroundFailed &&
           !stagedReady &&
           !backgroundDownloading &&
+          !(result.status?.phase === "failed" && result.status.serviceStopOutput) &&
           result.updateAvailable &&
           result.installationAvailable;
         if (inlineUpdate) panel.dataset.inline = "";
@@ -800,7 +801,7 @@ function updatesPage(
                       : messages.updateUpToDate,
           ),
         );
-        appendServiceStopOutput(actionableStatus);
+        appendServiceStopOutput(result.status);
         if (stagedReady && result.latestVersion) {
           const summary = document.createElement("p");
           summary.className = "settings-update-summary";

@@ -138,7 +138,15 @@ describe("DelegationWatchService", () => {
     await vi.advanceTimersByTimeAsync(POLL_MS * 2);
     expect(fake.sent).toEqual([]);
     await expect(service.watches()).resolves.toMatchObject({
-      watches: [{ threadId: "child", state: "pendingDelivery", outcome: "completed" }],
+      watches: [
+        {
+          threadId: "child",
+          state: "pendingDelivery",
+          outcome: "completed",
+          deliveryNote: expect.stringContaining("parent"),
+          deliveryRetryUntilMs: expect.any(Number),
+        },
+      ],
     });
 
     await vi.advanceTimersByTimeAsync(POLL_MS);

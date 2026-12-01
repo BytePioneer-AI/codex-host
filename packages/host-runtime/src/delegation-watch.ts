@@ -92,6 +92,38 @@ function terminal(status: DelegationThreadSnapshot["status"]): boolean {
   return status === "completed" || status === "failed" || status === "interrupted";
 }
 
+/**
+ * Explains a delayed `pendingDelivery` notification in the watch list, without
+ * changing the delivery design: a busy notified Thread is retried after its
+ * current Turn ends, until the delivery window closes.
+ */
+function deliveryDelayNote(
+  notifyThreadId: string,
+  snapshot: DelegationThreadSnapshot | undefined,
+  deliveryDeadline?: number,
+): { note: string; retryUntilMs?: number } | undefined {
+  const retryUntilMs = Number.isFinite(deliveryDeadline) ? deliveryDeadline : undefined;
+  const until =
+    retryUntilMs !== undefined
+      ? ` until ${new Date(retryUntilMs).toISOString()}`
+      : "";
+  const suffix = `Delivery is retried after the notified Thread's current Turn ends${until}.`;
+  if (snapshot === undefined)
+    return {
+      note: `The notified Thread ${notifyThreadId} could not be read; it may still be running its current Turn. ${suffix}`,
+      ...(retryUntilMs !== undefined ? { retryUntilMs } : {}),
+    };
+  if (snapshot.status === "running")
+    return {
+      note: `The notified Thread ${notifyThreadId} is still running its current Turn; the notification waits instead of interrupting it. ${suffix}`,
+      ...(retryUntilMs !== undefined ? { retryUntilMs } : {}),
+    };
+  return {
+    note: `The notified Thread ${notifyThreadId} reads as ${snapshot.status}; delivery is retried. ${suffix}`,
+    ...(retryUntilMs !== undefined ? { retryUntilMs } : {}),
+  };
+}
+
 function errorCode(error: unknown): string | undefined {
   return error instanceof DelegationControlError ? error.code : undefined;
 }
@@ -298,11 +330,27 @@ export class DelegationWatchService {
       }),
     );
     const now = Date.now();
+    const notifyThreadIds = [
+      ...new Set(
+        watches
+          .filter((watch) => watch.state === "pendingDelivery")
+          .map(({ notifyThreadId }) => notifyThreadId),
+      ),
+    ].filter((threadId) => !snapshots.has(threadId));
+    await Promise.all(
+      notifyThreadIds.map(async (threadId) => {
+        try {
+          snapshots.set(threadId, await this.#api.read({ threadId, view: "result" }));
+        } catch {
+          snapshots.set(threadId, undefined);
+        }
+      }),
+    );
     return {
       watches: watches
         .filter((watch) => this.#watches.includes(watch))
-        .map(
-          ({
+        .map((watch) => {
+          const {
             threadId,
             notifyThreadId,
             state,
@@ -312,11 +360,19 @@ export class DelegationWatchService {
             reason,
             registeredAt,
             title,
-          }) => {
-            const snapshot = snapshots.get(threadId);
-            const taskName = snapshot?.title || title;
-            const registeredMs = Date.parse(registeredAt);
-            return {
+          } = watch;
+          const snapshot = snapshots.get(threadId);
+          const taskName = snapshot?.title || title;
+          const registeredMs = Date.parse(registeredAt);
+          const delay =
+            state === "pendingDelivery"
+              ? deliveryDelayNote(
+                  notifyThreadId,
+                  snapshots.get(notifyThreadId),
+                  watch.deliveryDeadline,
+                )
+              : undefined;
+          return {
               threadId,
               notifyThreadId,
               state,
@@ -329,6 +385,10 @@ export class DelegationWatchService {
               ...(snapshot ? { threadStatus: snapshot.status } : {}),
               ...(Number.isFinite(registeredMs)
                 ? { watchedForMs: Math.max(0, now - registeredMs) }
+                : {}),
+              ...(delay ? { deliveryNote: delay.note } : {}),
+              ...(delay?.retryUntilMs !== undefined
+                ? { deliveryRetryUntilMs: delay.retryUntilMs }
                 : {}),
             };
           },

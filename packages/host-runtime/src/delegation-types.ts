@@ -388,6 +388,10 @@ export interface ThreadWatchEntry {
   threadStatus?: DelegationThreadStatus;
   /** Elapsed time since registration, including Host downtime. */
   watchedForMs?: number;
+  /** Present for `pendingDelivery`: why delivery is delayed and when retries stop. */
+  deliveryNote?: string;
+  /** Epoch milliseconds until which a pending delivery is retried; not persisted. */
+  deliveryRetryUntilMs?: number;
 }
 
 export interface ThreadWatchListResult {

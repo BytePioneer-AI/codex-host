@@ -235,6 +235,8 @@ export function compactDelegationOutput(
             taskName,
             threadStatus,
             watchedForMs,
+            deliveryNote,
+            deliveryRetryUntilMs,
           }) => ({
             thread: threadLink(threadId),
             notify: targetLink(notifyThreadId),
@@ -246,6 +248,8 @@ export function compactDelegationOutput(
             ...(taskName ? { taskName } : {}),
             ...(threadStatus ? { threadStatus } : {}),
             ...(watchedForMs !== undefined ? { watchedForMs } : {}),
+            ...(deliveryNote ? { deliveryNote } : {}),
+            ...(deliveryRetryUntilMs !== undefined ? { deliveryRetryUntilMs } : {}),
           }),
         ),
       };

@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import type * as ChildProcess from "node:child_process";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,6 +13,7 @@ vi.mock("node:child_process", async (original) => ({
   execFile: native,
 }));
 import { ensureHostService, isHostClientChannelOnline } from "../src/host-service-launch.js";
+import { HostClientChannel } from "../src/host-client-channel.js";
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
@@ -21,16 +22,24 @@ afterEach(async () => {
   native.mockReset();
 });
 
-async function fixture() {
+async function fixture(onRpc?: (response: ServerResponse) => void) {
   const root = await mkdtemp(path.join(tmpdir(), "codexhost-service-discovery-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const token = randomBytes(32).toString("hex"),
     epoch = randomUUID();
+  const eventStreams = new Set<ServerResponse>();
   const server = createServer((request, response) => {
     if (request.headers.authorization !== `Bearer ${token}`) {
       response.writeHead(401).end();
       return;
     }
+    if (request.url === "/v1/rpc" && onRpc) {
+      request.resume();
+      onRpc(response);
+      return;
+    }
+    eventStreams.add(response);
+    response.once("close", () => eventStreams.delete(response));
     response.writeHead(200, { "content-type": "application/x-ndjson" });
     response.write(
       JSON.stringify({ type: "hello", version: 1, cursor: { epoch, sequence: 0 }, reset: true }) +
@@ -65,7 +74,16 @@ async function fixture() {
     runtime: path.join(root, "host-runtime.mjs"),
     dataDirectory: root,
   };
-  return { root, descriptor, save, launch };
+  return {
+    root,
+    directory,
+    descriptor,
+    save,
+    launch,
+    disconnectEvents() {
+      for (const response of eventStreams) response.end();
+    },
+  };
 }
 
 it("joins a healthy authenticated service without spawning another owner", async () => {
@@ -74,6 +92,38 @@ it("joins a healthy authenticated service without spawning another owner", async
   expect(await isHostClientChannelOnline(f.descriptor)).toBe(true);
   await ensureHostService(f.launch);
   expect(native).not.toHaveBeenCalled();
+});
+
+it("ends a pending RPC when the event connection drops and does not replay it on reconnect", async () => {
+  const received = Promise.withResolvers<void>();
+  let requests = 0;
+  const f = await fixture((response) => {
+    if (++requests === 1) {
+      received.resolve();
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ result: "fresh response" }));
+  });
+  await f.save(f.descriptor);
+  const client = new HostClientChannel(f.directory, f.descriptor);
+  cleanup.push(() => client.close());
+  let online = false;
+  client.subscribe((event) => {
+    if (event.type === "connection") online = event.online;
+  });
+  await client.start();
+  let outcome: unknown;
+  void client.request("turn/start", {}).then(
+    (result) => (outcome = result),
+    (error: unknown) => (outcome = error),
+  );
+  await received.promise;
+  f.disconnectEvents();
+  await vi.waitFor(() => expect(outcome).toMatchObject({ code: -32093 }));
+  await vi.waitFor(() => expect(online).toBe(true), { timeout: 3000 });
+  expect(requests).toBe(1);
+  await expect(client.request("thread/list", {})).resolves.toBe("fresh response");
 });
 
 it("never takes over a healthy legacy Desktop owner", async () => {

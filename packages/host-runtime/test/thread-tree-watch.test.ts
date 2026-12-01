@@ -528,6 +528,38 @@ it("merges shared owner parents into ThreadTreeWatch snapshots while excluding l
       status: "running",
     });
     expect(snapshot.nodes[pinnedChild]).toBeUndefined();
+    expect(snapshot.truncated).toBe(false);
+    expect(watch.ownerParents()).toEqual({ [sharedChild]: parentId, [pinnedChild]: parentId });
+
+    // A truncated owner snapshot must keep truncated=true and refuse cache reuse for full tree reads.
+    ownerListener?.(
+      threadTreeSnapshotSchema.parse({
+        revision: 2,
+        parents: { [sharedChild]: parentId },
+        handoffs: {},
+        nodes: {
+          [sharedChild]: {
+            harnessId: claude,
+            title: "Shared subagent",
+            status: "running",
+            archived: false,
+          },
+          [parentId]: {
+            harnessId: harnessIdSchema.parse("codex"),
+            status: "idle",
+            archived: false,
+          },
+        },
+        truncated: true,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(300);
+    const truncatedUpdate = send.mock.lastCall?.[0];
+    expect(truncatedUpdate?.method).toBe(THREAD_TREE_SNAPSHOT_METHOD);
+    expect(threadTreeWatchResultSchema.parse(truncatedUpdate?.params).snapshot.truncated).toBe(
+      true,
+    );
+    expect(watch.ownerParents()).toBeUndefined();
   } finally {
     watch.close();
     vi.useRealTimers();

@@ -103,8 +103,9 @@ function subagentIdInValue(value: unknown): string | undefined {
   const decoded = decodeToolJson(value);
   if (typeof decoded === "string") {
     const jsonStart = decoded.indexOf("{");
-    if (jsonStart >= 0) {
-      const snippet = decodeToolJson(decoded.slice(jsonStart));
+    const jsonEnd = decoded.lastIndexOf("}");
+    if (jsonStart >= 0 && jsonEnd > jsonStart) {
+      const snippet = decodeToolJson(decoded.slice(jsonStart, jsonEnd + 1));
       if (snippet !== decoded && typeof snippet === "object" && snippet !== null) {
         const nested = subagentIdInValue(snippet);
         if (nested) return nested;
@@ -133,6 +134,36 @@ function subagentIdInValue(value: unknown): string | undefined {
     }
   }
   return undefined;
+}
+
+function mergeSubagentArgs(existing: unknown, incoming: unknown): unknown {
+  if (incoming === undefined || incoming === null) return existing;
+  if (existing === undefined || existing === null) return incoming;
+  const existingDecoded = decodeToolJson(existing);
+  const incomingDecoded = decodeToolJson(incoming);
+  if (
+    typeof existingDecoded === "object" &&
+    existingDecoded !== null &&
+    !Array.isArray(existingDecoded) &&
+    typeof incomingDecoded === "object" &&
+    incomingDecoded !== null &&
+    !Array.isArray(incomingDecoded)
+  ) {
+    const merged: Record<string, unknown> = { ...(existingDecoded as Record<string, unknown>) };
+    for (const [key, value] of Object.entries(incomingDecoded as Record<string, unknown>)) {
+      if (value === undefined || value === null) continue;
+      const current = merged[key];
+      if (
+        current === undefined ||
+        current === null ||
+        (typeof current === "string" && current.trim() === "")
+      ) {
+        merged[key] = value;
+      }
+    }
+    return merged;
+  }
+  return existing;
 }
 
 export interface AntigravityElicitationQuestionMapping {
@@ -443,17 +474,21 @@ export class AntigravityToolTracker {
   }
 
   reconcileNativeSubagent(spawn: NativeSubagentSpawn): boolean {
+    const apply = (toolCallId: string, state: ToolState): boolean => {
+      const mergedArgs = mergeSubagentArgs(state.event.args ?? state.event.rawInput, spawn.args);
+      this.handleToolEvent({
+        type: "tool.update",
+        toolCallId,
+        ...(mergedArgs !== undefined ? { args: mergedArgs } : {}),
+        rawOutput: spawn.rawOutput,
+        ...(state.completedOutcome ? { status: "completed" } : {}),
+      });
+      return true;
+    };
     const direct = this.#tools.get(spawn.toolCallId);
     if (direct) {
       if (direct.snapshot || !this.awaitingSubagentId(spawn.toolCallId)) return false;
-      this.handleToolEvent({
-        type: "tool.update",
-        toolCallId: spawn.toolCallId,
-        ...(spawn.args !== undefined ? { args: spawn.args } : {}),
-        rawOutput: spawn.rawOutput,
-        ...(direct.completedOutcome ? { status: "completed" } : {}),
-      });
-      return true;
+      return apply(spawn.toolCallId, direct);
     }
     const nativeId = subagentIdInValue(spawn.rawOutput);
     if (!nativeId) return false;
@@ -476,26 +511,45 @@ export class AntigravityToolTracker {
       "typeName",
       "type_name",
     ]);
-    const matched =
-      awaiting.find(([, state]) => {
-        if (state.item?.type !== "subagentDelegation") return false;
-        const itemPrompt = state.item.prompt ?? "";
-        const itemRole = state.item.subagents[0]?.role ?? "";
-        return (
-          (spawnPrompt !== "" && itemPrompt === spawnPrompt) ||
-          (spawnRole !== "" && itemRole === spawnRole)
-        );
-      }) ?? (awaiting.length === 1 ? awaiting[0] : undefined);
+    const itemPromptOf = (state: ToolState): string =>
+      state.item?.type === "subagentDelegation" ? (state.item.prompt ?? "").trim() : "";
+    const itemRoleOf = (state: ToolState): string =>
+      state.item?.type === "subagentDelegation" ? (state.item.subagents[0]?.role ?? "").trim() : "";
+    const hasPromptConflict = (state: ToolState): boolean => {
+      const itemPrompt = itemPromptOf(state);
+      return spawnPrompt !== "" && itemPrompt !== "" && itemPrompt !== spawnPrompt;
+    };
+    const hasRoleConflict = (state: ToolState): boolean => {
+      const itemRole = itemRoleOf(state);
+      return spawnRole !== "" && itemRole !== "" && itemRole !== spawnRole;
+    };
+    let matched: [string, ToolState] | undefined;
+    if (spawnPrompt !== "") {
+      const exactPrompt = awaiting.filter(
+        ([, state]) => itemPromptOf(state) === spawnPrompt && !hasRoleConflict(state),
+      );
+      if (exactPrompt.length === 1) {
+        matched = exactPrompt[0];
+      } else if (exactPrompt.length > 1) {
+        const refined =
+          spawnRole !== ""
+            ? exactPrompt.filter(([, state]) => itemRoleOf(state) === spawnRole)
+            : exactPrompt;
+        matched = refined[0] ?? exactPrompt[0];
+      }
+    }
+    if (!matched && spawnRole !== "") {
+      const roleMatches = awaiting.filter(
+        ([, state]) => !hasPromptConflict(state) && itemRoleOf(state) === spawnRole,
+      );
+      if (roleMatches.length === 1) matched = roleMatches[0];
+    }
+    if (!matched && awaiting.length === 1) {
+      const only = awaiting[0];
+      if (only && !hasPromptConflict(only[1]) && !hasRoleConflict(only[1])) matched = only;
+    }
     if (!matched) return false;
-    const [toolCallId, state] = matched;
-    this.handleToolEvent({
-      type: "tool.update",
-      toolCallId,
-      ...(spawn.args !== undefined ? { args: spawn.args } : {}),
-      rawOutput: spawn.rawOutput,
-      ...(state.completedOutcome ? { status: "completed" } : {}),
-    });
-    return true;
+    return apply(matched[0], matched[1]);
   }
 
   handleToolEvent(event: ToolEvent): void {

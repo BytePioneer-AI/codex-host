@@ -36,7 +36,9 @@ export class ThreadTree {
 
   async handle(
     request: JsonRpcRequest,
-    extraParents?: Readonly<Record<string, string>>,
+    extraParents?:
+      | Readonly<Record<string, string>>
+      | (() => Promise<Readonly<Record<string, string>> | undefined>),
   ): Promise<JsonObject> {
     const parsed = clientThreadTreeReadParamsSchema.safeParse(request.params ?? {});
     if (!parsed.success)
@@ -48,7 +50,8 @@ export class ThreadTree {
         },
       });
     try {
-      return rpcEnvelope(request, { result: await this.read(extraParents) });
+      const mergedExtra = typeof extraParents === "function" ? await extraParents() : extraParents;
+      return rpcEnvelope(request, { result: await this.read(mergedExtra) });
     } catch (error) {
       return rpcEnvelope(request, {
         error: {

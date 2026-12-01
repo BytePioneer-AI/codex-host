@@ -307,7 +307,7 @@ export class ThreadTreeWatch {
   }
 
   ownerParents(): Readonly<Record<string, string>> | undefined {
-    return this.#owner?.parents;
+    return this.#owner && !this.#owner.truncated ? this.#owner.parents : undefined;
   }
 
   /** On-demand read for Web extension clients without creating a long-lived desktop subscription. */
@@ -478,7 +478,7 @@ export class ThreadTreeWatch {
       parents: bounded.parents,
       handoffs: bounded.handoffs,
       nodes,
-      truncated: bounded.truncated,
+      truncated: bounded.truncated || this.#owner?.truncated === true,
     };
   }
 

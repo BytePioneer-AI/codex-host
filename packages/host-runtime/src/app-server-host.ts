@@ -24,7 +24,6 @@ import {
   THREAD_CATALOG_READ_METHOD,
   threadCatalogReadParamsSchema,
   threadArchiveConfirmParamsSchema,
-  clientThreadTreeSchema,
 } from "@codexhost/shared-contracts";
 import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
@@ -2706,7 +2705,7 @@ export class AppServerHost {
       this.#dispatchDesktopReply(request, async () => {
         await this.#waitForPlugins();
         await this.#writer.json(
-          await this.#threadTree.handle(request, await this.#sharedTreeParents()),
+          await this.#threadTree.handle(request, () => this.#sharedTreeParents()),
         );
       });
       return;
@@ -6703,11 +6702,10 @@ export class AppServerHost {
     const shared = this.#options.sharedThreads;
     if (!shared) return undefined;
     try {
-      const reply = await shared.request("codexhost/thread/tree/read", {});
-      const parsed = clientThreadTreeSchema.safeParse(reply.result);
-      return parsed.success ? parsed.data.parents : undefined;
-    } catch {
-      return undefined;
+      return await shared.treeParents();
+    } catch (error) {
+      this.#diagnose(error);
+      throw error;
     }
   }
 

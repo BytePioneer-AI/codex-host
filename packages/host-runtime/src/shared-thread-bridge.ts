@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
 import { classifyCreateRequestRoute } from "./app-server-host.js";
 import {
+  clientThreadTreeSchema,
   threadOwnershipListResultSchema,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
@@ -534,6 +535,25 @@ export class SharedThreadBridge {
       this.options.diagnose(error);
       return [];
     }
+  }
+
+  async treeParents(): Promise<Record<string, string> | undefined> {
+    const peer = await this.#connect();
+    if (!peer) {
+      if (!this.#peerMayExist && !this.options.delegateCreates) return undefined;
+      throw new Error("Shared Thread Host is disconnected");
+    }
+    const reply = await peer.request("codexhost/thread/tree/read", {});
+    if (reply.error !== undefined) {
+      throw new Error(
+        object(reply.error)
+          ? String(reply.error.message ?? "Shared Thread tree read failed")
+          : "Shared Thread tree read failed",
+      );
+    }
+    const parsed = clientThreadTreeSchema.safeParse(reply.result);
+    if (!parsed.success) throw new Error("Invalid shared Thread tree reply");
+    return parsed.data.parents;
   }
 
   async placements(requireComplete = false): Promise<StoredSectionPlacementV1[]> {

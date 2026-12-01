@@ -593,7 +593,7 @@ describe("tool lifecycle and file changes", () => {
             text: `Created subagent: ${JSON.stringify({
               parent_id: "aaaaaaaa-1234-4123-8123-123456789abc",
               conversationId: childId,
-            })}`,
+            })}.`,
           },
         },
       ],
@@ -679,6 +679,106 @@ describe("tool lifecycle and file changes", () => {
         subagents: [{ subagentId: childId, nativeSubagentId: childId, status: "completed" }],
       },
       outcome: { status: "succeeded" },
+    });
+  });
+  it("reconciles parallel same-role spawns by exact prompt, rejects prompt conflicts, and merges partial SQLite args", () => {
+    const events: HostEvent[] = [];
+    const spawned = vi.fn();
+    const tools = new AntigravityToolTracker({
+      turnId,
+      cwd,
+      emit: (event) => events.push(event),
+      onSubagentSpawned: spawned,
+      deferUnresolvedSubagentCompletion: true,
+    });
+    const childA = "55555555-5555-4555-8555-555555555555";
+    const childB = "66666666-6666-4666-8666-666666666666";
+    const unrelated = "77777777-7777-4777-8777-777777777777";
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "acp-a",
+      name: "invoke_subagent",
+      rawInput: {
+        Prompt: "Inspect A",
+        Role: "Researcher",
+        Model: "flash",
+        run_in_background: true,
+      },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({ type: "tool.update", toolCallId: "acp-a", status: "completed" });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "acp-b",
+      name: "invoke_subagent",
+      rawInput: { Prompt: "Inspect B", Role: "Researcher", Model: "pro", run_in_background: true },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({ type: "tool.update", toolCallId: "acp-b", status: "completed" });
+
+    // Ambiguous role-only SQLite row without prompt must not guess between two same-role spawns.
+    expect(
+      tools.reconcileNativeSubagent({
+        stepIndex: 1,
+        toolCallId: "sql-ambiguous",
+        args: { Role: "Researcher" },
+        rawOutput: JSON.stringify({ conversationId: unrelated }),
+      }),
+    ).toBe(false);
+
+    // Out-of-order exact prompt match for B binds to acp-b (not acp-a) and preserves ACP metadata.
+    expect(
+      tools.reconcileNativeSubagent({
+        stepIndex: 2,
+        toolCallId: "sql-b",
+        args: { Prompt: "Inspect B" },
+        rawOutput: JSON.stringify({ conversationId: childB }),
+      }),
+    ).toBe(true);
+    expect(tools.awaitingSubagentId("acp-a")).toBe(true);
+    expect(tools.awaitingSubagentId("acp-b")).toBe(false);
+    expect(tools.completedSnapshots()[0]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        prompt: "Inspect B",
+        subagents: [
+          {
+            nativeSubagentId: childB,
+            role: "Researcher",
+            model: "pro",
+            background: true,
+            status: "completed",
+          },
+        ],
+      },
+    });
+
+    // Only acp-a remains, but a conflicting prompt must still be rejected by the singleton fallback.
+    expect(
+      tools.reconcileNativeSubagent({
+        stepIndex: 3,
+        toolCallId: "sql-wrong",
+        args: { Prompt: "Inspect C", Role: "Researcher" },
+        rawOutput: JSON.stringify({ conversationId: unrelated }),
+      }),
+    ).toBe(false);
+    expect(tools.awaitingSubagentId("acp-a")).toBe(true);
+
+    expect(
+      tools.reconcileNativeSubagent({
+        stepIndex: 4,
+        toolCallId: "sql-a",
+        args: { Prompt: "Inspect A" },
+        rawOutput: JSON.stringify({ conversationId: childA }),
+      }),
+    ).toBe(true);
+    expect(spawned.mock.calls.map(([id]) => id)).toEqual([childB, childA]);
+    expect(tools.completedSnapshots()[0]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        prompt: "Inspect A",
+        subagents: [{ nativeSubagentId: childA, model: "flash", background: true }],
+      },
     });
   });
 });

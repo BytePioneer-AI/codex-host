@@ -143,17 +143,26 @@ function sameMapping(left: StoredTurnMappingV1, right: StoredTurnMappingV1): boo
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function validStoredTiming(
+export function normalizeTurnTiming(
   timing: { startedAtMs?: number | undefined; completedAtMs?: number | undefined } | undefined,
-): Pick<StoredTurnMappingV1, "startedAtMs" | "completedAtMs"> | undefined {
-  const startedAtMs = timing?.startedAtMs;
-  const completedAtMs = timing?.completedAtMs;
+): { startedAtMs: number; completedAtMs: number } | undefined {
+  const rawStart = timing?.startedAtMs;
+  const rawEnd = timing?.completedAtMs;
   if (
-    startedAtMs === undefined ||
-    completedAtMs === undefined ||
+    rawStart === undefined ||
+    rawEnd === undefined ||
+    !Number.isFinite(rawStart) ||
+    !Number.isFinite(rawEnd) ||
+    rawStart < 0 ||
+    rawEnd < rawStart
+  ) {
+    return undefined;
+  }
+  const startedAtMs = Math.floor(rawStart);
+  const completedAtMs = Math.floor(rawEnd);
+  if (
     !Number.isSafeInteger(startedAtMs) ||
     !Number.isSafeInteger(completedAtMs) ||
-    startedAtMs < 0 ||
     completedAtMs < startedAtMs
   ) {
     return undefined;
@@ -165,7 +174,7 @@ function turnTimingFields(
   turn: { startedAtMs?: number; completedAtMs?: number },
   existing?: StoredTurnMappingV1,
 ): Pick<StoredTurnMappingV1, "startedAtMs" | "completedAtMs"> {
-  return validStoredTiming(turn) ?? validStoredTiming(existing) ?? {};
+  return normalizeTurnTiming(turn) ?? normalizeTurnTiming(existing) ?? {};
 }
 
 export function defaultMappingStoreDirectory(environment: NodeJS.ProcessEnv): string {
@@ -418,14 +427,13 @@ export class ExternalThreadRepository {
     ) {
       throw new Error("Live Turn identity does not belong to the stored Thread");
     }
+    const normalizedTiming = normalizeTurnTiming(timing);
     return this.store.upsertTurnMappings(record.hostThreadId, [
       {
         hostTurnId,
         nativeTurnRef,
         ...(nativeCheckpointRef ? { nativeCheckpointRef } : {}),
-        ...(timing && timing.completedAtMs >= timing.startedAtMs
-          ? { startedAtMs: timing.startedAtMs, completedAtMs: timing.completedAtMs }
-          : {}),
+        ...(normalizedTiming ?? {}),
       },
     ]);
   }

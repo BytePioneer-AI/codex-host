@@ -14,7 +14,7 @@ import { projectHistoricalTurn, type JsonObject, type TodoPlan } from "@codexhos
 import { hostThreadIdSchema, type NativeSessionRef } from "@codexhost/shared-contracts";
 
 import { withoutInjectedText } from "./external-thread-side-chat.js";
-import type { ExternalThreadStore } from "./external-thread-repository.js";
+import { normalizeTurnTiming, type ExternalThreadStore } from "./external-thread-repository.js";
 
 function childCreateRequest(
   parent: Pick<StoredThreadRecordV1, "hostThreadId" | "harnessId">,
@@ -194,21 +194,7 @@ export async function projectExternalTurn(
     }),
   );
   const injected = record.injectedTurnPrefixes?.find(({ hostTurnId }) => hostTurnId === turnId);
-  const validTiming = (
-    timing: { startedAtMs?: number | undefined; completedAtMs?: number | undefined } | undefined,
-  ): { startedAtMs: number; completedAtMs: number } | undefined => {
-    const startedAtMs = timing?.startedAtMs;
-    const completedAtMs = timing?.completedAtMs;
-    return startedAtMs !== undefined &&
-      completedAtMs !== undefined &&
-      Number.isFinite(startedAtMs) &&
-      Number.isFinite(completedAtMs) &&
-      startedAtMs >= 0 &&
-      completedAtMs >= startedAtMs
-      ? { startedAtMs, completedAtMs }
-      : undefined;
-  };
-  const resolvedTiming = validTiming(turn) ?? validTiming(storedTiming);
+  const resolvedTiming = normalizeTurnTiming(turn) ?? normalizeTurnTiming(storedTiming);
   return projectHistoricalTurn(
     {
       threadId: record.hostThreadId,

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { AntigravityAcpEvent } from "./acp-types.js";
 import { readProtoFields, type ProtoField } from "./native-protobuf.js";
-import { nativeStepCreatedAtMs } from "./native-request-timing.js";
+import { MAX_METADATA_BYTES, nativeStepCreatedAtMs } from "./native-request-timing.js";
 import { nativeConversationDbPath } from "./native-turn-boundaries.js";
 import { isTimestampInPromptWindows, type AntigravityPromptWindow } from "./prompt-windows.js";
 
@@ -376,7 +376,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
     .prepare(
       `SELECT idx, step_type, status, step_payload${
         hasMetadata
-          ? `, CASE WHEN step_type = ${SYSTEM_MESSAGE} OR length(metadata) <= 65536 THEN metadata END AS metadata`
+          ? `, CASE WHEN step_type = ${SYSTEM_MESSAGE} OR length(metadata) <= ${MAX_METADATA_BYTES} THEN metadata END AS metadata`
           : ""
       } FROM steps
        WHERE step_type IN (${USER_INPUT}, ${PLANNER_RESPONSE}, ${ERROR_MESSAGE}, ${CHECKPOINT}, ${SYSTEM_MESSAGE}, ${GENERIC_TOOL})

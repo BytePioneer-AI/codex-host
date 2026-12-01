@@ -1170,7 +1170,7 @@ describe("ClaudeSdkTransport live autonomous continuation", () => {
 });
 
 describe("ClaudeSdkTransport process environment", () => {
-  it("attributes persisted sessions to the CodexHost SDK entrypoint", async () => {
+  it("attributes persisted sessions to the CodexHost SDK entrypoint by default", async () => {
     const value = fixture("create", "default", harnessThinkingOptionIdSchema.parse("auto"), {
       CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
     });
@@ -1181,6 +1181,22 @@ describe("ClaudeSdkTransport process environment", () => {
       CLAUDE_AGENT_SDK_CLIENT_APP: "codexhost-claude-code-adapter/0.0.0",
     });
     await value.transport.close();
+  });
+
+  it("honors CODEXHOST_CLAUDE_CODE_ENTRYPOINT as an explicit entrypoint override", async () => {
+    const previous = process.env.CODEXHOST_CLAUDE_CODE_ENTRYPOINT;
+    process.env.CODEXHOST_CLAUDE_CODE_ENTRYPOINT = "cli";
+    try {
+      const value = fixture("create", "default", harnessThinkingOptionIdSchema.parse("auto"), {
+        CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
+      });
+      await value.transport.start();
+      expect(options(value).env?.CLAUDE_CODE_ENTRYPOINT).toBe("cli");
+      await value.transport.close();
+    } finally {
+      if (previous === undefined) delete process.env.CODEXHOST_CLAUDE_CODE_ENTRYPOINT;
+      else process.env.CODEXHOST_CLAUDE_CODE_ENTRYPOINT = previous;
+    }
   });
 
   it("enables Claude Code task tools unless the user already chose a value", async () => {

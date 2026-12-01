@@ -63,7 +63,17 @@ import {
 const CLIENT_APP = "codexhost-claude-code-adapter/0.0.0";
 // Claude Code hides generic SDK entrypoints from its native Session picker. Keep persisted
 // CodexHost Sessions discoverable without misidentifying their transport as interactive CLI.
-const SESSION_ENTRYPOINT = "codexhost-sdk";
+const DEFAULT_SESSION_ENTRYPOINT = "codexhost-sdk";
+/**
+ * Some Anthropic-compatible gateways reject unknown client entrypoints with a 403.
+ * The default `codexhost-sdk` entrypoint stays for Session picker discoverability, but a
+ * user can opt in to a native entrypoint (e.g. `cli`) via CODEXHOST_CLAUDE_CODE_ENTRYPOINT
+ * without affecting anyone else. Claude Code normalizes non-interactive `cli` to `sdk-cli`.
+ */
+function sessionEntrypoint(): string {
+  const override = process.env.CODEXHOST_CLAUDE_CODE_ENTRYPOINT?.trim();
+  return override ? override : DEFAULT_SESSION_ENTRYPOINT;
+}
 const APPROVAL_TITLE_MAX_LENGTH = 120;
 const APPROVAL_DESCRIPTION_MAX_LENGTH = 500;
 const DEFAULT_ABORT_TIMEOUT_MS = 2_000;
@@ -628,7 +638,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
           // stays unset because it hides these tools again.
           CLAUDE_CODE_ENABLE_TODO_TOOLS: "1",
           ...this.#environment,
-          CLAUDE_CODE_ENTRYPOINT: SESSION_ENTRYPOINT,
+          CLAUDE_CODE_ENTRYPOINT: sessionEntrypoint(),
           CLAUDE_AGENT_SDK_CLIENT_APP: CLIENT_APP,
         }),
         spawnClaudeCodeProcess: (options) => this.#spawn(options),

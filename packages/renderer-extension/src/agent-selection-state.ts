@@ -17,6 +17,7 @@ export function isPickerAgentSelectable(status?: PickerAgentAvailability): boole
 export type ComposerAgentPhase = "draft" | "locked";
 
 interface AgentConfiguration {
+  contextWindowTokens?: number;
   model?: HarnessModelRef;
   thinkingOptionId?: HarnessThinkingOptionId;
   permissionModeId?: HarnessPermissionModeId;
@@ -230,6 +231,24 @@ export class DraftAgentController<Composer extends object> {
     if (thinkingOptionId) configuration.thinkingOptionId = thinkingOptionId;
     else delete configuration.thinkingOptionId;
     return state;
+  }
+  contextWindowForAgent(composer: Composer, agent: ExternalRendererAgent): number | undefined {
+    return this.#state(composer).configurationByAgent?.[agent]?.contextWindowTokens;
+  }
+  setExternalContextWindow(
+    composer: Composer,
+    agent: ExternalRendererAgent,
+    tokens?: number,
+  ): void {
+    const state = this.#configure(composer, agent, {});
+    const configuration = state.configurationByAgent?.[agent];
+    if (configuration) {
+      if (tokens === undefined) {
+        delete configuration.contextWindowTokens;
+      } else {
+        configuration.contextWindowTokens = tokens;
+      }
+    }
   }
   #configure(
     composer: Composer,

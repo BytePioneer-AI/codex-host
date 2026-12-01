@@ -14,6 +14,7 @@ const modelSelectionSchema = z.object({
   provider: z.string().min(1),
   model: z.string().min(1),
   reasoningEffort: z.string().min(1).optional(),
+  contextWindowTokens: z.number().int().positive().optional(),
 }) as unknown as z.ZodType<ModelSelection>;
 
 const modelSelectionProjectionStateSchema = z.object({
@@ -22,6 +23,12 @@ const modelSelectionProjectionStateSchema = z.object({
 }) as z.ZodType<ModelSelectionProjectionState>;
 
 const modelSelectionProjectionSchema = z.object({
+  contextWindow: z
+    .object({
+      currentValue: z.number().int().positive(),
+      options: z.array(z.object({ value: z.number().int().positive(), label: z.string() })),
+    })
+    .optional(),
   lastUsed: modelSelectionSchema.nullable(),
   next: modelSelectionSchema.nullable(),
 }) as z.ZodType<ModelSelectionProjection>;
@@ -74,7 +81,8 @@ function sameSelection(left: ModelSelection | null, right: ModelSelection | null
       right !== null &&
       left.provider === right.provider &&
       left.model === right.model &&
-      left.reasoningEffort === right.reasoningEffort)
+      left.reasoningEffort === right.reasoningEffort &&
+      left.contextWindowTokens === right.contextWindowTokens)
   );
 }
 

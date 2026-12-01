@@ -205,6 +205,7 @@ export {
   HARNESS_THINKING_OPTION_ID_MAX_LENGTH,
   THREAD_OWNERSHIP_LIST_MAX_LENGTH,
   harnessConfigurationStateSchema,
+  harnessContextWindowSchema,
   harnessInspectParamsSchema,
   harnessInspectionSchema,
   harnessModelCatalogSchema,
@@ -245,6 +246,7 @@ export {
 } from "./harness-models.js";
 export type {
   HarnessConfigurationState,
+  HarnessContextWindow,
   HarnessInspectParams,
   HarnessInspection,
   HarnessModel,

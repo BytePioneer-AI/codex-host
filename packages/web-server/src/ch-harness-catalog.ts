@@ -12,6 +12,7 @@ import {
 import type { ChHostClient } from "./ch-host-client.ts";
 import { groupOf, type Inspection } from "./harnesses.ts";
 export interface ModelSelection {
+  contextWindowTokens?: number;
   provider: string;
   model: string;
   reasoningEffort?: string;
@@ -140,14 +141,17 @@ export class ChHarnessCatalog {
     id: string,
     cwd?: string,
     refresh: boolean | "re-detect" = false,
+    model?: import("@codexhost/shared-contracts").HarnessModelRef,
   ): Promise<HarnessInspection> {
-    const key = JSON.stringify([id, cwd]);
+    const key = JSON.stringify(model ? [id, cwd, model] : [id, cwd]);
     const retryCredentials = refresh === "re-detect";
     if (refresh) {
       const pending = this.pendingRefreshes.get(id);
       if (pending && this.inspections.get(key) === pending.inspection) {
         if (!retryCredentials || pending.retryCredentials) return pending.inspection;
-        return Promise.allSettled([pending.inspection]).then(() => this.inspect(id, cwd, refresh));
+        return Promise.allSettled([pending.inspection]).then(() =>
+          this.inspect(id, cwd, refresh, model),
+        );
       }
       this.invalidate(id);
     }
@@ -155,6 +159,7 @@ export class ChHarnessCatalog {
     if (!inspection) {
       const params = {
         harnessId: id,
+        ...(model ? { model } : {}),
         ...(cwd ? { cwd } : {}),
         ...(refresh ? { refresh: true } : {}),
       };

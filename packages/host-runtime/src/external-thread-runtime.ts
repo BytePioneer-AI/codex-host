@@ -1055,6 +1055,7 @@ export class ExternalThreadRuntime {
       ? {
           model: state.effectiveModel,
           thinkingOptionId: state.effectiveThinkingOptionId,
+          contextWindowTokens: state.contextWindow?.currentValue,
           permissionModeId: state.effectivePermissionModeId,
         }
       : migrated
@@ -1067,6 +1068,7 @@ export class ExternalThreadRuntime {
       selection &&
       (!sameHarnessModelRef(selection.model, saved?.model) ||
         selection.thinkingOptionId !== saved?.thinkingOptionId ||
+        selection.contextWindowTokens !== saved?.contextWindowTokens ||
         selection.permissionModeId !== saved?.permissionModeId);
     if (!migrated && changed && transportModelId !== record.transportModelId) {
       try {
@@ -1102,6 +1104,9 @@ export class ExternalThreadRuntime {
           cwd: thread.record.cwd,
           environment: threadDelegationEnvironment(this.#environment, thread.record.hostThreadId),
           ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
+          ...(restoredSelection?.contextWindowTokens
+            ? { contextWindowTokens: restoredSelection.contextWindowTokens }
+            : {}),
           ...(restoredSelection?.thinkingOptionId
             ? { thinkingOptionId: restoredSelection.thinkingOptionId }
             : {}),
@@ -1116,6 +1121,9 @@ export class ExternalThreadRuntime {
           nativeRef: thread.record.nativeSessionRef as NativeSessionRef,
           knownTurnRefs: thread.record.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
           ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
+          ...(restoredSelection?.contextWindowTokens
+            ? { contextWindowTokens: restoredSelection.contextWindowTokens }
+            : {}),
           ...(restoredSelection?.thinkingOptionId
             ? { thinkingOptionId: restoredSelection.thinkingOptionId }
             : {}),
@@ -1475,6 +1483,9 @@ export class ExternalThreadRuntime {
             cwd: record.cwd,
             environment: threadDelegationEnvironment(this.#environment, record.hostThreadId),
             ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
+            ...(restoredSelection?.contextWindowTokens
+              ? { contextWindowTokens: restoredSelection.contextWindowTokens }
+              : {}),
             ...(restoredSelection?.thinkingOptionId
               ? { thinkingOptionId: restoredSelection.thinkingOptionId }
               : {}),
@@ -1489,6 +1500,9 @@ export class ExternalThreadRuntime {
             nativeRef: record.nativeSessionRef as NativeSessionRef,
             knownTurnRefs: record.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
             ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
+            ...(restoredSelection?.contextWindowTokens
+              ? { contextWindowTokens: restoredSelection.contextWindowTokens }
+              : {}),
             ...(restoredSelection?.thinkingOptionId
               ? { thinkingOptionId: restoredSelection.thinkingOptionId }
               : {}),

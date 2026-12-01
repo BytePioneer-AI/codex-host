@@ -63,6 +63,8 @@ const HEADING_CLASSES = "px-2 pb-1 pt-1.5 text-sm text-token-text-tertiary";
 const MODEL_SCROLLBAR_STYLE_ATTRIBUTE = "data-codexhost-model-picker-scrollbar";
 
 export interface RendererModelControlView {
+  contextWindowSelectionSupported?: boolean;
+  contextWindow?: import("@codexhost/shared-contracts").HarnessContextWindow;
   status: "idle" | "waitingForAdapter" | "loading" | "ready" | "selecting" | "empty" | "error";
   refreshing?: boolean;
   catalog?: HarnessModelCatalog;
@@ -317,6 +319,8 @@ function positionMainMenu(control: RendererModelPickerControl): void {
   control.menu.style.right = "auto";
   control.menu.style.top = "auto";
   control.menu.style.bottom = `${placement.bottom}px`;
+  control.menu.style.maxHeight = `${Math.max(8, window.innerHeight - (placement.bottom ?? 8) - 8)}px`;
+  control.menu.style.overflowY = "auto";
 }
 
 function positionAdvancedMenus(control: RendererModelPickerControl): void {
@@ -419,6 +423,7 @@ export function mountRendererModelPicker(
   onSelectModel: (modelId: string) => void,
   onSelectThinking: (thinkingOptionId: string) => void,
   onRefreshModels?: () => void,
+  onSelectContextWindow?: (tokens: number) => void,
 ): RendererModelPickerControl {
   ensureRendererTriggerChipStyle(document);
   ensureModelOptionStyle(document);
@@ -641,7 +646,10 @@ export function mountRendererModelPicker(
   const open = (): void => {
     if (trigger.disabled || pickerOpen()) return;
     selectionNotice.hide();
-    if (control.thinkingOptions.size === 0) {
+    if (
+      control.thinkingOptions.size === 0 &&
+      !control.menu.querySelector("[data-context-window-tokens]")
+    ) {
       openModelMenu(true);
       return;
     }
@@ -681,6 +689,11 @@ export function mountRendererModelPicker(
       close();
       trigger.focus();
       onSelectThinking(target.dataset.thinkingOptionId);
+    }
+    if (target?.dataset.contextWindowTokens) {
+      close();
+      trigger.focus();
+      onSelectContextWindow?.(Number(target.dataset.contextWindowTokens));
     }
   };
   const onModelMenuClick = (event: MouseEvent): void => {
@@ -830,7 +843,11 @@ export function mountRendererModelPicker(
   return control;
 }
 
-function rebuildOptions(control: RendererModelPickerControl, view: RendererModelControlView): void {
+function rebuildOptions(
+  control: RendererModelPickerControl,
+  view: RendererModelControlView,
+  locale: RendererSettingsLocale,
+): void {
   const presentation = rendererModelPickerPresentation(view);
   const focused = document.activeElement;
   const submenuHadFocus = control.modelMenu.contains(focused);
@@ -865,6 +882,25 @@ function rebuildOptions(control: RendererModelPickerControl, view: RendererModel
   }
 
   const modelText = document.createElement("span");
+  if (view.contextWindow) {
+    control.menu.append(createHeading(locale === "zh-CN" ? "上下文窗口" : "Context window"));
+    for (const option of view.contextWindow.options) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.contextWindowTokens = String(option.value);
+      button.setAttribute("role", "menuitemradio");
+      const selected = view.contextWindow.currentValue === option.value;
+      button.setAttribute("aria-checked", String(selected));
+      button.className = OPTION_CLASSES;
+      const label = document.createElement("span");
+      label.textContent = option.label;
+      label.className = "min-w-0 flex-1 truncate";
+      const check = createCheck();
+      check.style.visibility = selected ? "visible" : "hidden";
+      button.append(label, check);
+      control.menu.append(button);
+    }
+  }
   modelText.textContent = presentation.modelLabel;
   modelText.className = "min-w-0 flex-1 truncate";
   modelText.title = presentation.modelLabel;
@@ -991,6 +1027,8 @@ export function renderRendererModelPicker(
     thinkingOptions: presentation.thinkingOptions,
     showThinkingSection: presentation.showThinkingSection,
     modelLabel: presentation.modelLabel,
+    contextWindow: view.contextWindow,
+    locale,
   });
   // While the popover is open and the picker passes through a transient state
   // (conversation target rebind or catalog reload during turn renders), keep the
@@ -998,7 +1036,7 @@ export function renderRendererModelPicker(
   // force-close it under the pointer. It refreshes once a real catalog returns.
   const keepOpenMenu = popoverOpen(control.menu) && isTransientPickerState(view);
   if (control.root.dataset.catalogSignature !== catalogSignature && !keepOpenMenu) {
-    rebuildOptions(control, view);
+    rebuildOptions(control, view, locale);
     control.root.dataset.catalogSignature = catalogSignature;
   }
 
@@ -1035,6 +1073,11 @@ export function renderRendererModelPicker(
     control.root.prepend(control.fast.button);
   if (shouldCloseRendererModelPicker(view) && !keepOpenMenu) control.close();
   control.modelButton.disabled = pickerDisabled;
+  for (const button of control.menu.querySelectorAll<HTMLButtonElement>(
+    "[data-context-window-tokens]",
+  )) {
+    button.disabled = pickerDisabled;
+  }
   // The search input must not mirror the trigger's disabled state: disabling a
   // focused element blurs it, which would drop the cursor out of the box during
   // transient states (e.g. "selecting"). Filtering is client-side and safe.

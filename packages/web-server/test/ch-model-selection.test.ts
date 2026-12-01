@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
-import { harnessModelSelectionStateSchema } from "@codexhost/shared-contracts";
+import {
+  clientThreadSnapshotSchema,
+  harnessModelSelectionStateSchema,
+} from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
@@ -35,7 +38,12 @@ async function fixture(t: TestContext, native = false) {
     effectiveModel: { id: "native" },
     effectiveThinkingOptionId: "auto",
   });
-  const behavior = { rejectModel: false, rejectThinking: false, modelId: "confirmed-model" };
+  const behavior = {
+    rejectModel: false,
+    rejectThinking: false,
+    modelId: "confirmed-model",
+    context: false,
+  };
   const request = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === "codexhost/thread/model/select") {
@@ -46,6 +54,17 @@ async function fixture(t: TestContext, native = false) {
       configuration = harnessModelSelectionStateSchema.parse({
         ...configuration,
         effectiveModel: { id: behavior.modelId },
+        ...(behavior.context
+          ? {
+              contextWindow: {
+                currentValue: params.contextWindowTokens ?? 300000,
+                options: [
+                  { value: 300000, label: "300K" },
+                  { value: 600000, label: "600K" },
+                ],
+              },
+            }
+          : {}),
       });
       return structuredClone(configuration) as T;
     }
@@ -66,7 +85,10 @@ async function fixture(t: TestContext, native = false) {
   const snapshot = host.snapshot.bind(host);
   host.snapshot = async (...args) => {
     const captured = structuredClone(configuration);
-    return { ...(await snapshot(...args)), configuration: captured };
+    return clientThreadSnapshotSchema.parse({
+      ...(await snapshot(...args)),
+      configuration: captured,
+    });
   };
   const sessions = new ChSessions(
     host,
@@ -97,26 +119,219 @@ async function fixture(t: TestContext, native = false) {
   };
   await streams.endpoints.get("session/control")?.({}, sink);
   t.after(() => sink.end());
-  const select = (reasoningEffort?: string, model = "requested-model") =>
+  const select = (
+    reasoningEffort?: string,
+    model = "requested-model",
+    contextWindowTokens?: number,
+  ) =>
     rpc.dispatch("session/selectModel", {
       args: {
         request: {
           sessionId: source.id,
           provider: native ? "codex" : "fake",
           model,
+          ...(contextWindowTokens ? { contextWindowTokens } : {}),
           ...(reasoningEffort ? { reasoningEffort } : {}),
         },
       },
     });
   const selections = () =>
     frames.filter((frame) => frame.type === "projection" && frame.key === "modelSelection");
-  return { host, sessions, read, select, selections, behavior };
+  return { host, sessions, read, select, selections, behavior, rpc, root };
 }
+
+it("publishes only confirmed context options and retains the confirmed window on rejection", async (t) => {
+  const f = await fixture(t);
+  f.behavior.context = true;
+  assert.ok((await f.select(undefined, "requested-model", 600000)).ok);
+  assert.equal((await f.host.snapshot("source")).configuration.contextWindow?.currentValue, 600000);
+  assert.deepEqual(
+    f.host.requests.find(({ method }) => method === "codexhost/thread/model/select")?.params,
+    {
+      threadId: "source",
+      model: { id: "requested-model" },
+      contextWindowTokens: 600000,
+    },
+  );
+  const expected = {
+    provider: "fake",
+    model: "confirmed-model",
+    reasoningEffort: "auto",
+    contextWindowTokens: 600000,
+  };
+  assert.deepEqual(f.selections().at(-1)?.value, {
+    lastUsed: expected,
+    next: expected,
+    contextWindow: {
+      currentValue: 600000,
+      options: [
+        { value: 300000, label: "300K" },
+        { value: 600000, label: "600K" },
+      ],
+    },
+  });
+  const before = f.selections().length;
+  f.behavior.rejectModel = true;
+  assert.ok(!(await f.select(undefined, "requested-model", 300000)).ok);
+  assert.equal(f.selections().length, before);
+});
 
 function expectedSelection(model: string, reasoningEffort = "auto", provider = "fake") {
   const selection = { provider, model, reasoningEffort };
   return { lastUsed: selection, next: selection };
 }
+
+it("preserves Codex draft permissions and Plan Mode when a Model probe fails", async (t) => {
+  const f = await fixture(t, true);
+  const request = f.host.request.bind(f.host);
+  f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "collaborationMode/list") {
+      return { data: [{ mode: "plan" }, { mode: "default" }] } as T;
+    }
+    if (method === "codexhost/harness/inspect" && params.harnessId === "fake") {
+      if (params.model) {
+        return {
+          status: "unavailable",
+          error: { code: "unavailable", message: "Probe failed", retryable: true },
+        } as T;
+      }
+      return {
+        ...f.host.inspection,
+        capabilities: {
+          ...f.host.inspection.capabilities,
+          configuration: {
+            ...f.host.inspection.capabilities.configuration,
+            selectContextWindow: true,
+          },
+        },
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+  f.sessions.registerCommands(f.rpc);
+  await f.sessions.catalog.inspect("fake", f.root, true);
+  const created = await f.rpc.dispatch("session/create", { args: { request: { cwd: f.root } } });
+  assert.ok(created.ok);
+  const { sessionId } = created.value as { sessionId: string };
+  const command = (line: string) =>
+    f.rpc.dispatch("commands/execute", { args: { agentId: sessionId, line } });
+  assert.ok((await command("/permission :danger-full-access")).ok);
+  assert.ok((await command("/plan on")).ok);
+  const read = () => f.rpc.dispatch("session/projections", { args: { request: { sessionId } } });
+  const before = await read();
+  const failed = await f.rpc.dispatch("session/selectModel", {
+    args: { request: { sessionId, provider: "fake", model: "native" } },
+  });
+  assert.equal(failed.ok, false);
+  assert.deepEqual(await read(), before);
+});
+
+it("loads and caches only the draft's selected Model context, then passes its budget to creation", async (t) => {
+  const f = await fixture(t);
+  const inspected: string[] = [];
+  const request = f.host.request.bind(f.host);
+  f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method !== "codexhost/harness/inspect") {
+      return request<T>(method, params);
+    }
+    const model = (params.model as { id: string } | undefined)?.id;
+    if (model) {
+      inspected.push(model);
+    }
+    return {
+      ...f.host.inspection,
+      catalog: {
+        models: [
+          { ref: { id: "native" }, label: "Native" },
+          { ref: { id: "other" }, label: "Other" },
+        ],
+        defaultModel: { id: "native" },
+        thinkingOptions: [],
+      },
+      capabilities: {
+        ...f.host.inspection.capabilities,
+        configuration: {
+          ...f.host.inspection.capabilities.configuration,
+          selectContextWindow: true,
+        },
+      },
+      ...(model
+        ? {
+            configuration: {
+              effectiveModel: { id: model },
+              effectiveThinkingOptionId: "enabled",
+              contextWindow: {
+                currentValue: 300000,
+                options: (model === "other" ? [300000, 1000000] : [300000, 600000, 1000000]).map(
+                  (value) => ({ value, label: String(value / 1000) + "K" }),
+                ),
+              },
+            },
+          }
+        : {}),
+    } as T;
+  };
+  await f.sessions.catalog.inspect("fake", f.root, true);
+  const created = await f.rpc.dispatch("session/create", { args: { request: { cwd: f.root } } });
+  assert.ok(created.ok);
+  const { sessionId } = created.value as { sessionId: string };
+  const select = (model: string, contextWindowTokens?: number) =>
+    f.rpc.dispatch("session/selectModel", {
+      args: {
+        request: {
+          sessionId,
+          provider: "fake",
+          model,
+          ...(contextWindowTokens ? { contextWindowTokens } : {}),
+        },
+      },
+    });
+  assert.ok((await select("native", 600000)).ok);
+  const projection = await f.rpc.dispatch("session/projections", {
+    args: { request: { sessionId } },
+  });
+  assert.ok(projection.ok);
+  assert.deepEqual(
+    (projection.value as { values: Record<string, unknown> }).values.modelSelection,
+    {
+      lastUsed: null,
+      next: {
+        sessionId,
+        provider: "fake",
+        model: "native",
+        contextWindowTokens: 600000,
+        reasoningEffort: "enabled",
+      },
+      contextWindow: {
+        currentValue: 600000,
+        options: [300000, 600000, 1000000].map((value) => ({
+          value,
+          label: String(value / 1000) + "K",
+        })),
+      },
+    },
+  );
+  assert.ok((await select("other")).ok);
+  assert.ok(!(await select("other", 600000)).ok);
+  assert.deepEqual(inspected, ["native", "other"]);
+  assert.ok((await select("native", 600000)).ok);
+  assert.ok(
+    (
+      await f.rpc.dispatch("session/prompt", {
+        args: {
+          request: {
+            sessionId,
+            content: [{ type: "text", text: "hello" }],
+          },
+        },
+      })
+    ).ok,
+  );
+  const start = f.host.requests.find(({ method }) => method === "thread/start");
+  assert.equal(typeof start?.params.model, "string");
+  const { decodeHarnessPluginRoute } = await import("@codexhost/shared-contracts");
+  assert.equal(decodeHarnessPluginRoute(start!.params.model)?.contextWindowTokens, 600000);
+});
 
 it(
   "publishes confirmed Model and Thinking without history or Harness discovery",

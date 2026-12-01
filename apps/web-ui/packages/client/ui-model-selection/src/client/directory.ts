@@ -21,6 +21,7 @@ import { isModelRoute } from "./fast-model.ts";
 
 /** Directory snapshot both entries render from. */
 export interface ModelDirectoryState {
+  contextWindow?: ModelSelectionProjection["contextWindow"];
   /** Saved selection, retained even when its provider or model leaves the catalog. */
   current: ModelSelection | null;
   /** Saved effort caption retained when the selected model is unavailable. */
@@ -135,6 +136,9 @@ export class ModelDirectory {
       sessionId: this.sessionId,
       provider: selection.provider,
       model: selection.model,
+      ...(selection.contextWindowTokens === undefined
+        ? {}
+        : { contextWindowTokens: selection.contextWindowTokens }),
       ...(selection.reasoningEffort === undefined
         ? {}
         : { reasoningEffort: selection.reasoningEffort }),
@@ -219,6 +223,7 @@ export class ModelDirectory {
         : (reasoning?.efforts.find((level) => level.id === effort)?.name ?? effort);
     if (catalog.status !== "ready" || catalog.value === null || projected === undefined) {
       this.store.set({
+        ...(projected?.contextWindow ? { contextWindow: projected.contextWindow } : {}),
         current: catalog.value === null ? null : this.store.getSnapshot().current,
         ...(retainedEffort === undefined ? {} : { retainedEffort }),
         routable: null,
@@ -249,6 +254,7 @@ export class ModelDirectory {
           group.models.some((model) => isModelRoute(model, selection.model)),
       );
     this.store.set({
+      ...(projected.contextWindow ? { contextWindow: projected.contextWindow } : {}),
       current: selection ?? null,
       ...(retainedEffort === undefined ? {} : { retainedEffort }),
       routable,

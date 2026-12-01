@@ -12,6 +12,7 @@ export const harnessPluginRouteSchema = z
     harnessId: harnessPluginIdSchema,
     model: harnessModelRefSchema.optional(),
     thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+    contextWindowTokens: z.number().int().positive().optional(),
     permissionModeId: harnessPermissionModeIdSchema.optional(),
     /** A draft prewarm create: stays unsubmitted until the user's first Turn.
      * Desktop forwards only the Model of a main-process prewarm to thread/start. */

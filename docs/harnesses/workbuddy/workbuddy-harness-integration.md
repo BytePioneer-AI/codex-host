@@ -76,6 +76,10 @@ WorkBuddy Profile 声明该目录编码；历史读取、跨目录 Fork 的临�
 
 ## 动态产品快照与模型目录
 
+ACP 模型选项的倍率描述显示为 `0.03x` 等后缀，明确为零时显示 `Free`，缺失倍率时不推断免费。同名但 ID 不同的 ACP 模型分别保留。思考强度来自 `models.availableModels` 的 `_meta.effortOptions`，按模型提供选择，并保留 ACP 的 `enabled` 默认选项；没有每模型元数据时沿用原生 `thought_level` 选项。选择通过原生 `set_config_option` 完成并等待确认。仅返回 `configOptions` 的配置响应和通知沿用已有模型元数据，创建、恢复及派生会话读取各自的 ACP 模型清单。
+
+Desktop 与本机 Web 的上下文窗口选项按当前模型加载，不遍历模型目录。新建聊天只在一次性 ACP Session 中切换到选中的模型，按 cwd 和模型缓存其配置；已有会话直接使用模型切换响应及 `config_option_update` 中的 `context_window`。选项名称、可选预算与默认预算均取自 ACP，缺少该配置项时隐藏入口，不以 `maxInputTokens` 或本地产品文件推断档位。草稿选择随模型路由传入新建会话；已有会话通过原生配置请求切换，等待 `currentValue` 确认后更新显示，并保存预算供会话恢复。思考强度切换保留当前预算；更换模型重新读取该模型的预算和档位。Usage 继续以原生 `usage_update.size` 为准。
+
 WorkBuddy App 会把账号、版本和服务可用性共同解析出的产品快照交给其 Hosted CLI。小快照使用 `ACC_PRODUCT_CONFIG_V3`，较大的快照原子写入 WorkBuddy 配置根下的 `cache/acc-product-config-v3.json`，再通过 `ACC_PRODUCT_CONFIG_PATH` 传给子进程。若没有这份上下文，内置 CLI 会回退到随安装包发布的 `product.json`；WorkBuddy AI 5.5.2 内置的默认 `cli` Agent 在该回退配置中只暴露 Fast、Balanced、Primary 和 Deep。
 
 对于自动发现或显式 Desktop 入口配对的内置 CLI，插件会沿用现有的 WorkBuddy 产品快照文件。调用方没有显式设置路径或任一内联产品配置环境变量时，插件检查 WorkBuddy 根目录及其 `cache` 均为非符号链接目录、快照为非符号链接且非空的普通文件，再传递 `ACC_PRODUCT_CONFIG_PATH`。POSIX 平台还校验当前用户所有权、目录不可由其他用户写入、文件不可由组或其他用户读取；Windows 文件隔离依赖原生目录 ACL，插件不以 POSIX mode/uid 判断 ACL。快照缺失或校验失败时保留内置 CLI 的回退配置；显式指定独立 CLI 时不自动推断 WorkBuddy 私有缓存，但会保留调用方显式提供的产品配置环境。
@@ -105,6 +109,7 @@ WorkBuddy 插件复用经过验证的 CodeBuddy ACP Session 语义，但保持�
 | 流式文本、Reasoning 与工具 | 按 ACP 事件投影为公共 Item；工具调用、结果和原生权限请求保持同一调用身份。 |
 | Cancel | 使用原生取消；取消后的连接恢复沿用 ACP Session 的进程重建与状态恢复约束，不能把仅收到取消回执当作新 Turn 已可用。 |
 | Model、Thinking、Permission Mode | macOS 与 Linux 使用 ACP 原生 Model List（Linux 的清单已包含 WorkBuddy `models.json` 中的自定义模型，原生 ID 带 `custom-local:` 前缀）；Windows 将 resolved snapshot 的 CLI Model 目录与 ACP 配置目录合并去重，并允许选择补充项，选择后等待 ACP `currentValue` 确认。Thinking 和 Permission Mode 仍只使用 ACP 原生选项。 |
+| 上下文窗口 | Desktop 与本机 Web 按选中模型的 ACP `context_window` 加载档位、默认值和当前值，支持原生确认后的预算切换及恢复。不预取全部模型，也不读取本地产品缓存补齐档位。 |
 | Question | 使用原生 interruption/question 流程映射到 Host Question；只调用公开会话支持的扩展。 |
 | Usage | 读取原生模型请求用量，上下文窗口沿用 ACP 当前会话预算，不替换为模型最大支持值。确认模型改变时旧上下文失效，累计用量保留；重复确认同一模型不清除其新用量。未实现账号总额度，也不把 credits 推断为美元。 |
 | Native history | 从隔离的 WorkBuddy 原生历史读取当前父链，保留持久化用户消息 ID；缺失、歧义、损坏或不完整状态不会伪装成成功。 |

@@ -185,6 +185,60 @@ function readyExtraModel() {
 }
 
 describe("Renderer combined Model and Thinking picker presentation", () => {
+  it("renders only the current Model's native context choices and submits its budget", () => {
+    const selections: number[] = [];
+    const control = mountRendererModelPicker(
+      "context",
+      () => {},
+      () => {},
+      undefined,
+      (tokens) => {
+        selections.push(tokens);
+      },
+    );
+    try {
+      const view: RendererModelControlView = {
+        status: "ready",
+        catalog: catalog([]),
+        selected: model,
+        contextWindow: {
+          currentValue: 600000,
+          options: [
+            { value: 300000, label: "300K" },
+            { value: 600000, label: "600K" },
+          ],
+        },
+      };
+      renderRendererModelPicker(control, view, true, "workbuddy", "zh-CN");
+      expect(control.menu.textContent).toContain("上下文窗口");
+      const options = [
+        ...control.menu.querySelectorAll<HTMLButtonElement>("[data-context-window-tokens]"),
+      ];
+      expect(
+        options.map((option) => [option.textContent, option.getAttribute("aria-checked")]),
+      ).toEqual([
+        ["300K✓", "false"],
+        ["600K✓", "true"],
+      ]);
+      options[0]?.click();
+      expect(selections).toEqual([300000]);
+      renderRendererModelPicker(control, { ...view, status: "selecting" }, true, "workbuddy");
+      expect(
+        [...control.menu.querySelectorAll<HTMLButtonElement>("[data-context-window-tokens]")].every(
+          (option) => option.disabled,
+        ),
+      ).toBe(true);
+      renderRendererModelPicker(
+        control,
+        { status: "ready", catalog: catalog([]), selected: model },
+        true,
+        "workbuddy",
+      );
+      expect(control.menu.querySelector("[data-context-window-tokens]")).toBeNull();
+    } finally {
+      control.dispose();
+    }
+  });
   it("uses the same label and Thinking options for a Fast selection", () => {
     const fast = harnessModelRefSchema.parse({ id: "priority" });
     const normal = catalog(["off", "high"]);

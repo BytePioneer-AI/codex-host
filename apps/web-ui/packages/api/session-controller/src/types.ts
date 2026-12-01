@@ -108,6 +108,7 @@ export type PromptContentPart =
 
 /** Complete model selection for one Session. */
 export interface ModelSelection {
+  readonly contextWindowTokens?: number;
   readonly provider: string;
   readonly model: string;
   readonly reasoningEffort?: string;
@@ -123,6 +124,10 @@ export interface ModelSelectionProjectionState {
 
 /** Client view of the durable model-selection fold. */
 export interface ModelSelectionProjection {
+  readonly contextWindow?: {
+    readonly currentValue: number;
+    readonly options: readonly { readonly value: number; readonly label: string }[];
+  };
   /** Selection consumed by the latest recorded model request. */
   readonly lastUsed: ModelSelection | null;
   /** Selection the next request should use, falling back to {@link lastUsed}. */

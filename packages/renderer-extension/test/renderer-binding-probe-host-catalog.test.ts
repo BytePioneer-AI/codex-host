@@ -1,4 +1,5 @@
 import {
+  encodeHarnessPluginRoute,
   harnessIdSchema,
   harnessPluginDescriptorSchema,
   harnessModelRefKey,
@@ -391,6 +392,7 @@ describe("Renderer binding native draft routing", () => {
       undefined,
       undefined,
       testState.composer,
+      undefined,
     );
     expect(submissions).toEqual([
       { composerId: selection.composerId, agent: "codex", trigger: "click" },
@@ -452,6 +454,180 @@ describe("Renderer binding Codex Account loading", () => {
 });
 
 describe("Renderer binding Harness directory diagnostics", () => {
+  it.each(["locked", "draft", "foreign-draft", "refreshing-draft", "replaced-draft"] as const)(
+    "preserves WorkBuddy context for a %s Composer",
+    async (phase) => {
+      installFakeBrowser();
+      const isDraft = phase !== "locked";
+      testState.modelTarget = isDraft ? ["default", "draft-a"] : ["conversation", "thread-a"];
+      const model = harnessModelRefSchema.parse({ id: "deepseek" });
+      const other = harnessModelRefSchema.parse({ id: "other" });
+      const contextWindow = {
+        currentValue: 600000,
+        options: [
+          { value: 300000, label: "300K" },
+          { value: 600000, label: "600K" },
+        ],
+      };
+      const changedContextWindow = {
+        currentValue: 300000,
+        options: [{ value: 300000, label: "300K" }],
+      };
+      const inspection = {
+        ...readyInspection(model.id),
+        catalog: {
+          models: [
+            { ref: model, label: "DeepSeek" },
+            { ref: other, label: "Other" },
+          ],
+          defaultModel: model,
+          thinkingOptions: [],
+        },
+        capabilities: {
+          ...readyInspection().capabilities,
+          configuration: {
+            ...readyInspection().capabilities.configuration,
+            selectContextWindow: true,
+          },
+        },
+      };
+      let refreshPending: Promise<void> | undefined;
+      let finishRefresh: (() => void) | undefined;
+      const host = {
+        listHarnessPlugins: async () => ({
+          plugins: [{ id: "workbuddy", name: "WorkBuddy", version: "1" }],
+        }),
+        inspectHarness: vi.fn(
+          async (params: { model?: unknown; cwd?: string; refresh?: boolean }) => {
+            if (params.refresh) {
+              await refreshPending;
+            }
+            return {
+              ...inspection,
+              ...(params.model
+                ? {
+                    configuration: {
+                      contextWindow:
+                        params.cwd === "/repo/workbuddy-b" ? changedContextWindow : contextWindow,
+                    },
+                  }
+                : {}),
+            };
+          },
+        ),
+        inspectThread: async () => ({
+          owner: "external",
+          harnessId: "workbuddy",
+          transportModelId: encodeHarnessPluginRoute({
+            harnessId: harnessIdSchema.parse("workbuddy"),
+            model,
+          }),
+          effectiveModel: model,
+          catalog: inspection.catalog,
+          contextWindow,
+          history: inspection.capabilities.history,
+          locked: true,
+        }),
+        inspectThreadCommands: async () => ({ commands: [] }),
+        inspectThreadUsage: async () => ({ threadId: "thread-a", usage: null }),
+      };
+      const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+      const probe = installRendererBindingProbe({
+        enabledAgents: ["codex", "workbuddy"],
+        defaultAgent: "codex",
+      });
+      probe.setAdapter(
+        { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+        undefined,
+        () => true,
+        { currentHostId: () => "local", clientForHost: () => host } as never,
+      );
+      const latest = () => testState.renderedModelViews.at(-1);
+      if (isDraft) {
+        window.dispatchEvent(
+          new CustomEvent("codexhost:draft-workspace", {
+            detail: { hostId: "local", cwd: "/repo/workbuddy-a", draftId: "draft-a" },
+          }),
+        );
+        await vi.waitFor(() =>
+          expect(
+            testState.getConnectionDiagnostics?.()?.snapshot().hosts[0]?.agents[0]?.availability,
+          ).toBe("ready"),
+        );
+        testState.selectAgent?.("workbuddy");
+      }
+      await vi.waitFor(() => expect(latest()?.status).toBe("ready"));
+      if (isDraft) {
+        if (phase === "replaced-draft") {
+          const source = testState.composer;
+          const replacement = Object.assign(Object.create(Element.prototype) as Element, source);
+          Object.defineProperty(source, "isConnected", { value: false, configurable: true });
+          testState.composer = replacement;
+          testState.notifyMutations?.([
+            {
+              type: "childList",
+              target: document.body,
+              removedNodes: [source],
+              addedNodes: [replacement],
+            } as unknown as MutationRecord,
+          ]);
+          for (const callback of testState.animationFrames.splice(0)) {
+            callback(performance.now());
+          }
+          await vi.waitFor(() => expect(probe.status().mountedComposers).toBe(1));
+        }
+        if (phase === "foreign-draft") {
+          window.dispatchEvent(
+            new CustomEvent("codexhost:draft-workspace", {
+              detail: { hostId: "local", cwd: "/repo/foreign", draftId: "draft-b" },
+            }),
+          );
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        testState.selectModel?.(harnessModelRefKey(other));
+        await vi.waitFor(() =>
+          expect(latest()).toMatchObject({ status: "ready", selected: other }),
+        );
+        expect(
+          host.inspectHarness.mock.calls
+            .filter(([params]) => params.model)
+            .map(([params]) => params),
+        ).toEqual([
+          { harnessId: "workbuddy", model, cwd: "/repo/workbuddy-a" },
+          { harnessId: "workbuddy", model: other, cwd: "/repo/workbuddy-a" },
+        ]);
+        if (phase === "refreshing-draft") {
+          refreshPending = new Promise<void>((resolve) => {
+            finishRefresh = resolve;
+          });
+          testState.refreshModels?.();
+          await vi.waitFor(() =>
+            expect(host.inspectHarness).toHaveBeenCalledWith({
+              harnessId: "workbuddy",
+              refresh: true,
+              credentialAccess: "retry",
+            }),
+          );
+        }
+        window.dispatchEvent(
+          new CustomEvent("codexhost:draft-workspace", {
+            detail: { hostId: "local", cwd: "/repo/workbuddy-b", draftId: "draft-a" },
+          }),
+        );
+        await vi.waitFor(() => {
+          expect(host.inspectHarness).toHaveBeenCalledWith({
+            harnessId: "workbuddy",
+            model: other,
+            cwd: "/repo/workbuddy-b",
+          });
+          expect(latest()?.status).toBe("ready");
+        });
+        finishRefresh?.();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      expect(latest()?.contextWindow).toEqual(isDraft ? changedContextWindow : contextWindow);
+    },
+  );
   it("lets a user select a Harness whose background probe requires authorization", async () => {
     installFakeBrowser();
     testState.modelTarget = ["default"];
@@ -2068,6 +2244,7 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       undefined,
       undefined,
       testState.composer,
+      undefined,
     );
     await vi.waitFor(() =>
       expect(testState.renderedModelViews.at(-1)).toMatchObject({ status: "ready" }),

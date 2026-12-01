@@ -626,6 +626,7 @@ export class ClientChannelHost {
           effectiveModel,
           effectiveThinkingOptionId,
           effectivePermissionModeId,
+          ...(state.contextWindow ? { contextWindow: state.contextWindow } : {}),
         },
         queue: this.#host.queueSnapshot(threadId),
         interactions,

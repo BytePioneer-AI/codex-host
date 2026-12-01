@@ -234,6 +234,7 @@ export const harnessSessionCapabilitiesSchema = z
       .object({
         selectModel: z.boolean(),
         selectThinkingOption: z.boolean(),
+        selectContextWindow: z.literal(true).optional(),
         selectPermissionMode: z.boolean(),
         permissionModeScope: harnessPermissionModeScopeSchema.default("live"),
       })
@@ -264,12 +265,35 @@ export const harnessSessionCapabilitiesSchema = z
 
 export type HarnessSessionCapabilities = z.infer<typeof harnessSessionCapabilitiesSchema>;
 
+export const harnessContextWindowSchema = z
+  .object({
+    currentValue: z.number().int().positive(),
+    options: z
+      .array(
+        z
+          .object({
+            value: z.number().int().positive(),
+            label: nonBlankTextSchema.max(HARNESS_MODEL_LABEL_MAX_LENGTH),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(32),
+  })
+  .strict()
+  .refine((value) => value.options.some((option) => option.value === value.currentValue), {
+    message: "Current context window must be available",
+  });
+
+export type HarnessContextWindow = z.infer<typeof harnessContextWindowSchema>;
+
 export const harnessConfigurationStateSchema = z
   .object({
     effectiveModel: harnessModelRefSchema.optional(),
     resolvedModelLabel: harnessResolvedModelLabelSchema.optional(),
     effectiveThinkingOptionId: harnessThinkingOptionIdSchema.optional(),
     availableThinkingOptions: harnessThinkingOptionsSchema.optional(),
+    contextWindow: harnessContextWindowSchema.optional(),
     effectivePermissionModeId: harnessPermissionModeIdSchema.optional(),
   })
   .strict()
@@ -304,6 +328,7 @@ const readyHarnessInspectionSchema = z
   .object({
     status: z.literal("ready"),
     catalog: harnessModelCatalogSchema,
+    configuration: harnessConfigurationStateSchema.optional(),
     permissionModes: harnessPermissionModeCatalogSchema.optional(),
     capabilities: harnessSessionCapabilitiesSchema,
     webUi: harnessWebUiCapabilitySchema.optional(),
@@ -341,6 +366,8 @@ export const harnessInspectParamsSchema = z
     harnessId: harnessIdSchema,
     cwd: nonBlankTextSchema.max(16_384).optional(),
     refresh: z.boolean().optional(),
+    /** Inspect only this Model's native configuration; no catalog-wide probing. */
+    model: harnessModelRefSchema.optional(),
     /** `availability` asks only whether the Harness can run; see `InspectHarnessInput.purpose`. */
     purpose: z.literal("availability").optional(),
     credentialAccess: z.enum(["allow", "retry"]).optional(),
@@ -365,6 +392,7 @@ export const threadModelSelectParamsSchema = z
   .object({
     threadId: hostThreadIdSchema,
     model: harnessModelRefSchema,
+    contextWindowTokens: z.number().int().positive().optional(),
   })
   .strict();
 
@@ -411,6 +439,7 @@ const externalThreadInspectionSchema = z
     resolvedModelLabel: harnessResolvedModelLabelSchema.optional(),
     effectiveThinkingOptionId: harnessThinkingOptionIdSchema.optional(),
     availableThinkingOptions: harnessThinkingOptionsSchema.optional(),
+    contextWindow: harnessContextWindowSchema.optional(),
     effectivePermissionModeId: harnessPermissionModeIdSchema.optional(),
     /** Live Session catalog when it, not the Adapter inspection, contains `effectiveModel`. */
     catalog: harnessModelCatalogSchema.optional(),

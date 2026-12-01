@@ -219,7 +219,9 @@ export function ModelSelect({
       reasoning === undefined
         ? []
         : [
-            ...(reasoning.defaultEffort === undefined && currentChoice?.group.id !== "codex"
+            ...(reasoning.defaultEffort === undefined &&
+            currentChoice?.group.id !== "codex" &&
+            currentChoice?.group.id !== "workbuddy"
               ? [{ key: "provider-default", effort: undefined, label: t("effort.providerDefault") }]
               : []),
             ...reasoning.efforts.map((effort: ModelReasoningEffort) => {
@@ -549,8 +551,9 @@ export function ModelSelect({
         menuRef.current === submittedMenu &&
         (rootRef.current?.contains(document.activeElement) === true ||
           submittedMenu.contains(document.activeElement))
-      )
+      ) {
         closeAfterSelection();
+      }
       return;
     }
     const { error } = result;
@@ -593,6 +596,9 @@ export function ModelSelect({
     const selection: ModelSelection = {
       provider: state.current.provider,
       model: state.current.model,
+      ...(state.current.contextWindowTokens
+        ? { contextWindowTokens: state.current.contextWindowTokens }
+        : {}),
       ...(effort === undefined ? {} : { reasoningEffort: effort }),
     };
     submit(selection);
@@ -992,6 +998,39 @@ export function ModelSelect({
                 )}
               </div>
               <div className={css.modelCellWrap}>
+                {state.contextWindow && (
+                  <>
+                    <div className={css.panelHeader}>{t("menu.contextWindow")}</div>
+                    {state.contextWindow.options.map((option) => (
+                      <button
+                        ref={itemRef()}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={state.contextWindow?.currentValue === option.value}
+                        className={clsx(
+                          css.option,
+                          state.contextWindow?.currentValue === option.value && css.selected,
+                        )}
+                        key={option.value}
+                        disabled={busy}
+                        onClick={() => {
+                          if (state.current) {
+                            submit({ ...state.current, contextWindowTokens: option.value });
+                          }
+                        }}
+                      >
+                        <span className={css.optionCopy}>
+                          <span className={css.modelName}>{option.label}</span>
+                        </span>
+                        <span className={css.check}>
+                          {state.contextWindow?.currentValue === option.value ? (
+                            <IconCheckOutlineRegular />
+                          ) : null}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                )}
                 <button
                   ref={itemRef()}
                   type="button"

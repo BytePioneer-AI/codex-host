@@ -305,7 +305,10 @@ export class CodeBuddySession implements HarnessSession {
             }
           : {}),
       });
-      this.#apply(configuration(opened.configOptions, this.profile), false);
+      this.#apply(
+        configuration(opened.configOptions, this.profile, record(opened.models).availableModels),
+        false,
+      );
       if (this.input.kind === "create" && this.input.executionPolicy === "unattended-full-access") {
         // Unlike bypassPermissions, the native fullAccess option also covers HIGH/CRITICAL actions.
         await this.#configure("mode", "fullAccess");
@@ -315,6 +318,10 @@ export class CodeBuddySession implements HarnessSession {
         await this.#configure("model", this.input.model?.id ?? text(saved.model));
       if (this.input.thinkingOptionId || text(saved.thinking))
         await this.#configure("thought_level", this.input.thinkingOptionId ?? text(saved.thinking));
+      const contextWindowTokens = this.input.contextWindowTokens ?? saved.contextWindowTokens;
+      if (typeof contextWindowTokens === "number") {
+        await this.#configure("context_window", String(contextWindowTokens));
+      }
       this.#assertClient(generation);
       if (!this.profile.staticCommandCatalog && replay.commands) this.#commands = replay.commands;
       this.initialState = { ...this.#state };
@@ -419,8 +426,9 @@ export class CodeBuddySession implements HarnessSession {
       this.subagents.update(update)
     )
       return;
-    if (update.sessionUpdate === "config_option_update" && this.#config)
-      this.#apply(configuration(update.configOptions, this.profile));
+    if (update.sessionUpdate === "config_option_update" && this.#config) {
+      this.#apply(configuration(update.configOptions, this.profile, this.#config.nativeModels));
+    }
     if (
       update.sessionUpdate === "usage_update" &&
       typeof update.used === "number" &&
@@ -522,6 +530,9 @@ export class CodeBuddySession implements HarnessSession {
             model: config.state.effectiveModel?.id ?? "",
             mode: config.state.effectivePermissionModeId ?? "",
             thinking: config.state.effectiveThinkingOptionId ?? "",
+            ...(config.state.contextWindow
+              ? { contextWindowTokens: config.state.contextWindow.currentValue }
+              : {}),
           },
         },
       });
@@ -834,6 +845,20 @@ export class CodeBuddySession implements HarnessSession {
         )
           return failure("sessionBusy", "Session is executing an operation", this.profile);
       }
+      if (command.type === "model.select" && command.contextWindowTokens !== undefined) {
+        if (this.profile.harnessId !== "workbuddy") {
+          return failure("unsupported", "Context window selection is unavailable", this.profile);
+        }
+        if (this.#state.effectiveModel?.id !== command.model.id) {
+          return failure(
+            "invalidRequest",
+            "Context window belongs to the selected Model",
+            this.profile,
+          );
+        }
+        await this.#configure("context_window", String(command.contextWindowTokens));
+        return { ok: true, value: { completed: true } };
+      }
       await this.#configure(
         command.type === "model.select"
           ? "model"
@@ -997,7 +1022,7 @@ export class CodeBuddySession implements HarnessSession {
       const generation = this.#generation;
       const loaded = await this.#openClient();
       const restored = await restoreConfiguration(
-        configuration(loaded.configOptions, this.profile),
+        configuration(loaded.configOptions, this.profile, record(loaded.models).availableModels),
         this.#state,
         this.profile,
         this.#configurationRequest(),

@@ -715,7 +715,11 @@ export async function deriveCodeBuddySession(
     const opened = await client.open(input.cwd, temporary.nativeSessionId);
     if (opened.sessionId && opened.sessionId !== temporary.nativeSessionId)
       throw new CodeBuddyError("protocolError", "ACP loaded a different temporary Session");
-    const nativeState = configuration(opened.configOptions, profile).state;
+    const nativeState = configuration(
+      opened.configOptions,
+      profile,
+      record(opened.models).availableModels,
+    ).state;
     const available = await bounded(commands, 5_000, "Native command discovery", abort);
     if (!Array.isArray(available) || !available.some((entry) => record(entry).name === "fork"))
       throw new CodeBuddyError("unsupported", "Native Session does not advertise /fork");
@@ -842,8 +846,13 @@ export async function deriveCodeBuddySession(
           (text(saved.mode)
             ? harnessPermissionModeIdSchema.parse(saved.mode)
             : state.effectivePermissionModeId));
+    const contextWindowTokens =
+      (input.kind === "rollbackLastTurn" ? input.contextWindowTokens : undefined) ??
+      state.contextWindow?.currentValue ??
+      (typeof saved.contextWindowTokens === "number" ? saved.contextWindowTokens : undefined);
     const resume: ResumeSessionInput = {
       kind: "resume",
+      ...(contextWindowTokens ? { contextWindowTokens } : {}),
       nativeRef: ref,
       cwd: input.cwd,
       ...(input.environment ? { environment: input.environment } : {}),

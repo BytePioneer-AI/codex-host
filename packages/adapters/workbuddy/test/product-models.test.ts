@@ -77,7 +77,7 @@ describe("WorkBuddy product Model metadata", () => {
 
   it("keeps ACP Models first and adds deduplicated product-file Models for selection", () => {
     const catalog = harnessModelCatalogSchema.parse({
-      models: [{ ref: modelRef("auto"), label: "Auto" }],
+      models: [{ ref: modelRef("auto"), label: "Auto · Free" }],
       defaultModel: modelRef("auto"),
       thinkingOptions: [],
     });
@@ -92,7 +92,7 @@ describe("WorkBuddy product Model metadata", () => {
     expect(merged).toMatchObject({
       defaultModel: modelRef("auto"),
       models: [
-        { ref: modelRef("auto"), label: "Auto" },
+        { ref: modelRef("auto"), label: "Auto · Free" },
         { ref: { id: "glm-5.2" }, label: "GLM-5.2 · 0.79x" },
         { ref: { id: "hy3" }, label: "Hy3 · 0.00x" },
       ],

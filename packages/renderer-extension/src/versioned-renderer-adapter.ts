@@ -695,6 +695,7 @@ export function modelSelectionForAgent(
   model?: HarnessModelRef,
   thinkingOptionId?: HarnessThinkingOptionId,
   permissionModeId?: HarnessPermissionModeId,
+  contextWindowTokens?: number,
 ): ModelPowerSelection | null {
   if (agent === "codex") return officialSelection;
   return {
@@ -703,6 +704,7 @@ export function modelSelectionForAgent(
       ...(model ? { model } : {}),
       ...(thinkingOptionId ? { thinkingOptionId } : {}),
       ...(permissionModeId ? { permissionModeId } : {}),
+      ...(contextWindowTokens ? { contextWindowTokens } : {}),
     }),
     reasoningEffort,
   };
@@ -717,6 +719,7 @@ export function installCurrentRendererAdapter(): {
     thinkingOptionId?: HarnessThinkingOptionId,
     permissionModeId?: HarnessPermissionModeId,
     composer?: Element,
+    contextWindowTokens?: number,
   ): boolean;
   canOpenHandoff(composer: Element): boolean;
   openHandoff(composer: Element, targetHarnessId?: string, anchor?: HTMLElement): boolean;
@@ -967,6 +970,7 @@ export function installCurrentRendererAdapter(): {
     thinkingOptionId?: HarnessThinkingOptionId,
     permissionModeId?: HarnessPermissionModeId,
     composer?: Element,
+    contextWindowTokens?: number,
   ): boolean => {
     if (disposed || (composer && isOrbitComposer(composer))) return false;
     const selection = modelSelectionForAgent(
@@ -976,6 +980,7 @@ export function installCurrentRendererAdapter(): {
       model,
       thinkingOptionId,
       permissionModeId,
+      contextWindowTokens,
     );
     const carrier = selection?.model;
     if (carrier !== null && carrier !== undefined && typeof carrier !== "string") return false;

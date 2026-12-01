@@ -110,7 +110,10 @@ export async function loadWorkBuddyProductModels(
 }
 
 function normalizedLabel(value: string): string {
-  return value.trim().toLocaleLowerCase();
+  return value
+    .replace(/ · (?:Free|\d+(?:\.\d+)?x)$/iu, "")
+    .trim()
+    .toLocaleLowerCase();
 }
 
 /** Native ACP Models stay first; product-file duplicates are removed by ID and display label. */

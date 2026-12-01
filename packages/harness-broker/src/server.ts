@@ -876,9 +876,19 @@ export async function startHarnessBrokerServer(input: {
                   }
                 : command.response,
           });
-        } else if (command.type === "model.select") result = await record.session.execute(command);
-        else if (command.type === "thinking.select") result = await record.session.execute(command);
-        else result = await record.session.execute(command);
+        } else if (command.type === "model.select") {
+          result = await record.session.execute({
+            type: command.type,
+            model: command.model,
+            ...(command.contextWindowTokens !== undefined
+              ? { contextWindowTokens: command.contextWindowTokens }
+              : {}),
+          });
+        } else if (command.type === "thinking.select") {
+          result = await record.session.execute(command);
+        } else {
+          result = await record.session.execute(command);
+        }
         if (
           !result.ok &&
           command.type === "turn.start" &&

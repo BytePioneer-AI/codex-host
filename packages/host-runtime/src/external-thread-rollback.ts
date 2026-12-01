@@ -58,6 +58,7 @@ function sameCurrentConfiguration(
   return (
     sameHarnessModelRef(current.effectiveModel, replacement.effectiveModel) &&
     current.effectiveThinkingOptionId === replacement.effectiveThinkingOptionId &&
+    current.contextWindow?.currentValue === replacement.contextWindow?.currentValue &&
     current.effectivePermissionModeId === replacement.effectivePermissionModeId
   );
 }
@@ -85,6 +86,16 @@ async function restoreCurrentConfiguration(
       thinkingOptionId: configuration.effectiveThinkingOptionId,
     });
     if (!selected.ok) return mapExternalThreadHarnessError(selected.error, "fork");
+  }
+  if (configuration.effectiveModel && configuration.contextWindow) {
+    const selected = await session.execute({
+      type: "model.select",
+      model: configuration.effectiveModel,
+      contextWindowTokens: configuration.contextWindow.currentValue,
+    });
+    if (!selected.ok) {
+      return mapExternalThreadHarnessError(selected.error, "fork");
+    }
   }
   if (
     configuration.effectivePermissionModeId &&
@@ -139,6 +150,9 @@ async function executeCurrentLastTurnRollback(input: {
       environment: threadDelegationEnvironment(input.environment ?? process.env, current.id),
       sourceRef: currentNativeRef as NativeSessionRef,
       ...(configuration.effectiveModel ? { model: configuration.effectiveModel } : {}),
+      ...(configuration.contextWindow
+        ? { contextWindowTokens: configuration.contextWindow.currentValue }
+        : {}),
       ...(configuration.effectiveThinkingOptionId
         ? { thinkingOptionId: configuration.effectiveThinkingOptionId }
         : {}),

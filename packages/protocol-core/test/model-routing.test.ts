@@ -37,6 +37,7 @@ describe("external Harness transport model routing", () => {
       model: harnessModelRefSchema.parse({ id: "opaque-model" }),
       thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
       permissionModeId: harnessPermissionModeIdSchema.parse("ask"),
+      contextWindowTokens: 600000,
     };
     const transportModelId = encodeExternalTransportSelection("sample-agent", configuration);
     expect(

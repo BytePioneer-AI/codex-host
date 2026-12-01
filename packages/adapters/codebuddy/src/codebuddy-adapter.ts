@@ -28,6 +28,7 @@ import {
 import {
   capabilitiesForProfile,
   configuration,
+  selectConfiguration,
   normalizeStoredCodeBuddyModelRef,
 } from "./configuration.js";
 import { deriveCodeBuddySession } from "./derivation.js";
@@ -106,16 +107,22 @@ export class CodeBuddyAdapter implements HarnessAdapter {
 
   inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
     const cwd = input.cwd ?? process.cwd();
+    const key = JSON.stringify([cwd, input.model]);
     if (input.refresh) this.#cache.clear();
-    let inspection = this.#cache.get(cwd);
+    let inspection = this.#cache.get(key);
     if (!inspection) {
-      inspection = this.#inspect(cwd);
-      this.#cache.set(cwd, inspection);
+      inspection = this.#inspect(cwd, input.model);
+      this.#cache.set(key, inspection);
+      void inspection.then((result) => {
+        if (result.status !== "ready" && this.#cache.get(key) === inspection) {
+          this.#cache.delete(key);
+        }
+      });
     }
     return inspection;
   }
 
-  async #inspect(cwd: string): Promise<HarnessInspection> {
+  async #inspect(cwd: string, model?: InspectHarnessInput["model"]): Promise<HarnessInspection> {
     let client: CodeBuddyClient | undefined;
     try {
       if (this.#closed) throw new CodeBuddyError("invalidState", "Adapter is closed");
@@ -136,10 +143,20 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       this.#inspections.add(client);
       await client.initialize();
       const opened = await client.open(cwd);
-      const config = configuration(opened.configOptions, this.#profile);
+      let config = configuration(
+        opened.configOptions,
+        this.#profile,
+        record(opened.models).availableModels,
+      );
+      if (model && this.#profile.harnessId === "workbuddy") {
+        config = await selectConfiguration(config, "model", model.id, this.#profile, (id, value) =>
+          client!.configure(text(opened.sessionId), id, value),
+        );
+      }
       return harnessInspectionSchema.parse({
         status: "ready",
         catalog: config.catalog,
+        ...(model ? { configuration: config.state } : {}),
         permissionModes: config.permissionModes,
         capabilities: capabilitiesForProfile(this.#profile),
       });

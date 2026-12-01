@@ -5,6 +5,7 @@ import type {
   AccountCreditsSnapshot,
   HarnessInstallationState,
   HarnessCommandCatalog,
+  HarnessContextWindow,
   HarnessId,
   HarnessInspection,
   HarnessModelCatalog,
@@ -76,6 +77,7 @@ export interface HarnessError {
 export type HarnessResult<T> = { ok: true; value: T } | { ok: false; error: HarnessError };
 
 export interface InspectHarnessInput {
+  model?: HarnessModelRef;
   cwd?: string;
   refresh?: boolean;
   /**
@@ -92,6 +94,7 @@ export interface InspectHarnessInput {
 export type HarnessExecutionPolicy = "default" | "unattended-full-access";
 
 export interface CreateSessionInput {
+  contextWindowTokens?: number;
   kind: "create";
   cwd: string;
   environment?: Record<string, string | undefined>;
@@ -104,6 +107,7 @@ export interface CreateSessionInput {
 }
 
 export interface ResumeSessionInput {
+  contextWindowTokens?: number;
   /** Persisted configuration hints, not new user commands. The Adapter owns restoration:
    * initialize lazy configuration, restore a saved mode, or retain authoritative native state.
    * Host never replays configuration commands after open; publish the confirmed state.
@@ -128,6 +132,7 @@ export interface ForkSessionInput {
 }
 
 export interface RollbackLastTurnSessionInput {
+  contextWindowTokens?: number;
   /** Current settings required by a derived Session before it can start native work. */
   model?: HarnessModelRef;
   thinkingOptionId?: HarnessThinkingOptionId;
@@ -142,6 +147,7 @@ export type OpenSessionInput =
   CreateSessionInput | ResumeSessionInput | ForkSessionInput | RollbackLastTurnSessionInput;
 
 export interface HarnessSessionState {
+  contextWindow?: HarnessContextWindow;
   nativeRef?: NativeSessionRef;
   effectiveModel?: HarnessModelRef;
   resolvedModelLabel?: string;
@@ -257,6 +263,7 @@ export interface InteractionRespondCommand {
 }
 
 export interface ModelSelectCommand {
+  contextWindowTokens?: number;
   type: "model.select";
   model: HarnessModelRef;
 }

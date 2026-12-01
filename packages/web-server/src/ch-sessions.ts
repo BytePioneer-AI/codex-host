@@ -1233,14 +1233,20 @@ export class ChSessions {
         } else if (!view.ownerSnapshot) {
           view.log.setProjection(WEB_HANDOFF_PROJECTION, null);
         }
+        const contextWindow = "contextWindow" in owner ? owner.contextWindow : undefined;
         const selection = {
           provider: harnessId,
+          ...(contextWindow ? { contextWindowTokens: contextWindow.currentValue } : {}),
           model: owner.effectiveModel ? harnessModelRefKey(owner.effectiveModel) : "harness",
           ...(owner.effectiveThinkingOptionId
             ? { reasoningEffort: owner.effectiveThinkingOptionId }
             : {}),
         };
-        view.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
+        view.log.setProjection("modelSelection", {
+          lastUsed: selection,
+          next: selection,
+          ...(contextWindow ? { contextWindow } : {}),
+        });
       })
       .catch(() => {
         // Controls remain absent on failure; history stays usable and later reads retry.
@@ -1344,15 +1350,32 @@ export class ChSessions {
     // Finish asynchronous reads before constructing a coherent draft snapshot.
     let controls;
     do {
-      const provider = draft.selection.provider;
+      const selection = draft.selection;
+      const provider = selection.provider;
       const [inspection, supportsPlan, name] = await Promise.all([
         includeControls ? this.catalog.inspect(provider, draft.cwd) : undefined,
         includeControls && provider === "codex" ? this.supportsCodexPlanMode() : false,
         this.catalog.name(provider),
       ]);
-      controls = { provider, inspection, supportsPlan, name };
-    } while (controls.provider !== draft.selection.provider);
+      const selectedInspection =
+        includeControls &&
+        inspection?.status === "ready" &&
+        inspection.capabilities.configuration.selectContextWindow
+          ? await this.catalog.inspect(
+              provider,
+              draft.cwd,
+              false,
+              harnessModelRefFromKey(selection.model),
+            )
+          : inspection;
+      controls = { provider, selection, inspection: selectedInspection, supportsPlan, name };
+    } while (controls.selection !== draft.selection);
     const { inspection, supportsPlan, name } = controls;
+    const thinkingOptionId =
+      draft.selection.reasoningEffort ??
+      (inspection?.status === "ready"
+        ? inspection.configuration?.effectiveThinkingOptionId
+        : undefined);
     return {
       sessionId: draft.id,
       cwd: draft.cwd,
@@ -1373,7 +1396,23 @@ export class ChSessions {
                       imageLimits: WEB_IMAGE_LIMITS,
                     }
                   : {}),
-                modelSelection: { lastUsed: null, next: draft.selection },
+                modelSelection: {
+                  lastUsed: null,
+                  next: {
+                    ...draft.selection,
+                    ...(thinkingOptionId ? { reasoningEffort: thinkingOptionId } : {}),
+                  },
+                  ...(inspection?.status === "ready" && inspection.configuration?.contextWindow
+                    ? {
+                        contextWindow: {
+                          ...inspection.configuration.contextWindow,
+                          currentValue:
+                            draft.selection.contextWindowTokens ??
+                            inspection.configuration.contextWindow.currentValue,
+                        },
+                      }
+                    : {}),
+                },
                 codexPlanMode:
                   draft.selection.provider === "codex" && supportsPlan
                     ? draft.codexPlanMode === true
@@ -1565,6 +1604,9 @@ export class ChSessions {
                   model: harnessModelRefFromKey(draft.selection.model),
                   ...(draft.selection.reasoningEffort
                     ? { thinkingOptionId: draft.selection.reasoningEffort }
+                    : {}),
+                  ...(draft.selection.contextWindowTokens
+                    ? { contextWindowTokens: draft.selection.contextWindowTokens }
                     : {}),
                   ...(draft.permissionModeId ? { permissionModeId: draft.permissionModeId } : {}),
                 }),
@@ -2251,6 +2293,7 @@ export class ChSessions {
         if (draft.creating || draft.started)
           throw new RpcError("session/busy", "Draft creation is in progress.");
         const before = draft.selection;
+        let permissionModeId = draft.permissionModeId;
         if (before.provider !== request.provider) {
           const config = await this.preferences
             ?.configuration(request.provider)
@@ -2258,16 +2301,46 @@ export class ChSessions {
           const inspection = await this.catalog.inspect(request.provider, draft.cwd);
           if (draft.creating || draft.started || draft.selection !== before)
             throw new RpcError("session/busy", "Draft selection changed.");
-          const permissionModeId = draftPermissionMode(
+          permissionModeId = draftPermissionMode(
             request.provider,
             inspection,
             config?.permissionModeId,
           );
-          delete draft.codexPlanMode;
-          delete draft.permissionModeId;
-          if (permissionModeId) draft.permissionModeId = permissionModeId;
+        }
+        const inspection = await this.catalog.inspect(request.provider, draft.cwd);
+        if (
+          inspection.status === "ready" &&
+          inspection.capabilities.configuration.selectContextWindow
+        ) {
+          const selected = await this.catalog.inspect(request.provider, draft.cwd, false, model);
+          if (selected.status !== "ready") {
+            throw new RpcError("session/model-unavailable", selected.error.message);
+          }
+          if (
+            request.contextWindowTokens !== undefined &&
+            !selected.configuration?.contextWindow?.options.some(
+              (option) => option.value === request.contextWindowTokens,
+            )
+          ) {
+            throw new RpcError("session/model-unavailable", "Unavailable context window.");
+          }
+        } else if (request.contextWindowTokens !== undefined) {
+          throw new RpcError(
+            "session/model-unavailable",
+            "Context window selection is unavailable.",
+          );
+        }
+        if (draft.creating || draft.started || draft.selection !== before) {
+          throw new RpcError("session/busy", "Draft selection changed.");
         }
         draft.selection = request;
+        if (before.provider !== request.provider) {
+          delete draft.codexPlanMode;
+          delete draft.permissionModeId;
+          if (permissionModeId) {
+            draft.permissionModeId = permissionModeId;
+          }
+        }
         if (before.provider !== request.provider) this.events.emit("commands/change");
         await this.preferences
           ?.remember(request.provider, {
@@ -2307,12 +2380,19 @@ export class ChSessions {
         state.configurationRevision = (state.configurationRevision ?? 0) + 1;
         const selection = {
           provider: owner.harnessId,
+          ...(configuration.contextWindow
+            ? { contextWindowTokens: configuration.contextWindow.currentValue }
+            : {}),
           model: harnessModelRefKey(configuration.effectiveModel),
           ...(configuration.effectiveThinkingOptionId
             ? { reasoningEffort: configuration.effectiveThinkingOptionId }
             : {}),
         };
-        state.view?.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
+        state.view?.log.setProjection("modelSelection", {
+          lastUsed: selection,
+          next: selection,
+          ...(configuration.contextWindow ? { contextWindow: configuration.contextWindow } : {}),
+        });
         return configuration;
       };
       // Unchanged native settings may not emit a confirmation notification.
@@ -2325,6 +2405,9 @@ export class ChSessions {
           : await this.host.request("codexhost/thread/model/select", {
               threadId: id,
               model,
+              ...(request.contextWindowTokens !== undefined
+                ? { contextWindowTokens: request.contextWindowTokens }
+                : {}),
             }),
       );
       if (

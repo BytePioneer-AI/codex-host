@@ -5334,6 +5334,7 @@ export class AppServerHost {
     let inspection: unknown;
     try {
       inspection = await adapter.inspect({
+        ...(params.data.model ? { model: params.data.model } : {}),
         ...(params.data.cwd ? { cwd: params.data.cwd } : {}),
         ...(params.data.refresh !== undefined ? { refresh: params.data.refresh } : {}),
         ...(params.data.purpose ? { purpose: params.data.purpose } : {}),
@@ -5484,6 +5485,9 @@ export class AppServerHost {
           ? {
               availableThinkingOptions: thread.stateObserver.state.availableThinkingOptions,
             }
+          : {}),
+        ...(thread.stateObserver.state.contextWindow
+          ? { contextWindow: thread.stateObserver.state.contextWindow }
           : {}),
         ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
         ...(sessionCatalog ? { catalog: sessionCatalog } : {}),
@@ -6180,6 +6184,13 @@ export class AppServerHost {
       return;
     }
     const thread = resolution.kind === "external" ? resolution.thread : undefined;
+    if (
+      params.data.contextWindowTokens !== undefined &&
+      !thread?.session.capabilities.configuration.selectContextWindow
+    ) {
+      await this.#writer.json(rpcError(request, -32078, "Context window selection is unavailable"));
+      return;
+    }
     if (!thread) {
       await this.#selectOfficialThreadSettings(
         request,
@@ -6199,6 +6210,9 @@ export class AppServerHost {
       const result = await thread.session.execute({
         type: "model.select",
         model: params.data.model,
+        ...(params.data.contextWindowTokens !== undefined
+          ? { contextWindowTokens: params.data.contextWindowTokens }
+          : {}),
       });
       if (!result.ok) {
         await this.#writer.json(rpcError(request, -32078, result.error.message));
@@ -6215,12 +6229,19 @@ export class AppServerHost {
           ...(state.availableThinkingOptions
             ? { availableThinkingOptions: state.availableThinkingOptions }
             : {}),
+          ...(state.contextWindow ? { contextWindow: state.contextWindow } : {}),
           ...(state.effectivePermissionModeId
             ? { effectivePermissionModeId: state.effectivePermissionModeId }
             : {}),
         });
         if (!projected.effectiveModel) {
           throw new Error("Harness Session did not report an effective Model");
+        }
+        if (
+          params.data.contextWindowTokens !== undefined &&
+          projected.contextWindow?.currentValue !== params.data.contextWindowTokens
+        ) {
+          throw new Error("Harness did not confirm the context window");
         }
         // Resume and Fork read the saved selection, so keep it on the confirmed Model
         // and update or clear Thinking so incompatible options are not replayed on Resume.
@@ -6231,6 +6252,11 @@ export class AppServerHost {
             ? { permissionModeId: projected.effectivePermissionModeId }
             : {}),
         };
+        if (projected.contextWindow) {
+          nextSelection.contextWindowTokens = projected.contextWindow.currentValue;
+        } else {
+          delete nextSelection.contextWindowTokens;
+        }
         if (projected.effectiveThinkingOptionId) {
           nextSelection.thinkingOptionId = projected.effectiveThinkingOptionId;
         } else {
@@ -6333,6 +6359,7 @@ export class AppServerHost {
           ...(state.availableThinkingOptions
             ? { availableThinkingOptions: state.availableThinkingOptions }
             : {}),
+          ...(state.contextWindow ? { contextWindow: state.contextWindow } : {}),
           ...(state.effectivePermissionModeId
             ? { effectivePermissionModeId: state.effectivePermissionModeId }
             : {}),
@@ -6451,6 +6478,7 @@ export class AppServerHost {
           ...(state.availableThinkingOptions
             ? { availableThinkingOptions: state.availableThinkingOptions }
             : {}),
+          ...(state.contextWindow ? { contextWindow: state.contextWindow } : {}),
           ...(state.effectivePermissionModeId
             ? { effectivePermissionModeId: state.effectivePermissionModeId }
             : {}),
@@ -6546,6 +6574,11 @@ export class AppServerHost {
         ? { permissionModeId: state.effectivePermissionModeId }
         : {}),
     };
+    if (state.contextWindow) {
+      nextSelection.contextWindowTokens = state.contextWindow.currentValue;
+    } else {
+      delete nextSelection.contextWindowTokens;
+    }
     if (
       !sameHarnessModelRef(effectiveModel, previousSelection?.model) &&
       !state.effectiveThinkingOptionId
@@ -6695,6 +6728,9 @@ export class AppServerHost {
       ),
       ...(requestedModel ? { model: requestedModel } : {}),
       ...(requestedThinkingOptionId ? { thinkingOptionId: requestedThinkingOptionId } : {}),
+      ...(route && route.harnessId !== "codex" && route.contextWindowTokens
+        ? { contextWindowTokens: route.contextWindowTokens }
+        : {}),
       ...(requestedPermissionModeId ? { permissionModeId: requestedPermissionModeId } : {}),
     });
     if (!sessionResult.ok) {

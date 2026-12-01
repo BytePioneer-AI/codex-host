@@ -62,6 +62,7 @@ const harnessByTransportModel = new Map<string, ExternalHarnessId>(
 );
 
 export interface CreateRoute {
+  contextWindowTokens?: number;
   harnessId: RoutedHarnessId;
   routeMode?: "native";
   transportModelId: string;
@@ -83,6 +84,7 @@ export function transportModelIdForHarness(harnessId: ExternalHarnessId): string
 }
 
 export interface ExternalConfigurationSelection {
+  contextWindowTokens?: number;
   model?: HarnessModelRef;
   thinkingOptionId?: HarnessThinkingOptionId;
   permissionModeId?: HarnessPermissionModeId;
@@ -367,11 +369,13 @@ export function encodeExternalTransportSelection(
 }
 
 function pluginConfiguration({
+  contextWindowTokens,
   model,
   thinkingOptionId,
   permissionModeId,
 }: HarnessPluginRoute): ExternalConfigurationSelection {
   return {
+    ...(contextWindowTokens ? { contextWindowTokens } : {}),
     ...(model ? { model } : {}),
     ...(thinkingOptionId ? { thinkingOptionId } : {}),
     ...(permissionModeId ? { permissionModeId } : {}),
@@ -434,6 +438,9 @@ export function decodeCreateRoute(request: JsonRpcRequest): CreateRoute | null {
       transportModelId: prewarm ? encodeHarnessPluginRoute(selection) : request.params.model,
       ...(prewarm ? { prewarm } : {}),
       ...(pluginRoute.model ? { model: pluginRoute.model } : {}),
+      ...(pluginRoute.contextWindowTokens
+        ? { contextWindowTokens: pluginRoute.contextWindowTokens }
+        : {}),
       ...(pluginRoute.thinkingOptionId ? { thinkingOptionId: pluginRoute.thinkingOptionId } : {}),
       ...(pluginRoute.permissionModeId ? { permissionModeId: pluginRoute.permissionModeId } : {}),
     };

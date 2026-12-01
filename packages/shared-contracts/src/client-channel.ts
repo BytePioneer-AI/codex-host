@@ -1,6 +1,10 @@
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
-import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "./harness-models.js";
+import {
+  harnessContextWindowSchema,
+  harnessModelRefSchema,
+  harnessThinkingOptionIdSchema,
+} from "./harness-models.js";
 import { harnessPermissionModeIdSchema } from "./harness-permission-modes.js";
 import {
   HOST_EXTENSION_MANAGEMENT_METHODS,
@@ -440,6 +444,7 @@ export const clientThreadSnapshotSchema = z.object({
     effectiveModel: harnessModelRefSchema.optional(),
     effectiveThinkingOptionId: harnessThinkingOptionIdSchema.optional(),
     effectivePermissionModeId: harnessPermissionModeIdSchema.optional(),
+    contextWindow: harnessContextWindowSchema.optional(),
   }),
   queue: z
     .object({

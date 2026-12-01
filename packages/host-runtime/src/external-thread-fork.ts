@@ -323,6 +323,7 @@ async function forkWithoutHistory(input: {
     state.effectivePermissionModeId ??
     source.requestedPermissionModeId ??
     persisted?.permissionModeId;
+  const contextWindowTokens = state.contextWindow?.currentValue ?? persisted?.contextWindowTokens;
   let opened: Awaited<ReturnType<HarnessAdapter["open"]>>;
   try {
     opened = await adapter.open({
@@ -335,6 +336,7 @@ async function forkWithoutHistory(input: {
       ...(model ? { model } : {}),
       ...(thinkingOptionId ? { thinkingOptionId } : {}),
       ...(permissionModeId ? { permissionModeId } : {}),
+      ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
     });
   } catch {
     await repository.removeProvisional(record.hostThreadId).catch(() => undefined);

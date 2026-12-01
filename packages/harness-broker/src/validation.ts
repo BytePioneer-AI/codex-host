@@ -36,6 +36,7 @@ export const brokerEnvironmentSchema = z
 const createSchema = z
   .object({
     kind: z.literal("create"),
+    contextWindowTokens: z.number().int().positive().optional(),
     cwd: cwdSchema,
     executionPolicy: z.enum(["default", "unattended-full-access"]).optional(),
     environment: brokerEnvironmentSchema.optional(),
@@ -47,6 +48,7 @@ const createSchema = z
 const resumeSchema = z
   .object({
     kind: z.literal("resume"),
+    contextWindowTokens: z.number().int().positive().optional(),
     environment: brokerEnvironmentSchema.optional(),
     permissionModeId: harnessPermissionModeIdSchema.optional(),
     model: harnessModelRefSchema.optional(),
@@ -68,6 +70,7 @@ const forkSchema = z
 const rollbackSchema = z
   .object({
     kind: z.literal("rollbackLastTurn"),
+    contextWindowTokens: z.number().int().positive().optional(),
     environment: brokerEnvironmentSchema.optional(),
     model: harnessModelRefSchema.optional(),
     thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
@@ -88,6 +91,7 @@ export const brokerInspectInputSchema = z
   .object({
     cwd: cwdSchema.optional(),
     refresh: z.boolean().optional(),
+    model: harnessModelRefSchema.optional(),
     purpose: z.literal("availability").optional(),
   })
   .strict();
@@ -170,7 +174,11 @@ const interactionRespondSchema = z
   })
   .strict();
 const modelSelectSchema = z
-  .object({ type: z.literal("model.select"), model: harnessModelRefSchema })
+  .object({
+    type: z.literal("model.select"),
+    model: harnessModelRefSchema,
+    contextWindowTokens: z.number().int().positive().optional(),
+  })
   .strict();
 const thinkingSelectSchema = z
   .object({
@@ -274,6 +282,7 @@ export const harnessSessionStateSchema = z.custom<HarnessSessionState>((value) =
     "resolvedModelLabel",
     "effectiveThinkingOptionId",
     "availableThinkingOptions",
+    "contextWindow",
     "effectivePermissionModeId",
   ]);
   if (Object.keys(record).some((key) => !allowed.has(key))) return false;

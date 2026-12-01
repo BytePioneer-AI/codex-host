@@ -165,6 +165,31 @@ impl Display for TransientAppxStartupError {
 #[cfg(target_os = "windows")]
 impl Error for TransientAppxStartupError {}
 
+#[cfg(target_os = "windows")]
+fn appx_startup_failure_hint() -> String {
+    let diagnostics = startup_record::default_record_path().map_or_else(
+        || r"%USERPROFILE%\.codexhost\diagnostics\launcher-startup-v1.json".to_owned(),
+        |path| path.display().to_string(),
+    );
+    format!(
+        "Codex Desktop packaged (AppX) activation keeps failing after a retry. Try running `codexhost launch --windows-direct` to bypass AppX activation, make sure Codex Desktop is not started with administrator privileges, and inspect {diagnostics} for details."
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn finalize_appx_startup_error(message: &str) -> String {
+    format!("{message}\n{}", appx_startup_failure_hint())
+}
+
+#[cfg(target_os = "windows")]
+fn finalize_startup_error(error: Box<dyn Error>, windows_direct: bool) -> Box<dyn Error> {
+    if !windows_direct && error.downcast_ref::<TransientAppxStartupError>().is_some() {
+        finalize_appx_startup_error(&error.to_string()).into()
+    } else {
+        error
+    }
+}
+
 const USAGE: &str = "usage:
   codexhost
   codexhost --help
@@ -1619,7 +1644,7 @@ fn launch_gui(
                 console::stop_for_launch();
                 return Ok(());
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(finalize_startup_error(error, windows_direct)),
         }
     }
 }
@@ -2362,6 +2387,72 @@ mod tests {
             super::macos_default_node(Some(&missing), missing.clone(), None),
             missing
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn appx_startup_error_message_includes_recovery_hint() {
+        use std::error::Error;
+        let error: Box<dyn Error> = Box::new(super::TransientAppxStartupError("boom".to_owned()));
+        let message = super::finalize_appx_startup_error(&error.to_string());
+        assert!(message.starts_with("boom\n"));
+        assert!(message.contains("--windows-direct"));
+        assert!(message.contains("administrator privileges"));
+        let default_path = super::startup_record::default_record_path();
+        if let Some(path) = default_path {
+            assert!(message.contains(&path.display().to_string()), "{message}");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn appx_startup_error_message_includes_custom_data_directory() {
+        use std::error::Error;
+        const MARKER: &str = "CODEXHOST_TEST_APPX_HINT_DATA_DIR";
+        let data_dir = std::env::temp_dir().join("codexhost-appx-hint-data-dir");
+        if std::env::var_os(MARKER).is_none() {
+            let output = Command::new(std::env::current_exe().expect("test executable"))
+                .args([
+                    "--exact",
+                    "tests::appx_startup_error_message_includes_custom_data_directory",
+                ])
+                .env(MARKER, "1")
+                .env("CODEXHOST_DATA_DIR", &data_dir)
+                .output()
+                .expect("run isolated AppX hint test");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let error: Box<dyn Error> = Box::new(super::TransientAppxStartupError("boom".to_owned()));
+        let message = super::finalize_appx_startup_error(&error.to_string());
+        let expected = data_dir
+            .join("diagnostics")
+            .join("launcher-startup-v1.json");
+        assert!(
+            message.contains(&expected.display().to_string()),
+            "{message}"
+        );
+        assert!(message.contains("--windows-direct"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn non_appx_startup_errors_are_passed_through() {
+        use std::error::Error;
+        let error: Box<dyn Error> = std::io::Error::other("desktop failed").into();
+        let message = error.to_string();
+        let passed = super::finalize_startup_error(error, false);
+        assert_eq!(passed.to_string(), message);
+        assert!(!passed.to_string().contains("--windows-direct"));
+
+        let appx: Box<dyn Error> = Box::new(super::TransientAppxStartupError("boom".to_owned()));
+        let direct = super::finalize_startup_error(appx, true);
+        assert_eq!(direct.to_string(), "boom");
+        assert!(!direct.to_string().contains("--windows-direct"));
     }
 
     #[test]

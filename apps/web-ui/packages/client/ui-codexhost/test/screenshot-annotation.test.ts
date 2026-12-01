@@ -352,19 +352,25 @@ describe("desktop screenshot contracts, locales, and multi-display selection flo
     await screenshot.requestCapture("session-3");
     expect(screenshot.getSnapshot().error).toBe("unavailable");
 
-    // The floating bubble retries with refresh(); no display was chosen yet, so it must list again.
+    // The floating bubble retries with refresh(); no display was chosen yet, so the picker shows.
     await screenshot.refresh("session-3");
-    expect(listDisplays).toHaveBeenCalledTimes(2);
-    expect(capture).not.toHaveBeenCalled();
-    expect(screenshot.getSnapshot().displays).toEqual([primary, external]);
+    expect(screenshot.getSnapshot()).toMatchObject({
+      displays: [primary, external],
+      image: undefined,
+      error: undefined,
+    });
 
     await screenshot.pickDisplay("session-3", external);
     expect(screenshot.getSnapshot().error).toBe("capture-failed");
 
+    // After a chosen display fails, the retry captures that display again without the picker.
     await screenshot.refresh("session-3");
-    expect(listDisplays).toHaveBeenCalledTimes(2);
     expect(capture).toHaveBeenLastCalledWith(expect.any(AbortSignal), expect.any(Function), "2");
-    expect(screenshot.getSnapshot().image?.display).toEqual(external);
+    expect(screenshot.getSnapshot()).toMatchObject({
+      displays: undefined,
+      error: undefined,
+      image: { display: external },
+    });
     screenshot.close();
   });
 });

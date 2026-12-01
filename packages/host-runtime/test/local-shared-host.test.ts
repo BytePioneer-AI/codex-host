@@ -482,24 +482,28 @@ it("projects the shared owner's Turn state without forwarding owner subscription
   }
 });
 
-it.each([0, 1])("shutdown reports %i running tasks before stopping", async (count) => {
+it.each([0, 2])("shutdown reports %i running tasks before stopping", async (count) => {
   const { root, web, adapter, stop } = await setup();
-  if (count === 1) {
+  for (let index = 0; index < count; index += 1) {
     const { thread } = await web.request<{ thread: { id: string } }>("thread/start", {
       model: encodeHarnessPluginRoute({ harnessId: harnessIdSchema.parse("pi") }),
       cwd: root,
     });
     await web.request("turn/start", {
       threadId: thread.id,
-      input: [{ type: "text", text: "running task" }],
+      input: [{ type: "text", text: `running task ${index + 1}` }],
     });
-    await vi.waitFor(() => expect(adapter.sessions).toHaveLength(1));
+  }
+  if (count > 0) {
+    await vi.waitFor(() => expect(adapter.sessions).toHaveLength(count));
   }
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   try {
     expect(await runSharedHostService(["--data", root, "--stop"], {}, import.meta.url)).toBe(0);
     expect(stdout).toHaveBeenCalledWith(
-      `Shared Host stopped; interrupted ${count} running task(s)\n`,
+      count > 0
+        ? `Shared Host stopped; interrupted ${count} running task(s)\n`
+        : "Shared Host stopped\n",
     );
     await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
   } finally {

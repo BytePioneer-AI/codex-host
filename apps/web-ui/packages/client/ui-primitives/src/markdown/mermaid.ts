@@ -1,4 +1,6 @@
 /** Lazy Mermaid rendering; serialize configuration with its asynchronous render. */
+import { expandErRelationshipAliases } from "./er-aliases.ts";
+
 let rendering: Promise<unknown> = Promise.resolve();
 let nextId = 0;
 
@@ -43,7 +45,16 @@ export function renderMermaid(code: string, dark: boolean): Promise<MermaidImage
     container.style.cssText = "position:fixed;left:-100000px;top:0;visibility:hidden";
     document.body.appendChild(container);
     try {
-      const { svg } = await mermaid.render(`mermaid-diagram-${++nextId}`, code, container);
+      let source = code;
+      if (mermaid.detectType(code) === "er") {
+        try {
+          await mermaid.parse(code);
+        } catch (error) {
+          source = expandErRelationshipAliases(code);
+          if (source === code) throw error;
+        }
+      }
+      const { svg } = await mermaid.render(`mermaid-diagram-${++nextId}`, source, container);
       const element = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
       const viewBox = element
         .getAttribute("viewBox")

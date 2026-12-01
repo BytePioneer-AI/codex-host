@@ -74,7 +74,12 @@ describe("macOS Aqua Harness broker", () => {
     const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
     const client = new BrokeredHarnessAdapter({ descriptorPath });
     try {
-      const input = { cwd: root, refresh: true, purpose: "availability" as const };
+      const input = {
+        cwd: root,
+        model: harnessModelRefSchema.parse({ id: "selected-model" }),
+        refresh: true,
+        purpose: "availability" as const,
+      };
       await expect(client.inspect(input)).resolves.toMatchObject({ status: "ready" });
       expect(inspect).toHaveBeenLastCalledWith(input);
       await expect(client.inspect({ cwd: root })).resolves.toMatchObject({ status: "ready" });

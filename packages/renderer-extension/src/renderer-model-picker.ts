@@ -12,6 +12,7 @@ import {
   type RendererModelFastControl,
 } from "./renderer-model-fast-control.js";
 import type {
+  HarnessContextWindow,
   HarnessModelCatalog,
   HarnessModelRef,
   HarnessThinkingOption,
@@ -64,7 +65,7 @@ const MODEL_SCROLLBAR_STYLE_ATTRIBUTE = "data-codexhost-model-picker-scrollbar";
 
 export interface RendererModelControlView {
   contextWindowSelectionSupported?: boolean;
-  contextWindow?: import("@codexhost/shared-contracts").HarnessContextWindow;
+  contextWindow?: HarnessContextWindow;
   status: "idle" | "waitingForAdapter" | "loading" | "ready" | "selecting" | "empty" | "error";
   refreshing?: boolean;
   catalog?: HarnessModelCatalog;

@@ -7,6 +7,7 @@ import { assertCopiedPrefix, deriveCodeBuddySession, retainedRowCount } from "..
 import { codeBuddyNativeHistory, nativeHistoryRows, snapshotFromHistory } from "../src/history.js";
 import { CodeBuddySession } from "../src/session.js";
 import { modelRef } from "../src/configuration.js";
+import { CODEBUDDY_RUNTIME_PROFILE } from "../src/common.js";
 import type { CodeBuddyClientFactory } from "../src/acp-client.js";
 import { configOptions, fixture } from "./fixtures.js";
 
@@ -73,6 +74,7 @@ async function setup(
     sourceRace?: boolean;
     copyFailure?: boolean;
     cleanupFailure?: boolean;
+    contextWindowTokens?: number;
   } = {},
 ) {
   const cwd = await mkdtemp(path.join(os.tmpdir(), "cb-derive-"));
@@ -116,7 +118,24 @@ async function setup(
             options.advertised === false ? [] : [{ name: "fork", description: "Fork" }],
         },
       });
-      return { configOptions: configOptions() };
+      return {
+        configOptions: [
+          ...configOptions(),
+          ...(options.contextWindowTokens
+            ? [
+                {
+                  id: "context_window",
+                  type: "select",
+                  currentValue: String(options.contextWindowTokens),
+                  options: [300000, 600000, 1000000].map((value) => ({
+                    value: String(value),
+                    name: String(value),
+                  })),
+                },
+              ]
+            : []),
+        ],
+      };
     },
     prompt: async (_sessionId, text) => {
       prompt(text);
@@ -337,6 +356,35 @@ describe("native CodeBuddy derivation", () => {
     expect(fixture.removeCopy).toHaveBeenCalledOnce();
     expect(fixture.close).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { saved: 600000, live: undefined, explicit: undefined, expected: 600000 },
+    { saved: 600000, live: 1000000, explicit: undefined, expected: 1000000 },
+    { saved: 600000, live: 1000000, explicit: 300000, expected: 300000 },
+    { saved: undefined, live: undefined, explicit: undefined, expected: 300000 },
+  ])(
+    "preserves context budget precedence $expected with saved=$saved live=$live explicit=$explicit",
+    async ({ saved, live, explicit, expected }) => {
+      const fixture = await setup({ contextWindowTokens: 300000 });
+      const result = await fixture.run({
+        input: {
+          kind: "rollbackLastTurn",
+          cwd: fixture.cwd,
+          sourceRef: {
+            ...ref,
+            harnessId: "workbuddy",
+            locator: { configuration: { contextWindowTokens: saved } },
+          },
+          ...(explicit === undefined ? {} : { contextWindowTokens: explicit }),
+        },
+        profile: { ...CODEBUDDY_RUNTIME_PROFILE, harnessId: "workbuddy" },
+        ...(live === undefined
+          ? {}
+          : { state: { contextWindow: { currentValue: live, options: [] } } }),
+      });
+      expect(result.contextWindowTokens).toBe(expected);
+    },
+  );
 
   it("uses explicit rollback configuration before inherited configuration", async () => {
     const fixture = await setup();

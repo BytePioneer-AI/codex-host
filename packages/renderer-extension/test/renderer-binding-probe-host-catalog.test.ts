@@ -55,6 +55,7 @@ const testState = vi.hoisted(() => ({
   renderedCredits: null as AccountCreditsSnapshot | null,
   selectModel: null as null | ((modelId: string) => void),
   selectThinking: null as null | ((thinkingOptionId: string) => void),
+  selectContextWindow: null as null | ((tokens: number) => void),
   getConnectionDiagnostics: null as null | (() => RendererConnectionDiagnostics | null),
   getSessionImportClient: null as null | ((hostId?: string) => RendererSessionImportClient | null),
   sidebarOptions: null as
@@ -82,6 +83,7 @@ vi.mock("../src/renderer-composer-dom.js", async (importOriginal) => {
       testState.refreshModels = args[11] ?? null;
       testState.selectModel = args[7];
       testState.selectThinking = args[8];
+      testState.selectContextWindow = args[13] ?? null;
       testState.selectPermissionMode = args[9];
       return {
         composer: testState.composer,
@@ -267,6 +269,7 @@ function installFakeBrowser(): void {
   testState.renderedCredits = null;
   testState.selectModel = null;
   testState.selectThinking = null;
+  testState.selectContextWindow = null;
   testState.getConnectionDiagnostics = null;
   testState.getSessionImportClient = null;
   testState.documentListeners.clear();
@@ -454,11 +457,21 @@ describe("Renderer binding Codex Account loading", () => {
 });
 
 describe("Renderer binding Harness directory diagnostics", () => {
-  it.each(["locked", "draft", "foreign-draft", "refreshing-draft", "replaced-draft"] as const)(
+  const workBuddyComposerConfigurationPhases = [
+    "locked",
+    "locked-model-catalog-error",
+    "locked-window-catalog-error",
+    "draft",
+    "foreign-draft",
+    "refreshing-draft",
+    "replaced-draft",
+    "pending-draft-preferences",
+  ] as const;
+  it.each(workBuddyComposerConfigurationPhases)(
     "preserves WorkBuddy context for a %s Composer",
     async (phase) => {
       installFakeBrowser();
-      const isDraft = phase !== "locked";
+      const isDraft = !phase.startsWith("locked");
       testState.modelTarget = isDraft ? ["default", "draft-a"] : ["conversation", "thread-a"];
       const model = harnessModelRefSchema.parse({ id: "deepseek" });
       const other = harnessModelRefSchema.parse({ id: "other" });
@@ -493,6 +506,8 @@ describe("Renderer binding Harness directory diagnostics", () => {
       };
       let refreshPending: Promise<void> | undefined;
       let finishRefresh: (() => void) | undefined;
+      const preferences = Promise.withResolvers<unknown>();
+      let modelSelected = false;
       const host = {
         listHarnessPlugins: async () => ({
           plugins: [{ id: "workbuddy", name: "WorkBuddy", version: "1" }],
@@ -515,26 +530,48 @@ describe("Renderer binding Harness directory diagnostics", () => {
             };
           },
         ),
-        inspectThread: async () => ({
-          owner: "external",
-          harnessId: "workbuddy",
-          transportModelId: encodeHarnessPluginRoute({
-            harnessId: harnessIdSchema.parse("workbuddy"),
-            model,
-          }),
-          effectiveModel: model,
-          catalog: inspection.catalog,
-          contextWindow,
-          history: inspection.capabilities.history,
-          locked: true,
-        }),
+        ...(phase === "pending-draft-preferences"
+          ? {
+              getHarnessPreferences: () => preferences.promise,
+              patchHarnessPreferences: () => preferences.promise,
+            }
+          : {}),
+        selectThreadModel: async ({ model }: { model: typeof other }) => {
+          modelSelected = true;
+          return { effectiveModel: model, contextWindow: changedContextWindow };
+        },
+        inspectThread: async () => {
+          if (modelSelected) {
+            throw new Error("Catalog temporarily unavailable");
+          }
+          return {
+            owner: "external",
+            harnessId: "workbuddy",
+            transportModelId: encodeHarnessPluginRoute({
+              harnessId: harnessIdSchema.parse("workbuddy"),
+              model,
+            }),
+            effectiveModel: model,
+            catalog: inspection.catalog,
+            contextWindow,
+            history: inspection.capabilities.history,
+            locked: true,
+          };
+        },
         inspectThreadCommands: async () => ({ commands: [] }),
         inspectThreadUsage: async () => ({ threadId: "thread-a", usage: null }),
       };
+      const { installRendererHarnessPreferenceSync } =
+        await import("../src/renderer-harness-preferences.js");
+      const preferenceSync =
+        phase === "pending-draft-preferences"
+          ? installRendererHarnessPreferenceSync(window)
+          : undefined;
+      preferenceSync?.connect("local", host as never);
       const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
       const probe = installRendererBindingProbe({
         enabledAgents: ["codex", "workbuddy"],
-        defaultAgent: "codex",
+        defaultAgent: phase === "pending-draft-preferences" ? "workbuddy" : "codex",
       });
       probe.setAdapter(
         { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
@@ -554,9 +591,43 @@ describe("Renderer binding Harness directory diagnostics", () => {
             testState.getConnectionDiagnostics?.()?.snapshot().hosts[0]?.agents[0]?.availability,
           ).toBe("ready"),
         );
-        testState.selectAgent?.("workbuddy");
+        if (phase !== "pending-draft-preferences") {
+          testState.selectAgent?.("workbuddy");
+        }
       }
       await vi.waitFor(() => expect(latest()?.status).toBe("ready"));
+      if (phase === "pending-draft-preferences") {
+        assert(testState.selectContextWindow);
+        testState.selectContextWindow(300000);
+        await vi.waitFor(() => expect(latest()?.contextWindow?.currentValue).toBe(300000));
+        preferences.resolve({
+          scope: "external",
+          revision: 1,
+          values: { favorites: {}, newThread: { lastHarness: "workbuddy", byHarness: {} } },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        for (const callback of testState.animationFrames.splice(0)) {
+          callback(performance.now());
+        }
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        preferenceSync?.dispose();
+        expect(latest()?.contextWindow?.currentValue).toBe(300000);
+        return;
+      }
+      if (phase === "locked-model-catalog-error" || phase === "locked-window-catalog-error") {
+        if (phase === "locked-model-catalog-error") {
+          testState.selectModel?.(harnessModelRefKey(other));
+        } else {
+          assert(testState.selectContextWindow);
+          testState.selectContextWindow(300000);
+        }
+        await vi.waitFor(() => expect(latest()?.status).toBe("error"));
+        expect(latest()).toMatchObject({
+          selected: phase === "locked-model-catalog-error" ? other : model,
+          contextWindow: changedContextWindow,
+        });
+        return;
+      }
       if (isDraft) {
         if (phase === "replaced-draft") {
           const source = testState.composer;

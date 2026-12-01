@@ -55,6 +55,23 @@ it("caches failures until Host invalidation, then rereads all cwd entries only f
   assert.equal(requests().length, 7);
 });
 
+it("retries unavailable model inspections while retaining successful model configurations", async (t) => {
+  const { host, catalog, requests } = fixture();
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  let result: HarnessInspection = failed;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const value = await request<T>(method, params);
+    return method === "codexhost/harness/inspect" ? (result as T) : value;
+  };
+  const model = { id: "deepseek" };
+  assert.equal((await catalog.inspect("fake", "/repo", false, model)).status, "unavailable");
+  result = harnessInspectionSchema.parse(host.inspection);
+  assert.equal((await catalog.inspect("fake", "/repo", false, model)).status, "ready");
+  assert.equal((await catalog.inspect("fake", "/repo", false, model)).status, "ready");
+  assert.equal(requests().length, 2);
+});
+
 it("shares in-flight inspections and retains ready results until invalidated", async (t) => {
   const { host, catalog, invalidate, requests } = fixture();
   t.after(() => catalog.close());

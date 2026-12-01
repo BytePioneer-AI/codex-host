@@ -2418,6 +2418,7 @@ export function installRendererBindingProbe(
           modelControl === requestControl &&
           composerClient(mounted) === client));
     let confirmedCatalog = catalog;
+    let catalogError: Error | undefined;
     mounted.modelView = {
       status: "selecting",
       catalog,
@@ -2504,10 +2505,19 @@ export function installRendererBindingProbe(
           throw new Error("External Harness did not confirm an effective Model");
         }
         effectiveModel = state.effectiveModel;
-        const sessionCatalog = await inspectThreadModelCatalog(client, threadId, agent);
-        if (!isCurrent()) return;
-        mounted.sessionCatalog = sessionCatalog;
-        confirmedCatalog = sessionCatalog ?? catalog;
+        try {
+          const sessionCatalog = await inspectThreadModelCatalog(client, threadId, agent);
+          if (!isCurrent()) {
+            return;
+          }
+          mounted.sessionCatalog = sessionCatalog;
+          confirmedCatalog = sessionCatalog ?? catalog;
+        } catch (error) {
+          if (!isCurrent()) {
+            return;
+          }
+          catalogError = error instanceof Error ? error : new Error(String(error));
+        }
         if (!catalogModelForRef(confirmedCatalog, effectiveModel)) {
           throw new Error("External Harness activated a Model outside the current catalog");
         }
@@ -2562,7 +2572,7 @@ export function installRendererBindingProbe(
         );
       }
       mounted.modelView = {
-        status: "ready",
+        status: catalogError ? "error" : "ready",
         catalog: effectiveCatalog,
         selected: effectiveModel,
         ...(contextWindow ? { contextWindow } : {}),
@@ -2572,6 +2582,13 @@ export function installRendererBindingProbe(
           : {}),
         ...(resolvedModelLabel ? { resolvedModelLabel } : {}),
         thinkingSelectionSupported: supportsThinkingSelection,
+        ...(catalogError
+          ? {
+              error: catalogError.message,
+              selectionRejected: "model" as const,
+              selectionErrorId: ++nextModelSelectionErrorId,
+            }
+          : {}),
       };
     } catch (error) {
       if (!isCurrent()) return;
@@ -3667,6 +3684,7 @@ export function installRendererBindingProbe(
         const mounted = mountedByComposer.get(composer);
         const selected = mounted?.modelView.selected;
         if (mounted && selected) {
+          pendingDefaultPreferences.set(controller.get(mounted.composer).composerId, false);
           void selectExternalModel(mounted, harnessModelRefKey(selected), tokens);
         }
       },

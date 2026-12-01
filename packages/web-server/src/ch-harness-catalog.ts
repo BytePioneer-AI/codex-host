@@ -8,6 +8,7 @@ import {
   type HarnessInspection,
   type HarnessDisplayEntries,
   type HarnessPreferenceSnapshot,
+  type HarnessModelRef,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { groupOf, type Inspection } from "./harnesses.ts";
@@ -141,7 +142,7 @@ export class ChHarnessCatalog {
     id: string,
     cwd?: string,
     refresh: boolean | "re-detect" = false,
-    model?: import("@codexhost/shared-contracts").HarnessModelRef,
+    model?: HarnessModelRef,
   ): Promise<HarnessInspection> {
     const key = JSON.stringify(model ? [id, cwd, model] : [id, cwd]);
     const retryCredentials = refresh === "re-detect";
@@ -181,11 +182,12 @@ export class ChHarnessCatalog {
         .then((value) => {
           const result = harnessInspectionSchema.parse(value);
           if (
-            id === "codex" &&
+            (id === "codex" || model !== undefined) &&
             result.status !== "ready" &&
             this.inspections.get(key) === inspection
-          )
+          ) {
             this.inspections.delete(key);
+          }
           return result;
         })
         .catch((error: unknown) => {

@@ -223,7 +223,6 @@ export class ModelDirectory {
         : (reasoning?.efforts.find((level) => level.id === effort)?.name ?? effort);
     if (catalog.status !== "ready" || catalog.value === null || projected === undefined) {
       this.store.set({
-        ...(projected?.contextWindow ? { contextWindow: projected.contextWindow } : {}),
         current: catalog.value === null ? null : this.store.getSnapshot().current,
         ...(retainedEffort === undefined ? {} : { retainedEffort }),
         routable: null,

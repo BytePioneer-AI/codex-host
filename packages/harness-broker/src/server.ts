@@ -533,6 +533,7 @@ export async function startHarnessBrokerServer(input: {
         const parsed = brokerInspectInputSchema.parse(request.params);
         const inspection = await input.adapter.inspect({
           ...(parsed.cwd ? { cwd: parsed.cwd } : {}),
+          ...(parsed.model ? { model: parsed.model } : {}),
           ...(parsed.refresh !== undefined ? { refresh: parsed.refresh } : {}),
           ...(parsed.purpose !== undefined ? { purpose: parsed.purpose } : {}),
         });

@@ -848,8 +848,9 @@ export async function deriveCodeBuddySession(
             : state.effectivePermissionModeId));
     const contextWindowTokens =
       (input.kind === "rollbackLastTurn" ? input.contextWindowTokens : undefined) ??
-      state.contextWindow?.currentValue ??
-      (typeof saved.contextWindowTokens === "number" ? saved.contextWindowTokens : undefined);
+      options.state?.contextWindow?.currentValue ??
+      (typeof saved.contextWindowTokens === "number" ? saved.contextWindowTokens : undefined) ??
+      state.contextWindow?.currentValue;
     const resume: ResumeSessionInput = {
       kind: "resume",
       ...(contextWindowTokens ? { contextWindowTokens } : {}),

@@ -2,6 +2,7 @@
 use std::env;
 use std::error::Error;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -190,6 +191,8 @@ fn open_web_with(
             &ready.access.login_url,
             connect_devices,
         ))?;
+    } else if cfg!(target_os = "linux") {
+        println!("Use `codexhost web pair` to get a remote URL and access token.");
     }
     Ok(())
 }
@@ -505,6 +508,11 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
         println!("Autostart: {}", crate::autostart::status_line());
         return Ok(());
     }
+    let pairing = action == "web"
+        && arguments
+            .first()
+            .is_some_and(|option| matches!(option.as_str(), "pair" | "--pair"));
+    let arguments = if pairing { &arguments[1..] } else { arguments };
     let mut node = None;
     let mut host = None;
     let mut web = None;
@@ -513,8 +521,27 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let mut background = false;
     let mut connect_devices = false;
     let mut update_recovery = false;
+    let mut pairing_options = Vec::new();
     let mut arguments = arguments.iter();
     while let Some(option) = arguments.next() {
+        if pairing {
+            match option.as_str() {
+                "--json" => {
+                    pairing_options.push(option.clone());
+                    continue;
+                }
+                "--relay" => {
+                    let host = arguments
+                        .next()
+                        .filter(|value| !value.starts_with("--"))
+                        .ok_or("--relay requires a control hostname")?;
+                    pairing_options.extend([option.clone(), host.clone()]);
+                    continue;
+                }
+                "--node" | "--host-runtime" | "--web-runtime" | "--data" => {}
+                _ => return Err(format!("Unknown web pair option: {option}").into()),
+            }
+        }
         if option == "--background" && action == "web" {
             background = true;
             continue;
@@ -567,6 +594,9 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
     if let Some(data) = data {
         options.data = data;
     }
+    if pairing {
+        return pair_web(&options, &pairing_options);
+    }
     if action == "web" {
         crate::autostart::refresh();
         if background {
@@ -583,6 +613,37 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
     } else {
         stop_all(&options)
     }
+}
+
+fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let login_url = {
+        let _guard = host_service::lifecycle_lock(&options.data, "web-service-lifecycle.lock")?;
+        web_service::ensure(options, None)?;
+        web_service::owner(&options.data)?
+            .ok_or("Web exited before its address could be read")?
+            .access
+            .login_url
+    };
+    let mut command = Command::new(&options.node);
+    host_service::clean(&mut command);
+    let mut child = command
+        .arg(node_entrypoint_path(&options.runtime))
+        .arg("--pair")
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let sent = child
+        .stdin
+        .take()
+        .expect("piped Web pairing stdin")
+        .write_all(login_url.as_bytes());
+    if !child.wait()?.success() {
+        return Err("Web pairing failed".into());
+    }
+    sent?;
+    Ok(())
 }
 
 #[cfg(test)]

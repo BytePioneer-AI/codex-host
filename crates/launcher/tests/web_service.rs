@@ -80,6 +80,13 @@ import path from 'node:path';
 const args = process.argv.slice(2);
 const value = key => args[args.indexOf(key) + 1];
 const data = value('--ch-data');
+if (args[0] === '--pair') {
+  if (fs.readFileSync(0, 'utf8') !== 'http://127.0.0.1:4501/?token=fixture-secret') process.exit(2);
+  if (!args.includes('--json') || value('--relay') !== 'relay.example.test') process.exit(3);
+  if (args.some(arg => arg.includes('fixture-secret'))) process.exit(4);
+  console.log(JSON.stringify({url:'https://device.example.test/', token:'fixture-remote'}));
+  process.exit(0);
+}
 const settingsFile = path.join(data, 'web/service.json');
 const settings = fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile)) : {port:4501};
 if (args.includes('--save-service-options')) {
@@ -599,6 +606,39 @@ fn connect_devices_flag_keeps_printed_login_and_ready_record_unchanged() {
         settings
     );
     assert_eq!(fixture.starts(), 1);
+}
+
+#[test]
+fn web_pair_and_alias_reuse_background_services_and_keep_clean_json_output() {
+    let fixture = Fixture::new();
+    for action in ["pair", "--pair"] {
+        let output = fixture
+            .launcher_command(Path::new(env!("CARGO_BIN_EXE_codexhost")))
+            .args(["web", action, "--json", "--relay", "relay.example.test"])
+            .arg("--node")
+            .arg(&fixture.node)
+            .arg("--host-runtime")
+            .arg(fixture.root.join("host-runtime.mjs"))
+            .arg("--web-runtime")
+            .arg(fixture.root.join("web.mjs"))
+            .arg("--data")
+            .arg(&fixture.root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+            serde_json::json!({ "url": "https://device.example.test/", "token": "fixture-remote" })
+        );
+    }
+    let events = fs::read_to_string(fixture.root.join("events")).unwrap();
+    assert_eq!(
+        events.lines().collect::<Vec<_>>(),
+        ["host-start", "web-start"]
+    );
+    assert!(!fixture.root.join("web/service.json").exists());
+    assert!(!fixture.root.join("web-service-failure.txt").exists());
 }
 
 #[test]

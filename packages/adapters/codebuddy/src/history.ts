@@ -513,6 +513,7 @@ function collectNativeHistoryRows(
     const childIndex = chain.length ? rowIndex.get(chain.at(-1)!) : undefined;
     const childSegment = childIndex !== undefined ? ordered[childIndex]?.segment : segment;
     const start = childIndex ?? ordered.length - 1;
+    const segmentOf = new Map(ordered.map((entry) => [entry.id, entry.segment]));
     for (let i = start; i >= 0; i--) {
       const candidate = ordered[i];
       if (!candidate || candidate.segment !== childSegment) break;
@@ -529,12 +530,14 @@ function collectNativeHistoryRows(
         let parentId = text(parentRow.parentId);
         if (!parentId && followCompactionParent && isNativeCompactionSummary(parentRow))
           parentId = text(parentRow.logicalParentId);
-        if (
-          parentId &&
-          ordered.find((entry) => entry.id === parentId)?.segment !== candidate.segment
-        ) {
-          probe = undefined;
-          break;
+        if (parentId) {
+          // A rewind branch legitimately roots at the fork anchor in an earlier segment;
+          // reaching it means the candidate chain is legal, not cross-segment pollution.
+          if (parentId === forkAnchor) break;
+          if (segmentOf.get(parentId) !== candidate.segment) {
+            probe = undefined;
+            break;
+          }
         }
         probe = parentId;
       }
@@ -984,9 +987,19 @@ export function providerUsageRequest(
   }
 }
 
+/** Usage accounting rides the same tolerant display read as `snapshotFromHistory`: opening a
+ *  session or continuing a conversation must not fail because the history has a broken parent
+ *  link. Strict `nativeHistoryRows()` stays for derivation, provenance and rewind validation. */
+function nativeUsageHistoryRows(contents: string) {
+  return collectNativeHistoryRows(contents, {
+    followCompactionParent: true,
+    tolerateMissingParent: true,
+  });
+}
+
 export function historyUsage(contents: string): HostUsage | null {
   const requests = new Map<string, Record<string, unknown>>();
-  for (const row of nativeHistoryRows(contents)) {
+  for (const row of nativeUsageHistoryRows(contents)) {
     const data = record(row.providerData),
       usage = record(data.rawUsage);
     if (Object.keys(usage).length && text(data.messageId))

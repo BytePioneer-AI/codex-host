@@ -240,6 +240,9 @@ export function WebExtensionDetailModal({
   const targetSignature =
     target === null ? "" : `host:${target.item?.id ?? target.catalog?.id ?? ""}`;
   const isInstalledTarget = target?.item !== undefined;
+  const screenshotSources =
+    open && target !== null ? resolveScreenshotSources(target.item, target.catalog) : [];
+  const screenshotSourcesSignature = screenshotSources.map((source) => source.src).join("\0");
 
   useEffect(() => {
     setConfirmingUninstall(false);
@@ -247,9 +250,12 @@ export function WebExtensionDetailModal({
 
   useEffect(() => {
     setActiveScreenshot(null);
-    setFallbackScreenshots(new Set());
     setActiveTab("overview");
   }, [targetSignature, open]);
+
+  useEffect(() => {
+    setFallbackScreenshots(new Set());
+  }, [screenshotSourcesSignature, open]);
 
   if (!open || target === null) return null;
 
@@ -280,7 +286,6 @@ export function WebExtensionDetailModal({
   const formattedStars = formatPositiveExtensionCount(catalogEntry?.stars);
   const formattedDownloads = formatPositiveExtensionCount(catalogEntry?.downloads);
 
-  const screenshotSources = resolveScreenshotSources(item, catalogEntry);
   const screenshots = screenshotSources.map((source, idx) =>
     fallbackScreenshots.has(idx) && source.fallbackSrc ? source.fallbackSrc : source.src,
   );

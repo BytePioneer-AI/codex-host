@@ -1,4 +1,5 @@
-import { lstat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import path from "node:path";
 import {
   DESKTOP_EXTENSION_ASSET_MAX_BYTES,
@@ -51,6 +52,73 @@ const STATS_MAX_BYTES = 256 * 1024;
 const STATS_TIMEOUT_MS = 2_000;
 const STATS_INLINE_GRACE_MS = 600;
 const httpsDownload = (url: URL) => url.protocol === "https:" && !url.username && !url.password;
+
+function isPrivateOrLoopbackIPv4(a: number, b: number): boolean {
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+
+function parseIPv6Groups(host: string): number[] | null {
+  let normalized = host;
+  const lastColon = normalized.lastIndexOf(":");
+  if (lastColon !== -1 && normalized.slice(lastColon + 1).includes(".")) {
+    const ipv4Parts = normalized
+      .slice(lastColon + 1)
+      .split(".")
+      .map(Number);
+    if (ipv4Parts.length !== 4 || ipv4Parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255))
+      return null;
+    const high = ((ipv4Parts[0]! << 8) | ipv4Parts[1]!).toString(16);
+    const low = ((ipv4Parts[2]! << 8) | ipv4Parts[3]!).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${high}:${low}`;
+  }
+  const parts = normalized.split("::");
+  if (parts.length > 2) return null;
+  const parseSide = (side: string) =>
+    side ? side.split(":").map((segment) => Number.parseInt(segment, 16)) : [];
+  const left = parseSide(parts[0]!);
+  const right = parts.length === 2 ? parseSide(parts[1]!) : [];
+  if ([...left, ...right].some((n) => !Number.isInteger(n) || n < 0 || n > 0xffff)) return null;
+  if (parts.length === 1) return left.length === 8 ? left : null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function isPrivateOrLoopbackHostname(rawHostname: string): boolean {
+  const unbracketed =
+    rawHostname.startsWith("[") && rawHostname.endsWith("]")
+      ? rawHostname.slice(1, -1)
+      : rawHostname;
+  const host = unbracketed.toLowerCase().replace(/\.+$/u, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost")) return true;
+  const ipVersion = isIP(host);
+  if (ipVersion === 4) {
+    const octets = host.split(".").map(Number);
+    return octets.length !== 4 || isPrivateOrLoopbackIPv4(octets[0]!, octets[1]!);
+  }
+  if (ipVersion === 6) {
+    const groups = parseIPv6Groups(host);
+    if (!groups) return true;
+    const isZeroPrefix7 = groups.slice(0, 7).every((g) => g === 0);
+    if (isZeroPrefix7 && (groups[7] === 0 || groups[7] === 1)) return true;
+    if ((groups[0]! & 0xfe00) === 0xfc00) return true; // fc00::/7
+    if ((groups[0]! & 0xffc0) === 0xfe80) return true; // fe80::/10
+    if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+      return isPrivateOrLoopbackIPv4(groups[6]! >> 8, groups[6]! & 0xff);
+    }
+  }
+  return false;
+}
+
+const publicHttpsDownload = (url: URL) =>
+  httpsDownload(url) && !isPrivateOrLoopbackHostname(url.hostname);
 const githubDownload = (url: URL) =>
   httpsDownload(url) &&
   [
@@ -152,6 +220,9 @@ function createCatalogImageCache({
     if (!httpsDownload(targetUrl)) {
       throw new ExtensionDownloadError(`Catalog ${label} must use HTTPS`);
     }
+    if (isPrivateOrLoopbackHostname(targetUrl.hostname)) {
+      throw new ExtensionDownloadError("Unsafe download URL");
+    }
     const hash = sha256(Buffer.from(targetUrl.href, "utf8"));
     const memoryHit = memoryCache.get(hash);
     if (memoryHit) {
@@ -159,11 +230,14 @@ function createCatalogImageCache({
     }
 
     const diskFile = path.join(dataDir, "cache", cacheSubdir, `${hash}.img`);
-    const diskBytes = await readFile(diskFile).catch(() => undefined);
-    if (diskBytes && diskBytes.length <= maxBytes) {
-      const mimeType = detectRasterMimeType(diskBytes);
-      if (mimeType) {
-        return remember(hash, { mimeType, bytes: diskBytes });
+    const diskInfo = await stat(diskFile).catch(() => undefined);
+    if (diskInfo?.isFile() && diskInfo.size > 0 && diskInfo.size <= maxBytes) {
+      const diskBytes = await readFile(diskFile).catch(() => undefined);
+      if (diskBytes && diskBytes.length <= maxBytes) {
+        const mimeType = detectRasterMimeType(diskBytes);
+        if (mimeType) {
+          return remember(hash, { mimeType, bytes: diskBytes });
+        }
       }
     }
 
@@ -181,7 +255,7 @@ function createCatalogImageCache({
             maxBytes,
             { accept: "image/webp,image/png,image/jpeg,*/*;q=0.5" },
             {
-              allowUrl: httpsDownload,
+              allowUrl: publicHttpsDownload,
               allowContentType,
               timeoutMs,
               retries,

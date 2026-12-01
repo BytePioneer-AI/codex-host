@@ -490,6 +490,9 @@ export function createDesktopExtensionDetailModal(options: {
         catalogScreenshotLoader.getCached(catalogEntry, shot.index),
       );
       if (cachedUrls.every((url): url is string => typeof url === "string")) {
+        screenshotsLoadToken += 1;
+        fetchedScreenshotsKey = "";
+        fetchedLocalScreenshots = [];
         renderScreenshotList(extensionId, cachedUrls, displayName);
         return;
       }
@@ -521,6 +524,12 @@ export function createDesktopExtensionDetailModal(options: {
         });
       }
       return;
+    }
+
+    if (!fetchKey || !assetClient || fetchedScreenshotsKey !== fetchKey) {
+      screenshotsLoadToken += 1;
+      fetchedScreenshotsKey = "";
+      fetchedLocalScreenshots = [];
     }
 
     renderScreenshotList(extensionId, safeScreenshotUrls(installed, catalogEntry), displayName);

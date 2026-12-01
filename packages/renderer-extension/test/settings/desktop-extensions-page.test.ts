@@ -1472,4 +1472,90 @@ describe("Unified Host extensions settings page", () => {
     expect(thumbSrcs(legacyDialog)).toEqual(entry.screenshots);
     legacy.dispose();
   });
+
+  it("invalidates in-flight catalogScreenshot requests when a catalog refresh removes screenshots", async () => {
+    let resolveScreenshot!: (value: { mimeType: "image/png"; base64: string }) => void;
+    const readHostExtensionCatalogScreenshot = vi.fn(
+      () =>
+        new Promise<{ mimeType: "image/png"; base64: string }>((resolve) => {
+          resolveScreenshot = resolve;
+        }),
+    );
+    const withShot = makeCatalogEntry({
+      id: "stale-shot-ext",
+      featured: true,
+      featuredOrder: 1,
+      screenshots: ["https://github.com/codexhost/ext/releases/download/v1.0.0/shot-0.png"],
+    });
+    const withoutShot = makeCatalogEntry({
+      id: "stale-shot-ext",
+      featured: true,
+      featuredOrder: 1,
+      screenshots: undefined,
+    });
+    let catalogCall = 0;
+    const listHostExtensionCatalog = vi.fn(async () => {
+      catalogCall += 1;
+      return sampleCatalog([catalogCall === 1 ? withShot : withoutShot]);
+    });
+
+    const mounted = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => ({
+        revision: 1,
+        configuration: { revision: 1, enabled: [] },
+        diagnostics: [],
+        extensions: [],
+      })),
+      listHostExtensionCatalog,
+      readHostExtensionCatalogScreenshot,
+    }));
+
+    await vi.waitFor(() =>
+      expect(
+        descendants(mounted.content).some((el) => el.dataset.extensionId === "stale-shot-ext"),
+      ).toBe(true),
+    );
+
+    const card = must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "article" && el.dataset.extensionId === "stale-shot-ext",
+      ),
+    );
+    card.dispatch("click");
+    await vi.waitFor(() => expect(readHostExtensionCatalogScreenshot).toHaveBeenCalledTimes(1));
+
+    // Trigger a catalog refresh while the modal stays open and screenshots are removed.
+    const moreButton = must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "button" && el.dataset.action === "more-menu",
+      ),
+    );
+    const moreMenu = must(
+      descendants(mounted.content).find(
+        (el) => el.getAttribute("role") === "menu" && el.dataset.menu === "more",
+      ),
+    );
+    moreButton.dispatch("click");
+    must(descendants(moreMenu).find((el) => el.dataset.action === "refresh")).dispatch("click");
+    await vi.waitFor(() => expect(listHostExtensionCatalog).toHaveBeenCalledTimes(2));
+
+    // Resolving the stale in-flight screenshot RPC must not repopulate the cleared gallery.
+    resolveScreenshot({
+      mimeType: "image/png",
+      base64: Buffer.from("stale-shot").toString("base64"),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const dialog = must(descendants(mounted.content).find((el) => el.tagName === "dialog"));
+    const screenshotsSection = must(
+      descendants(dialog).find(
+        (el) => el.className === "settings-extensions-detail-modal__screenshots",
+      ),
+    );
+    expect(screenshotsSection.hidden).toBe(true);
+    expect(
+      descendants(screenshotsSection).filter((el) => el.dataset.screenshotIndex !== undefined),
+    ).toEqual([]);
+    mounted.dispose();
+  });
 });

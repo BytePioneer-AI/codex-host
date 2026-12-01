@@ -708,12 +708,22 @@ export function projectReplayedEventsToTurns(params: {
     active = { turnId, turn, tracker };
     return active;
   };
+  const observeTurnTime = (turn: HostTurnSnapshot, event: NativeReplayEvent) => {
+    const ts =
+      event.timestampMs ?? (event.type === "history.autonomous" ? event.createdAtMs : undefined);
+    if (ts === undefined || !Number.isFinite(ts) || ts < 0) return;
+    const ms = Math.floor(ts);
+    turn.startedAtMs ??= ms;
+    turn.completedAtMs = Math.max(turn.startedAtMs, ms);
+  };
   for (const event of params.events) {
     if (event.type === "history.autonomous") {
-      begin(undefined, event.stepIndex);
+      const started = begin(undefined, event.stepIndex);
+      observeTurnTime(started.turn, event);
       userRun = false;
     } else if (event.type === "user.text") {
       const { turn } = !active || !userRun ? begin(event.nativeTurnIndex) : active;
+      observeTurnTime(turn, event);
       if (event.nativeTurnIndex !== undefined && event.nativeTurnIndex !== nativeTurnIndex) {
         // Consecutive unanswered inputs form one Turn at the last native boundary.
         nativeTurnIndex = event.nativeTurnIndex;
@@ -728,6 +738,7 @@ export function projectReplayedEventsToTurns(params: {
       textItem = undefined;
     } else if (event.type === "agent.text" || event.type === "agent.thought") {
       const { turn, turnId } = active ?? begin();
+      observeTurnTime(turn, event);
       userRun = false;
       const type = event.type === "agent.text" ? "agentMessage" : "reasoning";
       if (textItem?.item.type === type) textItem.item.text += event.text;
@@ -743,11 +754,13 @@ export function projectReplayedEventsToTurns(params: {
         turn.items.push(textItem);
       }
     } else if (event.type === "tool.call" || event.type === "tool.update") {
-      const { tracker } = active ?? begin();
+      const current = active ?? begin();
+      observeTurnTime(current.turn, event);
       userRun = false;
-      tracker.handleToolEvent(event);
+      current.tracker.handleToolEvent(event);
     } else if (event.type === "history.compaction") {
       const { turn } = active ?? begin();
+      observeTurnTime(turn, event);
       userRun = false;
       textItem = undefined;
       turn.items.push({

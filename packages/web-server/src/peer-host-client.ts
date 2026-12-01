@@ -20,7 +20,7 @@ import {
   resolvePeerProxyUrl,
   type PeerOutboundFetchInit,
 } from "./peer-outbound-proxy.ts";
-import { peerRequestError, readPeerJson } from "./peer-request-error.ts";
+import { peerRequestError, peerRequestFailureMessage, readPeerJson } from "./peer-request-error.ts";
 import { RpcError } from "./transport.ts";
 
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
@@ -586,7 +586,7 @@ export class PeerHostClient {
       const message =
         this.state === "auth-error"
           ? "Remote peer rejected the access token"
-          : "Remote peer manifest unavailable";
+          : peerRequestFailureMessage(e, "Remote peer manifest unavailable");
       this.lastError = message;
       this.setStreamOffline();
       this.initialConnection.resolve(undefined);

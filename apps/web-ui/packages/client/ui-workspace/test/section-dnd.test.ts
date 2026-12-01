@@ -500,13 +500,17 @@ describe("localReorderGapTarget", () => {
         branch(null, false, 202, 234),
       ],
     } as unknown as HTMLElement;
-    const gap = (clientY: number, pinned = false, target: EventTarget = container) =>
-      localReorderGapTarget({ target, currentTarget: container, clientY }, pinned);
+    const gap = (
+      clientY: number,
+      pinned: boolean | null = false,
+      target: EventTarget = container,
+    ) => localReorderGapTarget({ target, currentTarget: container, clientY }, pinned);
     assert.deepEqual(gap(133), { id: "a", half: "after" });
     assert.deepEqual(gap(167), { id: "b", half: "after" });
     assert.equal(gap(167, false, new EventTarget()), null);
     assert.equal(gap(96), null);
     assert.equal(gap(96, true), null);
+    assert.deepEqual(gap(96, null), { id: "pinned", half: "after" });
     assert.equal(gap(201), null);
     assert.equal(gap(50), null);
   });

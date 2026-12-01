@@ -46,6 +46,13 @@ it("retains pinned, provisional and active conversations outside the ordinary qu
   const shortProject = sidebarWindow([pinned, running, ...rows().slice(0, 2)], 5);
   assert.equal(shortProject.ordinaryCount, 2);
   assert.equal(shortProject.rows.length, 4);
+
+  const withoutKeepPinned = sidebarWindow(source, 5, undefined, undefined, { keepPinned: false });
+  assert.deepEqual(
+    withoutKeepPinned.rows.map((row) => row.id),
+    ["0", "1", "2", "3", "4", "11", "12", "13"],
+  );
+  assert.equal(withoutKeepPinned.hiddenCount, 32);
 });
 
 it("extends a presentation window by ten without mutating the catalog order", () => {

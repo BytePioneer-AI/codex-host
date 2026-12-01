@@ -194,20 +194,22 @@ export function resolveMoveSectionDialogState(
   return { effectiveTarget, targetDeleted, canSubmit };
 }
 
-/** Return the row immediately above the pointer's gap, within the same pinned block. */
+/** Return the row immediately above the pointer's gap, optionally restricted to one pinned block. */
 export function localReorderGapTarget(
   event: { target: EventTarget | null; currentTarget: HTMLElement; clientY: number },
-  pinned: boolean,
+  pinned: boolean | null,
 ): { id: SessionId; half: "after" } | null {
   if (event.target !== event.currentTarget) return null;
-  const expected = String(pinned);
+  const expected = pinned === null ? null : String(pinned);
   let previousId: string | null = null;
   let previousBottom = 0;
   for (const branch of event.currentTarget.children) {
     const id = branch.getAttribute("data-thread-branch");
     if (
       id === null ||
-      branch.querySelector("[data-thread-pinned]")?.getAttribute("data-thread-pinned") !== expected
+      (expected !== null &&
+        branch.querySelector("[data-thread-pinned]")?.getAttribute("data-thread-pinned") !==
+          expected)
     ) {
       previousId = null;
       continue;

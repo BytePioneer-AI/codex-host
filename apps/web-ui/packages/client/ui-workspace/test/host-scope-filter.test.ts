@@ -865,8 +865,8 @@ describe("host scope filter with delegation thread trees", () => {
       archivedFilter: "default",
     };
 
-    // 1. All-hosts view keeps project-owned and ungrouped sessions in Recents (even when projects are collapsed),
-    //    excluding blank drafts, subagents, and pinned sessions.
+    // 1. All-hosts view keeps project-owned, pinned, and ungrouped sessions in Recents in
+    //    chronological order (even when projects are collapsed), excluding blank drafts and subagents.
     const allGroups = deriveGroups(list, workspaces, pinnedRowState, new Map(), {
       expandedGroups: [UNGROUPED_KEY],
       excludePinned: true,
@@ -874,8 +874,11 @@ describe("host scope filter with delegation thread trees", () => {
     const allRecents = allGroups.find((g) => g.key === UNGROUPED_KEY);
     assert.ok(allRecents);
     assert.deepEqual(
-      sidebarWindow(allRecents.sessions, 10).rows.map((s) => s.id),
+      sidebarWindow(allRecents.sessions, 10, undefined, undefined, { keepPinned: false }).rows.map(
+        (s) => s.id,
+      ),
       [
+        "local-pinned",
         "jp-proj-1",
         "peer-proj-1",
         "local-proj-1",

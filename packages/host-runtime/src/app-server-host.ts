@@ -223,6 +223,7 @@ import {
   type ExternalThreadColdRead,
   type ExternalThreadLocation,
   type ExternalThreadResolution,
+  type LocateExternalThreadOptions,
 } from "./external-thread-runtime.js";
 import { ExternalSessionReleaseError } from "./external-thread-lifecycle.js";
 import {
@@ -6705,7 +6706,7 @@ export class AppServerHost {
 
   async #locateExternalThread(
     threadId: string,
-    options?: { allowUnavailableForArchive?: boolean },
+    options?: LocateExternalThreadOptions,
   ): Promise<ExternalThreadLocation> {
     const location = await this.#externalRuntime.locate(threadId, options);
     if (location.kind === "external") this.#client.noteExternalThread(threadId);

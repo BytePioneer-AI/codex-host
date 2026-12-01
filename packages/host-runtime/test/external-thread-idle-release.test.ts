@@ -354,7 +354,7 @@ describe("external Thread idle release", () => {
         kind: "error",
         error: { code: -32075 },
       });
-      expect(await f.runtime.locate(f.id, { allowUnavailableForArchive: true })).toMatchObject({
+      expect(await f.runtime.locate(f.id, { allowIdleReleaseFailure: true })).toMatchObject({
         kind: "external",
         thread: f.thread,
       });

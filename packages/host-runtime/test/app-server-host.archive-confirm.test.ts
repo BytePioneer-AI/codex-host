@@ -36,7 +36,6 @@ it("routes public client and Desktop/CDP confirmation through the same native-on
     limit: 100,
     cursor: null,
     modelProviders: [],
-    includedThreadIds: ["native"],
   });
   writeRequest(fixture.desktopInput, {
     id: 900,

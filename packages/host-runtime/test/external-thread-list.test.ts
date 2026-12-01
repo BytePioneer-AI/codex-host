@@ -183,6 +183,13 @@ describe("External Thread metadata catalog", () => {
     expect(
       listExternalThreadMetadata({ records, query: query(), runtimeFor: () => null }).data,
     ).toEqual([]);
+    expect(
+      listExternalThreadMetadata({
+        records,
+        query: query({ archived: true }),
+        runtimeFor: () => null,
+      }).data.map(({ thread }) => thread.id),
+    ).toEqual(["archived"]);
   });
 
   it("uses current runtime state without reading a Snapshot", () => {

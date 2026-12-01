@@ -96,10 +96,12 @@ function includesExternalRecord(
 ): boolean {
   const hasPendingInjection =
     record.state === "creating" && (record.pendingInjectedText?.length ?? 0) > 0;
+  const isArchivedProvisional = record.state === "creating" && record.archived && query.archived;
   if (
     (record.state !== "ready" || !record.nativeSessionRef) &&
     !hasSubmittedTurn &&
-    !hasPendingInjection
+    !hasPendingInjection &&
+    !isArchivedProvisional
   )
     return false;
   // Rollback retains old records for historical links, but only rebound children

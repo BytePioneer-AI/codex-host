@@ -742,6 +742,21 @@ describe("External Thread metadata updates", () => {
     await expect(
       fixture.collector.waitFor((message) => requestId(message, 23)),
     ).resolves.toMatchObject({ error: { code: -32079 } });
+
+    // Archived provisional record stays visible in archived listings and can be deleted cleanly.
+    writeRequest(fixture.desktopInput, {
+      id: 24,
+      method: "thread/list",
+      params: { archived: true },
+    });
+    const archivedList = await fixture.collector.waitFor((message) => requestId(message, 24));
+    expect((archivedList.result as JsonObject).data).toContainEqual(
+      expect.objectContaining({ id: unloadedId }),
+    );
+    await expect(
+      fixture.host.handleClientRequest("thread/delete", { threadId: unloadedId }),
+    ).resolves.toEqual({ result: {} });
+    await expect(fixture.mappingStore.getThread(unloadedId)).resolves.toBeNull();
     await stopFixture(fixture);
   });
 

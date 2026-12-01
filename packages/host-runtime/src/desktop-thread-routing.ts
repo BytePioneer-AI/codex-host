@@ -40,6 +40,7 @@ import type {
   ExternalThreadColdRead,
   ExternalThreadLocation,
   ExternalThreadResolution,
+  LocateExternalThreadOptions,
 } from "./external-thread-runtime.js";
 import {
   classifyCreateRequestRoute,
@@ -91,7 +92,7 @@ export interface DesktopThreadRoutingHost {
   >;
   locateExternalThread(
     threadId: string,
-    options?: { allowUnavailableForArchive?: boolean },
+    options?: LocateExternalThreadOptions,
   ): Promise<ExternalThreadLocation>;
   resolveExternalThread(threadId: string): Promise<ExternalThreadResolution>;
   readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead>;
@@ -402,7 +403,7 @@ export class DesktopThreadRouting {
           ? await this.#host.locateExternalThread(
               threadId,
               request.method === "thread/archive"
-                ? { allowUnavailableForArchive: true }
+                ? { allowIdleReleaseFailure: true, allowUnavailableProvisional: true }
                 : undefined,
             )
           : ({ kind: "official" } as const);
@@ -731,7 +732,12 @@ export class DesktopThreadRouting {
       const params = routingParams(request);
       const location =
         typeof params.threadId === "string"
-          ? await this.#host.locateExternalThread(params.threadId)
+          ? await this.#host.locateExternalThread(
+              params.threadId,
+              request.method === "thread/delete"
+                ? { allowUnavailableProvisional: true }
+                : undefined,
+            )
           : ({ kind: "official" } as const);
       if (await this.#host.writeResolutionError(request, location)) return true;
       if (location.kind === "external") {

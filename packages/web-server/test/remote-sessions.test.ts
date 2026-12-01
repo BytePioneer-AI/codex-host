@@ -376,6 +376,145 @@ it("archives a remote session without requiring a pre-archive history read", asy
   assert.equal(archived.has("remote-control:a"), true);
 });
 
+it("refreshes reconnected host epoch, preserves missing-entry archives, and guards out-of-order tree archive races", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "remote-archive-edges-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const workspaces = new Workspaces(new DataDir(directory), directory);
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  workspaces.register(rpc, streams);
+
+  let hostEpoch = "epoch-1";
+  const observedArchives: Array<{ threadId: string; epoch: string; archived: boolean }> = [];
+  const childArchiveGate = Promise.withResolvers<undefined>();
+  const childArchiveStarted = Promise.withResolvers<undefined>();
+  t.after(() => childArchiveGate.resolve(undefined));
+  const peerHostId = "remote-peer:peer-race";
+  const parentRow = {
+    id: "parent-1",
+    cwd: "/remote",
+    name: "Parent",
+    modelProvider: "codexhost",
+    createdAt: 1,
+    updatedAt: 2,
+    status: { type: "idle" },
+    turns: [],
+  };
+  const childRow = {
+    id: "child-1",
+    cwd: "/remote",
+    name: "Child",
+    modelProvider: "codexhost",
+    createdAt: 1,
+    updatedAt: 3,
+    status: { type: "idle" },
+    turns: [],
+  };
+  const peerSource = {
+    setArchived: () => {},
+    tree: {
+      archive: async (
+        rootId: string,
+        archived: boolean,
+        _archivedIds: ReadonlySet<string>,
+        setMemberArchived: (memberId: string) => Promise<void>,
+      ) => {
+        if (archived && rootId === "parent-1") {
+          await setMemberArchived("parent-1");
+          await setMemberArchived("child-1");
+        } else {
+          await setMemberArchived(rootId);
+        }
+      },
+    },
+  };
+  const remote = new RemoteSessions(
+    new EventHub("archive-edges"),
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          { hostId: "remote-control:reconn", online: true, epoch: hostEpoch },
+          { hostId: peerHostId, online: true, epoch: hostEpoch },
+        ];
+      }
+      if (op.kind === "list") {
+        return {
+          data: op.hostId === "remote-control:reconn" ? [] : [parentRow, childRow],
+          nextCursor: null,
+        };
+      }
+      if (op.kind === "read") throw new RpcError("host/rejected", "unread");
+      if (op.kind === "archive") {
+        observedArchives.push({
+          threadId: op.threadId,
+          epoch: op.epoch,
+          archived: op.archived,
+        });
+        if (op.threadId === "child-1" && op.archived) {
+          childArchiveStarted.resolve(undefined);
+          await childArchiveGate.promise;
+        }
+        return {};
+      }
+      throw new Error(`unexpected op ${op.kind}`);
+    },
+    workspaces,
+    {
+      source: (hostId: string) => (hostId === peerHostId ? (peerSource as never) : undefined),
+    } as never,
+  );
+  t.after(() => remote.close());
+  remote.install(rpc, streams);
+
+  // 1. Reconnected host epoch + missing local entry still returns and retains archivedSessionIds.
+  hostEpoch = "epoch-2";
+  const missingEntryId = remoteSessionId("remote-control:reconn", "evicted-thread");
+  const missingArchive = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: missingEntryId } },
+  });
+  assert.deepEqual(missingArchive, {
+    ok: true,
+    value: { archivedSessionIds: [missingEntryId] },
+  });
+  assert.equal(workspaces.isArchived(missingEntryId), true);
+  assert.equal(observedArchives[0]?.epoch, "epoch-2");
+
+  // 2. Out-of-order tree archive(parent) finishing after a newer single unarchive(parent)
+  //    must not overwrite parent back to archived.
+  const parentId = remoteSessionId(peerHostId, "parent-1");
+  const childId = remoteSessionId(peerHostId, "child-1");
+  (remote as unknown as { entries: Map<string, unknown> }).entries.set(parentId, {
+    identity: { hostId: peerHostId, threadId: "parent-1" },
+    row: parentRow,
+    online: true,
+    archived: false,
+    epoch: hostEpoch,
+    configurationRevision: 0,
+  });
+  (remote as unknown as { entries: Map<string, unknown> }).entries.set(childId, {
+    identity: { hostId: peerHostId, threadId: "child-1" },
+    row: childRow,
+    online: true,
+    archived: false,
+    epoch: hostEpoch,
+    configurationRevision: 0,
+  });
+
+  const treeArchive = rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: parentId } },
+  });
+  await childArchiveStarted.promise;
+  const singleUnarchive = await rpc.dispatch("workspace/unarchiveSession", {
+    args: { request: { sessionId: parentId, scope: "single" } },
+  });
+  assert.equal(singleUnarchive.ok, true);
+  childArchiveGate.resolve(undefined);
+  const treeResult = await treeArchive;
+  assert.equal(treeResult.ok, true);
+  assert.equal(workspaces.isArchived(parentId), false);
+  assert.equal(workspaces.isArchived(childId), true);
+});
+
 function fixture(readError?: Error) {
   const calls: RemoteSessionOperation[] = [];
   let offline = false,

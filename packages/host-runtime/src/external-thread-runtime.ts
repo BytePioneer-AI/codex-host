@@ -111,6 +111,11 @@ export interface ExternalThread {
   steeredTurnIds: Set<HostTurnId>;
 }
 
+export interface LocateExternalThreadOptions {
+  readonly allowIdleReleaseFailure?: boolean;
+  readonly allowUnavailableProvisional?: boolean;
+}
+
 export type ExternalThreadLocation =
   | { kind: "official" }
   | {
@@ -681,7 +686,7 @@ export class ExternalThreadRuntime {
 
   async locate(
     threadId: string,
-    options?: { allowUnavailableForArchive?: boolean },
+    options?: LocateExternalThreadOptions,
   ): Promise<ExternalThreadLocation> {
     try {
       return await this.#withLifecycle(threadId, () => this.#locate(threadId, options));
@@ -692,11 +697,11 @@ export class ExternalThreadRuntime {
 
   async #locate(
     threadId: string,
-    options?: { allowUnavailableForArchive?: boolean },
+    options?: LocateExternalThreadOptions,
   ): Promise<ExternalThreadLocation> {
     const loaded = this.#threads.get(threadId);
     if (loaded && !this.idleRelease.retireConfirmedRelease(loaded)) {
-      if (!options?.allowUnavailableForArchive) {
+      if (!options?.allowIdleReleaseFailure) {
         const failure = this.idleRelease.failure(loaded);
         if (failure) return { kind: "error", error: { code: -32075, message: failure } };
       }
@@ -713,7 +718,7 @@ export class ExternalThreadRuntime {
     }
     if (!record) return { kind: "official" };
     if (
-      !options?.allowUnavailableForArchive &&
+      !options?.allowUnavailableProvisional &&
       (record.state !== "ready" || !record.nativeSessionRef) &&
       !isDeferredPendingRecord(record)
     ) {

@@ -40,6 +40,7 @@ import type {
   ExternalThread,
   ExternalThreadColdRead,
   ExternalThreadLocation,
+  LocateExternalThreadOptions,
 } from "./external-thread-runtime.js";
 import { ownTurns } from "./external-thread-side-chat.js";
 import { threadSectionFields } from "./external-thread-repository.js";
@@ -117,7 +118,7 @@ export interface ClientChannelHostDependencies {
   listSectionPlacements(): Promise<readonly StoredSectionPlacementV1[]>;
   locateExternalThread(
     threadId: string,
-    options?: { allowUnavailableForArchive?: boolean },
+    options?: LocateExternalThreadOptions,
   ): Promise<ExternalThreadLocation>;
   loadedThread(threadId: string): ExternalThread | undefined;
   readColdExternalThread?(threadId: string): Promise<ExternalThreadColdRead>;
@@ -298,7 +299,11 @@ export class ClientChannelHost {
     if (typeof params.threadId === "string" && method !== "codexhost/thread/sections/move") {
       const location = await this.#host.locateExternalThread(
         params.threadId,
-        method === "thread/archive" ? { allowUnavailableForArchive: true } : undefined,
+        method === "thread/archive"
+          ? { allowIdleReleaseFailure: true, allowUnavailableProvisional: true }
+          : method === "thread/delete"
+            ? { allowUnavailableProvisional: true }
+            : undefined,
       );
       if (method === NATIVE_CODEX_GOAL_METHOD && location.kind !== "official")
         return { error: { code: -32078, message: "Goals require a local native Codex Thread" } };

@@ -1636,7 +1636,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 6px 12px 6px 8px;
+  padding: 6px 8px 6px 10px;
   border-radius: 999px;
   background: #ffffff;
   border: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
@@ -1652,6 +1652,10 @@
     opacity 160ms ease,
     border-color 140ms ease,
     box-shadow 160ms ease;
+}
+
+.topologyPillNode[data-has-os-icon="false"] {
+  padding: 6px 8px 6px 12px;
 }
 
 :global(body[data-ds-dark-theme]) .topologyPillNode {
@@ -1727,6 +1731,7 @@
 .topologyLocalIcon {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   flex: none;
 }
 
@@ -1766,17 +1771,21 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  margin-left: -1px;
-  color: var(--dsw-alias-label-tertiary);
-  opacity: 0.78;
+  color: var(--dsw-alias-label-secondary);
+  opacity: 0.88;
   transition:
     color 140ms ease,
     opacity 140ms ease;
 }
 
+.topologyPillNode[data-connected="false"] .topologyOsIcon {
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.65;
+}
+
 .topologyPillNode:hover .topologyOsIcon,
 .topologyPillNode[data-active="true"] .topologyOsIcon {
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
   opacity: 1;
 }
 
@@ -1883,8 +1892,12 @@
   }
 
   .topologyPillNode {
-    padding: 5px 10px 5px 7px;
+    padding: 5px 7px 5px 9px;
     gap: 6px;
+  }
+
+  .topologyPillNode[data-has-os-icon="false"] {
+    padding: 5px 7px 5px 10px;
   }
 
   .topologyPillNode[data-local="true"] {

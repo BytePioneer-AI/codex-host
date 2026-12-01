@@ -1,0 +1,322 @@
+import { PassThrough } from "node:stream";
+import {
+  HARNESS_PREFERENCES_PATCH_METHOD,
+  ROLES_DELETE_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_SAVE_METHOD,
+  hostThreadIdSchema,
+  rolesSaveResultSchema,
+  type JsonObject,
+} from "@codexhost/shared-contracts";
+import { expect, it } from "vitest";
+import { runDelegationCli } from "../src/delegation-cli.js";
+import { startDelegationControlServer } from "../src/delegation-control-server.js";
+import type { DelegationControlRegistration } from "../src/delegation-types.js";
+import {
+  createFixture,
+  readJsonLine,
+  requestId,
+  requiredMessageId,
+  stopFixture,
+  turnEvent,
+  writeRequest,
+} from "./app-server-host-fixture.js";
+
+const input = {
+  name: '审查官 "甲"',
+  description: "Check the evidence",
+  harnessId: "pi",
+  model: "fake-model-v1.primary",
+  thinkingOptionId: "high",
+  avatar: "builtin:reviewer-otter",
+  accentColor: "sage",
+  instructions: "# Private child context\n\n---\n\nExamine the original evidence.",
+};
+const snapshot = { name: input.name, avatar: input.avatar, accentColor: input.accentColor };
+const envelope = `<codexhost_role slug="reviewer" name="审查官 &quot;甲&quot;">\n${input.instructions}\n</codexhost_role>`;
+
+type Fixture = ReturnType<typeof createFixture>;
+function client(fixture: Fixture) {
+  let sequence = 0;
+  return (method: string, params: JsonObject = {}) => {
+    const id = ++sequence;
+    writeRequest(fixture.desktopInput, { id, method, params });
+    return fixture.collector.waitFor((message) => requestId(message, id));
+  };
+}
+
+it("serves Role CRUD and injects the creation-time Role only on an external Thread's first Turn", async () => {
+  const fixture = createFixture();
+  const call = client(fixture);
+  try {
+    await fixture.ready;
+    expect(await fixture.host.handleClientRequest(ROLES_LIST_METHOD, {})).toMatchObject({
+      result: {
+        roles: expect.arrayContaining([expect.objectContaining({ slug: "lead", harnessId: "pi" })]),
+      },
+    });
+    const created = rolesSaveResultSchema.parse((await call(ROLES_SAVE_METHOD, input)).result).role;
+    const expectedSnapshot = { ...snapshot, slug: created.slug };
+    expect(await call(ROLES_GET_METHOD, { slug: created.slug })).toMatchObject({
+      result: { role: created },
+    });
+    const started = await fixture.host.handleClientRequest("thread/start", {
+      roleSlug: created.slug,
+      cwd: "/synthetic",
+      historyMode: "paginated",
+    });
+    if ("error" in started) throw new Error(started.error.message);
+    expect(started.result).toMatchObject({ thread: { roleSnapshot: expectedSnapshot } });
+    const threadId = hostThreadIdSchema.parse(
+      ((started.result as JsonObject).thread as JsonObject).id,
+    );
+    expect(fixture.adapter.sessions[0]?.initialState).toMatchObject({
+      effectiveModel: { id: input.model },
+      effectiveThinkingOptionId: input.thinkingOptionId,
+    });
+
+    await call(ROLES_SAVE_METHOD, {
+      ...input,
+      slug: created.slug,
+      name: "Renamed",
+      instructions: "Changed prompt",
+    });
+    expect(await call(ROLES_DELETE_METHOD, { slug: created.slug })).toMatchObject({
+      result: { deleted: true },
+    });
+    expect(await call(ROLES_GET_METHOD, { slug: created.slug })).toMatchObject({
+      result: { role: null },
+    });
+    for (const text of ["first task", "second task"]) {
+      const reply = await call("turn/start", { threadId, input: [{ type: "text", text }] });
+      const turnId = String(((reply.result as JsonObject).turn as JsonObject).id);
+      const session = fixture.adapter.sessions[0]!;
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      session.appendText("answer");
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+    }
+    const native = await fixture.adapter.sessions[0]!.readSnapshot();
+    if (!native.ok) throw new Error(native.error.message);
+    expect(native.value.turns.map(({ input }) => input[0]?.text)).toEqual([
+      `${envelope.replace('slug="reviewer"', `slug="${created.slug}"`)}\n\nfirst task`,
+      "second task",
+    ]);
+    const history = await call("thread/turns/list", { threadId, limit: 20, itemsView: "full" });
+    expect(history.result).toMatchObject({
+      data: expect.arrayContaining([
+        expect.objectContaining({
+          items: expect.arrayContaining([
+            expect.objectContaining({
+              type: "userMessage",
+              content: [{ type: "text", text: "first task", text_elements: [] }],
+            }),
+          ]),
+        }),
+      ]),
+    });
+    expect(await call("codexhost/thread/inspect", { threadId })).toMatchObject({
+      result: { roleSnapshot: expectedSnapshot },
+    });
+  } finally {
+    await stopFixture(fixture);
+  }
+});
+
+it("creates a native Codex Role Thread with hidden instructions and rewrites a parent Role mention without leaking its prompt", async () => {
+  const fixture = createFixture();
+  const call = client(fixture);
+  try {
+    await fixture.ready;
+    const initializing = call("initialize", {
+      clientInfo: { name: "roles-test", version: "1" },
+      capabilities: { experimentalApi: true },
+    });
+    const init = await readJsonLine(fixture.official.stdin);
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(init),
+      result: { userAgent: "official" },
+    });
+    await initializing;
+    expect(await readJsonLine(fixture.official.stdin)).toMatchObject({ method: "initialized" });
+    await call(ROLES_SAVE_METHOD, {
+      ...input,
+      slug: "reviewer",
+      harnessId: "codex",
+      model: "role-model",
+      thinkingOptionId: "medium",
+    });
+    const starting = call("thread/start", {
+      roleSlug: "reviewer",
+      cwd: "/synthetic",
+      model: "override-model",
+      thinkingOptionId: "low",
+    });
+    const start = await readJsonLine(fixture.official.stdin);
+    expect(start).toMatchObject({
+      method: "thread/start",
+      params: {
+        model: "override-model",
+        config: { model_reasoning_effort: "low" },
+        developerInstructions: envelope,
+      },
+    });
+    expect(start.params).not.toHaveProperty("roleSlug");
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(start),
+      result: { thread: { id: "codex-role-thread", cwd: "/synthetic" } },
+    });
+    expect(await starting).toMatchObject({
+      result: { thread: { roleSnapshot: { ...snapshot, slug: "reviewer" } } },
+    });
+
+    const steering = call("turn/start", {
+      threadId: "another-codex-thread",
+      input: [
+        {
+          type: "text",
+          text: "First ask [@审查官](subagent://codexhost-role/reviewer), then summarize.",
+        },
+      ],
+    });
+    const turn = await readJsonLine(fixture.official.stdin);
+    expect(turn).toMatchObject({
+      method: "turn/start",
+      params: {
+        input: expect.arrayContaining([
+          expect.objectContaining({
+            type: "text",
+            text: expect.stringContaining("First ask @审查官, then summarize."),
+          }),
+        ]),
+      },
+    });
+    expect(JSON.stringify(turn.params)).toContain("delegate start --role reviewer");
+    expect(JSON.stringify(turn.params)).toContain(input.description);
+    expect(JSON.stringify(turn.params)).not.toContain("Private child context");
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(turn),
+      result: { turn: { id: "parent-turn" } },
+    });
+    await steering;
+    await call(ROLES_DELETE_METHOD, { slug: "reviewer" });
+    expect(await call("codexhost/thread/inspect", { threadId: "codex-role-thread" })).toMatchObject(
+      {
+        result: { owner: "codex", roleSnapshot: { ...snapshot, slug: "reviewer" } },
+      },
+    );
+  } finally {
+    await stopFixture(fixture);
+  }
+});
+
+it("dispatches --role through the CLI and Host with explicit, Role, and Harness preference precedence", async () => {
+  let api: DelegationControlRegistration | undefined;
+  const fixture = createFixture({
+    onDelegationApi: (registered) => {
+      api = registered;
+      return undefined;
+    },
+  });
+  if (!api) throw new Error("Delegation API was not registered");
+  const server = await startDelegationControlServer({ token: "roles-token", api });
+  const call = client(fixture);
+  const run = async (parentId: string, task: string, role: string, args: string[] = []) => {
+    const output = new PassThrough();
+    const diagnosticOutput = new PassThrough();
+    const code = await runDelegationCli({
+      arguments: [
+        "delegate",
+        "start",
+        "--role",
+        role,
+        "--task",
+        task,
+        "--parent-thread",
+        parentId,
+        "--cwd",
+        fixture.mappingStoreDirectory,
+        ...args,
+      ],
+      environment: {
+        CODEXHOST_RUNTIME_ENDPOINT: server.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: "roles-token",
+      },
+      output,
+      diagnosticOutput,
+    });
+    const payload = (code === 0 ? output : diagnosticOutput).read()?.toString() ?? "";
+    return { code, payload };
+  };
+  try {
+    await fixture.ready;
+    const parent = await call("thread/start", { cwd: "/synthetic", model: "codexhost/pi-native" });
+    const parentId = String(((parent.result as JsonObject).thread as JsonObject).id);
+    expect(
+      await call(HARNESS_PREFERENCES_PATCH_METHOD, {
+        operations: [
+          {
+            kind: "delegation",
+            harnessId: "pi",
+            configuration: { model: { id: "fake-model-v1.secondary" }, thinkingOptionId: "low" },
+          },
+        ],
+      }),
+    ).not.toHaveProperty("error");
+    await call(ROLES_SAVE_METHOD, { ...input, slug: "reviewer" });
+    await call(ROLES_SAVE_METHOD, { ...input, slug: "override", harnessId: "codex" });
+    const { model: _model, thinkingOptionId: _thinking, ...inherit } = input;
+    await call(ROLES_SAVE_METHOD, { ...inherit, slug: "inheriting" });
+    const missing = await run(parentId, "should not start", "missing", [
+      "--worktree",
+      "missing-role-branch",
+    ]);
+    expect(missing.code).not.toBe(0);
+    expect(missing.payload).toContain("ROLE_NOT_FOUND");
+    expect(
+      (await fixture.mappingStore.listThreads()).map(({ hostThreadId }) => hostThreadId),
+    ).toEqual([parentId]);
+    for (const choice of [
+      { slug: "reviewer", flags: [], model: input.model, thinking: "high" },
+      {
+        slug: "override",
+        flags: ["--harness", "pi", "--model", "fake-model-v1.secondary", "--thinking", "off"],
+        model: "fake-model-v1.secondary",
+        thinking: "off",
+      },
+      { slug: "inheriting", flags: [], model: "fake-model-v1.secondary", thinking: "low" },
+    ]) {
+      const task = `Review with ${choice.thinking}`;
+      const result = await run(parentId, task, choice.slug, choice.flags);
+      expect(result.code, result.payload).toBe(0);
+      const started = JSON.parse(result.payload);
+      expect(started).toMatchObject({
+        harnessId: "pi",
+        configuration: {
+          requested: { model: { id: choice.model }, thinkingOptionId: choice.thinking },
+        },
+      });
+      const record = await fixture.mappingStore.getThread(
+        hostThreadIdSchema.parse(started.threadId),
+      );
+      expect(record?.roleSnapshot).toEqual({ ...snapshot, slug: choice.slug });
+      expect(record?.injectedTurnPrefixes?.[0]?.hostTurnId).toBe(started.turnId);
+      expect(record?.pendingInjectedText).toBeUndefined();
+      const session = fixture.adapter.sessions.at(-1)!;
+      session.appendText("review");
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) =>
+        turnEvent(message, "turn/completed", started.turnId),
+      );
+      const native = await session.readSnapshot();
+      if (!native.ok) throw new Error(native.error.message);
+      expect(native.value.turns[0]?.input[0]?.text).toBe(
+        `${envelope.replace('slug="reviewer"', `slug="${choice.slug}"`)}\n\n${task}`,
+      );
+    }
+  } finally {
+    await server.close();
+    await stopFixture(fixture);
+  }
+});

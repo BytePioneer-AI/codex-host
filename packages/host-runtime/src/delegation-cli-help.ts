@@ -36,7 +36,7 @@ List Harnesses available in the active Runtime, or on a paired remote-peer:<id> 
 Read available Models, native defaults, Thinking options, and configuration capabilities.
 Use the returned Model and Thinking IDs for explicit selections.
 Copy the displayed ID into --model. Advertised tiers use ~fast for Fast or ~ultrafast for Ultrafast. In JSON, a Fast variant is listed under fastModel.id.`,
-  "delegate start": `codexhost delegate start --harness <id> (--task <text> | --task-file <path|->) [--host <hostId>] [--task-name <name>] [--cwd <path>] [--worktree <branch>] [--base <ref>] [--model <id>] [--thinking <option-id>] [--parent-thread <thread>] [--request-id <id>] [--ref <uri>]... [--watch true|false] [--watch-timeout-ms <n>] [--format json|compact|text]
+  "delegate start": `codexhost delegate start (--harness <id> | --role <slug> | --role <slug> --harness <id>) (--task <text> | --task-file <path|->) [--host <hostId>] [--task-name <name>] [--cwd <path>] [--worktree <branch>] [--base <ref>] [--model <id>] [--thinking <option-id>] [--parent-thread <thread>] [--request-id <id>] [--ref <uri>]... [--watch true|false] [--watch-timeout-ms <n>] [--format json|compact|text]
 Create an independent child Thread, submit the task, and return immediately.
 --host targets a paired remote-peer:<id> Host (requires explicit --cwd on the remote Host; --worktree/--base run on the remote Host; --watch is unsupported across hosts).
 --task and --task-file are mutually exclusive. --task-file reads UTF-8 from a file, or stdin for -; maximum 262144 bytes (256 KiB) before removing one final LF or CRLF. Other whitespace and special characters are preserved; empty/whitespace-only input is rejected. Terminal stdin is rejected: use a quoted heredoc (<<'EOF') or a pipe. --task is unchanged.
@@ -125,7 +125,7 @@ export const DELEGATION_HELP = `usage:
   codexhost thread file <thread> --path <file>
   codexhost harness list
   codexhost harness inspect <harness>
-  codexhost delegate start --harness <id> (--task <text> | --task-file <path|->)
+  codexhost delegate start (--harness <id> | --role <slug>) (--task <text> | --task-file <path|->)
   codexhost thread send <thread> (--message <text> | --message-file <path|->) [--interrupt] [--steer true|false] [--watch true]
   codexhost thread cancel <thread>
   codexhost thread read <thread>

@@ -25,6 +25,7 @@ export * from "./usage-statistics.js";
 export * from "./thread-prewarm.js";
 export * from "./thread-questions.js";
 export * from "./thread-handoff.js";
+export * from "./agent-role.js";
 export * from "./web.js";
 export * from "./web-tool-output.js";
 export * from "./telemetry.js";
@@ -415,6 +416,8 @@ export {
   HARNESS_COMMAND_MENTION_PATH_PREFIX,
   delegationMentionPath,
   remoteDelegationMentionPath,
+  ROLE_DELEGATION_MENTION_PATH_PREFIX,
+  roleDelegationMentionPath,
   harnessCommandMentionPath,
   harnessCommandReferences,
   restoreHarnessCommandMentions,

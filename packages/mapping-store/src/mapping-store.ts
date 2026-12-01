@@ -1,6 +1,8 @@
 import {
   usageMeasurementsSchema,
   mergeUsageOutputTimings,
+  threadRoleSnapshotSchema,
+  type ThreadRoleSnapshot,
   type UsageMeasurementsSnapshot,
 } from "@codexhost/shared-contracts";
 import { randomUUID } from "node:crypto";
@@ -742,6 +744,8 @@ export class MappingStore {
           ? { inheritedTurnCount: input.inheritedTurnCount }
           : {}),
         ...(input.subagent ? { subagent: input.subagent } : {}),
+        ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
+        ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
         turnMappings: [],
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -1216,6 +1220,69 @@ export class MappingStore {
       result = this.#sectionPlacements.map((placement) => cloneRecord(placement));
     });
     return result;
+  }
+
+  // Official Codex owns its Thread records, so only their Role identity lives here.
+  #officialRoleSnapshotPath(threadId: string): string {
+    return path.join(
+      this.#directory,
+      "official-role-snapshots",
+      `${encodeURIComponent(threadId)}.json`,
+    );
+  }
+
+  async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
+    this.#requireInitialized();
+    const text = await readFile(this.#officialRoleSnapshotPath(threadId), "utf8").catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      },
+    );
+    return text === null ? null : threadRoleSnapshotSchema.parse(JSON.parse(text));
+  }
+
+  async saveOfficialRoleSnapshot(threadId: string, snapshot: ThreadRoleSnapshot): Promise<void> {
+    this.#requireInitialized();
+    const file = this.#officialRoleSnapshotPath(threadId);
+    await mkdir(path.dirname(file), { recursive: true });
+    // Publish exclusively, with no replace path for an existing snapshot.
+    await createLockFile(file, `${JSON.stringify(threadRoleSnapshotSchema.parse(snapshot))}\n`);
+  }
+
+  async removeOfficialRoleSnapshot(threadId: string): Promise<void> {
+    this.#requireInitialized();
+    await rm(this.#officialRoleSnapshotPath(threadId), { force: true });
+  }
+
+  async listOfficialRoleSnapshots(): Promise<Map<string, ThreadRoleSnapshot>> {
+    this.#requireInitialized();
+    const directory = path.join(this.#directory, "official-role-snapshots");
+    const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [] as string[];
+      throw error;
+    });
+    const snapshots = new Map<string, ThreadRoleSnapshot>();
+    await Promise.all(
+      entries
+        .filter((entry) => entry.endsWith(".json"))
+        .map(async (entry) => {
+          let threadId: string;
+          try {
+            threadId = decodeURIComponent(entry.slice(0, -".json".length));
+          } catch {
+            return;
+          }
+          const text = await readFile(path.join(directory, entry), "utf8").catch(() => null);
+          if (text === null) return;
+          try {
+            snapshots.set(threadId, threadRoleSnapshotSchema.parse(JSON.parse(text)));
+          } catch {
+            // Skip unreadable snapshot files so one corrupt entry cannot break thread listing.
+          }
+        }),
+    );
+    return snapshots;
   }
 
   /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */

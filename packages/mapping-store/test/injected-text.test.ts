@@ -7,6 +7,8 @@ import {
   hostThreadIdSchema,
   hostTurnIdSchema,
   nativeSessionRefSchema,
+  threadRoleSnapshotSchema,
+  type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -31,7 +33,9 @@ async function open(directory: string): Promise<MappingStore> {
   return store;
 }
 
-async function setup(): Promise<{ directory: string; store: MappingStore }> {
+async function setup(
+  roleSnapshot?: ThreadRoleSnapshot,
+): Promise<{ directory: string; store: MappingStore }> {
   const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-injected-"));
   directories.push(directory);
   const store = await open(directory);
@@ -43,6 +47,7 @@ async function setup(): Promise<{ directory: string; store: MappingStore }> {
     transportModelId: "codexhost/pi-native",
     ephemeral: false,
     historyMode: "paginated",
+    ...(roleSnapshot ? { roleSnapshot, pendingInjectedText: ["Role instructions"] } : {}),
   });
   await store.commitReady({
     hostThreadId,
@@ -83,6 +88,36 @@ describe("Injected text held for the next Turn", () => {
       "turn-1",
       "turn-2",
     ]);
+  });
+
+  it("keeps creation-time Role snapshots independently of pending instructions and edits", async () => {
+    const snapshot = threadRoleSnapshotSchema.parse({
+      slug: "reviewer",
+      name: "审查官",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+    });
+    const { directory, store } = await setup(snapshot);
+    expect(await store.getThread(hostThreadId)).toMatchObject({
+      roleSnapshot: snapshot,
+      pendingInjectedText: ["Role instructions"],
+    });
+    await store.consumePendingInjectedText(hostThreadId, 1, prefix(1));
+    await store.setTitle(hostThreadId, "A new Thread title");
+    await store.saveOfficialRoleSnapshot("native:1", snapshot);
+    await expect(
+      store.saveOfficialRoleSnapshot("native:1", { ...snapshot, name: "Edited" }),
+    ).rejects.toMatchObject({ code: "EEXIST" });
+    await store.close();
+    stores.splice(stores.indexOf(store), 1);
+    const reopened = await open(directory);
+    expect(await reopened.getThread(hostThreadId)).toMatchObject({
+      title: "A new Thread title",
+      roleSnapshot: snapshot,
+      injectedTurnPrefixes: [prefix(1)],
+    });
+    expect((await reopened.getThread(hostThreadId))?.pendingInjectedText).toBeUndefined();
+    expect(await reopened.getOfficialRoleSnapshot("native:1")).toEqual(snapshot);
   });
 
   it("keeps the prefix of every Turn that delivered injected text", async () => {

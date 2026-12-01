@@ -9,6 +9,7 @@ import {
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
   type ThreadHandoffMetadata,
+  type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 
 import type { ClientChannelEvents } from "./client-channel-events.js";
@@ -50,6 +51,7 @@ export interface NativeClientChannelDependencies {
   ): Promise<void>;
   desktopConnected?(): boolean;
   readThreadHandoff?(threadId: string): Promise<ThreadHandoffMetadata | null>;
+  readThreadRoleSnapshot?(threadId: string): Promise<ThreadRoleSnapshot | null>;
 }
 
 interface PendingNativeInteraction {
@@ -718,6 +720,7 @@ export class NativeClientChannel {
         await this.#request("thread/resume", { threadId, excludeTurns: true });
       }
       const handoff = (await this.#host.readThreadHandoff?.(threadId)) ?? undefined;
+      const roleSnapshot = await this.#host.readThreadRoleSnapshot?.(threadId);
       return {
         result: jsonValueSchema.parse({
           owner: "codex",
@@ -725,6 +728,7 @@ export class NativeClientChannel {
           ...this.#configuration.get(threadId),
           history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
           ...(handoff ? { handoff } : {}),
+          ...(roleSnapshot ? { roleSnapshot } : {}),
         }),
       };
     }

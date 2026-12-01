@@ -8,6 +8,7 @@ import {
 import { HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH } from "./harness-route-limit.js";
 import { harnessIdSchema, hostThreadIdSchema, hostTurnIdSchema } from "./ids.js";
 import { threadHandoffMetadataSchema } from "./thread-handoff.js";
+import { threadRoleSnapshotSchema } from "./agent-role.js";
 import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
 export const HARNESS_MODEL_REF_MAX_LENGTH = 512;
@@ -399,6 +400,7 @@ const codexThreadInspectionSchema = z
     history: harnessHistoryCapabilitiesSchema.optional(),
     supportsThreadReferences: z.literal(true).optional(),
     handoff: threadHandoffMetadataSchema.optional(),
+    roleSnapshot: threadRoleSnapshotSchema.optional(),
   })
   .strict();
 
@@ -417,6 +419,7 @@ const externalThreadInspectionSchema = z
     history: harnessHistoryCapabilitiesSchema,
     usage: threadUsageSnapshotSchema.optional(),
     handoff: threadHandoffMetadataSchema.optional(),
+    roleSnapshot: threadRoleSnapshotSchema.optional(),
     locked: z.literal(true),
   })
   .strict();

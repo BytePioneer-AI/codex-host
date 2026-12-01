@@ -214,6 +214,14 @@ export async function routeDelegationRequest(
           attachCallerAuth(body, callerAuth) as unknown as DelegationStartInput,
         );
       }
+      const dispatch = (input: Record<string, unknown>) =>
+        input.watchTimeoutMs === undefined
+          ? handlers.api.start(
+              attachCallerAuth(input, callerAuth) as unknown as DelegationStartInput,
+            )
+          : startWithWatch(handlers.api, watchApi(handlers.watchApi), input, callerAuth);
+      // The Host must resolve a Role before it can create the worktree.
+      if (body.roleSlug !== undefined) return dispatch(body);
       const { worktree, base, ...start } = body;
       return startWithDelegationWorktree(
         {
@@ -221,17 +229,7 @@ export async function routeDelegationRequest(
           branch: worktree as string | undefined,
           base: base as string | undefined,
         },
-        (cwd) => {
-          const input: Record<string, unknown> = {
-            ...start,
-            ...(cwd !== undefined ? { cwd } : {}),
-          };
-          return input.watchTimeoutMs === undefined
-            ? handlers.api.start(
-                attachCallerAuth(input, callerAuth) as unknown as DelegationStartInput,
-              )
-            : startWithWatch(handlers.api, watchApi(handlers.watchApi), input, callerAuth);
-        },
+        (cwd) => dispatch({ ...start, ...(cwd !== undefined ? { cwd } : {}) }),
       );
     }
     case "/v1/thread/send": {

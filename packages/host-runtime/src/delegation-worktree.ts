@@ -156,14 +156,14 @@ async function createWorktree(
 }
 
 /** Shared CLI/Host filesystem preparation; callers must resolve their own source cwd. */
-export async function startWithDelegationWorktree(
+export async function startWithDelegationWorktree<T>(
   input: { cwd?: string | undefined; branch?: string | undefined; base?: string | undefined },
-  start: (cwd: string | undefined) => Promise<unknown>,
+  start: (cwd: string | undefined) => Promise<T>,
   options: {
     onWorktreePlanned?: (worktree: DelegationWorktree) => Promise<void> | void;
     onWorktreeCreated?: (worktree: DelegationWorktree) => Promise<void> | void;
   } = {},
-): Promise<unknown> {
+): Promise<T | (T & { worktree: DelegationWorktree })> {
   if (input.branch === undefined) {
     if (input.base !== undefined) throw invalid("--base requires --worktree");
     return start(input.cwd);

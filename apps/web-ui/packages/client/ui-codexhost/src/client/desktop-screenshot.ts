@@ -161,6 +161,13 @@ export class DesktopScreenshot {
   };
 
   refresh = async (sessionId: string, display?: DesktopScreenshotDisplay): Promise<void> => {
+    // No display chosen yet (for example the display list failed): list again so the picker can show.
+    const snapshot = this.getSnapshot();
+    const chosen = snapshot.sessionId === sessionId ? snapshot.lastDisplay : undefined;
+    if (display === undefined && chosen === undefined && this.listDisplays !== undefined) {
+      await this.requestCapture(sessionId);
+      return;
+    }
     const request = this.beginAttempt(sessionId);
     if (request === undefined) return;
     const target = display ?? this.getSnapshot().lastDisplay;

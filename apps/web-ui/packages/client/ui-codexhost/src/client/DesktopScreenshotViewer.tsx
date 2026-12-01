@@ -8,6 +8,7 @@ import {
   drawAnnotation,
   drawTextAnchor,
   normalizedCropExportRect,
+  placeTextAnchor,
   screenToLocal,
   strokeWidthFor,
   cropBetween,
@@ -19,6 +20,7 @@ import {
   type Annotation,
   type AnnotationTool,
   type CropRect,
+  type PendingText,
   type Point,
   type Rotation,
 } from "./screenshot-annotation.ts";
@@ -117,7 +119,7 @@ export function DesktopScreenshotViewer({
   const [color, setColor] = useState<string>(ANNOTATION_COLORS[0]);
   const [marks, setMarks] = useState<readonly Annotation[]>([]);
   const [draft, setDraft] = useState<Annotation>();
-  const [pendingText, setPendingText] = useState<{ point: Point; text: string }>();
+  const [pendingText, setPendingText] = useState<PendingText>();
   const [error, setError] = useState<string>();
   const [chrome, setChrome] = useState(true);
   const tap = useRef<{ x: number; y: number; at: number; multi: boolean }>();
@@ -375,7 +377,7 @@ export function DesktopScreenshotViewer({
     } else if (annotating) {
       const point = toImagePoint(event);
       if (point === undefined) return;
-      if (tool === "text") setPendingText({ point, text: "" });
+      if (tool === "text") setPendingText((current) => placeTextAnchor(current, point));
       else setDraft({ tool, color, points: [point] });
     } else {
       dragStart.current = { at: localOf(event.clientX, event.clientY), pan };

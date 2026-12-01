@@ -19,6 +19,7 @@ import {
   moveCrop,
   normalizedCropExportRect,
   oppositeCorner,
+  placeTextAnchor,
   screenToLocal,
   strokeWidthFor,
 } from "../src/client/screenshot-annotation.ts";
@@ -227,6 +228,12 @@ describe("screenshot-annotation coordinate and export geometry", () => {
     );
     expect(calls.filter((call) => call.method === "fillText")).toHaveLength(0);
   });
+  it("keeps typed text when the text anchor moves and starts empty on the first tap", () => {
+    const first = placeTextAnchor(undefined, { x: 10, y: 20 });
+    expect(first).toEqual({ point: { x: 10, y: 20 }, text: "" });
+    const moved = placeTextAnchor({ point: { x: 10, y: 20 }, text: "导出失败" }, { x: 300, y: 40 });
+    expect(moved).toEqual({ point: { x: 300, y: 40 }, text: "导出失败" });
+  });
 });
 
 describe("desktop screenshot contracts, locales, and multi-display selection flow", () => {
@@ -311,5 +318,53 @@ describe("desktop screenshot contracts, locales, and multi-display selection flo
 
     expect(createUrl).toHaveBeenCalledTimes(2);
     expect(revokeUrl).toHaveBeenCalledTimes(2);
+  });
+  it("re-lists displays when retrying after the list failed, and reuses the chosen display after a capture failure", async () => {
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:screenshot-retry");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const primary: DesktopScreenshotDisplay = {
+      id: "1",
+      name: "Built-in Retina Display",
+      width: 1512,
+      height: 982,
+      isPrimary: true,
+    };
+    const external: DesktopScreenshotDisplay = {
+      id: "2",
+      name: "External Display",
+      width: 2560,
+      height: 1440,
+      isPrimary: false,
+    };
+    const listDisplays = vi
+      .fn<(signal: AbortSignal) => Promise<readonly DesktopScreenshotDisplay[]>>()
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValue([primary, external]);
+    const capture = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("capture-failed"))
+      .mockResolvedValue({
+        image: new Blob(["png"], { type: "image/png" }),
+        capturedAt: "2026-12-01T12:02:00.000Z",
+      });
+    const screenshot = new DesktopScreenshot(capture, listDisplays);
+
+    await screenshot.requestCapture("session-3");
+    expect(screenshot.getSnapshot().error).toBe("unavailable");
+
+    // The floating bubble retries with refresh(); no display was chosen yet, so it must list again.
+    await screenshot.refresh("session-3");
+    expect(listDisplays).toHaveBeenCalledTimes(2);
+    expect(capture).not.toHaveBeenCalled();
+    expect(screenshot.getSnapshot().displays).toEqual([primary, external]);
+
+    await screenshot.pickDisplay("session-3", external);
+    expect(screenshot.getSnapshot().error).toBe("capture-failed");
+
+    await screenshot.refresh("session-3");
+    expect(listDisplays).toHaveBeenCalledTimes(2);
+    expect(capture).toHaveBeenLastCalledWith(expect.any(AbortSignal), expect.any(Function), "2");
+    expect(screenshot.getSnapshot().image?.display).toEqual(external);
+    screenshot.close();
   });
 });

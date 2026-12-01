@@ -1,6 +1,9 @@
 import { useEffect, useRef } from "react";
 import css from "./ScreenshotTextBar.module.css";
 
+/** Matches the viewer message input: long enough for the tap that caused the blur to land. */
+const TYPING_END_DELAY_MS = 400;
+
 export function ScreenshotTextBar({
   value,
   placeholder,
@@ -21,10 +24,14 @@ export function ScreenshotTextBar({
   onFocusChange: (focused: boolean) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const blurTimer = useRef<ReturnType<typeof setTimeout>>();
 
   useEffect(() => {
     inputRef.current?.focus();
-    return () => onFocusChange(false);
+    return () => {
+      clearTimeout(blurTimer.current);
+      onFocusChange(false);
+    };
   }, [onFocusChange]);
 
   return (
@@ -37,8 +44,16 @@ export function ScreenshotTextBar({
         enterKeyHint="done"
         placeholder={placeholder}
         aria-label={placeholder}
-        onFocus={() => onFocusChange(true)}
-        onBlur={() => onFocusChange(false)}
+        onFocus={() => {
+          clearTimeout(blurTimer.current);
+          onFocusChange(true);
+        }}
+        onBlur={() => {
+          // Same timing as the viewer's message input: blur fires on the press of Add or Cancel,
+          // and resizing right away would move that button out from under the finger.
+          clearTimeout(blurTimer.current);
+          blurTimer.current = setTimeout(() => onFocusChange(false), TYPING_END_DELAY_MS);
+        }}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Escape") {

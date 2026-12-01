@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import { createPortal } from "react-dom";
 import type { DesktopScreenshotDisplay } from "@codexhost/shared-contracts/desktop-screenshot";
+import { useModalLayer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import css from "./DesktopDisplayPicker.module.css";
 
@@ -16,24 +17,13 @@ export function DesktopDisplayPicker({
   onSelect: (display: DesktopScreenshotDisplay) => void;
   onCancel: () => void;
 } & Locale) {
-  const firstRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    firstRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      event.stopPropagation();
-      onCancel();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onCancel]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // Shared modal layer: first display focused, Tab kept inside, Escape cancels, focus returns on close.
+  useModalLayer(dialogRef, true, onCancel);
 
   return createPortal(
     <div
+      ref={dialogRef}
       className={css.backdrop}
       role="dialog"
       aria-modal="true"
@@ -58,7 +48,7 @@ export function DesktopDisplayPicker({
           {displays.map((display, index) => (
             <button
               key={display.id}
-              ref={index === 0 ? firstRef : undefined}
+              data-modal-autofocus={index === 0 ? "" : undefined}
               type="button"
               className={css.item}
               onClick={() => onSelect(display)}

@@ -38,6 +38,17 @@ export function screenToLocal(dx: number, dy: number, rotation: Rotation): Point
   return { x: dx, y: dy };
 }
 
+/** Text being typed at an anchor before it is added to the marks. */
+export interface PendingText {
+  readonly point: Point;
+  readonly text: string;
+}
+
+/** Place the text anchor: the first tap starts empty; later taps move it and keep the typed text. */
+export function placeTextAnchor(current: PendingText | undefined, point: Point): PendingText {
+  return { point, text: current?.text ?? "" };
+}
+
 export function clampImagePoint(point: Point, bounds: ImageBounds): Point {
   return {
     x: Math.min(Math.max(point.x, 0), bounds.width),

@@ -271,7 +271,7 @@ export async function prepareDelegationRuntime(input: {
     [DELEGATION_RUNTIME_ENDPOINT_ENV]: server.endpoint,
     [DELEGATION_RUNTIME_TOKEN_ENV]: token,
   };
-  await installDelegationSkills()
+  await installDelegationSkills({ environment: input.environment })
     .then((results) => {
       for (const result of results) {
         if (result.status === "conflict") {

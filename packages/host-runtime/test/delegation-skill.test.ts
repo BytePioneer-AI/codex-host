@@ -4,7 +4,12 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { CODEXHOST_DELEGATION_SKILL, installDelegationSkills } from "../src/delegation-skill.js";
+import {
+  CODEXHOST_DELEGATION_SKILL,
+  DELEGATION_SKILL_NAME,
+  installDelegationSkills,
+  managedDelegationSkillReference,
+} from "../src/delegation-skill.js";
 
 async function home(): Promise<string> {
   return mkdtemp(path.join(os.tmpdir(), "codexhost-skill-test-"));
@@ -143,5 +148,19 @@ describe("delegation Skill installation", () => {
     expect(CODEXHOST_DELEGATION_SKILL).toContain("additional authorization belong to");
     expect(CODEXHOST_DELEGATION_SKILL).not.toContain("--answers-file");
     expect(CODEXHOST_DELEGATION_SKILL).not.toContain("pendingQuestions");
+  });
+
+  it("resolves the managed Skill reference from environment HOME", async () => {
+    const root = await home();
+    await expect(
+      managedDelegationSkillReference({ environment: { HOME: root } }),
+    ).resolves.toBeNull();
+    await installDelegationSkills({ environment: { HOME: root } });
+    await expect(managedDelegationSkillReference({ environment: { HOME: root } })).resolves.toEqual(
+      {
+        name: DELEGATION_SKILL_NAME,
+        path: paths(root)[0],
+      },
+    );
   });
 });

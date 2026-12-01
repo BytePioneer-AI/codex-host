@@ -9,6 +9,41 @@ export interface DelegationSkillReference {
   path: string;
 }
 
+/** Parsed `thread://<id>` reference extracted from a Turn's input array. */
+export interface ThreadReferenceTarget {
+  threadId: string;
+  hostId?: string;
+}
+
+/**
+ * Match either an explicit Markdown link target (`](thread://...)` / `](<thread://...>)`,
+ * preserved verbatim) or a bare `thread://` URI in prose (where trailing sentence punctuation
+ * is trimmed before parsing).
+ */
+const THREAD_TEXT_REFERENCE_RE =
+  /\]\((?:<(thread:\/\/[^\s<>]+)>|(thread:\/\/[^\s<>()]+))\)|(?<![\w:/])(thread:\/\/[^\s<>()[\]`"'，。！？；：、]+)/gu;
+
+function parseThreadReferenceUri(uri: string): ThreadReferenceTarget | null {
+  const match = /^thread:\/\/([^/?#]+)(?:\?hostId=([^&#]+))?$/u.exec(uri);
+  if (!match?.[1]) return null;
+  let threadId: string;
+  try {
+    threadId = decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+  if (!threadId || /[\u0000-\u001f\u007f/]/u.test(threadId)) return null;
+  if (match[2] === undefined) return { threadId };
+  let hostId: string;
+  try {
+    hostId = decodeURIComponent(match[2]);
+  } catch {
+    return null;
+  }
+  if (!hostId.trim() || /[\u0000-\u001f\u007f]/u.test(hostId)) return null;
+  return { threadId, hostId };
+}
+
 function isRemoteTarget(mention: DelegationMention): boolean {
   return mention.hostId !== undefined && mention.hostId !== "local";
 }
@@ -88,6 +123,60 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function hasDelegationSkill(input: readonly JsonValue[], skill: DelegationSkillReference): boolean {
+  return input.some((item) => isRecord(item) && item.type === "skill" && item.name === skill.name);
+}
+
+/**
+ * Extract `thread://<id>` (and optional `?hostId=...`) references from `text`
+ * and `mention` items in first-seen order without modifying the input.
+ */
+export function extractThreadReferencesFromInput(
+  input: readonly JsonValue[],
+): ThreadReferenceTarget[] {
+  const references: ThreadReferenceTarget[] = [];
+  const seen = new Set<string>();
+  const recordTarget = (target: ThreadReferenceTarget | null): void => {
+    if (!target) return;
+    const key = `${target.hostId ?? ""}::${target.threadId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    references.push(target);
+  };
+  for (const item of input) {
+    if (!isRecord(item)) continue;
+    if (
+      item.type === "mention" &&
+      typeof item.path === "string" &&
+      item.path.startsWith("thread://")
+    ) {
+      recordTarget(parseThreadReferenceUri(item.path));
+      continue;
+    }
+    if (item.type === "text" && typeof item.text === "string" && item.text.includes("thread://")) {
+      for (const match of item.text.matchAll(THREAD_TEXT_REFERENCE_RE)) {
+        const markdownUri = match[1] ?? match[2];
+        const uri = markdownUri ?? match[3]?.replace(/[.,;:!?]+$/u, "");
+        if (uri) recordTarget(parseThreadReferenceUri(uri));
+      }
+    }
+  }
+  return references;
+}
+
+/**
+ * Attach the managed delegation Skill to a native Codex input array while
+ * preserving every existing item verbatim. Returns null when the Skill is
+ * unavailable or already attached.
+ */
+export function attachDelegationSkillInput(
+  input: readonly JsonValue[],
+  skill: DelegationSkillReference | null,
+): JsonValue[] | null {
+  if (!skill || hasDelegationSkill(input, skill)) return null;
+  return [...input, { type: "skill", name: skill.name, path: skill.path }];
+}
+
 /**
  * Rewrite a native Codex `turn/start` / `turn/steer` input array. Returns null
  * when no delegation mention is present so the original frame is forwarded
@@ -123,9 +212,8 @@ export function rewriteDelegationMentionInput(
       text: appendInstruction(target.text, mentions),
     } as JsonObject;
   }
-  const hasSkill = rewritten.some(
-    (item) => isRecord(item) && item.type === "skill" && item.name === skill?.name,
-  );
-  if (skill && !hasSkill) rewritten.push({ type: "skill", name: skill.name, path: skill.path });
+  if (skill && !hasDelegationSkill(rewritten, skill)) {
+    rewritten.push({ type: "skill", name: skill.name, path: skill.path });
+  }
   return rewritten;
 }

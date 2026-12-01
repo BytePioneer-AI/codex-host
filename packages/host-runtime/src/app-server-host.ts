@@ -71,8 +71,12 @@ import { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
 import { HARNESS_DISPLAY_CHANGED_METHOD } from "@codexhost/shared-contracts";
 import {
+  attachDelegationSkillInput,
+  extractThreadReferencesFromInput,
   rewriteDelegationMentionInput,
   rewriteDelegationMentionText,
+  type DelegationSkillReference,
+  type ThreadReferenceTarget,
 } from "./delegation-mention-rewrite.js";
 import { managedDelegationSkillReference } from "./delegation-skill.js";
 import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
@@ -917,6 +921,23 @@ function sandboxResult(params: JsonObject): JsonObject {
     excludeTmpdirEnvVar: false,
     excludeSlashTmp: false,
   };
+}
+
+const EXTERNAL_THREAD_REF_SHARED_LOOKUP_TIMEOUT_MS = 300;
+
+async function withOptionalTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function turnProjectionGate(): TurnProjectionGate {
@@ -2806,7 +2827,11 @@ export class AppServerHost {
     );
   }
 
-  /** Native Codex Turns: turn `#` delegation chips into an explicit Skill-backed request. */
+  /**
+   * Native Codex Turns: turn `#` delegation chips into an explicit Skill-backed request,
+   * and attach the managed delegation Skill (without altering user text or mention items)
+   * when a `thread://` reference points to a known external Harness Thread.
+   */
   async #rewriteOfficialDelegationMentions(
     request: JsonRpcRequest,
     frame: Buffer<ArrayBufferLike>,
@@ -2814,22 +2839,92 @@ export class AppServerHost {
     if (request.method !== "turn/start" && request.method !== "turn/steer") return frame;
     if (!isRecord(request.params) || !Array.isArray(request.params.input)) return frame;
     const input = request.params.input as JsonValue[];
+    const hasDelegationMention = input.some(
+      (item) =>
+        isRecord(item) &&
+        typeof item.text === "string" &&
+        item.text.includes(DELEGATION_MENTION_PATH_PREFIX),
+    );
+    const threadReferences = extractThreadReferencesFromInput(input);
+    if (!hasDelegationMention && threadReferences.length === 0) return frame;
+
+    let cachedSkill: DelegationSkillReference | null | undefined;
+    const readSkill = async (): Promise<DelegationSkillReference | null> => {
+      if (cachedSkill === undefined) {
+        cachedSkill = await managedDelegationSkillReference(
+          this.#options.environment ? { environment: this.#options.environment } : {},
+        );
+      }
+      return cachedSkill;
+    };
+
+    let rewritten = hasDelegationMention
+      ? rewriteDelegationMentionInput(input, await readSkill())
+      : null;
+    const currentInput = rewritten ?? input;
     if (
-      !input.some(
-        (item) =>
-          isRecord(item) &&
-          typeof item.text === "string" &&
-          item.text.includes(DELEGATION_MENTION_PATH_PREFIX),
-      )
+      threadReferences.length > 0 &&
+      (await this.#referencesKnownExternalThread(request.method, request.params, threadReferences))
     ) {
-      return frame;
+      const withSkill = attachDelegationSkillInput(currentInput, await readSkill());
+      if (withSkill) rewritten = withSkill;
     }
-    const rewritten = rewriteDelegationMentionInput(input, await managedDelegationSkillReference());
     if (!rewritten) return frame;
     return encodeJsonFrame({
       ...(request as unknown as JsonObject),
       params: { ...(request.params as JsonObject), input: rewritten },
     });
+  }
+
+  async #referencesKnownExternalThread(
+    method: "turn/start" | "turn/steer",
+    params: Record<string, unknown>,
+    references: readonly ThreadReferenceTarget[],
+  ): Promise<boolean> {
+    // Only an active Turn's verified execution host can carry over to context-free steering;
+    // a context-free turn/start never guesses a remote SSH Host identity.
+    const sourceHostId =
+      threadReferenceSourceHost(params) ??
+      (method === "turn/steer" && typeof params.threadId === "string"
+        ? this.#officialRuntimeScope.owner.executionHostId(params.threadId)
+        : undefined);
+    const candidateIds: string[] = [];
+    const seen = new Set<string>();
+    for (const ref of references) {
+      const matchesHost =
+        ref.hostId === undefined ||
+        ref.hostId === "local" ||
+        (sourceHostId !== undefined && ref.hostId === sourceHostId);
+      if (!matchesHost || seen.has(ref.threadId)) continue;
+      seen.add(ref.threadId);
+      candidateIds.push(ref.threadId);
+    }
+    if (candidateIds.length === 0) return false;
+    return this.#hasKnownExternalThread(candidateIds);
+  }
+
+  async #hasKnownExternalThread(threadIds: readonly string[]): Promise<boolean> {
+    const remaining: string[] = [];
+    for (const threadId of threadIds) {
+      if (this.#externalRuntime.get(threadId) !== undefined) return true;
+      if (this.#options.sharedThreads?.knowsTreeOwner(threadId)) return true;
+      remaining.push(threadId);
+    }
+    for (const threadId of remaining) {
+      try {
+        const record = await this.#repository.find(threadId);
+        if (record !== null && record.harnessId !== "codex") return true;
+      } catch {
+        // Best-effort lookup: never block or fail a native Codex Turn.
+      }
+    }
+    const shared = this.#options.sharedThreads;
+    if (!shared) return false;
+    const owners = await withOptionalTimeout(
+      shared.ownership(remaining),
+      EXTERNAL_THREAD_REF_SHARED_LOOKUP_TIMEOUT_MS,
+    );
+    return owners !== null && owners.size > 0;
   }
 
   async #forwardOfficialNonRequest(

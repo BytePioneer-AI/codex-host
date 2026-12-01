@@ -25,6 +25,8 @@ import {
   downloadExtensionBytes,
   ExtensionDownloadError,
   ExtensionHttpError,
+  raceWithSignal,
+  type PinnedLookupAddress,
 } from "./desktop-extension-download.js";
 import { readExtensionZip } from "./extension-zip.js";
 import { stageHostExtension, type HostExtensionCommitExpectation } from "./host-extension-files.js";
@@ -149,30 +151,36 @@ export type CatalogImageDnsLookup = (
   hostname: string,
 ) => Promise<readonly { readonly address: string }[]>;
 
-const DNS_MISS_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "EAI_NODATA"]);
+const publicHttpsDownload = (url: URL) =>
+  httpsDownload(url) && !isPrivateOrLoopbackHostname(url.hostname);
 
-function createPublicHttpsAllowUrl(
+async function resolveCatalogImageAddresses(
+  url: URL,
   dnsLookup: CatalogImageDnsLookup = (hostname) =>
     dnsLookupDefault(hostname, { all: true, verbatim: true }),
-) {
-  return async (url: URL): Promise<boolean> => {
-    if (!httpsDownload(url) || isPrivateOrLoopbackHostname(url.hostname)) return false;
-    const host = normalizeHostname(url.hostname);
-    if (isIP(stripIpv6Zone(host))) return true;
-    try {
-      const addresses = await dnsLookup(host);
-      if (addresses.length === 0) return false;
-      return addresses.every((entry) => !isPrivateOrLoopbackIp(entry.address));
-    } catch (error) {
-      const code =
-        typeof error === "object" && error !== null && "code" in error
-          ? String((error as { code?: unknown }).code)
-          : "";
-      // Allow proxy-resolved or offline/stubbed hostnames when local DNS has no records,
-      // while rejecting any hostname that resolves to a private, loopback, or reserved IP.
-      return DNS_MISS_CODES.has(code);
-    }
-  };
+): Promise<readonly PinnedLookupAddress[]> {
+  const host = stripIpv6Zone(normalizeHostname(url.hostname));
+  const literalFamily = isIP(host);
+  if (literalFamily === 4 || literalFamily === 6) {
+    // The URL policy has already checked the literal.
+    return [{ address: host, family: literalFamily }];
+  }
+
+  let records: Awaited<ReturnType<CatalogImageDnsLookup>>;
+  try {
+    records = await dnsLookup(host);
+  } catch (error) {
+    throw new ExtensionDownloadError("Failed to resolve catalog image host", { cause: error });
+  }
+  if (records.length === 0)
+    throw new ExtensionDownloadError("Failed to resolve catalog image host");
+  return records.map((record) => {
+    const address = stripIpv6Zone(normalizeHostname(record.address));
+    const family = isIP(address);
+    if ((family !== 4 && family !== 6) || isPrivateOrLoopbackIp(address))
+      throw new ExtensionDownloadError("Unsafe download URL");
+    return { address, family };
+  });
 }
 const githubDownload = (url: URL) =>
   httpsDownload(url) &&
@@ -312,7 +320,8 @@ function createCatalogImageCache({
             maxBytes,
             { accept: "image/webp,image/png,image/jpeg,*/*;q=0.5" },
             {
-              allowUrl: createPublicHttpsAllowUrl(dnsLookup),
+              allowUrl: publicHttpsDownload,
+              resolveAddresses: (url) => resolveCatalogImageAddresses(url, dnsLookup),
               allowContentType,
               timeoutMs,
               retries,
@@ -428,27 +437,6 @@ export async function fetchCachedCatalogScreenshot({
   dnsLookup?: CatalogImageDnsLookup | undefined;
 }): Promise<CachedCatalogScreenshot> {
   return fetchCatalogScreenshotImage({ dataDir, url: screenshotUrl, signal, dnsLookup });
-}
-
-function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted)
-    return Promise.reject(new ExtensionDownloadError("Download aborted", { cause: signal.reason }));
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () =>
-      reject(new ExtensionDownloadError("Download aborted", { cause: signal.reason }));
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
 }
 
 function catalogGeneratedAtMs(result: HostExtensionsCatalogResult): number {

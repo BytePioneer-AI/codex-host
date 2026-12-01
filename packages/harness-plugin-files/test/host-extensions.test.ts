@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type * as Undici from "undici";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES,
@@ -39,6 +40,11 @@ import {
   writeHostExtensionSettings,
 } from "../src/index.js";
 
+vi.mock("undici", async (importOriginal) => ({
+  ...(await importOriginal<typeof Undici>()),
+  fetch: (url: URL, init: RequestInit) => globalThis.fetch(url.href, init),
+}));
+
 const label = { en: "Fixture", "zh-CN": "测试" };
 const desktop = { apiVersion: 1, script: "desktop.js" };
 const page = { apiVersion: 1, entry: "page.mjs", style: "page.css" };
@@ -46,6 +52,7 @@ const widget = { apiVersion: 1, entry: "widget/index.mjs", style: "widget/style.
 const backend = { apiVersion: 1, entry: "assets/backend.mjs" };
 const slots = ["appearance.theme"];
 const png = Buffer.from("89504e470d0a1a0a", "hex");
+const publicImageDns = async () => [{ address: "93.184.216.34" }];
 const script = "throw new Error('the installer must not execute this');";
 const settingsSchema = [
   { type: "boolean", key: "compact", label, default: false },
@@ -91,10 +98,13 @@ it("rejects invalid ZIP entries even outside the selected subtree", async () => 
 
 let dataDir: string;
 beforeEach(async () => {
+  vi.stubEnv("NODE_USE_ENV_PROXY", "0");
   dataDir = await mkdtemp(path.join(tmpdir(), "host-extension-files-"));
 });
 afterEach(async () => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   await rm(dataDir, { force: true, recursive: true });
 });
 
@@ -787,16 +797,16 @@ it("caches catalog icons to disk with signature validation and supports strippin
     throw new Error(`Unexpected URL ${request}`);
   });
 
-  const first = await fetchCachedCatalogIcon({ dataDir, iconUrl });
+  const first = await fetchCachedCatalogIcon({ dataDir, iconUrl, dnsLookup: publicImageDns });
   expect(first.mimeType).toBe("image/png");
   expect(first.bytes.equals(png)).toBe(true);
-  const second = await fetchCachedCatalogIcon({ dataDir, iconUrl });
+  const second = await fetchCachedCatalogIcon({ dataDir, iconUrl, dnsLookup: publicImageDns });
   expect(second.bytes.equals(png)).toBe(true);
   expect(fetches).toBe(1);
 
-  await expect(fetchCachedCatalogIcon({ dataDir, iconUrl: badIconUrl })).rejects.toThrow(
-    "Unsupported catalog icon image signature",
-  );
+  await expect(
+    fetchCachedCatalogIcon({ dataDir, iconUrl: badIconUrl, dnsLookup: publicImageDns }),
+  ).rejects.toThrow("Unsupported catalog icon image signature");
 });
 
 it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and oversized responses", async () => {
@@ -833,14 +843,26 @@ it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and ove
     throw new Error(`Unexpected URL ${request}`);
   });
 
-  const first = await fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: validUrl });
+  const first = await fetchCachedCatalogScreenshot({
+    dataDir,
+    screenshotUrl: validUrl,
+    dnsLookup: publicImageDns,
+  });
   expect(first.mimeType).toBe("image/png");
   expect(first.bytes.equals(png)).toBe(true);
-  const second = await fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: validUrl });
+  const second = await fetchCachedCatalogScreenshot({
+    dataDir,
+    screenshotUrl: validUrl,
+    dnsLookup: publicImageDns,
+  });
   expect(second.bytes.equals(png)).toBe(true);
   expect(fetches).toBe(1);
 
-  const octet = await fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: octetStreamUrl });
+  const octet = await fetchCachedCatalogScreenshot({
+    dataDir,
+    screenshotUrl: octetStreamUrl,
+    dnsLookup: publicImageDns,
+  });
   expect(octet.mimeType).toBe("image/png");
 
   await expect(
@@ -850,13 +872,25 @@ it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and ove
     }),
   ).rejects.toThrow("Catalog screenshot must use HTTPS");
   await expect(
-    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: htmlContentTypeUrl }),
+    fetchCachedCatalogScreenshot({
+      dataDir,
+      screenshotUrl: htmlContentTypeUrl,
+      dnsLookup: publicImageDns,
+    }),
   ).rejects.toThrow("Unsupported download content type");
   await expect(
-    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: badMagicUrl }),
+    fetchCachedCatalogScreenshot({
+      dataDir,
+      screenshotUrl: badMagicUrl,
+      dnsLookup: publicImageDns,
+    }),
   ).rejects.toThrow("Unsupported catalog screenshot image signature");
   await expect(
-    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: oversizedUrl }),
+    fetchCachedCatalogScreenshot({
+      dataDir,
+      screenshotUrl: oversizedUrl,
+      dnsLookup: publicImageDns,
+    }),
   ).rejects.toThrow("exceeds the size limit");
 
   // Disk cache hit without memory cache or network request, plus oversized disk cache rejection.
@@ -895,14 +929,22 @@ it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and ove
     throw new Error(`Unexpected network fetch ${request}`);
   });
 
-  const fromDisk = await fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: diskHitUrl });
+  const fromDisk = await fetchCachedCatalogScreenshot({
+    dataDir,
+    screenshotUrl: diskHitUrl,
+    dnsLookup: publicImageDns,
+  });
   expect(fromDisk.mimeType).toBe("image/png");
   expect(fromDisk.bytes.equals(png)).toBe(true);
   expect(networkCalls).toBe(0);
 
   // Oversized cached file is skipped via stat() before reading and falls through to upstream.
   await expect(
-    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: oversizedDiskUrl }),
+    fetchCachedCatalogScreenshot({
+      dataDir,
+      screenshotUrl: oversizedDiskUrl,
+      dnsLookup: publicImageDns,
+    }),
   ).rejects.toThrow("HTTP 404");
   expect(networkCalls).toBe(1);
 
@@ -910,6 +952,7 @@ it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and ove
   const redirected = await fetchCachedCatalogScreenshot({
     dataDir,
     screenshotUrl: publicRedirectUrl,
+    dnsLookup: publicImageDns,
   });
   expect(redirected.mimeType).toBe("image/png");
   expect(redirected.bytes.equals(png)).toBe(true);
@@ -937,7 +980,11 @@ it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and ove
   expect(networkCalls).toBe(callsBeforeBlocked);
 
   await expect(
-    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: privateRedirectUrl }),
+    fetchCachedCatalogScreenshot({
+      dataDir,
+      screenshotUrl: privateRedirectUrl,
+      dnsLookup: publicImageDns,
+    }),
   ).rejects.toThrow("Unsafe download URL");
 });
 
@@ -1012,4 +1059,47 @@ it("blocks CGNAT/NAT64 literals and hostnames resolving via DNS to private/loopb
   });
   expect(ok.mimeType).toBe("image/png");
   expect(ok.bytes.equals(png)).toBe(true);
+});
+
+it.each(["ENOTFOUND", "EAI_AGAIN", "EAI_NODATA", "empty"])(
+  "rejects catalog images without a verified address (%s), even with an outbound proxy",
+  async (code) => {
+    vi.stubEnv("NODE_USE_ENV_PROXY", "1");
+    vi.stubEnv("HTTPS_PROXY", "http://proxy.example:8080");
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const dnsLookup = async () => {
+      if (code === "empty") return [];
+      throw Object.assign(new Error("DNS failed"), { code });
+    };
+    await expect(
+      fetchCachedCatalogIcon({ dataDir, iconUrl: `https://cdn.example/${code}.png`, dnsLookup }),
+    ).rejects.toThrow("Failed to resolve catalog image host");
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+it("releases a catalog image download slot when DNS outlasts the deadline", async () => {
+  const iconUrl = "https://cdn.example/slow-dns.png";
+  const started = Promise.withResolvers<void>();
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  vi.stubGlobal("fetch", async () => new Response(png));
+  const dnsLookup = () => {
+    started.resolve();
+    return new Promise<never>(() => {});
+  };
+
+  const download = fetchCachedCatalogIcon({ dataDir, iconUrl, dnsLookup });
+  const timedOut = expect(download).rejects.toThrow("Download timed out");
+  await started.promise;
+  deadline.abort(new DOMException("Deadline expired", "TimeoutError"));
+  await timedOut;
+  await expect(
+    fetchCachedCatalogIcon({ dataDir, iconUrl, dnsLookup: publicImageDns }),
+  ).rejects.toThrow("Catalog icon temporarily unavailable");
+
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_001);
+  const retried = await fetchCachedCatalogIcon({ dataDir, iconUrl, dnsLookup: publicImageDns });
+  expect(retried.bytes).toEqual(png);
 });

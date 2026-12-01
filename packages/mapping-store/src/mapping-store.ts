@@ -1448,6 +1448,14 @@ export class MappingStore {
         if (!hostMatch.nativeCheckpointRef && update.nativeCheckpointRef) {
           hostMatch.nativeCheckpointRef = update.nativeCheckpointRef;
         }
+        if (
+          hostMatch.startedAtMs === undefined &&
+          update.startedAtMs !== undefined &&
+          update.completedAtMs !== undefined
+        ) {
+          hostMatch.startedAtMs = update.startedAtMs;
+          hostMatch.completedAtMs = update.completedAtMs;
+        }
         continue;
       }
       const added = { ...update };

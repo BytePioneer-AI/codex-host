@@ -1566,8 +1566,8 @@ export class AppServerHost {
       outputFailed: (thread) => this.#externalRuntime.idleRelease.outputFailed(thread),
       submitPrewarm: (thread) => this.#externalRuntime.submitPrewarm(thread),
       notifyExternalThreadStarted: (thread) => this.#notifyExternalThreadStarted(thread),
-      persistTerminalIdentity: (thread, event) =>
-        this.#externalRuntime.persistTerminalIdentity(thread, event),
+      persistTerminalIdentity: (thread, event, timing) =>
+        this.#externalRuntime.persistTerminalIdentity(thread, event, timing),
       retainFailedTurn: (...args) => this.#externalRuntime.retainFailedTurn(...args),
       captureCompletedPreview: (thread, turn) =>
         this.#externalRuntime.captureCompletedPreview(thread, turn),
@@ -6053,12 +6053,14 @@ export class AppServerHost {
     const turnId = requestedTurnId ?? hostTurnIdSchema.parse(randomUUID());
     const manualCompaction = descriptor.invocation === "/compact";
     const argumentText = typeof arguments_?.text === "string" ? arguments_.text.trim() : "";
+    const startedAtMs = Date.now();
     const projection: ProjectedTurn = {
+      startedAtMs,
       projector: new CodexTurnProjector({
         threadId: thread.id,
         turnId,
         cwd: thread.cwd,
-        startedAtMs: Date.now(),
+        startedAtMs,
         // An agy prompt-backed command can settle as a persisted conversation Turn.
         ...(thread.harnessId === "antigravity" && !manualCompaction
           ? {
@@ -7559,12 +7561,14 @@ export class AppServerHost {
     }
     this.#options.productTelemetry?.recordHarness(thread.harnessId);
     const turnId = hostTurnIdSchema.parse(requestedTurnId);
+    const startedAtMs = Date.now();
     const projection: ProjectedTurn = {
+      startedAtMs,
       projector: new CodexTurnProjector({
         threadId: thread.id,
         turnId,
         cwd: thread.cwd,
-        startedAtMs: Date.now(),
+        startedAtMs,
         initialInput: [{ type: "text", text }],
       }),
     };
@@ -8421,6 +8425,7 @@ export class AppServerHost {
     const turnId = hostTurnIdSchema.parse(randomUUID());
     const startedAtMs = Date.now();
     const projection: ProjectedTurn = {
+      startedAtMs,
       projector: new CodexTurnProjector({
         threadId: thread.id,
         turnId,

@@ -143,6 +143,17 @@ function sameMapping(left: StoredTurnMappingV1, right: StoredTurnMappingV1): boo
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function turnTimingFields(
+  turn: { startedAtMs?: number; completedAtMs?: number },
+  existing?: StoredTurnMappingV1,
+): Pick<StoredTurnMappingV1, "startedAtMs" | "completedAtMs"> {
+  const startedAtMs = turn.startedAtMs ?? existing?.startedAtMs;
+  const completedAtMs = turn.completedAtMs ?? existing?.completedAtMs;
+  return startedAtMs !== undefined && completedAtMs !== undefined && completedAtMs >= startedAtMs
+    ? { startedAtMs, completedAtMs }
+    : {};
+}
+
 export function defaultMappingStoreDirectory(environment: NodeJS.ProcessEnv): string {
   const dataDirectory = environment.CODEXHOST_DATA_DIR;
   return path.join(
@@ -380,6 +391,7 @@ export class ExternalThreadRepository {
     hostTurnId: StoredTurnMappingV1["hostTurnId"],
     nativeTurnRef: NativeTurnRef,
     nativeCheckpointRef?: NativeCheckpointRef,
+    timing?: { startedAtMs: number; completedAtMs: number },
   ): Promise<StoredThreadRecordV1> {
     if (
       record.state !== "ready" ||
@@ -397,6 +409,9 @@ export class ExternalThreadRepository {
         hostTurnId,
         nativeTurnRef,
         ...(nativeCheckpointRef ? { nativeCheckpointRef } : {}),
+        ...(timing && timing.completedAtMs >= timing.startedAtMs
+          ? { startedAtMs: timing.startedAtMs, completedAtMs: timing.completedAtMs }
+          : {}),
       },
     ]);
   }
@@ -427,6 +442,7 @@ export class ExternalThreadRepository {
         hostTurnId: hostTurnIdSchema.parse(randomUUID()),
         nativeTurnRef: turn.nativeTurnRef,
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
+        ...turnTimingFields(turn),
       };
     });
     const nextRecord = await this.commitNative(record.hostThreadId, nativeSessionRef, mappings);
@@ -490,6 +506,7 @@ export class ExternalThreadRepository {
         hostTurnId: previous.hostTurnId,
         nativeTurnRef: turn.nativeTurnRef,
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
+        ...turnTimingFields(turn, previous),
       };
     });
     const nextRecord = await this.store.replaceReadySession({
@@ -535,6 +552,7 @@ export class ExternalThreadRepository {
         hostTurnId: previous.hostTurnId,
         nativeTurnRef: turn.nativeTurnRef,
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
+        ...turnTimingFields(turn, previous),
       };
     });
     const nextRecord = await this.store.replaceReadySessionAfterLastTurn({
@@ -607,16 +625,20 @@ export class ExternalThreadRepository {
       if (failure.nativeTurnRef && !mappedHostTurns.has(failure.hostTurnId))
         mappingsByNative.set(nativeTurnKey(failure.nativeTurnRef), failure.hostTurnId);
     }
+    const existingByNative = new Map<string, StoredTurnMappingV1>();
     for (const mapping of record.turnMappings) {
       mappingsByNative.set(nativeTurnKey(mapping.nativeTurnRef), mapping.hostTurnId);
+      existingByNative.set(nativeTurnKey(mapping.nativeTurnRef), mapping);
     }
     const orderedMappings = snapshot.turns.map((turn) => {
+      const existing = existingByNative.get(nativeTurnKey(turn.nativeTurnRef));
       return {
         hostTurnId:
           mappingsByNative.get(nativeTurnKey(turn.nativeTurnRef)) ??
           hostTurnIdSchema.parse(randomUUID()),
         nativeTurnRef: turn.nativeTurnRef,
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
+        ...turnTimingFields(turn, existing),
       };
     });
 

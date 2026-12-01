@@ -30,8 +30,17 @@ export const storedTurnMappingV1Schema = z
     hostTurnId: hostTurnIdSchema,
     nativeTurnRef: nativeTurnRefSchema,
     nativeCheckpointRef: nativeCheckpointRefSchema.optional(),
+    startedAtMs: z.number().int().nonnegative().optional(),
+    completedAtMs: z.number().int().nonnegative().optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (value) =>
+      value.startedAtMs === undefined ||
+      value.completedAtMs === undefined ||
+      value.completedAtMs >= value.startedAtMs,
+    { message: "Turn completedAtMs must not precede startedAtMs" },
+  );
 
 export type StoredTurnMappingV1 = z.infer<typeof storedTurnMappingV1Schema>;
 

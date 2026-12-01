@@ -179,6 +179,7 @@ export async function projectExternalTurn(
   turn: HostTurnSnapshot,
   materialize: ReturnType<typeof subagentMaterializer>,
   historicalPlans?: Map<string, TodoPlan>,
+  storedTiming?: Pick<StoredTurnMappingV1, "startedAtMs" | "completedAtMs">,
 ): Promise<JsonObject> {
   const items = await Promise.all(
     turn.items.map(async (entry) => {
@@ -193,12 +194,21 @@ export async function projectExternalTurn(
     }),
   );
   const injected = record.injectedTurnPrefixes?.find(({ hostTurnId }) => hostTurnId === turnId);
+  const startedAtMs = turn.startedAtMs ?? storedTiming?.startedAtMs;
+  const completedAtMs = turn.completedAtMs ?? storedTiming?.completedAtMs;
   return projectHistoricalTurn(
     {
       threadId: record.hostThreadId,
       turnId,
       cwd: record.cwd,
-      snapshot: { ...turn, input: withoutInjectedText(turn.input, injected), items },
+      snapshot: {
+        ...turn,
+        ...(startedAtMs !== undefined && completedAtMs !== undefined
+          ? { startedAtMs, completedAtMs }
+          : {}),
+        input: withoutInjectedText(turn.input, injected),
+        items,
+      },
     },
     historicalPlans,
   );
@@ -217,7 +227,14 @@ export async function projectExternalSnapshot(
     const mapping = record.turnMappings[index];
     if (!mapping) throw new Error("External Snapshot mapping is incomplete");
     turns.push(
-      await projectExternalTurn(record, mapping.hostTurnId, turn, materialize, historicalPlans),
+      await projectExternalTurn(
+        record,
+        mapping.hostTurnId,
+        turn,
+        materialize,
+        historicalPlans,
+        mapping,
+      ),
     );
   }
   return { turns, historicalPlans };

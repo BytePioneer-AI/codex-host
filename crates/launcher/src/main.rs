@@ -165,6 +165,14 @@ impl Display for TransientAppxStartupError {
 #[cfg(target_os = "windows")]
 impl Error for TransientAppxStartupError {}
 
+#[cfg(target_os = "windows")]
+const APPX_STARTUP_FAILURE_HINT: &str = "Codex Desktop packaged (AppX) activation keeps failing after a retry. Try running `codexhost launch --windows-direct` to bypass AppX activation, make sure Codex Desktop is not started with administrator privileges, and inspect %USERPROFILE%\\.codexhost\\diagnostics\\launcher-startup-v1.json for details.";
+
+#[cfg(target_os = "windows")]
+fn finalize_appx_startup_error(message: &str) -> String {
+    format!("{message}\n{APPX_STARTUP_FAILURE_HINT}")
+}
+
 const USAGE: &str = "usage:
   codexhost
   codexhost --help
@@ -1619,6 +1627,13 @@ fn launch_gui(
                 console::stop_for_launch();
                 return Ok(());
             }
+            #[cfg(target_os = "windows")]
+            Err(error)
+                if !windows_direct
+                    && error.downcast_ref::<TransientAppxStartupError>().is_some() =>
+            {
+                return Err(finalize_appx_startup_error(&error.to_string()).into());
+            }
             Err(error) => return Err(error),
         }
     }
@@ -2362,6 +2377,16 @@ mod tests {
             super::macos_default_node(Some(&missing), missing.clone(), None),
             missing
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn appx_startup_error_message_includes_recovery_hint() {
+        let error: Box<dyn Error> = Box::new(TransientAppxStartupError("boom".to_owned()));
+        let message = finalize_appx_startup_error(&error.to_string());
+        assert!(message.starts_with("boom\n"));
+        assert!(message.contains("--windows-direct"));
+        assert!(message.contains("administrator privileges"));
     }
 
     #[test]

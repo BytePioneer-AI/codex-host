@@ -1003,6 +1003,7 @@ export async function startHarnessBrokerServer(input: {
             return selected;
           }
         }
+        let contextWindow = reopened.value.initialState.contextWindow;
         if (
           record.selection.model &&
           record.selection.contextWindow &&
@@ -1017,6 +1018,7 @@ export async function startHarnessBrokerServer(input: {
             await reopened.value.close().catch(() => undefined);
             return selected;
           }
+          contextWindow = record.selection.contextWindow;
         }
         if (
           record.selection.thinkingOptionId &&
@@ -1044,6 +1046,7 @@ export async function startHarnessBrokerServer(input: {
             return selected;
           }
         }
+        record.selection.contextWindow = contextWindow;
         record.session = reopened.value;
         record.generation += 1;
         record.faulted = false;

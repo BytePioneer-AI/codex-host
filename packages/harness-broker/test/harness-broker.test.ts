@@ -904,9 +904,11 @@ describe("macOS Aqua Harness broker", () => {
     { derived: false, updated: true },
     { derived: true, updated: false },
     { derived: true, updated: true },
+    { derived: false, updated: true, nativeContext: "missing" },
+    { derived: true, updated: true, nativeContext: "read-only" },
   ])(
-    "restores confirmed context after a fault derived=$derived updated=$updated",
-    async ({ derived, updated }) => {
+    "restores native context after a fault derived=$derived updated=$updated nativeContext=$nativeContext",
+    async ({ derived, updated, nativeContext = "selectable" }) => {
       const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-context-"));
       roots.push(root);
       const descriptorPath = path.join(root, "broker.json");
@@ -936,20 +938,29 @@ describe("macOS Aqua Harness broker", () => {
         inspect: (input) => fixture.inspect(input),
         open: async () => {
           const channel = new HarnessOutputChannel<HarnessOutput>();
-          const state = {
+          const reopening = sessions.length > 0;
+          const selectContextWindow = !reopening || nativeContext === "selectable";
+          const state: HarnessSession["initialState"] = {
             nativeRef,
-            effectiveModel: sessions.length ? fixture.catalog.models[1]!.ref : model,
-            contextWindow: {
-              currentValue: sessions.length ? 300000 : 600000,
-              options: [300000, 600000, 1000000].map((value) => ({ value, label: String(value) })),
-            },
+            effectiveModel: reopening ? fixture.catalog.models[1]!.ref : model,
+            ...(reopening && nativeContext === "missing"
+              ? {}
+              : {
+                  contextWindow: {
+                    currentValue: reopening ? 300000 : 600000,
+                    options: (reopening && nativeContext === "read-only"
+                      ? [300000]
+                      : [300000, 600000, 1000000]
+                    ).map((value) => ({ value, label: String(value) })),
+                  },
+                }),
           };
           sessions.push({ state, channel });
           const execute = async (command: HostCommand) => {
             if (command.type === "model.select") {
               if (
                 command.contextWindowTokens !== undefined &&
-                state.effectiveModel.id !== command.model.id
+                (!selectContextWindow || state.effectiveModel?.id !== command.model.id)
               ) {
                 return {
                   ok: false as const,
@@ -961,7 +972,9 @@ describe("macOS Aqua Harness broker", () => {
                 };
               }
               state.effectiveModel = command.model;
-              state.contextWindow.currentValue = command.contextWindowTokens ?? 300000;
+              if (state.contextWindow) {
+                state.contextWindow.currentValue = command.contextWindowTokens ?? 300000;
+              }
               channel.emit({ kind: "event", event: { type: "session.state.changed", state } });
             }
             return {
@@ -978,7 +991,7 @@ describe("macOS Aqua Harness broker", () => {
                 ...inspection.capabilities,
                 configuration: {
                   ...inspection.capabilities.configuration,
-                  selectContextWindow: true,
+                  ...(selectContextWindow ? { selectContextWindow: true as const } : {}),
                 },
               },
               initialState: structuredClone(state),
@@ -1030,10 +1043,19 @@ describe("macOS Aqua Harness broker", () => {
           }),
         ).resolves.toMatchObject({ ok: true });
         expect(sessions[1]?.state.effectiveModel).toEqual(model);
-        expect(sessions[1]?.state.contextWindow?.currentValue).toBe(updated ? 1000000 : 600000);
+        const expectedContextWindow =
+          nativeContext === "selectable"
+            ? updated
+              ? 1000000
+              : 600000
+            : nativeContext === "missing"
+              ? undefined
+              : 300000;
+        expect(sessions[1]?.state.contextWindow?.currentValue).toBe(expectedContextWindow);
+        expect(opened.value.initialState.contextWindow).toEqual(sessions[1]?.state.contextWindow);
         expect(await opened.value.readSnapshot()).toMatchObject({
           ok: true,
-          value: { state: { contextWindow: { currentValue: updated ? 1000000 : 600000 } } },
+          value: { state: sessions[1]?.state },
         });
       } finally {
         await adapter.close();

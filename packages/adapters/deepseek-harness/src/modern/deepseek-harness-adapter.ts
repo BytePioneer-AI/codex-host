@@ -550,9 +550,9 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
       await journal?.close().catch(() => undefined);
       if (!session && reservedSessionId) {
         await this.#connection.setSessionEnvironment?.(reservedSessionId).catch(() => undefined);
+        detachControl?.();
+        this.#sessionIds.delete(reservedSessionId);
       }
-      detachControl?.();
-      if (reservedSessionId) this.#sessionIds.delete(reservedSessionId);
       const failure = toHarnessError(error, "nativeFailure");
       if (forkExpectation) {
         return {

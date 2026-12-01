@@ -411,6 +411,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   #closing = false;
   #nativeCloseTerminal: (() => void) | undefined;
   #closedNotified = false;
+  #closedNotificationFailed = false;
   #faulted?: HarnessError;
   #faultMayHaveNativeWork = false;
   #closeStopUnconfirmed = false;
@@ -653,8 +654,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       },
       (error: unknown) => {
         // A stop result can confirm release after a fault or unconfirmed cancellation,
-        // but cannot replace a failed persistence confirmation.
-        if (this.#faulted || this.#closeStopUnconfirmed) {
+        // but cannot replace a failed persistence or cleanup confirmation.
+        if (!this.#closedNotificationFailed && (this.#faulted || this.#closeStopUnconfirmed)) {
           const processStop = this.#managedProcessStop?.();
           if (processStop) return processStop;
         }
@@ -3124,7 +3125,12 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       return;
     }
     this.#closedNotified = true;
-    await this.#onClosed();
+    try {
+      await this.#onClosed();
+    } catch (error) {
+      this.#closedNotificationFailed = true;
+      throw error;
+    }
   }
 
   #emit(event: Extract<HarnessOutput, { kind: "event" }>["event"]): void {

@@ -711,51 +711,141 @@ describe("DSH V4 session operations", () => {
     await adapter.close();
   });
 
-  it("handles background revocation failure until the faulted Session is closed", async () => {
-    const cwd = path.resolve("fixture-fault-revocation");
-    const { adapter, connection } = setup(["revocation"], { version: "0.2.2-rc.5" });
-    connection.journalSnapshots.set(
-      "session-revocation",
-      exactJournalSnapshot({ sessionId: "session-revocation", cwd, events: [] }),
-    );
-    const opened = await adapter.open({ kind: "create", cwd });
-    if (!opened.ok) {
-      throw new Error(opened.error.message);
-    }
-    const outputs = lifecycleOutputs(opened.value);
-    const revocationError = new ModernRemoteConnectionError(
-      "unavailable",
-      "Delegation revocation failed (HTTP 503)",
-    );
-    const revoking = Promise.withResolvers<void>();
-    connection.setSessionEnvironment.mockImplementationOnce(async () => {
-      revoking.resolve();
-      throw revocationError;
-    });
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown): void => {
-      unhandled.push(reason);
-    };
-    process.on("unhandledRejection", onUnhandled);
-    try {
-      const follow = connection.follows.get("session-revocation");
-      if (!follow) {
-        throw new Error("Session journal was not opened");
+  it.each(["none", "succeeded", "failed"] as const)(
+    "handles background revocation failure when managed process stop is %s",
+    async (processStop) => {
+      const cwd = path.resolve("fixture-fault-revocation");
+      const { adapter, connection } = setup(["revocation"], { version: "0.2.2-rc.5" });
+      connection.journalSnapshots.set(
+        "session-revocation",
+        exactJournalSnapshot({ sessionId: "session-revocation", cwd, events: [] }),
+      );
+      const opened = await adapter.open({ kind: "create", cwd });
+      if (!opened.ok) {
+        throw new Error(opened.error.message);
       }
-      follow.push(liveEvent(99, "turn/start", { turn: 1 }));
-      await expect(outputs.next()).resolves.toMatchObject({
-        value: { kind: "event", event: { type: "session.faulted" } },
+      const outputs = lifecycleOutputs(opened.value);
+      const revocationError = new ModernRemoteConnectionError(
+        "unavailable",
+        "Delegation revocation failed (HTTP 503)",
+      );
+      const revoking = Promise.withResolvers<void>();
+      connection.setSessionEnvironment.mockImplementationOnce(async () => {
+        revoking.resolve();
+        throw revocationError;
       });
-      await revoking.promise;
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(unhandled).toEqual([]);
-      await expect(opened.value.close()).rejects.toBe(revocationError);
-      await expect(opened.value.close()).rejects.toBe(revocationError);
-      await expect(adapter.inspect()).resolves.toMatchObject({ status: "ready" });
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const follow = connection.follows.get("session-revocation");
+        if (!follow) {
+          throw new Error("Session journal was not opened");
+        }
+        follow.push(liveEvent(99, "turn/start", { turn: 1 }));
+        await expect(outputs.next()).resolves.toMatchObject({
+          value: { kind: "event", event: { type: "session.faulted" } },
+        });
+        await revoking.promise;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(unhandled).toEqual([]);
+        if (processStop === "failed") {
+          connection.closeError = new Error("Managed process stop failed");
+        }
+        if (processStop !== "none") {
+          connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+          if (processStop === "failed") {
+            await expect(adapter.close()).rejects.toBe(connection.closeError);
+          } else {
+            await adapter.close();
+          }
+        }
+        await expect(opened.value.close()).rejects.toBe(revocationError);
+        await expect(opened.value.close()).rejects.toBe(revocationError);
+        await expect(adapter.inspect()).resolves.toMatchObject({
+          status: processStop === "none" ? "ready" : "unavailable",
+        });
+      } finally {
+        await opened.value.close().catch(() => undefined);
+        process.off("unhandledRejection", onUnhandled);
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
+  it("retains a new reservation while an earlier failed open drains", async () => {
+    const { adapter, connection } = setup(["reservation"], { version: "0.2.2-rc.5" });
+    const cwd = path.resolve("fixture-reservation");
+    connection.journalSnapshots.set(
+      "session-reservation",
+      exactJournalSnapshot({ sessionId: "session-reservation", cwd, events: [] }),
+    );
+    const created = await adapter.open({ kind: "create", cwd });
+    if (!created.ok || !created.value.initialState.nativeRef) {
+      throw new Error("Missing Native Session reference");
+    }
+    const nativeRef = created.value.initialState.nativeRef;
+    await created.value.close();
+    const revoking = Promise.withResolvers<void>();
+    const releaseRevoke = Promise.withResolvers<void>();
+    connection.setSessionEnvironment.mockImplementation((_id, environment) => {
+      if (environment?.CODEXHOST_THREAD_ID === "failing-open") {
+        return Promise.resolve();
+      }
+      revoking.resolve();
+      return releaseRevoke.promise;
+    });
+    const failing = adapter.open({
+      kind: "resume",
+      cwd,
+      nativeRef,
+      permissionModeId: "missing",
+      environment: { CODEXHOST_THREAD_ID: "failing-open" },
+    });
+    await revoking.promise;
+    const reserved = Promise.withResolvers<void>();
+    const releaseConnect = Promise.withResolvers<void>();
+    let connecting = false;
+    const connect = vi.spyOn(connection, "connect").mockImplementation(() => {
+      if (connecting) {
+        return Promise.reject(new Error("Concurrent open reached the connection"));
+      }
+      connecting = true;
+      reserved.resolve();
+      return releaseConnect.promise;
+    });
+    let reopening: ReturnType<typeof adapter.open> | undefined;
+    const reserveNext = (async () => {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const pending = adapter.open({ kind: "resume", cwd, nativeRef });
+        if (connecting) {
+          reopening = pending;
+          return;
+        }
+        expect(await pending).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+      }
+      throw new Error("Session reservation was not released");
+    })();
+    try {
+      releaseRevoke.resolve();
+      await Promise.race([reserved.promise, reserveNext]);
+      await expect(failing).resolves.toMatchObject({ ok: false });
+      await expect(adapter.open({ kind: "resume", cwd, nativeRef })).resolves.toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy" },
+      });
     } finally {
-      await opened.value.close().catch(() => undefined);
-      process.off("unhandledRejection", onUnhandled);
+      connect.mockRestore();
+      releaseConnect.resolve();
+      await reserveNext;
+      const resumed = await reopening;
+      if (resumed?.ok) {
+        await resumed.value.close();
+      }
       await adapter.close();
+      expect(resumed).toMatchObject({ ok: true });
     }
   });
 

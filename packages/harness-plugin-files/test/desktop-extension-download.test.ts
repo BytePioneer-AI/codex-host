@@ -71,7 +71,13 @@ it.each(["direct", "proxy", "proxy retry", "NO_PROXY", "NO_PROXY with unsupporte
     vi.stubEnv("https_proxy", "");
     const protocol = route === "NO_PROXY with unsupported proxy" ? "socks5" : "http";
     vi.stubEnv("HTTPS_PROXY", `${protocol}://127.0.0.1:${proxyPort}`);
-    const bypass = route.startsWith("NO_PROXY") ? `${hostname}:${port}` : "";
+    const bypass = {
+      direct: "",
+      proxy: `*.${hostname}:${port}`,
+      "proxy retry": "",
+      NO_PROXY: `${hostname}:${port}`,
+      "NO_PROXY with unsupported proxy": `.${hostname}:${port}`,
+    }[route];
     vi.stubEnv("no_proxy", bypass);
     vi.stubEnv("NO_PROXY", bypass);
 

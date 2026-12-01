@@ -73,7 +73,7 @@ function matchesNoProxy(target: URL): boolean {
       const domain = host.replace(/^\*?\./u, "").replace(/\.$/u, "");
       return (
         host === "*" ||
-        (!host.startsWith("*.") && !host.startsWith(".") && hostname === domain) ||
+        (!host.startsWith("*") && hostname === domain) ||
         hostname.endsWith(`.${domain}`)
       );
     });

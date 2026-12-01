@@ -1204,3 +1204,82 @@ it("auto-enables on first install, falls back to disabled on Desktop slot confli
   });
   expect(changes.length).toBeGreaterThanOrEqual(5);
 });
+
+it("serves catalog screenshots by registered id and index, caches hits, and rejects unknown or out-of-range requests", async () => {
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  const shotUrl = `https://github.com/owner/preview-ext/releases/download/v1.0.0/shot-${Date.now()}.png`;
+  const catalogPayload = {
+    schemaVersion: 2,
+    generatedAt: new Date().toISOString(),
+    extensions: [
+      {
+        id: "preview-ext",
+        format: "codexhost",
+        version: "1.0.0",
+        name: { en: "Preview Ext", "zh-CN": "预览插件" },
+        description: { en: "Preview test", "zh-CN": "预览测试" },
+        author: "codexhost",
+        repository: "https://github.com/owner/preview-ext",
+        targets: ["desktop", "web"],
+        apis: { page: 1 },
+        downloadUrl:
+          "https://github.com/owner/preview-ext/releases/download/v1.0.0/preview-ext.zip",
+        sha256: "a".repeat(64),
+        screenshots: [shotUrl],
+      },
+    ],
+  };
+
+  let shotFetches = 0;
+  vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "off");
+  vi.stubGlobal("fetch", async (input: string | URL) => {
+    const href = String(input);
+    if (href === HOST_EXTENSION_CATALOG_URL || href === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+      return new Response(JSON.stringify(catalogPayload), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (href === shotUrl) {
+      shotFetches += 1;
+      return new Response(Uint8Array.from(png), { headers: { "content-type": "image/png" } });
+    }
+    throw new Error(`Unexpected fetch: ${href}`);
+  });
+
+  const manager = new HostExtensionManager(dataDir, () => undefined);
+  cleanup.push(() => manager.close());
+
+  await manager.catalog({ forceRefresh: true });
+  const first = await handleHostExtensionRequest(manager, RPC.catalogScreenshot, {
+    id: "preview-ext",
+    index: 0,
+  });
+  expect(first).toEqual({
+    result: { mimeType: "image/png", base64: png.toString("base64") },
+  });
+  const second = await handleHostExtensionRequest(manager, RPC.catalogScreenshot, {
+    id: "preview-ext",
+    index: 0,
+  });
+  expect(second).toEqual(first);
+  expect(shotFetches).toBe(1);
+
+  const outOfRange = await handleHostExtensionRequest(manager, RPC.catalogScreenshot, {
+    id: "preview-ext",
+    index: 1,
+  });
+  expect(outOfRange).toMatchObject({ error: { code: -32000 } });
+
+  const unknownExt = await handleHostExtensionRequest(manager, RPC.catalogScreenshot, {
+    id: "nonexistent-ext",
+    index: 0,
+  });
+  expect(unknownExt).toMatchObject({ error: { code: -32000 } });
+
+  const rejectedExtraUrl = await handleHostExtensionRequest(manager, RPC.catalogScreenshot, {
+    id: "preview-ext",
+    index: 0,
+    url: "https://evil.example/ssrf.png",
+  });
+  expect(rejectedExtraUrl).toMatchObject({ error: { code: -32602 } });
+});

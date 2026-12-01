@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES,
   HOST_EXTENSION_CATALOG_MIRROR_URL,
   HOST_EXTENSION_CATALOG_URL,
   hostExtensionsListResultSchema,
@@ -14,6 +15,7 @@ import {
   discoverHostExtensions,
   ExtensionDownloadError,
   fetchCachedCatalogIcon,
+  fetchCachedCatalogScreenshot,
   fetchHostExtensionCatalog,
   HostExtensionInstallConflict,
   HostExtensionRevisionConflict,
@@ -795,4 +797,146 @@ it("caches catalog icons to disk with signature validation and supports strippin
   await expect(fetchCachedCatalogIcon({ dataDir, iconUrl: badIconUrl })).rejects.toThrow(
     "Unsupported catalog icon image signature",
   );
+});
+
+it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and oversized responses", async () => {
+  const stamp = Date.now();
+  const validUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-shot.png`;
+  const octetStreamUrl = `https://release-assets.githubusercontent.com/${stamp}-shot.png`;
+  const htmlContentTypeUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-html.png`;
+  const badMagicUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-bad.png`;
+  const oversizedUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-big.png`;
+  const oversized = Buffer.concat([png, Buffer.alloc(DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES)]);
+
+  let fetches = 0;
+  vi.stubGlobal("fetch", async (request: string) => {
+    fetches += 1;
+    if (request === validUrl) {
+      return new Response(Uint8Array.from(png), { headers: { "content-type": "image/png" } });
+    }
+    if (request === octetStreamUrl) {
+      return new Response(Uint8Array.from(png), {
+        headers: { "content-type": "application/octet-stream" },
+      });
+    }
+    if (request === htmlContentTypeUrl) {
+      return new Response(Uint8Array.from(png), {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+    if (request === badMagicUrl) {
+      return new Response("not-an-image", { headers: { "content-type": "image/png" } });
+    }
+    if (request === oversizedUrl) {
+      return new Response(Uint8Array.from(oversized), { headers: { "content-type": "image/png" } });
+    }
+    throw new Error(`Unexpected URL ${request}`);
+  });
+
+  const first = await fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: validUrl });
+  expect(first.mimeType).toBe("image/png");
+  expect(first.bytes.equals(png)).toBe(true);
+  const second = await fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: validUrl });
+  expect(second.bytes.equals(png)).toBe(true);
+  expect(fetches).toBe(1);
+
+  const octet = await fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: octetStreamUrl });
+  expect(octet.mimeType).toBe("image/png");
+
+  await expect(
+    fetchCachedCatalogScreenshot({
+      dataDir,
+      screenshotUrl: `http://example.com/${stamp}-insecure.png`,
+    }),
+  ).rejects.toThrow("Catalog screenshot must use HTTPS");
+  await expect(
+    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: htmlContentTypeUrl }),
+  ).rejects.toThrow("Unsupported download content type");
+  await expect(
+    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: badMagicUrl }),
+  ).rejects.toThrow("Unsupported catalog screenshot image signature");
+  await expect(
+    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: oversizedUrl }),
+  ).rejects.toThrow("exceeds the size limit");
+
+  // Disk cache hit without memory cache or network request, plus oversized disk cache rejection.
+  const diskHitUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-disk-hit.png`;
+  const diskHitHash = createHash("sha256").update(diskHitUrl, "utf8").digest("hex");
+  const screenshotCacheDir = path.join(dataDir, "cache", "extension-screenshots");
+  await mkdir(screenshotCacheDir, { recursive: true });
+  await writeFile(path.join(screenshotCacheDir, `${diskHitHash}.img`), png);
+
+  const oversizedDiskUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-disk-big.png`;
+  const oversizedDiskHash = createHash("sha256").update(oversizedDiskUrl, "utf8").digest("hex");
+  await writeFile(path.join(screenshotCacheDir, `${oversizedDiskHash}.img`), oversized);
+
+  const publicRedirectUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-pub-redir.png`;
+  const publicFinalUrl = `https://release-assets.githubusercontent.com/${stamp}-final.png`;
+  const privateRedirectUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-priv-redir.png`;
+
+  let networkCalls = 0;
+  vi.stubGlobal("fetch", async (request: string) => {
+    networkCalls += 1;
+    if (request === publicRedirectUrl) {
+      return new Response(null, { status: 302, headers: { location: publicFinalUrl } });
+    }
+    if (request === publicFinalUrl) {
+      return new Response(Uint8Array.from(png), { headers: { "content-type": "image/png" } });
+    }
+    if (request === privateRedirectUrl) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://127.0.0.1/secret.png" },
+      });
+    }
+    if (request === oversizedDiskUrl) {
+      return new Response(null, { status: 404 });
+    }
+    throw new Error(`Unexpected network fetch ${request}`);
+  });
+
+  const fromDisk = await fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: diskHitUrl });
+  expect(fromDisk.mimeType).toBe("image/png");
+  expect(fromDisk.bytes.equals(png)).toBe(true);
+  expect(networkCalls).toBe(0);
+
+  // Oversized cached file is skipped via stat() before reading and falls through to upstream.
+  await expect(
+    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: oversizedDiskUrl }),
+  ).rejects.toThrow("HTTP 404");
+  expect(networkCalls).toBe(1);
+
+  // Public HTTPS redirect (e.g. GitHub Release -> release-assets CDN) remains allowed.
+  const redirected = await fetchCachedCatalogScreenshot({
+    dataDir,
+    screenshotUrl: publicRedirectUrl,
+  });
+  expect(redirected.mimeType).toBe("image/png");
+  expect(redirected.bytes.equals(png)).toBe(true);
+
+  // Reject private/loopback HTTPS literals directly and across redirects.
+  const callsBeforeBlocked = networkCalls;
+  for (const blockedUrl of [
+    `https://localhost/${stamp}.png`,
+    `https://api.localhost/${stamp}.png`,
+    `https://127.0.0.1/${stamp}.png`,
+    `https://10.0.0.5/${stamp}.png`,
+    `https://172.16.0.5/${stamp}.png`,
+    `https://192.168.1.5/${stamp}.png`,
+    `https://169.254.169.254/${stamp}.png`,
+    `https://0.0.0.0/${stamp}.png`,
+    `https://[::1]/${stamp}.png`,
+    `https://[fc00::1]/${stamp}.png`,
+    `https://[fe80::1]/${stamp}.png`,
+    `https://[::ffff:127.0.0.1]/${stamp}.png`,
+  ]) {
+    await expect(
+      fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: blockedUrl }),
+    ).rejects.toThrow("Unsafe download URL");
+  }
+  expect(networkCalls).toBe(callsBeforeBlocked);
+
+  await expect(
+    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: privateRedirectUrl }),
+  ).rejects.toThrow("Unsafe download URL");
 });

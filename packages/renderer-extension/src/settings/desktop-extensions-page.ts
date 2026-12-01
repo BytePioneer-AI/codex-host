@@ -15,7 +15,10 @@ import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext }
 import { createDesktopExtensionPageHost } from "./desktop-extension-page-host.js";
 import type { RendererSettingsPluginPagesSource } from "./desktop-extension-settings-pages.js";
 import { renderDesktopExtensionCard } from "./desktop-extensions-card.js";
-import { createDesktopCatalogIconLoader } from "./desktop-extensions-catalog-icons.js";
+import {
+  createDesktopCatalogIconLoader,
+  createDesktopCatalogScreenshotLoader,
+} from "./desktop-extensions-catalog-icons.js";
 import { createDesktopExtensionCreateModal } from "./desktop-extensions-create-modal.js";
 import { createDesktopExtensionDetailModal } from "./desktop-extensions-detail-modal.js";
 import { createDesktopExtensionImportModal } from "./desktop-extensions-import-modal.js";
@@ -92,6 +95,9 @@ export interface RendererDesktopExtensionsClient {
   readHostExtensionCatalogIcon?(
     input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.catalogIcon>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.catalogIcon>>;
+  readHostExtensionCatalogScreenshot?(
+    input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.catalogScreenshot>,
+  ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.catalogScreenshot>>;
   installHostExtension?(
     input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.install>>;
@@ -490,6 +496,10 @@ export function createDesktopExtensionsSettingsPage(
         const client = resolveAvailableClient(getClient);
         return client?.readHostExtensionCatalogIcon?.bind(client);
       });
+      const catalogScreenshotLoader = createDesktopCatalogScreenshotLoader(() => {
+        const client = resolveAvailableClient(getClient);
+        return client?.readHostExtensionCatalogScreenshot?.bind(client);
+      });
 
       const hasPendingMutations = (): boolean =>
         pendingMutations.size > 0 || importing || recovering;
@@ -587,6 +597,7 @@ export function createDesktopExtensionsSettingsPage(
         signal: context.signal,
         messages,
         catalogIconLoader,
+        catalogScreenshotLoader,
         assetClient: {
           async readAsset(input) {
             const reader = resolveAvailableClient(getClient)?.readHostExtensionAsset;

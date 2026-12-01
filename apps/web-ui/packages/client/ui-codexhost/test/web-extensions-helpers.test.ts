@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostExtensionCatalogEntry } from "@codexhost/shared-contracts";
-import { selectFeaturedCatalogEntries } from "../src/client/web-extensions-helpers.ts";
+import {
+  resolveScreenshotUrls,
+  selectFeaturedCatalogEntries,
+} from "../src/client/web-extensions-helpers.ts";
 
 function makeEntry(
   id: string,
@@ -51,5 +54,28 @@ describe("selectFeaturedCatalogEntries", () => {
 
     const selected = selectFeaturedCatalogEntries(entries, 3);
     expect(selected.map((entry) => entry.id)).toEqual(["beta", "gamma", "delta"]);
+  });
+});
+
+describe("resolveScreenshotUrls", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("proxies uninstalled catalog screenshots through the Host while preserving catalog indices", () => {
+    vi.stubGlobal("document", { baseURI: "https://host.local/sub/" });
+    const entry = makeEntry("market-preview", {
+      version: "2.1.0",
+      screenshots: [
+        "https://github.com/owner/market-preview/releases/download/v2.1.0/shot-0.png",
+        "javascript:alert(1)",
+        "https://github.com/owner/market-preview/releases/download/v2.1.0/shot-2.webp",
+      ],
+    });
+
+    expect(resolveScreenshotUrls(undefined, entry)).toEqual([
+      "https://host.local/sub/api/extensions/catalog-screenshot?id=market-preview&index=0&v=2.1.0",
+      "https://host.local/sub/api/extensions/catalog-screenshot?id=market-preview&index=2&v=2.1.0",
+    ]);
   });
 });

@@ -38,7 +38,7 @@ import {
   parseSafeHttpUrl,
   resolveHostIconUrl,
   resolveOptionalLocalizedText,
-  resolveScreenshotUrls,
+  resolveScreenshotSources,
   type ExtensionLocale,
   type HostExtensionValidItem,
   type Translate,
@@ -94,6 +94,7 @@ function ScreenshotLightbox({
   displayName,
   t,
   onSelect,
+  onImageError,
   onClose,
 }: {
   readonly screenshots: readonly string[];
@@ -101,6 +102,7 @@ function ScreenshotLightbox({
   readonly displayName: string;
   readonly t: Translate;
   readonly onSelect: (index: number) => void;
+  readonly onImageError?: ((index: number) => void) | undefined;
   readonly onClose: () => void;
 }): ReactNode {
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -151,6 +153,7 @@ function ScreenshotLightbox({
         src={src}
         alt={t("extensions.screenshotAlt", { name: displayName, index: String(activeIndex + 1) })}
         className={css.lightboxImage}
+        onError={() => onImageError?.(activeIndex)}
       />
       <button
         type="button"
@@ -229,11 +232,17 @@ export function WebExtensionDetailModal({
 }: WebExtensionDetailModalProps): ReactNode {
   const [confirmingUninstall, setConfirmingUninstall] = useState(false);
   const [activeScreenshot, setActiveScreenshot] = useState<number | null>(null);
+  const [fallbackScreenshots, setFallbackScreenshots] = useState<ReadonlySet<number>>(
+    () => new Set(),
+  );
   const [activeTab, setActiveTab] = useState<DetailViewTab>("overview");
 
   const targetSignature =
     target === null ? "" : `host:${target.item?.id ?? target.catalog?.id ?? ""}`;
   const isInstalledTarget = target?.item !== undefined;
+  const screenshotSources =
+    open && target !== null ? resolveScreenshotSources(target.item, target.catalog) : [];
+  const screenshotSourcesSignature = screenshotSources.map((source) => source.src).join("\0");
 
   useEffect(() => {
     setConfirmingUninstall(false);
@@ -243,6 +252,10 @@ export function WebExtensionDetailModal({
     setActiveScreenshot(null);
     setActiveTab("overview");
   }, [targetSignature, open]);
+
+  useEffect(() => {
+    setFallbackScreenshots(new Set());
+  }, [screenshotSourcesSignature, open]);
 
   if (!open || target === null) return null;
 
@@ -273,7 +286,19 @@ export function WebExtensionDetailModal({
   const formattedStars = formatPositiveExtensionCount(catalogEntry?.stars);
   const formattedDownloads = formatPositiveExtensionCount(catalogEntry?.downloads);
 
-  const screenshots = resolveScreenshotUrls(item, catalogEntry);
+  const screenshots = screenshotSources.map((source, idx) =>
+    fallbackScreenshots.has(idx) && source.fallbackSrc ? source.fallbackSrc : source.src,
+  );
+  const handleScreenshotError = (idx: number): void => {
+    const source = screenshotSources[idx];
+    if (!source?.fallbackSrc || fallbackScreenshots.has(idx)) return;
+    setFallbackScreenshots((prev) => {
+      if (prev.has(idx)) return prev;
+      const next = new Set(prev);
+      next.add(idx);
+      return next;
+    });
+  };
   const clampedScreenshotIndex =
     activeScreenshot !== null && activeScreenshot < screenshots.length ? activeScreenshot : null;
 
@@ -710,9 +735,9 @@ export function WebExtensionDetailModal({
                 <section className={css.screenshotsSection}>
                   <h3 className={css.sectionTitle}>{t("extensions.screenshotsTitle")}</h3>
                   <div className={css.galleryGrid}>
-                    {screenshots.map((url, idx) => (
+                    {screenshotSources.map((source, idx) => (
                       <button
-                        key={url}
+                        key={source.src}
                         type="button"
                         className={css.thumb}
                         aria-pressed={clampedScreenshotIndex === idx}
@@ -723,12 +748,13 @@ export function WebExtensionDetailModal({
                         onClick={() => setActiveScreenshot(idx)}
                       >
                         <img
-                          src={url}
+                          src={screenshots[idx]}
                           alt={t("extensions.screenshotAlt", {
                             name: displayName,
                             index: String(idx + 1),
                           })}
                           loading="lazy"
+                          onError={() => handleScreenshotError(idx)}
                         />
                       </button>
                     ))}
@@ -787,6 +813,7 @@ export function WebExtensionDetailModal({
           displayName={displayName}
           t={t}
           onSelect={setActiveScreenshot}
+          onImageError={handleScreenshotError}
           onClose={() => setActiveScreenshot(null)}
         />
       )}

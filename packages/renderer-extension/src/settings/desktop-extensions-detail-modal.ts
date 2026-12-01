@@ -10,7 +10,10 @@ import {
   type JsonValue,
 } from "@codexhost/shared-contracts";
 import { createExtensionPlatformBadgeElement } from "./desktop-extensions-card.js";
-import type { DesktopCatalogIconLoader } from "./desktop-extensions-catalog-icons.js";
+import type {
+  DesktopCatalogIconLoader,
+  DesktopCatalogScreenshotLoader,
+} from "./desktop-extensions-catalog-icons.js";
 import { renderSafeMarkdown } from "./desktop-extensions-markdown.js";
 import {
   blockedToggleReason,
@@ -33,6 +36,7 @@ import {
   itemCapabilities,
   itemStatusState,
   itemTargets,
+  parseSafeHttpUrl,
   parseSafeRepositoryUrl,
   resolveAttentionDetail,
   resolveExtensionIconCategory,
@@ -155,6 +159,7 @@ export function createDesktopExtensionDetailModal(options: {
   readonly settingsClient?: DesktopExtensionDetailSettingsClient | undefined;
   readonly assetClient?: DesktopExtensionDetailAssetClient | undefined;
   readonly catalogIconLoader?: DesktopCatalogIconLoader | undefined;
+  readonly catalogScreenshotLoader?: DesktopCatalogScreenshotLoader | undefined;
   readonly onSettingsSaved?:
     ((extensionId: string, values: JsonObject, revision: number) => void) | undefined;
   readonly onToggle: (item: HostExtensionListItem, enable: boolean) => void;
@@ -172,6 +177,7 @@ export function createDesktopExtensionDetailModal(options: {
     settingsClient,
     assetClient,
     catalogIconLoader,
+    catalogScreenshotLoader,
     onSettingsSaved,
     onToggle,
     onInstall,
@@ -469,6 +475,61 @@ export function createDesktopExtensionDetailModal(options: {
     if (fetchKey && fetchedScreenshotsKey === fetchKey && fetchedLocalScreenshots.length > 0) {
       renderScreenshotList(extensionId, fetchedLocalScreenshots, displayName);
       return;
+    }
+
+    const catalogShots: Array<{ readonly index: number; readonly fallbackUrl: string }> = [];
+    if (!inlineLocal && manifestPaths.length === 0 && catalogEntry?.screenshots?.length) {
+      for (let index = 0; index < catalogEntry.screenshots.length; index += 1) {
+        const safe = parseSafeHttpUrl(catalogEntry.screenshots[index]);
+        if (safe) catalogShots.push({ index, fallbackUrl: safe });
+      }
+    }
+
+    if (catalogEntry && catalogShots.length > 0 && catalogScreenshotLoader?.isAvailable()) {
+      const cachedUrls = catalogShots.map((shot) =>
+        catalogScreenshotLoader.getCached(catalogEntry, shot.index),
+      );
+      if (cachedUrls.every((url): url is string => typeof url === "string")) {
+        screenshotsLoadToken += 1;
+        fetchedScreenshotsKey = "";
+        fetchedLocalScreenshots = [];
+        renderScreenshotList(extensionId, cachedUrls, displayName);
+        return;
+      }
+
+      const catalogFetchKey = `catalog\0${catalogEntry.id}\0${catalogEntry.version}\0${catalogShots
+        .map((shot) => shot.index)
+        .join(",")}`;
+      if (fetchedScreenshotsKey === catalogFetchKey && fetchedLocalScreenshots.length > 0) {
+        renderScreenshotList(extensionId, fetchedLocalScreenshots, displayName);
+        return;
+      }
+
+      if (fetchedScreenshotsKey !== catalogFetchKey) {
+        fetchedScreenshotsKey = catalogFetchKey;
+        fetchedLocalScreenshots = [];
+        const token = ++screenshotsLoadToken;
+        void Promise.all(
+          catalogShots.map((shot) =>
+            catalogScreenshotLoader
+              .load(catalogEntry, shot.index)
+              .then((loaded) => loaded ?? shot.fallbackUrl),
+          ),
+        ).then((resolved) => {
+          if (token !== screenshotsLoadToken || signal.aborted || openExtensionId !== extensionId) {
+            return;
+          }
+          fetchedLocalScreenshots = resolved;
+          renderScreenshotList(extensionId, resolved, displayName);
+        });
+      }
+      return;
+    }
+
+    if (!fetchKey || !assetClient || fetchedScreenshotsKey !== fetchKey) {
+      screenshotsLoadToken += 1;
+      fetchedScreenshotsKey = "";
+      fetchedLocalScreenshots = [];
     }
 
     renderScreenshotList(extensionId, safeScreenshotUrls(installed, catalogEntry), displayName);

@@ -90,6 +90,8 @@ async function dispatch(
       return manager.catalog(params(method, input));
     case RPC.catalogIcon:
       return manager.catalogIcon(params(method, input));
+    case RPC.catalogScreenshot:
+      return manager.catalogScreenshot(params(method, input));
     case RPC.install:
     case RPC.update: {
       const { source } = params(method, input);

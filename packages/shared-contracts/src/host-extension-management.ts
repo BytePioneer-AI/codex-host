@@ -29,6 +29,7 @@ export const HOST_EXTENSION_CATALOG_MIRROR_URL =
   "https://cdn.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/catalog.v2.json";
 export const HOST_EXTENSION_UPLOAD_PATH = "/api/extensions/upload";
 export const HOST_EXTENSION_CATALOG_ICON_PATH = "/api/extensions/catalog-icon";
+export const HOST_EXTENSION_CATALOG_SCREENSHOT_PATH = "/api/extensions/catalog-screenshot";
 
 export const hostExtensionRevisionSchema = z.int().nonnegative();
 export const hostExtensionConfigurationSchema = z.strictObject({
@@ -252,6 +253,7 @@ export const HOST_EXTENSIONS_RPC = {
   snapshot: "codexhost/extensions/snapshot",
   catalog: "codexhost/extensions/catalog",
   catalogIcon: "codexhost/extensions/catalogIcon",
+  catalogScreenshot: "codexhost/extensions/catalogScreenshot",
   install: "codexhost/extensions/install",
   update: "codexhost/extensions/update",
   enable: "codexhost/extensions/enable",
@@ -295,6 +297,14 @@ export const hostExtensionsCatalogIconResultSchema = z.strictObject({
   mimeType: z.enum(["image/png", "image/jpeg", "image/webp"]),
   base64: base64(DESKTOP_EXTENSION_ICON_MAX_BYTES),
 });
+export const hostExtensionCatalogScreenshotIndexSchema = z
+  .int()
+  .min(0)
+  .max(DESKTOP_EXTENSION_SCREENSHOT_LIMIT - 1);
+export const hostExtensionsCatalogScreenshotResultSchema = z.strictObject({
+  mimeType: z.enum(["image/png", "image/jpeg", "image/webp"]),
+  base64: base64(DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES),
+});
 export const hostExtensionSettingsSchema = z.strictObject({
   settingsRevision: hostExtensionRevisionSchema,
   values: jsonObjectSchema,
@@ -314,6 +324,10 @@ export const hostExtensionsRpcSchemas = {
   [HOST_EXTENSIONS_RPC.catalogIcon]: {
     params: z.strictObject({ ...id }),
     result: hostExtensionsCatalogIconResultSchema,
+  },
+  [HOST_EXTENSIONS_RPC.catalogScreenshot]: {
+    params: z.strictObject({ ...id, index: hostExtensionCatalogScreenshotIndexSchema }),
+    result: hostExtensionsCatalogScreenshotResultSchema,
   },
   [HOST_EXTENSIONS_RPC.install]: {
     params: z.strictObject({ source: hostExtensionInstallSourceSchema }),

@@ -1063,6 +1063,125 @@ describe("Antigravity ACP Session", () => {
       }),
     );
   });
+  it("does not split an active agentMessage or reasoning on same-Turn in-place tool.update", async () => {
+    const { adapter, transports } = fixture();
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    const transport = await start(session, transports);
+    transport.handler?.onEvent({
+      type: "tool.call",
+      toolCallId: "bg-cmd",
+      name: "run_command",
+      kind: "execute",
+      args: { command: "sleep 1" },
+      status: "pending",
+    });
+    transport.handler?.onEvent({ type: "agent.thought", text: "Checking " });
+    transport.handler?.onEvent({
+      type: "tool.update",
+      toolCallId: "bg-cmd",
+      status: "in_progress",
+      rawOutput: "step 1\n",
+    });
+    transport.handler?.onEvent({ type: "agent.thought", text: "table." });
+    transport.handler?.onEvent({
+      type: "agent.text",
+      text: "| Col A | Col B |\n| --- | --- |\n",
+    });
+    transport.handler?.onEvent({
+      type: "tool.update",
+      toolCallId: "bg-cmd",
+      status: "completed",
+      rawOutput: "step 1\ndone\n",
+    });
+    // A duplicate terminal update must not split the active reply either.
+    transport.handler?.onEvent({
+      type: "tool.update",
+      toolCallId: "bg-cmd",
+      status: "completed",
+      rawOutput: "step 1\ndone\n",
+    });
+    transport.handler?.onEvent({ type: "agent.text", text: "| 1 | 2 |\n" });
+    transport.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs);
+
+    const completedItems = events(outputs)
+      .filter((event) => event.type === "item.completed")
+      .map((event) => event.snapshot);
+    expect(
+      completedItems.filter(({ item }) => item.type === "agentMessage").map(({ item }) => item),
+    ).toMatchObject([
+      { type: "agentMessage", text: "| Col A | Col B |\n| --- | --- |\n| 1 | 2 |\n" },
+    ]);
+    expect(
+      completedItems.filter(({ item }) => item.type === "reasoning").map(({ item }) => item),
+    ).toMatchObject([{ type: "reasoning", text: "Checking table." }]);
+    expect(completedItems.filter(({ item }) => item.type === "commandExecution")).toMatchObject([
+      {
+        item: { type: "commandExecution", exitCode: 0, output: "step 1\ndone\n" },
+        outcome: { status: "succeeded" },
+      },
+    ]);
+  });
+  it("still splits active agentMessage on a new tool.call, unknown tool.update, or first derived fileChange", async () => {
+    const { adapter, transports } = fixture();
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    const transport = await start(session, transports);
+    transport.handler?.onEvent({
+      type: "tool.call",
+      toolCallId: "edit-1",
+      name: "edit_file",
+      status: "in_progress",
+    });
+    transport.handler?.onEvent({ type: "agent.text", text: "Before diff." });
+    transport.handler?.onEvent({
+      type: "tool.update",
+      toolCallId: "edit-1",
+      status: "in_progress",
+      content: [{ type: "diff", path: "a.ts", oldText: "a\n", newText: "b\n" }],
+    });
+    transport.handler?.onEvent({ type: "agent.text", text: "After diff" });
+    transport.handler?.onEvent({
+      type: "tool.update",
+      toolCallId: "edit-1",
+      status: "completed",
+      content: [{ type: "diff", path: "a.ts", oldText: "a\n", newText: "c\n" }],
+    });
+    transport.handler?.onEvent({ type: "agent.text", text: " intact." });
+    transport.handler?.onEvent({
+      type: "tool.update",
+      toolCallId: "unknown-tool",
+      name: "view_file",
+      status: "completed",
+      rawOutput: "ok",
+    });
+    transport.handler?.onEvent({ type: "agent.text", text: "After unknown." });
+    transport.handler?.onEvent({
+      type: "tool.call",
+      toolCallId: "fresh-call",
+      name: "view_file",
+      status: "completed",
+    });
+    transport.handler?.onEvent({ type: "agent.text", text: "After new call." });
+    transport.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs);
+
+    const agentMessages = events(outputs)
+      .filter(
+        (event): event is Extract<typeof event, { type: "item.completed" }> =>
+          event.type === "item.completed" && event.snapshot.item.type === "agentMessage",
+      )
+      .map((event) => (event.snapshot.item as { text: string }).text);
+    expect(agentMessages).toEqual([
+      "Before diff.",
+      "After diff intact.",
+      "After unknown.",
+      "After new call.",
+    ]);
+  });
   it("does not complete a cancelled current Turn from a session-level tool update", async () => {
     const { adapter, transports } = fixture();
     const { session, outputs } = await sessionOf(

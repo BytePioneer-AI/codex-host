@@ -130,10 +130,10 @@ export class DevinTurnOutput {
       update.sessionUpdate === "tool_call" ||
       update.sessionUpdate === "tool_call_update"
     ) {
-      this.#finishText();
       if (this.#finishedTools.has(update.toolCallId)) return;
       let tool = this.#tools.get(update.toolCallId);
       if (!tool) {
+        this.#finishText();
         const args = jsonValueSchema.safeParse(update.rawInput ?? {});
         const item: Extract<HostItem, { type: "toolExecution" }> = {
           type: "toolExecution",
@@ -189,6 +189,7 @@ export class DevinTurnOutput {
           },
         });
         if (update.status === "completed" && tool.changes.length) {
+          this.#finishText();
           const change: HostItem = {
             type: "fileChange",
             itemId: hostItemIdSchema.parse(`devin-${this.turnId}-${++this.#index}`),

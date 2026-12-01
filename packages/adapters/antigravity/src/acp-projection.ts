@@ -694,6 +694,7 @@ export function projectReplayedEventsToTurns(params: {
       ...(params.outputLimit !== undefined ? { outputLimit: params.outputLimit } : {}),
       emit(event) {
         if (event.type === "item.started") {
+          textItem = undefined;
           positions.set(event.item.itemId, turn.items.length);
           turn.items.push({ item: event.item, outcome: succeeded });
         } else if (event.type === "item.completed") {
@@ -744,7 +745,6 @@ export function projectReplayedEventsToTurns(params: {
     } else if (event.type === "tool.call" || event.type === "tool.update") {
       const { tracker } = active ?? begin();
       userRun = false;
-      textItem = undefined;
       tracker.handleToolEvent(event);
     } else if (event.type === "history.compaction") {
       const { turn } = active ?? begin();

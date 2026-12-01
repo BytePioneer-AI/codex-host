@@ -1518,7 +1518,12 @@ export class AntigravitySession implements HarnessSession {
             : {}),
         },
         emit: (event) => {
-          if (this.#isCurrent(turn) || turn.detachedToolCallIds.size > 0) this.#emit(event);
+          if (this.#isCurrent(turn) || turn.detachedToolCallIds.size > 0) {
+            if (event.type === "item.started" && this.#isCurrent(turn)) {
+              this.#completeText(turn, { status: "succeeded" });
+            }
+            this.#emit(event);
+          }
         },
         onSubagentSpawned: (id, item) => this.#subagents.track(id, item),
       });
@@ -1563,7 +1568,6 @@ export class AntigravitySession implements HarnessSession {
             if (!this.#isCurrent(turn) || turn.cancelled) return;
             turn.hasToolCalls = true;
             turn.firstOutputAtMs ??= Date.now();
-            this.#completeText(turn, { status: "succeeded" });
             this.#handleToolEvent(turn, event);
           } else {
             if (!this.#isCurrent(turn) || turn.cancelled) return;

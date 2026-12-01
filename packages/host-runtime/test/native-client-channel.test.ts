@@ -476,7 +476,7 @@ it("serves client inspection and snapshots from confirmed configuration without 
       owner: "codex",
       locked: false,
       ...before,
-      history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
+      history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
     },
   });
   expect(request).toHaveBeenCalledExactlyOnceWith("thread/resume", {
@@ -606,7 +606,7 @@ it.each([
     result: {
       owner: "codex",
       locked: false,
-      history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
+      history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
     },
   });
   expect(request).toHaveBeenCalledExactlyOnceWith("thread/resume", {
@@ -983,4 +983,43 @@ it("drops native pending interactions and subscriptions on backend generation re
   expect(channel.interactions("native-thread")).toHaveLength(1);
   channel.resetGeneration();
   expect(channel.interactions("native-thread")).toEqual([]);
+});
+
+it("bridges native thread/revert to thread/rollback after checking the last turn boundary", async () => {
+  const { channel, request, events } = snapshotChannel();
+  const changed = vi.spyOn(events, "changed");
+  request.mockResolvedValueOnce({
+    result: {
+      thread: {
+        ...thread,
+        status: { type: "idle" },
+        turns: [{ id: "turn-1", status: "completed", items: [] }],
+      },
+    },
+  });
+  expect(
+    await channel.request("thread/revert", { threadId: "native-thread", beforeTurnId: "stale" }),
+  ).toMatchObject({ error: { code: -32081 } });
+  expect(changed).not.toHaveBeenCalledWith("native-thread", "thread/reverted");
+
+  request.mockResolvedValueOnce({
+    result: {
+      thread: {
+        ...thread,
+        status: { type: "idle" },
+        turns: [{ id: "turn-1", status: "completed", items: [] }],
+      },
+    },
+  });
+  request.mockResolvedValueOnce({
+    result: { thread: { id: "native-thread", turns: [] } },
+  });
+  expect(
+    await channel.request("thread/revert", { threadId: "native-thread", beforeTurnId: "turn-1" }),
+  ).toEqual({ result: { thread: { id: "native-thread", turns: [] } } });
+  expect(request).toHaveBeenLastCalledWith("thread/rollback", {
+    threadId: "native-thread",
+    numTurns: 1,
+  });
+  expect(changed).toHaveBeenCalledWith("native-thread", "thread/reverted");
 });

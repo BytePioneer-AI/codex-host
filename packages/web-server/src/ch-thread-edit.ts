@@ -34,7 +34,7 @@ export class ChThreadEditing {
       const owner = threadInspectionSchema.parse(
         await host.request("codexhost/thread/inspect", { threadId }),
       );
-      if (owner.owner !== "external" || !owner.history.rollbackLastTurn)
+      if (!owner.history?.rollbackLastTurn)
         throw new Error("This Harness does not support editing the last sent message.");
       const view = await input.read();
       if (

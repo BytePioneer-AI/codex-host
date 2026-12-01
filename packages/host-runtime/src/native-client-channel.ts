@@ -377,6 +377,8 @@ const RESUME_BEFORE = new Set([
   "turn/start",
   "turn/steer",
   "turn/interrupt",
+  "thread/revert",
+  "thread/rollback",
   "thread/queue/list",
   "thread/queue/add",
   "thread/queue/update",
@@ -390,6 +392,7 @@ const CHANGED_METHODS = new Set([
   "thread/name/set",
   "thread/archive",
   "thread/unarchive",
+  "thread/rollback",
   "thread/queue/add",
   "thread/queue/update",
   "thread/queue/delete",
@@ -723,7 +726,7 @@ export class NativeClientChannel {
           owner: "codex",
           locked: false,
           ...this.#configuration.get(threadId),
-          history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
+          history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
           ...(handoff ? { handoff } : {}),
         }),
       };
@@ -733,6 +736,9 @@ export class NativeClientChannel {
       if (generation !== this.#generationToken) return stale();
       this.observeResponse("thread/resume", { threadId }, resumed);
       if ("error" in resumed) return resumed;
+    }
+    if (method === "thread/revert") {
+      return this.#revertThread(params, generation);
     }
     if (method === "turn/start" && params.delivery === "queue") {
       return submitNativeQueuedInput(
@@ -824,6 +830,52 @@ export class NativeClientChannel {
       else if (CHANGED_METHODS.has(method)) this.#host.events.changed(threadId, method);
     }
     return reply;
+  }
+
+  async #revertThread(params: JsonObject, generation: number): Promise<NativeClientReply> {
+    const stale = (): NativeClientReply => ({
+      error: {
+        code: -32094,
+        message: "Codex connection restarted during request; Do not retry automatically",
+      },
+    });
+    const threadId = stringValue(params.threadId);
+    const beforeTurnId = stringValue(params.beforeTurnId);
+    if (!threadId || !beforeTurnId) {
+      return { error: { code: -32602, message: "threadId and beforeTurnId are required" } };
+    }
+    const read = await this.#host.request("thread/read", { threadId, includeTurns: true });
+    if (generation !== this.#generationToken) return stale();
+    if ("error" in read) return read;
+    const thread = resultThread(read);
+    if (
+      thread?.id !== threadId ||
+      thread.parentThreadId ||
+      thread.canAcceptDirectInput === false ||
+      (isRecord(thread.status) && thread.status.type === "active")
+    ) {
+      return {
+        error: { code: -32081, message: "Cannot revert an active or read-only Codex Thread" },
+      };
+    }
+    const turns = Array.isArray(thread.turns) ? thread.turns : [];
+    const lastTurn = turns.at(-1);
+    if (!isRecord(lastTurn) || lastTurn.id !== beforeTurnId) {
+      return {
+        error: {
+          code: -32081,
+          message: "Edit boundary changed; only the latest settled Turn can be reverted",
+        },
+      };
+    }
+    if (lastTurn.status === "inProgress") {
+      return { error: { code: -32081, message: "Cannot revert an in-progress Turn" } };
+    }
+    const reply = await this.#host.request("thread/rollback", { threadId, numTurns: 1 });
+    if (generation !== this.#generationToken) return stale();
+    if ("error" in reply) return reply;
+    this.#host.events.changed(threadId, "thread/reverted");
+    return { result: { thread: { id: threadId, turns: [] } } };
   }
 
   async #selectCollaborationMode(

@@ -365,7 +365,7 @@ it("uses official profiles and waits for settings confirmation; forwards command
       },
       capabilities: {
         configuration: { selectPermissionMode: true },
-        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
+        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
       },
     },
   });

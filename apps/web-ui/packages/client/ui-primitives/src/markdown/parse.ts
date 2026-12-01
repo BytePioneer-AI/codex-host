@@ -10,6 +10,7 @@
 
 import type { Root } from "mdast";
 import { annotationDirectiveMdast, annotationDirectiveSyntax } from "./annotation-directives.ts";
+import { citationMarkerMdast, citationMarkerSyntax } from "./citation-markers.ts";
 import { recoverLocalImages } from "./local-image-syntax.ts";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
@@ -32,8 +33,18 @@ const gfmOptions = { singleTilde: false };
 export function parseGfm(text: string): Root {
   return recoverLocalImages(
     fromMarkdown(text, {
-      extensions: [gfm(gfmOptions), cjkFriendlyStrong(), annotationDirectiveSyntax(text)],
-      mdastExtensions: [gfmFromMarkdown(), windowsPathDestinations(), annotationDirectiveMdast()],
+      extensions: [
+        gfm(gfmOptions),
+        cjkFriendlyStrong(),
+        annotationDirectiveSyntax(text),
+        citationMarkerSyntax(text),
+      ],
+      mdastExtensions: [
+        gfmFromMarkdown(),
+        windowsPathDestinations(),
+        annotationDirectiveMdast(),
+        citationMarkerMdast(),
+      ],
     }),
     text,
   );
@@ -56,12 +67,14 @@ export function parseGfmWithMath(text: string): Root {
         math(),
         mathCompatibility(),
         annotationDirectiveSyntax(text),
+        citationMarkerSyntax(text),
       ],
       mdastExtensions: [
         gfmFromMarkdown(),
         mathFromMarkdown(),
         windowsPathDestinations(),
         annotationDirectiveMdast(),
+        citationMarkerMdast(),
       ],
     }),
     text,

@@ -511,6 +511,11 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       // citation information is lost (matching the file-mention fallback).
       return <Fragment key={key}>{fileCitationMarker(node)}</Fragment>;
     }
+    case "codexWebCitation":
+      // The harness carries no ref-id → source-URL mapping, so the marker
+      // renders nothing rather than leaking private-use characters and
+      // internal ids as raw text; unresolvable annotations do the same.
+      return null;
     case "html":
       // No HTML parser enters the pipeline: raw HTML stays literal text.
       return node.value;

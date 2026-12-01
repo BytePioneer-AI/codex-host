@@ -1123,6 +1123,7 @@ export class AppServerHost {
   #pendingExternalCommandRequests = new Set<string>();
   /** External Threads with a pending or successful `thread/started` write. */
   readonly #announcedExternalThreadIds = new Set<string>();
+  readonly #announcedOfficialThreadIds = new Set<string>();
   readonly #activeConfigurationSelects = new Map<string, number>();
   readonly #externalQueue = new ExternalThreadQueue();
   readonly #queuedTurnStarts = new Map<
@@ -1913,6 +1914,7 @@ export class AppServerHost {
         this.clientEvents.sectionsChanged();
         return;
       }
+      if (!this.#shouldForwardSharedOfficialAnnouncement(message)) return;
       void this.#writer.json(message).catch((error: unknown) => this.#diagnose(error));
     });
     this.#scheduleSectionReconciliation();
@@ -3078,7 +3080,7 @@ export class AppServerHost {
         typeof parsed.method === "string" &&
         !("id" in parsed) &&
         !this.#observedSessionUsage.shouldForwardNotification(parsed);
-      if (!privateTelemetry) {
+      if (!privateTelemetry && this.#shouldForwardSharedOfficialAnnouncement(parsed)) {
         if (forwarded === parsed) await this.#writer.frame(input.frame);
         else await this.#writer.json(forwarded);
       }
@@ -3091,6 +3093,25 @@ export class AppServerHost {
     }
     this.#nativeAccountObserver?.observe(parsed);
     await this.#observeDeletedProject(parsed);
+  }
+
+  #shouldForwardSharedOfficialAnnouncement(message: JsonValue): boolean {
+    // A Desktop viewer can hear the same start from official Codex and the Shared Thread bridge.
+    // An external-only relay must forward the bridge event even if it observes the native event.
+    if (this.#options.externalOnly || !this.#options.sharedThreads) return true;
+    if (!isRecord(message) || !isRecord(message.params)) return true;
+    const { method, params } = message;
+    if (method === "thread/closed" || method === "thread/deleted") {
+      if (typeof params.threadId === "string")
+        this.#announcedOfficialThreadIds.delete(params.threadId);
+    } else if (method === "thread/started" && isRecord(params.thread)) {
+      const { id, modelProvider } = params.thread;
+      if (typeof id === "string" && modelProvider !== "codexhost") {
+        if (this.#announcedOfficialThreadIds.has(id)) return false;
+        this.#announcedOfficialThreadIds.add(id);
+      }
+    }
+    return true;
   }
 
   async #observeDeletedProject(value: JsonValue): Promise<void> {

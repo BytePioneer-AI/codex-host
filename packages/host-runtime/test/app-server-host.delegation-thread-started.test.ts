@@ -17,6 +17,7 @@ import {
   FakeOfficialProcess,
   startExternalThread,
   stopFixture,
+  writeRequest,
 } from "./app-server-host-fixture.js";
 
 function attachOfficialDelegationResponder(
@@ -24,6 +25,7 @@ function attachOfficialDelegationResponder(
   options: {
     prefix?: string;
     emitNativeStarted?: boolean;
+    broadcastStarted?: (message: JsonObject) => void;
     failRename?: boolean;
     onDelete?: (threadId: string) => void;
     onRead?: (threadId: string) => void;
@@ -58,9 +60,9 @@ function attachOfficialDelegationResponder(
           turns: [],
         };
         if (options.emitNativeStarted) {
-          official.stdout.write(
-            `${JSON.stringify({ method: "thread/started", params: { thread } })}\n`,
-          );
+          const notification = { method: "thread/started", params: { thread } };
+          writeRequest(official.stdout, notification);
+          options.broadcastStarted?.(notification);
         }
         official.stdout.write(
           `${JSON.stringify({
@@ -110,13 +112,47 @@ afterEach(async () => {
   }
 });
 
+function startedFor(threadId: string) {
+  return (message: JsonObject): boolean =>
+    message.method === "thread/started" &&
+    ((message.params as JsonObject | undefined)?.thread as JsonObject | undefined)?.id === threadId;
+}
+
+async function readDesktopThread(gui: ReturnType<typeof createFixture>, threadId: string) {
+  writeRequest(gui.desktopInput, {
+    id: 2,
+    method: "thread/read",
+    params: { threadId, includeTurns: false },
+  });
+  return gui.collector.waitFor((message) => message.id === 2);
+}
+
+function expectSingleStarted(
+  gui: ReturnType<typeof createFixture>,
+  threadId: string,
+  bridgeTitle?: string,
+) {
+  const started = gui.collector.messages.filter(startedFor(threadId));
+  expect(started).toHaveLength(1);
+  const notification = started[0];
+  expect(notification?.params).toMatchObject({
+    thread: {
+      id: threadId,
+      ...(bridgeTitle ? { name: bridgeTitle } : {}),
+      modelProvider: "openai",
+      turns: [],
+    },
+  });
+  if (bridgeTitle) expect(notification).toHaveProperty("emittedAtMs", expect.any(Number));
+  else expect(notification).not.toHaveProperty("emittedAtMs");
+}
+
 describe("official Codex delegation thread/started announcement (#1474)", () => {
-  it("announces delegated official Codex thread/started across SharedThreadBridge without misclassifying ownership", async () => {
+  it.each([false, true])("announces once via Shared Host (broadcast=%s)", async (broadcast) => {
     const sharedDir = mkdtempSync(path.join(tmpdir(), "shared-delegation-started-"));
     const owner = new SharedThreadOwner();
     const sharedAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
     const sharedOfficial = new FakeOfficialProcess();
-    attachOfficialDelegationResponder(sharedOfficial, { emitNativeStarted: true });
     const registration = Promise.withResolvers<DelegationControlRegistration>();
 
     const sharedHost = new AppServerHost({
@@ -156,6 +192,12 @@ describe("official Codex delegation thread/started announcement (#1474)", () => 
     });
     const gui = createFixture({ sharedThreads: bridge });
     cleanups.push(() => stopFixture(gui));
+    attachOfficialDelegationResponder(sharedOfficial, {
+      emitNativeStarted: true,
+      broadcastStarted: (message) => {
+        if (broadcast) writeRequest(gui.official.stdout, message);
+      },
+    });
 
     const guiOfficialReads: string[] = [];
     attachOfficialDelegationResponder(gui.official, {
@@ -175,46 +217,40 @@ describe("official Codex delegation thread/started announcement (#1474)", () => 
       taskName: "Inspect remote project",
     });
 
-    const startedEvent = await gui.collector.waitFor(
-      (message) =>
-        message.method === "thread/started" &&
-        ((message.params as JsonObject | undefined)?.thread as JsonObject | undefined)?.id ===
-          delegated.threadId,
-    );
-    const announced = (startedEvent.params as JsonObject).thread as JsonObject;
-    expect(announced).toMatchObject({
-      id: delegated.threadId,
-      name: "Inspect remote project",
-      modelProvider: "openai",
-      turns: [],
-    });
-
+    // The read checks ownership over the bridge, after the queued start notification.
+    const reply = await readDesktopThread(gui, delegated.threadId);
+    expect(reply).toMatchObject({ result: { thread: { id: delegated.threadId } } });
+    expectSingleStarted(gui, delegated.threadId, broadcast ? undefined : "Inspect remote project");
     expect(bridge.knowsTreeOwner(delegated.threadId)).toBe(false);
-    gui.desktopInput.write(
-      `${JSON.stringify({
-        id: 2,
-        method: "thread/read",
-        params: {
-          threadId: delegated.threadId,
-          includeTurns: false,
-        },
-      })}\n`,
-    );
-    await gui.collector.waitFor((message) => message.id === 2);
     expect(guiOfficialReads).toContain(delegated.threadId);
+
+    const lifecycleMethod = broadcast ? "thread/closed" : "thread/deleted";
+    writeRequest(broadcast ? gui.official.stdout : owner.output, {
+      method: lifecycleMethod,
+      params: { threadId: delegated.threadId },
+    });
+    await gui.collector.waitFor(
+      (message) =>
+        message.method === lifecycleMethod &&
+        (message.params as JsonObject | undefined)?.threadId === delegated.threadId,
+    );
+    const started = startedFor(delegated.threadId);
+    writeRequest(gui.official.stdout, {
+      method: "thread/started",
+      params: { thread: { id: delegated.threadId, modelProvider: "openai", turns: [] } },
+    });
+    await gui.collector.waitFor(
+      (message) => started(message) && gui.collector.messages.filter(started).length === 2,
+    );
   });
 
-  it("propagates official Codex delegation thread/started across the 2-hop SSH remote SharedThreadBridge chain", async () => {
+  it.each([false, true])("announces once via two-hop SSH (broadcast=%s)", async (broadcast) => {
     const localDir = mkdtempSync(path.join(tmpdir(), "ssh-local-shared-"));
     const remoteDir = mkdtempSync(path.join(tmpdir(), "ssh-remote-external-"));
 
     const localOwner = new SharedThreadOwner();
     const localAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
     const localOfficial = new FakeOfficialProcess();
-    attachOfficialDelegationResponder(localOfficial, {
-      prefix: "ssh-codex-child",
-      emitNativeStarted: true,
-    });
     const localRegistration = Promise.withResolvers<DelegationControlRegistration>();
 
     const localSharedHost = new AppServerHost({
@@ -274,6 +310,13 @@ describe("official Codex delegation thread/started announcement (#1474)", () => 
     });
     const desktopSession = createFixture({ sharedThreads: desktopBridge });
     attachOfficialDelegationResponder(desktopSession.official, { prefix: "desktop-unused" });
+    attachOfficialDelegationResponder(localOfficial, {
+      prefix: "ssh-codex-child",
+      emitNativeStarted: true,
+      broadcastStarted: (message) => {
+        if (broadcast) writeRequest(desktopSession.official.stdout, message);
+      },
+    });
 
     cleanups.push(async () => {
       await stopFixture(desktopSession);
@@ -302,18 +345,14 @@ describe("official Codex delegation thread/started announcement (#1474)", () => 
       taskName: "SSH child task",
     });
 
-    const startedEvent = await desktopSession.collector.waitFor(
-      (message) =>
-        message.method === "thread/started" &&
-        ((message.params as JsonObject | undefined)?.thread as JsonObject | undefined)?.id ===
-          delegated.threadId,
+    // The parent's read traverses both bridges after the queued start notification.
+    const reply = await readDesktopThread(desktopSession, parentThreadId);
+    expect(reply).toMatchObject({ result: { thread: { id: parentThreadId } } });
+    expectSingleStarted(
+      desktopSession,
+      delegated.threadId,
+      broadcast ? undefined : "SSH child task",
     );
-    expect((startedEvent.params as JsonObject).thread).toMatchObject({
-      id: delegated.threadId,
-      name: "SSH child task",
-      modelProvider: "openai",
-      turns: [],
-    });
     expect(remoteBridge.knowsTreeOwner(delegated.threadId)).toBe(false);
     expect(desktopBridge.knowsTreeOwner(delegated.threadId)).toBe(false);
   });

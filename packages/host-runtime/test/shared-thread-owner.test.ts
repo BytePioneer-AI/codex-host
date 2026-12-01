@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
+import {
+  encodeJsonFrame,
+  jsonRpcRequestSchema,
+  parseJsonFrame,
+  readLfFrames,
+} from "@codexhost/protocol-core";
+import { THREAD_TREE_SNAPSHOT_METHOD, THREAD_TREE_WATCH_METHOD } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
+import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
 import { SharedThreadOwner } from "../src/shared-thread-owner.js";
 
 function fixture() {
@@ -60,6 +68,79 @@ describe("shared Thread owner lifetime", () => {
       expect(retiredListener).not.toHaveBeenCalled();
     } finally {
       dispose();
+    }
+  });
+
+  it("delivers delegation timestamps to an upgraded bridge and legacy snapshots to an older viewer", async () => {
+    const { owner, dispose } = fixture();
+    const legacy = owner.connect();
+    const legacyUpdates = vi.fn();
+    legacy.subscribe(legacyUpdates);
+    const bridge = new SharedThreadBridge({
+      connect: async () => owner.connect(),
+      delegateCreates: false,
+      diagnose: (error) => {
+        throw error;
+      },
+    });
+    const upgradedUpdates = vi.fn();
+    const legacySnapshot = {
+      revision: 1,
+      parents: { child: "parent" },
+      nodes: {
+        child: { harnessId: "pi", status: "idle", archived: false },
+        parent: { harnessId: "codex", status: "idle", archived: false },
+      },
+      truncated: false,
+    };
+    const snapshot = { ...legacySnapshot, delegations: { child: { createdAtMs: 123 } } };
+    let nextSubscription = 0;
+    const serve = async () => {
+      for await (const frame of readLfFrames(owner.input)) {
+        const request = jsonRpcRequestSchema.parse(parseJsonFrame(frame));
+        const result =
+          request.method === THREAD_TREE_WATCH_METHOD
+            ? {
+                subscriptionId: String(++nextSubscription),
+                snapshot: nextSubscription === 1 ? snapshot : { ...snapshot, futureField: true },
+              }
+            : {};
+        owner.output.write(encodeJsonFrame({ id: request.id, result }));
+      }
+    };
+    const serving = serve();
+    try {
+      const legacyReply = await legacy.request(THREAD_TREE_WATCH_METHOD, {});
+      expect(legacyReply.result).toEqual({ subscriptionId: "1", snapshot: legacySnapshot });
+      const stop = bridge.watchTree(upgradedUpdates);
+      await vi.waitFor(() => expect(upgradedUpdates).toHaveBeenLastCalledWith(snapshot));
+      const update = { ...snapshot, revision: 2 };
+      for (const subscriptionId of ["1", "2"]) {
+        owner.output.write(
+          encodeJsonFrame({
+            method: THREAD_TREE_SNAPSHOT_METHOD,
+            params: {
+              subscriptionId,
+              snapshot: subscriptionId === "1" ? update : { ...update, futureField: true },
+            },
+          }),
+        );
+      }
+      await vi.waitFor(() => {
+        expect(legacyUpdates).toHaveBeenLastCalledWith({
+          method: THREAD_TREE_SNAPSHOT_METHOD,
+          params: {
+            subscriptionId: "1",
+            snapshot: { ...legacySnapshot, revision: 2 },
+          },
+        });
+        expect(upgradedUpdates).toHaveBeenLastCalledWith(update);
+      });
+      stop();
+    } finally {
+      bridge.close();
+      dispose();
+      await serving;
     }
   });
 

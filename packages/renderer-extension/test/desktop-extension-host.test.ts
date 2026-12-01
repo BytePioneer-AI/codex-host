@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import type { DesktopExtensionApiV1, ThreadTreeSnapshot } from "@codexhost/shared-contracts";
+import {
+  harnessIdSchema,
+  hostThreadIdSchema,
+  type DesktopExtensionApiV1,
+  type ThreadTreeSnapshot,
+} from "@codexhost/shared-contracts";
 import {
   createDesktopExtensionHost,
   type DesktopExtensionEntry,
@@ -226,12 +231,26 @@ it("shares one Host watch and discards later deliveries after unmount", async ()
     api.threads.watchTree(receiveB);
   });
   await host.reconcile([a, b]);
-  const snapshot = { revision: 10, parents: {}, nodes: {}, truncated: false };
+  const child = hostThreadIdSchema.parse("child");
+  const parent = hostThreadIdSchema.parse("parent");
+  const codex = harnessIdSchema.parse("codex");
+  const snapshot: ThreadTreeSnapshot = {
+    revision: 10,
+    parents: { [child]: parent },
+    delegations: { [child]: { createdAtMs: 1_764_300_000_000 } },
+    nodes: {
+      [child]: { harnessId: codex, status: "idle", archived: false },
+      [parent]: { harnessId: codex, status: "idle", archived: false },
+    },
+    truncated: false,
+  };
   emit(snapshot);
   await host.reconcile([b]);
   emit({ ...snapshot, revision: 11 });
   expect(receiveA.mock.calls).toEqual([[snapshot]]);
   expect(receiveB).toHaveBeenCalledTimes(2);
+  expect(receiveB.mock.calls[0]?.[0]).toEqual(snapshot);
+  expect(receiveB.mock.calls[0]?.[0]).not.toBe(snapshot);
   expect(watch).toHaveBeenCalledOnce();
   expect(stopWatch).not.toHaveBeenCalled();
   await host.reconcile([]);

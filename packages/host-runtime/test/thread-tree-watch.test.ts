@@ -20,7 +20,12 @@ it("detects native archives on a cold watch even when status arrived first", asy
   const send = vi.fn<(message: JsonObject) => Promise<void>>(async () => {});
   const watch = new ThreadTreeWatch({
     codexHome,
-    tree: { read: async () => ({ parents: { archived: "parent", active: "parent" } }) },
+    tree: {
+      readWithDelegations: async () => ({
+        parents: { archived: "parent", active: "parent" },
+        delegations: {},
+      }),
+    },
     repository: { listSummaries: async () => [] },
     events: new ClientChannelEvents(),
     localStatus: () => undefined,
@@ -74,7 +79,9 @@ it("reprobes official threads on reconnect and ignores reads from the retired ge
   let reconnected = false;
   const watch = new ThreadTreeWatch({
     codexHome: path.resolve("fixture-codex-home"),
-    tree: { read: async () => ({ parents: { official: "parent" } }) },
+    tree: {
+      readWithDelegations: async () => ({ parents: { official: "parent" }, delegations: {} }),
+    },
     repository: { listSummaries: async () => [] },
     events: new ClientChannelEvents(),
     localStatus: () => undefined,
@@ -119,7 +126,7 @@ it("drops a deleted Thread from the next snapshot", async () => {
   const parents: Record<string, string> = { child: "parent" };
   const watch = new ThreadTreeWatch({
     codexHome: path.resolve("fixture-codex-home"),
-    tree: { read: async () => ({ parents: { ...parents } }) },
+    tree: { readWithDelegations: async () => ({ parents: { ...parents }, delegations: {} }) },
     repository: { listSummaries: async () => [] },
     events: new ClientChannelEvents(),
     localStatus: () => undefined,
@@ -168,7 +175,9 @@ it("detects archived_sessions created later and resolves symlinked thread paths"
   let archiveCreated = false;
   const watch = new ThreadTreeWatch({
     codexHome: linkedHome,
-    tree: { read: async () => ({ parents: { archived: "parent" } }) },
+    tree: {
+      readWithDelegations: async () => ({ parents: { archived: "parent" }, delegations: {} }),
+    },
     repository: { listSummaries: async () => [] },
     events: new ClientChannelEvents(),
     localStatus: () => undefined,
@@ -218,7 +227,7 @@ it("exposes handoffs and updatedAtMs on demand via readSnapshot and bounds hando
 
   const watch = new ThreadTreeWatch({
     codexHome: path.resolve("fixture-codex-home"),
-    tree: { read: async () => ({ parents: {} }) },
+    tree: { readWithDelegations: async () => ({ parents: {}, delegations: {} }) },
     repository: {
       listSummaries: async () => [
         {
@@ -343,7 +352,7 @@ it("omits deleted external handoff sources and notifies when slow on-demand offi
   const readOfficialCalls: string[] = [];
   const watch = new ThreadTreeWatch({
     codexHome: path.resolve("fixture-codex-home"),
-    tree: { read: async () => ({ parents: {} }) },
+    tree: { readWithDelegations: async () => ({ parents: {}, delegations: {} }) },
     repository: {
       listSummaries: async () => [
         {
@@ -443,4 +452,27 @@ it("omits deleted external handoff sources and notifies when slow on-demand offi
     watch.close();
     vi.useRealTimers();
   }
+});
+
+it("bounds delegation metadata with the newest edges, breaking ties by child ID", () => {
+  const parents = Object.fromEntries(
+    Array.from({ length: 4_997 }, (_, index) => [`dated-${index}`, "root"]),
+  );
+  Object.assign(parents, { missing: "root", old: "root", b: "root", a: "root", newest: "root" });
+  const delegations = Object.fromEntries(
+    Object.keys(parents)
+      .filter((id) => id !== "missing")
+      .map((id) => [id, { createdAtMs: id === "newest" ? 3 : id.startsWith("dated-") ? 2 : 1 }]),
+  );
+  delegations.old = { createdAtMs: 0 };
+
+  const bounded = limitTreeEdges(parents, [], delegations);
+  expect(bounded.truncated).toBe(true);
+  expect(bounded.ids.size).toBe(5_000);
+  expect(bounded.delegations.newest).toEqual({ createdAtMs: 3 });
+  expect(bounded.parents).toMatchObject({ newest: "root", a: "root" });
+  expect(Object.keys(bounded.delegations)).toEqual(Object.keys(bounded.parents));
+  expect(bounded.parents).not.toHaveProperty("b");
+  expect(bounded.parents).not.toHaveProperty("old");
+  expect(bounded.parents).not.toHaveProperty("missing");
 });

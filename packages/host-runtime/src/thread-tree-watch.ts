@@ -10,6 +10,7 @@ import {
   threadTreeSnapshotSchema,
   threadTreeUnwatchParamsSchema,
   threadTreeWatchParamsSchema,
+  type ThreadTreeDelegation,
   type ThreadTreeSnapshot,
   type HostThreadId,
   type ThreadTreeStatus,
@@ -37,12 +38,28 @@ export interface ThreadTreeHandoffEdgeInput {
 export function limitTreeEdges(
   parents: Readonly<Record<string, string>>,
   handoffs: readonly ThreadTreeHandoffEdgeInput[] = [],
+  delegations: Readonly<Record<string, ThreadTreeDelegation>> = {},
 ) {
   const ids = new Set<string>();
   const edges: Array<[string, string]> = [];
+  const boundedDelegations: Array<[string, ThreadTreeDelegation]> = [];
   const boundedHandoffs: Array<[string, { sourceThreadId: string; createdAtMs: number }]> = [];
   let truncated = false;
-  for (const [child, parent] of Object.entries(parents)) {
+  const parentEntries = Object.entries(parents);
+  const delegationTime = (id: string) =>
+    Object.hasOwn(delegations, id) ? delegations[id]?.createdAtMs : undefined;
+  if (
+    parentEntries.length > THREAD_TREE_MAX_NODES / 2 &&
+    Object.keys(delegations).length > 0 &&
+    new Set(parentEntries.flat()).size > THREAD_TREE_MAX_NODES
+  ) {
+    parentEntries.sort(
+      ([left], [right]) =>
+        (delegationTime(right) ?? -1) - (delegationTime(left) ?? -1) ||
+        (left < right ? -1 : left > right ? 1 : 0),
+    );
+  }
+  for (const [child, parent] of parentEntries) {
     const added = Number(!ids.has(child)) + Number(child !== parent && !ids.has(parent));
     if (ids.size + added > THREAD_TREE_MAX_NODES) {
       truncated = true;
@@ -51,6 +68,10 @@ export function limitTreeEdges(
     ids.add(child);
     ids.add(parent);
     edges.push([child, parent]);
+    const createdAtMs = delegationTime(child);
+    if (createdAtMs !== undefined) {
+      boundedDelegations.push([child, { createdAtMs }]);
+    }
   }
   const sortedHandoffs = [...handoffs].sort(
     (left, right) =>
@@ -81,6 +102,7 @@ export function limitTreeEdges(
   return {
     ids,
     parents: Object.fromEntries(edges),
+    delegations: Object.fromEntries(boundedDelegations),
     handoffs: Object.fromEntries(boundedHandoffs),
     truncated,
   };
@@ -142,7 +164,7 @@ export class ThreadTreeWatch {
   constructor(
     private readonly options: {
       codexHome: string;
-      tree: Pick<ThreadTree, "read">;
+      tree: Pick<ThreadTree, "readWithDelegations">;
       repository: Pick<ExternalThreadRepository, "listSummaries"> &
         Partial<Pick<ExternalThreadRepository, "listThreadHandoffs">>;
       events: ClientChannelEvents;
@@ -362,8 +384,8 @@ export class ThreadTreeWatch {
   }
 
   async #snapshot(initial: boolean, onDemand = false) {
-    const [{ parents }, records, storedHandoffs] = await Promise.all([
-      this.options.tree.read(),
+    const [{ parents, delegations }, records, storedHandoffs] = await Promise.all([
+      this.options.tree.readWithDelegations(),
       this.options.repository.listSummaries(),
       this.options.repository.listThreadHandoffs?.() ?? Promise.resolve([]),
     ]);
@@ -395,7 +417,7 @@ export class ThreadTreeWatch {
         });
       }
     }
-    const bounded = limitTreeEdges(parents, handoffRecords);
+    const bounded = limitTreeEdges(parents, handoffRecords, delegations);
     // The externalOnly Host also answers on-demand reads for Web extensions, which need the
     // titles and states of official Threads.
     if (!this.options.externalOnly || onDemand) {
@@ -472,6 +494,7 @@ export class ThreadTreeWatch {
     return {
       revision: ++this.#revision,
       parents: bounded.parents,
+      ...(Object.keys(bounded.delegations).length ? { delegations: bounded.delegations } : {}),
       handoffs: bounded.handoffs,
       nodes,
       truncated: bounded.truncated,

@@ -90,3 +90,56 @@ it("rejects invalid read parameters", async () => {
     await tree.handle({ id: 1, method: "codexhost/thread/tree/read", params: { extra: true } }),
   ).toMatchObject({ error: { data: { code: "INVALID_ARGUMENT" } } });
 });
+
+it("reads immutable delegation createdAtMs and skips invalid timestamps without dropping parents", async () => {
+  const { store, tree, pins } = await fixture();
+  const records = await store.listDelegations();
+  const expectedByChild = Object.fromEntries(
+    records.map((entry) => [entry.childHostThreadId, { createdAtMs: Date.parse(entry.createdAt) }]),
+  );
+  expect(await tree.readWithDelegations()).toEqual({
+    parents: { b: "a", external: "b" },
+    delegations: expectedByChild,
+  });
+
+  pins.add("b");
+  expect(await tree.readWithDelegations()).toEqual({
+    parents: { external: "b" },
+    delegations: { external: expectedByChild.external },
+  });
+  pins.clear();
+
+  const syntheticRepo = {
+    listDelegations: async () => [
+      {
+        ...records[0]!,
+        childHostThreadId: hostThreadIdSchema.parse("__proto__"),
+        parentHostThreadId: hostThreadIdSchema.parse("root"),
+        createdAt: "2026-11-30T10:00:00.250Z",
+      },
+      {
+        ...records[0]!,
+        childHostThreadId: hostThreadIdSchema.parse("invalid-date-child"),
+        parentHostThreadId: hostThreadIdSchema.parse("root"),
+        createdAt: "not-a-timestamp",
+      },
+      {
+        ...records[0]!,
+        childHostThreadId: hostThreadIdSchema.parse("pre-epoch-child"),
+        parentHostThreadId: hostThreadIdSchema.parse("root"),
+        createdAt: "1969-12-31T23:59:59.000Z",
+      },
+    ],
+  };
+  const fallbackTree = new ThreadTree(syntheticRepo, async () => []);
+  expect(await fallbackTree.readWithDelegations()).toEqual({
+    parents: {
+      ["__proto__"]: "root",
+      "invalid-date-child": "root",
+      "pre-epoch-child": "root",
+    },
+    delegations: {
+      ["__proto__"]: { createdAtMs: Date.parse("2026-11-30T10:00:00.250Z") },
+    },
+  });
+});

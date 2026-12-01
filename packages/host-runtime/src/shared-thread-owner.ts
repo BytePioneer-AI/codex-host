@@ -20,6 +20,14 @@ import {
   SHARED_SECTIONS_WATCH_METHOD,
 } from "./external-thread-sections.js";
 
+function withoutDelegations(envelope: JsonObject): JsonObject {
+  if (!object(envelope.snapshot) || !Object.hasOwn(envelope.snapshot, "delegations"))
+    return envelope;
+  const snapshot = { ...envelope.snapshot };
+  delete snapshot.delegations;
+  return { ...envelope, snapshot };
+}
+
 /** One AppServerHost owns every external Session, independent of GUI connections. */
 export class SharedThreadOwner {
   readonly input = new PassThrough();
@@ -28,7 +36,10 @@ export class SharedThreadOwner {
   readonly #prefix = `shared-interaction:${randomUUID()}:`;
   readonly #interactions = new Map<string, { nativeId: JsonRpcId; message: JsonObject }>();
   readonly #clients = new Map<(message: JsonObject) => void, () => void>();
-  readonly #treeClients = new Map<string, (message: JsonObject) => void>();
+  readonly #treeClients = new Map<
+    string,
+    { publish: (message: JsonObject) => void; includeDelegations: boolean }
+  >();
   readonly #sectionClients = new Set<(message: JsonObject) => void>();
   #closed = false;
   readonly #receipts = new Map<string, { fingerprint: string; result: Promise<JsonObject> }>();
@@ -40,8 +51,12 @@ export class SharedThreadOwner {
         return;
       }
       if (message.method === THREAD_TREE_SNAPSHOT_METHOD) {
-        const id = object(message.params) ? message.params.subscriptionId : undefined;
-        if (typeof id === "string") this.#treeClients.get(id)?.(message);
+        const params = message.params;
+        if (!object(params) || typeof params.subscriptionId !== "string") return;
+        const client = this.#treeClients.get(params.subscriptionId);
+        client?.publish(
+          client.includeDelegations ? message : { ...message, params: withoutDelegations(params) },
+        );
         return;
       }
       let event = message;
@@ -114,24 +129,28 @@ export class SharedThreadOwner {
         }
         if (method === THREAD_TREE_UNWATCH_METHOD) {
           const id = params.subscriptionId;
-          if (typeof id !== "string" || this.#treeClients.get(id) !== publish)
+          if (typeof id !== "string" || this.#treeClients.get(id)?.publish !== publish)
             return { result: {} };
           this.#treeClients.delete(id);
         }
-        const response = await this.#request(method, params);
-        if (
-          method === THREAD_TREE_WATCH_METHOD &&
-          object(response.result) &&
-          typeof response.result.subscriptionId === "string"
-        ) {
-          const id = response.result.subscriptionId;
-          if (closed)
-            void this.#request(THREAD_TREE_UNWATCH_METHOD, { subscriptionId: id }).catch(
-              () => undefined,
-            );
-          else this.#treeClients.set(id, publish);
+        if (method !== THREAD_TREE_WATCH_METHOD) return this.#request(method, params);
+        const { includeDelegations, ...watchParams } = params;
+        const response = await this.#request(method, watchParams);
+        if (!object(response.result) || typeof response.result.subscriptionId !== "string") {
+          return response;
         }
-        return response;
+        const id = response.result.subscriptionId;
+        if (closed) {
+          void this.#request(THREAD_TREE_UNWATCH_METHOD, { subscriptionId: id }).catch(
+            () => undefined,
+          );
+        } else {
+          this.#treeClients.set(id, { publish, includeDelegations: includeDelegations === true });
+        }
+        // Published viewers use a strict snapshot schema and subscribe without options.
+        return includeDelegations === true
+          ? response
+          : { ...response, result: withoutDelegations(response.result) };
       },
       respond: async (message) => {
         if (closed || typeof message.id !== "string") return;
@@ -151,8 +170,8 @@ export class SharedThreadOwner {
         closed = true;
         this.#clients.delete(publish);
         this.#sectionClients.delete(publish);
-        for (const [id, listener] of this.#treeClients) {
-          if (listener !== publish) continue;
+        for (const [id, client] of this.#treeClients) {
+          if (client.publish !== publish) continue;
           this.#treeClients.delete(id);
           if (!this.#closed)
             void this.#request(THREAD_TREE_UNWATCH_METHOD, { subscriptionId: id }).catch(

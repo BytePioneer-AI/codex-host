@@ -1228,6 +1228,19 @@ export class NativeClientChannel {
     return true;
   }
 
+  isResumed(threadId: string): boolean {
+    return this.#resumedThreads.has(threadId);
+  }
+
+  /** Official thread/unsubscribe happened outside this channel; drop local subscription caches. */
+  observeThreadUnsubscribed(threadId: string): void {
+    this.#collaborationModes.delete(threadId);
+    this.#unconfirmedModes.delete(threadId);
+    this.#resumedThreads.delete(threadId);
+    this.#startedThreads.delete(threadId);
+    this.#configuration.delete(threadId);
+  }
+
   resetGeneration(): void {
     const threads = [...this.#knownThreads];
     this.#generationToken += 1;

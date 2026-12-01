@@ -137,6 +137,27 @@ describe("delegation mention rewrite", () => {
     ]);
   });
 
+  it("trims trailing prose punctuation on bare thread:// URIs while preserving Markdown link targets verbatim", () => {
+    expect(
+      extractThreadReferencesFromInput([
+        {
+          type: "text",
+          text:
+            "See thread://bare-bang! Did you read thread://bare-question? " +
+            "Context: thread://bare-colon: And thread://bare-ssh?hostId=remote-ssh-discovered%3Aubuntu! " +
+            "Keep [Dot](thread://markdown.dot.) and [@Angle](<thread://markdown.angle.?hostId=local>).",
+        },
+      ]),
+    ).toEqual([
+      { threadId: "bare-bang" },
+      { threadId: "bare-question" },
+      { threadId: "bare-colon" },
+      { threadId: "bare-ssh", hostId: "remote-ssh-discovered:ubuntu" },
+      { threadId: "markdown.dot." },
+      { threadId: "markdown.angle.", hostId: "local" },
+    ]);
+  });
+
   it("attaches the delegation Skill without altering existing items and avoids duplicates", () => {
     const input = [
       { type: "text", text: "See [@A](thread://ext-1)" },

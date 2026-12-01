@@ -84,7 +84,6 @@ import { NativeAccountObserver } from "./native-account-observer.js";
 import { nativeThreadSupportsReferences } from "./native-thread-reference-capability.js";
 import { normalizeDesktopTitleMcp } from "./native-title-mcp.js";
 import {
-  isDesktopSshHostId,
   THREAD_REFERENCE_SOURCE_HOST_PARAM,
   threadReferenceSourceHost,
 } from "@codexhost/shared-contracts";
@@ -922,6 +921,23 @@ function sandboxResult(params: JsonObject): JsonObject {
     excludeTmpdirEnvVar: false,
     excludeSlashTmp: false,
   };
+}
+
+const EXTERNAL_THREAD_REF_SHARED_LOOKUP_TIMEOUT_MS = 300;
+
+async function withOptionalTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function turnProjectionGate(): TurnProjectionGate {
@@ -2848,7 +2864,7 @@ export class AppServerHost {
     const currentInput = rewritten ?? input;
     if (
       threadReferences.length > 0 &&
-      (await this.#referencesKnownExternalThread(request.params, threadReferences))
+      (await this.#referencesKnownExternalThread(request.method, request.params, threadReferences))
     ) {
       const withSkill = attachDelegationSkillInput(currentInput, await readSkill());
       if (withSkill) rewritten = withSkill;
@@ -2861,12 +2877,15 @@ export class AppServerHost {
   }
 
   async #referencesKnownExternalThread(
+    method: "turn/start" | "turn/steer",
     params: Record<string, unknown>,
     references: readonly ThreadReferenceTarget[],
   ): Promise<boolean> {
+    // Only an active Turn's verified execution host can carry over to context-free steering;
+    // a context-free turn/start never guesses a remote SSH Host identity.
     const sourceHostId =
       threadReferenceSourceHost(params) ??
-      (typeof params.threadId === "string"
+      (method === "turn/steer" && typeof params.threadId === "string"
         ? this.#officialRuntimeScope.owner.executionHostId(params.threadId)
         : undefined);
     const candidateIds: string[] = [];
@@ -2875,7 +2894,7 @@ export class AppServerHost {
       const matchesHost =
         ref.hostId === undefined ||
         ref.hostId === "local" ||
-        (sourceHostId !== undefined ? ref.hostId === sourceHostId : isDesktopSshHostId(ref.hostId));
+        (sourceHostId !== undefined && ref.hostId === sourceHostId);
       if (!matchesHost || seen.has(ref.threadId)) continue;
       seen.add(ref.threadId);
       candidateIds.push(ref.threadId);
@@ -2901,12 +2920,11 @@ export class AppServerHost {
     }
     const shared = this.#options.sharedThreads;
     if (!shared) return false;
-    try {
-      const owners = await shared.ownership(remaining);
-      return owners.size > 0;
-    } catch {
-      return false;
-    }
+    const owners = await withOptionalTimeout(
+      shared.ownership(remaining),
+      EXTERNAL_THREAD_REF_SHARED_LOOKUP_TIMEOUT_MS,
+    );
+    return owners !== null && owners.size > 0;
   }
 
   async #forwardOfficialNonRequest(

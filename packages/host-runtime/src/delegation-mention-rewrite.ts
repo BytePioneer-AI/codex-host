@@ -15,7 +15,13 @@ export interface ThreadReferenceTarget {
   hostId?: string;
 }
 
-const THREAD_URI_RE = /(?<![\w:/])thread:\/\/([^\s<>()[\]`"'，。！？；：、]+)/gu;
+/**
+ * Match either an explicit Markdown link target (`](thread://...)` / `](<thread://...>)`,
+ * preserved verbatim) or a bare `thread://` URI in prose (where trailing sentence punctuation
+ * is trimmed before parsing).
+ */
+const THREAD_TEXT_REFERENCE_RE =
+  /\]\((?:<(thread:\/\/[^\s<>]+)>|(thread:\/\/[^\s<>()]+))\)|(?<![\w:/])(thread:\/\/[^\s<>()[\]`"'，。！？；：、]+)/gu;
 
 function parseThreadReferenceUri(uri: string): ThreadReferenceTarget | null {
   const match = /^thread:\/\/([^/?#]+)(?:\?hostId=([^&#]+))?$/u.exec(uri);
@@ -148,9 +154,10 @@ export function extractThreadReferencesFromInput(
       continue;
     }
     if (item.type === "text" && typeof item.text === "string" && item.text.includes("thread://")) {
-      for (const match of item.text.matchAll(THREAD_URI_RE)) {
-        const cleaned = match[0].replace(/[.,;]+$/u, "");
-        recordTarget(parseThreadReferenceUri(cleaned));
+      for (const match of item.text.matchAll(THREAD_TEXT_REFERENCE_RE)) {
+        const markdownUri = match[1] ?? match[2];
+        const uri = markdownUri ?? match[3]?.replace(/[.,;:!?]+$/u, "");
+        if (uri) recordTarget(parseThreadReferenceUri(uri));
       }
     }
   }

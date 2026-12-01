@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { rmSync } from "node:fs";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD } from "@codexhost/shared-contracts";
@@ -7,10 +8,13 @@ import { DELEGATION_SKILL_NAME, installDelegationSkills } from "../src/delegatio
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { boundDelegationToken } from "../src/bearer-token.js";
+import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
+import type { SharedThreadPeer } from "../src/shared-thread-peer.js";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { encodeHarnessPluginRoute, harnessIdSchema } from "@codexhost/shared-contracts";
 import {
+  closeFixture,
   createFixture,
   JsonLineCollector,
   messageParams,
@@ -493,22 +497,31 @@ describe("official Codex external thread reference skill attachment", () => {
       });
       expect(messageParams(withContext).input).toEqual([withContextText, expectedSkill]);
 
-      // Mention item carrying SSH ?hostId without codexhostSourceHostId on turn/steer.
+      // Mention item carrying SSH ?hostId on turn/steer inherits the active Turn's verified SSH host.
       const mentionItem: JsonObject = {
         type: "mention",
         name: "Remote External",
         path: reference,
       };
-      const withoutContext = await sendOfficialTurn(f, 211, "turn/steer", {
+      const steerInheritedHost = await sendOfficialTurn(f, 211, "turn/steer", {
         threadId: "native-ssh-thread",
         expectedTurnId: "turn-210",
         input: [mentionItem],
       });
-      expect(messageParams(withoutContext).input).toEqual([mentionItem, expectedSkill]);
+      expect(messageParams(steerInheritedHost).input).toEqual([mentionItem, expectedSkill]);
+
+      // Context-free turn/start (no codexhostSourceHostId): unconfirmed remote SSH hostId must
+      // never be matched against the local Mapping Store.
+      const unconfirmedInput: JsonObject[] = [{ type: "text", text: reference }];
+      const unconfirmed = await sendOfficialTurn(f, 212, "turn/start", {
+        threadId: "native-other-thread",
+        input: unconfirmedInput,
+      });
+      expect(messageParams(unconfirmed).input).toEqual(unconfirmedInput);
 
       // Mismatched codexhostSourceHostId: link points to a different host, so do not match local ID.
       const mismatchedInput: JsonObject[] = [{ type: "text", text: reference }];
-      const mismatched = await sendOfficialTurn(f, 212, "turn/start", {
+      const mismatched = await sendOfficialTurn(f, 213, "turn/start", {
         threadId: "native-ssh-thread",
         input: mismatchedInput,
         additionalContext: {
@@ -524,7 +537,7 @@ describe("official Codex external thread reference skill attachment", () => {
           text: `Read thread://native-remote-codex?hostId=${encodeURIComponent(sshHostId)}`,
         },
       ];
-      const nativeSsh = await sendOfficialTurn(f, 213, "turn/start", {
+      const nativeSsh = await sendOfficialTurn(f, 214, "turn/start", {
         threadId: "native-ssh-thread",
         input: nativeSshInput,
         additionalContext: {
@@ -574,7 +587,8 @@ describe("official Codex external thread reference skill attachment", () => {
       const externalThreadId = await startPiThread(f);
       const expectedSkill = expectedSkillItem(f.mappingStoreDirectory);
 
-      // Combined with @agent delegation mention chip.
+      // Combined with @agent delegation mention chip: @agent rewrites as usual while preserving
+      // the thread:// URL verbatim and attaching codexhost-delegation exactly once.
       const withAgent = await sendOfficialTurn(f, 230, "turn/start", {
         threadId: "native-codex-thread",
         input: [
@@ -585,6 +599,7 @@ describe("official Codex external thread reference skill attachment", () => {
         ],
       });
       const agentInput = messageParams(withAgent).input as JsonObject[];
+      expect((agentInput[0] as { text?: string }).text).toContain(`thread://${externalThreadId}`);
       expect(
         agentInput.filter((item) => item.type === "skill" && item.name === DELEGATION_SKILL_NAME),
       ).toEqual([expectedSkill]);
@@ -604,6 +619,108 @@ describe("official Codex external thread reference skill attachment", () => {
         input: preAttachedInput,
       });
       expect(messageParams(withExistingSkill).input).toEqual(preAttachedInput);
+    } finally {
+      await stopFixture(f);
+    }
+  });
+
+  it("attaches the delegation Skill for a cold external Thread persisted only in MappingStore", async () => {
+    const first = createFixture();
+    const storeDirectory = first.mappingStoreDirectory;
+    let externalThreadId: string;
+    try {
+      await installDelegationSkills({ homeDirectory: storeDirectory });
+      externalThreadId = await startPiThread(first);
+    } finally {
+      await closeFixture(first);
+    }
+
+    const restarted = createFixture({ mappingStoreDirectory: storeDirectory });
+    try {
+      await restarted.ready;
+      const textItem: JsonObject = {
+        type: "text",
+        text: `Summarize thread://${externalThreadId}!`,
+      };
+      const forwarded = await sendOfficialTurn(restarted, 240, "turn/start", {
+        threadId: "native-codex-thread",
+        input: [textItem],
+      });
+      expect(messageParams(forwarded).input).toEqual([textItem, expectedSkillItem(storeDirectory)]);
+    } finally {
+      await closeFixture(restarted);
+      rmSync(storeDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it("forwards official Turns unchanged when MappingStore ownership reads fail for a referenced Thread", async () => {
+    const f = createFixture();
+    try {
+      await f.ready;
+      await installDelegationSkills({ homeDirectory: f.mappingStoreDirectory });
+      const originalGetThread = f.mappingStore.getThread.bind(f.mappingStore);
+      const getThreadSpy = vi
+        .spyOn(f.mappingStore, "getThread")
+        .mockImplementation(async (threadId) => {
+          if (threadId === "failing-ref-thread") {
+            throw new Error("Synthetic referenced ownership read failure");
+          }
+          return originalGetThread(threadId);
+        });
+      const input: JsonObject[] = [{ type: "text", text: "Check thread://failing-ref-thread" }];
+      const forwarded = await sendOfficialTurn(f, 250, "turn/start", {
+        threadId: "native-codex-thread",
+        input,
+      });
+      expect(getThreadSpy).toHaveBeenCalledWith("failing-ref-thread");
+      expect(messageParams(forwarded).input).toEqual(input);
+    } finally {
+      await stopFixture(f);
+    }
+  });
+
+  it("bounds optional shared ownership lookups so a hung shared peer never blocks official Turns", async () => {
+    const closed = Promise.withResolvers<void>();
+    let hungLookupCalled = false;
+    const hungPeer: SharedThreadPeer = {
+      request: (method, params) => {
+        if (method === "codexhost/thread/ownership/list") {
+          const threadIds = Array.isArray(params.threadIds) ? (params.threadIds as string[]) : [];
+          if (threadIds.includes("native-thread-hung")) {
+            hungLookupCalled = true;
+            return new Promise<JsonObject>(() => undefined);
+          }
+          return Promise.resolve({
+            result: {
+              threads: threadIds.map((threadId) => ({ threadId, owner: "codex" })),
+            },
+          });
+        }
+        return Promise.resolve({ result: {} });
+      },
+      respond: async () => undefined,
+      subscribe: () => () => undefined,
+      closed: closed.promise,
+      close: () => closed.resolve(),
+    };
+    const sharedThreads = new SharedThreadBridge({
+      connect: async () => hungPeer,
+      delegateCreates: false,
+      diagnose: () => undefined,
+    });
+    const f = createFixture({ sharedThreads });
+    try {
+      await f.ready;
+      await installDelegationSkills({ homeDirectory: f.mappingStoreDirectory });
+      const input: JsonObject[] = [{ type: "text", text: "Check thread://native-thread-hung" }];
+      const startedAt = Date.now();
+      const forwarded = await sendOfficialTurn(f, 260, "turn/start", {
+        threadId: "native-codex-thread",
+        input,
+      });
+      expect(hungLookupCalled).toBe(true);
+      expect(Date.now() - startedAt).toBeLessThan(1_500);
+      expect(messageParams(forwarded).input).toEqual(input);
     } finally {
       await stopFixture(f);
     }

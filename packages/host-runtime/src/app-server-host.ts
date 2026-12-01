@@ -3639,6 +3639,7 @@ export class AppServerHost {
     const delegationId = hostThreadIdSchema.parse(randomUUID());
     this.#pendingOfficialDelegationThreads.add(threadId);
     let delegationPersisted = false;
+    let renamed = false;
     let turnId: string;
     try {
       // Persist the delegation lineage before turn/start so hop enforcement closes the first-turn window.
@@ -3654,8 +3655,12 @@ export class AppServerHost {
       });
       delegationPersisted = true;
       // The title is presentation only: a failure keeps the default title and still delivers the task.
-      await this.#requestOfficial("thread/name/set", { threadId, name: input.title }).catch(
-        () => undefined,
+      renamed = await this.#requestOfficial("thread/name/set", {
+        threadId,
+        name: input.title,
+      }).then(
+        (reply) => !isRecord(reply.error),
+        () => false,
       );
       const turn = await this.#requestOfficial("turn/start", {
         threadId,
@@ -3685,6 +3690,23 @@ export class AppServerHost {
       const pendingTerminal = this.#pendingOfficialTerminalStatuses.get(threadId);
       await this.#repository.setDelegationStatus(delegationId, pendingTerminal ?? "running");
       this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
+      this.clientEvents.changed(threadId, "thread/start");
+      if (this.#options.externalOnly && thread) {
+        const announcedThread: JsonObject = {
+          ...thread,
+          ...(renamed && input.title ? { name: input.title } : {}),
+          turns: [],
+        };
+        // Announce the official child Thread across SharedThreadOwner -> SharedThreadBridge
+        // so already-connected Desktop / SSH Remote clients add it without restarting.
+        await this.#writer
+          .json({
+            method: "thread/started",
+            emittedAtMs: Date.now(),
+            params: { thread: announcedThread },
+          })
+          .catch((error: unknown) => this.#diagnose(error));
+      }
       return {
         delegationId,
         threadId,

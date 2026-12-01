@@ -3626,7 +3626,23 @@ export class AppServerHost {
         await this.#repository.setDelegationStatus(delegation.delegationId, status);
       }
       this.#notifyThreadIdle(params.threadId);
+      if (delegation) void this.#unsubscribeIdleOfficialDelegationThread(params.threadId);
     }
+  }
+
+  /**
+   * Delegated Threads keep the official app-server's exclusive writer lock for as long as they
+   * stay subscribed, which blocks other `codex` processes from archiving or resuming them.
+   * Once a delegated Thread reaches a terminal Turn with nothing pending, unsubscribe so the
+   * official app-server unloads it and releases the lock. The next delegation send resumes the
+   * Thread before `turn/start`, and `thread/read` does not need a subscription.
+   */
+  async #unsubscribeIdleOfficialDelegationThread(threadId: string): Promise<void> {
+    if (this.#hasLiveActiveOfficialTurn(threadId)) return;
+    if (this.#pendingOfficialDelegationThreads.has(threadId)) return;
+    if ([...this.#pendingOfficialTurnStarts.values()].some((p) => p.threadId === threadId)) return;
+    if (this.#questions.read(threadId).length > 0) return;
+    await this.#requestOfficial("thread/unsubscribe", { threadId }).catch(() => undefined);
   }
 
   #notifyThreadIdle(threadId: string): void {
@@ -4146,8 +4162,9 @@ export class AppServerHost {
     if (!this.#officialRuntimeScope.owner.isTurnCompleted(threadId, turnId)) {
       this.#activeOfficialTurns.set(threadId, turnId);
     }
+    let pendingTerminal: DelegationStartResult["status"] | undefined;
     try {
-      const pendingTerminal = this.#pendingOfficialTerminalStatuses.get(threadId);
+      pendingTerminal = this.#pendingOfficialTerminalStatuses.get(threadId);
       await this.#repository.setDelegationStatus(delegationId, pendingTerminal ?? "running");
       this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
       this.clientEvents.changed(threadId, "thread/start");
@@ -4209,6 +4226,8 @@ export class AppServerHost {
     } finally {
       this.#pendingOfficialDelegationThreads.delete(threadId);
       this.#pendingOfficialTerminalStatuses.delete(threadId);
+      // The Turn may have finished before start bookkeeping did; release the writer lock now.
+      if (pendingTerminal) void this.#unsubscribeIdleOfficialDelegationThread(threadId);
     }
   }
 

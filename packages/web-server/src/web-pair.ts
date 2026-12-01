@@ -88,7 +88,7 @@ export async function pairWeb(
   if (!result.ok) {
     if (result.error.code === "gateway/not-found")
       throw new Error(
-        "The running Web service does not support pairing. Use Connect Devices or upgrade Web.",
+        "The running Web service does not support pairing. Use Connect Devices, or run `codexhost web --background` from the current installation before retrying.",
       );
     throw new Error(result.error.message);
   }

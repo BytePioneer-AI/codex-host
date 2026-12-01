@@ -168,7 +168,7 @@ export class RemoteRelay {
         "Provide a self-hosted relay hostname with --relay.",
         {},
       );
-    if (!saved.relayEnabled) this.setEnabled(true);
+    if (!saved.relayEnabled || this.state.status === "stopped") this.setEnabled(true);
     return current;
   }
 

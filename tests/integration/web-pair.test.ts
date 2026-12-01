@@ -22,7 +22,7 @@ import { DataDir } from "../../packages/web-server/src/store.ts";
 import { RpcRegistry } from "../../packages/web-server/src/transport.ts";
 import { pairWeb } from "../../packages/web-server/src/web-pair.ts";
 
-async function fixture() {
+async function fixture(enablePairing = true) {
   const data = new DataDir(mkdtempSync(join(tmpdir(), "web-pair-")));
   const tokens = new AccessTokenStore(data);
   const trust = new RequestTrust(undefined);
@@ -57,7 +57,7 @@ async function fixture() {
     tokens.close();
     rmSync(data.root, { recursive: true, force: true });
   });
-  registerRelayPairRpc(rpc, tokens, relay);
+  if (enablePairing) registerRelayPairRpc(rpc, tokens, relay);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -118,12 +118,23 @@ it("keeps a custom control address and creates no token when registration fails"
   f.connection()?.stopped("unsupported-version");
   await failed;
   expect(existsSync(f.data.path("access-token.json"))).toBe(false);
+  const previousConnection = f.connection();
+  const retry = expect(pairWeb(f.loginUrl)).rejects.toThrow("(rejected)");
+  await vi.waitFor(() => expect(f.connection()).not.toBe(previousConnection));
+  f.connection()?.stopped("rejected");
+  await retry;
   const saved = { ...readServiceOptions(f.data), relayEnabled: false };
   f.data.writeJson("service.json", saved);
   await expect(pairWeb(f.loginUrl, "other.example")).rejects.toThrow(
     "A different relay is configured",
   );
   expect(readServiceOptions(f.data)).toEqual(saved);
+});
+
+it("reports how to proceed when the running Web does not support pairing", async () => {
+  const f = await fixture(false);
+  await expect(pairWeb(f.loginUrl)).rejects.toThrow("codexhost web --background");
+  expect(existsSync(f.data.path("access-token.json"))).toBe(false);
 });
 
 it("rejects a remote token and preserves the loopback token forwarding restriction", async () => {

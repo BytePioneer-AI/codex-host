@@ -375,7 +375,9 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
   for (const row of db
     .prepare(
       `SELECT idx, step_type, status, step_payload${
-        hasMetadata ? ", CASE WHEN length(metadata) <= 65536 THEN metadata END AS metadata" : ""
+        hasMetadata
+          ? `, CASE WHEN step_type = ${SYSTEM_MESSAGE} OR length(metadata) <= 65536 THEN metadata END AS metadata`
+          : ""
       } FROM steps
        WHERE step_type IN (${USER_INPUT}, ${PLANNER_RESPONSE}, ${ERROR_MESSAGE}, ${CHECKPOINT}, ${SYSTEM_MESSAGE}, ${GENERIC_TOOL})
        ORDER BY idx`,

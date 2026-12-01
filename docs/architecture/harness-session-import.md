@@ -103,7 +103,7 @@ interface HarnessSessionImportSource {
 ## Claude Code 原生规则
 
 - 默认扫描 `~/.claude/projects/<encoded-cwd>/*.jsonl`；`CLAUDE_CONFIG_DIR` 可替换 `.claude` 根目录。只展开一层项目目录，不进入 Session 子目录或 Subagent Transcript，也不跟随枚举到的符号链接。
-- CLI 创建的会话与 Agent SDK 创建的会话使用同一原生 JSONL 结构，因此都会成为候选；`entrypoint` 仅影响 Claude CLI 自己的 picker 展示，不改变 codexhost 的导入或 resume 身份。
+- CLI 创建的会话与 Agent SDK 创建的会话使用同一原生 JSONL 结构，因此都会成为候选；`entrypoint` 会影响 Claude CLI 自己的 picker 展示与出站请求标识，但不改变 codexhost 的导入或 resume 身份。
 - Session ID 必须是与文件名一致的 UUID；主会话至少包含一条非 sidechain 的用户或 Assistant 记录，并提供绝对 cwd。项目路径解析为真实且仍存在的目录，失效或身份不一致的文件跳过。
 - 标题依次使用最新的 `custom-title`、AI/summary 标题和首条用户文本，忽略 Tool Result、`<local-command-…>` / `<command-…>` 等内部记录，折叠为空白分隔的单行并截取至 120 个字符；更新时间使用文件修改时间。
 - 原生引用只保存 Harness 和 Session ID，不增加 locator；Claude Adapter 已用该 ID 和 cwd 执行 `resume`，而 locator 在现有实现中专属于尚未启动的 codexhost Pending Session。
@@ -111,7 +111,7 @@ interface HarnessSessionImportSource {
 - 扫描只读、流式解析，不启动 Claude、不发送 Turn、不改写 JSONL。读取前后检查设备、inode、大小、mtime 和 ctime；活动写入的文件暂时跳过，导入提交前重新读取所选会话。
 - 每个 Adapter 实例按文件指纹缓存候选元数据；翻页、搜索和刷新不会重复解析未变化的完整 Transcript。同一 Session ID 出现在多个项目目录时，列表隐藏该 ID 的全部副本，其余会话仍可导入；即使其中一个副本无效，也不展示解析时会被拒绝的 ID。直接导入重复 ID 仍明确失败，不静默选择其中一个。移除冲突副本后，刷新可重新发现剩余会话。
 
-导入能力与 Claude CLI 的原生会话列表是两条边界：本页可以导入旧 `sdk-ts` 会话；codexhost 新建 SDK 会话另以 `codexhost-sdk` entrypoint 持久化，使当前 Claude CLI 版本的原生 picker 也能列出它们。
+导入能力与 Claude CLI 的原生会话列表是两条边界：本页可以导入 `sdk-ts`、`sdk-cli` 和旧 `codexhost-sdk` 会话。codexhost 启动 SDK 会话时使用 `cli` 入口，由 Claude Code 在非交互运行中规范化为 `sdk-cli`，以兼容接受该原生入口的网关，并保留 SDK 与 CodexHost 应用归属。Claude CLI 的原生 picker 可能隐藏这些 SDK 会话；需要在 CLI 恢复时可按原生 Session ID 使用 `claude --resume <session-id>`。
 
 ## Hermes 原生规则
 

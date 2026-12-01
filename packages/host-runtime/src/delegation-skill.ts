@@ -150,13 +150,28 @@ export interface DelegationSkillInstallResult {
   digest: string | null;
 }
 
+function delegationSkillHomeDirectory(input: {
+  homeDirectory?: string;
+  environment?: NodeJS.ProcessEnv;
+}): string {
+  if (input.homeDirectory) return input.homeDirectory;
+  const environment = input.environment;
+  if (environment) {
+    const configured =
+      process.platform === "win32" ? environment.USERPROFILE || environment.HOME : environment.HOME;
+    if (configured) return configured;
+  }
+  return os.homedir();
+}
+
 export async function installDelegationSkills(
   input: {
     homeDirectory?: string;
+    environment?: NodeJS.ProcessEnv;
     previousManagedDigests?: readonly string[];
   } = {},
 ): Promise<DelegationSkillInstallResult[]> {
-  const home = input.homeDirectory ?? os.homedir();
+  const home = delegationSkillHomeDirectory(input);
   const destinations = [
     path.join(home, ".agents", SKILL_RELATIVE_PATH),
     path.join(home, ".claude", SKILL_RELATIVE_PATH),
@@ -228,9 +243,9 @@ export async function installDelegationSkills(
  * the managed content. A user-managed conflicting copy is never referenced.
  */
 export async function managedDelegationSkillReference(
-  input: { homeDirectory?: string } = {},
+  input: { homeDirectory?: string; environment?: NodeJS.ProcessEnv } = {},
 ): Promise<{ name: string; path: string } | null> {
-  const filePath = path.join(input.homeDirectory ?? os.homedir(), ".agents", SKILL_RELATIVE_PATH);
+  const filePath = path.join(delegationSkillHomeDirectory(input), ".agents", SKILL_RELATIVE_PATH);
   try {
     return (await readOptional(filePath)) === CODEXHOST_DELEGATION_SKILL
       ? { name: DELEGATION_SKILL_NAME, path: filePath }

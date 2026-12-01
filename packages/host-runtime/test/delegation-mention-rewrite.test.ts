@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  attachDelegationSkillInput,
+  extractThreadReferencesFromInput,
   rewriteDelegationMentionInput,
   rewriteDelegationMentionText,
 } from "../src/delegation-mention-rewrite.js";
@@ -99,5 +101,52 @@ describe("delegation mention rewrite", () => {
       "@Mac Studio · Claude Code (remote Host `remote-peer:peer-studio`, Harness `claude-code`)",
     );
     expect(mixedBody).toContain("For local targets, run `delegate start --harness <id>`.");
+  });
+
+  it("extracts thread:// references from text and mention items while ignoring malformed links", () => {
+    expect(
+      extractThreadReferencesFromInput([
+        {
+          type: "text",
+          text:
+            "Check [@A](thread://ext-1), thread://ext-2?hostId=remote-ssh-discovered%3Aubuntu., " +
+            "[@B](<thread://ext-3?hostId=local>), https://example.com/thread://ignored, " +
+            "thread://bad/path, thread://bad?hostId=%ZZ, thread://bad?hostId=a&extra=b",
+        },
+        {
+          type: "mention",
+          name: "A",
+          path: "thread://ext-1",
+        },
+        {
+          type: "mention",
+          name: "MentionOnly",
+          path: "thread://ext-4?hostId=remote-ssh-discovered%3Amac",
+        },
+        {
+          type: "mention",
+          name: "File",
+          path: "/tmp/file.ts",
+        },
+      ]),
+    ).toEqual([
+      { threadId: "ext-1" },
+      { threadId: "ext-2", hostId: "remote-ssh-discovered:ubuntu" },
+      { threadId: "ext-3", hostId: "local" },
+      { threadId: "ext-4", hostId: "remote-ssh-discovered:mac" },
+    ]);
+  });
+
+  it("attaches the delegation Skill without altering existing items and avoids duplicates", () => {
+    const input = [
+      { type: "text", text: "See [@A](thread://ext-1)" },
+      { type: "mention", name: "A", path: "thread://ext-1" },
+    ];
+    expect(attachDelegationSkillInput(input, skill)).toEqual([
+      ...input,
+      { type: "skill", ...skill },
+    ]);
+    expect(attachDelegationSkillInput(input, null)).toBeNull();
+    expect(attachDelegationSkillInput([...input, { type: "skill", ...skill }], skill)).toBeNull();
   });
 });

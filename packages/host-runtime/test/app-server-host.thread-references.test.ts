@@ -1,7 +1,9 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD } from "@codexhost/shared-contracts";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
+import { DELEGATION_SKILL_NAME, installDelegationSkills } from "../src/delegation-skill.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { boundDelegationToken } from "../src/bearer-token.js";
@@ -12,7 +14,9 @@ import {
   createFixture,
   JsonLineCollector,
   messageParams,
+  readJsonLine,
   requestId,
+  requiredMessageId,
   startPiThread,
   startExternalThread,
   startPiTurn,
@@ -403,3 +407,205 @@ it.each([
     }
   },
 );
+
+describe("official Codex external thread reference skill attachment", () => {
+  async function sendOfficialTurn(
+    f: ReturnType<typeof createFixture>,
+    id: number,
+    method: "turn/start" | "turn/steer",
+    params: JsonObject,
+  ): Promise<JsonObject> {
+    writeRequest(f.desktopInput, { id, method, params });
+    const forwarded = await readJsonLine(f.official.stdin);
+    writeRequest(f.official.stdout, {
+      id: requiredMessageId(forwarded),
+      result:
+        method === "turn/steer"
+          ? { turnId: params.expectedTurnId }
+          : { turn: { id: `turn-${id}`, status: "inProgress" } },
+    });
+    expect(await f.collector.waitFor((message) => requestId(message, id))).not.toHaveProperty(
+      "error",
+    );
+    return forwarded;
+  }
+
+  function expectedSkillItem(homeDirectory: string): JsonObject {
+    return {
+      type: "skill",
+      name: DELEGATION_SKILL_NAME,
+      path: path.join(homeDirectory, ".agents", "skills", DELEGATION_SKILL_NAME, "SKILL.md"),
+    };
+  }
+
+  it.each(["turn/start", "turn/steer"] as const)(
+    "attaches the delegation Skill without altering user text or mention items for local external thread:// refs on %s",
+    async (method) => {
+      const f = createFixture();
+      try {
+        await installDelegationSkills({ homeDirectory: f.mappingStoreDirectory });
+        const externalThreadId = await startPiThread(f);
+        const textItem: JsonObject = {
+          type: "text",
+          text: `Read [@Analysis](thread://${externalThreadId}) and summarize it.`,
+        };
+        const mentionItem: JsonObject = {
+          type: "mention",
+          name: "Analysis",
+          path: `thread://${externalThreadId}`,
+        };
+        const forwarded = await sendOfficialTurn(f, 200, method, {
+          threadId: "native-codex-thread",
+          ...(method === "turn/steer" ? { expectedTurnId: "native-turn-1" } : {}),
+          input: [textItem, mentionItem],
+        });
+        expect(messageParams(forwarded).input).toEqual([
+          textItem,
+          mentionItem,
+          expectedSkillItem(f.mappingStoreDirectory),
+        ]);
+      } finally {
+        await stopFixture(f);
+      }
+    },
+  );
+
+  it("attaches the delegation Skill for host-qualified SSH external thread:// refs and preserves original input", async () => {
+    const f = createFixture();
+    try {
+      await installDelegationSkills({ homeDirectory: f.mappingStoreDirectory });
+      const externalThreadId = await startPiThread(f);
+      const sshHostId = "remote-ssh-discovered:ubuntu";
+      const reference = `thread://${externalThreadId}?hostId=${encodeURIComponent(sshHostId)}`;
+      const expectedSkill = expectedSkillItem(f.mappingStoreDirectory);
+
+      // Matching codexhostSourceHostId on turn/start.
+      const withContextText: JsonObject = {
+        type: "text",
+        text: `Inspect [@Remote External](${reference})`,
+      };
+      const withContext = await sendOfficialTurn(f, 210, "turn/start", {
+        threadId: "native-ssh-thread",
+        input: [withContextText],
+        additionalContext: {
+          codexhostSourceHostId: { kind: "application", value: sshHostId },
+        },
+      });
+      expect(messageParams(withContext).input).toEqual([withContextText, expectedSkill]);
+
+      // Mention item carrying SSH ?hostId without codexhostSourceHostId on turn/steer.
+      const mentionItem: JsonObject = {
+        type: "mention",
+        name: "Remote External",
+        path: reference,
+      };
+      const withoutContext = await sendOfficialTurn(f, 211, "turn/steer", {
+        threadId: "native-ssh-thread",
+        expectedTurnId: "turn-210",
+        input: [mentionItem],
+      });
+      expect(messageParams(withoutContext).input).toEqual([mentionItem, expectedSkill]);
+
+      // Mismatched codexhostSourceHostId: link points to a different host, so do not match local ID.
+      const mismatchedInput: JsonObject[] = [{ type: "text", text: reference }];
+      const mismatched = await sendOfficialTurn(f, 212, "turn/start", {
+        threadId: "native-ssh-thread",
+        input: mismatchedInput,
+        additionalContext: {
+          codexhostSourceHostId: { kind: "application", value: "remote-ssh-discovered:other" },
+        },
+      });
+      expect(messageParams(mismatched).input).toEqual(mismatchedInput);
+
+      // Host-qualified reference to a native Codex thread on the same SSH host: no Skill attached.
+      const nativeSshInput: JsonObject[] = [
+        {
+          type: "text",
+          text: `Read thread://native-remote-codex?hostId=${encodeURIComponent(sshHostId)}`,
+        },
+      ];
+      const nativeSsh = await sendOfficialTurn(f, 213, "turn/start", {
+        threadId: "native-ssh-thread",
+        input: nativeSshInput,
+        additionalContext: {
+          codexhostSourceHostId: { kind: "application", value: sshHostId },
+        },
+      });
+      expect(messageParams(nativeSsh).input).toEqual(nativeSshInput);
+    } finally {
+      await stopFixture(f);
+    }
+  });
+
+  it.each(["turn/start", "turn/steer"] as const)(
+    "does not attach the delegation Skill for pure native Codex thread:// refs on %s",
+    async (method) => {
+      const f = createFixture();
+      try {
+        await installDelegationSkills({ homeDirectory: f.mappingStoreDirectory });
+        await startPiThread(f);
+        const input: JsonObject[] = [
+          {
+            type: "text",
+            text: "Compare thread://native-thread-1 and [@Local](thread://native-thread-2?hostId=local)",
+          },
+          {
+            type: "mention",
+            name: "Native",
+            path: "thread://native-thread-1",
+          },
+        ];
+        const forwarded = await sendOfficialTurn(f, 220, method, {
+          threadId: "native-codex-thread",
+          ...(method === "turn/steer" ? { expectedTurnId: "native-turn-1" } : {}),
+          input,
+        });
+        expect(messageParams(forwarded).input).toEqual(input);
+      } finally {
+        await stopFixture(f);
+      }
+    },
+  );
+
+  it("does not duplicate the delegation Skill when @agent mention or Skill item is already present", async () => {
+    const f = createFixture();
+    try {
+      await installDelegationSkills({ homeDirectory: f.mappingStoreDirectory });
+      const externalThreadId = await startPiThread(f);
+      const expectedSkill = expectedSkillItem(f.mappingStoreDirectory);
+
+      // Combined with @agent delegation mention chip.
+      const withAgent = await sendOfficialTurn(f, 230, "turn/start", {
+        threadId: "native-codex-thread",
+        input: [
+          {
+            type: "text",
+            text: `[@Pi](subagent://codexhost.pi) review thread://${externalThreadId}`,
+          },
+        ],
+      });
+      const agentInput = messageParams(withAgent).input as JsonObject[];
+      expect(
+        agentInput.filter((item) => item.type === "skill" && item.name === DELEGATION_SKILL_NAME),
+      ).toEqual([expectedSkill]);
+
+      // Already carries the codexhost-delegation Skill input item.
+      const existingSkill: JsonObject = {
+        type: "skill",
+        name: DELEGATION_SKILL_NAME,
+        path: "/custom/skills/codexhost-delegation/SKILL.md",
+      };
+      const preAttachedInput: JsonObject[] = [
+        { type: "text", text: `Read thread://${externalThreadId}` },
+        existingSkill,
+      ];
+      const withExistingSkill = await sendOfficialTurn(f, 231, "turn/start", {
+        threadId: "native-codex-thread",
+        input: preAttachedInput,
+      });
+      expect(messageParams(withExistingSkill).input).toEqual(preAttachedInput);
+    } finally {
+      await stopFixture(f);
+    }
+  });
+});

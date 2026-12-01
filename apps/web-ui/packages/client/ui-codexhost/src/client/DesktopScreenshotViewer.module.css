@@ -61,6 +61,19 @@
   flex: 1;
 }
 
+.displayBadge {
+  min-width: 0;
+  max-width: min(260px, 45vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 13px;
+}
+
 .text,
 .primary {
   min-width: 44px;

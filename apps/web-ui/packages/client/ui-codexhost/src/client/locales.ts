@@ -885,6 +885,12 @@ export const en = {
   "desktop.tool.pen": "Pen",
   "desktop.tool.rect": "Box",
   "desktop.tool.arrow": "Arrow",
+  "desktop.tool.text": "Text",
+  "desktop.text.placeholder": "Enter label text…",
+  "desktop.text.place": "Place",
+  "desktop.display.pick": "Choose a display",
+  "desktop.display.primary": "Main",
+  "desktop.display.external": "External",
   "desktop.crop": "Crop",
   "desktop.crop.hint": "Drag the box or its corners to choose what to keep",
   "desktop.send": "Send",
@@ -905,7 +911,9 @@ export const en = {
   "desktop.error.permission-denied":
     "We requested permission and tried to open Screen Recording settings on the Mac running Web, not this phone. Allow the actual program listed by macOS (such as CodexHost, Node, or your terminal), then take another screenshot manually. Restart that program if macOS asks. If settings did not open, go to System Settings → Privacy & Security → Screen Recording (or Screen & System Audio Recording).",
   "desktop.error.display-unavailable":
-    "The computer's main desktop is unavailable. Log in and unlock the computer, check its main display, and wait for any Windows UAC secure desktop prompt to close. Windows normally has no separate screenshot permission switch; do not disable UAC.",
+    "The requested display is unavailable. Log in and unlock the computer, check its display connection, and wait for any Windows UAC secure desktop prompt to close. Windows normally has no separate screenshot permission switch; do not disable UAC.",
+  "desktop.error.invalid-display":
+    "The selected display ID is invalid. Choose a display and try again.",
   "desktop.error.capture-failed": "Could not capture the desktop. Try again manually.",
   "desktop.error.image-too-large": "The desktop image exceeds the supported size.",
   "desktop.error.busy": "A screenshot is already being captured. Try again shortly.",
@@ -1616,6 +1624,12 @@ export const zh: Record<ImportLocaleKey, string> = {
   "desktop.tool.pen": "画笔",
   "desktop.tool.rect": "方框",
   "desktop.tool.arrow": "箭头",
+  "desktop.tool.text": "文字",
+  "desktop.text.placeholder": "输入标注文字…",
+  "desktop.text.place": "添加",
+  "desktop.display.pick": "选择要截取的屏幕",
+  "desktop.display.primary": "主屏",
+  "desktop.display.external": "外接屏",
   "desktop.crop": "裁剪",
   "desktop.crop.hint": "拖动选框或四角，选择要保留的区域",
   "desktop.send": "发送",
@@ -1636,7 +1650,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "desktop.error.permission-denied":
     "已请求系统授权，并尝试在运行 Web 的 Mac 上打开录屏权限设置（不是手机）。请为系统列出的实际启动程序授权，例如 CodexHost、Node 或终端；若系统要求，重启对应程序，再手动重新截图。若设置未打开，请进入「系统设置 → 隐私与安全性 → 屏幕录制／屏幕与系统音频录制」。",
   "desktop.error.display-unavailable":
-    "当前电脑的主屏桌面不可用。请在电脑端登录并解锁、检查主屏连接，等待 Windows UAC 安全桌面提示结束。Windows 通常没有单独的截图授权开关，请勿关闭 UAC。",
+    "所选显示器桌面不可用。请在电脑端登录并解锁、检查显示器连接，等待 Windows UAC 安全桌面提示结束。Windows 通常没有单独的截图授权开关，请勿关闭 UAC。",
+  "desktop.error.invalid-display": "所选屏幕标识无效，请重新选择屏幕后再试。",
   "desktop.error.capture-failed": "桌面截图失败，可手动重试。",
   "desktop.error.image-too-large": "桌面图片超过支持的大小。",
   "desktop.error.busy": "电脑正在截图，请稍后再试。",

@@ -273,7 +273,10 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("chatHandoff", handoffApi);
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation"], (scope) => {
-    const screenshot = new DesktopScreenshot(desktopScreenshotApi.capture);
+    const screenshot = new DesktopScreenshot(
+      desktopScreenshotApi.capture,
+      desktopScreenshotApi.listDisplays,
+    );
     const conversation = scope.conversation as ConversationController;
     const drafts: DesktopScreenshotFace["drafts"] = {
       create: (sessionId, file) => conversation.createDrafts(sessionId as SessionId, [file]),

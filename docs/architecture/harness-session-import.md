@@ -113,6 +113,8 @@ interface HarnessSessionImportSource {
 
 导入能力与 Claude CLI 的原生会话列表是两条边界：本页可以导入旧 `sdk-ts` 会话；codexhost 新建 SDK 会话另以 `codexhost-sdk` entrypoint 持久化，使当前 Claude CLI 版本的原生 picker 也能列出它们。
 
+需要使用 Claude Code 原生非交互入口连接兼容网关时，可在运行 Claude Code Adapter 的 CodexHost 环境中设置 `CODEXHOST_CLAUDE_CODE_ENTRYPOINT=cli`。这会用于创建和恢复 Session，保留 CodexHost 的 SDK 客户端标识。Claude Code 可能将这种 Session 从原生 picker 隐藏。变量未设置或取其他值时，继续使用默认的 `codexhost-sdk`。
+
 ## Hermes 原生规则
 
 - 使用所选 Hermes 运行环境中的 `SessionDB(read_only=True).list_sessions_rich`；与 Gateway 历史读取共用原生 launcher/bootstrap，不调用 ACP，不恢复会话，不发送 Turn。Gateway `session.list` 本身缺少导入要求的 cwd 和最近活动时间。

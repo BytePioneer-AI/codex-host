@@ -288,6 +288,9 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   readHostExtensionCatalogIcon?(
     input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.catalogIcon>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.catalogIcon>>;
+  readHostExtensionCatalogScreenshot?(
+    input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.catalogScreenshot>,
+  ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.catalogScreenshot>>;
   installHostExtension?(
     input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.install>>;
@@ -841,6 +844,17 @@ export function createRendererModelClient(
       const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.catalogIcon];
       return schema.result.parse(
         await manager.sendRequest(HOST_EXTENSIONS_RPC.catalogIcon, schema.params.parse(input)),
+      );
+    },
+    async readHostExtensionCatalogScreenshot(
+      input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.catalogScreenshot>,
+    ) {
+      const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.catalogScreenshot];
+      return schema.result.parse(
+        await manager.sendRequest(
+          HOST_EXTENSIONS_RPC.catalogScreenshot,
+          schema.params.parse(input),
+        ),
       );
     },
     async installHostExtension(input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>) {

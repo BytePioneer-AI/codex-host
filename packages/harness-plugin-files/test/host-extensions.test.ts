@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES,
   HOST_EXTENSION_CATALOG_MIRROR_URL,
   HOST_EXTENSION_CATALOG_URL,
   hostExtensionsListResultSchema,
@@ -14,6 +15,7 @@ import {
   discoverHostExtensions,
   ExtensionDownloadError,
   fetchCachedCatalogIcon,
+  fetchCachedCatalogScreenshot,
   fetchHostExtensionCatalog,
   HostExtensionInstallConflict,
   HostExtensionRevisionConflict,
@@ -795,4 +797,65 @@ it("caches catalog icons to disk with signature validation and supports strippin
   await expect(fetchCachedCatalogIcon({ dataDir, iconUrl: badIconUrl })).rejects.toThrow(
     "Unsupported catalog icon image signature",
   );
+});
+
+it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and oversized responses", async () => {
+  const stamp = Date.now();
+  const validUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-shot.png`;
+  const octetStreamUrl = `https://release-assets.githubusercontent.com/${stamp}-shot.png`;
+  const htmlContentTypeUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-html.png`;
+  const badMagicUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-bad.png`;
+  const oversizedUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-big.png`;
+  const oversized = Buffer.concat([png, Buffer.alloc(DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES)]);
+
+  let fetches = 0;
+  vi.stubGlobal("fetch", async (request: string) => {
+    fetches += 1;
+    if (request === validUrl) {
+      return new Response(Uint8Array.from(png), { headers: { "content-type": "image/png" } });
+    }
+    if (request === octetStreamUrl) {
+      return new Response(Uint8Array.from(png), {
+        headers: { "content-type": "application/octet-stream" },
+      });
+    }
+    if (request === htmlContentTypeUrl) {
+      return new Response(Uint8Array.from(png), {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+    if (request === badMagicUrl) {
+      return new Response("not-an-image", { headers: { "content-type": "image/png" } });
+    }
+    if (request === oversizedUrl) {
+      return new Response(Uint8Array.from(oversized), { headers: { "content-type": "image/png" } });
+    }
+    throw new Error(`Unexpected URL ${request}`);
+  });
+
+  const first = await fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: validUrl });
+  expect(first.mimeType).toBe("image/png");
+  expect(first.bytes.equals(png)).toBe(true);
+  const second = await fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: validUrl });
+  expect(second.bytes.equals(png)).toBe(true);
+  expect(fetches).toBe(1);
+
+  const octet = await fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: octetStreamUrl });
+  expect(octet.mimeType).toBe("image/png");
+
+  await expect(
+    fetchCachedCatalogScreenshot({
+      dataDir,
+      screenshotUrl: `http://example.com/${stamp}-insecure.png`,
+    }),
+  ).rejects.toThrow("Catalog screenshot must use HTTPS");
+  await expect(
+    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: htmlContentTypeUrl }),
+  ).rejects.toThrow("Unsupported download content type");
+  await expect(
+    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: badMagicUrl }),
+  ).rejects.toThrow("Unsupported catalog screenshot image signature");
+  await expect(
+    fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: oversizedUrl }),
+  ).rejects.toThrow("exceeds the size limit");
 });

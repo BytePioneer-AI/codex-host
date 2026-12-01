@@ -9,6 +9,7 @@ import { test, type TestContext } from "node:test";
 import {
   HOST_EXTENSION_ASSETS_PREFIX,
   HOST_EXTENSION_CATALOG_ICON_PATH,
+  HOST_EXTENSION_CATALOG_SCREENSHOT_PATH,
   HOST_EXTENSION_MANAGEMENT_METHODS,
   HOST_EXTENSION_UPLOAD_PATH,
   HOST_EXTENSION_ZIP_MAX_BYTES,
@@ -351,4 +352,45 @@ test("catalog icon route validates extension id and proxies cached image bytes",
     headers: auth,
   });
   assert.equal(bad.status, 400);
+});
+
+test("catalog screenshot route validates id and index and proxies cached image bytes", async (t) => {
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  const { origin, auth, calls } = await fixture(t, {
+    result: { mimeType: "image/png", base64: pngBytes.toString("base64") },
+  });
+  const reply = await fetch(
+    `${origin}${HOST_EXTENSION_CATALOG_SCREENSHOT_PATH}?id=${id}&index=1&v=1.0.0`,
+    { headers: auth },
+  );
+  assert.equal(reply.status, 200);
+  assert.equal(reply.headers.get("content-type"), "image/png");
+  assert.equal(reply.headers.get("cache-control"), "private, max-age=86400");
+  assert.equal(reply.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(reply.headers.get("cross-origin-resource-policy"), "same-origin");
+  assert.deepEqual(Buffer.from(await reply.arrayBuffer()), pngBytes);
+  assert.deepEqual(calls().at(-1), [HOST_EXTENSIONS_RPC.catalogScreenshot, { id, index: 1 }]);
+
+  for (const query of [
+    `id=../evil&index=0`,
+    `id=${id}`,
+    `id=${id}&index=-1`,
+    `id=${id}&index=4`,
+    `id=${id}&index=abc`,
+    `id=${id}&index=0&index=1`,
+  ]) {
+    const bad = await fetch(`${origin}${HOST_EXTENSION_CATALOG_SCREENSHOT_PATH}?${query}`, {
+      headers: auth,
+    });
+    assert.equal(bad.status, 400, `expected 400 for ${query}`);
+  }
+
+  const missingHost = await fixture(t, {
+    result: new Error("Extension screenshot is not available"),
+  });
+  const missing = await fetch(
+    `${missingHost.origin}${HOST_EXTENSION_CATALOG_SCREENSHOT_PATH}?id=${id}&index=0`,
+    { headers: missingHost.auth },
+  );
+  assert.equal(missing.status, 404);
 });

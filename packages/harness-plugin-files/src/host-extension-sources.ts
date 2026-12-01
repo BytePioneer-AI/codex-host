@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   DESKTOP_EXTENSION_ASSET_MAX_BYTES,
   DESKTOP_EXTENSION_ICON_MAX_BYTES,
+  DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES,
   HOST_EXTENSION_CATALOG_MIRROR_URL,
   HOST_EXTENSION_CATALOG_URL,
   HOST_EXTENSION_ZIP_MAX_BYTES,
@@ -42,7 +43,10 @@ const ZIP_RETRIES = 2;
 const ICON_TIMEOUT_MS = 12_000;
 const ICON_RETRIES = 1;
 const ICON_MEMORY_LIMIT = 200;
-const ICON_FAIL_BACKOFF_MS = 60_000;
+const SCREENSHOT_TIMEOUT_MS = 15_000;
+const SCREENSHOT_RETRIES = 1;
+const SCREENSHOT_MEMORY_LIMIT = 64;
+const IMAGE_FAIL_BACKOFF_MS = 60_000;
 const STATS_MAX_BYTES = 256 * 1024;
 const STATS_TIMEOUT_MS = 2_000;
 const STATS_INLINE_GRACE_MS = 600;
@@ -68,15 +72,24 @@ export interface CachedCatalogIcon {
   readonly mimeType: CatalogIconMimeType;
   readonly bytes: Buffer;
 }
-
-const iconMemoryCache = new Map<string, CachedCatalogIcon>();
-const iconPending = new Map<string, Promise<CachedCatalogIcon>>();
-const iconRetryAt = new Map<string, number>();
+export type CachedCatalogScreenshot = CachedCatalogIcon;
 
 const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const JPEG_SIG = Buffer.from([0xff, 0xd8, 0xff]);
 const RIFF_SIG = Buffer.from("RIFF");
 const WEBP_SIG = Buffer.from("WEBP");
+const ALLOWED_CATALOG_IMAGE_CONTENT_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "application/octet-stream",
+]);
+
+function isAllowedCatalogImageContentType(contentType: string | null): boolean {
+  if (!contentType) return true;
+  const mediaType = contentType.split(";", 1)[0]?.trim().toLowerCase();
+  return !mediaType || ALLOWED_CATALOG_IMAGE_CONTENT_TYPES.has(mediaType);
+}
 
 function detectRasterMimeType(bytes: Buffer): CatalogIconMimeType | null {
   if (bytes.length >= 8 && bytes.subarray(0, 8).equals(PNG_SIG)) return "image/png";
@@ -91,15 +104,131 @@ function detectRasterMimeType(bytes: Buffer): CatalogIconMimeType | null {
   return null;
 }
 
-function rememberIcon(hash: string, icon: CachedCatalogIcon): CachedCatalogIcon {
-  iconMemoryCache.delete(hash);
-  iconMemoryCache.set(hash, icon);
-  if (iconMemoryCache.size > ICON_MEMORY_LIMIT) {
-    const oldest = iconMemoryCache.keys().next().value;
-    if (oldest !== undefined) iconMemoryCache.delete(oldest);
-  }
-  return icon;
+function createCatalogImageCache({
+  cacheSubdir,
+  maxBytes,
+  memoryLimit,
+  label,
+  timeoutMs,
+  retries,
+  allowContentType,
+}: {
+  cacheSubdir: string;
+  maxBytes: number;
+  memoryLimit: number;
+  label: "icon" | "screenshot";
+  timeoutMs: number;
+  retries: number;
+  allowContentType?: ((contentType: string | null) => boolean) | undefined;
+}) {
+  const memoryCache = new Map<string, CachedCatalogIcon>();
+  const pendingDownloads = new Map<string, Promise<CachedCatalogIcon>>();
+  const retryAt = new Map<string, number>();
+
+  const remember = (hash: string, image: CachedCatalogIcon): CachedCatalogIcon => {
+    memoryCache.delete(hash);
+    memoryCache.set(hash, image);
+    if (memoryCache.size > memoryLimit) {
+      const oldest = memoryCache.keys().next().value;
+      if (oldest !== undefined) memoryCache.delete(oldest);
+    }
+    return image;
+  };
+
+  return async function fetchCachedImage({
+    dataDir,
+    url,
+    signal,
+  }: {
+    dataDir: string;
+    url: string;
+    signal?: AbortSignal | undefined;
+  }): Promise<CachedCatalogIcon> {
+    const parsedUrl = desktopExtensionHttpUrlSchema.safeParse(url);
+    if (!parsedUrl.success) {
+      throw new ExtensionDownloadError("Expected a credential-free HTTP(S) URL");
+    }
+    const targetUrl = new URL(parsedUrl.data);
+    if (!httpsDownload(targetUrl)) {
+      throw new ExtensionDownloadError(`Catalog ${label} must use HTTPS`);
+    }
+    const hash = sha256(Buffer.from(targetUrl.href, "utf8"));
+    const memoryHit = memoryCache.get(hash);
+    if (memoryHit) {
+      return remember(hash, memoryHit);
+    }
+
+    const diskFile = path.join(dataDir, "cache", cacheSubdir, `${hash}.img`);
+    const diskBytes = await readFile(diskFile).catch(() => undefined);
+    if (diskBytes && diskBytes.length <= maxBytes) {
+      const mimeType = detectRasterMimeType(diskBytes);
+      if (mimeType) {
+        return remember(hash, { mimeType, bytes: diskBytes });
+      }
+    }
+
+    const retryUntil = retryAt.get(hash);
+    if (retryUntil !== undefined && Date.now() < retryUntil) {
+      throw new ExtensionDownloadError(`Catalog ${label} temporarily unavailable`);
+    }
+
+    let flight = pendingDownloads.get(hash);
+    if (!flight) {
+      const created: Promise<CachedCatalogIcon> = (async (): Promise<CachedCatalogIcon> => {
+        try {
+          const bytes = await downloadExtensionBytes(
+            targetUrl.href,
+            maxBytes,
+            { accept: "image/webp,image/png,image/jpeg,*/*;q=0.5" },
+            {
+              allowUrl: httpsDownload,
+              allowContentType,
+              timeoutMs,
+              retries,
+            },
+          );
+          const mimeType = detectRasterMimeType(bytes);
+          if (!mimeType) {
+            throw new ExtensionDownloadError(`Unsupported catalog ${label} image signature`);
+          }
+          retryAt.delete(hash);
+          const entry = remember(hash, { mimeType, bytes });
+          await atomicWriteFile(diskFile, bytes).catch(() => undefined);
+          return entry;
+        } catch (error) {
+          retryAt.set(hash, Date.now() + IMAGE_FAIL_BACKOFF_MS);
+          throw error;
+        }
+      })().finally(() => {
+        if (pendingDownloads.get(hash) === created) pendingDownloads.delete(hash);
+      });
+      created.catch(() => undefined);
+      pendingDownloads.set(hash, created);
+      flight = created;
+    }
+
+    return raceWithSignal(flight, signal);
+  };
 }
+
+const fetchCatalogIconImage = createCatalogImageCache({
+  cacheSubdir: "extension-icons",
+  maxBytes: DESKTOP_EXTENSION_ICON_MAX_BYTES,
+  memoryLimit: ICON_MEMORY_LIMIT,
+  label: "icon",
+  timeoutMs: ICON_TIMEOUT_MS,
+  retries: ICON_RETRIES,
+});
+
+const fetchCatalogScreenshotImage = createCatalogImageCache({
+  cacheSubdir: "extension-screenshots",
+  maxBytes: DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES,
+  memoryLimit: SCREENSHOT_MEMORY_LIMIT,
+  label: "screenshot",
+  timeoutMs: SCREENSHOT_TIMEOUT_MS,
+  retries: SCREENSHOT_RETRIES,
+  allowContentType: isAllowedCatalogImageContentType,
+});
 
 async function atomicWriteFile(filePath: string, data: Buffer | string): Promise<void> {
   const dir = path.dirname(filePath);
@@ -115,10 +244,6 @@ async function atomicWriteFile(filePath: string, data: Buffer | string): Promise
 
 function catalogDiskCachePath(dataDir: string): string {
   return path.join(dataDir, "cache", "host-extension-catalog.v2.json");
-}
-
-function iconDiskCachePath(dataDir: string, hash: string): string {
-  return path.join(dataDir, "cache", "extension-icons", `${hash}.img`);
 }
 
 async function readDiskCatalogCache(
@@ -155,69 +280,19 @@ export async function fetchCachedCatalogIcon({
   iconUrl: string;
   signal?: AbortSignal | undefined;
 }): Promise<CachedCatalogIcon> {
-  const parsedUrl = desktopExtensionHttpUrlSchema.safeParse(iconUrl);
-  if (!parsedUrl.success) {
-    throw new ExtensionDownloadError("Expected a credential-free HTTP(S) URL");
-  }
-  const targetUrl = new URL(parsedUrl.data);
-  if (!httpsDownload(targetUrl)) {
-    throw new ExtensionDownloadError("Catalog icon must use HTTPS");
-  }
-  const hash = sha256(Buffer.from(targetUrl.href, "utf8"));
-  const memoryHit = iconMemoryCache.get(hash);
-  if (memoryHit) {
-    return rememberIcon(hash, memoryHit);
-  }
+  return fetchCatalogIconImage({ dataDir, url: iconUrl, signal });
+}
 
-  const diskFile = iconDiskCachePath(dataDir, hash);
-  const diskBytes = await readFile(diskFile).catch(() => undefined);
-  if (diskBytes && diskBytes.length <= DESKTOP_EXTENSION_ICON_MAX_BYTES) {
-    const mimeType = detectRasterMimeType(diskBytes);
-    if (mimeType) {
-      return rememberIcon(hash, { mimeType, bytes: diskBytes });
-    }
-  }
-
-  const retryUntil = iconRetryAt.get(hash);
-  if (retryUntil !== undefined && Date.now() < retryUntil) {
-    throw new ExtensionDownloadError("Catalog icon temporarily unavailable");
-  }
-
-  let flight = iconPending.get(hash);
-  if (!flight) {
-    const created: Promise<CachedCatalogIcon> = (async (): Promise<CachedCatalogIcon> => {
-      try {
-        const bytes = await downloadExtensionBytes(
-          targetUrl.href,
-          DESKTOP_EXTENSION_ICON_MAX_BYTES,
-          { accept: "image/webp,image/png,image/jpeg,*/*;q=0.5" },
-          {
-            allowUrl: httpsDownload,
-            timeoutMs: ICON_TIMEOUT_MS,
-            retries: ICON_RETRIES,
-          },
-        );
-        const mimeType = detectRasterMimeType(bytes);
-        if (!mimeType) {
-          throw new ExtensionDownloadError("Unsupported catalog icon image signature");
-        }
-        iconRetryAt.delete(hash);
-        const entry = rememberIcon(hash, { mimeType, bytes });
-        await atomicWriteFile(diskFile, bytes).catch(() => undefined);
-        return entry;
-      } catch (error) {
-        iconRetryAt.set(hash, Date.now() + ICON_FAIL_BACKOFF_MS);
-        throw error;
-      }
-    })().finally(() => {
-      if (iconPending.get(hash) === created) iconPending.delete(hash);
-    });
-    created.catch(() => undefined);
-    iconPending.set(hash, created);
-    flight = created;
-  }
-
-  return raceWithSignal(flight, signal);
+export async function fetchCachedCatalogScreenshot({
+  dataDir,
+  screenshotUrl,
+  signal,
+}: {
+  dataDir: string;
+  screenshotUrl: string;
+  signal?: AbortSignal | undefined;
+}): Promise<CachedCatalogScreenshot> {
+  return fetchCatalogScreenshotImage({ dataDir, url: screenshotUrl, signal });
 }
 
 function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {

@@ -23,6 +23,7 @@ export class ExtensionHttpError extends ExtensionDownloadError {
 export interface ExtensionDownloadOptions {
   signal?: AbortSignal | undefined;
   allowUrl: (url: URL) => boolean;
+  allowContentType?: ((contentType: string | null) => boolean) | undefined;
   timeoutMs?: number | undefined;
   idleTimeoutMs?: number | undefined;
   retries?: number | undefined;
@@ -41,6 +42,7 @@ export async function downloadExtensionBytes(
   {
     signal: callerSignal,
     allowUrl,
+    allowContentType,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     idleTimeoutMs,
     retries = 0,
@@ -107,6 +109,10 @@ export async function downloadExtensionBytes(
         await body?.cancel().catch(() => undefined);
         if (!response.ok) throw new ExtensionHttpError(response.status);
         throw new ExtensionDownloadError("Download is empty or exceeds the size limit");
+      }
+      if (allowContentType && !allowContentType(response.headers.get("content-type"))) {
+        await body.cancel().catch(() => undefined);
+        throw new ExtensionDownloadError("Unsupported download content type");
       }
       const reader = body.getReader();
       const chunks: Uint8Array[] = [];

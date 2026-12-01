@@ -1375,4 +1375,101 @@ describe("Unified Host extensions settings page", () => {
 
     mounted.dispose();
   });
+
+  it("proxies uninstalled catalog screenshots via catalogScreenshot RPC with caching and falls back when unavailable", async () => {
+    const readHostExtensionCatalogScreenshot = vi.fn(
+      async ({ id, index }: { id: string; index: number }) => ({
+        mimeType: "image/png" as const,
+        base64: Buffer.from(`shot-${id}-${index}`).toString("base64"),
+      }),
+    );
+    const entry = makeCatalogEntry({
+      id: "preview-ext",
+      featured: true,
+      featuredOrder: 1,
+      screenshots: [
+        "https://github.com/codexhost/ext/releases/download/v1.0.0/shot-0.png",
+        "https://github.com/codexhost/ext/releases/download/v1.0.0/shot-1.png",
+      ],
+    });
+    const mounted = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => ({
+        revision: 1,
+        configuration: { revision: 1, enabled: [] },
+        diagnostics: [],
+        extensions: [],
+      })),
+      listHostExtensionCatalog: vi.fn(async () => sampleCatalog([entry])),
+      readHostExtensionCatalogScreenshot,
+    }));
+
+    await vi.waitFor(() =>
+      expect(
+        descendants(mounted.content).some((el) => el.dataset.extensionId === "preview-ext"),
+      ).toBe(true),
+    );
+
+    const card = must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "article" && el.dataset.extensionId === "preview-ext",
+      ),
+    );
+    card.dispatch("click");
+
+    await vi.waitFor(() => expect(readHostExtensionCatalogScreenshot).toHaveBeenCalledTimes(2));
+    expect(readHostExtensionCatalogScreenshot).toHaveBeenNthCalledWith(1, {
+      id: "preview-ext",
+      index: 0,
+    });
+    expect(readHostExtensionCatalogScreenshot).toHaveBeenNthCalledWith(2, {
+      id: "preview-ext",
+      index: 1,
+    });
+
+    const dialog = must(descendants(mounted.content).find((el) => el.tagName === "dialog"));
+    const expectedShots = [
+      `data:image/png;base64,${Buffer.from("shot-preview-ext-0").toString("base64")}`,
+      `data:image/png;base64,${Buffer.from("shot-preview-ext-1").toString("base64")}`,
+    ];
+    const thumbSrcs = (rootDialog: typeof dialog) =>
+      descendants(rootDialog)
+        .filter((el) => el.dataset.screenshotIndex !== undefined)
+        .flatMap((thumb) => descendants(thumb).filter((el) => el.tagName === "img"))
+        .map((img) => img.src);
+
+    await vi.waitFor(() => expect(thumbSrcs(dialog)).toEqual(expectedShots));
+
+    // Reopening the detail modal reuses cached screenshots without re-calling Host RPC.
+    dialog.close();
+    card.dispatch("click");
+    const reopened = must(descendants(mounted.content).find((el) => el.tagName === "dialog"));
+    expect(thumbSrcs(reopened)).toEqual(expectedShots);
+    expect(readHostExtensionCatalogScreenshot).toHaveBeenCalledTimes(2);
+    mounted.dispose();
+
+    // Legacy Host client without readHostExtensionCatalogScreenshot falls back to direct URLs.
+    const legacy = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => ({
+        revision: 1,
+        configuration: { revision: 1, enabled: [] },
+        diagnostics: [],
+        extensions: [],
+      })),
+      listHostExtensionCatalog: vi.fn(async () => sampleCatalog([entry])),
+    }));
+    await vi.waitFor(() =>
+      expect(
+        descendants(legacy.content).some((el) => el.dataset.extensionId === "preview-ext"),
+      ).toBe(true),
+    );
+    const legacyCard = must(
+      descendants(legacy.content).find(
+        (el) => el.tagName === "article" && el.dataset.extensionId === "preview-ext",
+      ),
+    );
+    legacyCard.dispatch("click");
+    const legacyDialog = must(descendants(legacy.content).find((el) => el.tagName === "dialog"));
+    expect(thumbSrcs(legacyDialog)).toEqual(entry.screenshots);
+    legacy.dispose();
+  });
 });

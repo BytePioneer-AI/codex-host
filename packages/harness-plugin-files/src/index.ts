@@ -44,12 +44,14 @@ export {
 export {
   DEFAULT_HOST_EXTENSION_STATS_URL,
   fetchCachedCatalogIcon,
+  fetchCachedCatalogScreenshot,
   fetchHostExtensionCatalog,
   installHostExtension,
   prepareHostExtension,
   reportHostExtensionInstall,
   resolveHostExtensionStatsUrl,
   type CachedCatalogIcon,
+  type CachedCatalogScreenshot,
   type CatalogIconMimeType,
   type HostExtensionPrepareOptions,
 } from "./host-extension-sources.js";

@@ -4,6 +4,7 @@ import { ExtensionBackendProcess } from "@codexhost/extension-backend";
 import {
   discoverHostExtensions,
   fetchCachedCatalogIcon,
+  fetchCachedCatalogScreenshot,
   fetchHostExtensionCatalog,
   hostExtensionDataDirectory,
   HostExtensionInstallConflict,
@@ -278,6 +279,27 @@ export class HostExtensionManager {
     const { mimeType, bytes } = await fetchCachedCatalogIcon({
       dataDir: this.dataDir,
       iconUrl: entry.icon,
+      signal: this.#closeController.signal,
+    });
+    return { mimeType, base64: bytes.toString("base64") };
+  }
+
+  async catalogScreenshot(
+    input: HostExtensionsRpcParams<typeof RPC.catalogScreenshot>,
+  ): Promise<HostExtensionsRpcResult<typeof RPC.catalogScreenshot>> {
+    const catalog = await fetchHostExtensionCatalog({
+      dataDir: this.dataDir,
+      staleWhileRevalidate: true,
+      fallbackToCache: true,
+    });
+    const entry = catalog.extensions.find((item) => item.id === input.id);
+    const screenshotUrl = entry?.screenshots?.[input.index];
+    if (!screenshotUrl) {
+      throw new Error("Extension screenshot is not available");
+    }
+    const { mimeType, bytes } = await fetchCachedCatalogScreenshot({
+      dataDir: this.dataDir,
+      screenshotUrl,
       signal: this.#closeController.signal,
     });
     return { mimeType, base64: bytes.toString("base64") };

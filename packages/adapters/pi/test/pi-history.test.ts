@@ -748,4 +748,36 @@ describe("Pi active-branch history", () => {
     result.message.durationMs = -1;
     expect(item()).not.toHaveProperty("durationMs");
   });
+
+  it("extracts historical turn startedAtMs and completedAtMs from entries", () => {
+    const snapshot = mapPiSnapshot(
+      {
+        entries: [
+          {
+            type: "message",
+            id: "user-1",
+            parentId: null,
+            timestamp: "2026-11-20T10:00:00.000Z",
+            message: { role: "user", content: [{ type: "text", text: "first" }] },
+          },
+          {
+            type: "message",
+            id: "assistant-1",
+            parentId: "user-1",
+            message: {
+              role: "assistant",
+              timestamp: Date.parse("2026-11-20T10:00:05.000Z"),
+              content: [{ type: "text", text: "second" }],
+            },
+          },
+        ],
+        leafId: "assistant-1",
+      },
+      state,
+    );
+    expect(snapshot.turns[0]).toMatchObject({
+      startedAtMs: Date.parse("2026-11-20T10:00:00.000Z"),
+      completedAtMs: Date.parse("2026-11-20T10:00:05.000Z"),
+    });
+  });
 });

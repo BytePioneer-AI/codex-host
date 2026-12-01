@@ -113,6 +113,33 @@ function messageRole(entry: OmpEntry): string | null {
   return typeof value === "string" ? value : null;
 }
 
+function parseTimestampMs(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+  }
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : undefined;
+  }
+  return undefined;
+}
+
+function entryTimestampRange(
+  entries: readonly OmpEntry[],
+): { startedAtMs: number; completedAtMs: number } | undefined {
+  let startedAtMs: number | undefined;
+  let completedAtMs: number | undefined;
+  for (const entry of entries) {
+    const ts = parseTimestampMs(message(entry)?.timestamp) ?? parseTimestampMs(entry.timestamp);
+    if (ts === undefined) continue;
+    startedAtMs ??= ts;
+    completedAtMs = Math.max(startedAtMs, ts);
+  }
+  return startedAtMs !== undefined && completedAtMs !== undefined
+    ? { startedAtMs, completedAtMs }
+    : undefined;
+}
+
 function itemId(entryId: string, kind: string, ordinal: number) {
   return hostItemIdSchema.parse(`omp-item-v1-${entryId}-${kind}-${ordinal}`);
 }
@@ -302,9 +329,11 @@ export function mapOmpSnapshot(
       checkpointId: user.id,
       formatVersion: 1,
     }) as NativeCheckpointRef;
+    const timing = entryTimestampRange(entries);
     turns.push({
       nativeTurnRef,
       checkpoint,
+      ...(timing ? timing : {}),
       input: [{ type: "text", text: userText }],
       items: snapshotItems(entries, outcome),
       outcome,

@@ -15,6 +15,7 @@ const UNREACHABLE_CODES = new Set([
 ]);
 const OTHER_CODES = new Set([
   "ABORT_ERR",
+  "EPERM",
   "ECONNRESET",
   "EPIPE",
   "ERR_STREAM_PREMATURE_CLOSE",
@@ -56,11 +57,16 @@ function safeCauseCode(code: unknown): string | undefined {
 /** Only emit recognized types and codes, never arbitrary messages, paths or causes. */
 function requestErrorDetails(error: unknown): { errorType: string; causeCode?: string } {
   const errorType = error instanceof Error && ERROR_TYPES.has(error.name) ? error.name : "Error";
-  let current: unknown = error;
-  for (let depth = 0; depth < 4 && current instanceof Error; depth++) {
+  const pending: unknown[] = [error];
+  const seen = new Set<unknown>();
+  for (let depth = 0; depth < 8 && pending.length > 0; depth++) {
+    const current = pending.shift();
+    if (current === undefined || seen.has(current) || !(current instanceof Error)) continue;
+    seen.add(current);
     const causeCode = safeCauseCode("code" in current ? current.code : undefined);
     if (causeCode !== undefined) return { errorType, causeCode };
-    current = current.cause;
+    if (current.cause !== undefined) pending.push(current.cause);
+    if (current instanceof AggregateError) pending.push(...current.errors);
   }
   return { errorType };
 }

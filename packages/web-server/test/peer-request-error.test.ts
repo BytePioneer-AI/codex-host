@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { describe, it } from "node:test";
+import { PeerHostClient } from "../src/peer-host-client.ts";
 import { peerRequestFailureMessage } from "../src/peer-request-error.ts";
 import { RpcError } from "../src/transport.ts";
 
@@ -16,8 +19,6 @@ function withPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
 }
 
 describe("peerRequestFailureMessage", () => {
-  afterEach(() => {});
-
   it("keeps the fallback for errors without a recognizable cause code", () => {
     assert.equal(peerRequestFailureMessage(new Error("boom"), FALLBACK), FALLBACK);
     assert.equal(peerRequestFailureMessage(undefined, FALLBACK), FALLBACK);
@@ -65,6 +66,52 @@ describe("peerRequestFailureMessage", () => {
     assert.match(
       withPlatform("darwin", () => peerRequestFailureMessage(error, FALLBACK)),
       /\(ENETUNREACH; if this peer/,
+    );
+  });
+
+  it("reads a cause code from a Node dual-stack AggregateError", () => {
+    const error = new AggregateError(
+      [Object.assign(new Error("first"), { code: "EHOSTUNREACH" })],
+      "fetch failed",
+    );
+    assert.equal(peerRequestFailureMessage(error, FALLBACK), `${FALLBACK} (EHOSTUNREACH)`);
+  });
+
+  it("surfaces EPERM as a recognized cause code", () => {
+    const error = Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    assert.equal(peerRequestFailureMessage(error, FALLBACK), `${FALLBACK} (EPERM)`);
+  });
+});
+
+describe("PeerHostClient.probe transport failures", () => {
+  it("includes the socket cause code when the manifest probe cannot connect", async (t) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const port = (server.address() as { port: number }).port;
+    server.close();
+    await once(server, "close");
+    const peer = new PeerHostClient(
+      {
+        peerId: "peer-1",
+        name: "Peer 1",
+        origin: `http://127.0.0.1:${port}`,
+        token: "peer-secret",
+        enabled: true,
+        createdAt: "now",
+        updatedAt: "now",
+      },
+      () => {},
+      { allowLoopback: true },
+    );
+    t.after(() => peer.close());
+    await assert.rejects(
+      () => peer.probe(),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /Remote peer manifest unavailable \(ECONNREFUSED\)/);
+        return true;
+      },
     );
   });
 });

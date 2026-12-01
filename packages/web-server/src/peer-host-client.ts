@@ -229,8 +229,8 @@ async function pinnedPeerGetJson(
       signal,
     });
 
-    req.on("error", () => {
-      fail(new RpcError("remote/offline", "Remote peer is unreachable"));
+    req.on("error", (err) => {
+      fail(peerRequestError(signal.aborted ? signal.reason : err));
     });
 
     req.on("response", (res) => {
@@ -253,8 +253,8 @@ async function pinnedPeerGetJson(
         }
         chunks.push(buf);
       });
-      res.on("error", () => {
-        fail(new RpcError("remote/offline", "Remote peer is unreachable"));
+      res.on("error", (err) => {
+        fail(peerRequestError(signal.aborted ? signal.reason : err));
       });
       res.on("aborted", () => {
         fail(new RpcError("remote/offline", "Remote peer is unreachable"));

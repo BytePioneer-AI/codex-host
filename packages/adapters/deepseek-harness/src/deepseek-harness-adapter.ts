@@ -398,7 +398,9 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     retire?: () => Promise<void>,
   ): void {
     owner.faultError ??= error;
-    owner.retire ??= retire;
+    if (retire) {
+      owner.retire ??= retire;
+    }
     if (this.#closed || this.#delegate !== owner) return;
     this.#delegate = undefined;
     this.#failure = undefined;

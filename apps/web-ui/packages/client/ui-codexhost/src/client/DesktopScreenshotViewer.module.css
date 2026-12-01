@@ -74,6 +74,14 @@
   font-size: 13px;
 }
 
+/* On phones the badge would push the last action to a second row; give the badge that row instead. */
+@media (max-width: 560px) {
+  .displayBadge {
+    order: 1;
+    max-width: calc(100vw - 24px);
+  }
+}
+
 .text,
 .primary {
   min-width: 44px;

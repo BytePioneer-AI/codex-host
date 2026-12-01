@@ -580,10 +580,11 @@ fn connect_devices_flag_keeps_printed_login_and_ready_record_unchanged() {
         "{}",
         String::from_utf8_lossy(&plain.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&plain.stdout),
-        "codexhost web: http://127.0.0.1:4478/?token=fixture-secret\nWeb is running in the background; use `codexhost stop` to stop it\n"
-    );
+    let expected = "codexhost web: http://127.0.0.1:4478/?token=fixture-secret\nWeb is running in the background; use `codexhost stop` to stop it\n";
+    #[cfg(target_os = "linux")]
+    let expected =
+        format!("{expected}Use `codexhost web pair` to get a remote URL and access token.\n");
+    assert_eq!(String::from_utf8_lossy(&plain.stdout), expected);
     let ready = fs::read(fixture.root.join("web-service-ready.json")).unwrap();
     let settings = fs::read(fixture.root.join("web/service.json")).unwrap();
     let connected = fixture
@@ -610,6 +611,10 @@ fn connect_devices_flag_keeps_printed_login_and_ready_record_unchanged() {
 
 #[test]
 fn web_pair_and_alias_reuse_background_services_and_keep_clean_json_output() {
+    #[cfg(windows)]
+    if windows_service::run_in_service_job() {
+        return;
+    }
     let fixture = Fixture::new();
     for action in ["pair", "--pair"] {
         let output = fixture

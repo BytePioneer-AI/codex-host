@@ -3005,7 +3005,11 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     }
     if (this.#faulted) {
       // A fault can close admission while this Promise already owns cleanup.
-      await this.#performFault(this.#faulted, this.#acceptedPending(pendingAtClose));
+      try {
+        await this.#performFault(this.#faulted, this.#acceptedPending(pendingAtClose));
+      } catch (error) {
+        throw sessionCloseFailure(stopFailure, error);
+      }
       throw stopFailure ?? new Error(this.#faulted.message);
     }
     if (!this.#closed) {
@@ -3068,7 +3072,11 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       flushFailure = error;
       stopFailure ??= error;
     }
-    await this.#notifyClosed();
+    try {
+      await this.#notifyClosed();
+    } catch (error) {
+      throw sessionCloseFailure(stopFailure, error);
+    }
     if (stopFailure) {
       this.#closeStopUnconfirmed = !flushFailure;
       throw stopFailure;
@@ -3251,6 +3259,22 @@ function journalHistoryBytes(events: readonly ModernJournalEvent[], maximum: num
 
 function journalEventBytes(event: ModernJournalEvent): number {
   return Buffer.byteLength(JSON.stringify(event), "utf8");
+}
+
+function sessionCloseFailure(stopFailure: unknown, cleanupFailure: unknown): unknown {
+  if (stopFailure === undefined) {
+    return cleanupFailure;
+  }
+  const stopMessage =
+    stopFailure instanceof Error ? stopFailure.message : "Native stop or persistence failed";
+  const cleanupMessage =
+    cleanupFailure instanceof Error ? cleanupFailure.message : "Session cleanup failed";
+  return new AggregateError(
+    [stopFailure, cleanupFailure],
+    redactModernCredential(
+      `DeepSeek Harness Session close failed: ${stopMessage}; ${cleanupMessage}`,
+    ),
+  );
 }
 
 function unavailableError(error: unknown, message: string, retryable = true): HarnessError {

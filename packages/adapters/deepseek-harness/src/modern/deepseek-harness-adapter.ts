@@ -546,23 +546,35 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
       }
       return { ok: true, value: openedSession };
     } catch (error) {
-      await session?.close().catch(() => undefined);
+      let cleanupFailure: HarnessError | undefined;
+      await session?.close().catch((closeError: unknown) => {
+        cleanupFailure = toHarnessError(closeError, "unavailable");
+      });
       await journal?.close().catch(() => undefined);
       if (!session && reservedSessionId) {
-        await this.#connection.setSessionEnvironment?.(reservedSessionId).catch(() => undefined);
+        await this.#connection
+          .setSessionEnvironment?.(reservedSessionId)
+          .catch((closeError: unknown) => {
+            cleanupFailure = toHarnessError(closeError, "unavailable");
+          });
         detachControl?.();
         this.#sessionIds.delete(reservedSessionId);
       }
-      const failure = toHarnessError(error, "nativeFailure");
+      let failure = toHarnessError(error, "nativeFailure");
       if (forkExpectation) {
-        return {
-          ok: false,
-          error: { code: failure.code, message: FORK_ORPHAN_MESSAGE, retryable: false },
-        };
+        failure = { code: failure.code, message: FORK_ORPHAN_MESSAGE, retryable: false };
+      } else if (input.kind === "fork") {
+        failure = { ...failure, retryable: false };
+      }
+      if (cleanupFailure) {
+        failure = sanitizedHarnessError({
+          ...failure,
+          message: `${failure.message}; Session cleanup was not confirmed: ${cleanupFailure.message}`,
+        });
       }
       return {
         ok: false,
-        error: input.kind === "fork" ? { ...failure, retryable: false } : failure,
+        error: failure,
       };
     }
   }
@@ -1399,11 +1411,11 @@ function toHarnessError(error: unknown, fallback: HarnessError["code"]): Harness
   if (error instanceof ModernConfigurationError) {
     return sanitizedHarnessError(modernConfigurationHarnessError(error));
   }
-  return {
+  return sanitizedHarnessError({
     code: fallback,
-    message: "DeepSeek Harness operation failed",
+    message: error instanceof AggregateError ? error.message : "DeepSeek Harness operation failed",
     retryable: fallback === "unavailable" || fallback === "nativeFailure",
-  };
+  });
 }
 
 function sanitizedHarnessError(error: HarnessError): HarnessError {

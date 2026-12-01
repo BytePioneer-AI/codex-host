@@ -1310,6 +1310,7 @@ export class AppServerHost {
         this.#pendingOfficialTurnStarts.clear();
         this.#pendingOfficialDeletes.clear();
         this.#activeOfficialTurns.clear();
+        this.#announcedOfficialThreadIds.clear();
         this.#treeWatch?.resetOfficial();
         this.#client.resetNativeSession();
         for (const listener of this.#nativeSettingsNotifications) listener(null);
@@ -2056,6 +2057,7 @@ export class AppServerHost {
    * read about it. Its delegated children then stand at the top of the tree.
    */
   async #forgetDeletedThread(threadId: string): Promise<void> {
+    this.#announcedOfficialThreadIds.delete(threadId);
     for (const delegation of await this.#repository.listDelegations()) {
       if (delegation.childHostThreadId === threadId || delegation.parentHostThreadId === threadId)
         await this.#repository.removeDelegation(delegation.delegationId);

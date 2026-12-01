@@ -130,7 +130,7 @@ async function readDesktopThread(gui: ReturnType<typeof createFixture>, threadId
 function expectSingleStarted(
   gui: ReturnType<typeof createFixture>,
   threadId: string,
-  bridgeTitle?: string,
+  { broadcast, name }: { broadcast: boolean; name?: string },
 ) {
   const started = gui.collector.messages.filter(startedFor(threadId));
   expect(started).toHaveLength(1);
@@ -138,17 +138,25 @@ function expectSingleStarted(
   expect(notification?.params).toMatchObject({
     thread: {
       id: threadId,
-      ...(bridgeTitle ? { name: bridgeTitle } : {}),
       modelProvider: "openai",
       turns: [],
     },
   });
-  if (bridgeTitle) expect(notification).toHaveProperty("emittedAtMs", expect.any(Number));
-  else expect(notification).not.toHaveProperty("emittedAtMs");
+  if (name === undefined) expect(notification?.params).not.toHaveProperty("thread.name");
+  else expect(notification?.params).toHaveProperty("thread.name", name);
+  if (broadcast) expect(notification).not.toHaveProperty("emittedAtMs");
+  else expect(notification).toHaveProperty("emittedAtMs", expect.any(Number));
 }
 
 describe("official Codex delegation thread/started announcement (#1474)", () => {
-  it.each([false, true])("announces once via Shared Host (broadcast=%s)", async (broadcast) => {
+  const sharedCases = [
+    { broadcast: false, failRename: false, lifecycle: "thread/deleted" },
+    { broadcast: true, failRename: false, lifecycle: "thread/closed" },
+    { broadcast: false, failRename: true, lifecycle: "delete response" },
+  ];
+
+  it.each(sharedCases)("announces once via Shared Host ($lifecycle)", async (scenario) => {
+    const { broadcast, failRename, lifecycle } = scenario;
     const sharedDir = mkdtempSync(path.join(tmpdir(), "shared-delegation-started-"));
     const owner = new SharedThreadOwner();
     const sharedAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
@@ -194,6 +202,7 @@ describe("official Codex delegation thread/started announcement (#1474)", () => 
     cleanups.push(() => stopFixture(gui));
     attachOfficialDelegationResponder(sharedOfficial, {
       emitNativeStarted: true,
+      failRename,
       broadcastStarted: (message) => {
         if (broadcast) writeRequest(gui.official.stdout, message);
       },
@@ -220,20 +229,33 @@ describe("official Codex delegation thread/started announcement (#1474)", () => 
     // The read checks ownership over the bridge, after the queued start notification.
     const reply = await readDesktopThread(gui, delegated.threadId);
     expect(reply).toMatchObject({ result: { thread: { id: delegated.threadId } } });
-    expectSingleStarted(gui, delegated.threadId, broadcast ? undefined : "Inspect remote project");
+    expect(delegated).toMatchObject({ status: "running", turnId: "turn-1" });
+    expectSingleStarted(gui, delegated.threadId, {
+      broadcast,
+      ...(!broadcast && !failRename ? { name: "Inspect remote project" } : {}),
+    });
     expect(bridge.knowsTreeOwner(delegated.threadId)).toBe(false);
     expect(guiOfficialReads).toContain(delegated.threadId);
 
-    const lifecycleMethod = broadcast ? "thread/closed" : "thread/deleted";
-    writeRequest(broadcast ? gui.official.stdout : owner.output, {
-      method: lifecycleMethod,
-      params: { threadId: delegated.threadId },
-    });
-    await gui.collector.waitFor(
-      (message) =>
-        message.method === lifecycleMethod &&
-        (message.params as JsonObject | undefined)?.threadId === delegated.threadId,
-    );
+    if (lifecycle === "delete response") {
+      writeRequest(gui.desktopInput, {
+        id: 3,
+        method: "thread/delete",
+        params: { threadId: delegated.threadId },
+      });
+      const deleted = await gui.collector.waitFor((message) => message.id === 3);
+      expect(deleted).toMatchObject({ result: {} });
+    } else {
+      writeRequest(broadcast ? gui.official.stdout : owner.output, {
+        method: lifecycle,
+        params: { threadId: delegated.threadId },
+      });
+      await gui.collector.waitFor(
+        (message) =>
+          message.method === lifecycle &&
+          (message.params as JsonObject | undefined)?.threadId === delegated.threadId,
+      );
+    }
     const started = startedFor(delegated.threadId);
     writeRequest(gui.official.stdout, {
       method: "thread/started",
@@ -348,11 +370,10 @@ describe("official Codex delegation thread/started announcement (#1474)", () => 
     // The parent's read traverses both bridges after the queued start notification.
     const reply = await readDesktopThread(desktopSession, parentThreadId);
     expect(reply).toMatchObject({ result: { thread: { id: parentThreadId } } });
-    expectSingleStarted(
-      desktopSession,
-      delegated.threadId,
-      broadcast ? undefined : "SSH child task",
-    );
+    expectSingleStarted(desktopSession, delegated.threadId, {
+      broadcast,
+      ...(broadcast ? {} : { name: "SSH child task" }),
+    });
     expect(remoteBridge.knowsTreeOwner(delegated.threadId)).toBe(false);
     expect(desktopBridge.knowsTreeOwner(delegated.threadId)).toBe(false);
   });

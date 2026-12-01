@@ -158,19 +158,34 @@ export class InputHub implements SessionInputResolver {
     if (this.sessions().binding(binding.sessionId) !== binding) {
       throw new Error("conversation.input.adoptPendingDraft requires a retained Session binding");
     }
+    const pendingSelection = this.pendingDraft?.selection ?? null;
     const pending = this.pendingDraft?.take();
     const shell = this.shellFor(binding);
     if (options !== undefined) {
       if (pending?.modified) {
-        return shell.requestDraftInitialization({
+        const result = shell.requestDraftInitialization({
           prompt: pending.text,
           clearPreviousDraft: true,
         });
+        if (result === "applied" && pendingSelection !== null) {
+          shell.restoreSelection(pendingSelection);
+        }
+        return result;
       }
-      return shell.requestDraftInitialization(options);
+      const result = shell.requestDraftInitialization(options);
+      if (
+        result === "applied" &&
+        pending !== undefined &&
+        pendingSelection !== null &&
+        pending.text === (options.prompt ?? "")
+      ) {
+        shell.restoreSelection(pendingSelection);
+      }
+      return result;
     }
     if (pending !== undefined && pending.text !== "") {
       shell.setDraft(pending.text);
+      if (pendingSelection !== null) shell.restoreSelection(pendingSelection);
       return "applied";
     }
     return "preserved";

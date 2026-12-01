@@ -7,6 +7,7 @@
 import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { LexicalEditor } from "lexical";
 import { DraftEditorRuntime } from "./editor/runtime.ts";
+import type { DetectSelection } from "./editor/span-map.ts";
 
 /** Creation lifecycle subset observed by the pending-draft buffer. */
 export interface PendingSessionCreation {
@@ -56,6 +57,11 @@ export class PendingDraftBuffer {
   /** Underlying Lexical editor bound to ComposerContentEditable while creating. */
   get editor(): LexicalEditor {
     return this.runtime.editor;
+  }
+
+  /** Live directed detect selection captured before handoff, or null when inactive. */
+  get selection(): DetectSelection | null {
+    return this.activeToken === null ? null : this.runtime.detectSelection();
   }
 
   /**

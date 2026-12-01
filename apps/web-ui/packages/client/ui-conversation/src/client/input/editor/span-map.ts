@@ -17,6 +17,12 @@ export interface DetectSpan {
   readonly end: number;
 }
 
+/** Directed selection endpoints in detect coordinates (preserving backward selections). */
+export interface DetectSelection {
+  readonly anchor: number;
+  readonly focus: number;
+}
+
 /** One resolved selection point (set() argument triple). */
 interface ResolvedPoint {
   readonly key: string;
@@ -91,6 +97,23 @@ function selectSpan(layout: ComposerLayout, span: DetectSpan): RangeSelection | 
  */
 export function $selectDetectSpan(span: DetectSpan): boolean {
   return selectSpan($composerLayout(), span) !== null;
+}
+
+/**
+ * Select directed anchor/focus detect offsets (preserving backward selections).
+ * @param selection - directed detect offsets.
+ * @returns whether both endpoints mapped.
+ */
+export function $selectDetectPoints(selection: DetectSelection): boolean {
+  const layout = $composerLayout();
+  const anchor = resolvePoint(layout, selection.anchor);
+  const focus = resolvePoint(layout, selection.focus);
+  if (anchor === null || focus === null) return false;
+  const range = $createRangeSelection();
+  range.anchor.set(anchor.key, anchor.offset, anchor.type);
+  range.focus.set(focus.key, focus.offset, focus.type);
+  $setSelection(range);
+  return true;
 }
 
 /**

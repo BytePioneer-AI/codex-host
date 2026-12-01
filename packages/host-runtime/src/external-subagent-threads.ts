@@ -194,8 +194,19 @@ export async function projectExternalTurn(
     }),
   );
   const injected = record.injectedTurnPrefixes?.find(({ hostTurnId }) => hostTurnId === turnId);
-  const startedAtMs = turn.startedAtMs ?? storedTiming?.startedAtMs;
-  const completedAtMs = turn.completedAtMs ?? storedTiming?.completedAtMs;
+  const nativeTiming =
+    turn.startedAtMs !== undefined &&
+    turn.completedAtMs !== undefined &&
+    turn.completedAtMs >= turn.startedAtMs
+      ? { startedAtMs: turn.startedAtMs, completedAtMs: turn.completedAtMs }
+      : undefined;
+  const fallbackTiming =
+    storedTiming?.startedAtMs !== undefined &&
+    storedTiming?.completedAtMs !== undefined &&
+    storedTiming.completedAtMs >= storedTiming.startedAtMs
+      ? { startedAtMs: storedTiming.startedAtMs, completedAtMs: storedTiming.completedAtMs }
+      : undefined;
+  const resolvedTiming = nativeTiming ?? fallbackTiming;
   return projectHistoricalTurn(
     {
       threadId: record.hostThreadId,
@@ -203,9 +214,7 @@ export async function projectExternalTurn(
       cwd: record.cwd,
       snapshot: {
         ...turn,
-        ...(startedAtMs !== undefined && completedAtMs !== undefined
-          ? { startedAtMs, completedAtMs }
-          : {}),
+        ...(resolvedTiming ?? {}),
         input: withoutInjectedText(turn.input, injected),
         items,
       },

@@ -1289,13 +1289,12 @@ export class ExternalThreadRuntime {
       const existing = thread.record.turnMappings.find((mapping) => nativeTurnKey(mapping) === key);
       if (existing && thread.turns.some(({ id }) => id === existing.hostTurnId)) return;
       const turnId = existing?.hostTurnId ?? hostTurnIdSchema.parse(randomUUID());
-      const now = Date.now();
       const timing =
         snapshot.startedAtMs !== undefined &&
         snapshot.completedAtMs !== undefined &&
         snapshot.completedAtMs >= snapshot.startedAtMs
           ? { startedAtMs: snapshot.startedAtMs, completedAtMs: snapshot.completedAtMs }
-          : { startedAtMs: now, completedAtMs: now };
+          : undefined;
       thread.record = await this.#repository.persistTurn(
         thread.record,
         turnId,

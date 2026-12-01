@@ -147,11 +147,21 @@ function turnTimingFields(
   turn: { startedAtMs?: number; completedAtMs?: number },
   existing?: StoredTurnMappingV1,
 ): Pick<StoredTurnMappingV1, "startedAtMs" | "completedAtMs"> {
-  const startedAtMs = turn.startedAtMs ?? existing?.startedAtMs;
-  const completedAtMs = turn.completedAtMs ?? existing?.completedAtMs;
-  return startedAtMs !== undefined && completedAtMs !== undefined && completedAtMs >= startedAtMs
-    ? { startedAtMs, completedAtMs }
-    : {};
+  if (
+    turn.startedAtMs !== undefined &&
+    turn.completedAtMs !== undefined &&
+    turn.completedAtMs >= turn.startedAtMs
+  ) {
+    return { startedAtMs: turn.startedAtMs, completedAtMs: turn.completedAtMs };
+  }
+  if (
+    existing?.startedAtMs !== undefined &&
+    existing?.completedAtMs !== undefined &&
+    existing.completedAtMs >= existing.startedAtMs
+  ) {
+    return { startedAtMs: existing.startedAtMs, completedAtMs: existing.completedAtMs };
+  }
+  return {};
 }
 
 export function defaultMappingStoreDirectory(environment: NodeJS.ProcessEnv): string {

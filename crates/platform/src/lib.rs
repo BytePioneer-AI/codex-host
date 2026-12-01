@@ -20,8 +20,11 @@ mod desktop_screenshot;
 #[cfg(any(target_os = "windows", test))]
 mod windows_command_line;
 pub use desktop_screenshot::{
-    DesktopScreenshotError, LimitedDesktopImage, MAX_DESKTOP_SCREENSHOT_BYTES,
-    capture_primary_desktop, check_desktop_screenshot_dimensions, select_primary_desktop_index,
+    DesktopDisplay, DesktopScreenshotCommand, DesktopScreenshotError, LimitedDesktopImage,
+    MAX_DESKTOP_SCREENSHOT_BYTES, capture_desktop, capture_primary_desktop,
+    check_desktop_screenshot_dimensions, list_desktop_displays, normalize_display_name,
+    parse_desktop_display_id, parse_desktop_screenshot_args, select_desktop_index,
+    select_primary_desktop_index, serialize_desktop_displays, sort_desktop_displays,
 };
 mod independent_service;
 mod installation;

@@ -143,25 +143,29 @@ function sameMapping(left: StoredTurnMappingV1, right: StoredTurnMappingV1): boo
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function validStoredTiming(
+  timing: { startedAtMs?: number | undefined; completedAtMs?: number | undefined } | undefined,
+): Pick<StoredTurnMappingV1, "startedAtMs" | "completedAtMs"> | undefined {
+  const startedAtMs = timing?.startedAtMs;
+  const completedAtMs = timing?.completedAtMs;
+  if (
+    startedAtMs === undefined ||
+    completedAtMs === undefined ||
+    !Number.isSafeInteger(startedAtMs) ||
+    !Number.isSafeInteger(completedAtMs) ||
+    startedAtMs < 0 ||
+    completedAtMs < startedAtMs
+  ) {
+    return undefined;
+  }
+  return { startedAtMs, completedAtMs };
+}
+
 function turnTimingFields(
   turn: { startedAtMs?: number; completedAtMs?: number },
   existing?: StoredTurnMappingV1,
 ): Pick<StoredTurnMappingV1, "startedAtMs" | "completedAtMs"> {
-  if (
-    turn.startedAtMs !== undefined &&
-    turn.completedAtMs !== undefined &&
-    turn.completedAtMs >= turn.startedAtMs
-  ) {
-    return { startedAtMs: turn.startedAtMs, completedAtMs: turn.completedAtMs };
-  }
-  if (
-    existing?.startedAtMs !== undefined &&
-    existing?.completedAtMs !== undefined &&
-    existing.completedAtMs >= existing.startedAtMs
-  ) {
-    return { startedAtMs: existing.startedAtMs, completedAtMs: existing.completedAtMs };
-  }
-  return {};
+  return validStoredTiming(turn) ?? validStoredTiming(existing) ?? {};
 }
 
 export function defaultMappingStoreDirectory(environment: NodeJS.ProcessEnv): string {

@@ -117,6 +117,30 @@ describe("External turn timing fallback in MappingStore", () => {
         completedAt: 1_700_000_012,
         durationMs: 2_000,
       });
+
+      const negativeNative = await repository.alignSnapshot(partial.record, {
+        turns: [
+          {
+            nativeTurnRef,
+            startedAtMs: -1,
+            completedAtMs: 1_700_000_099_000,
+            input: [{ type: "text", text: "hello" }],
+            items: [
+              {
+                item: { type: "agentMessage", itemId: "item-1", text: "hi" },
+                outcome: { status: "succeeded" },
+              },
+            ],
+            outcome: { status: "succeeded" },
+          },
+        ],
+      });
+      expect(negativeNative.turns[0]).toMatchObject({
+        id: hostTurnId,
+        startedAt: 1_700_000_010,
+        completedAt: 1_700_000_012,
+        durationMs: 2_000,
+      });
     } finally {
       await repository.close();
       await rm(directory, { recursive: true, force: true });

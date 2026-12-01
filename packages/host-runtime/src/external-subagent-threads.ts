@@ -194,19 +194,21 @@ export async function projectExternalTurn(
     }),
   );
   const injected = record.injectedTurnPrefixes?.find(({ hostTurnId }) => hostTurnId === turnId);
-  const nativeTiming =
-    turn.startedAtMs !== undefined &&
-    turn.completedAtMs !== undefined &&
-    turn.completedAtMs >= turn.startedAtMs
-      ? { startedAtMs: turn.startedAtMs, completedAtMs: turn.completedAtMs }
+  const validTiming = (
+    timing: { startedAtMs?: number | undefined; completedAtMs?: number | undefined } | undefined,
+  ): { startedAtMs: number; completedAtMs: number } | undefined => {
+    const startedAtMs = timing?.startedAtMs;
+    const completedAtMs = timing?.completedAtMs;
+    return startedAtMs !== undefined &&
+      completedAtMs !== undefined &&
+      Number.isFinite(startedAtMs) &&
+      Number.isFinite(completedAtMs) &&
+      startedAtMs >= 0 &&
+      completedAtMs >= startedAtMs
+      ? { startedAtMs, completedAtMs }
       : undefined;
-  const fallbackTiming =
-    storedTiming?.startedAtMs !== undefined &&
-    storedTiming?.completedAtMs !== undefined &&
-    storedTiming.completedAtMs >= storedTiming.startedAtMs
-      ? { startedAtMs: storedTiming.startedAtMs, completedAtMs: storedTiming.completedAtMs }
-      : undefined;
-  const resolvedTiming = nativeTiming ?? fallbackTiming;
+  };
+  const resolvedTiming = validTiming(turn) ?? validTiming(storedTiming);
   return projectHistoricalTurn(
     {
       threadId: record.hostThreadId,

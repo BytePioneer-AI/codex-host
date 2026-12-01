@@ -4,6 +4,14 @@ import { readProtoFields, type ProtoField } from "./native-protobuf.js";
 import { nativeStepCreatedAtMs } from "./native-request-timing.js";
 import { nativeConversationDbPath } from "./native-turn-boundaries.js";
 import { isTimestampInPromptWindows, type AntigravityPromptWindow } from "./prompt-windows.js";
+import { compactToolName } from "./tool-projection.js";
+
+export interface NativeSubagentSpawn {
+  readonly stepIndex: number;
+  readonly toolCallId: string;
+  readonly args?: unknown;
+  readonly rawOutput: string;
+}
 
 export interface DecodeNativeHistoryOptions {
   readonly promptWindows?:
@@ -132,26 +140,32 @@ function decodeCheckpointEvent(
   };
 }
 
-/** Read terminal compaction checkpoints committed for the active foreground Turn after a watermark. */
-export async function readNativeTurnCompactions(
-  dbPath: string,
-  afterStepIndex: number,
-  inPromptWindow?: (createdAtMs: number | undefined) => boolean,
-): Promise<NativeCompactionEvent[]> {
+async function scanNativeForegroundTurnSteps(params: {
+  dbPath: string;
+  afterStepIndex: number;
+  includeCheckpoints: boolean;
+  inPromptWindow?: (createdAtMs: number | undefined) => boolean;
+  onCheckpoint?: (entry: { idx: number; status: unknown; step: readonly ProtoField[] }) => void;
+  onForegroundTool?: (entry: {
+    idx: number;
+    step: readonly ProtoField[];
+    call: readonly ProtoField[];
+  }) => void;
+}): Promise<void> {
   const { DatabaseSync } = await import("node:sqlite");
   let db: DatabaseSync;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    db = new DatabaseSync(params.dbPath, { readOnly: true });
   } catch {
-    return [];
+    return;
   }
   try {
     db.exec("BEGIN");
-    if (db.prepare("PRAGMA user_version").get()?.user_version !== 1) return [];
-    const compactions: NativeCompactionEvent[] = [];
+    if (db.prepare("PRAGMA user_version").get()?.user_version !== 1) return;
     const foregroundRuns = new Set<string>();
     const wakeRuns = new Set<string>();
     const planCalls = new Map<string, { direction: PlanDirection; owner: "foreground" | "wake" }>();
+    const toolOwners = new Map<string, "foreground" | "wake">();
     const pendingPlanHandoffs: Array<{ direction: PlanDirection; owner: "foreground" | "wake" }> =
       [];
     let latestOwner: "foreground" | "wake" | undefined;
@@ -167,6 +181,9 @@ export async function readNativeTurnCompactions(
       }
       return latestOwner;
     };
+    const stepTypes = params.includeCheckpoints
+      ? `${USER_INPUT}, ${PLANNER_RESPONSE}, ${SYSTEM_MESSAGE}, ${GENERIC_TOOL}, ${CHECKPOINT}`
+      : `${USER_INPUT}, ${PLANNER_RESPONSE}, ${SYSTEM_MESSAGE}, ${GENERIC_TOOL}`;
     for (const row of db
       .prepare(
         `SELECT idx, step_type, status, step_payload${
@@ -174,10 +191,10 @@ export async function readNativeTurnCompactions(
             ? `, CASE WHEN step_type = ${SYSTEM_MESSAGE} THEN metadata END AS metadata`
             : ""
         } FROM steps
-         WHERE idx > ? AND step_type IN (${USER_INPUT}, ${PLANNER_RESPONSE}, ${SYSTEM_MESSAGE}, ${GENERIC_TOOL}, ${CHECKPOINT})
+         WHERE idx > ? AND step_type IN (${stepTypes})
          ORDER BY idx`,
       )
-      .iterate(afterStepIndex)) {
+      .iterate(params.afterStepIndex)) {
       const idx = Number(row.idx);
       const step = message(row.step_payload);
       const metadata = nested(step, 5);
@@ -215,7 +232,7 @@ export async function readNativeTurnCompactions(
           row.status === DONE &&
           seenUserInput &&
           !wakeRuns.has(stepRun) &&
-          inPromptWindow?.(nativeStepCreatedAtMs(row.metadata))
+          params.inPromptWindow?.(nativeStepCreatedAtMs(row.metadata))
         ) {
           foregroundRuns.add(stepRun);
           latestOwner = "foreground";
@@ -234,7 +251,9 @@ export async function readNativeTurnCompactions(
           if (field.number !== 7 || field.wire !== 2) continue;
           const call = message(field.value);
           const toolCallId = textField(call, 1);
-          const direction = planToolDirection(textField(call, 2));
+          const name = textField(call, 2);
+          if (toolCallId) toolOwners.set(toolCallId, owner);
+          const direction = planToolDirection(name);
           if (toolCallId && direction) planCalls.set(toolCallId, { direction, owner });
         }
         continue;
@@ -243,27 +262,82 @@ export async function readNativeTurnCompactions(
         const call = nested(metadata, 4);
         const toolCallId = textField(call, 1);
         const planCall = toolCallId ? planCalls.get(toolCallId) : undefined;
-        const owner = planCall?.owner ?? resolveRunOwner(stepRun);
+        const knownToolOwner = toolCallId ? toolOwners.get(toolCallId) : undefined;
+        const owner = planCall?.owner ?? knownToolOwner ?? resolveRunOwner(stepRun);
         if (owner) latestOwner = owner;
         if (row.status === DONE) {
           const direction = planCall?.direction ?? planToolDirection(textField(call, 2));
           if (direction && owner) pendingPlanHandoffs.push({ direction, owner });
-          if (toolCallId) planCalls.delete(toolCallId);
+          if (toolCallId) {
+            planCalls.delete(toolCallId);
+            toolOwners.delete(toolCallId);
+          }
+          if (seenUserInput && owner === "foreground") {
+            params.onForegroundTool?.({ idx, step, call });
+          }
         }
         continue;
       }
       if (!seenUserInput) continue;
       if (stepRun && wakeRuns.has(stepRun)) continue;
       if (stepRun && foregroundRuns.size > 0 && !foregroundRuns.has(stepRun)) continue;
-      const event = decodeCheckpointEvent(idx, row.status, step);
-      if (event) compactions.push(event);
+      params.onCheckpoint?.({ idx, status: row.status, step });
     }
-    return compactions;
   } catch {
-    return [];
+    return;
   } finally {
     db.close();
   }
+}
+
+/** Read terminal compaction checkpoints committed for the active foreground Turn after a watermark. */
+export async function readNativeTurnCompactions(
+  dbPath: string,
+  afterStepIndex: number,
+  inPromptWindow?: (createdAtMs: number | undefined) => boolean,
+): Promise<NativeCompactionEvent[]> {
+  const compactions: NativeCompactionEvent[] = [];
+  await scanNativeForegroundTurnSteps({
+    dbPath,
+    afterStepIndex,
+    includeCheckpoints: true,
+    ...(inPromptWindow ? { inPromptWindow } : {}),
+    onCheckpoint: ({ idx, status, step }) => {
+      const event = decodeCheckpointEvent(idx, status, step);
+      if (event) compactions.push(event);
+    },
+  });
+  return compactions;
+}
+
+/** Read committed `invoke_subagent` tool steps for the active foreground Turn after a watermark. */
+export async function readNativeSubagentSpawns(
+  dbPath: string,
+  afterStepIndex: number,
+  inPromptWindow?: (createdAtMs: number | undefined) => boolean,
+): Promise<NativeSubagentSpawn[]> {
+  const spawns: NativeSubagentSpawn[] = [];
+  await scanNativeForegroundTurnSteps({
+    dbPath,
+    afterStepIndex,
+    includeCheckpoints: false,
+    ...(inPromptWindow ? { inPromptWindow } : {}),
+    onForegroundTool: ({ idx, step, call }) => {
+      const toolCallId = textField(call, 1);
+      const name = textField(call, 2);
+      if (!toolCallId || compactToolName(name) !== "invokesubagent") return;
+      const rawOutput = textField(nested(nested(step, 140), 2), 1);
+      if (!rawOutput) return;
+      const args = argsValue(textField(call, 3));
+      spawns.push({
+        stepIndex: idx,
+        toolCallId,
+        ...(args !== undefined ? { args } : {}),
+        rawOutput,
+      });
+    },
+  });
+  return spawns;
 }
 
 export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHistoryOptions) {

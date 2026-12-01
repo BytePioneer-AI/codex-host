@@ -37,7 +37,11 @@ import {
 import { createTwoFilesPatch } from "diff";
 
 import type { AntigravityAcpConfigOption, AntigravityAcpEvent } from "./acp-types.js";
-import type { NativeCompactionEvent, NativeReplayEvent } from "./native-replay.js";
+import type {
+  NativeCompactionEvent,
+  NativeReplayEvent,
+  NativeSubagentSpawn,
+} from "./native-replay.js";
 import {
   isDiscoveredAntigravitySkill,
   type DiscoveredAntigravitySkills,
@@ -66,6 +70,100 @@ function bodyText(content: unknown): string {
     })
     .filter(Boolean)
     .join("\n");
+}
+function decodeToolJson(value: unknown): unknown {
+  let current = value;
+  for (let depth = 0; depth < 2 && typeof current === "string"; depth++) {
+    const trimmed = current.trim();
+    if (
+      !trimmed ||
+      !(
+        (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+        (trimmed.startsWith('"') && trimmed.endsWith('"'))
+      )
+    )
+      break;
+    try {
+      current = JSON.parse(trimmed) as unknown;
+    } catch {
+      break;
+    }
+  }
+  return current;
+}
+function firstToolText(source: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const value = text(source[key]).trim();
+    if (value) return value;
+  }
+  return "";
+}
+function subagentIdInValue(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const decoded = decodeToolJson(value);
+  if (typeof decoded === "string") {
+    const jsonStart = decoded.indexOf("{");
+    const jsonEnd = decoded.lastIndexOf("}");
+    if (jsonStart >= 0 && jsonEnd > jsonStart) {
+      const snippet = decodeToolJson(decoded.slice(jsonStart, jsonEnd + 1));
+      if (snippet !== decoded && typeof snippet === "object" && snippet !== null) {
+        const nested = subagentIdInValue(snippet);
+        if (nested) return nested;
+      }
+    }
+    return uuidPattern.exec(decoded)?.[0];
+  }
+  const obj = record(decoded);
+  const direct = firstToolText(obj, [
+    "conversationId",
+    "conversation_id",
+    "subagentId",
+    "subagent_id",
+    "agentId",
+    "agent_id",
+    "sessionId",
+    "session_id",
+    "cascadeId",
+    "cascade_id",
+  ]);
+  if (direct) return uuidPattern.exec(direct)?.[0];
+  for (const key of ["result", "data", "output", "response", "text", "message"] as const) {
+    if (obj[key] !== undefined) {
+      const nested = subagentIdInValue(obj[key]);
+      if (nested) return nested;
+    }
+  }
+  return undefined;
+}
+
+function mergeSubagentArgs(existing: unknown, incoming: unknown): unknown {
+  if (incoming === undefined || incoming === null) return existing;
+  if (existing === undefined || existing === null) return incoming;
+  const existingDecoded = decodeToolJson(existing);
+  const incomingDecoded = decodeToolJson(incoming);
+  if (
+    typeof existingDecoded === "object" &&
+    existingDecoded !== null &&
+    !Array.isArray(existingDecoded) &&
+    typeof incomingDecoded === "object" &&
+    incomingDecoded !== null &&
+    !Array.isArray(incomingDecoded)
+  ) {
+    const merged: Record<string, unknown> = { ...(existingDecoded as Record<string, unknown>) };
+    for (const [key, value] of Object.entries(incomingDecoded as Record<string, unknown>)) {
+      if (value === undefined || value === null) continue;
+      const current = merged[key];
+      if (
+        current === undefined ||
+        current === null ||
+        (typeof current === "string" && current.trim() === "")
+      ) {
+        merged[key] = value;
+      }
+    }
+    return merged;
+  }
+  return existing;
 }
 
 export interface AntigravityElicitationQuestionMapping {
@@ -100,6 +198,7 @@ export function projectAcpSessionUpdate(
     case "tool_call_update": {
       const tool = { ...rawUpdate };
       delete tool.sessionUpdate;
+      const input = rawUpdate.args ?? rawUpdate.rawInput;
       return {
         ...tool,
         type: rawUpdate.sessionUpdate === "tool_call" ? "tool.call" : "tool.update",
@@ -107,9 +206,7 @@ export function projectAcpSessionUpdate(
         ...(rawUpdate.sessionUpdate === "tool_call"
           ? { name: text(rawUpdate.name) || text(rawUpdate.title) || "Tool" }
           : {}),
-        ...(rawUpdate.args !== undefined || rawUpdate.rawInput !== undefined
-          ? { args: rawUpdate.args ?? rawUpdate.rawInput }
-          : {}),
+        ...(input !== undefined && input !== null ? { args: input } : {}),
       } as Extract<AntigravityAcpEvent, { type: "tool.call" | "tool.update" }>;
     }
     case "usage_update":
@@ -320,6 +417,7 @@ export interface AntigravityToolTrackerOptions {
   cwd: string;
   outputLimit?: number;
   parentConfiguration?: SubagentConfiguration;
+  deferUnresolvedSubagentCompletion?: boolean;
   emit: (event: HostEvent) => void;
   onSubagentSpawned?: (subagentId: string, item: HostItemSnapshot) => void;
 }
@@ -328,6 +426,7 @@ interface ToolState {
   event: ToolEvent;
   item: HostItem | null;
   snapshot?: HostItemSnapshot;
+  completedOutcome?: HostItemOutcome;
   detached?: boolean;
   diffItem?: Extract<HostItem, { type: "fileChange" }>;
   diffSnapshot?: HostItemSnapshot;
@@ -352,6 +451,107 @@ export class AntigravityToolTracker {
       : undefined;
   }
 
+  isCompleted(toolCallId: string): boolean {
+    return this.#tools.get(toolCallId)?.snapshot !== undefined;
+  }
+
+  awaitingSubagentId(toolCallId: string): boolean {
+    const state = this.#tools.get(toolCallId);
+    return (
+      state !== undefined &&
+      !state.snapshot &&
+      state.item?.type === "subagentDelegation" &&
+      state.item.operation === "spawn" &&
+      !state.item.subagents[0]?.nativeSubagentId
+    );
+  }
+
+  hasAwaitingSubagentId(): boolean {
+    for (const toolCallId of this.#tools.keys()) {
+      if (this.awaitingSubagentId(toolCallId)) return true;
+    }
+    return false;
+  }
+
+  reconcileNativeSubagent(spawn: NativeSubagentSpawn): boolean {
+    const apply = (toolCallId: string, state: ToolState): boolean => {
+      const mergedArgs = mergeSubagentArgs(state.event.args ?? state.event.rawInput, spawn.args);
+      this.handleToolEvent({
+        type: "tool.update",
+        toolCallId,
+        ...(mergedArgs !== undefined ? { args: mergedArgs } : {}),
+        rawOutput: spawn.rawOutput,
+        ...(state.completedOutcome ? { status: "completed" } : {}),
+      });
+      return true;
+    };
+    const direct = this.#tools.get(spawn.toolCallId);
+    if (direct) {
+      if (direct.snapshot || !this.awaitingSubagentId(spawn.toolCallId)) return false;
+      return apply(spawn.toolCallId, direct);
+    }
+    const nativeId = subagentIdInValue(spawn.rawOutput);
+    if (!nativeId) return false;
+    for (const existing of this.#tools.values()) {
+      if (
+        existing.item?.type === "subagentDelegation" &&
+        existing.item.subagents[0]?.nativeSubagentId === nativeId
+      ) {
+        return false;
+      }
+    }
+    const awaiting = [...this.#tools.entries()].filter(([id]) => this.awaitingSubagentId(id));
+    if (awaiting.length === 0) return false;
+    const spawnInput = record(decodeToolJson(spawn.args));
+    const spawnPrompt = firstToolText(spawnInput, ["Prompt", "prompt"]);
+    const spawnRole = firstToolText(spawnInput, [
+      "Role",
+      "role",
+      "TypeName",
+      "typeName",
+      "type_name",
+    ]);
+    const itemPromptOf = (state: ToolState): string =>
+      state.item?.type === "subagentDelegation" ? (state.item.prompt ?? "").trim() : "";
+    const itemRoleOf = (state: ToolState): string =>
+      state.item?.type === "subagentDelegation" ? (state.item.subagents[0]?.role ?? "").trim() : "";
+    const hasPromptConflict = (state: ToolState): boolean => {
+      const itemPrompt = itemPromptOf(state);
+      return spawnPrompt !== "" && itemPrompt !== "" && itemPrompt !== spawnPrompt;
+    };
+    const hasRoleConflict = (state: ToolState): boolean => {
+      const itemRole = itemRoleOf(state);
+      return spawnRole !== "" && itemRole !== "" && itemRole !== spawnRole;
+    };
+    let matched: [string, ToolState] | undefined;
+    if (spawnPrompt !== "") {
+      const exactPrompt = awaiting.filter(
+        ([, state]) => itemPromptOf(state) === spawnPrompt && !hasRoleConflict(state),
+      );
+      if (exactPrompt.length === 1) {
+        matched = exactPrompt[0];
+      } else if (exactPrompt.length > 1) {
+        const refined =
+          spawnRole !== ""
+            ? exactPrompt.filter(([, state]) => itemRoleOf(state) === spawnRole)
+            : exactPrompt;
+        matched = refined[0] ?? exactPrompt[0];
+      }
+    }
+    if (!matched && spawnRole !== "") {
+      const roleMatches = awaiting.filter(
+        ([, state]) => !hasPromptConflict(state) && itemRoleOf(state) === spawnRole,
+      );
+      if (roleMatches.length === 1) matched = roleMatches[0];
+    }
+    if (!matched && awaiting.length === 1) {
+      const only = awaiting[0];
+      if (only && !hasPromptConflict(only[1]) && !hasRoleConflict(only[1])) matched = only;
+    }
+    if (!matched) return false;
+    return apply(matched[0], matched[1]);
+  }
+
   handleToolEvent(event: ToolEvent): void {
     let state = this.#tools.get(event.toolCallId);
     if (state?.snapshot) return;
@@ -359,27 +559,33 @@ export class AntigravityToolTracker {
     if (!state) {
       state = { event, item: null };
       this.#tools.set(event.toolCallId, state);
-    } else
-      state.event = {
-        ...state.event,
-        ...Object.fromEntries(Object.entries(event).filter(([, value]) => value !== undefined)),
-        ...(event.args !== undefined || event.rawInput !== undefined
-          ? { args: event.args ?? event.rawInput }
-          : {}),
-      } as ToolEvent;
+    } else {
+      const nextArgs = event.args ?? event.rawInput;
+      const merged: Record<string, unknown> = { ...state.event };
+      for (const [key, value] of Object.entries(event)) {
+        if (value === undefined) continue;
+        if ((key === "args" || key === "rawInput" || key === "rawOutput") && value === null)
+          continue;
+        merged[key] = value;
+      }
+      if (nextArgs !== undefined && nextArgs !== null) merged.args = nextArgs;
+      state.event = merged as ToolEvent;
+    }
     const tool = state.event;
     const name = tool.name ?? tool.title ?? "Tool";
     const itemId = hostItemIdSchema.parse(
       `tool-${this.options.turnId}-${createHash("sha256").update(event.toolCallId).digest("hex").slice(0, 20)}`,
     );
     const args = tool.args ?? tool.rawInput;
-    const input = record(args);
-    const fullOutput =
-      tool.rawOutput === undefined
-        ? bodyText(tool.content)
+    const input = record(decodeToolJson(args));
+    const rawOutputText =
+      tool.rawOutput == null
+        ? ""
         : typeof tool.rawOutput === "string"
           ? tool.rawOutput
           : JSON.stringify(tool.rawOutput);
+    const contentText = bodyText(tool.content);
+    const fullOutput = rawOutputText || contentText;
     const limit = this.options.outputLimit ?? 64_000;
     const output = fullOutput.slice(0, limit);
     const terminal = tool.status === "completed" || tool.status === "failed";
@@ -390,6 +596,7 @@ export class AntigravityToolTracker {
           error: { code: "nativeFailure", message: output || `${name} failed`, retryable: false },
         }
       : succeeded;
+    let deferCompletion = false;
     const command = synthesizeAntigravityCommand(
       tool.kind === "execute" ? "run_command" : name,
       args,
@@ -407,35 +614,71 @@ export class AntigravityToolTracker {
         ...(terminal ? { exitCode: failed ? 1 : 0 } : {}),
       };
     } else if (["invokesubagent", "sendmessage"].includes(compactToolName(name))) {
-      const result = record(tool.rawOutput);
+      const operation = compactToolName(name) === "sendmessage" ? "send" : "spawn";
+      const previousNativeId =
+        previous?.type === "subagentDelegation"
+          ? previous.subagents[0]?.nativeSubagentId
+          : undefined;
       const nativeId =
+        subagentIdInValue(tool.rawOutput) ??
+        subagentIdInValue(contentText) ??
         uuidPattern.exec(
-          text(result.subagent_id) ||
-            text(result.agent_id) ||
-            text(result.session_id) ||
-            text(result.cascade_id),
+          firstToolText(input, [
+            "Recipient",
+            "recipient",
+            "conversationId",
+            "conversation_id",
+            "subagentId",
+            "subagent_id",
+            "agentId",
+            "agent_id",
+            "sessionId",
+            "session_id",
+          ]),
         )?.[0] ??
-        uuidPattern.exec(fullOutput)?.[0] ??
-        uuidPattern.exec(
-          text(input.subagent_id) || text(input.agent_id) || text(input.session_id),
-        )?.[0];
-      const nativeConfiguration = subagentConfiguration(input);
+        previousNativeId;
+      const nativeConfiguration = subagentConfiguration(
+        input.model === undefined && input.Model !== undefined
+          ? { ...input, model: input.Model }
+          : input,
+      );
+      const prompt = firstToolText(input, ["Prompt", "prompt", "Message", "message"]);
+      const role = firstToolText(input, ["Role", "role", "TypeName", "typeName", "type_name"]);
+      const description =
+        firstToolText(input, [
+          "description",
+          "Description",
+          "Role",
+          "role",
+          "TypeName",
+          "typeName",
+          "type_name",
+        ]) ||
+        tool.title ||
+        name;
+      deferCompletion =
+        this.options.deferUnresolvedSubagentCompletion === true &&
+        operation === "spawn" &&
+        terminal &&
+        !failed &&
+        !nativeId;
+      if (deferCompletion) state.completedOutcome = outcome;
+      const settled = (terminal || state.completedOutcome !== undefined) && !deferCompletion;
       state.item = {
         type: "subagentDelegation",
         itemId,
-        operation: compactToolName(name) === "sendmessage" ? "send" : "spawn",
-        ...(text(input.prompt) || text(input.message)
-          ? { prompt: text(input.prompt) || text(input.message) }
-          : {}),
+        operation,
+        ...(prompt ? { prompt } : {}),
         subagents: [
           {
             subagentId: nativeId ?? event.toolCallId,
             ...(nativeId ? { nativeSubagentId: nativeId } : {}),
-            description: text(input.description) || tool.title || name,
+            ...(role ? { role } : {}),
+            description,
             ...this.options.parentConfiguration,
             ...nativeConfiguration,
             background: input.run_in_background === true,
-            status: terminal ? (failed ? "failed" : "completed") : "running",
+            status: settled ? (failed ? "failed" : "completed") : "running",
             ...(output ? { resultSummary: output } : {}),
           },
         ],
@@ -443,7 +686,10 @@ export class AntigravityToolTracker {
       const observationKey = `${event.toolCallId}:${nativeId}`;
       if (nativeId && !this.#spawned.has(observationKey)) {
         this.#spawned.add(observationKey);
-        this.options.onSubagentSpawned?.(nativeId, { item: state.item, outcome });
+        this.options.onSubagentSpawned?.(nativeId, {
+          item: state.item,
+          outcome: terminal ? outcome : (state.completedOutcome ?? outcome),
+        });
       }
     } else {
       state.item = {
@@ -493,7 +739,9 @@ export class AntigravityToolTracker {
         update: { type: "subagents.replace", subagents: state.item.subagents },
       });
     this.#diff(state, tool.content, limit);
-    if (terminal) this.#complete(state, outcome);
+    if (!deferCompletion && (terminal || state.completedOutcome !== undefined)) {
+      this.#complete(state, terminal ? outcome : (state.completedOutcome ?? outcome));
+    }
   }
 
   #diff(state: ToolState, content: unknown, limit: number): void {
@@ -566,20 +814,21 @@ export class AntigravityToolTracker {
   finishPending(outcome: HostItemOutcome): void {
     for (const state of this.#tools.values()) {
       if (state.snapshot || state.detached) continue;
+      const finalOutcome = state.completedOutcome ?? outcome;
       if (state.item?.type === "subagentDelegation")
         state.item = {
           ...state.item,
           subagents: state.item.subagents.map((child) => ({
             ...child,
             status:
-              outcome.status === "succeeded"
+              finalOutcome.status === "succeeded"
                 ? "completed"
-                : outcome.status === "failed"
+                : finalOutcome.status === "failed"
                   ? "failed"
                   : "interrupted",
           })),
         };
-      this.#complete(state, outcome);
+      this.#complete(state, finalOutcome);
     }
   }
 

@@ -9,7 +9,7 @@ import { nativeSessionRefSchema, nativeTurnRefSchema } from "@codexhost/shared-c
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AntigravityAdapter } from "../src/antigravity-adapter.js";
 import { readDerivationBoundaries } from "../src/fork.js";
-import { readNativeTurnCompactions } from "../src/native-replay.js";
+import { readNativeSubagentSpawns, readNativeTurnCompactions } from "../src/native-replay.js";
 import { nativeConversationDbPath } from "../src/native-turn-boundaries.js";
 import {
   isTimestampInPromptWindows,
@@ -890,5 +890,59 @@ describe("native session history", () => {
         retryable: false,
       },
     });
+  });
+
+  it("attributes readNativeSubagentSpawns strictly to the active foreground Turn and its Plan continuations", async () => {
+    const db = await createNativeHistoryDatabase(home, nativeRef.nativeSessionId);
+    const dbPath = nativeConversationDbPath(nativeRef.nativeSessionId, home);
+    const subagentToolStep = (id: string, childId: string, run: string) =>
+      Buffer.concat([
+        bytes(
+          5,
+          Buffer.concat([
+            bytes(4, callFields(id, "invoke_subagent", { Prompt: id })),
+            ...(run ? [textField(12, run)] : []),
+          ]),
+        ),
+        bytes(140, bytes(2, textField(1, JSON.stringify({ conversationId: childId })))),
+      ]);
+    try {
+      const insert = db.prepare("INSERT INTO steps VALUES (?, ?, ?, ?)");
+      // Background spawn written after watermark (0) but before foreground USER_INPUT.
+      insert.run(
+        1,
+        132,
+        3,
+        subagentToolStep("bg-before-user", "11111111-1111-4111-8111-111111111111", "run-bg-old"),
+      );
+      // Foreground USER_INPUT starts the active Turn.
+      insert.run(
+        2,
+        14,
+        3,
+        Buffer.concat([bytes(5, textField(12, "run-fg-1")), bytes(19, textField(2, "Go"))]),
+      );
+      // Independent background wake switches Plan mode during the foreground Turn.
+      systemStep(db, 3, "run-wake-1");
+      planModeSwitch(db, 4, "run-wake-1", "run-wake-2", "exit");
+      insert.run(
+        7,
+        132,
+        3,
+        subagentToolStep("bg-plan-spawn", "22222222-2222-4222-8222-222222222222", "run-wake-2"),
+      );
+      // Foreground run switches Plan mode and spawns a child in its Plan continuation.
+      planModeSwitch(db, 8, "run-fg-1", "run-fg-2", "exit");
+      insert.run(
+        11,
+        132,
+        3,
+        subagentToolStep("fg-plan-spawn", "33333333-3333-4333-8333-333333333333", "run-fg-2"),
+      );
+    } finally {
+      db.close();
+    }
+    const spawns = await readNativeSubagentSpawns(dbPath, 0);
+    expect(spawns.map((entry) => entry.toolCallId)).toEqual(["fg-plan-spawn"]);
   });
 });

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
 import type { HarnessOutput, HarnessSession } from "@codexhost/harness-adapter";
@@ -9,6 +10,13 @@ import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import { AntigravityAdapter } from "../src/antigravity-adapter.js";
 import { AntigravityAcpTransport } from "../src/acp-transport.js";
 import type { AntigravityAcpTransportLike } from "../src/acp-types.js";
+import { nativeConversationSummariesDbPath } from "../src/fork.js";
+import {
+  createNativeHistoryDatabase,
+  textField,
+  userStep,
+} from "../../../../tests/fixtures/antigravity/native-history-fixture.js";
+import { bytes } from "../../../../tests/fixtures/antigravity/native-timing-fixture.js";
 
 // These tests spawn only a temporary fake ACP stdio child process. They do not
 // invoke agy, a real model, a real Desktop, or any opt-in live integration.
@@ -71,6 +79,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
       if (text === 'pending-edit') permission('edit_file', 'other');
       return setTimeout(() => result(request.id, {stopReason:'end_turn'}), 30);
     }
+    if (text === 'subagent-sqlite') {
+      update({sessionUpdate:'tool_call',toolCallId:'spawn-1',name:'invoke_subagent',rawInput:{Prompt:'Check files',Role:'Codebase Researcher',TypeName:'research'},status:'in_progress'});
+      update({sessionUpdate:'tool_call_update',toolCallId:'spawn-1',status:'completed'});
+      return setTimeout(() => result(request.id, {stopReason:'end_turn'}), 100);
+    }
     if (text === 'second') {
       update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'before-old-update'}});
       update({sessionUpdate:'tool_call',toolCallId:'old',name:'run_command',kind:'execute',status:'in_progress'});
@@ -120,6 +133,7 @@ async function openReal() {
   resources.push({ adapter, root });
   return {
     adapter,
+    root,
     session: opened.value,
     outputs,
     get transport() {
@@ -360,5 +374,88 @@ describe("real ACP background owner lifecycle", () => {
       }),
     );
     expect((await wireReplies(fixture.transport)).question?.action).toBe("accept");
+  });
+
+  it("reconciles live invoke_subagent conversationId from native SQLite when ACP omits it", async () => {
+    const fixture = await openReal();
+    const parentId = "00000000-0000-4000-8000-000000000001";
+    const childId = "44444444-4444-4444-8444-444444444444";
+    await mkdir(path.dirname(nativeConversationSummariesDbPath(fixture.root)), { recursive: true });
+    const summaries = new DatabaseSync(nativeConversationSummariesDbPath(fixture.root));
+    summaries.exec(
+      "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, status TEXT)",
+    );
+    summaries
+      .prepare("INSERT INTO conversation_summaries VALUES (?, ?, 'CASCADE_RUN_STATUS_RUNNING')")
+      .run(childId, parentId);
+    summaries.close();
+
+    const started = sessionStart();
+    async function sessionStart() {
+      expect(
+        await fixture.session.execute({
+          type: "turn.start",
+          turnId: hostTurnIdSchema.parse("t-sub"),
+          input: [{ type: "text", text: "subagent-sqlite" }],
+        }),
+      ).toMatchObject({ ok: true });
+      await waitFor(
+        () =>
+          events(fixture.outputs).some(
+            (event) =>
+              event.type === "item.started" &&
+              event.turnId === "t-sub" &&
+              event.item.type === "subagentDelegation",
+          ),
+        "subagent item started",
+      );
+      const db = await createNativeHistoryDatabase(fixture.root, parentId);
+      try {
+        userStep(db, 0, "subagent-sqlite");
+        const callFields = Buffer.concat([
+          textField(1, "spawn-1"),
+          textField(2, "default_api:invoke_subagent"),
+          textField(3, JSON.stringify({ Prompt: "Check files", Role: "Codebase Researcher" })),
+        ]);
+        const payload = Buffer.concat([
+          bytes(5, bytes(4, callFields)),
+          bytes(140, bytes(2, textField(1, JSON.stringify({ conversationId: childId })))),
+        ]);
+        db.prepare("INSERT INTO steps VALUES (?, ?, ?, ?)").run(1, 132, 3, payload);
+      } finally {
+        db.close();
+      }
+      await waitFor(
+        () =>
+          events(fixture.outputs).some(
+            (event) => event.type === "turn.completed" && event.turnId === "t-sub",
+          ),
+        "t-sub completed",
+      );
+    }
+    await started;
+    expect(events(fixture.outputs)).toContainEqual(
+      expect.objectContaining({
+        type: "item.completed",
+        turnId: "t-sub",
+        snapshot: expect.objectContaining({
+          item: expect.objectContaining({
+            type: "subagentDelegation",
+            operation: "spawn",
+            prompt: "Check files",
+            subagents: [
+              expect.objectContaining({
+                subagentId: childId,
+                nativeSubagentId: childId,
+                role: "Codebase Researcher",
+                status: "completed",
+              }),
+            ],
+          }),
+          outcome: { status: "succeeded" },
+        }),
+      }),
+    );
+    expect(fixture.session.hasBackgroundWork?.()).toBe(true);
   });
 });

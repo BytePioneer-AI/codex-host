@@ -22,6 +22,8 @@ import {
   writeRequest,
 } from "./app-server-host-fixture.js";
 import { PINNED_THREAD_SECTION_ID as PINNED } from "../src/external-thread-pins.js";
+import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
+import type { SharedThreadPeer } from "../src/shared-thread-peer.js";
 
 function nativePins(pinned: string[] = [], states: Record<string, JsonObject> = {}) {
   return vi
@@ -487,5 +489,73 @@ it("serves handoffs and nodes through codexhost/extensions/threadTree for Web ex
     harnessId: "codex",
     status: "idle",
     archived: false,
+  });
+});
+
+it("falls back to full shared tree read when watch cache is truncated and propagates transient shared errors", async () => {
+  const parentId = hostThreadIdSchema.parse("shared-parent");
+  const childId = hostThreadIdSchema.parse("shared-child");
+  const extraChildId = hostThreadIdSchema.parse("shared-child-untruncated");
+  let failRead = false;
+  const peer: SharedThreadPeer = {
+    closed: new Promise<void>(() => {}),
+    subscribe: () => () => {},
+    respond: async () => {},
+    close: () => {},
+    request: async (method) => {
+      if (method === THREAD_TREE_WATCH_METHOD) {
+        return {
+          result: {
+            subscriptionId: "owner-sub",
+            snapshot: {
+              revision: 1,
+              parents: { [childId]: parentId },
+              handoffs: {},
+              nodes: {
+                [childId]: { harnessId: "pi", status: "idle", archived: false },
+                [parentId]: { harnessId: "codex", status: "idle", archived: false },
+              },
+              truncated: true,
+            },
+          },
+        };
+      }
+      if (method === "codexhost/thread/tree/read") {
+        if (failRead) return { error: { code: -32603, message: "Shared host busy" } };
+        return { result: { parents: { [childId]: parentId, [extraChildId]: parentId } } };
+      }
+      return { result: {} };
+    },
+  };
+  const sharedThreads = new SharedThreadBridge({
+    connect: async () => peer,
+    delegateCreates: true,
+    diagnose: () => {},
+  });
+  const fixture = createFixture({ sharedThreads });
+  cleanup.push(() => stopFixture(fixture));
+  nativePins([]);
+  await fixture.ready;
+
+  // Establish a truncated watch snapshot first; full tree/read must still fetch all shared edges.
+  writeRequest(fixture.desktopInput, { id: 940, method: THREAD_TREE_WATCH_METHOD, params: {} });
+  await fixture.collector.waitFor((m) => m.id === 940);
+  await vi.waitFor(async () => {
+    writeRequest(fixture.desktopInput, {
+      id: 941,
+      method: "codexhost/thread/tree/read",
+      params: {},
+    });
+    const full = await fixture.collector.waitFor((m) => m.id === 941);
+    expect(full).toMatchObject({
+      result: { parents: { [childId]: parentId, [extraChildId]: parentId } },
+    });
+  });
+
+  // A transient shared tree/read failure must return an RPC error, not partial local-only success.
+  failRead = true;
+  writeRequest(fixture.desktopInput, { id: 942, method: "codexhost/thread/tree/read", params: {} });
+  expect(await fixture.collector.waitFor((m) => m.id === 942)).toMatchObject({
+    error: { code: -32603 },
   });
 });

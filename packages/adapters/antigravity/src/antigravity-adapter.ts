@@ -101,6 +101,7 @@ import { AntigravityWakeObserver } from "./wake-observer.js";
 import {
   readNativeHistory,
   readNativeStepWatermark,
+  readNativeSubagentSpawns,
   readNativeTurnCompactions,
 } from "./native-replay.js";
 import { normalizeAntigravityNativeTitle, readNativeSessionTitle } from "./native-title.js";
@@ -327,6 +328,8 @@ interface ActiveTurn {
   compactionTimer?: ReturnType<typeof setTimeout> | undefined;
   compactionLastSyncAtMs?: number | undefined;
   readonly emittedCompactions: Set<number>;
+  subagentSync?: Promise<void> | undefined;
+  subagentSyncDirty?: boolean | undefined;
   tracker?: AntigravityToolTracker;
   detachedToolCallIds: Set<string>;
   textItem?:
@@ -1517,6 +1520,7 @@ export class AntigravitySession implements HarnessSession {
             ? { reasoningEffort: this.#state.effectiveThinkingOptionId }
             : {}),
         },
+        deferUnresolvedSubagentCompletion: true,
         emit: (event) => {
           if (this.#isCurrent(turn) || turn.detachedToolCallIds.size > 0) this.#emit(event);
         },
@@ -1662,6 +1666,12 @@ export class AntigravitySession implements HarnessSession {
         ),
       );
       await this.#syncTurnCompactions(turn, true);
+      if (
+        outcome.status === "succeeded" &&
+        (turn.subagentSync || turn.tracker?.hasAwaitingSubagentId())
+      ) {
+        await this.#syncNativeSubagentSpawns(turn);
+      }
       this.#scheduleUsageRetry();
     } catch (error) {
       if (
@@ -1713,9 +1723,61 @@ export class AntigravitySession implements HarnessSession {
     if (event.status === "completed" || event.status === "failed")
       this.#closeInteractions("cancelled", turn, false, event.toolCallId);
     turn.tracker.handleToolEvent(event);
-    if (event.status === "completed" || event.status === "failed") {
+    if (turn.tracker.isCompleted(event.toolCallId)) {
       turn.detachedToolCallIds.delete(event.toolCallId);
       this.#toolOwners.delete(event.toolCallId);
+    } else if (turn.tracker.awaitingSubagentId(event.toolCallId)) {
+      void this.#syncNativeSubagentSpawns(turn);
+    }
+  }
+  async #syncNativeSubagentSpawns(turn: ActiveTurn): Promise<void> {
+    if (turn.subagentSync) {
+      turn.subagentSyncDirty = true;
+      await turn.subagentSync;
+      return;
+    }
+    const drain = async () => {
+      try {
+        await this.#runNativeSubagentSpawnSync(turn);
+        while (turn.subagentSync === tracked && turn.subagentSyncDirty) {
+          turn.subagentSyncDirty = false;
+          await this.#runNativeSubagentSpawnSync(turn);
+        }
+      } finally {
+        if (turn.subagentSync === tracked) turn.subagentSync = undefined;
+      }
+    };
+    const tracked = drain();
+    turn.subagentSync = tracked;
+    await tracked;
+  }
+  async #runNativeSubagentSpawnSync(turn: ActiveTurn): Promise<void> {
+    if (
+      !this.#isCurrent(turn) ||
+      turn.cancelled ||
+      turn.dbPath === undefined ||
+      turn.compactionAfterStep === undefined ||
+      !turn.tracker?.hasAwaitingSubagentId()
+    )
+      return;
+    const spawns = await readNativeSubagentSpawns(
+      turn.dbPath,
+      turn.compactionAfterStep,
+      (createdAtMs) =>
+        createdAtMs !== undefined &&
+        turn.submittedAtMs !== undefined &&
+        createdAtMs >= turn.submittedAtMs &&
+        (turn.returnedAtMs === undefined || createdAtMs <= turn.returnedAtMs),
+    );
+    if (!this.#isCurrent(turn) || turn.cancelled || !turn.tracker) return;
+    for (const spawn of spawns) {
+      turn.tracker.reconcileNativeSubagent(spawn);
+    }
+    for (const [toolCallId, owner] of this.#toolOwners) {
+      if (owner === turn && turn.tracker.isCompleted(toolCallId)) {
+        turn.detachedToolCallIds.delete(toolCallId);
+        this.#toolOwners.delete(toolCallId);
+      }
     }
   }
   #appendText(turn: ActiveTurn, type: "agentMessage" | "reasoning", text: string): void {

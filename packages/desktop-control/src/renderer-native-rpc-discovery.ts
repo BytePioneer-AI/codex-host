@@ -51,6 +51,73 @@ export function nativeRpcRole(
   return undefined;
 }
 
+/** Official Desktop 26.11x emits content-hashed asset URLs, so the historical
+ * filename allowlist is incomplete. Identify the manager and shared bundles by
+ * the same source contracts already used after import. */
+export function namedNativeRpcBundleUrls(
+  urls: readonly string[],
+): { managerUrl: string; sharedUrl: string } | undefined {
+  const matched = urls.filter((url) =>
+    /^app:\/\/-\/assets\/(?:renderer-app-server-managers|app-shared)-[^/]+\.js$/.test(url),
+  );
+  const managerUrl = matched.find((url) => url.includes("renderer-app-server-managers"));
+  const sharedUrl = matched.find((url) => url.includes("app-shared"));
+  if (matched.length !== 2 || !managerUrl || !sharedUrl) return undefined;
+  return { managerUrl, sharedUrl };
+}
+
+export function nativeRpcBundleKind(source: string): "manager" | "shared" | "combined" | undefined {
+  const manager = [
+    "dispatchMessageFromView",
+    "threadProjectAssignments",
+    "queuedMessageCoordination",
+    "collectAppStateSnapshot",
+    "getReviewPaneSnapshotMetrics",
+    "registerReplayAdmission",
+    "getWorkInProgress",
+    "getCachedThreadSearchSnapshot",
+    "prewarmedThreadManager",
+    "onNotification",
+    "dispatchAppServerResponse",
+  ].every((part) => source.includes(part));
+  const shared = ["getRemoteMain", "getStats", "drain", "getMainImport"].every((part) =>
+    source.includes(part),
+  );
+  if (manager && shared) return "combined";
+  if (manager) return "manager";
+  if (shared) return "shared";
+  return undefined;
+}
+
+export async function resolveNativeRpcBundleUrls(
+  urls: readonly string[],
+  readSource: (url: string) => Promise<string>,
+): Promise<{ managerUrl: string; sharedUrl: string } | undefined> {
+  const named = namedNativeRpcBundleUrls(urls);
+  if (named) return named;
+  const managers: string[] = [];
+  const shared: string[] = [];
+  await Promise.all(
+    urls
+      .filter((url) => /^app:\/\/-\/assets\/[^/]+\.js$/.test(url))
+      .map(async (url) => {
+        let source = "";
+        try {
+          source = await readSource(url);
+        } catch {
+          return;
+        }
+        const kind = nativeRpcBundleKind(source);
+        if (kind === "manager" || kind === "combined") managers.push(url);
+        if (kind === "shared" || kind === "combined") shared.push(url);
+      }),
+  );
+  const managerUrl = managers[0],
+    sharedUrl = shared[0];
+  if (managers.length !== 1 || shared.length !== 1 || !managerUrl || !sharedUrl) return undefined;
+  return { managerUrl, sharedUrl };
+}
+
 /** RPC proxies accept arbitrary property reads; only own data distinguishes a
  * real scope/service/controller from a synthetically callable remote member. */
 export function nativeRpcObjectShape(value: unknown) {
@@ -119,20 +186,31 @@ export async function withNativeRpcComponents(
       returnByValue: true,
     });
   try {
-    const initial = await evaluate(String.raw`(() => {
+    const initial = await evaluate(`(async () => {
       const catalog = globalThis.__codexhostLoadedModulesV1;
       if (!catalog?.complete || catalog.documentUrl !== location.href) return null;
-      const urls = catalog.urls.filter(url => /^app:\/\/-\/assets\/(?:renderer-app-server-managers|app-shared)-[^/]+\.js$/.test(url));
-      return { document, urls };
+      const namedNativeRpcBundleUrls = ${namedNativeRpcBundleUrls.toString()};
+      const nativeRpcBundleKind = ${nativeRpcBundleKind.toString()};
+      const resolveNativeRpcBundleUrls = ${resolveNativeRpcBundleUrls.toString()};
+      const resolved = await resolveNativeRpcBundleUrls(
+        catalog.urls,
+        (url) => fetch(url).then((response) => response.text()),
+      );
+      return resolved
+        ? { document, managerUrl: resolved.managerUrl, sharedUrl: resolved.sharedUrl }
+        : { document };
     })()`);
     if (!initial.result.objectId) return false;
     const holder = initial.result.objectId;
-    const catalog = await call(holder, "function(){return this.urls}");
-    const urls = catalog.result.value;
-    if (!Array.isArray(urls) || urls.length !== 2) return false;
-    const managerUrl = urls.find((url: string) => url.includes("renderer-app-server-managers"));
-    const sharedUrl = urls.find((url: string) => url.includes("app-shared"));
-    if (!managerUrl || !sharedUrl) return false;
+    const bundles = await call(
+      holder,
+      "function(){return {managerUrl:this.managerUrl,sharedUrl:this.sharedUrl}}",
+    );
+    const resolved = bundles.result.value as
+      { managerUrl?: unknown; sharedUrl?: unknown } | undefined;
+    const managerUrl = resolved?.managerUrl,
+      sharedUrl = resolved?.sharedUrl;
+    if (typeof managerUrl !== "string" || typeof sharedUrl !== "string") return false;
     const attach = async (name: string, objectId: string) => {
       const result = await call(
         holder,

@@ -69,6 +69,41 @@ it("bounds negative discovery per owner/catalog and reopens the budget after own
   expect(f.discovery).toHaveBeenCalledTimes(5);
 });
 
+it("probes hash-named official bundles and reopens the budget when that catalog grows", async () => {
+  const f = retryFixture();
+  const hashCatalog = (urls: string[]) => ({
+    complete: true,
+    owner: "controller-1",
+    urls,
+  });
+  f.target.__codexhostLoadedModulesV1 = hashCatalog([
+    "app://-/assets/883398.12d9a6e686.js",
+    "app://-/assets/111111.aaaaaa.js",
+  ]);
+  f.discovery
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(false);
+  for (let i = 0; i < 10; i++) {
+    expect(await installNativeRpcRemoteControlDirect(f.renderer)).toBe(false);
+    f.advance(60000);
+  }
+  expect(f.discovery).toHaveBeenCalledTimes(3);
+  await installNativeRpcRemoteControlDirect(f.renderer);
+  expect(f.discovery).toHaveBeenCalledTimes(3);
+  f.target.__codexhostLoadedModulesV1 = hashCatalog([
+    "app://-/assets/883398.12d9a6e686.js",
+    "app://-/assets/111111.aaaaaa.js",
+    "app://-/assets/7f1a0c.9ab3c2d1ee.js",
+  ]);
+  f.discovery.mockResolvedValueOnce(true);
+  expect(await installNativeRpcRemoteControlDirect(f.renderer)).toBe(true);
+  expect(f.discovery).toHaveBeenCalledTimes(4);
+  f.advance(60000);
+  expect(await installNativeRpcRemoteControlDirect(f.renderer)).toBe(false);
+  expect(f.discovery).toHaveBeenCalledTimes(4);
+});
+
 it("deduplicates an in-flight probe and ignores its late result after owner replacement", async () => {
   const f = retryFixture();
   let resolve: (value: boolean) => void = () => {};

@@ -28,7 +28,8 @@ export async function installNativeRpcRemoteControlDirect(
     if (owner?.kind !== 'main-process-rpc') return null;
     const catalog = window.__codexhostLoadedModulesV1;
     if (!catalog?.complete) return null;
-    const key = JSON.stringify([catalog.owner, catalog.urls.filter(url => /renderer-app-server-managers|app-shared/.test(url)).sort()]);
+    const named = catalog.urls.filter(url => /renderer-app-server-managers|app-shared/.test(url)).sort();
+    const key = JSON.stringify([catalog.owner, named.length ? named : [...catalog.urls].sort()]);
     const previous = window.__codexhostNativeRpcDiscoveryV1;
     const sameOwner = previous?.key === key && previous.owner === owner;
     if (sameOwner && (previous.state !== 'unavailable' || previous.attempts >= 3 || Date.now() < previous.nextRetryAt)) return null;

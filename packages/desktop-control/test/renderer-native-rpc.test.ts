@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { runInNewContext } from "node:vm";
 import {
+  namedNativeRpcBundleUrls,
   nativeManagerDependencies,
+  nativeRpcBundleKind,
   nativeRpcObjectShape,
   nativeRpcRole,
+  resolveNativeRpcBundleUrls,
   withNativeRpcComponents,
 } from "../src/renderer-native-rpc-discovery.js";
 import { createNativeRpcService } from "../src/renderer-native-rpc-service.js";
@@ -77,6 +80,186 @@ describe("native RPC contract discovery", () => {
       nativeRpcRole("getWorkInProgress getCachedThreadSearchSnapshot registerReplayAdmission"),
     ).toBe("RpcManager");
     expect(nativeRpcRole("registerReplayAdmission")).toBeUndefined();
+  });
+});
+
+const MANAGER_SOURCE = [
+  "dispatchMessageFromView",
+  "threadProjectAssignments",
+  "queuedMessageCoordination",
+  "collectAppStateSnapshot",
+  "getReviewPaneSnapshotMetrics",
+  "registerReplayAdmission",
+  "getWorkInProgress",
+  "getCachedThreadSearchSnapshot",
+  "prewarmedThreadManager",
+  "onNotification",
+  "dispatchAppServerResponse",
+].join(" ");
+const SHARED_SOURCE = ["getRemoteMain", "getStats", "drain", "getMainImport"].join(" ");
+const HASH_MANAGER_URL = "app://-/assets/883398.12d9a6e686.js";
+const HASH_SHARED_URL = "app://-/assets/7f1a0c.9ab3c2d1ee.js";
+const HASH_OTHER_URL = "app://-/assets/111111.aaaaaa.js";
+const NAMED_MANAGER_URL = "app://-/assets/renderer-app-server-managers-b.js";
+const NAMED_SHARED_URL = "app://-/assets/app-shared-a.js";
+
+describe("native RPC bundle URL resolution", () => {
+  it("keeps the historical named allowlist and does not read sources", async () => {
+    expect(namedNativeRpcBundleUrls([NAMED_SHARED_URL, NAMED_MANAGER_URL])).toEqual({
+      managerUrl: NAMED_MANAGER_URL,
+      sharedUrl: NAMED_SHARED_URL,
+    });
+    expect(namedNativeRpcBundleUrls([HASH_MANAGER_URL, HASH_SHARED_URL])).toBeUndefined();
+    const readSource = vi.fn(async () => {
+      throw new Error("named bundles must not fetch sources");
+    });
+    await expect(
+      resolveNativeRpcBundleUrls([NAMED_SHARED_URL, NAMED_MANAGER_URL], readSource),
+    ).resolves.toEqual({
+      managerUrl: NAMED_MANAGER_URL,
+      sharedUrl: NAMED_SHARED_URL,
+    });
+    expect(readSource).not.toHaveBeenCalled();
+  });
+
+  it("classifies hash-named bundles by source contracts and ignores unrelated chunks", async () => {
+    expect(nativeRpcBundleKind(MANAGER_SOURCE)).toBe("manager");
+    expect(nativeRpcBundleKind(SHARED_SOURCE)).toBe("shared");
+    expect(nativeRpcBundleKind(`${MANAGER_SOURCE} ${SHARED_SOURCE}`)).toBe("combined");
+    expect(nativeRpcBundleKind("getStats drain")).toBeUndefined();
+    const sources: Record<string, string> = {
+      [HASH_MANAGER_URL]: MANAGER_SOURCE,
+      [HASH_SHARED_URL]: SHARED_SOURCE,
+      [HASH_OTHER_URL]: "unrelated getStats drain",
+    };
+    const readSource = vi.fn(async (url: string) => sources[url] ?? "");
+    await expect(
+      resolveNativeRpcBundleUrls([HASH_OTHER_URL, HASH_MANAGER_URL, HASH_SHARED_URL], readSource),
+    ).resolves.toEqual({
+      managerUrl: HASH_MANAGER_URL,
+      sharedUrl: HASH_SHARED_URL,
+    });
+    expect(readSource).toHaveBeenCalledTimes(3);
+  });
+
+  it("accepts a combined hash-named bundle and fails closed when the contract is missing or ambiguous", async () => {
+    const combined = "app://-/assets/aaaaaaaa.bbbbbbbbbb.js";
+    await expect(
+      resolveNativeRpcBundleUrls([combined], async () => `${MANAGER_SOURCE} ${SHARED_SOURCE}`),
+    ).resolves.toEqual({ managerUrl: combined, sharedUrl: combined });
+    await expect(
+      resolveNativeRpcBundleUrls(
+        [HASH_MANAGER_URL, HASH_SHARED_URL, HASH_OTHER_URL],
+        async (url) => (url === HASH_MANAGER_URL ? MANAGER_SOURCE : "unrelated"),
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveNativeRpcBundleUrls(
+        [HASH_MANAGER_URL, "app://-/assets/222222.bbbbbb.js"],
+        async () => MANAGER_SOURCE,
+      ),
+    ).resolves.toBeUndefined();
+    const readSource = vi.fn(async (url: string) => {
+      if (url === HASH_MANAGER_URL) throw new Error("network");
+      return url === HASH_SHARED_URL ? SHARED_SOURCE : "";
+    });
+    await expect(
+      resolveNativeRpcBundleUrls([HASH_MANAGER_URL, HASH_SHARED_URL], readSource),
+    ).resolves.toBeUndefined();
+  });
+});
+
+function discoveryPage(urls: string[], sources: Record<string, string>) {
+  const href = "app://-/";
+  const page = {
+    document: { nodeType: 9 },
+    location: { href },
+    __codexhostLoadedModulesV1: {
+      complete: true,
+      documentUrl: href,
+      owner: "controller-1",
+      urls,
+    },
+  };
+  const holders = new Map<string, Record<string, unknown>>();
+  const imported: string[] = [];
+  const command = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === "Runtime.releaseObjectGroup") return {};
+    if (method === "Runtime.evaluate") {
+      const expression = String(params?.expression ?? "");
+      const importMatch = /^import\((.*)\)$/.exec(expression);
+      if (importMatch) {
+        imported.push(JSON.parse(importMatch[1] ?? "null") as string);
+        return { result: {} };
+      }
+      const value = await runInNewContext(expression, {
+        globalThis: page,
+        location: page.location,
+        document: page.document,
+        fetch: async (url: string) => ({
+          text: async () => {
+            if (url in sources) return sources[url];
+            throw new Error(`missing source for ${url}`);
+          },
+        }),
+      });
+      if (value == null) return { result: { value } };
+      const objectId = `holder-${holders.size + 1}`;
+      holders.set(objectId, value as Record<string, unknown>);
+      return { result: { objectId } };
+    }
+    if (method === "Runtime.callFunctionOn") {
+      const holder = holders.get(String(params?.objectId));
+      if (!holder) return { result: {} };
+      const value = runInNewContext(`(${String(params?.functionDeclaration ?? "")}).call(holder)`, {
+        holder,
+        document: page.document,
+      });
+      return { result: { value } };
+    }
+    return {};
+  });
+  return { command, imported, page };
+}
+
+describe("native RPC contract discovery of official bundles", () => {
+  it("imports hash-named manager and shared bundles after a source-contract match", async () => {
+    const f = discoveryPage([HASH_OTHER_URL, HASH_MANAGER_URL, HASH_SHARED_URL], {
+      [HASH_MANAGER_URL]: MANAGER_SOURCE,
+      [HASH_SHARED_URL]: SHARED_SOURCE,
+      [HASH_OTHER_URL]: "unrelated",
+    });
+    const install = vi.fn();
+    await expect(withNativeRpcComponents({ command: f.command }, install)).resolves.toBe(false);
+    expect(install).not.toHaveBeenCalled();
+    expect(f.imported).toEqual([HASH_MANAGER_URL]);
+    expect(f.command).toHaveBeenLastCalledWith(
+      "Runtime.releaseObjectGroup",
+      expect.objectContaining({ objectGroup: expect.stringContaining("codexhost-native-rpc-") }),
+    );
+  });
+
+  it("does not install when hash-named bundles miss the native RPC contracts", async () => {
+    const f = discoveryPage([HASH_MANAGER_URL, HASH_SHARED_URL], {
+      [HASH_MANAGER_URL]: "unrelated",
+      [HASH_SHARED_URL]: "unrelated",
+    });
+    const install = vi.fn();
+    await expect(withNativeRpcComponents({ command: f.command }, install)).resolves.toBe(false);
+    expect(install).not.toHaveBeenCalled();
+    expect(f.imported).toEqual([]);
+    expect(f.command).toHaveBeenLastCalledWith(
+      "Runtime.releaseObjectGroup",
+      expect.objectContaining({ objectGroup: expect.stringContaining("codexhost-native-rpc-") }),
+    );
+  });
+
+  it("still imports historically named bundles without reading their sources", async () => {
+    const f = discoveryPage([NAMED_SHARED_URL, NAMED_MANAGER_URL], {});
+    const install = vi.fn();
+    await expect(withNativeRpcComponents({ command: f.command }, install)).resolves.toBe(false);
+    expect(install).not.toHaveBeenCalled();
+    expect(f.imported).toEqual([NAMED_MANAGER_URL]);
   });
 });
 

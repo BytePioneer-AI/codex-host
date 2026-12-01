@@ -287,7 +287,17 @@ export class SharedThreadBridge {
     const attempt: { peer: SharedThreadPeer; id?: string; revision?: number } = { peer };
     this.#treeAttempt = attempt;
     void peer
-      .request(THREAD_TREE_WATCH_METHOD, {})
+      .request(THREAD_TREE_WATCH_METHOD, { includeDelegations: true })
+      .then((response) => {
+        if (
+          this.#treeAttempt === attempt &&
+          object(response.error) &&
+          response.error.code === -32602
+        ) {
+          return peer.request(THREAD_TREE_WATCH_METHOD, {});
+        }
+        return response;
+      })
       .then((response) => {
         const result = threadTreeWatchResultSchema.parse(response.result);
         if (this.#treeAttempt !== attempt) {

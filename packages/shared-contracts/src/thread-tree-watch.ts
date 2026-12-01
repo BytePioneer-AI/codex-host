@@ -9,6 +9,11 @@ export const THREAD_TREE_MAX_NODES = 5000;
 export const threadTreeStatusSchema = z.enum(["running", "waiting", "idle", "unknown"]);
 export type ThreadTreeStatus = z.infer<typeof threadTreeStatusSchema>;
 
+export const threadTreeDelegationSchema = z.object({
+  createdAtMs: z.number().int().nonnegative(),
+});
+export type ThreadTreeDelegation = z.infer<typeof threadTreeDelegationSchema>;
+
 export const threadTreeHandoffSchema = z.strictObject({
   sourceThreadId: hostThreadIdSchema,
   createdAtMs: z.number().int().nonnegative(),
@@ -25,9 +30,10 @@ export const threadTreeNodeSchema = z.strictObject({
 export type ThreadTreeNode = z.infer<typeof threadTreeNodeSchema>;
 
 export const threadTreeSnapshotSchema = z
-  .strictObject({
+  .object({
     revision: z.int().nonnegative(),
     parents: z.record(hostThreadIdSchema, hostThreadIdSchema),
+    delegations: z.record(hostThreadIdSchema, threadTreeDelegationSchema).optional(),
     handoffs: z.record(hostThreadIdSchema, threadTreeHandoffSchema).optional(),
     nodes: z.record(hostThreadIdSchema, threadTreeNodeSchema),
     truncated: z.boolean(),
@@ -46,6 +52,11 @@ export const threadTreeSnapshotSchema = z
           Object.hasOwn(nodes, target) && Object.hasOwn(nodes, sourceThreadId),
       ),
     "Missing Thread tree node",
+  )
+  .refine(
+    ({ parents, delegations }) =>
+      Object.keys(delegations ?? {}).every((child) => Object.hasOwn(parents, child)),
+    "Delegation metadata requires a matching parent edge",
   );
 export type ThreadTreeSnapshot = z.infer<typeof threadTreeSnapshotSchema>;
 

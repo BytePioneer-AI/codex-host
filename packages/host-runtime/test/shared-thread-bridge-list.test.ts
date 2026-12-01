@@ -1,3 +1,4 @@
+import { THREAD_TREE_WATCH_METHOD, threadTreeWatchParamsSchema } from "@codexhost/shared-contracts";
 import { expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
@@ -335,4 +336,24 @@ it("walks again after a routed section move, which has no Thread notification", 
     }),
   ).toEqual({ id: 1, result: {} });
   expect(await bridge.list(pinnedList)).toEqual([{ id: threadId }]);
+});
+
+it("falls back to the legacy tree watch when an older owner rejects subscription options", async () => {
+  const { peer } = fakePeer(0);
+  const snapshot = { revision: 1, parents: {}, nodes: {}, truncated: false };
+  peer.request = async (method, params) => {
+    if (method !== THREAD_TREE_WATCH_METHOD) return { result: {} };
+    return threadTreeWatchParamsSchema.safeParse(params).success
+      ? { result: { subscriptionId: "legacy", snapshot } }
+      : { error: { code: -32602 } };
+  };
+  const bridge = bridgeFor(peer);
+  try {
+    const listener = vi.fn();
+    const stop = bridge.watchTree(listener);
+    await vi.waitFor(() => expect(listener).toHaveBeenLastCalledWith(snapshot));
+    stop();
+  } finally {
+    bridge.close();
+  }
 });

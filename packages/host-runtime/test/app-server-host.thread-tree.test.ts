@@ -79,7 +79,7 @@ it("publishes full snapshots for delegation, Turn, multi-select and pin changes"
     "official-child": { type: "active", activeFlags: ["waitingOnUserInput"] },
   });
   const addChild = async (id: string) => {
-    await fixture.mappingStore.createDelegation({
+    const record = await fixture.mappingStore.createDelegation({
       delegationId: hostThreadIdSchema.parse(`delegation-${id}`),
       parentHostThreadId: hostThreadIdSchema.parse("parent"),
       childHostThreadId: hostThreadIdSchema.parse(id),
@@ -88,14 +88,16 @@ it("publishes full snapshots for delegation, Turn, multi-select and pin changes"
       taskDigest: "a".repeat(64),
     });
     fixture.host.clientEvents.changed(id, "codexhost/thread/tree/changed");
+    return Date.parse(record.createdAt);
   };
-  await addChild(child);
+  const childCreatedAtMs = await addChild(child);
   writeRequest(fixture.desktopInput, { id: 930, method: THREAD_TREE_WATCH_METHOD, params: {} });
   const initial = threadTreeWatchResultSchema.parse(
     (await fixture.collector.waitFor((m) => m.id === 930)).result,
   );
   expect(initial.snapshot).toMatchObject({
     parents: { [child]: "parent" },
+    delegations: { [child]: { createdAtMs: childCreatedAtMs } },
     nodes: { [child]: { status: "idle" }, parent: { status: "unknown", harnessId: "codex" } },
   });
   let revision = initial.snapshot.revision;
@@ -109,7 +111,11 @@ it("publishes full snapshots for delegation, Turn, multi-select and pin changes"
         check(result.snapshot)
       );
     }, 1000);
-    revision = threadTreeWatchResultSchema.parse(update.params).snapshot.revision;
+    const { snapshot } = threadTreeWatchResultSchema.parse(update.params);
+    revision = snapshot.revision;
+    if (Object.hasOwn(snapshot.parents, child)) {
+      expect(snapshot.delegations).toHaveProperty([child, "createdAtMs"], childCreatedAtMs);
+    }
   }
   await addChild("official-child");
   await next(
@@ -146,7 +152,10 @@ it("publishes full snapshots for delegation, Turn, multi-select and pin changes"
     threadId: child,
     pinned: true,
   });
-  await next((snapshot) => !Object.hasOwn(snapshot.parents, child));
+  await next(
+    (snapshot) =>
+      !Object.hasOwn(snapshot.parents, child) && !Object.hasOwn(snapshot.delegations ?? {}, child),
+  );
   expect(
     native.mock.calls.filter(
       ([method, params]) => method === "thread/read" && params.threadId === "parent",

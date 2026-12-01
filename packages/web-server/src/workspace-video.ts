@@ -46,7 +46,10 @@ export async function serveWorkspaceVideo(
   let file;
   try {
     // Use the same Session scope and absolute-path semantics as file previews and downloads.
-    file = await open(resolve(root, path), constants.O_RDONLY | constants.O_NONBLOCK);
+    // Codex Markdown can spell a Windows drive path as /D:/workspace/clip.mp4.
+    const nativePath =
+      process.platform === "win32" ? path.replace(/^\/(?=[a-z]:[/\\])/iu, "") : path;
+    file = await open(resolve(root, nativePath), constants.O_RDONLY | constants.O_NONBLOCK);
     const meta = await file.stat();
     if (!meta.isFile()) throw new Error("not a regular file");
     if (mediaType === undefined) {

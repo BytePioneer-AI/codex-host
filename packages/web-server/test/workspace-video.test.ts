@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { serveWorkspaceVideo } from "../src/workspace-video.ts";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { startServer } from "./support/server.ts";
 
@@ -102,3 +105,28 @@ test("video streaming requires authentication and a local workspace, and support
   assert.equal(absolute.status, 200);
   assert.deepEqual(Buffer.from(await absolute.arrayBuffer()), bytes);
 });
+
+test(
+  "streams Windows drive paths emitted by Codex Markdown",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ch-video-drive-link-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const file = join(root, "视频 #1.mp4");
+    writeFileSync(file, "0123456789");
+    const server = createServer((request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      void serveWorkspaceVideo(request, response, url, () => root);
+    });
+    t.after(() => new Promise<void>((done) => server.close(() => done())));
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+
+    const markdownPath = `/${file.replaceAll("\\", "/")}`;
+    const url = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+    url.searchParams.set("path", markdownPath);
+    const preview = await fetch(url, { headers: { range: "bytes=0-3" } });
+    assert.equal(preview.status, 206);
+    assert.equal(preview.headers.get("content-type"), "video/mp4");
+    assert.equal(await preview.text(), "0123");
+  },
+);

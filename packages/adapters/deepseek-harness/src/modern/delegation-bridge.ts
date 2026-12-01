@@ -102,7 +102,6 @@ export async function apply(ctx) {
             && Object.keys(environment).length === keys.length
             && keys.every((key) => typeof environment[key] === "string"
               && environment[key].length > 0 && environment[key].length < 16384)
-            && environment.CODEXHOST_RUNTIME_TOKEN.startsWith("cht_")
           ));
         if (!valid) {
           res.writeHead(400).end();

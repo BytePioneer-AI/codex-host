@@ -117,8 +117,8 @@ export interface ModernDeepSeekHarnessAdapterOptions extends ModernRemoteConnect
   readonly recoveryOpenTimeoutMs?: number;
   readonly promptCorrelationGraceMs?: number;
   readonly acceptedCorrelationTimeoutMs?: number;
-  /** Called once when this managed generation enters terminal fault and must be retired. */
-  readonly onFault?: (error: HarnessError) => void;
+  /** Receives a private retirement barrier; close() separately retains cleanup diagnostics. */
+  readonly onFault?: (error: HarnessError, retire?: () => Promise<void>) => void;
 }
 
 export interface ModernConnectionLike extends ModernJournalRemote {
@@ -173,6 +173,8 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
   readonly #dependencies: ModernDeepSeekHarnessAdapterDependencies;
   readonly #options: ModernDeepSeekHarnessAdapterOptions;
   readonly #inflight = new Set<Promise<unknown>>();
+  readonly #opening = new Set<Promise<HarnessResult<HarnessSession>>>();
+  readonly #openingCleanupFailures: unknown[] = [];
   readonly #sessionIds = new Set<string>();
   readonly #sessions = new Set<ModernHarnessSession>();
   readonly #pendingRevocations = new Set<string>();
@@ -191,6 +193,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
   #declaredEventFailure: HarnessError | undefined;
   #faultNotified = false;
   #normalClose = false;
+  #processStopped = false;
   #eventRecovery: Promise<void> | undefined;
   #eventReplacementUsed = false;
 
@@ -237,7 +240,9 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     if (!this.#accepting) return Promise.resolve({ ok: false, error: this.#stoppedError() });
     const rejected = validateOpen(input);
     if (rejected) return Promise.resolve({ ok: false, error: rejected });
-    return this.#track(this.#open(input));
+    const opening = this.#open(input).finally(() => this.#opening.delete(opening));
+    this.#opening.add(opening);
+    return this.#track(opening);
   }
 
   close(): Promise<void> {
@@ -554,14 +559,18 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
       return { ok: true, value: openedSession };
     } catch (error) {
       let cleanupFailure: HarnessError | undefined;
-      await session?.close().catch((closeError: unknown) => {
+      const recordCleanupFailure = (closeError: unknown): void => {
         cleanupFailure = toHarnessError(closeError, "unavailable");
-      });
+        if (!this.#accepting) {
+          this.#openingCleanupFailures.push(closeError);
+        }
+      };
+      if (session) {
+        await session.closeForAdapter().catch(recordCleanupFailure);
+      }
       await journal?.close().catch(() => undefined);
       if (!session && reservedSessionId) {
-        await this.#clearSessionEnvironment(reservedSessionId).catch((closeError: unknown) => {
-          cleanupFailure = toHarnessError(closeError, "unavailable");
-        });
+        await this.#clearSessionEnvironment(reservedSessionId).catch(recordCleanupFailure);
         detachControl?.();
         this.#sessionIds.delete(reservedSessionId);
       }
@@ -920,7 +929,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     if (this.#faultNotified) return;
     this.#faultNotified = true;
     try {
-      this.#options.onFault?.(error);
+      this.#options.onFault?.(error, () => this.#retire());
     } catch {
       // An outer lifecycle observer cannot disrupt fault cleanup.
     }
@@ -987,6 +996,16 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     return this.#closePromise;
   }
 
+  async #retire(): Promise<void> {
+    try {
+      await this.close();
+    } catch (error) {
+      if (!this.#processStopped) {
+        throw error;
+      }
+    }
+  }
+
   async #stopAfterFault(failure: HarnessError): Promise<void> {
     this.#lifetime.abort(new Error("DeepSeek Harness Adapter closed"));
     this.#removeConnectionFaultListener();
@@ -999,11 +1018,16 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     );
     await this.#events.close().catch(() => undefined);
     await this.#control.close().catch(() => undefined);
+    await Promise.allSettled([...this.#opening]);
     const revocationResults = await Promise.allSettled(
       [...this.#pendingRevocations].map((sessionId) => this.#clearSessionEnvironment(sessionId)),
     );
     const [connectionResult] = await Promise.allSettled([this.#connection.close()]);
-    throwCleanupFailures([...sessionResults, ...revocationResults, connectionResult]);
+    this.#processStopped = connectionResult.status === "fulfilled";
+    throwCleanupFailures(
+      [...sessionResults, ...revocationResults, connectionResult],
+      this.#openingCleanupFailures,
+    );
   }
 
   async #performNormalClose(): Promise<void> {
@@ -1013,19 +1037,30 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     const sessionResults = await Promise.allSettled(sessions.map((session) => session.close()));
     await this.#events.close().catch(() => undefined);
     await this.#control.close().catch(() => undefined);
+    await Promise.allSettled([...this.#opening]);
     const revocationResults = await Promise.allSettled(
       [...this.#pendingRevocations].map((sessionId) => this.#clearSessionEnvironment(sessionId)),
     );
     const [connectionResult] = await Promise.allSettled([this.#connection.close()]);
+    this.#processStopped = connectionResult.status === "fulfilled";
     await Promise.allSettled([...this.#inflight, this.#eventRecovery]);
-    throwCleanupFailures([...sessionResults, ...revocationResults, connectionResult]);
+    throwCleanupFailures(
+      [...sessionResults, ...revocationResults, connectionResult],
+      this.#openingCleanupFailures,
+    );
   }
 }
 
-function throwCleanupFailures(results: readonly PromiseSettledResult<unknown>[]): void {
-  const failures: unknown[] = results.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : [],
-  );
+function throwCleanupFailures(
+  results: readonly PromiseSettledResult<unknown>[],
+  openingFailures: readonly unknown[],
+): void {
+  const failures = [
+    ...new Set([
+      ...results.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+      ...openingFailures,
+    ]),
+  ];
   if (failures.length === 1) {
     throw failures[0];
   }

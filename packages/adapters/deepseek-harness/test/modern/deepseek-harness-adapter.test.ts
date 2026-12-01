@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { nativeCheckpointRefSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
+import { DeepSeekHarnessAdapter } from "../../src/deepseek-harness-adapter.js";
 
 import {
   ModernDeepSeekHarnessAdapter,
@@ -712,6 +713,227 @@ describe("DSH V4 session operations", () => {
       error: { code: "unavailable", message: "Delegation cleanup failed" },
     });
     await adapter.close();
+  });
+
+  it.each([false, true])(
+    "allows fault replacement only after native stop despite binding cleanup errors (stop fails: %s)",
+    async (stopFails) => {
+      const connections: FakeConnection[] = [];
+      const delegates: ModernDeepSeekHarnessAdapter[] = [];
+      const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("offline"));
+      const adapter = new DeepSeekHarnessAdapter(
+        {},
+        {
+          probeExecutable: async () => ({
+            generation: "modern",
+            version: "0.2.2-rc.5",
+            command: { command: "dsh", arguments: [], kind: "dsh" },
+          }),
+          createModernAdapter: (options) => {
+            const connection = new FakeConnection();
+            connection.journalSnapshots.set(
+              "session-replacement",
+              exactJournalSnapshot({
+                sessionId: "session-replacement",
+                cwd: path.resolve("fixture-replace"),
+                events: [],
+              }),
+            );
+            connections.push(connection);
+            const delegate = new ModernDeepSeekHarnessAdapter(options, {
+              createConnection: () => connection,
+              randomUUID: () => "replacement",
+            });
+            delegates.push(delegate);
+            return delegate;
+          },
+        },
+      );
+      try {
+        const opened = await adapter.open({ kind: "create", cwd: path.resolve("fixture-replace") });
+        if (!opened.ok) {
+          throw new Error(opened.error.message);
+        }
+        const connection = connections[0]!;
+        const revocationError = new ModernRemoteConnectionError(
+          "unavailable",
+          "Binding cleanup unavailable",
+        );
+        connection.setSessionEnvironment.mockRejectedValue(revocationError);
+        if (stopFails) {
+          connection.closeError = new Error("Managed process stop unconfirmed");
+        }
+        connection.fault(new ModernRemoteConnectionError("processExited", "DSH exited"));
+        await expect(opened.value.close()).rejects.toBe(revocationError);
+        await expect(delegates[0]!.close()).rejects.toThrow("Binding cleanup unavailable");
+        const reopened = await adapter.open({
+          kind: "create",
+          cwd: path.resolve("fixture-replace"),
+        });
+        if (stopFails) {
+          expect(reopened).toMatchObject({
+            ok: false,
+            error: { stage: "cleanup", retryable: false },
+          });
+          expect(connections).toHaveLength(1);
+        } else {
+          expect(reopened).toMatchObject({ ok: true });
+          expect(connections).toHaveLength(2);
+        }
+        await expect(adapter.close()).rejects.toThrow(
+          "DeepSeek Harness Adapter cleanup did not complete",
+        );
+      } finally {
+        await adapter.close().catch(() => undefined);
+        fetch.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ["normal", false],
+    ["normal", true],
+    ["fault", false],
+    ["fault", true],
+  ] as const)(
+    "drains an opening binding before %s close even when native stop fails (clear fails once: %s)",
+    async (mode, clearFailsOnce) => {
+      const { adapter, connection } = setup(["late-binding"], { version: "0.2.2-rc.5" });
+      connection.journalSnapshots.set(
+        "session-late-binding",
+        exactJournalSnapshot({
+          sessionId: "session-late-binding",
+          cwd: path.resolve("fixture-late-binding"),
+          events: [],
+        }),
+      );
+      const binding = Promise.withResolvers<void>();
+      const bound = Promise.withResolvers<void>();
+      const bindings = new Map<string, NodeJS.ProcessEnv>();
+      let transportClosed = false;
+      let failClear = clearFailsOnce;
+      const clearError = new ModernRemoteConnectionError("unavailable", "Clear unavailable");
+      connection.setSessionEnvironment.mockImplementation(async (id, environment) => {
+        if (transportClosed) {
+          throw new ModernRemoteConnectionError("unavailable", "Transport closed");
+        }
+        if (environment) {
+          bindings.set(id, environment);
+          bound.resolve();
+          await binding.promise;
+        } else if (failClear) {
+          failClear = false;
+          throw clearError;
+        } else {
+          bindings.delete(id);
+        }
+      });
+      const close = connection.close.bind(connection);
+      vi.spyOn(connection, "close").mockImplementation(() => {
+        transportClosed = true;
+        return close();
+      });
+      connection.closeError = new Error("Managed process stop unconfirmed");
+      try {
+        const opening = adapter.open({
+          kind: "create",
+          cwd: path.resolve("fixture-late-binding"),
+          environment: { CODEXHOST_THREAD_ID: "retired-thread" },
+        });
+        await bound.promise;
+        if (mode === "fault") {
+          connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+        }
+        const closing = adapter.close().catch((error: unknown) => error);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        binding.resolve();
+        await expect(opening).resolves.toMatchObject({ ok: false });
+        const failure: unknown = await closing;
+        if (clearFailsOnce) {
+          expect(failure).toBeInstanceOf(AggregateError);
+          expect((failure as AggregateError).errors).toEqual([connection.closeError, clearError]);
+        } else {
+          expect(failure).toBe(connection.closeError);
+        }
+        expect(bindings.has("session-late-binding")).toBe(false);
+      } finally {
+        binding.resolve();
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
+  it.each(["normal", "fault"] as const)(
+    "preserves one cleanup error when a registered open is drained during %s close",
+    async (mode) => {
+      const { adapter, connection } = setup(
+        ["registered-open"],
+        { version: "0.2.2-rc.5" },
+        new Feed(),
+      );
+      const cwd = path.resolve("fixture-registered-open");
+      const sessionId = "session-registered-open";
+      connection.journalSnapshots.set(
+        sessionId,
+        exactJournalSnapshot({ sessionId, cwd, events: [] }),
+      );
+      try {
+        const opening = adapter.open({ kind: "create", cwd });
+        await vi.waitFor(() => {
+          expect(connection.streams.some(({ endpoint }) => endpoint === "$events")).toBe(true);
+        });
+        const clearError = new ModernRemoteConnectionError("unavailable", "Binding clear failed");
+        connection.setSessionEnvironment.mockRejectedValueOnce(clearError);
+        if (mode === "fault") {
+          connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+        }
+        await expect(adapter.close()).rejects.toBe(clearError);
+        await expect(opening).resolves.toMatchObject({ ok: false });
+      } finally {
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
+  it("drains failed-open cancellation when the connection faults after cleanup starts", async () => {
+    const { adapter, connection } = setup([], { version: "0.2.2-rc.5" });
+    const cwd = path.resolve("fixture-open-cancel-fault");
+    const sessionId = "session-open-cancel-fault";
+    connection.journalSnapshots.set(
+      sessionId,
+      exactJournalSnapshot({ sessionId, cwd, events: forkSourceEvents() }),
+    );
+    const cancellation = Promise.withResolvers<ModernRemoteResult<unknown>>();
+    connection.cancelResponse = cancellation.promise;
+    const opening = adapter.open({
+      kind: "resume",
+      cwd,
+      nativeRef: nativeSessionRefSchema.parse({
+        harnessId: "deepseek-harness",
+        nativeSessionId: sessionId,
+        formatVersion: 1,
+        locator: { dshVersion: "0.2.2-rc.5" },
+      }),
+      permissionModeId: "missing",
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(connection.calls.some(({ endpoint }) => endpoint === "session/cancel")).toBe(true);
+      });
+      connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+      cancellation.resolve({ ok: true, value: {} });
+      await vi.waitFor(() => {
+        expect(connection.timeline).toContain("connection.close");
+      });
+      await expect(opening).resolves.toMatchObject({
+        ok: false,
+        error: { code: "unsupported" },
+      });
+      await expect(adapter.close()).resolves.toBeUndefined();
+    } finally {
+      cancellation.resolve({ ok: true, value: {} });
+      void adapter.close().catch(() => undefined);
+    }
   });
 
   it.each(["close", "binding", "permission"] as const)(

@@ -641,12 +641,25 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   }
 
   close(): Promise<void> {
+    return this.#close(true);
+  }
+
+  /** Local teardown must drain before the Adapter can stop the managed process. */
+  closeForAdapter(): Promise<void> {
+    return this.#close(false);
+  }
+
+  #close(waitForManagedStop: boolean): Promise<void> {
     this.#localClosePromise ??= this.#performClose();
     return this.#localClosePromise.then(
       () => {
-        if (!this.#faultMayHaveNativeWork) return;
+        if (!this.#faultMayHaveNativeWork) {
+          return;
+        }
         const processStop = this.#managedProcessStop?.();
-        if (processStop) return processStop;
+        if (processStop) {
+          return waitForManagedStop ? processStop : undefined;
+        }
         // Local fault cleanup cannot certify that the managed DSH process tree exited.
         throw new Error(
           "DeepSeek Harness native execution stop was not confirmed before the Session fault",
@@ -657,7 +670,9 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
         // but cannot replace a failed persistence or cleanup confirmation.
         if (!this.#closedNotificationFailed && (this.#faulted || this.#closeStopUnconfirmed)) {
           const processStop = this.#managedProcessStop?.();
-          if (processStop) return processStop;
+          if (processStop) {
+            return waitForManagedStop ? processStop : undefined;
+          }
         }
         throw error;
       },

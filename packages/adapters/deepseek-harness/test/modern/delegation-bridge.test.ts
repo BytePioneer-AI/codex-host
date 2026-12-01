@@ -20,14 +20,14 @@ type Contributor = {
 function environment(thread: string) {
   return {
     CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1234",
-    CODEXHOST_RUNTIME_TOKEN: `cht_${thread}.synthetic`,
+    CODEXHOST_RUNTIME_TOKEN: `opaque-${thread}-credential`,
     CODEXHOST_THREAD_ID: thread,
     CODEXHOST_CLI_PATH: "/host/cli",
   };
 }
 
 describe("DSH delegation bridge", () => {
-  it("isolates per-Session credentials, authenticates updates and revokes closed bindings", async () => {
+  it("isolates opaque per-Session credentials, authenticates updates and clears closed bindings", async () => {
     const bridge = await createDelegationBridge();
     const tokenKey = "CODEXHOST_DSH_BRIDGE_TOKEN";
     const previous = process.env[tokenKey];
@@ -108,7 +108,7 @@ describe("DSH delegation bridge", () => {
       ).toBe(400);
       expect((await update("first", null)).status).toBe(200);
       expect(resolve("first")).toEqual({});
-      expect(resolve("second")?.DSH_CODEXHOST_RUNTIME_TOKEN).toBe("cht_second.synthetic");
+      expect(resolve("second")?.DSH_CODEXHOST_RUNTIME_TOKEN).toBe("opaque-second-credential");
       dispose?.();
       expect(routes.size).toBe(0);
       expect(resolve("second")).toEqual({});

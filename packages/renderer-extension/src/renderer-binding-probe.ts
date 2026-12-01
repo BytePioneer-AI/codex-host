@@ -2585,8 +2585,6 @@ export function installRendererBindingProbe(
         ...(catalogError
           ? {
               error: catalogError.message,
-              selectionRejected: "model" as const,
-              selectionErrorId: ++nextModelSelectionErrorId,
             }
           : {}),
       };

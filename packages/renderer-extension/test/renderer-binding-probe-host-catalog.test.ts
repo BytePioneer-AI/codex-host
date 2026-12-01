@@ -625,7 +625,11 @@ describe("Renderer binding Harness directory diagnostics", () => {
         expect(latest()).toMatchObject({
           selected: phase === "locked-model-catalog-error" ? other : model,
           contextWindow: changedContextWindow,
+          error: "Catalog temporarily unavailable",
         });
+        expect(rendererModelSelectionFailed(latest())).toBe(false);
+        expect(latest()).not.toHaveProperty("selectionRejected");
+        expect(latest()).not.toHaveProperty("selectionErrorId");
         return;
       }
       if (isDraft) {

@@ -846,11 +846,14 @@ export async function deriveCodeBuddySession(
           (text(saved.mode)
             ? harnessPermissionModeIdSchema.parse(saved.mode)
             : state.effectivePermissionModeId));
+    const sameModel = model?.id === state.effectiveModel?.id;
     const contextWindowTokens =
       (input.kind === "rollbackLastTurn" ? input.contextWindowTokens : undefined) ??
-      options.state?.contextWindow?.currentValue ??
-      (typeof saved.contextWindowTokens === "number" ? saved.contextWindowTokens : undefined) ??
-      state.contextWindow?.currentValue;
+      (sameModel
+        ? (options.state?.contextWindow?.currentValue ??
+          (typeof saved.contextWindowTokens === "number" ? saved.contextWindowTokens : undefined) ??
+          state.contextWindow?.currentValue)
+        : undefined);
     const resume: ResumeSessionInput = {
       kind: "resume",
       ...(contextWindowTokens ? { contextWindowTokens } : {}),

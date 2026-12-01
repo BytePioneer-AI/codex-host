@@ -68,6 +68,7 @@ interface ServerSession {
   forwarderEpoch: number;
   faulted: boolean;
   selection: {
+    contextWindow?: HarnessSession["initialState"]["contextWindow"];
     model?: HarnessSession["initialState"]["effectiveModel"];
     thinkingOptionId?: HarnessSession["initialState"]["effectiveThinkingOptionId"];
     permissionModeId?: HarnessSession["initialState"]["effectivePermissionModeId"];
@@ -192,6 +193,7 @@ function sessionMetadata(record: ServerSession): object {
     readCapabilities: true,
     initialState: {
       ...initialState,
+      contextWindow: record.selection.contextWindow,
       ...(record.nativeRef ? { nativeRef: record.nativeRef } : {}),
       ...(record.selection.model ? { effectiveModel: record.selection.model } : {}),
       ...(record.selection.thinkingOptionId
@@ -446,6 +448,7 @@ export async function startHarnessBrokerServer(input: {
               record.nativeRef = state.nativeRef;
               releaseProvisionalWriter(record);
             }
+            record.selection.contextWindow = state.contextWindow;
             if (state.effectiveModel) record.selection.model = state.effectiveModel;
             if (state.effectiveThinkingOptionId) {
               record.selection.thinkingOptionId = state.effectiveThinkingOptionId;
@@ -795,6 +798,9 @@ export async function startHarnessBrokerServer(input: {
             forwarderEpoch: 1,
             faulted: false,
             selection: {
+              ...(opened.value.initialState.contextWindow
+                ? { contextWindow: opened.value.initialState.contextWindow }
+                : {}),
               ...(opened.value.initialState.effectiveModel
                 ? { model: opened.value.initialState.effectiveModel }
                 : {}),
@@ -991,6 +997,21 @@ export async function startHarnessBrokerServer(input: {
           const selected = await reopened.value.execute({
             type: "model.select",
             model: record.selection.model,
+          });
+          if (!selected.ok) {
+            await reopened.value.close().catch(() => undefined);
+            return selected;
+          }
+        }
+        if (
+          record.selection.model &&
+          record.selection.contextWindow &&
+          reopened.value.capabilities.configuration.selectContextWindow
+        ) {
+          const selected = await reopened.value.execute({
+            type: "model.select",
+            model: record.selection.model,
+            contextWindowTokens: record.selection.contextWindow.currentValue,
           });
           if (!selected.ok) {
             await reopened.value.close().catch(() => undefined);

@@ -362,9 +362,19 @@ describe("native CodeBuddy derivation", () => {
     { saved: 600000, live: 1000000, explicit: undefined, expected: 1000000 },
     { saved: 600000, live: 1000000, explicit: 300000, expected: 300000 },
     { saved: undefined, live: undefined, explicit: undefined, expected: 300000 },
+    { saved: 600000, live: undefined, explicit: undefined, target: "other", expected: undefined },
+    {
+      saved: undefined,
+      live: undefined,
+      explicit: undefined,
+      target: "other",
+      expected: undefined,
+    },
+    { saved: 600000, live: 1000000, explicit: undefined, target: "other", expected: undefined },
+    { saved: 600000, live: 1000000, explicit: 300000, target: "other", expected: 300000 },
   ])(
-    "preserves context budget precedence $expected with saved=$saved live=$live explicit=$explicit",
-    async ({ saved, live, explicit, expected }) => {
+    "derives context budget $expected with saved=$saved live=$live explicit=$explicit target=$target",
+    async ({ saved, live, explicit, target, expected }) => {
       const fixture = await setup({ contextWindowTokens: 300000 });
       const result = await fixture.run({
         input: {
@@ -376,11 +386,17 @@ describe("native CodeBuddy derivation", () => {
             locator: { configuration: { contextWindowTokens: saved } },
           },
           ...(explicit === undefined ? {} : { contextWindowTokens: explicit }),
+          ...(target ? { model: modelRef(target) } : {}),
         },
         profile: { ...CODEBUDDY_RUNTIME_PROFILE, harnessId: "workbuddy" },
         ...(live === undefined
           ? {}
-          : { state: { contextWindow: { currentValue: live, options: [] } } }),
+          : {
+              state: {
+                effectiveModel: modelRef("native/model"),
+                contextWindow: { currentValue: live, options: [] },
+              },
+            }),
       });
       expect(result.contextWindowTokens).toBe(expected);
     },

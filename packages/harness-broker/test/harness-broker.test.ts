@@ -899,6 +899,149 @@ describe("macOS Aqua Harness broker", () => {
     await server.close();
   });
 
+  it.each([
+    { derived: false, updated: false },
+    { derived: false, updated: true },
+    { derived: true, updated: false },
+    { derived: true, updated: true },
+  ])(
+    "restores confirmed context after a fault derived=$derived updated=$updated",
+    async ({ derived, updated }) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-context-"));
+      roots.push(root);
+      const descriptorPath = path.join(root, "broker.json");
+      const socketPath =
+        process.platform === "win32"
+          ? "\\\\.\\pipe\\cx-context-" + randomUUID()
+          : path.join(root, "broker.sock");
+      const harnessId = harnessIdSchema.parse("workbuddy");
+      const fixture = new FakeHarnessAdapter(harnessId);
+      const model = fixture.catalog.defaultModel!;
+      const nativeRef = {
+        harnessId,
+        nativeSessionId: "context-session",
+        formatVersion: 1 as const,
+        ...(derived ? { locator: { codebuddyDerived: 1 } } : {}),
+      };
+      const sessions: Array<{
+        state: HarnessSession["initialState"];
+        channel: HarnessOutputChannel<HarnessOutput>;
+      }> = [];
+      const inspection = await fixture.inspect();
+      if (inspection.status !== "ready") {
+        throw new Error("Fixture is unavailable");
+      }
+      const native: HarnessAdapter = {
+        harnessId,
+        inspect: (input) => fixture.inspect(input),
+        open: async () => {
+          const channel = new HarnessOutputChannel<HarnessOutput>();
+          const state = {
+            nativeRef,
+            effectiveModel: sessions.length ? fixture.catalog.models[1]!.ref : model,
+            contextWindow: {
+              currentValue: sessions.length ? 300000 : 600000,
+              options: [300000, 600000, 1000000].map((value) => ({ value, label: String(value) })),
+            },
+          };
+          sessions.push({ state, channel });
+          const execute = async (command: HostCommand) => {
+            if (command.type === "model.select") {
+              if (
+                command.contextWindowTokens !== undefined &&
+                state.effectiveModel.id !== command.model.id
+              ) {
+                return {
+                  ok: false as const,
+                  error: {
+                    code: "invalidRequest" as const,
+                    message: "Context belongs to the selected Model",
+                    retryable: false,
+                  },
+                };
+              }
+              state.effectiveModel = command.model;
+              state.contextWindow.currentValue = command.contextWindowTokens ?? 300000;
+              channel.emit({ kind: "event", event: { type: "session.state.changed", state } });
+            }
+            return {
+              ok: true as const,
+              value:
+                command.type === "turn.start" ? { turnId: command.turnId } : { completed: true },
+            };
+          };
+          return {
+            ok: true as const,
+            value: {
+              harnessId,
+              capabilities: {
+                ...inspection.capabilities,
+                configuration: {
+                  ...inspection.capabilities.configuration,
+                  selectContextWindow: true,
+                },
+              },
+              initialState: structuredClone(state),
+              initialUsage: null,
+              outputs: channel.outputs,
+              execute: execute as HarnessSession["execute"],
+              readSnapshot: async () => ({ ok: true as const, value: { turns: [], state } }),
+              close: async () => channel.end(),
+            },
+          };
+        },
+        close: async () => {},
+      };
+      const server = await startHarnessBrokerServer({
+        descriptorPath,
+        socketPath,
+        adapter: native,
+      });
+      const adapter = new BrokeredHarnessAdapter({ harnessId, descriptorPath });
+      try {
+        const opened = await adapter.open({ kind: "resume", cwd: root, nativeRef });
+        if (!opened.ok) {
+          throw new Error(opened.error.message);
+        }
+        const outputs = opened.value.outputs[Symbol.asyncIterator]();
+        if (updated) {
+          await expect(
+            opened.value.execute({
+              type: "model.select",
+              model,
+              contextWindowTokens: 1000000,
+            }),
+          ).resolves.toMatchObject({ ok: true });
+          await outputs.next();
+        }
+        sessions[0]!.channel.emit({
+          kind: "event",
+          event: {
+            type: "session.faulted",
+            error: { code: "unavailable", message: "Native connection lost", retryable: true },
+          },
+        });
+        await outputs.next();
+        await expect(
+          opened.value.execute({
+            type: "turn.start",
+            turnId: hostTurnIdSchema.parse("context-reopened-turn"),
+            input: [{ type: "text", text: "resume" }],
+          }),
+        ).resolves.toMatchObject({ ok: true });
+        expect(sessions[1]?.state.effectiveModel).toEqual(model);
+        expect(sessions[1]?.state.contextWindow?.currentValue).toBe(updated ? 1000000 : 600000);
+        expect(await opened.value.readSnapshot()).toMatchObject({
+          ok: true,
+          value: { state: { contextWindow: { currentValue: updated ? 1000000 : 600000 } } },
+        });
+      } finally {
+        await adapter.close();
+        await server.close();
+      }
+    },
+  );
+
   it("reopens once after a terminal authentication failure and restores selection", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-harness-broker-"));
     roots.push(root);

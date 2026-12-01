@@ -769,6 +769,7 @@ export function RemotePeersTopology({
             const osKind = normalizeHostPlatform(spec.platform);
             const osLabel = hostPlatformLabel(spec.platform);
             const nodeTitle = osLabel ? `${spec.label} · ${osLabel}` : spec.label;
+            const hasLeadingOsIcon = spec.isLocal || osKind !== "unknown";
 
             return (
               <div
@@ -781,6 +782,7 @@ export function RemotePeersTopology({
                 style={{ left: `${box.cx.toFixed(1)}px`, top: `${box.cy.toFixed(1)}px` }}
                 data-node-id={spec.id}
                 data-local={spec.isLocal}
+                data-has-os-icon={hasLeadingOsIcon}
                 data-connected={spec.connected}
                 data-active={isActive}
                 data-dragging={isDragging}
@@ -812,10 +814,21 @@ export function RemotePeersTopology({
                 }}
               >
                 {spec.isLocal ? (
-                  <span className={css.topologyLocalIcon}>
-                    <PlatformOsIcon platform={spec.platform} size={13} />
+                  <span className={css.topologyLocalIcon} data-os={osKind} aria-hidden="true">
+                    <PlatformOsIcon platform={spec.platform} size={osKind === "win32" ? 12 : 13} />
                   </span>
                 ) : (
+                  osKind !== "unknown" && (
+                    <span className={css.topologyOsIcon} data-os={osKind} aria-hidden="true">
+                      <PlatformOsIcon
+                        platform={spec.platform}
+                        size={osKind === "win32" ? 12 : 13}
+                      />
+                    </span>
+                  )
+                )}
+                <span className={css.topologyPillLabel}>{spec.label}</span>
+                {!spec.isLocal && (
                   <span
                     className={css.topologyDotRing}
                     data-color={spec.color}
@@ -823,12 +836,6 @@ export function RemotePeersTopology({
                     aria-hidden="true"
                   >
                     <span className={css.topologyDotCore} />
-                  </span>
-                )}
-                <span className={css.topologyPillLabel}>{spec.label}</span>
-                {!spec.isLocal && osKind !== "unknown" && (
-                  <span className={css.topologyOsIcon} data-os={osKind} aria-hidden="true">
-                    <PlatformOsIcon platform={spec.platform} size={osKind === "win32" ? 11 : 12} />
                   </span>
                 )}
               </div>

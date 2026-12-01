@@ -590,6 +590,8 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
       environment: this.#environment,
     });
     const thinking = claudeThinkingConfiguration(this.#thinkingOptionId);
+    const entrypoint =
+      this.#environment.CODEXHOST_CLAUDE_CODE_ENTRYPOINT === "cli" ? "cli" : SESSION_ENTRYPOINT;
     const activeQuery = this.#queryFactory({
       prompt: this.#input,
       options: {
@@ -628,7 +630,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
           // stays unset because it hides these tools again.
           CLAUDE_CODE_ENABLE_TODO_TOOLS: "1",
           ...this.#environment,
-          CLAUDE_CODE_ENTRYPOINT: SESSION_ENTRYPOINT,
+          CLAUDE_CODE_ENTRYPOINT: entrypoint,
           CLAUDE_AGENT_SDK_CLIENT_APP: CLIENT_APP,
         }),
         spawnClaudeCodeProcess: (options) => this.#spawn(options),

@@ -104,6 +104,52 @@ it("probes hash-named official bundles and reopens the budget when that catalog 
   expect(f.discovery).toHaveBeenCalledTimes(4);
 });
 
+it("does not let lazy-loaded unrelated chunks bypass cooldown or restart the budget", async () => {
+  const f = retryFixture();
+  const catalog = (urls: string[]) => ({ complete: true, owner: "controller-1", urls });
+  f.target.__codexhostLoadedModulesV1 = catalog(["app://-/assets/883398.12d9a6e686.js"]);
+  f.discovery.mockResolvedValue(false);
+  await installNativeRpcRemoteControlDirect(f.renderer);
+  expect(f.discovery).toHaveBeenCalledTimes(1);
+  // A chunk lazy-loads before the cooldown elapses: the changed catalog must
+  // not bypass the backoff or restart the retry budget.
+  f.target.__codexhostLoadedModulesV1 = catalog([
+    "app://-/assets/883398.12d9a6e686.js",
+    "app://-/assets/222222.bbbbbb.js",
+  ]);
+  expect(await installNativeRpcRemoteControlDirect(f.renderer)).toBe(false);
+  expect(f.discovery).toHaveBeenCalledTimes(1);
+  f.advance(500);
+  expect(await installNativeRpcRemoteControlDirect(f.renderer)).toBe(false);
+  expect(f.discovery).toHaveBeenCalledTimes(1);
+  f.advance(5000);
+  await installNativeRpcRemoteControlDirect(f.renderer);
+  expect(f.discovery).toHaveBeenCalledTimes(2);
+});
+
+it("reopens the exhausted budget when the cheap named pair becomes available", async () => {
+  const f = retryFixture();
+  const catalog = (urls: string[]) => ({ complete: true, owner: "controller-1", urls });
+  f.target.__codexhostLoadedModulesV1 = catalog([
+    "app://-/assets/883398.12d9a6e686.js",
+    "app://-/assets/7f1a0c.9ab3c2d1ee.js",
+  ]);
+  f.discovery.mockResolvedValue(false);
+  for (let i = 0; i < 3; i++) {
+    await installNativeRpcRemoteControlDirect(f.renderer);
+    f.advance(60000);
+  }
+  expect(f.discovery).toHaveBeenCalledTimes(3);
+  f.target.__codexhostLoadedModulesV1 = catalog([
+    "app://-/assets/883398.12d9a6e686.js",
+    "app://-/assets/7f1a0c.9ab3c2d1ee.js",
+    "app://-/assets/app-shared-a.js",
+    "app://-/assets/renderer-app-server-managers-b.js",
+  ]);
+  expect(await installNativeRpcRemoteControlDirect(f.renderer)).toBe(false);
+  expect(f.discovery).toHaveBeenCalledTimes(4);
+});
+
 it("deduplicates an in-flight probe and ignores its late result after owner replacement", async () => {
   const f = retryFixture();
   let resolve: (value: boolean) => void = () => {};

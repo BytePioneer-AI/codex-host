@@ -29,13 +29,29 @@ export async function installNativeRpcRemoteControlDirect(
     const catalog = window.__codexhostLoadedModulesV1;
     if (!catalog?.complete) return null;
     const named = catalog.urls.filter(url => /renderer-app-server-managers|app-shared/.test(url)).sort();
-    const key = JSON.stringify([catalog.owner, named.length ? named : [...catalog.urls].sort()]);
+    const hasPair = named.length === 2;
+    const urls = [...catalog.urls].sort();
+    const key = JSON.stringify([catalog.owner, hasPair ? named : urls]);
     const previous = window.__codexhostNativeRpcDiscoveryV1;
-    const sameOwner = previous?.key === key && previous.owner === owner;
-    if (sameOwner && (previous.state !== 'unavailable' || previous.attempts >= 3 || Date.now() < previous.nextRetryAt)) return null;
+    const sameOwner = previous?.owner === owner && previous?.ownerId === catalog.owner;
+    let budget = false;
+    if (sameOwner) {
+      const grew = previous.state === 'unavailable' && Array.isArray(previous.urls)
+        && urls.length > previous.urls.length && previous.urls.every(url => urls.includes(url));
+      // Reopen the per-owner budget only when the catalog gains URLs (a
+      // lazy-loaded chunk may complete the picture) or when the cheap named
+      // pair first becomes available. Plain key churn never reopens anything:
+      // cooldown and budget survive it, so unrelated chunk loads cannot bypass
+      // backoff or restart the retry budget and re-pull every bundle source.
+      budget = Boolean(grew) || (hasPair && previous.hasPair === false);
+      if (previous.state !== 'unavailable') return null;
+      if (Date.now() < (previous.nextRetryAt || 0)) return null;
+      if (previous.attempts >= 3 && !budget) return null;
+    }
     const token = ${JSON.stringify(probeId)};
     window.__codexhostNativeRpcDiscoveryV1 = {
-      key, owner, token, state: 'discovering', attempts: sameOwner ? previous.attempts + 1 : 1,
+      key, owner, ownerId: catalog.owner, token, state: 'discovering', urls, hasPair,
+      attempts: budget ? 1 : sameOwner ? previous.attempts + 1 : 1,
     };
     return token;
     })()`);

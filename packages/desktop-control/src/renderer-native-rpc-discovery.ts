@@ -92,26 +92,42 @@ export function nativeRpcBundleKind(source: string): "manager" | "shared" | "com
 export async function resolveNativeRpcBundleUrls(
   urls: readonly string[],
   readSource: (url: string) => Promise<string>,
+  cache?: Map<string, string>,
 ): Promise<{ managerUrl: string; sharedUrl: string } | undefined> {
   const named = namedNativeRpcBundleUrls(urls);
   if (named) return named;
+  const candidates = urls.filter((url) => /^app:\/\/-\/assets\/[^/]+\.js$/.test(url));
   const managers: string[] = [];
   const shared: string[] = [];
-  await Promise.all(
-    urls
-      .filter((url) => /^app:\/\/-\/assets\/[^/]+\.js$/.test(url))
-      .map(async (url) => {
-        let source = "";
-        try {
-          source = await readSource(url);
-        } catch {
-          return;
-        }
-        const kind = nativeRpcBundleKind(source);
-        if (kind === "manager" || kind === "combined") managers.push(url);
-        if (kind === "shared" || kind === "combined") shared.push(url);
-      }),
-  );
+  const cachedSource = async (url: string): Promise<string> => {
+    const hit = cache?.get(url);
+    if (hit !== undefined) return hit;
+    const source = await readSource(url);
+    if (cache) {
+      const limit = 32 * 1024 * 1024;
+      let total = 0;
+      for (const text of cache.values()) total += text.length;
+      if (total + source.length <= limit) cache.set(url, source);
+    }
+    return source;
+  };
+  let index = 0;
+  const classify = async (): Promise<void> => {
+    for (;;) {
+      const url = candidates[index++];
+      if (url === undefined) return;
+      let source = "";
+      try {
+        source = await cachedSource(url);
+      } catch {
+        continue;
+      }
+      const kind = nativeRpcBundleKind(source);
+      if (kind === "manager" || kind === "combined") managers.push(url);
+      if (kind === "shared" || kind === "combined") shared.push(url);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, classify));
   const managerUrl = managers[0],
     sharedUrl = shared[0];
   if (managers.length !== 1 || shared.length !== 1 || !managerUrl || !sharedUrl) return undefined;
@@ -194,7 +210,11 @@ export async function withNativeRpcComponents(
       const resolveNativeRpcBundleUrls = ${resolveNativeRpcBundleUrls.toString()};
       const resolved = await resolveNativeRpcBundleUrls(
         catalog.urls,
-        (url) => fetch(url).then((response) => response.text()),
+        (url) => fetch(url).then((response) => {
+          if (!response.ok) throw Error('bundle source fetch failed with ' + response.status);
+          return response.text();
+        }),
+        (globalThis.__codexhostNativeRpcSourceCacheV1 ??= new Map()),
       );
       return resolved
         ? { document, managerUrl: resolved.managerUrl, sharedUrl: resolved.sharedUrl }

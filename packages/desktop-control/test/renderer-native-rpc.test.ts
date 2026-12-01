@@ -167,9 +167,61 @@ describe("native RPC bundle URL resolution", () => {
       resolveNativeRpcBundleUrls([HASH_MANAGER_URL, HASH_SHARED_URL], readSource),
     ).resolves.toBeUndefined();
   });
+
+  it("caches fetched sources so retries do not refetch unchanged chunks", async () => {
+    const readSource = vi.fn(async (url: string) =>
+      url === HASH_MANAGER_URL ? MANAGER_SOURCE : SHARED_SOURCE,
+    );
+    const cache = new Map<string, string>();
+    await expect(
+      resolveNativeRpcBundleUrls([HASH_MANAGER_URL, HASH_SHARED_URL], readSource, cache),
+    ).resolves.toEqual({ managerUrl: HASH_MANAGER_URL, sharedUrl: HASH_SHARED_URL });
+    expect(readSource).toHaveBeenCalledTimes(2);
+    await expect(
+      resolveNativeRpcBundleUrls([HASH_MANAGER_URL, HASH_SHARED_URL], readSource, cache),
+    ).resolves.toEqual({ managerUrl: HASH_MANAGER_URL, sharedUrl: HASH_SHARED_URL });
+    expect(readSource).toHaveBeenCalledTimes(2);
+  });
+
+  it("caps concurrent source reads at four", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const readSource = vi.fn(async (url: string) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      inFlight -= 1;
+      return url === HASH_MANAGER_URL
+        ? MANAGER_SOURCE
+        : url === HASH_SHARED_URL
+          ? SHARED_SOURCE
+          : "";
+    });
+    const urls = [
+      "app://-/assets/1.aaaaaa.js",
+      "app://-/assets/2.aaaaaa.js",
+      "app://-/assets/3.aaaaaa.js",
+      "app://-/assets/4.aaaaaa.js",
+      "app://-/assets/5.aaaaaa.js",
+      "app://-/assets/6.aaaaaa.js",
+      HASH_MANAGER_URL,
+      HASH_SHARED_URL,
+    ];
+    await expect(resolveNativeRpcBundleUrls(urls, readSource)).resolves.toEqual({
+      managerUrl: HASH_MANAGER_URL,
+      sharedUrl: HASH_SHARED_URL,
+    });
+    expect(readSource).toHaveBeenCalledTimes(urls.length);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+  });
 });
 
-function discoveryPage(urls: string[], sources: Record<string, string>) {
+function discoveryPage(
+  urls: string[],
+  sources: Record<string, string>,
+  failedUrls: readonly string[] = [],
+) {
   const href = "app://-/";
   const page = {
     document: { nodeType: 9 },
@@ -197,6 +249,8 @@ function discoveryPage(urls: string[], sources: Record<string, string>) {
         location: page.location,
         document: page.document,
         fetch: async (url: string) => ({
+          ok: !failedUrls.includes(url),
+          status: failedUrls.includes(url) ? 404 : 200,
           text: async () => {
             if (url in sources) return sources[url];
             throw new Error(`missing source for ${url}`);
@@ -260,6 +314,18 @@ describe("native RPC contract discovery of official bundles", () => {
     await expect(withNativeRpcComponents({ command: f.command }, install)).resolves.toBe(false);
     expect(install).not.toHaveBeenCalled();
     expect(f.imported).toEqual([NAMED_MANAGER_URL]);
+  });
+
+  it("skips bundle sources whose fetch fails the response status check", async () => {
+    const f = discoveryPage(
+      [HASH_MANAGER_URL, HASH_SHARED_URL],
+      { [HASH_MANAGER_URL]: MANAGER_SOURCE, [HASH_SHARED_URL]: SHARED_SOURCE },
+      [HASH_SHARED_URL],
+    );
+    const install = vi.fn();
+    await expect(withNativeRpcComponents({ command: f.command }, install)).resolves.toBe(false);
+    expect(install).not.toHaveBeenCalled();
+    expect(f.imported).toEqual([]);
   });
 });
 

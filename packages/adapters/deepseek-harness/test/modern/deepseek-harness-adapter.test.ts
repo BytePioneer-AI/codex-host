@@ -714,6 +714,157 @@ describe("DSH V4 session operations", () => {
     await adapter.close();
   });
 
+  it.each(["close", "binding", "permission"] as const)(
+    "retries the failed %s revocation before closing the Adapter",
+    async (stage) => {
+      const { adapter, connection } = setup(["retry-revocation"], { version: "0.2.2-rc.5" });
+      const cwd = path.resolve("fixture-retry-revocation");
+      const sessionId = "session-retry-revocation";
+      const environment = {
+        CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1234",
+        CODEXHOST_RUNTIME_TOKEN: "cht_fixture",
+        CODEXHOST_THREAD_ID: "retired-thread",
+        CODEXHOST_CLI_PATH: "/fixture/codexhost",
+      };
+      const bindings = new Map<string, NodeJS.ProcessEnv>();
+      const revocationError = new ModernRemoteConnectionError("unavailable", "Revocation failed");
+      let failBinding = false;
+      let failRevocation = false;
+      connection.setSessionEnvironment.mockImplementation(async (id, selected) => {
+        if (selected) {
+          bindings.set(id, selected);
+          if (failBinding) {
+            failBinding = false;
+            throw new ModernRemoteConnectionError("unavailable", "Binding response lost");
+          }
+        } else {
+          if (failRevocation) {
+            failRevocation = false;
+            throw revocationError;
+          }
+          bindings.delete(id);
+        }
+      });
+      connection.journalSnapshots.set(
+        sessionId,
+        exactJournalSnapshot({ sessionId, cwd, events: [] }),
+      );
+      try {
+        const created = await adapter.open({ kind: "create", cwd, environment });
+        if (!created.ok || !created.value.initialState.nativeRef) {
+          throw new Error("Missing Native Session reference");
+        }
+        if (stage === "close") {
+          failRevocation = true;
+          await expect(created.value.close()).rejects.toBe(revocationError);
+        } else {
+          await created.value.close();
+          failBinding = stage === "binding";
+          failRevocation = true;
+          await expect(
+            adapter.open({
+              kind: "resume",
+              cwd,
+              nativeRef: created.value.initialState.nativeRef,
+              environment,
+              ...(stage === "permission" ? { permissionModeId: "missing" } : {}),
+            }),
+          ).resolves.toMatchObject({ ok: false });
+        }
+        expect(bindings.get(sessionId)).toEqual(environment);
+        await adapter.close();
+        expect(bindings.has(sessionId)).toBe(false);
+      } finally {
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
+  it("confirms a failed revocation before binding a new Thread to the same Session", async () => {
+    const { adapter, connection } = setup(["rebind"], { version: "0.2.2-rc.5" });
+    const cwd = path.resolve("fixture-rebind");
+    const sessionId = "session-rebind";
+    const bindings = new Map<string, NodeJS.ProcessEnv>();
+    let blockRevocation = false;
+    connection.setSessionEnvironment.mockImplementation(async (id, environment) => {
+      if (environment) {
+        bindings.set(id, environment);
+      } else if (blockRevocation) {
+        throw new ModernRemoteConnectionError("unavailable", "Revocation unavailable");
+      } else {
+        bindings.delete(id);
+      }
+    });
+    connection.journalSnapshots.set(
+      sessionId,
+      exactJournalSnapshot({ sessionId, cwd, events: [] }),
+    );
+    const oldEnvironment = { CODEXHOST_THREAD_ID: "retired-thread" };
+    const newEnvironment = { CODEXHOST_THREAD_ID: "new-thread" };
+    try {
+      const created = await adapter.open({ kind: "create", cwd, environment: oldEnvironment });
+      if (!created.ok || !created.value.initialState.nativeRef) {
+        throw new Error("Missing Native Session reference");
+      }
+      const nativeRef = created.value.initialState.nativeRef;
+      blockRevocation = true;
+      await expect(created.value.close()).rejects.toThrow("Revocation unavailable");
+      await expect(
+        adapter.open({ kind: "resume", cwd, nativeRef, environment: newEnvironment }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "unavailable" } });
+      expect(bindings.get(sessionId)).toEqual(oldEnvironment);
+      blockRevocation = false;
+      const resumed = await adapter.open({
+        kind: "resume",
+        cwd,
+        nativeRef,
+        environment: newEnvironment,
+      });
+      expect(resumed).toMatchObject({ ok: true });
+      expect(bindings.get(sessionId)).toEqual(newEnvironment);
+      await adapter.close();
+      expect(bindings.has(sessionId)).toBe(false);
+    } finally {
+      blockRevocation = false;
+      await adapter.close().catch(() => undefined);
+    }
+  });
+
+  it.each(["normal", "fault"] as const)(
+    "stops the connection when pending revocation still fails during %s close",
+    async (mode) => {
+      const { adapter, connection } = setup(["retry-error"], { version: "0.2.2-rc.5" });
+      const cwd = path.resolve("fixture-retry-error");
+      connection.journalSnapshots.set(
+        "session-retry-error",
+        exactJournalSnapshot({ sessionId: "session-retry-error", cwd, events: [] }),
+      );
+      try {
+        const created = await adapter.open({ kind: "create", cwd });
+        if (!created.ok) {
+          throw new Error(created.error.message);
+        }
+        const revocationError = new ModernRemoteConnectionError(
+          "unavailable",
+          "Revocation unavailable",
+        );
+        connection.setSessionEnvironment.mockRejectedValue(revocationError);
+        await expect(created.value.close()).rejects.toBe(revocationError);
+        const connectionError = new Error("Managed process stop failed");
+        connection.closeError = connectionError;
+        if (mode === "fault") {
+          connection.fault(new ModernRemoteConnectionError("unavailable", "stream closed"));
+        }
+        const failure: unknown = await adapter.close().catch((error: unknown) => error);
+        expect(connection.timeline).toContain("connection.close");
+        expect(failure).toBeInstanceOf(AggregateError);
+        expect((failure as AggregateError).errors).toEqual([revocationError, connectionError]);
+      } finally {
+        await adapter.close().catch(() => undefined);
+      }
+    },
+  );
+
   it.each(["binding", "permission"] as const)(
     "reports failed-open revocation failure alongside the %s error",
     async (stage) => {

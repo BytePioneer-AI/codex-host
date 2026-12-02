@@ -79,6 +79,9 @@ export const en = {
 
   remoteAccess: "Remote access",
   "android.switchHost": "Switch computer",
+  "codexDesktop.title": "Official Codex Desktop",
+  "codexDesktop.description":
+    "Launch or bring forward the installed official Codex Desktop with shared background services. This window keeps its page.",
   "codexDesktop.open": "Open official Codex Desktop",
   "codexDesktop.opening": "Opening Codex Desktop…",
   "codexDesktop.failed": "Codex Desktop could not be opened. {detail}",
@@ -1077,6 +1080,9 @@ export const zh: Record<ImportLocaleKey, string> = {
 
   remoteAccess: "远程访问",
   "android.switchHost": "切换电脑",
+  "codexDesktop.title": "官方 Codex Desktop",
+  "codexDesktop.description":
+    "启动或唤回本机已安装的官方 Codex Desktop，与当前窗口共用后台服务，当前页面保持不变。",
   "codexDesktop.open": "打开官方 Codex Desktop",
   "codexDesktop.opening": "正在打开官方 Codex Desktop…",
   "codexDesktop.failed": "官方 Codex Desktop 打开失败。{detail}",

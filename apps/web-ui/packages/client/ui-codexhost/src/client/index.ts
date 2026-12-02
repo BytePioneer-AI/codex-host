@@ -19,7 +19,7 @@ import { registerHarnessDiscovery } from "./harness-discovery.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
 import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
-import { RolesIcon } from "./roles/RolesIcon.tsx";
+import { RolesAction, type RolesActionFace } from "./roles/RolesIcon.tsx";
 import { RolesPage, type RolesPageFace } from "./roles/RolesPage.tsx";
 import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "./roles/locales.ts";
@@ -180,7 +180,6 @@ export function apply(ctx: ClientContext): void {
     "ui-codexhost: roles dictionaries",
   );
   const t = ctx.locale.bind(NS);
-  const tRoles = ctx.locale.bind(ROLES_NS);
   registerVideoPreview(ctx);
   ctx.slots.inject("sidebar.right.tab.document.actions", () =>
     ctx.slots.register(
@@ -442,16 +441,18 @@ export function apply(ctx: ClientContext): void {
         RolesPage,
       ),
     );
-    scope.slots.inject("sidebar.panellist", () =>
+    scope.slots.inject("sidebar.primary.action", () =>
       scope.slots.register(
         {
-          name: "sidebar.panellist",
+          name: "sidebar.primary.action",
           id: ROLES_PANEL_ID,
-          order: 5,
-          label: () => tRoles("panel"),
+          order: 30,
           locale: ROLES_NS,
+          inject: (): RolesActionFace => ({
+            openRoles: () => ctx.layout.selectPanel(ROLES_PANEL_ID),
+          }),
         },
-        RolesIcon,
+        RolesAction,
       ),
     );
   });

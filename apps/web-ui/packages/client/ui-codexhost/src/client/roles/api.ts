@@ -1,5 +1,5 @@
-/** Browser helpers for Custom Agent Role avatar uploads and slug previews. */
-import { roleSlugSchema, type RoleAvatar } from "@codexhost/shared-contracts";
+/** Browser helpers for Custom Agent Role avatar uploads. */
+import type { RoleAvatar } from "@codexhost/shared-contracts";
 
 export const ROLE_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
 export const ROLE_AVATAR_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
@@ -57,25 +57,4 @@ export async function uploadRoleAvatar(file: File): Promise<RoleAvatarUploadResu
         ? body.url
         : `/role-avatars/custom/${encodeURIComponent(body.avatar.slice("custom:".length))}`,
   };
-}
-
-/**
- * Derive a valid lowercase Role slug preview from any display name, falling back cleanly
- * for non-ASCII names (e.g. Chinese-only names) so `roleSlugSchema` always validates.
- * @param name - Role display name.
- * @param fallbackSuffix - Stable random suffix used when the name has no ASCII alphanumerics.
- * @returns A schema-valid lowercase slug.
- */
-export function deriveRoleSlugPreview(name: string, fallbackSuffix: string): string {
-  const base = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "-")
-    .replace(/^-|-$/gu, "")
-    .slice(0, 64);
-  if (base.length > 0 && roleSlugSchema.safeParse(base).success) return base;
-  const suffix = fallbackSuffix
-    .toLowerCase()
-    .replace(/[^a-z0-9]/gu, "")
-    .slice(0, 8);
-  return `role-${suffix || "custom"}`;
 }

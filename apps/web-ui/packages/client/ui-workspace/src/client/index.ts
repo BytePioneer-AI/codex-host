@@ -44,6 +44,7 @@ import {
   type ArchiveChildrenRequest,
   type ArchiveSessionInjected,
   type CopySessionLinkInjected,
+  type CopyWorkingDirectoryInjected,
   type DeleteSessionDialogInjected,
   type DeleteSessionInjected,
   type DeleteSessionRequest,
@@ -97,6 +98,7 @@ import {
   MarkSessionUnreadMenuItem,
 } from "./session-actions/MarkSessionUnread.tsx";
 import { CopySessionLinkMenuItem } from "./session-actions/CopySessionLink.tsx";
+import { CopyWorkingDirectoryMenuItem } from "./session-actions/CopyWorkingDirectory.tsx";
 import {
   threadReferenceOf,
   threadReferenceUri,
@@ -524,6 +526,15 @@ export function apply(ctx: Context): void {
         });
     },
   });
+  const copyWorkingDirectory = (cwd: string): void => {
+    if (cwd.trim() === "") return;
+    void writeClipboard(cwd).then((copied) => {
+      notify({ kind: copied ? "workingDirectoryCopied" : "workingDirectoryCopyFailed" });
+    });
+  };
+  const copyWorkingDirectoryInjected = (): CopyWorkingDirectoryInjected => ({
+    copyWorkingDirectory,
+  });
   const copySessionLinkInjected = (): CopySessionLinkInjected => ({
     copySessionLink: (sessionId) => {
       const session = sessions.list.getSnapshot().byId[sessionId];
@@ -557,6 +568,7 @@ export function apply(ctx: Context): void {
       uiWorkspace.startSession(workspaceId);
     },
     open: openSession,
+    copyWorkingDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);
     },
@@ -753,6 +765,16 @@ export function apply(ctx: Context): void {
         inject: copySessionLinkInjected,
       },
       CopySessionLinkMenuItem,
+    );
+    yield ctx.slots.register(
+      {
+        name: "sidebar.workspaces.session.menu.item",
+        id: "copy-working-directory",
+        order: 360,
+        locale: NS,
+        inject: copyWorkingDirectoryInjected,
+      },
+      CopyWorkingDirectoryMenuItem,
     );
     yield ctx.slots.register(
       {

@@ -107,7 +107,9 @@ export function RowActionToast({
     <Toast
       key={`toast-${String(toast.seq)}`}
       text={plainNoticeText(toast, t)}
-      icon={<IconWarningOutlineRegular />}
+      {...(toast.kind === "workingDirectoryCopied"
+        ? { tone: "success" as const }
+        : { icon: <IconWarningOutlineRegular /> })}
       onDone={dismissToast}
     />
   );
@@ -140,6 +142,10 @@ function plainNoticeText(
       return t("toast.sessionLinkCopied");
     case "sessionLinkCopyFailed":
       return t("toast.sessionLinkCopyFailed");
+    case "workingDirectoryCopied":
+      return t("toast.workingDirectoryCopied");
+    case "workingDirectoryCopyFailed":
+      return t("toast.workingDirectoryCopyFailed");
     case "sectionSyncPending":
       return t("toast.sectionSyncPending");
     case "sectionMoveUnknown":

@@ -17,6 +17,7 @@ import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   HoverCard,
   IconArchiveOutlineRegular,
+  IconCopyOutlineRegular,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconFolderCloseRegular,
@@ -205,6 +206,7 @@ export function ProjectRowItem({
   foldedActivity,
   onToggle,
   onCreate,
+  copyWorkingDirectory,
   pin,
   actions: suppliedActions,
   drag: suppliedDrag,
@@ -219,6 +221,7 @@ export function ProjectRowItem({
   newShortcut?: ShortcutCatalogEntry | undefined;
   onToggle: () => void;
   onCreate: () => void;
+  copyWorkingDirectory: (cwd: string) => void;
   pin?: { pinned: boolean; toggle: () => void } | undefined;
   /** Local Workspace actions; absent for the ungrouped bucket and remote Workspaces. */
   actions?:
@@ -268,6 +271,15 @@ export function ProjectRowItem({
   const PinIcon = pin?.pinned ? IconPinFillRegular : IconPinOutlineRegular;
   const workspaceMenuItems = [
     ...(pin ? [{ id: "pin", label: pinLabel, icon: <PinIcon /> }] : []),
+    ...(row.cwd !== undefined && row.cwd.trim() !== ""
+      ? [
+          {
+            id: "copy-working-directory",
+            label: t("menu.copyWorkingDirectory"),
+            icon: <IconCopyOutlineRegular />,
+          },
+        ]
+      : []),
     ...(actions
       ? [
           { id: "rename", label: t("rename"), icon: <IconEditOutlineRegular /> },
@@ -381,6 +393,8 @@ export function ProjectRowItem({
             onSelect={(id) => {
               setMenuOpen(false);
               if (id === "pin") pin?.toggle();
+              if (id === "copy-working-directory" && row.cwd !== undefined)
+                copyWorkingDirectory(row.cwd);
               if (id === "rename") actions?.rename();
               if (id === "defaultHarness") actions?.defaultHarness?.(menuTriggerRef.current);
               if (id === "move") actions?.moveToSection?.();

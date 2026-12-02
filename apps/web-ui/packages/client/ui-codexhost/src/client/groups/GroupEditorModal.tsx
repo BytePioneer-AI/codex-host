@@ -89,7 +89,7 @@ export interface GroupEditorModalProps {
 
 function defaultLocalCwd(workspaces: WorkspaceSnapshot, sessions: SessionListState): string {
   const localWorkspaces = workspaces.items.filter(
-    (item) => !item.remote && !String(item.workspaceId).startsWith("web-remote:") && item.cwd,
+    (item) => !item.remote && !String(item.workspaceId).startsWith("web-remote:") && item.path,
   );
   const activeSessionId = Object.values(sessions.byId).find(
     (item) => (item.retainedBy.mainView ?? 0) > 0,
@@ -98,7 +98,7 @@ function defaultLocalCwd(workspaces: WorkspaceSnapshot, sessions: SessionListSta
     activeSessionId === undefined
       ? undefined
       : localWorkspaces.find((item) => item.sessionIds.includes(activeSessionId));
-  return activeWorkspace?.cwd ?? localWorkspaces[0]?.cwd ?? "";
+  return activeWorkspace?.path ?? localWorkspaces[0]?.path ?? "";
 }
 
 function harnessDisplayName(catalog: ModelCatalog | null, harnessId: string): string {
@@ -159,7 +159,7 @@ export function GroupEditorModal({
   const localWorkspaces = useMemo(
     () =>
       workspacesSnapshot.items.filter(
-        (item) => !item.remote && !String(item.workspaceId).startsWith("web-remote:") && item.cwd,
+        (item) => !item.remote && !String(item.workspaceId).startsWith("web-remote:") && item.path,
       ),
     [workspacesSnapshot.items],
   );
@@ -232,7 +232,7 @@ export function GroupEditorModal({
   const existingThreads = useMemo(() => {
     const workspaceNameBySession = new Map<string, string>();
     for (const ws of localWorkspaces) {
-      const label = ws.title || workspaceTitleOf(ws.cwd ?? "") || ws.cwd || "";
+      const label = ws.title || workspaceTitleOf(ws.path ?? "") || ws.path || "";
       for (const sid of ws.sessionIds) workspaceNameBySession.set(sid, label);
     }
     const archived = new Set(workspacesSnapshot.archivedSessionIds);
@@ -520,7 +520,7 @@ export function GroupEditorModal({
                         disabled={submitting}
                       >
                         {localWorkspaces.map((ws) => {
-                          const cwd = ws.cwd ?? "";
+                          const cwd = ws.path ?? "";
                           const label = ws.title || workspaceTitleOf(cwd) || cwd;
                           return (
                             <option key={ws.workspaceId} value={cwd}>

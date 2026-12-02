@@ -100,7 +100,11 @@ export async function readOfficialGroupFinal(request: Request, threadId: string,
       return object(exact) && Array.isArray(exact.items) ? groupFinalText(exact.items) : undefined;
     }
     const page = result(reply);
-    if (Array.isArray(page.data)) items.push(...page.data);
+    if (Array.isArray(page.data)) {
+      for (const entry of page.data) {
+        items.push(object(entry) && object(entry.item) ? entry.item : entry);
+      }
+    }
     cursor = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
     if (cursor && cursors.has(cursor)) throw new Error("Native Codex repeated a Turn Item cursor");
     if (cursor) cursors.add(cursor);

@@ -562,6 +562,8 @@ export function SearchResultItem({
       role="treeitem"
       aria-selected={selected}
       aria-description={result.archived ? t("toast.archivedNotOpenable") : undefined}
+      data-row-key={`search:${result.id}`}
+      tabIndex={-1}
       onClick={() => {
         onOpen(result.id);
       }}

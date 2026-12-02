@@ -814,7 +814,16 @@ export function SessionNodeItem({
         // stopPropagation would block the row's onClick from cancelling the
         // fallback timer.
         if (!e.isPrimary || e.button !== 0) return;
-        if (rowInteractiveTarget(e.target, rowRef.current)) return;
+        if (rowInteractiveTarget(e.target, rowRef.current)) {
+          // A primary release on an in-row control is handled by the control's
+          // own onClick, so no row fallback is scheduled. But a press released
+          // on a control (body down → control up) never leaves the row, so
+          // onPointerLeave won't fire and `clicked()` doesn't clear it — drop
+          // the pending pairing here or the next inverted click on this row is
+          // swallowed. The normal body down→up→click path is unaffected.
+          clickGuard.current.abandonPress();
+          return;
+        }
         if (!clickGuard.current.orphanUp(e.pointerId)) return;
         window.clearTimeout(fallbackTimer.current);
         fallbackTimer.current = window.setTimeout(() => {

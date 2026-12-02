@@ -108,3 +108,16 @@ it("abandonPress drops the pending down without touching an orphan fallback", ()
   guard.down(1);
   assert.equal(guard.needsFallback(), true);
 });
+
+it("a body down released on an in-row control does not swallow the next inverted click", () => {
+  const guard = new InvertedClickGuard();
+  // Press on the row body, release on an in-row control: Rows.tsx skips the
+  // control's pointerup but clears the pending pairing (abandonPress) —
+  // onPointerLeave does not fire and clicked() never clears it.
+  guard.down(1);
+  guard.abandonPress(); // control-release skip path
+  // The next inverted click on the same pointer must still be detected.
+  assert.equal(guard.orphanUp(1), true);
+  guard.down(1); // late down confirms the inverted order
+  assert.equal(guard.takeFallback(), true);
+});

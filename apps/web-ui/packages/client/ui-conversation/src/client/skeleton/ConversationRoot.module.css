@@ -129,6 +129,10 @@
   min-width: 0;
 }
 
+.crumbRoleAvatar {
+  margin-left: 2px;
+}
+
 .crumbSep {
   /* figma: "/" separators are 14px caption gray (75:7903), one tint lighter than crumb text. */
   color: var(--dsw-alias-label-caption);

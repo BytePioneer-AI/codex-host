@@ -94,15 +94,15 @@ function withHttpDefaults(route: string, body: Record<string, unknown>): Record<
           "harness and harnessId must name the same Harness",
         );
       const harnessId = rest.harnessId === undefined ? harness : rest.harnessId;
-      if (harnessId === undefined)
-        throw new DelegationControlError("INVALID_ARGUMENT", "harnessId is required");
+      if (harnessId === undefined && rest.roleSlug === undefined)
+        throw new DelegationControlError("INVALID_ARGUMENT", "harnessId or roleSlug is required");
       // A worktree is created before the Runtime resolves the Harness, so a malformed id must not get that far.
-      if (typeof harnessId !== "string" || harnessId === "")
+      if (harnessId !== undefined && (typeof harnessId !== "string" || harnessId === ""))
         throw new DelegationControlError(
           "INVALID_ARGUMENT",
           "harnessId must be a non-empty string",
         );
-      return { ...rest, harnessId };
+      return { ...rest, ...(harnessId === undefined ? {} : { harnessId }) };
     }
     case "/v1/thread/read":
       return { view: "result", ...body };

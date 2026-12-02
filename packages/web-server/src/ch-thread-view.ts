@@ -6,6 +6,7 @@ import {
   type THREAD_STEER_STRICT_TARGET_FIELD,
   type ClientFileOperation,
   type ClientThreadImportSource,
+  type ThreadRoleSnapshot,
   type ClientThreadSnapshot,
   type WebFileDiff,
   type WebToolOutputReference,
@@ -72,6 +73,8 @@ export interface ChThread {
   canAcceptDirectInput?: boolean;
   [THREAD_STEER_STRICT_TARGET_FIELD]?: boolean;
   codexhostImportSource?: ClientThreadImportSource | undefined;
+  /** Role identity copied when the Thread started; the Role itself may later change or vanish. */
+  roleSnapshot?: ThreadRoleSnapshot | undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

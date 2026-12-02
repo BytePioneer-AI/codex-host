@@ -53,6 +53,8 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
+import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
+import type { RoleStore } from "./role-store.js";
 import { handleCredentialImports } from "./credential-imports.js";
 import type { HostExtensionManager } from "./host-extension-manager.js";
 import { handleHostExtensionRequest } from "./host-extension-requests.js";
@@ -101,6 +103,7 @@ export interface DesktopControlRequestHost {
   ): Promise<HarnessAccountInspectResult>;
   readonly releaseAnnouncement: HostReleaseAnnouncement | undefined;
   readonly productTelemetry: HostProductTelemetry | undefined;
+  roles: RoleStore;
   handleUpdateRequest(request: JsonRpcRequest): Promise<void>;
   handleConsoleOpen(request: JsonRpcRequest): Promise<void>;
   handleWebOpen(request: JsonRpcRequest): Promise<void>;
@@ -125,6 +128,12 @@ export class DesktopControlRequests {
 
   /** Returns false when `request` is not a control request, leaving it to Thread routing. */
   async handle(request: JsonRpcRequest): Promise<boolean> {
+    if (isRoleMethod(request.method)) {
+      this.#host.dispatchReply(request, async () => {
+        await this.#host.writeJson(await handleRoleRequest(request, this.#host.roles));
+      });
+      return true;
+    }
     const method = request.method;
     if (isHostExtensionManagementMethod(method)) {
       this.#host.dispatchReply(request, async () => {

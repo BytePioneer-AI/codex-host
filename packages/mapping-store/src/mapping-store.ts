@@ -1,6 +1,8 @@
 import {
   usageMeasurementsSchema,
   mergeUsageOutputTimings,
+  threadRoleSnapshotSchema,
+  type ThreadRoleSnapshot,
   type UsageMeasurementsSnapshot,
 } from "@codexhost/shared-contracts";
 import { randomUUID } from "node:crypto";
@@ -109,6 +111,7 @@ export interface MappingStoreOptions {
   instanceId?: string;
   now?: () => Date;
   beforeReplace?: (record: StoredThreadRecordV1) => Promise<void> | void;
+  diagnose?: (message: string) => void;
 }
 
 const MAX_CACHED_TURN_MAPPING_THREADS = 128;
@@ -327,6 +330,7 @@ export class MappingStore {
   readonly #handoffsDirectory: string;
   readonly #beforeReplace: MappingStoreOptions["beforeReplace"];
   readonly #directory: string;
+  readonly #diagnose: ((message: string) => void) | undefined;
   readonly #instanceId: string;
   readonly #lockPath: string;
   readonly #metadataDirectory: string;
@@ -365,6 +369,7 @@ export class MappingStore {
     this.#instanceId = options.instanceId ?? randomUUID();
     this.#now = options.now ?? (() => new Date());
     this.#beforeReplace = options.beforeReplace;
+    this.#diagnose = options.diagnose;
   }
 
   async initialize(): Promise<void> {
@@ -758,6 +763,8 @@ export class MappingStore {
           ? { inheritedTurnCount: input.inheritedTurnCount }
           : {}),
         ...(input.subagent ? { subagent: input.subagent } : {}),
+        ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
+        ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
         turnMappings: [],
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -1285,6 +1292,75 @@ export class MappingStore {
       result = this.#sectionPlacements.map((placement) => cloneRecord(placement));
     });
     return result;
+  }
+
+  // Official Codex owns its Thread records, so only their Role identity lives here.
+  #officialRoleSnapshotPath(threadId: string): string {
+    return path.join(
+      this.#directory,
+      "official-role-snapshots",
+      `${encodeURIComponent(threadId)}.json`,
+    );
+  }
+
+  async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
+    this.#requireInitialized();
+    const file = this.#officialRoleSnapshotPath(threadId);
+    const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (text === null) return null;
+    try {
+      return threadRoleSnapshotSchema.parse(JSON.parse(text));
+    } catch (error) {
+      this.#diagnose?.(`${file}: ${String(error)}`);
+      return null;
+    }
+  }
+
+  async saveOfficialRoleSnapshot(threadId: string, snapshot: ThreadRoleSnapshot): Promise<void> {
+    this.#requireInitialized();
+    const file = this.#officialRoleSnapshotPath(threadId);
+    await mkdir(path.dirname(file), { recursive: true });
+    // Publish exclusively, with no replace path for an existing snapshot.
+    await createLockFile(file, `${JSON.stringify(threadRoleSnapshotSchema.parse(snapshot))}\n`);
+  }
+
+  async removeOfficialRoleSnapshot(threadId: string): Promise<void> {
+    this.#requireInitialized();
+    await rm(this.#officialRoleSnapshotPath(threadId), { force: true });
+  }
+
+  async listOfficialRoleSnapshots(): Promise<Map<string, ThreadRoleSnapshot>> {
+    this.#requireInitialized();
+    const directory = path.join(this.#directory, "official-role-snapshots");
+    const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [] as string[];
+      throw error;
+    });
+    const snapshots = new Map<string, ThreadRoleSnapshot>();
+    await Promise.all(
+      entries
+        .filter((entry) => entry.endsWith(".json"))
+        .map(async (entry) => {
+          let threadId: string;
+          try {
+            threadId = decodeURIComponent(entry.slice(0, -".json".length));
+          } catch {
+            return;
+          }
+          const file = path.join(directory, entry);
+          const text = await readFile(file, "utf8").catch(() => null);
+          if (text === null) return;
+          try {
+            snapshots.set(threadId, threadRoleSnapshotSchema.parse(JSON.parse(text)));
+          } catch (error) {
+            this.#diagnose?.(`${file}: ${String(error)}`);
+          }
+        }),
+    );
+    return snapshots;
   }
 
   /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */

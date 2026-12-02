@@ -6,13 +6,20 @@ import {
   harnessPermissionModeIdSchema,
 } from "./harness-permission-modes.js";
 import { HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH } from "./harness-route-limit.js";
-import { harnessIdSchema, hostThreadIdSchema, hostTurnIdSchema } from "./ids.js";
+import {
+  HARNESS_THINKING_OPTION_ID_MAX_LENGTH,
+  harnessIdSchema,
+  harnessThinkingOptionIdSchema,
+  hostThreadIdSchema,
+  hostTurnIdSchema,
+} from "./ids.js";
 import { threadHandoffMetadataSchema } from "./thread-handoff.js";
+import { roleModelSchema, threadRoleSnapshotSchema } from "./agent-role.js";
 import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
+export { HARNESS_THINKING_OPTION_ID_MAX_LENGTH, harnessThinkingOptionIdSchema };
 export const HARNESS_MODEL_REF_MAX_LENGTH = 512;
 export const HARNESS_MODEL_LABEL_MAX_LENGTH = 256;
-export const HARNESS_THINKING_OPTION_ID_MAX_LENGTH = 128;
 export const THREAD_OWNERSHIP_LIST_MAX_LENGTH = 100;
 
 const nonBlankTextSchema = z.string().refine((value) => value.trim().length > 0, {
@@ -59,10 +66,38 @@ export function harnessModelRefFromKey(key: string): HarnessModelRef {
   );
 }
 
-export const harnessThinkingOptionIdSchema = nonBlankTextSchema
-  .max(HARNESS_THINKING_OPTION_ID_MAX_LENGTH)
-  .regex(/^[A-Za-z0-9._~-]+$/u, "Thinking option ID must use transport-safe characters")
-  .brand<"HarnessThinkingOptionId">();
+const ROLE_MODEL_TIER_SUFFIX = /~(fast|ultrafast)$/u;
+
+/** Parse a persisted Role model string (`id`, `id~fast`, or `id~ultrafast`) into a Model Ref. */
+export function parseRoleModelRef(model: string): HarnessModelRef {
+  const checked = roleModelSchema.parse(model);
+  const match = ROLE_MODEL_TIER_SUFFIX.exec(checked);
+  if (match && match.index > 0) {
+    return harnessModelRefSchema.parse({
+      id: checked.slice(0, match.index),
+      serviceTier: match[1] === "fast" ? "priority" : "ultrafast",
+    });
+  }
+  return harnessModelRefSchema.parse({ id: checked });
+}
+
+/** Format a Model Ref into the disk-safe Role model string (`id`, `id~fast`, or `id~ultrafast`). */
+export function formatRoleModel(ref: HarnessModelRef): string {
+  const parsed = harnessModelRefSchema.parse(ref);
+  if (parsed.serviceTier === "priority") return `${parsed.id}~fast`;
+  if (parsed.serviceTier === "ultrafast") return `${parsed.id}~ultrafast`;
+  return parsed.id;
+}
+
+/** Convert a persisted Role model string to the UI `ModelSelection` key. */
+export function roleModelToSelectionKey(model: string): string {
+  return harnessModelRefKey(parseRoleModelRef(model));
+}
+
+/** Convert a UI `ModelSelection` key (which may carry `\u001f<tier>`) to the persisted Role model string. */
+export function selectionKeyToRoleModel(key: string): string {
+  return formatRoleModel(harnessModelRefFromKey(key));
+}
 
 export type HarnessThinkingOptionId = z.infer<typeof harnessThinkingOptionIdSchema>;
 
@@ -388,38 +423,38 @@ export const threadInspectionParamsSchema = z
 
 export type ThreadInspectionParams = z.infer<typeof threadInspectionParamsSchema>;
 
-const codexThreadInspectionSchema = z
-  .object({
-    owner: z.literal("codex"),
-    locked: z.boolean(),
-    effectiveModel: harnessModelRefSchema.optional(),
-    resolvedModelLabel: harnessResolvedModelLabelSchema.optional(),
-    effectiveThinkingOptionId: harnessThinkingOptionIdSchema.optional(),
-    effectivePermissionModeId: harnessPermissionModeIdSchema.optional(),
-    history: harnessHistoryCapabilitiesSchema.optional(),
-    supportsThreadReferences: z.literal(true).optional(),
-    handoff: threadHandoffMetadataSchema.optional(),
-  })
-  .strict();
+const codexThreadInspectionSchema = z.object({
+  owner: z.literal("codex"),
+  locked: z.boolean(),
+  effectiveModel: harnessModelRefSchema.optional(),
+  resolvedModelLabel: harnessResolvedModelLabelSchema.optional(),
+  effectiveThinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+  effectivePermissionModeId: harnessPermissionModeIdSchema.optional(),
+  history: harnessHistoryCapabilitiesSchema.optional(),
+  supportsThreadReferences: z.literal(true).optional(),
+  handoff: threadHandoffMetadataSchema.optional(),
+  roleSnapshot: threadRoleSnapshotSchema.optional(),
+  nativeSessionRef: z.never().optional(),
+});
 
-const externalThreadInspectionSchema = z
-  .object({
-    owner: z.literal("external"),
-    harnessId: nonBlankTextSchema.max(256),
-    transportModelId: nonBlankTextSchema.max(HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH),
-    effectiveModel: harnessModelRefSchema.optional(),
-    resolvedModelLabel: harnessResolvedModelLabelSchema.optional(),
-    effectiveThinkingOptionId: harnessThinkingOptionIdSchema.optional(),
-    availableThinkingOptions: harnessThinkingOptionsSchema.optional(),
-    effectivePermissionModeId: harnessPermissionModeIdSchema.optional(),
-    /** Live Session catalog when it, not the Adapter inspection, contains `effectiveModel`. */
-    catalog: harnessModelCatalogSchema.optional(),
-    history: harnessHistoryCapabilitiesSchema,
-    usage: threadUsageSnapshotSchema.optional(),
-    handoff: threadHandoffMetadataSchema.optional(),
-    locked: z.literal(true),
-  })
-  .strict();
+const externalThreadInspectionSchema = z.object({
+  owner: z.literal("external"),
+  harnessId: nonBlankTextSchema.max(256),
+  transportModelId: nonBlankTextSchema.max(HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH),
+  effectiveModel: harnessModelRefSchema.optional(),
+  resolvedModelLabel: harnessResolvedModelLabelSchema.optional(),
+  effectiveThinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+  availableThinkingOptions: harnessThinkingOptionsSchema.optional(),
+  effectivePermissionModeId: harnessPermissionModeIdSchema.optional(),
+  /** Live Session catalog when it, not the Adapter inspection, contains `effectiveModel`. */
+  catalog: harnessModelCatalogSchema.optional(),
+  history: harnessHistoryCapabilitiesSchema,
+  usage: threadUsageSnapshotSchema.optional(),
+  handoff: threadHandoffMetadataSchema.optional(),
+  roleSnapshot: threadRoleSnapshotSchema.optional(),
+  nativeSessionRef: z.never().optional(),
+  locked: z.literal(true),
+});
 
 export const threadInspectionSchema = z.discriminatedUnion("owner", [
   codexThreadInspectionSchema,

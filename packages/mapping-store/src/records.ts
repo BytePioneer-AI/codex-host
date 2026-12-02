@@ -7,6 +7,7 @@ import {
   nativeCheckpointRefSchema,
   nativeSessionRefSchema,
   nativeTurnRefSchema,
+  threadRoleSnapshotSchema,
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
@@ -93,7 +94,9 @@ const storedThreadCoreV1Shape = {
   attachedToThreadId: hostThreadIdSchema.optional().catch(undefined),
   /** Leading Turns an attached Side Chat inherited from its source; they are not listed. */
   inheritedTurnCount: z.number().int().nonnegative().optional().catch(undefined),
-  /** `thread/inject_items` text not yet delivered; the next Turn carries it. */
+  /** Role identity captured at Thread creation, independent of future Role edits. */
+  roleSnapshot: threadRoleSnapshotSchema.optional().catch(undefined),
+  /** Text not yet delivered; the next Turn carries it. */
   pendingInjectedText: z
     .array(z.string())
     .max(MAX_PENDING_INJECTED_TEXTS)
@@ -367,6 +370,8 @@ export interface CreateProvisionalThreadInput {
   historyMode: "legacy" | "paginated";
   projectId?: StoredThreadRecordV1["projectId"];
   projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
+  roleSnapshot?: StoredThreadRecordV1["roleSnapshot"];
+  pendingInjectedText?: StoredThreadRecordV1["pendingInjectedText"];
   forkSource?: { hostThreadId: HostThreadId; hostTurnId: HostTurnId };
   attachedToThreadId?: HostThreadId;
   inheritedTurnCount?: number;

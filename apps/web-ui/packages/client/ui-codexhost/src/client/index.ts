@@ -762,8 +762,8 @@ export function apply(ctx: ClientContext): void {
   });
 
   for (const [name, roleSize] of [
-    ["sidebar.session.row.identity", 20],
-    ["workspace.recent.shortcut.identity", 16],
+    ["sidebar.session.row.identity", 26],
+    ["workspace.recent.shortcut.identity", 22],
   ] as const) {
     ctx.slots.inject(name, () =>
       ctx.slots.register(

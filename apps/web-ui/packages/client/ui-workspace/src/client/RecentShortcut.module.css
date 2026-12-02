@@ -129,9 +129,9 @@
 }
 
 .identity:has([data-role-avatar]) {
-  flex: 0 0 16px;
-  width: 16px;
-  height: 16px;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
 }
 
 .title {

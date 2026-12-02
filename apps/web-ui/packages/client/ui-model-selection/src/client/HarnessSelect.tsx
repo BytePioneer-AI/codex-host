@@ -486,7 +486,7 @@ export function HarnessSelect({
             <RoleAvatar
               avatar={role.avatar}
               accentColor={role.accentColor}
-              size={22}
+              size={24}
               fallback={<HarnessIcon id={role.harnessId} size={16} />}
             />
           </span>
@@ -558,7 +558,7 @@ export function HarnessSelect({
                 <RoleAvatar
                   avatar={shownRole.avatar}
                   accentColor={shownRole.accentColor}
-                  size={22}
+                  size={24}
                   fallback={
                     currentId === undefined ? undefined : (
                       <HarnessIcon id={currentId} hostId={iconHostId} size={16} />

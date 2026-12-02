@@ -537,10 +537,13 @@
 }
 
 .sessionRow:has([data-harness-id]) .title,
-.searchResultHeading:has([data-harness-id]) .searchResultTitle,
+.searchResultHeading:has([data-harness-id]) .searchResultTitle {
+  margin-left: 8px;
+}
+
 .sessionRow:has([data-role-avatar]) .title,
 .searchResultHeading:has([data-role-avatar]) .searchResultTitle {
-  margin-left: 8px;
+  margin-left: 12px;
 }
 
 .sessionRow:has([data-role-badge]) .title {
@@ -563,7 +566,8 @@
 }
 
 .slot:has([data-role-avatar]) .statusOverlay {
-  right: -5px;
+  right: -7px;
+  bottom: -5px;
 }
 
 .visuallyHidden {

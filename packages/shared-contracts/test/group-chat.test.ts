@@ -1,0 +1,217 @@
+import { describe, expect, it } from "vitest";
+import * as contracts from "../src/index.js";
+
+const roomId = "746485d4-46a0-4ec6-b15f-c2fa5dec3030";
+const memberId = "385fb23e-8beb-49eb-b450-23e76ec013c5";
+const createdAt = "2026-01-01T00:00:00.000Z";
+const member = {
+  memberId,
+  threadId: "thread-1",
+  harnessId: "pi",
+  handle: "reviewer",
+  displayName: "Reviewer",
+  status: "active",
+  joinedAtSeq: 0,
+  lastDeliveredSeq: 0,
+  lastRosterVersion: 0,
+  createdAt,
+};
+const room = {
+  roomId,
+  title: "Review",
+  defaultCwd: "/workspace",
+  unmentionedPolicy: "none",
+  allowAgentMentions: true,
+  maxAgentHops: 5,
+  lastSeq: 1,
+  rosterVersion: 1,
+  humanEpoch: 1,
+  relayPaused: false,
+  pinned: false,
+  createdAt,
+  updatedAt: createdAt,
+  members: [member],
+};
+const message = {
+  roomId,
+  seq: 1,
+  messageId: "msg-1",
+  senderType: "user",
+  content: "@reviewer Please review.",
+  mentionedMemberIds: [memberId],
+  hopCount: 0,
+  createdAt,
+};
+const roleInput = { kind: "role", roleSlug: "reviewer", model: "gpt-5.4", worktree: true };
+const harnessInput = { kind: "harness", harnessId: "pi", thinkingOptionId: "high" };
+const existingInput = { kind: "existing", threadId: "thread-1", includeRecentHistory: false };
+
+describe("Group Chat contracts", () => {
+  it("accepts normalized handles only", () => {
+    const schema = contracts.groupMemberHandleSchema;
+    for (const handle of ["a", "0", "agent_2-code", "a".repeat(48)]) {
+      expect(schema.parse(handle)).toBe(handle);
+    }
+    for (const handle of ["", "@agent", "Foo", "-agent", "_agent", "a.b", "a\n", "a".repeat(49)]) {
+      expect(schema.safeParse(handle).success).toBe(false);
+    }
+  });
+
+  it("distinguishes all three member sources and rejects cross-variant and unknown fields", () => {
+    const schema = contracts.groupCreateMemberInputSchema;
+    for (const input of [roleInput, harnessInput, existingInput])
+      expect(schema.parse(input)).toEqual(input);
+    expect(schema.parse({ kind: "existing", threadId: "thread-1" })).toMatchObject({
+      includeRecentHistory: true,
+    });
+    for (const input of [
+      { kind: "preset" },
+      { kind: "role", harnessId: "pi" },
+      { ...roleInput, includeRecentHistory: true },
+      { ...harnessInput, futureOption: true },
+      { ...existingInput, worktree: true },
+    ]) {
+      expect(schema.safeParse(input).success).toBe(false);
+    }
+  });
+
+  it("provides room defaults and lets removed members' handles be reused", () => {
+    const { unmentionedPolicy, allowAgentMentions, maxAgentHops, ...withoutDefaults } = room;
+    expect(contracts.groupRoomSummarySchema.parse(withoutDefaults)).toEqual(room);
+    const duplicate = { ...member, memberId: "e6b27a12-47ef-49cc-8781-dd2d6164b877" };
+    expect(
+      contracts.groupRoomSchema.safeParse({ ...room, members: [member, duplicate] }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupRoomSchema.safeParse({
+        ...room,
+        members: [member, { ...duplicate, status: "removed" }],
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    [
+      "list",
+      contracts.GROUPS_LIST_METHOD,
+      contracts.groupsListParamsSchema,
+      {},
+      contracts.groupsListResultSchema,
+      { rooms: [room] },
+    ],
+    [
+      "get",
+      contracts.GROUPS_GET_METHOD,
+      contracts.groupsGetParamsSchema,
+      { roomId, limit: 20, beforeSeq: 2 },
+      contracts.groupsGetResultSchema,
+      { room: null, messages: [], hasMore: false },
+    ],
+    [
+      "create",
+      contracts.GROUPS_CREATE_METHOD,
+      contracts.groupsCreateParamsSchema,
+      { defaultCwd: "/workspace", members: [roleInput, harnessInput, existingInput] },
+      contracts.groupsCreateResultSchema,
+      { room },
+    ],
+    [
+      "update",
+      contracts.GROUPS_UPDATE_METHOD,
+      contracts.groupsUpdateParamsSchema,
+      { roomId, maxAgentHops: 20, pinned: true, relayPaused: true },
+      contracts.groupsUpdateResultSchema,
+      { room },
+    ],
+    [
+      "delete",
+      contracts.GROUPS_DELETE_METHOD,
+      contracts.groupsDeleteParamsSchema,
+      { roomId },
+      contracts.groupsDeleteResultSchema,
+      { deleted: true },
+    ],
+    [
+      "member/add",
+      contracts.GROUPS_ADD_MEMBER_METHOD,
+      contracts.groupsAddMemberParamsSchema,
+      { roomId, member: existingInput },
+      contracts.groupsAddMemberResultSchema,
+      { room, member },
+    ],
+    [
+      "member/update",
+      contracts.GROUPS_UPDATE_MEMBER_METHOD,
+      contracts.groupsUpdateMemberParamsSchema,
+      { roomId, memberId, status: "muted", note: "" },
+      contracts.groupsUpdateMemberResultSchema,
+      { room, member },
+    ],
+    [
+      "member/remove",
+      contracts.GROUPS_REMOVE_MEMBER_METHOD,
+      contracts.groupsRemoveMemberParamsSchema,
+      { roomId, memberId },
+      contracts.groupsRemoveMemberResultSchema,
+      { room },
+    ],
+    [
+      "message/post",
+      contracts.GROUPS_POST_MESSAGE_METHOD,
+      contracts.groupsPostMessageParamsSchema,
+      { roomId, content: "@reviewer", replyToSeq: 1, targetMemberIds: [memberId] },
+      contracts.groupsPostMessageResultSchema,
+      { room, message, awakenedMemberIds: [memberId] },
+    ],
+    [
+      "messages/read",
+      contracts.GROUPS_READ_MESSAGES_METHOD,
+      contracts.groupsReadMessagesParamsSchema,
+      { roomId, fromSeq: 1, toSeq: 2, limit: 2 },
+      contracts.groupsReadMessagesResultSchema,
+      { roomId, messages: [message], totalSeq: 1 },
+    ],
+  ] as const)(
+    "round-trips %s and registers it in the client channel",
+    (suffix, method, paramsSchema, params, resultSchema, result) => {
+      expect(method).toBe(`codexhost/groups/${suffix}`);
+      expect(contracts.CLIENT_CHANNEL_METHODS).toContain(method);
+      expect(paramsSchema.parse(params)).toEqual(params);
+      expect(paramsSchema.safeParse({ ...params, futureField: true }).success).toBe(false);
+      expect(resultSchema.parse(result)).toEqual(result);
+      expect(resultSchema.safeParse({}).success).toBe(false);
+    },
+  );
+
+  it("rejects invalid IDs, sequences and hop limits", () => {
+    expect(contracts.groupsGetParamsSchema.safeParse({ roomId: "../other" }).success).toBe(false);
+    expect(
+      contracts.groupMemberIdSchema.safeParse("746485d4-46a0-1ec6-b15f-c2fa5dec3030").success,
+    ).toBe(false);
+    expect(contracts.groupMessageSchema.safeParse({ ...message, seq: 0 }).success).toBe(false);
+    expect(contracts.groupsReadMessagesParamsSchema.safeParse({ roomId, limit: 1.5 }).success).toBe(
+      false,
+    );
+    for (const maxAgentHops of [0, 21]) {
+      expect(contracts.groupsUpdateParamsSchema.safeParse({ roomId, maxAgentHops }).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("validates a groups-changed cursor with or without a room ID", () => {
+    const event = { type: "groups-changed", cursor: { epoch: roomId, sequence: 4 } };
+    expect(contracts.GROUPS_CHANGED_EVENT).toBe("codexhost/groups/changed");
+    expect(contracts.clientChannelEventSchema.parse(event)).toEqual(event);
+    expect(contracts.clientChannelEventSchema.parse({ ...event, roomId })).toEqual({
+      ...event,
+      roomId,
+    });
+    expect(
+      contracts.clientChannelEventSchema.safeParse({
+        ...event,
+        cursor: { ...event.cursor, sequence: -1 },
+      }).success,
+    ).toBe(false);
+  });
+});

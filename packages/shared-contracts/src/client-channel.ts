@@ -13,6 +13,18 @@ import {
   ROLES_SAVE_METHOD,
   threadRoleSnapshotSchema,
 } from "./agent-role.js";
+import {
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_METHOD,
+} from "./group-chat.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
 import { THREAD_HANDOFF_METHOD, threadHandoffMetadataSchema } from "./thread-handoff.js";
 import {
@@ -84,6 +96,16 @@ export const CLIENT_CHANNEL_METHODS = [
   ROLES_GET_METHOD,
   ROLES_SAVE_METHOD,
   ROLES_DELETE_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_UPDATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
   "codexhost/voice/status",
   "codexhost/voice/transcribe",
   "codexhost/harness/display-settings/get",
@@ -269,6 +291,11 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("display-settings-changed"), cursor: clientChannelCursorSchema }),
   z.object({ type: z.literal("sections-changed"), cursor: clientChannelCursorSchema }),
+  z.object({
+    type: z.literal("groups-changed"),
+    cursor: clientChannelCursorSchema,
+    roomId: z.string().optional(),
+  }),
   z.object({
     type: z.literal("preferences-changed"),
     cursor: clientChannelCursorSchema,

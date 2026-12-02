@@ -528,6 +528,19 @@ describe("AppServerHost native idle release wiring", () => {
     await a.followThread("native-e2e", tab.signal);
     await fixture.host.clientSnapshot("native-e2e");
     await b.followThread("native-e2e", new AbortController().signal);
+    const response = await fetch(
+      `http://127.0.0.1:${server.descriptor.port}/v1/follow?threadId=native-e2e`,
+      {
+        headers: { authorization: `Bearer ${server.descriptor.token}` },
+        signal: AbortSignal.timeout(2_000),
+      },
+    );
+    expect(response.status).toBe(200);
+    const reader = response.body?.getReader();
+    await vi.advanceTimersByTimeAsync(15_000);
+    const heartbeat = await reader?.read();
+    expect(new TextDecoder().decode(heartbeat?.value)).toBe("\n");
+    await reader?.cancel();
     await vi.advanceTimersByTimeAsync(5 * MINUTE);
     expect(methods).not.toContain("thread/unsubscribe");
     tab.abort();

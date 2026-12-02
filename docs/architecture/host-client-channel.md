@@ -96,7 +96,7 @@ client channel 透传既有的 `thread/revert {threadId, beforeTurnId}`。它与
 
 通知是 `application/x-ndjson`，空行是心跳，不是事件。慢消费者超过有界写缓冲时断开，不能阻塞 GUI。Node 通道断线重新发现描述文件；网关在底层 Host 离线时结束 App 的通知流，App 可携带游标重新连接。Node 的在途请求随所属事件连接中止，写入结果可能已经生效，因此重连时不会自动重发。
 
-共享 Host 在私有描述文件中声明 `capabilities.nativeThreadFollow=1`。Web 网关为 `session/follow` 的每个被关注原生 Codex Thread 共享一条认证的 `GET /v1/follow?threadId=…` 连接，Host 登记关注后才返回响应头，网关随后读取快照。通知仍通过既有事件流传输。最后一个 Web 关注结束、网关关闭或 Host 事件连接断开时，网关关闭关注连接。Host 在最后一条关注连接关闭时重新计时。事件连接重连后，存活的 Web 关注随快照同步重新登记。
+共享 Host 在私有描述文件中声明 `capabilities.nativeThreadFollow=1`。Web 网关为 `session/follow` 的每个被关注原生 Codex Thread 共享一条认证的 `GET /v1/follow?threadId=…` 连接，Host 登记关注后返回响应头，并每 15 秒发送一个空行作为心跳。网关收到响应头后读取快照，实时通知通过既有事件流传输。最后一个 Web 关注结束、网关关闭或 Host 事件连接断开时，网关关闭关注连接。Host 在最后一条关注连接关闭时重新计时。事件连接重连后，存活的 Web 关注随快照同步重新登记。
 
 ## 通知、快照与恢复
 

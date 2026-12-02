@@ -39,20 +39,30 @@
 
 ## 终端配对
 
-在运行 codexhost 的主机上执行，SSH 终端也可使用。
+在运行 codexhost 的主机上执行，SSH 终端和无头服务器均可使用。
 
 ```sh
+# 交互终端下启动双语远程配对向导（支持官方中转 / 自建中转 / 局域网 / 自定义公网地址）
 codexhost web pair
+codexhost web pair --lang zh
+
+# 非交互 / 脚本模式
 codexhost web --pair --json
-# 首次使用自建中转时可指定控制主机名
-codexhost web pair --relay relay.example.com
+codexhost web pair --relay relay.example.com --json
+codexhost web pair --lan --json
+codexhost web pair --public-url https://code.example.com --trusted-proxy 127.0.0.1 --json
 ```
 
-命令确保后台 Web 和共享 Host 已运行，并复用与当前安装匹配的后台 Web。首次配对默认启用官方中转。已有中转设置时沿用其类型、控制地址和注册设置，`--relay` 与已有配置冲突时命令会报错。后台 Web 需监听回环或通配地址，并启用认证。
+命令确保后台 Web 和共享 Host 已运行，并通过仅当前用户可读的一次性临时文件（Unix `0600`，读取后立即删除）传递本机凭据，从而保留交互终端的 `stdin`。无图形会话（含 SSH 连接的 macOS、Linux、Windows）下执行普通 `codexhost web` 时，终端会提示 `codexhost web pair` 入口，并在交互 TTY 下支持直接按回车进入配对向导。
 
-中转连通且 HTTPS 证书可用后，命令生成或复用托管远程访问令牌。将终端显示的 URL 和 Token 填入另一台设备的「添加远程主机」，也可在手机浏览器打开直连链接，或用手机扫描交互终端中的二维码。脚本可用 `--json` 获取单行 JSON，字段为 `url` 和 `token`。输出只包含远程访问凭据，后台服务日志不包含配对输出。
-
-等待中转就绪最多 60 秒。首次签发证书尚未完成时，可等待后重跑配对。遇到注册或证书错误，可在「连接设备」检查中转状态，并按提示处理邀请码或证书签发。后台 Web 与当前安装的版本或运行时不一致时，命令会提示切换版本，现有 Web 和共享 Host 继续运行。可以继续使用现有「连接设备」页，或等任务结束后，从当前安装运行 `codexhost web --background` 再配对。
+- **交互向导：** 当标准输入/输出均为 TTY，且未指定 `--json`、`--non-interactive`、`--yes`、目标连接方式或 `CI=true` 时，首屏提供中/英文语言选择（默认跟随 `CODEXHOST_UI_LOCALE` / `LC_ALL` / `LC_MESSAGES` / `LANG`，可用 `--lang zh|en` 跳过首屏），随后进入 4 选 1 连接方式菜单（含实时状态与预估地址预览）：
+  1. **官方加密中转（推荐）：** 预览已分配地址并等待连通和证书签发（最长 60 秒）；遇到官方中转要求邀请码（`invite`）或地址名被占用（`name-taken`）时，可直接按提示输入并重试。
+  2. **自建加密中转：** 回显已保存控制主机名（回车复用），与当前启用中转冲突时先确认再关闭旧中转并切换。
+  3. **局域网直连 (LAN)：** 当前仅监听本机（`127.0.0.1`）时，说明将开启全网卡监听并原位重启 Web（约 1–2 秒，不影响共享 Host 正在运行的任务），确认后调用 `codexhost/lanSet` 并等待重连；多张非虚拟内网网卡可供挑选，输出附 HTTP 明文内网提示。
+  4. **自定义公网地址 (Public URL)：** 回显已有公网地址与可信代理 IP，通过仅限本机凭据（`LOCAL_CREDENTIAL`）调用的 `codexhost/publicUrlSet` 保存配置并在变更时原位重启 Web（不影响 Host 任务）。
+- **冲突与非交互模式：** 交互 TTY 下传入 `--relay <host>` 且已存在不同中转配置时，提供「复用当前配置 / 关闭旧配置并切换 / 取消」选项；非交互或 `--json` 下保持严格报错，不自动修改已有配置。`--relay`、`--lan` 与 `--public-url` 互斥；`--trusted-proxy` 需配合 `--public-url` 使用。
+- **后台版本不一致：** 检测到运行中的后台 Web 与当前安装版本或运行时不一致时，命令先释放生命周期锁再询问处理：仅 Web 不一致（共享 Host 一致）时默认提供原位重启 Web（不中断 Host 运行中的任务）、沿用运行中 Web 或取消；若共享 Host 也不一致，默认选中取消，选择重启两者须经二次明确确认并警示将中断运行中的任务。非交互或 `--json` 下直接报错提示，不重启任何服务。
+- **凭据输出：** 就绪后生成或复用托管远程访问令牌。将终端显示的 URL 和 Token 填入另一台设备的「添加远程主机」，也可在手机浏览器打开直连链接（`#token=`），或直接扫描交互终端中的二维码。`--json` 输出单行 `{ "url", "token" }` JSON；输出只包含远程访问凭据，后台服务日志不包含配对输出。
 
 ## 在连接设备页连接
 

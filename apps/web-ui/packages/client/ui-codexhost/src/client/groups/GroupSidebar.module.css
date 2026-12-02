@@ -68,6 +68,24 @@
   color: inherit;
   background: transparent;
   cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.heading:is(:hover, :focus-visible, :has(:focus-visible)) .addButton {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .addButton {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .addButton:hover {
@@ -78,7 +96,8 @@
 .rows {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+  margin-top: 4px;
 }
 
 .emptyAction {
@@ -86,7 +105,7 @@
   align-items: center;
   gap: 6px;
   min-height: 30px;
-  margin: 0 4px;
+  margin: 2px 4px 4px;
   padding: 0 8px;
   border: 1px dashed color-mix(in srgb, var(--dsw-alias-border-l2) 85%, transparent);
   border-radius: var(--dsw-radius-md);

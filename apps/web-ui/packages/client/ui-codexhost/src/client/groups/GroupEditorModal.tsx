@@ -56,7 +56,6 @@ interface DraftMember {
   readonly note: string;
   readonly model?: string | undefined;
   readonly worktree: boolean;
-  readonly includeRecentHistory: boolean;
 }
 
 export interface GroupEditorModalProps {
@@ -161,7 +160,6 @@ export function GroupEditorModal({
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<DraftMember[]>([]);
   const [harnessModels, setHarnessModels] = useState<Record<string, string>>({});
-  const [includeRecentHistory, setIncludeRecentHistory] = useState(true);
   const [collabOpen, setCollabOpen] = useState(false);
   const [unmentionedPolicy, setUnmentionedPolicy] = useState<GroupUnmentionedPolicy>("none");
   const [allowAgentMentions, setAllowAgentMentions] = useState(true);
@@ -198,7 +196,6 @@ export function GroupEditorModal({
     setSearch("");
     setSelected([]);
     setHarnessModels({});
-    setIncludeRecentHistory(true);
     setCollabOpen(false);
     setUnmentionedPolicy("none");
     setAllowAgentMentions(true);
@@ -445,7 +442,6 @@ export function GroupEditorModal({
         displayName: role.name,
         note: role.description,
         worktree: false,
-        includeRecentHistory: true,
       },
     ]);
   };
@@ -465,7 +461,6 @@ export function GroupEditorModal({
         note: "",
         ...(chosenModel ? { model: chosenModel } : {}),
         worktree: false,
-        includeRecentHistory: true,
       },
     ]);
   };
@@ -492,7 +487,6 @@ export function GroupEditorModal({
         displayName: initialName,
         note: "",
         worktree: false,
-        includeRecentHistory,
       },
     ]);
   };
@@ -525,7 +519,6 @@ export function GroupEditorModal({
           threadId: item.threadId,
           displayName,
           ...(note.length > 0 ? { note } : {}),
-          includeRecentHistory,
         };
       }
       const trimmedModel = (item.model ?? "").trim();
@@ -700,20 +693,6 @@ export function GroupEditorModal({
                 />
               </div>
             </div>
-
-            {tab === "existing" && mode === "add-member" && (
-              <div className={css.historyToggleRow}>
-                <div className={css.historyToggleText}>
-                  <span className={css.historyToggleTitle}>{t("editor.includeHistory")}</span>
-                  <span className={css.historyToggleHint}>{t("editor.includeHistoryHint")}</span>
-                </div>
-                <Switch
-                  checked={includeRecentHistory}
-                  label={t("editor.includeHistory")}
-                  onChange={setIncludeRecentHistory}
-                />
-              </div>
-            )}
 
             <div className={css.pickerList}>
               {tab === "roles" &&

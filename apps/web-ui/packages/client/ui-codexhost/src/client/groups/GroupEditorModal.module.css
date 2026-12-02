@@ -474,39 +474,6 @@
   box-shadow: 0 0 0 2.5px color-mix(in srgb, #7d95b5 18%, transparent);
 }
 
-.historyToggleRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  border-bottom: 1px solid rgb(15 23 42 / 5.5%);
-  background: color-mix(in srgb, #7d95b5 7%, rgb(255 255 255 / 50%));
-}
-
-:global(body[data-ds-dark-theme]) .historyToggleRow {
-  border-bottom-color: rgb(255 255 255 / 7%);
-  background: color-mix(in srgb, #7d95b5 11%, rgb(20 24 34 / 60%));
-}
-
-.historyToggleText {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.historyToggleTitle {
-  font-size: 12.5px;
-  font-weight: 560;
-  color: var(--dsw-alias-label-primary);
-}
-
-.historyToggleHint {
-  font-size: 11.5px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
 .pickerList {
   display: flex;
   flex-direction: column;

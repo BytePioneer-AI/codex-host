@@ -196,7 +196,11 @@ describe("native RPC bundle URL resolution", () => {
     });
     const cache = new Map<string, "manager" | "shared" | "combined" | "none">();
     await expect(
-      resolveNativeRpcBundleUrls([HASH_OTHER_URL, HASH_MANAGER_URL, HASH_SHARED_URL], readSource, cache),
+      resolveNativeRpcBundleUrls(
+        [HASH_OTHER_URL, HASH_MANAGER_URL, HASH_SHARED_URL],
+        readSource,
+        cache,
+      ),
     ).resolves.toBeUndefined();
     // Failed reads are retried within the attempt budget; classified URLs are
     // never probed again, and the cache never retains bundle source text.
@@ -206,7 +210,11 @@ describe("native RPC bundle URL resolution", () => {
     expect(cache.size).toBe(2);
     expect(attempts).toBe(3);
     await expect(
-      resolveNativeRpcBundleUrls([HASH_OTHER_URL, HASH_MANAGER_URL, HASH_SHARED_URL], readSource, cache),
+      resolveNativeRpcBundleUrls(
+        [HASH_OTHER_URL, HASH_MANAGER_URL, HASH_SHARED_URL],
+        readSource,
+        cache,
+      ),
     ).resolves.toBeUndefined();
     expect(attempts).toBe(4);
   });

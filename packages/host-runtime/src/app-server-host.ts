@@ -109,6 +109,7 @@ import {
 } from "./role-threads.js";
 import { managedDelegationSkillReference } from "./delegation-skill.js";
 import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
+import { nativeQueuePauseReason } from "./native-queued-input.js";
 import { NativeAccountObserver } from "./native-account-observer.js";
 import { nativeThreadSupportsReferences } from "./native-thread-reference-capability.js";
 import { normalizeDesktopTitleMcp } from "./native-title-mcp.js";
@@ -1570,10 +1571,12 @@ export class AppServerHost {
             [...this.#pendingOfficialTurnStarts.values()].some(
               (pending) => pending.threadId === threadId,
             ) ||
-            this.#officialRuntimeScope.owner.activeThreadIds.includes(threadId),
+            this.#officialRuntimeScope.owner.hasActiveTurn(threadId),
           canRelease: (threadId) =>
+            !this.#officialRuntimeScope.owner.hasPendingServerRequest(threadId) &&
             this.#client.nativeChannel().interactions(threadId).length === 0 &&
             this.#pendingDelegationQuestions(threadId).length === 0,
+          hasPausedQueue: (threadId) => this.#hasPausedNativeQueue(threadId),
           unsubscribe: async (threadId) => {
             const response = await this.#officialRuntime.request("thread/unsubscribe", {
               threadId,
@@ -2488,6 +2491,10 @@ export class AppServerHost {
     options: ClientSnapshotOptions = {},
   ): Promise<ClientThreadSnapshot> {
     return this.#client.clientSnapshot(threadId, options);
+  }
+
+  followNativeThread(threadId: string): (() => void) | undefined {
+    return this.#nativeIdleRelease?.follow(threadId);
   }
 
   respondClient(input: ClientChannelResponse): Promise<{ resolved: boolean }> {
@@ -3596,6 +3603,24 @@ export class AppServerHost {
       });
     }
     return run();
+  }
+
+  async #hasPausedNativeQueue(threadId: string): Promise<boolean> {
+    const queue = await this.#officialRuntime.request("thread/queue/list", { threadId, limit: 1 });
+    if (!isRecord(queue.result) || !Array.isArray(queue.result.data))
+      throw new Error("Codex did not return the Thread queue");
+    if (!queue.result.data.length) return false;
+
+    const turns = await this.#officialRuntime.request("thread/turns/list", {
+      threadId,
+      limit: 1,
+      sortDirection: "desc",
+      itemsView: "notLoaded",
+    });
+    if (!isRecord(turns.result) || !Array.isArray(turns.result.data))
+      throw new Error("Codex did not return the latest Turn");
+    const latest = turns.result.data[0];
+    return isRecord(latest) && nativeQueuePauseReason(latest.status) !== null;
   }
 
   async #requestClientNative(method: string, params: JsonObject): Promise<ConsoleHostReply> {

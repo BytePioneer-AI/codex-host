@@ -382,6 +382,7 @@ function turnIdFromPage(turn: unknown): string | undefined {
 }
 
 const RESUME_BEFORE = new Set([
+  "codexhost/thread/queue/send-now",
   "turn/start",
   "turn/steer",
   "turn/interrupt",
@@ -765,18 +766,9 @@ export class NativeClientChannel {
         if (writing) this.#goalWrites.delete(threadId);
       }
     }
-    if (method === "codexhost/thread/queue/send-now") {
-      if (!threadId || typeof params.itemId !== "string" || !params.itemId)
-        return { error: { code: -32602, message: "threadId and itemId are required" } };
-      return sendNativeQueuedMessage(
-        (method, params) =>
-          generation === this.#generationToken
-            ? this.#dispatchRequest(method, params)
-            : Promise.resolve(stale()),
-        threadId,
-        params.itemId,
-      );
-    }
+    const queueItemId = stringValue(params.itemId);
+    if (method === "codexhost/thread/queue/send-now" && (!threadId || !queueItemId))
+      return { error: { code: -32602, message: "threadId and itemId are required" } };
     if (method === "codexhost/thread/inspect") {
       if (!threadId) return { error: { code: -32602, message: "threadId is required" } };
       if (!this.#configuration.has(threadId)) {
@@ -800,6 +792,16 @@ export class NativeClientChannel {
       if (generation !== this.#generationToken) return stale();
       this.observeResponse("thread/resume", { threadId }, resumed);
       if ("error" in resumed) return resumed;
+    }
+    if (method === "codexhost/thread/queue/send-now" && threadId && queueItemId) {
+      return sendNativeQueuedMessage(
+        (method, params) =>
+          generation === this.#generationToken
+            ? this.#dispatchRequest(method, params)
+            : Promise.resolve(stale()),
+        threadId,
+        queueItemId,
+      );
     }
     if (method === "turn/start" && params.delivery === "queue") {
       return submitNativeQueuedInput(
@@ -1103,125 +1105,120 @@ export class NativeClientChannel {
         throw new ClientChannelRequestError(-32090, "Native Codex is unavailable");
       });
     }
-    const run = async (): Promise<ClientThreadSnapshot> => {
-      const cursor = this.#host.events.cursor;
-      const generation = this.#generationToken;
-      const assertGeneration = () => {
-        if (generation !== this.#generationToken)
-          throw new ClientChannelRequestError(-32094, "Host generation changed; refresh the Thread");
-      };
-      try {
-        let nativeSendError: string | undefined;
-        const unconfirmed = this.#unconfirmedModes.get(threadId);
-        let modeRecovered = false;
-        let beforeFirstTurn = false;
-        if (
-          !this.#resumedThreads.has(threadId) ||
-          unconfirmed?.canRead ||
-          (!this.#collaborationModes.has(threadId) && !unconfirmed)
-        ) {
-          const params = { threadId, excludeTurns: true };
-          const resumed = unconfirmed?.canRead
-            ? await this.#host.request("thread/resume", params)
-            : await this.#request("thread/resume", params);
-          assertGeneration();
-          if ("error" in resumed) {
-            if (
-              resumed.error.code === -32600 &&
-              /^thread \S+ already has (?:an active writer|a live local writer)$/iu.test(
-                resumed.error.message,
-              )
-            )
-              nativeSendError = `${resumed.error.message}. 请先在另一端关闭此会话。`;
-            else if (
-              unconfirmed?.canRead &&
-              this.#startedThreads.has(threadId) &&
-              resumed.error.code === -32600 &&
-              resumed.error.message === `no rollout found for thread id ${threadId}`
-            )
-              beforeFirstTurn = true;
-            else throw new ClientChannelRequestError(resumed.error.code, resumed.error.message);
-          } else {
-            const resumedResult = resultObject(resumed) ?? {};
-            modeRecovered =
-              unconfirmed?.canRead === true &&
-              resultThread(resumed)?.id === threadId &&
-              (nativeCollaborationMode(resumedResult) !== undefined ||
-                resumedResult.collaborationMode === null);
-            if (modeRecovered && this.#unconfirmedModes.get(threadId) === unconfirmed)
-              this.observeResponse("thread/resume", params, resumed);
-          }
-        }
-        const read = await this.#request("thread/read", { threadId, includeTurns: false });
-        assertGeneration();
-        if ("error" in read) throw new ClientChannelRequestError(read.error.code, read.error.message);
-        const thread = resultThread(read);
-        if (!thread || thread.id !== threadId)
-          throw new Error("Native Codex did not return the requested Thread");
-        if (typeof thread.modelProvider !== "string" || thread.modelProvider.length === 0)
-          throw new Error("Native Codex Thread has no modelProvider");
-        const applyHistory = this.#asyncQuestions.captureHistory(threadId);
-        const turnsReply = await this.#request("thread/turns/list", {
-          threadId,
-          limit: 5,
-          sortDirection: "desc",
-          itemsView: "full",
-        });
-        assertGeneration();
-        if ("error" in turnsReply)
-          throw new ClientChannelRequestError(turnsReply.error.code, turnsReply.error.message);
-        const turnsResult = resultObject(turnsReply) ?? {};
-        const data = Array.isArray(turnsResult.data) ? turnsResult.data : [];
-        applyHistory(data);
-        const turnsPage = {
-          data,
-          nextCursor: typeof turnsResult.nextCursor === "string" ? turnsResult.nextCursor : null,
-        };
-        const activeTurnId = data.map(turnIdFromPage).find((id): id is string => id !== undefined);
-        const configuration = this.#configuration.get(threadId);
-        const nativeInteractionError = this.#interactionErrors.get(threadId);
-        const pendingMode = this.#unconfirmedModes.get(threadId);
-        const publishRecoveredMode = modeRecovered && pendingMode === unconfirmed;
-        const snapshot = clientThreadSnapshotSchema.parse({
-          cursor,
-          ...(activeTurnId ? { activeTurnId } : {}),
-          thread: {
-            ...thread,
-            turns: [],
-            ...(nativeSendError ? { nativeSendError } : {}),
-            ...(nativeInteractionError ? { nativeInteractionError } : {}),
-          },
-          turnsPage,
-          // Only configuration confirmed by native resume or settings notifications is presented.
-          configuration: {
-            ...configuration,
-            codexCollaborationMode:
-              pendingMode && !publishRecoveredMode
-                ? undefined
-                : this.#collaborationModes.get(threadId),
-          },
-          interactions: this.interactions(threadId),
-        });
-        assertGeneration();
-        if (publishRecoveredMode) this.#unconfirmedModes.delete(threadId);
-        // The first Turn creates the rollout that resume needs to verify the mode.
-        if (
-          beforeFirstTurn &&
-          pendingMode &&
-          pendingMode === unconfirmed &&
-          pendingMode.firstTurn !== "started"
-        )
-          pendingMode.firstTurn = "ready";
-        return compactClientSnapshot(snapshot, options);
-      } catch (error) {
-        if (generation !== this.#generationToken)
-          throw new ClientChannelRequestError(-32094, "Host generation changed; refresh the Thread");
-        throw error;
-      }
+    const cursor = this.#host.events.cursor;
+    const generation = this.#generationToken;
+    const assertGeneration = () => {
+      if (generation !== this.#generationToken)
+        throw new ClientChannelRequestError(-32094, "Host generation changed; refresh the Thread");
     };
-    return this.#host.runThreadOperation
-      ? this.#host.runThreadOperation(threadId, run, { touch: false })
-      : run();
+    try {
+      let nativeSendError: string | undefined;
+      const unconfirmed = this.#unconfirmedModes.get(threadId);
+      let modeRecovered = false;
+      let beforeFirstTurn = false;
+      if (
+        !this.#resumedThreads.has(threadId) ||
+        unconfirmed?.canRead ||
+        (!this.#collaborationModes.has(threadId) && !unconfirmed)
+      ) {
+        const params = { threadId, excludeTurns: true };
+        const resumed = unconfirmed?.canRead
+          ? await this.#host.request("thread/resume", params)
+          : await this.#request("thread/resume", params);
+        assertGeneration();
+        if ("error" in resumed) {
+          if (
+            resumed.error.code === -32600 &&
+            /^thread \S+ already has (?:an active writer|a live local writer)$/iu.test(
+              resumed.error.message,
+            )
+          )
+            nativeSendError = `${resumed.error.message}. 请先在另一端关闭此会话。`;
+          else if (
+            unconfirmed?.canRead &&
+            this.#startedThreads.has(threadId) &&
+            resumed.error.code === -32600 &&
+            resumed.error.message === `no rollout found for thread id ${threadId}`
+          )
+            beforeFirstTurn = true;
+          else throw new ClientChannelRequestError(resumed.error.code, resumed.error.message);
+        } else {
+          const resumedResult = resultObject(resumed) ?? {};
+          modeRecovered =
+            unconfirmed?.canRead === true &&
+            resultThread(resumed)?.id === threadId &&
+            (nativeCollaborationMode(resumedResult) !== undefined ||
+              resumedResult.collaborationMode === null);
+          if (modeRecovered && this.#unconfirmedModes.get(threadId) === unconfirmed)
+            this.observeResponse("thread/resume", params, resumed);
+        }
+      }
+      const read = await this.#request("thread/read", { threadId, includeTurns: false });
+      assertGeneration();
+      if ("error" in read) throw new ClientChannelRequestError(read.error.code, read.error.message);
+      const thread = resultThread(read);
+      if (!thread || thread.id !== threadId)
+        throw new Error("Native Codex did not return the requested Thread");
+      if (typeof thread.modelProvider !== "string" || thread.modelProvider.length === 0)
+        throw new Error("Native Codex Thread has no modelProvider");
+      const applyHistory = this.#asyncQuestions.captureHistory(threadId);
+      const turnsReply = await this.#request("thread/turns/list", {
+        threadId,
+        limit: 5,
+        sortDirection: "desc",
+        itemsView: "full",
+      });
+      assertGeneration();
+      if ("error" in turnsReply)
+        throw new ClientChannelRequestError(turnsReply.error.code, turnsReply.error.message);
+      const turnsResult = resultObject(turnsReply) ?? {};
+      const data = Array.isArray(turnsResult.data) ? turnsResult.data : [];
+      applyHistory(data);
+      const turnsPage = {
+        data,
+        nextCursor: typeof turnsResult.nextCursor === "string" ? turnsResult.nextCursor : null,
+      };
+      const activeTurnId = data.map(turnIdFromPage).find((id): id is string => id !== undefined);
+      const configuration = this.#configuration.get(threadId);
+      const nativeInteractionError = this.#interactionErrors.get(threadId);
+      const pendingMode = this.#unconfirmedModes.get(threadId);
+      const publishRecoveredMode = modeRecovered && pendingMode === unconfirmed;
+      const snapshot = clientThreadSnapshotSchema.parse({
+        cursor,
+        ...(activeTurnId ? { activeTurnId } : {}),
+        thread: {
+          ...thread,
+          turns: [],
+          ...(nativeSendError ? { nativeSendError } : {}),
+          ...(nativeInteractionError ? { nativeInteractionError } : {}),
+        },
+        turnsPage,
+        // Only configuration confirmed by native resume or settings notifications is presented.
+        configuration: {
+          ...configuration,
+          codexCollaborationMode:
+            pendingMode && !publishRecoveredMode
+              ? undefined
+              : this.#collaborationModes.get(threadId),
+        },
+        interactions: this.interactions(threadId),
+      });
+      assertGeneration();
+      if (publishRecoveredMode) this.#unconfirmedModes.delete(threadId);
+      // The first Turn creates the rollout that resume needs to verify the mode.
+      if (
+        beforeFirstTurn &&
+        pendingMode &&
+        pendingMode === unconfirmed &&
+        pendingMode.firstTurn !== "started"
+      )
+        pendingMode.firstTurn = "ready";
+      return compactClientSnapshot(snapshot, options);
+    } catch (error) {
+      if (generation !== this.#generationToken)
+        throw new ClientChannelRequestError(-32094, "Host generation changed; refresh the Thread");
+      throw error;
+    }
   }
 
   async respond(requestId: string | number, threadId: string, result: JsonValue): Promise<boolean> {

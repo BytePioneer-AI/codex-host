@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostClientChannel } from "@codexhost/desktop-control";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { IDLE_RELEASE_SETTINGS_METHOD, LOADED_SESSIONS_METHOD } from "@codexhost/shared-contracts";
+import { startClientChannelServer } from "../src/client-channel-server.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { DesktopRequestQueue } from "../src/desktop-request-queue.js";
 import { NativeClientChannel, type NativeClientReply } from "../src/native-client-channel.js";
@@ -378,10 +380,10 @@ describe("AppServerHost native idle release wiring", () => {
     for (const close of cleanup.splice(0).reverse()) await close();
   });
 
-  it("unsubscribes idle native Threads on externalOnly Host using idleRelease settings and re-resumes on next turn", async () => {
+  async function sharedNativeThread() {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     vi.setSystemTime(0);
-    const fixture = createFixture({ externalOnly: true });
+    const fixture = createFixture({ externalOnly: true, desktopConnected: () => true });
     cleanup.push(() => stopFixture(fixture));
     const methods: string[] = [];
     const thread: JsonObject = {
@@ -394,6 +396,9 @@ describe("AppServerHost native idle release wiring", () => {
       status: { type: "idle" },
       turns: [],
     };
+    let turns: JsonObject[] = [];
+    let queued: JsonObject[] = [];
+    let loaded = false;
     let buffer = "";
     fixture.official.stdin.on("data", (chunk: Buffer) => {
       buffer += chunk.toString();
@@ -404,6 +409,15 @@ describe("AppServerHost native idle release wiring", () => {
         const method = String(req.method ?? "");
         if (!("id" in req)) continue;
         methods.push(method);
+        if (method === "thread/resume") loaded = true;
+        if (method === "thread/unsubscribe") loaded = false;
+        if (method === "thread/queue/list" && !loaded) {
+          writeRequest(fixture.official.stdout, {
+            id: req.id,
+            error: { code: -32600, message: "Thread is not loaded" },
+          });
+          continue;
+        }
         const result: JsonObject =
           method === "initialize"
             ? { userAgent: "codex-fixture" }
@@ -411,13 +425,19 @@ describe("AppServerHost native idle release wiring", () => {
               ? { thread, model: "gpt-5.4" }
               : method === "thread/read"
                 ? { thread }
-                : method === "thread/turns/list" || method === "thread/queue/list"
-                  ? { data: [], nextCursor: null }
-                  : method === "thread/unsubscribe"
-                    ? { status: "unsubscribed" }
-                    : method === "turn/start"
-                      ? { turn: { id: "turn-2", status: "inProgress" } }
-                      : {};
+                : method === "thread/turns/list"
+                  ? { data: turns, nextCursor: null }
+                  : method === "thread/queue/list"
+                    ? { data: queued, nextCursor: null }
+                    : method === "thread/unsubscribe"
+                      ? { status: "unsubscribed" }
+                      : method === "turn/start"
+                        ? { turn: { id: "turn-2", status: "inProgress" } }
+                        : method === "turn/steer"
+                          ? { turnId: "turn-2" }
+                          : method === "thread/queue/delete"
+                            ? { deleted: true }
+                            : {};
         fixture.official.stdout.write(`${JSON.stringify({ id: req.id, result })}\n`);
       }
     });
@@ -428,6 +448,26 @@ describe("AppServerHost native idle release wiring", () => {
       params: { enabled: true, timeoutMinutes: 5 },
     });
     await fixture.collector.waitFor((message) => message.id === "set-idle");
+    return {
+      fixture,
+      methods,
+      thread,
+      setTurns: (data: JsonObject[]) => {
+        turns = data;
+      },
+      setQueue: (data: JsonObject[]) => {
+        queued = data;
+      },
+      async loadedSessions() {
+        const id = `loaded-${fixture.collector.messages.length}`;
+        writeRequest(fixture.desktopInput, { id, method: LOADED_SESSIONS_METHOD, params: {} });
+        return fixture.collector.waitFor((message) => message.id === id);
+      },
+    };
+  }
+
+  it("unsubscribes idle native Threads on externalOnly Host using idleRelease settings and re-resumes on next turn", async () => {
+    const { fixture, methods } = await sharedNativeThread();
     await fixture.host.clientSnapshot("native-e2e", {});
 
     writeRequest(fixture.desktopInput, {
@@ -467,5 +507,115 @@ describe("AppServerHost native idle release wiring", () => {
     });
     expect(reply).toMatchObject({ result: { turn: { id: "turn-2" } } });
     expect(methods).toEqual(["thread/resume", "turn/start"]);
+  });
+  it("holds idle release while Web observation streams are open and restarts the clock on last close", async () => {
+    const { fixture, methods, loadedSessions } = await sharedNativeThread();
+    const server = await startClientChannelServer({
+      environment: {},
+      directory: fixture.mappingStoreDirectory,
+      target: fixture.host,
+      owner: "service",
+    });
+    cleanup.push(() => server.close());
+    const a = new HostClientChannel(fixture.mappingStoreDirectory, server.descriptor);
+    const b = new HostClientChannel(fixture.mappingStoreDirectory, server.descriptor);
+    cleanup.push(
+      () => a.close(),
+      () => b.close(),
+    );
+    await Promise.all([a.start(), b.start()]);
+    const tab = new AbortController();
+    await a.followThread("native-e2e", tab.signal);
+    await fixture.host.clientSnapshot("native-e2e");
+    await b.followThread("native-e2e", new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(methods).not.toContain("thread/unsubscribe");
+    tab.abort();
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(methods).not.toContain("thread/unsubscribe");
+    b.close();
+    await vi.waitFor(async () =>
+      expect(await loadedSessions()).toMatchObject({
+        result: [expect.objectContaining({ state: "idle", reason: "timeout" })],
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(4 * MINUTE);
+    expect(methods).not.toContain("thread/unsubscribe");
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    await vi.waitFor(() => expect(methods).toContain("thread/unsubscribe"));
+  });
+
+  it("loads a cold native Thread before reading an active Turn's queue for send-now", async () => {
+    const { fixture, setTurns, setQueue } = await sharedNativeThread();
+    setTurns([{ id: "turn-2", status: "inProgress", items: [] }]);
+    setQueue([{ id: "queued", clientUserMessageId: "web-input", input: [] }]);
+    expect(
+      await fixture.host.handleClientRequest("codexhost/thread/queue/send-now", {
+        threadId: "native-e2e",
+        itemId: "queued",
+      }),
+    ).toEqual({ result: { turnId: "turn-2" } });
+  });
+
+  it.each(["running", "paused queue"])(
+    "keeps a late-loaded Thread with %s subscribed past timeout",
+    async (state) => {
+      const { fixture, methods, thread, setTurns, setQueue, loadedSessions } =
+        await sharedNativeThread();
+      if (state === "running") thread.status = { type: "active", activeFlags: [] };
+      setTurns([
+        { id: "turn-2", status: state === "running" ? "inProgress" : "interrupted", items: [] },
+      ]);
+      if (state === "paused queue") {
+        setQueue([{ id: "queued", clientUserMessageId: "web-input", input: [] }]);
+      }
+      const snapshot = await fixture.host.clientSnapshot("native-e2e");
+      if (state === "running") expect(snapshot.activeTurnId).toBe("turn-2");
+      else expect(snapshot.queue?.pausedReason).toBe("interrupted");
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+      await loadedSessions();
+      expect(methods).not.toContain("thread/unsubscribe");
+      if (state === "running") {
+        thread.status = { type: "idle" };
+        const completed = { id: "turn-2", status: "completed", items: [] };
+        setTurns([completed]);
+        writeRequest(fixture.official.stdout, {
+          method: "turn/completed",
+          params: {
+            threadId: "native-e2e",
+            turn: completed,
+          },
+        });
+        await vi.waitFor(async () =>
+          expect(await loadedSessions()).toMatchObject({
+            result: [expect.objectContaining({ state: "idle" })],
+          }),
+        );
+      } else {
+        setQueue([]);
+      }
+      await vi.advanceTimersByTimeAsync(6 * MINUTE);
+      await vi.waitFor(() => expect(methods).toContain("thread/unsubscribe"));
+    },
+  );
+
+  it("keeps a Desktop-only native approval subscribed until resolution", async () => {
+    const { fixture, methods } = await sharedNativeThread();
+    await fixture.host.clientSnapshot("native-e2e");
+    const requestId = "approval-1";
+    // Permissions requests use Desktop's native UI and have no Web projection.
+    writeRequest(fixture.official.stdout, {
+      id: requestId,
+      method: "item/permissions/requestApproval",
+      params: { threadId: "native-e2e", turnId: "turn-2", itemId: "permissions" },
+    });
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(methods).not.toContain("thread/unsubscribe");
+    writeRequest(fixture.official.stdout, {
+      method: "serverRequest/resolved",
+      params: { threadId: "native-e2e", requestId },
+    });
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    await vi.waitFor(() => expect(methods).toContain("thread/unsubscribe"));
   });
 });

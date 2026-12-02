@@ -421,7 +421,6 @@ export function RoleEditorDrawer({
                     }}
                   />
                 </div>
-                <span className={css.stageHint}>{t("card.interactiveHint")}</span>
               </div>
 
               <section className={css.pickerBlock}>

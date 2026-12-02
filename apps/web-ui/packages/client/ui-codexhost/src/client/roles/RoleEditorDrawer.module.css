@@ -264,14 +264,6 @@
   width: 100%;
 }
 
-.stageHint {
-  font-size: 11px;
-  line-height: 15px;
-  font-weight: 500;
-  color: var(--dsw-alias-label-tertiary);
-  letter-spacing: 0.01em;
-}
-
 .pickerBlock {
   display: flex;
   flex-direction: column;

@@ -23,7 +23,6 @@ export const en = {
   "card.instructionsLabel": "Instructions",
   "card.noInstructions": "No instructions configured yet.",
   "card.markdownBadge": "Markdown",
-  "card.interactiveHint": "Tilt & flip live preview",
   "delete.title": "Delete “{name}”?",
   "delete.body":
     "Existing chats keep this Role’s name and portrait. It will no longer be offered for new chats.",
@@ -107,7 +106,6 @@ export const zh: Record<RolesLocaleKey, string> = {
   "card.instructionsLabel": "角色指令",
   "card.noInstructions": "暂未配置角色指令。",
   "card.markdownBadge": "Markdown",
-  "card.interactiveHint": "悬停倾斜 · 点击翻转预览",
   "delete.title": "删除“{name}”？",
   "delete.body": "已有对话会保留这个角色的名称与头像；新对话中将不再提供它。",
   "delete.confirm": "删除",

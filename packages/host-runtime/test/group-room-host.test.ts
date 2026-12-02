@@ -297,10 +297,16 @@ it("starts official Codex Turns natively and reads only the matching completed T
   expect(
     await nativeReply("thread/items/list", {
       data: [
-        { type: "reasoning", text: "reasoning trace" },
-        { type: "agentMessage", phase: "commentary", text: "progress" },
-        { type: "agentMessage", phase: "final_answer", text: "native public answer" },
-        { type: "commandExecution", text: "tool trace" },
+        { turnId: "group-turn", item: { type: "reasoning", text: "reasoning trace" } },
+        {
+          turnId: "group-turn",
+          item: { type: "agentMessage", phase: "commentary", text: "progress" },
+        },
+        {
+          turnId: "group-turn",
+          item: { type: "agentMessage", phase: "final_answer", text: "native public answer" },
+        },
+        { turnId: "group-turn", item: { type: "commandExecution", text: "tool trace" } },
       ],
     }),
   ).toMatchObject({ threadId: "native-member", turnId: "group-turn" });

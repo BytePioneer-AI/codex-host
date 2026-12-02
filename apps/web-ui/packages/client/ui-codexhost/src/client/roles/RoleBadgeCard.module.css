@@ -116,13 +116,13 @@
 }
 
 .front {
-  transform: rotateY(0deg);
+  transform: rotateY(0deg) translateZ(0.5px);
 }
 
 .back {
   position: absolute;
   inset: 0;
-  transform: rotateY(180deg);
+  transform: rotateY(180deg) translateZ(0.5px);
   pointer-events: none;
 }
 
@@ -140,7 +140,10 @@
   position: absolute;
   inset: 0;
   border-radius: calc(var(--card-radius) - 1px);
+  clip-path: inset(0 round calc(var(--card-radius) - 1px));
   overflow: hidden;
+  isolation: isolate;
+  transform: translateZ(0);
   pointer-events: none;
   z-index: 0;
 }
@@ -190,7 +193,7 @@
 /* Multi-stop soft atmospheric aura behind the otter portrait */
 .auraWash {
   position: absolute;
-  inset: -12% -10% 10%;
+  inset: 0;
   background:
     radial-gradient(
       ellipse 72% 58% at 50% 34%,
@@ -255,7 +258,7 @@
 /* Prismatic iridescent holographic foil sheen */
 .holoSheen {
   position: absolute;
-  inset: -40%;
+  inset: 0;
   background: linear-gradient(
     118deg,
     transparent 20%,
@@ -589,14 +592,13 @@
   padding: 11px 16px;
   border-radius: 0 0 calc(var(--card-radius) - 1px) calc(var(--card-radius) - 1px);
   border-top: 0.5px solid rgb(15 23 42 / 5.5%);
-  background: rgb(255 255 255 / 54%);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgb(255 255 255 / 64%);
+  transform: translateZ(2px);
 }
 
 :global(body[data-ds-dark-theme]) .footerBar {
   border-top-color: rgb(255 255 255 / 7%);
-  background: rgb(12 14 20 / 42%);
+  background: rgb(12 14 20 / 50%);
 }
 
 .preview .footerBar {

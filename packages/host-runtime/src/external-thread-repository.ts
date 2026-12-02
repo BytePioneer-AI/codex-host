@@ -692,6 +692,17 @@ export class ExternalThreadRepository {
       );
     }
 
+    const latest = await this.find(record.hostThreadId);
+    if (
+      latest &&
+      latest.revision > record.revision &&
+      latest.state === "ready" &&
+      latest.nativeSessionRef?.nativeSessionId === nativeSessionRef.nativeSessionId
+    ) {
+      record = latest;
+      failures = latest.failedTurns ?? failures;
+    }
+
     const mappingsByNative = new Map<string, HostTurnId>();
     const mappedHostTurns = new Set(record.turnMappings.map(({ hostTurnId }) => hostTurnId));
     for (const failure of failures) {

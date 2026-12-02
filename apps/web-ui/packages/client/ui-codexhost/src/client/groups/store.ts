@@ -89,6 +89,11 @@ function mergeMessages(
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
+export interface GroupScrollState {
+  readonly scrollTop: number;
+  readonly followingTail: boolean;
+}
+
 export interface GroupStoreCallbacks {
   readonly selectGroupPanel: () => void;
   readonly closeGroupPanelIfActive: () => void;
@@ -125,10 +130,20 @@ export class GroupStore {
   private roomInflight = new Map<string, Promise<void>>();
   private roomStale = new Set<string>();
   private messageWindowGen = new Map<string, number>();
+  /** Per-room reading scroll memory so revisiting a group restores where the reader left off. */
+  private scrollStateByRoom = new Map<string, GroupScrollState>();
   /** Member Thread IDs currently expected to complete a group-triggered Turn, mapped to expiry timestamp. */
   private suppressedMemberThreads = new Map<string, number>();
 
   constructor(private readonly callbacks: GroupStoreCallbacks) {}
+
+  getScrollState(roomId: string): GroupScrollState | undefined {
+    return this.scrollStateByRoom.get(roomId);
+  }
+
+  saveScrollState(roomId: string, state: GroupScrollState): void {
+    this.scrollStateByRoom.set(roomId, state);
+  }
 
   loadRooms(): Promise<readonly GroupRoom[]> {
     const state = this.store.getSnapshot();
@@ -631,6 +646,7 @@ export class GroupStore {
       draft.hasMoreByRoom = restMore;
     });
     if (removedReadEntry) writePersistedLastReadSeq(restLastRead);
+    this.scrollStateByRoom.delete(roomId);
     this.sidebarRooms.set(deriveSidebarGroupRooms(next));
   }
 }

@@ -1,5 +1,5 @@
 /** Public Group Chat timeline: human bubbles, Morandi ambient Agent cards, system dividers, and live running strip. */
-import { useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
@@ -15,6 +15,7 @@ import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { formatMessageClock } from "./derive.ts";
 import { groupMarkdownLabels } from "./locales.ts";
+import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
 export interface GroupTimelineProps {
@@ -24,11 +25,14 @@ export interface GroupTimelineProps {
   readonly loadingOlder: boolean;
   readonly runningMembers: readonly GroupMember[];
   readonly harnessLabelOf: (harnessId: string) => string;
+  readonly groupStore: GroupStore;
   readonly onLoadEarlier: () => void;
   readonly onJumpThread: (threadId: string) => void;
   readonly onReply: (message: GroupMessage) => void;
   readonly t: TranslateNS<"codexhostGroups">;
 }
+
+const FOLLOW_TAIL_THRESHOLD_PX = 48;
 
 export function GroupTimeline({
   room,
@@ -37,6 +41,7 @@ export function GroupTimeline({
   loadingOlder,
   runningMembers,
   harnessLabelOf,
+  groupStore,
   onLoadEarlier,
   onJumpThread,
   onReply,
@@ -44,8 +49,10 @@ export function GroupTimeline({
 }: GroupTimelineProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
-  const lastRoomIdRef = useRef(room.roomId);
+  const hydratedRoomRef = useRef<string | null>(null);
+  const lastFirstSeqRef = useRef<number>(messages[0]?.seq ?? 0);
   const lastSeqRef = useRef<number>(messages[messages.length - 1]?.seq ?? 0);
+  const lastScrollHeightRef = useRef<number>(0);
 
   const mdLabels = useMemo(() => groupMarkdownLabels(t), [t]);
   const memberById = useMemo(
@@ -54,23 +61,75 @@ export function GroupTimeline({
   );
   const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
 
-  useEffect(() => {
+  // Persist current room scroll position on room switch or unmount.
+  useLayoutEffect(() => {
+    const roomId = room.roomId;
+    return () => {
+      const el = scrollRef.current;
+      if (!el || hydratedRoomRef.current !== roomId) return;
+      groupStore.saveScrollState(roomId, {
+        scrollTop: el.scrollTop,
+        followingTail: el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_TAIL_THRESHOLD_PX,
+      });
+    };
+  }, [room.roomId, groupStore]);
+
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const latestSeq = messages[messages.length - 1]?.seq ?? 0;
-    const switchedRoom = lastRoomIdRef.current !== room.roomId;
-    const appendedNew = latestSeq > lastSeqRef.current;
-    lastRoomIdRef.current = room.roomId;
-    lastSeqRef.current = latestSeq;
-    if (switchedRoom || (appendedNew && stickToBottomRef.current)) {
-      el.scrollTop = el.scrollHeight;
+    const firstSeq = messages[0]?.seq ?? 0;
+    const latestMessage = messages[messages.length - 1];
+    const latestSeq = latestMessage?.seq ?? 0;
+
+    if (hydratedRoomRef.current !== room.roomId) {
+      if (messages.length === 0) {
+        lastFirstSeqRef.current = 0;
+        lastSeqRef.current = 0;
+        lastScrollHeightRef.current = el.scrollHeight;
+        return;
+      }
+      hydratedRoomRef.current = room.roomId;
+      const saved = groupStore.getScrollState(room.roomId);
+      if (saved !== undefined && !saved.followingTail) {
+        const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+        el.scrollTop = Math.min(saved.scrollTop, maxTop);
+        stickToBottomRef.current = false;
+      } else {
+        el.scrollTop = el.scrollHeight;
+        stickToBottomRef.current = true;
+      }
+      lastFirstSeqRef.current = firstSeq;
+      lastSeqRef.current = latestSeq;
+      lastScrollHeightRef.current = el.scrollHeight;
+      return;
     }
-  }, [room.roomId, messages]);
+
+    const prependedOlder =
+      firstSeq > 0 && lastFirstSeqRef.current > 0 && firstSeq < lastFirstSeqRef.current;
+    const appendedNew = latestSeq > lastSeqRef.current;
+
+    if (prependedOlder) {
+      const delta = el.scrollHeight - lastScrollHeightRef.current;
+      if (delta > 0) el.scrollTop += delta;
+    } else if (appendedNew && (stickToBottomRef.current || latestMessage?.senderType === "user")) {
+      el.scrollTop = el.scrollHeight;
+      stickToBottomRef.current = true;
+    }
+
+    lastFirstSeqRef.current = firstSeq;
+    lastSeqRef.current = latestSeq;
+    lastScrollHeightRef.current = el.scrollHeight;
+  }, [room.roomId, messages, groupStore]);
 
   const handleScroll = (): void => {
     const el = scrollRef.current;
     if (!el) return;
-    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+    const followingTail =
+      el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_TAIL_THRESHOLD_PX;
+    stickToBottomRef.current = followingTail;
+    if (hydratedRoomRef.current === room.roomId) {
+      groupStore.saveScrollState(room.roomId, { scrollTop: el.scrollTop, followingTail });
+    }
   };
 
   const renderReplyQuote = (replyToSeq: number | undefined): ReactNode => {

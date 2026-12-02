@@ -221,6 +221,7 @@ export function GroupChatPage({
           loadingOlder={loadingOlder}
           runningMembers={activity.runningMembers}
           harnessLabelOf={harnessLabelOf}
+          groupStore={groupStore}
           onLoadEarlier={() => {
             void groupStore.loadOlderMessages(room.roomId).catch(() => undefined);
           }}

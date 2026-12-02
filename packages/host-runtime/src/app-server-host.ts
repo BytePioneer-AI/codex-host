@@ -1352,6 +1352,7 @@ export class AppServerHost {
     this.#repository = new ExternalThreadRepository(
       options.mappingStore ??
         createProductionExternalThreadStore(this.#options.environment ?? process.env),
+      (error) => this.#diagnose(error),
     );
     this.#threadPins = new ThreadPins(
       this.#repository,

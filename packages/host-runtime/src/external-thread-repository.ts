@@ -240,7 +240,10 @@ export function createProductionExternalThreadStore(
 }
 
 export class ExternalThreadRepository {
-  constructor(private readonly store: ExternalThreadStore) {}
+  constructor(
+    private readonly store: ExternalThreadStore,
+    private readonly diagnose?: (error: unknown) => void,
+  ) {}
 
   initialize(): Promise<void> {
     return this.store.initialize();
@@ -475,7 +478,7 @@ export class ExternalThreadRepository {
     ) {
       throw new Error("Live Turn identity does not belong to the stored Thread");
     }
-    let updated = await this.store.upsertTurnMappings(record.hostThreadId, [
+    const updated = await this.store.upsertTurnMappings(record.hostThreadId, [
       {
         hostTurnId,
         nativeTurnRef,
@@ -483,12 +486,8 @@ export class ExternalThreadRepository {
       },
     ]);
     const normalizedTiming = normalizeTurnTiming(timing);
-    if (normalizedTiming && !updated.turnTimes?.[hostTurnId] && this.store.saveTurnTimes) {
-      updated = await this.store.saveTurnTimes(record.hostThreadId, {
-        [hostTurnId]: normalizedTiming,
-      });
-    }
-    return updated;
+    if (!normalizedTiming || updated.turnTimes?.[hostTurnId]) return updated;
+    return this.#saveTurnTimesBestEffort(updated, { [hostTurnId]: normalizedTiming });
   }
 
   saveFailedTurn(record: StoredThreadRecordV1, failure: FailedTurn): Promise<StoredThreadRecordV1> {
@@ -743,8 +742,20 @@ export class ExternalThreadRepository {
         updates[mapping.hostTurnId] = timing;
       }
     }
-    if (Object.keys(updates).length === 0) return record;
-    return this.store.saveTurnTimes(record.hostThreadId, updates);
+    return this.#saveTurnTimesBestEffort(record, updates);
+  }
+
+  async #saveTurnTimesBestEffort(
+    record: StoredThreadRecordV1,
+    timings: Record<HostTurnId, StoredTurnTimingV1>,
+  ): Promise<StoredThreadRecordV1> {
+    if (!this.store.saveTurnTimes || Object.keys(timings).length === 0) return record;
+    try {
+      return await this.store.saveTurnTimes(record.hostThreadId, timings);
+    } catch (error) {
+      this.diagnose?.(error);
+      return record;
+    }
   }
 
   async #projectSnapshot(

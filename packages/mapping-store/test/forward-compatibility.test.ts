@@ -271,6 +271,21 @@ describe("Mapping Store forward compatibility", () => {
           const loaded = await tolerant.getThread(compatThreadId);
           expect(loaded?.turnTimes).toBeUndefined();
           await expect(readdir(path.join(directory, "quarantine"))).resolves.toEqual([]);
+
+          // Block metadata file writes with a directory and verify core reconciliation still persists.
+          await tolerant.saveTurnTimes(compatThreadId, {});
+          await rm(metadataPath, { recursive: true, force: true });
+          await tolerant.reconcileTurnMappings(compatThreadId, [
+            { hostTurnId: turnId, nativeTurnRef },
+          ]);
+          await tolerant.saveTurnTimes(compatThreadId, {
+            [turnId]: { startedAtMs: 5_000, completedAtMs: 6_000 },
+          });
+          await rm(metadataPath, { force: true });
+          await mkdir(metadataPath, { recursive: true });
+          const coreReconciled = await tolerant.reconcileTurnMappings(compatThreadId, []);
+          expect(coreReconciled.turnMappings).toEqual([]);
+          expect(coreReconciled.turnTimes).toBeUndefined();
         } finally {
           await tolerant.close();
         }

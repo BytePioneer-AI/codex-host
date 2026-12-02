@@ -826,8 +826,9 @@ export class MappingStore {
 
   async replaceReadySession(input: ReplaceReadySessionInput): Promise<StoredThreadRecordV1> {
     const replaced = await this.#replaceReadySession(input);
-    await this.#recordSuperseded(input.expectedNativeSessionRef, replaced);
-    return replaced;
+    const synced = await this.#pruneTurnTimesBestEffort(replaced);
+    await this.#recordSuperseded(input.expectedNativeSessionRef, synced);
+    return synced;
   }
 
   #replaceReadySession(input: ReplaceReadySessionInput): Promise<StoredThreadRecordV1> {
@@ -851,17 +852,13 @@ export class MappingStore {
           "Ready Session replacement must match the expected record and retain an exact shorter derived prefix",
         );
       }
-      const nextTurnTimes = retainedTurnTimes(current.turnTimes, input.turnMappings);
-      const next: StoredThreadRecordV1 = {
+      return {
         ...current,
         nativeSessionRef: input.nativeSessionRef,
         turnMappings: input.turnMappings,
         forkSource: input.forkSource,
         failedTurns: failuresBeforeRollback(current, input.turnMappings),
       };
-      if (nextTurnTimes) next.turnTimes = nextTurnTimes;
-      else delete next.turnTimes;
-      return next;
     });
   }
 
@@ -869,8 +866,9 @@ export class MappingStore {
     input: ReplaceReadySessionAfterLastTurnInput,
   ): Promise<StoredThreadRecordV1> {
     const replaced = await this.#replaceReadySessionAfterLastTurn(input);
-    await this.#recordSuperseded(input.expectedNativeSessionRef, replaced);
-    return replaced;
+    const synced = await this.#pruneTurnTimesBestEffort(replaced);
+    await this.#recordSuperseded(input.expectedNativeSessionRef, synced);
+    return synced;
   }
 
   #replaceReadySessionAfterLastTurn(
@@ -892,16 +890,12 @@ export class MappingStore {
           "Last-Turn Session replacement must match the expected record and retain the exact shorter Host Turn prefix",
         );
       }
-      const nextTurnTimes = retainedTurnTimes(current.turnTimes, input.turnMappings);
-      const next: StoredThreadRecordV1 = {
+      return {
         ...current,
         nativeSessionRef: input.nativeSessionRef,
         turnMappings: input.turnMappings,
         failedTurns: failuresBeforeRollback(current, input.turnMappings),
       };
-      if (nextTurnTimes) next.turnTimes = nextTurnTimes;
-      else delete next.turnTimes;
-      return next;
     });
   }
 
@@ -993,6 +987,19 @@ export class MappingStore {
     });
     if (!result) throw new MappingStoreError("IO_ERROR", "Turn timing update produced no record");
     return cloneRecord(result);
+  }
+
+  async #pruneTurnTimesBestEffort(record: StoredThreadRecordV1): Promise<StoredThreadRecordV1> {
+    const pruned = retainedTurnTimes(record.turnTimes, record.turnMappings);
+    if (sameJson(record.turnTimes, pruned)) return record;
+    try {
+      return await this.saveTurnTimes(record.hostThreadId, {});
+    } catch {
+      const next = cloneRecord(record);
+      if (pruned) next.turnTimes = pruned;
+      else delete next.turnTimes;
+      return next;
+    }
   }
 
   async upsertTurnMappings(
@@ -1099,21 +1106,15 @@ export class MappingStore {
         return { ...update };
       });
 
-      const nextTurnTimes = retainedTurnTimes(current.turnTimes, ordered);
-      if (sameJson(current.turnMappings, ordered) && sameJson(current.turnTimes, nextTurnTimes)) {
-        return null;
-      }
-      const next: StoredThreadRecordV1 = { ...current, turnMappings: ordered };
-      if (nextTurnTimes) next.turnTimes = nextTurnTimes;
-      else delete next.turnTimes;
-      return next;
+      return sameJson(current.turnMappings, ordered) ? null : { ...current, turnMappings: ordered };
     };
     // Clients sort by updatedAt. Rewriting what the Harness records about the same Turns, such as
     // checkpoints a newer Harness version writes, is not conversation activity; adding, removing
     // or reordering Turns is.
-    return this.#update(hostThreadId, reconcile, (current, next) =>
+    const updated = await this.#update(hostThreadId, reconcile, (current, next) =>
       sameTurns(current.turnMappings, next.turnMappings),
     );
+    return this.#pruneTurnTimesBestEffort(updated);
   }
 
   async setTitle(

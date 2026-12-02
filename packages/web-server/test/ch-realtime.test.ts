@@ -69,17 +69,21 @@ it("registers shared Host observation before reading a followed Thread and relea
   const row = host.add("native-follow", root);
   row.modelProvider = "openai";
   const signals: AbortSignal[] = [];
+  const disconnected: Array<() => void> = [];
+  const initial = Promise.withResolvers<void>();
+  let registrationConfirmed = false;
   Object.assign(host.realtime, {
-    followThread: async (id: string, signal: AbortSignal) => {
+    followThread: (id: string, signal: AbortSignal, onDisconnect: () => void) => {
       assert.equal(id, row.id);
       signals.push(signal);
+      disconnected.push(onDisconnect ?? (() => {}));
+      if (signals.length === 1) return initial.promise;
+      return Promise.resolve();
     },
   });
   host.delaySnapshot = async () => {
-    assert.ok(
-      signals.some((signal) => !signal.aborted),
-      "follow must precede snapshot",
-    );
+    assert.ok(registrationConfirmed, "snapshot must wait for follow confirmation");
+    assert.ok(signals.some((signal) => !signal.aborted));
   };
   const sessions = new ChSessions(
     host,
@@ -98,16 +102,67 @@ it("registers shared Host observation before reading a followed Thread and relea
   sessions.register(new RpcRegistry(), streams);
   const follow = defined(streams.endpoints.get("session/follow"));
   const args = { request: { address: { sessionId: row.id } } };
-  await follow(args, first.sink);
+  const opened = follow(args, first.sink);
+  await wait(() => signals.length === 1);
+  assert.equal(host.snapshots, 0);
+  registrationConfirmed = true;
+  initial.resolve();
+  await opened;
   await follow(args, second.sink);
   assert.equal(signals.length, 1);
   first.sink.end();
   assert.equal(signals[0]?.aborted, false);
+
+  const reads = host.snapshots;
+  defined(disconnected[0])();
+  host.changed(row.id);
+  await wait(() => signals.length === 2 && host.snapshots > reads);
+
   host.connection(false);
   host.connection(true);
-  await wait(() => signals.length === 2);
+  await wait(() => signals.length === 3);
+  defined(disconnected[0])();
+  host.changed(row.id);
+  const resumedReads = host.snapshots;
+  await wait(() => host.snapshots > resumedReads);
+  assert.equal(signals.length, 3, "an obsolete disconnect must not replace the current follow");
   second.sink.end();
-  assert.equal(signals[1]?.aborted, true);
+  assert.equal(signals[2]?.aborted, true);
+});
+
+it("retries a failed follow registration on the next reconciliation", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-retry-follow-"));
+  const host = nativeCodex(new FakeChChannel());
+  const row = host.add("native-retry-follow", root);
+  row.modelProvider = "openai";
+  let attempts = 0;
+  Object.assign(host.realtime, {
+    followThread: async () => {
+      if (++attempts === 1) throw new Error("Follow unavailable");
+    },
+  });
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const streams = new Streams();
+  const failed = sink();
+  const retry = sink();
+  t.after(async () => {
+    failed.sink.end();
+    retry.sink.end();
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  sessions.register(new RpcRegistry(), streams);
+  const follow = defined(streams.endpoints.get("session/follow"));
+  const args = { request: { address: { sessionId: row.id } } };
+  await assert.rejects(follow(args, failed.sink), /Follow unavailable/u);
+  // The rejected registration must not be shared with the next snapshot.
+  await follow(args, retry.sink);
+  assert.equal(attempts, 2);
+  assert.ok(retry.frames.some((frame) => (frame as { type: string }).type === "snapshot"));
 });
 
 it("projects native goals on open, mutation, notification and reconnect without stale-read rollback", async (t) => {

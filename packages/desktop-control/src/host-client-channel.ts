@@ -244,21 +244,35 @@ export class HostClientChannel {
       timeoutMs ?? harnessInstallationRequestTimeoutMs(method, params) ?? 120_000,
     );
   }
-  async followThread(threadId: string, signal: AbortSignal): Promise<void> {
+  async followThread(
+    threadId: string,
+    signal: AbortSignal,
+    onDisconnect?: () => void,
+  ): Promise<void> {
     if (this.descriptor.capabilities?.nativeThreadFollow !== 1) return;
     const connection = this.controller;
     if (!this.online || !connection) throw new Error("CH is disconnected");
     const url = new URL(`http://127.0.0.1:${this.descriptor.port}/v1/follow`);
     url.searchParams.set("threadId", threadId);
+    const followSignal = AbortSignal.any([signal, connection.signal]);
     const response = await fetch(url, {
       redirect: "error",
       headers: { authorization: `Bearer ${this.descriptor.token}` },
-      signal: AbortSignal.any([signal, connection.signal]),
+      signal: followSignal,
     });
-    if (!response.ok) {
+    if (!response.ok || !response.body) {
       await response.body?.cancel();
       throw new Error("Host refused Thread observation");
     }
+    const reader = response.body.getReader();
+    const drain = async () => {
+      // The body carries heartbeat bytes only.
+      while (!(await reader.read()).done) {}
+    };
+    const disconnected = () => {
+      if (!followSignal.aborted) onDisconnect?.();
+    };
+    void drain().then(disconnected, disconnected);
   }
 
   get peerDelegationSupported(): boolean {

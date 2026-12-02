@@ -418,6 +418,17 @@ describe("AppServerHost native idle release wiring", () => {
           });
           continue;
         }
+        if (method === "thread/fork") {
+          const params = req.params as JsonObject;
+          writeRequest(fixture.official.stdout, {
+            id: req.id,
+            result: {
+              thread: { ...thread, id: "native-fork" },
+              model: params.model ?? "global-default",
+            },
+          });
+          continue;
+        }
         const result: JsonObject =
           method === "initialize"
             ? { userAgent: "codex-fixture" }
@@ -508,6 +519,23 @@ describe("AppServerHost native idle release wiring", () => {
     expect(reply).toMatchObject({ result: { turn: { id: "turn-2" } } });
     expect(methods).toEqual(["thread/resume", "turn/start"]);
   });
+  it.each([undefined, "explicit-model"])(
+    "forks after idle unsubscribe with Model override %s",
+    async (model) => {
+      const { fixture, methods } = await sharedNativeThread();
+      await fixture.host.clientSnapshot("native-e2e");
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+      await vi.waitFor(() => expect(methods).toContain("thread/unsubscribe"));
+
+      expect(
+        await fixture.host.handleClientRequest("thread/fork", {
+          threadId: "native-e2e",
+          ...(model ? { model } : {}),
+        }),
+      ).toMatchObject({ result: { model: model ?? "gpt-5.4" } });
+    },
+  );
+
   it("holds idle release while Web observation streams are open and restarts the clock on last close", async () => {
     const { fixture, methods, loadedSessions } = await sharedNativeThread();
     const server = await startClientChannelServer({

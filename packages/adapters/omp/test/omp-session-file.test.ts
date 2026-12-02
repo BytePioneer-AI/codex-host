@@ -222,4 +222,36 @@ describe("OMP session files", () => {
     expect(unbounded.entries).toHaveLength(2);
     expect(unbounded.leafId).toBe("entry-2");
   });
+
+  it("extracts historical turn startedAtMs and completedAtMs from entries", () => {
+    const snapshot = mapOmpSnapshot(
+      {
+        entries: [
+          {
+            type: "message",
+            id: "entry-1",
+            parentId: null,
+            timestamp: "2026-11-20T10:00:00.000Z",
+            message: { role: "user", content: [{ type: "text", text: "first" }] },
+          },
+          {
+            type: "message",
+            id: "entry-2",
+            parentId: "entry-1",
+            message: {
+              role: "assistant",
+              timestamp: Date.parse("2026-11-20T10:00:08.000Z"),
+              content: [{ type: "text", text: "second" }],
+            },
+          },
+        ],
+        leafId: "entry-2",
+      },
+      { sessionId: "omp-session", model: null },
+    );
+    expect(snapshot.turns[0]).toMatchObject({
+      startedAtMs: Date.parse("2026-11-20T10:00:00.000Z"),
+      completedAtMs: Date.parse("2026-11-20T10:00:08.000Z"),
+    });
+  });
 });

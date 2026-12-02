@@ -110,7 +110,8 @@ fn macos_identity(process_id: i32) -> Result<(ProcessIdentity, bool), String> {
 
 #[cfg(target_os = "linux")]
 pub fn process_identity(process_id: u32) -> Result<ProcessIdentity, PlatformError> {
-    let (parent_id, _, started_at_micros) = super::process::linux_stat_fields(process_id)?;
+    let (parent_id, _, started_at_micros) =
+        super::linux_process_stat::linux_stat_fields(process_id)?;
     Ok(ProcessIdentity {
         id: process_id,
         parent_id,

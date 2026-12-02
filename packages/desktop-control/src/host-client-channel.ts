@@ -191,7 +191,8 @@ export class HostClientChannel {
     }
   }
   private async post<T>(route: string, body: unknown, timeoutMs = 120_000): Promise<T> {
-    if (this.stopped || !this.online)
+    const connection = this.controller;
+    if (this.stopped || !this.online || !connection || connection.signal.aborted)
       throw new Error("CH is disconnected; reconnect before submitting an operation");
     const generation = this.generation;
     let response: Response;
@@ -205,7 +206,7 @@ export class HostClientChannel {
           "content-type": "application/json",
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.any([connection.signal, AbortSignal.timeout(timeoutMs)]),
       });
       const parsed: unknown = await response.json();
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))

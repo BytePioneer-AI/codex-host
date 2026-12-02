@@ -525,6 +525,10 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Row movement above the viewport is compensated in AnimatedRows before
+     its animation reads positions; the browser's own scroll anchoring would
+     apply a second, late correction (and WebKit applies it unreliably). */
+  overflow-anchor: none;
   overscroll-behavior-y: contain;
   scroll-padding-block: 8px;
   --dsh-scrollbar-width: var(--dsh-session-list-scrollbar-width);

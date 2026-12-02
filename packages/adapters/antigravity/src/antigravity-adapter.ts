@@ -1155,7 +1155,7 @@ export class AntigravitySession implements HarnessSession {
     const { nativeSessionId } = nativeRef;
     try {
       const promptWindows = await this.#preparePromptWindows(nativeSessionId);
-      const { events, turnCount } = await readNativeHistory(
+      const { events, eventTimestamps, turnCount } = await readNativeHistory(
         nativeSessionId,
         antigravityHome(this.#options.environment),
         { promptWindows },
@@ -1165,6 +1165,7 @@ export class AntigravitySession implements HarnessSession {
         nativeSessionId,
         cwd: this.#options.cwd,
         events,
+        eventTimestamps,
         ...(this.#options.adapter.toolOutputLimit !== undefined
           ? { outputLimit: this.#options.adapter.toolOutputLimit }
           : {}),
@@ -2390,7 +2391,7 @@ export class AntigravityAdapter implements HarnessAdapter {
         input.nativeRef.nativeSessionId,
         environment,
       ).catch(() => []);
-      const { events } = await readNativeHistory(
+      const { events, eventTimestamps } = await readNativeHistory(
         input.nativeRef.nativeSessionId,
         antigravityHome(environment),
         { promptWindows },
@@ -2399,6 +2400,7 @@ export class AntigravityAdapter implements HarnessAdapter {
         nativeSessionId: input.nativeRef.nativeSessionId,
         cwd: input.cwd,
         events,
+        eventTimestamps,
         ...(this.options.toolOutputLimit !== undefined
           ? { outputLimit: this.options.toolOutputLimit }
           : {}),

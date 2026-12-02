@@ -117,6 +117,38 @@ function collectToolResults(messages: readonly SessionMessage[]): Map<string, To
   return results;
 }
 
+function parseTimestampMs(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+  }
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : undefined;
+  }
+  return undefined;
+}
+
+function turnTimestampRange(
+  messages: readonly SessionMessage[],
+): { startedAtMs: number; completedAtMs: number } | undefined {
+  let startedAtMs: number | undefined;
+  let completedAtMs: number | undefined;
+  for (const entry of messages) {
+    const record = entry as unknown as Record<string, unknown>;
+    const message =
+      typeof record.message === "object" && record.message !== null
+        ? (record.message as Record<string, unknown>)
+        : undefined;
+    const ts = parseTimestampMs(record.timestamp) ?? parseTimestampMs(message?.timestamp);
+    if (ts === undefined) continue;
+    startedAtMs ??= ts;
+    completedAtMs = Math.max(startedAtMs, ts);
+  }
+  return startedAtMs !== undefined && completedAtMs !== undefined
+    ? { startedAtMs, completedAtMs }
+    : undefined;
+}
+
 export function mapQoderSnapshot(
   messages: readonly SessionMessage[],
   sessionId: string,
@@ -352,9 +384,11 @@ export function mapQoderSnapshot(
       }
     }
 
+    const timing = turnTimestampRange(turnMessages);
     turns.push({
       nativeTurnRef,
       ...(checkpoint ? { checkpoint } : {}),
+      ...(timing ? timing : {}),
       input,
       items,
       outcome,

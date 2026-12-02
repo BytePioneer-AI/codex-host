@@ -107,6 +107,12 @@
   scrollbar-gutter: stable;
 }
 
+/* WebKit can retain horizontal overflow after a rendered group is collapsed.
+   Keep browser-find reveal available without painting the hidden body's scrollbar. */
+.body[hidden="until-found"] {
+  overflow: clip;
+}
+
 .label {
   min-width: 0;
   overflow: hidden;

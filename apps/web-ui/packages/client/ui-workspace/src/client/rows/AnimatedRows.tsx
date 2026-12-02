@@ -28,6 +28,11 @@ interface RowPosition {
 interface RowSnapshot {
   positions: Map<string, RowPosition>;
   removed: Map<string, RowPosition>;
+  /** Viewport-space top of the anchor row before the commit, used to cancel scroll drift. */
+  anchorViewportTop: number;
+  anchorKey: string | null;
+  /** False before the first interaction or under prefers-reduced-motion: scroll still compensates, motion does not run. */
+  animate: boolean;
 }
 
 function sameRows(previous: AnimatedRowsProps, next: AnimatedRowsProps): boolean {
@@ -69,33 +74,58 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   override getSnapshotBeforeUpdate(previous: AnimatedRowsProps): RowSnapshot | null {
     const list = this.list.current;
     if (
-      !this.armed ||
       sameRows(previous, this.props) ||
       previous.resetKey !== this.props.resetKey ||
       !previous.ready ||
       !this.props.ready ||
-      list === null ||
-      typeof list.animate !== "function" ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      list === null
     )
       return null;
+
+    // Scroll compensation is decoupled from the motion effects: it also runs
+    // before the first interaction and under prefers-reduced-motion, where a
+    // height change above the viewport would otherwise jump the list because
+    // native scroll anchoring is disabled for the browser's own drift.
+    const animate =
+      this.armed &&
+      typeof list.animate === "function" &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     const viewport = list.getBoundingClientRect();
     const positions = this.readPositions();
     const nextKeys = new Set(this.props.rowKeys);
     const removed = new Map<string, RowPosition>();
-    for (const [key, row] of positions) {
-      if (nextKeys.has(key) || !intersects(row.rect, viewport)) continue;
-      const clone = row.element.cloneNode(true) as HTMLElement;
-      clone.removeAttribute("data-row-key");
-      clone.inert = true;
-      clone.style.setProperty(
-        "--dsh-workspace-indent",
-        getComputedStyle(row.element).getPropertyValue("--dsh-workspace-indent"),
-      );
-      removed.set(key, { ...row, element: clone });
+    if (animate) {
+      for (const [key, row] of positions) {
+        if (nextKeys.has(key) || !intersects(row.rect, viewport)) continue;
+        const clone = row.element.cloneNode(true) as HTMLElement;
+        clone.removeAttribute("data-row-key");
+        clone.inert = true;
+        clone.style.setProperty(
+          "--dsh-workspace-indent",
+          getComputedStyle(row.element).getPropertyValue("--dsh-workspace-indent"),
+        );
+        removed.set(key, { ...row, element: clone });
+      }
     }
-    return { positions, removed };
+    // Anchor on the first surviving row that intersects the viewport, so a row
+    // clipped at the top edge can still hold its place and the scroll offset
+    // can be restored before the movement animation reads the new positions.
+    // Rows carrying an in-flight glide are skipped: their rect includes the
+    // animation's transform offset, which would tilt the compensation. Without
+    // this, a height change above the viewport (for example the same thread
+    // expanding in another section) slides every row in view, and WebKit's own
+    // scroll anchoring only sometimes corrects it.
+    let anchorKey: string | null = null;
+    let anchorViewportTop = 0;
+    for (const [key, row] of positions) {
+      if (!nextKeys.has(key) || this.movements.has(row.element)) continue;
+      if (!intersects(row.rect, viewport)) continue;
+      anchorKey = key;
+      anchorViewportTop = row.rect.top - viewport.top;
+      break;
+    }
+    return { positions, removed, anchorViewportTop, anchorKey, animate };
   }
 
   override componentDidUpdate(
@@ -117,6 +147,11 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     this.cancelMovements();
     const list = this.list.current as HTMLDivElement;
     const overlay = this.overlay.current as HTMLDivElement;
+    this.restoreScroll(snapshot, list);
+    // Without motion (first interaction pending or reduced motion) the scroll
+    // compensation above is the whole job: the rows settle where the commit
+    // and the restored offset put them.
+    if (!snapshot.animate) return;
     const viewport = list.getBoundingClientRect();
     const origin = overlay.getBoundingClientRect();
     const positions = this.readPositions();
@@ -177,6 +212,30 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   override componentWillUnmount(): void {
     this.clear();
+  }
+
+  /**
+   * Re-applies the scroll offset the commit displaced, before the movement
+   * animation reads the new positions. The compensation compares the anchor
+   * row's viewport-space tops on both sides of the commit: the browser may
+   * clamp scrollTop while committing (a collapse can shrink the content below
+   * the current offset), and that clamp already moved the anchor back —
+   * compensating from content coordinates would correct the clamp a second
+   * time and slide the anchor row out of view.
+   */
+  private restoreScroll(snapshot: RowSnapshot, list: HTMLDivElement): void {
+    if (snapshot.anchorKey === null) return;
+    const anchor = list.querySelector<HTMLElement>(
+      `[data-row-key="${CSS.escape(snapshot.anchorKey)}"]`,
+    );
+    if (anchor === null) return;
+    const delta =
+      anchor.getBoundingClientRect().top -
+      list.getBoundingClientRect().top -
+      snapshot.anchorViewportTop;
+    if (delta === 0) return;
+    const max = list.scrollHeight - list.clientHeight;
+    list.scrollTop = Math.min(Math.max(list.scrollTop + delta, 0), max);
   }
 
   private readPositions(): Map<string, RowPosition> {

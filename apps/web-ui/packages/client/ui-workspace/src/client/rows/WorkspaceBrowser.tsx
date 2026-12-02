@@ -25,6 +25,7 @@ import {
   type CSSProperties,
   type Dispatch,
   type ReactNode,
+  type RefObject,
   type SetStateAction,
   type UIEventHandler,
   useCallback,
@@ -104,6 +105,7 @@ import { ProjectRowItem, SearchResultItem, SessionNodeItem } from "./Rows.tsx";
 import { ProjectDefaultHarnessDialog } from "./ProjectDefaultHarnessDialog.tsx";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
 import { AnimatedRows } from "./AnimatedRows.tsx";
+import { navigateSidebar, syncSidebarTabStop } from "./sidebar-keyboard.ts";
 import { PinnedSection } from "./PinnedSection.tsx";
 import { SessionListError } from "./SessionListError.tsx";
 import { SessionListExpansion } from "./SessionListExpansion.tsx";
@@ -1972,6 +1974,7 @@ function SearchResults({
   query,
   remote,
   resultLimit,
+  treeRef,
   usePanelInfo,
   scrollRef,
   onScroll,
@@ -1987,6 +1990,7 @@ function SearchResults({
     query: string;
     remote: RemoteSearchState;
     resultLimit: number;
+    treeRef: RefObject<HTMLDivElement>;
   }) {
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
   const list = useSessions((s) => s);
@@ -2023,10 +2027,21 @@ function SearchResults({
     ? undefined
     : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
 
+  useLayoutEffect(() => {
+    syncSidebarTabStop(treeRef.current);
+  }, [currentId, results, treeRef]);
+
   return (
     <div className={clsx(css.treeBody, css.wide)}>
       <div className={css.list} ref={scrollRef} onScroll={onScroll}>
-        <div className={css.searchTree} role="tree" aria-label={t("search.results.aria")}>
+        <div
+          className={css.searchTree}
+          role="tree"
+          aria-label={t("search.results.aria")}
+          ref={treeRef}
+          onFocusCapture={() => syncSidebarTabStop(treeRef.current)}
+          onKeyDown={navigateSidebar}
+        >
           {results.items.map((result) => (
             <SearchResultItem
               key={result.id}
@@ -2380,6 +2395,7 @@ function WorkspaceBrowserContent({
   });
   const searchRoot = useRef<HTMLDivElement | null>(null);
   const searchInput = useRef<HTMLInputElement | null>(null);
+  const searchTree = useRef<HTMLDivElement>(null);
   // Section-header ＋ opens the picker menu (same popover in wide and rail
   // states; the menu anchors on this button).
   const wsPickerOpen = shortcutState.addRequested;
@@ -3006,6 +3022,24 @@ function WorkspaceBrowserContent({
                   setQuery(sanitizeSearchQuery(e.target.value));
                 }}
                 onKeyDown={(e) => {
+                  // IME candidate navigation belongs to the input.
+                  // oxlint-disable-next-line typescript/no-deprecated
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (
+                    e.key === "ArrowDown" &&
+                    !e.altKey &&
+                    !e.ctrlKey &&
+                    !e.metaKey &&
+                    !e.shiftKey
+                  ) {
+                    const first = searchTree.current?.querySelector<HTMLElement>("[data-row-key]");
+                    if (first) {
+                      e.preventDefault();
+                      first.focus({ preventScroll: true });
+                      first.scrollIntoView({ block: "nearest" });
+                    }
+                    return;
+                  }
                   if (e.key !== "Escape") return;
                   if (e.currentTarget.closest("[data-phone-drawer]")) {
                     e.preventDefault();
@@ -3229,6 +3263,7 @@ function WorkspaceBrowserContent({
               query={normalizedQuery}
               remote={remoteSearch}
               resultLimit={searchResultLimit}
+              treeRef={searchTree}
               t={t}
             />
           ) : activityViewOpen ? (

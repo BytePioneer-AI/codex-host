@@ -379,16 +379,25 @@ fn native_subcommand_help_succeeds_without_starting_services() {
 }
 
 #[test]
-fn desktop_screenshot_rejects_arguments_before_capturing() {
-    let output = Command::new(launcher_path())
-        .args(["desktop-screenshot", "--output", "untrusted.png"])
-        .output()
-        .expect("run launcher");
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("desktop-screenshot accepts no arguments")
-    );
+fn desktop_screenshot_rejects_invalid_arguments_before_capturing() {
+    for arguments in [
+        &["desktop-screenshot", "--output", "untrusted.png"][..],
+        &["desktop-screenshot", "--display", "not-a-number"],
+        &["desktop-screenshot", "--display"],
+        &["desktop-screenshot", "--list-displays", "--display", "1"],
+    ] {
+        let output = Command::new(launcher_path())
+            .args(arguments)
+            .output()
+            .expect("run launcher");
+        assert!(!output.status.success(), "{arguments:?}");
+        assert!(output.stdout.is_empty(), "{arguments:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("desktop-screenshot"),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]

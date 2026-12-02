@@ -55,7 +55,9 @@ export const ROLES_GET_METHOD = "codexhost/roles/get";
 export const ROLES_SAVE_METHOD = "codexhost/roles/save";
 export const ROLES_DELETE_METHOD = "codexhost/roles/delete";
 
-export const rolesListParamsSchema = z.object({});
+export const rolesListParamsSchema = z.object({
+  locale: z.string().trim().min(1).max(64).optional(),
+});
 export const rolesListResultSchema = z.object({ roles: z.array(agentRoleSchema) });
 export const rolesGetParamsSchema = z.object({ slug: roleSlugSchema });
 export const rolesGetResultSchema = z.object({ role: agentRoleSchema.nullable() });

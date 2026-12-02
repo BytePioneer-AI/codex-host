@@ -89,7 +89,10 @@ export class AgentRoleStore {
       if (draft.status !== "ready") draft.status = "loading";
       draft.error = null;
     });
-    const operation = roleCall<{ roles: AgentRole[] }>("list", {})
+    const locale =
+      (typeof document !== "undefined" ? document.documentElement.lang : "") ||
+      (typeof navigator !== "undefined" ? navigator.language : "");
+    const operation = roleCall<{ roles: AgentRole[] }>("list", locale ? { locale } : {})
       .then(({ roles }) => {
         this.replace(roles);
         return this.store.getSnapshot().roles;

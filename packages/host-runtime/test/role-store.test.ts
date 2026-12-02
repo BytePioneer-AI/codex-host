@@ -23,7 +23,11 @@ afterEach(async () => {
 
 it("seeds three editable defaults once, bound to an installed Harness", async () => {
   const codexhostHome = await home();
-  const store = new RoleStore({ codexhostHome, installedHarness: async () => "pi" });
+  const store = new RoleStore({
+    codexhostHome,
+    installedHarness: async () => "pi",
+    locale: "zh-CN",
+  });
   const roles = await store.list();
   expect(roles.map(({ slug, name, harnessId }) => [slug, name, harnessId])).toEqual([
     ["frontend-designer", "前端设计师", "pi"],
@@ -35,9 +39,19 @@ it("seeds three editable defaults once, bound to an installed Harness", async ()
   await store.save({ ...lead, name: "Coordinator" });
   expect(await store.delete("reviewer")).toBe(true);
   expect(await store.delete("reviewer")).toBe(false);
-  const reopened = new RoleStore({ codexhostHome });
+  const reopened = new RoleStore({ codexhostHome, locale: "en-US" });
   expect((await reopened.list()).map(({ name }) => name)).toEqual(["前端设计师", "Coordinator"]);
   expect(await reopened.get("reviewer")).toBeNull();
+
+  const enHome = await home();
+  const enStore = new RoleStore({ codexhostHome: enHome, installedHarness: async () => "codex" });
+  const enRoles = await enStore.list("en-US");
+  expect(enRoles.map(({ slug, name, harnessId }) => [slug, name, harnessId])).toEqual([
+    ["frontend-designer", "Frontend Designer", "codex"],
+    ["lead", "Lead Engineer", "codex"],
+    ["reviewer", "Code Reviewer", "codex"],
+  ]);
+  expect(enRoles.find(({ slug }) => slug === "lead")?.instructions).toBe(lead.instructions);
 });
 
 it("atomically replaces YAML and preserves the full Markdown body and Unicode metadata", async () => {

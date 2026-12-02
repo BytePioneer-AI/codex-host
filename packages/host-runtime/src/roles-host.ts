@@ -29,9 +29,10 @@ export async function handleRoleRequest(request: JsonRpcRequest, store: RoleStor
   const reply = (result: unknown) =>
     rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
   switch (request.method) {
-    case ROLES_LIST_METHOD:
-      if (!rolesListParamsSchema.safeParse(request.params ?? {}).success) return invalid();
-      return reply({ roles: await store.list() });
+    case ROLES_LIST_METHOD: {
+      const params = rolesListParamsSchema.safeParse(request.params ?? {});
+      return params.success ? reply({ roles: await store.list(params.data.locale) }) : invalid();
+    }
     case ROLES_GET_METHOD: {
       const params = rolesGetParamsSchema.safeParse(request.params);
       return params.success ? reply({ role: await store.get(params.data.slug) }) : invalid();

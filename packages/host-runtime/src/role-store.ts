@@ -12,12 +12,41 @@ import {
 } from "@codexhost/shared-contracts";
 import { codexhostDataDirectory } from "./external-clients.js";
 
-const DEFAULT_ROLES = [
+interface DefaultRoleTemplate {
+  readonly slug: AgentRole["slug"];
+  readonly copy: Record<"zh" | "en", { readonly name: string; readonly description: string }>;
+  readonly avatar: AgentRole["avatar"];
+  readonly accentColor: AgentRole["accentColor"];
+  readonly instructions: string;
+}
+
+function seedLanguage(locale?: string): "zh" | "en" {
+  let raw = locale;
+  if (!raw) {
+    try {
+      raw = Intl.DateTimeFormat().resolvedOptions().locale;
+    } catch {
+      raw = "";
+    }
+  }
+  return raw.trim().toLowerCase().startsWith("zh") ? "zh" : "en";
+}
+
+const DEFAULT_ROLES: readonly DefaultRoleTemplate[] = [
   {
     slug: "lead",
-    name: "总控工程师",
-    description:
-      "作者自用。适合并行多任务时作为主会话，帮你拆解任务、协调委派多个不同会话并跟进验收。",
+    copy: {
+      zh: {
+        name: "总控工程师",
+        description:
+          "作者自用。适合并行多任务时作为主会话，帮你拆解任务、协调委派多个不同会话并跟进验收。",
+      },
+      en: {
+        name: "Lead Engineer",
+        description:
+          "Author's setup. Best used as a main session for parallel multi-task work—splits tasks, delegates across sessions, and verifies results.",
+      },
+    },
     avatar: "builtin:pm-otter",
     accentColor: "mist",
     instructions: `# 总控工程师（主导式委派）
@@ -200,8 +229,17 @@ const DEFAULT_ROLES = [
   },
   {
     slug: "reviewer",
-    name: "代码审查员",
-    description: "高信噪比静态代码审查，严控误报，按 P0–P3 定位可复现缺陷与正确性结论。",
+    copy: {
+      zh: {
+        name: "代码审查员",
+        description: "高信噪比静态代码审查，严控误报，按 P0–P3 定位可复现缺陷与正确性结论。",
+      },
+      en: {
+        name: "Code Reviewer",
+        description:
+          "High-signal static code review focused on actionable P0–P3 defects and patch correctness.",
+      },
+    },
     avatar: "builtin:reviewer-otter",
     accentColor: "sage",
     instructions: `<!-- Adapted from openai/codex (codex-rs/prompts/templates/review/rubric.md), Apache-2.0; raw JSON schema replaced with Markdown output for conversational review -->
@@ -276,8 +314,17 @@ OUTPUT FORMAT:
   },
   {
     slug: "frontend-designer",
-    name: "前端设计师",
-    description: "专注独特、克制且有辨识度的前端视觉与交互设计，拒绝模板化默认风格。",
+    copy: {
+      zh: {
+        name: "前端设计师",
+        description: "专注独特、克制且有辨识度的前端视觉与交互设计，拒绝模板化默认风格。",
+      },
+      en: {
+        name: "Frontend Designer",
+        description:
+          "Distinctive, restrained frontend visual and interaction design without generic AI templates.",
+      },
+    },
     avatar: "builtin:frontend-otter",
     accentColor: "rose",
     instructions: `You are acting as the Frontend Designer for this session. Apply the following design guidance to every UI task.
@@ -350,7 +397,7 @@ Treat failure and emptiness as moments for direction, not mood. Explain what wen
 
 Keep the tone conversational: plain verbs, sentence case, no filler, with tone matched to the brand and the audience. Let each written element do exactly one job.`,
   },
-] as const satisfies readonly Omit<AgentRole, "harnessId" | "updatedAt">[];
+];
 
 function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -384,6 +431,7 @@ export class RoleStore {
     private readonly options: {
       codexhostHome?: string;
       installedHarness?: () => Promise<string | undefined>;
+      locale?: string;
       diagnose?: (message: string) => void;
     } = {},
   ) {
@@ -406,24 +454,25 @@ export class RoleStore {
     }
   }
 
-  #initialize(): Promise<void> {
-    return (this.#initialization ??= this.#seed().catch((error: unknown) => {
+  #initialize(locale?: string): Promise<void> {
+    return (this.#initialization ??= this.#seed(locale).catch((error: unknown) => {
       this.#initialization = undefined;
       throw error;
     }));
   }
 
-  async #seed(): Promise<void> {
+  async #seed(locale?: string): Promise<void> {
     const marker = join(this.#directory, ".initialized.json");
     if (await exists(marker)) return;
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     await this.#locked(async () => {
       if (await exists(marker)) return;
       const harnessId = harnessIdSchema.parse((await this.options.installedHarness?.()) ?? "codex");
+      const lang = seedLanguage(locale ?? this.options.locale);
       const updatedAt = new Date().toISOString();
-      for (const role of DEFAULT_ROLES) {
+      for (const { copy, ...role } of DEFAULT_ROLES) {
         if (!(await exists(this.#path(role.slug))))
-          await this.#write({ ...role, harnessId, updatedAt });
+          await this.#write({ ...role, ...copy[lang], harnessId, updatedAt });
       }
       await atomicWrite(marker, '{"formatVersion":1}\n');
     });
@@ -466,8 +515,8 @@ export class RoleStore {
     );
   }
 
-  async list(): Promise<AgentRole[]> {
-    await this.#initialize();
+  async list(locale?: string): Promise<AgentRole[]> {
+    await this.#initialize(locale);
     const roles: AgentRole[] = [];
     for (const entry of (await readdir(this.#directory, { withFileTypes: true })).sort((a, b) =>
       a.name.localeCompare(b.name),

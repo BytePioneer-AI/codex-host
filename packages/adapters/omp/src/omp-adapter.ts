@@ -461,7 +461,7 @@ async function applyOmpModel(
   commit: (fastModelId: string | null) => Promise<void>,
 ): Promise<void> {
   const oldModel = nativeModelForHistory(transport.state);
-  const { serviceTier, thinkingLevel } = transport.state;
+  const { serviceTier, thinkingLevel, fastScope } = transport.state;
   const fast = requested.serviceTier === "priority";
   if (fast && !transport.speedAvailable) {
     throw new OmpAdapterFaultError({
@@ -483,8 +483,18 @@ async function applyOmpModel(
     await commit(selection);
   } catch (error) {
     if (error instanceof OmpRpcFaultError) throw error;
+    const switched = !sameOmpModel(nativeModelForHistory(transport.state), oldModel);
+    if (
+      !changingModel &&
+      (switched ||
+        fastScope !== transport.state.fastScope ||
+        (serviceTier === transport.state.serviceTier &&
+          thinkingLevel === transport.state.thinkingLevel))
+    ) {
+      // A denied speed-only edit must not undo an independent native route change.
+      throw error;
+    }
     try {
-      const switched = !sameOmpModel(nativeModelForHistory(transport.state), oldModel);
       if (switched && oldModel) await selectBaseModel(transport, oldModel);
       if (ownedFastModelId && (switched || attemptedSpeed)) await selectOmpSpeed(transport, true);
       else if (attemptedSpeed && !switched) await selectOmpSpeed(transport, false);
@@ -834,6 +844,7 @@ class OmpHarnessSession implements HarnessSession {
   #active: ActiveTurn | null = null;
   #closePromise: Promise<void> | null = null;
   #configuring = false;
+  #modelStateWrites = Promise.resolve();
   #phase: SessionPhase = "open";
   #starting: Promise<OmpTurnTransport> | null = null;
   #state: HarnessSessionState = {};
@@ -1312,6 +1323,26 @@ class OmpHarnessSession implements HarnessSession {
     }
     this.#configuring = true;
     try {
+      return await this.#withModelState(() => this.#applyModelSelection(command));
+    } finally {
+      this.#configuring = false;
+    }
+  }
+
+  // Turn admission/settlement and the composer both publish the model and persist its preference.
+  #withModelState<T>(update: () => Promise<T>): Promise<T> {
+    const result = this.#modelStateWrites.then(update);
+    this.#modelStateWrites = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  async #applyModelSelection(
+    command: ModelSelectCommand,
+  ): Promise<HarnessResult<ModelSelectCompleted>> {
+    try {
       let model: HarnessModelRef;
       try {
         model = validateOmpModel(command.model);
@@ -1324,7 +1355,6 @@ class OmpHarnessSession implements HarnessSession {
         this.#requestedModel = model;
         return { ok: true, value: { completed: true } };
       }
-      const previousModel = nativeModelFromState(transport.state);
       let requested: OmpNativeModelRef;
       try {
         this.#modelIndex = createOmpModelIndex(await transport.getAvailableModels());
@@ -1332,23 +1362,33 @@ class OmpHarnessSession implements HarnessSession {
       } catch (error) {
         return { ok: false, error: normalizedError(error, "invalidRequest") };
       }
+      const previousModel = nativeModelFromState(transport.state);
+      const changingModel = !sameOmpModel(previousModel, requested);
       if (
         this.#active &&
-        (previousModel?.serviceTier !== requested.serviceTier ||
-          (this.#fastModelId !== null && !sameOmpModel(previousModel, requested)))
+        changingModel &&
+        (requested.serviceTier === "priority" ||
+          previousModel?.serviceTier === "priority" ||
+          this.#fastModelId !== null)
       ) {
         return {
           ok: false,
           error: {
             code: "sessionBusy",
-            message: "Omp cannot change ChatGPT speed during an active Turn",
+            message: "Omp cannot switch models and Fast mode together during an active Turn",
             retryable: true,
           },
         };
       }
       await applyOmpModel(transport, requested, this.#fastModelId, async (selection) => {
-        const levels = await transport.getAvailableThinkingLevels();
-        const reconciled = await reconcileThinkingLevel(transport, transport.state, levels);
+        const current = transport.state;
+        const reconciled = changingModel
+          ? await reconcileThinkingLevel(
+              transport,
+              current,
+              await transport.getAvailableThinkingLevels(),
+            )
+          : { state: current, thinkingLevels: current.availableThinkingLevels };
         const state = this.#projectState(reconciled.state, reconciled.thinkingLevels);
         this.#confirmModel(model, state);
         if (this.#hasNativeRef && selection !== this.#fastModelId) {
@@ -1358,7 +1398,7 @@ class OmpHarnessSession implements HarnessSession {
         this.#requestedModel = model;
         this.#publishState(state);
       });
-      if (!sameOmpModel(previousModel, requested)) {
+      if (changingModel) {
         this.#invalidateUsage();
         void this.#refreshUsage();
       }
@@ -1369,8 +1409,6 @@ class OmpHarnessSession implements HarnessSession {
         void this.#transport?.close().catch(() => undefined);
       }
       return { ok: false, error: normalizedError(error, "nativeFailure") };
-    } finally {
-      this.#configuring = false;
     }
   }
 
@@ -1966,7 +2004,14 @@ class OmpHarnessSession implements HarnessSession {
     }
   }
 
-  async #observeTurnState(
+  #observeTurnState(
+    transport: OmpTurnTransport,
+    journal: "unconfirmed" | "admitted" | "persisted",
+  ): Promise<void> {
+    return this.#withModelState(() => this.#synchronizeTurnState(transport, journal));
+  }
+
+  async #synchronizeTurnState(
     transport: OmpTurnTransport,
     journal: "unconfirmed" | "admitted" | "persisted",
   ): Promise<void> {

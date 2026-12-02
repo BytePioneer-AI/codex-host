@@ -407,6 +407,30 @@ function hookProcess(child: FakeOmpProcess, version = "19.4.1") {
 }
 
 describe("OMP RPC session", () => {
+  async function duringStreamingTurn(
+    child: FakeOmpProcess,
+    session: OmpRpcSession,
+    inspect: () => Promise<void>,
+  ) {
+    child.promptHandler = (command) => {
+      child.stateOverrides.isStreaming = true;
+      child.sendFrame({ type: "response", id: command.id, command: "prompt", success: true });
+      child.sendFrame({ type: "agent_start" });
+    };
+    const turn = session.runTurn("work", () => undefined);
+    try {
+      await inspect();
+    } finally {
+      child.stateOverrides.isStreaming = false;
+      child.sendFrame({
+        type: "agent_end",
+        isTerminal: true,
+        messages: [{ role: "assistant", content: [{ type: "text", text: "Done" }] }],
+      });
+      await turn;
+    }
+  }
+
   it("scopes explicit Fast to the actual main-agent route and restores native traffic on Off", async () => {
     const child = new FakeOmpProcess();
     child.stateOverrides = { model: codexModel, fastModeActive: true, fastModeEnabled: true };
@@ -459,6 +483,68 @@ describe("OMP RPC session", () => {
       await session.close();
     }
   });
+
+  it.each([false, true])(
+    "pins requests to their Turn's admitted speed (Fast: %s)",
+    async (fast) => {
+      const child = new FakeOmpProcess();
+      child.stateOverrides = { model: codexModel };
+      const hook = hookProcess(child);
+      const session = new OmpRpcSession({ cwd: "/synthetic" }, hook.adapter);
+      const payload = { model: codexModel.id, service_tier: "default" };
+      const priorityPayload = { ...payload, service_tier: "priority" };
+      try {
+        await session.start();
+        if (fast) await session.selectSpeed("priority");
+        await duringStreamingTurn(child, session, async () => {
+          const admitted = fast ? priorityPayload : payload;
+          for (const next of [!fast, fast, !fast]) {
+            const state = await session.selectSpeed(next ? "priority" : null);
+            expect(state.serviceTier).toBe(next ? "priority" : undefined);
+            expect(await hook.payload(codexModel, payload)).toEqual(admitted);
+          }
+          const tool = { toolName: "read", toolCallId: "file" };
+          child.sendFrame({ type: "tool_execution_start", ...tool, args: {} });
+          child.sendFrame({ type: "tool_execution_end", ...tool, result: {}, isError: false });
+          await session.steer("also check the result");
+          expect(await hook.payload(codexModel, payload)).toEqual(admitted);
+        });
+        await duringStreamingTurn(child, session, async () => {
+          expect(await hook.payload(codexModel, payload)).toEqual(fast ? payload : priorityPayload);
+        });
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  it.each(["route", "native command"])(
+    "revokes Fast after a mid-Turn %s change",
+    async (change) => {
+      const child = new FakeOmpProcess();
+      child.stateOverrides = { model: codexModel };
+      const hook = hookProcess(child);
+      const session = new OmpRpcSession({ cwd: "/synthetic" }, hook.adapter);
+      const payload = { model: codexModel.id };
+      try {
+        await session.start();
+        await session.selectSpeed("priority");
+        await duringStreamingTurn(child, session, async () => {
+          if (change === "route") {
+            child.stateOverrides.model = { ...codexModel, baseUrl: "https://other.invalid" };
+            await expect(session.selectSpeed(null)).rejects.toThrow("target changed");
+          } else {
+            await session.steer("/fast off");
+            await expect(session.selectSpeed("priority")).rejects.toThrow("active operation");
+          }
+          expect(await hook.payload(codexModel, payload)).toBe(payload);
+          expect(session.state.serviceTier).toBeUndefined();
+        });
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   it("fails an owned Fast request on control timeout without faulting unrelated traffic", async () => {
     const child = new FakeOmpProcess();
@@ -581,7 +667,6 @@ describe("OMP RPC session", () => {
     try {
       await session.start();
       const turn = session.runTurn("/my-command", () => undefined);
-      await expect(session.selectSpeed(null)).rejects.toThrow("active operation");
       await expect(turn).resolves.toMatchObject({ text: "Fast mode is off.", agentInvoked: false });
       expect(session.state.serviceTier).toBeUndefined();
       process.stateOverrides.hasPendingAsyncWork = true;

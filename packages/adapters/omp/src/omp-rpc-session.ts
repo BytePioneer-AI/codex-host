@@ -265,6 +265,8 @@ interface ManualCompaction {
 
 interface ActiveTurn {
   promptId: string;
+  fastScope: string | undefined;
+  nativeSpeedMutation: boolean;
   localResult: { cancelled: boolean; error?: string } | null;
   text: string;
   assistantMessageId: string | null;
@@ -967,7 +969,7 @@ export class OmpRpcSession {
       if (!data || data.cancelled === true) {
         throw new OmpRpcFaultError("unavailable", "Omp RPC Fork was cancelled");
       }
-      this.#fastScope = undefined;
+      this.#releaseOverlay();
       this.#state = parseSessionState(await this.#send("get_state", {}), this.#hookKey);
       return this.#state;
     } catch (error) {
@@ -1013,23 +1015,39 @@ export class OmpRpcSession {
 
   async selectSpeed(tier: "priority" | null): Promise<OmpSessionState> {
     if (tier !== "priority" && tier !== null) throw new Error("Unsupported Omp speed");
-    if (this.#activeTurn || this.#manualCompaction || this.#compactionActive || this.#settingFast) {
+    if (this.#manualCompaction || this.#compactionActive || this.#settingFast) {
       throw new Error("Omp RPC Session already has an active operation");
     }
     this.#settingFast = true;
     try {
-      const previous = this.state;
+      const active = this.#activeTurn;
+      const previousScope = this.state.fastScope;
       const snapshot = await this.#send("get_state", {});
+      if (this.state.fastScope !== previousScope)
+        throw new Error("Omp Fast selection target changed");
       const state = this.#acceptState(parseSessionState(snapshot, this.#hookKey));
-      if (!sessionSettled(snapshot, true)) throw new Error("Omp RPC Session is not idle");
+      const settled = sessionSettled(snapshot, true);
+      if (
+        this.#compactionActive ||
+        sessionStateData(snapshot).isCompacting === true ||
+        (!this.#activeTurn && !settled)
+      ) {
+        throw new Error("Omp RPC Session is not idle");
+      }
+      if (active && (active.nativeSpeedMutation || active.cancellation !== "none")) {
+        throw new Error("Omp RPC Session already has an active operation");
+      }
+      // Idle Off can always release a stale selection. During a Turn, both directions
+      // must address the same confirmed route without changing the admitted request lane.
+      if (tier !== null || active) {
+        if (state.fastScope !== previousScope) throw new Error("Omp Fast selection target changed");
+        if (!state.fastScope) throw new Error("Omp Fast requires an eligible ChatGPT Codex Model");
+        if (!this.speedAvailable) throw new Error("Omp request-scoped Fast hook is unavailable");
+      }
       if (tier === null) {
-        this.#releaseOverlay();
+        this.#clearSelectedSpeed();
         return this.state;
       }
-      if (state.fastScope !== previous.fastScope)
-        throw new Error("Omp Fast selection target changed");
-      if (!state.fastScope) throw new Error("Omp Fast requires an eligible ChatGPT Codex Model");
-      if (!this.speedAvailable) throw new Error("Omp request-scoped Fast hook is unavailable");
 
       this.#fastScope = state.fastScope;
       this.#state = { ...state, serviceTier: "priority" };
@@ -1040,6 +1058,11 @@ export class OmpRpcSession {
   }
 
   #releaseOverlay(): void {
+    if (this.#activeTurn) this.#activeTurn.fastScope = undefined;
+    this.#clearSelectedSpeed();
+  }
+
+  #clearSelectedSpeed(): void {
     this.#fastScope = undefined;
     if (this.#state?.serviceTier) {
       const { serviceTier: _, ...native } = this.#state;
@@ -1048,7 +1071,11 @@ export class OmpRpcSession {
   }
 
   #acceptState(state: OmpSessionState): OmpSessionState {
-    if (!this.speedAvailable || this.#fastScope !== state.fastScope) this.#fastScope = undefined;
+    const eligibleScope = this.speedAvailable ? state.fastScope : undefined;
+    if (this.#fastScope !== eligibleScope) this.#fastScope = undefined;
+    if (this.#activeTurn && this.#activeTurn.fastScope !== eligibleScope) {
+      this.#activeTurn.fastScope = undefined;
+    }
     this.#state = this.#fastScope ? { ...state, serviceTier: "priority" } : state;
     return this.#state;
   }
@@ -1076,7 +1103,10 @@ export class OmpRpcSession {
     if (message.length === 0) throw new Error("Omp steer text must not be empty");
     const target = this.#activeTurn;
     let targetEnded = false;
-    if (isOmpNativeSpeedMutation(message)) this.#releaseOverlay();
+    if (isOmpNativeSpeedMutation(message)) {
+      if (target) target.nativeSpeedMutation = true;
+      this.#releaseOverlay();
+    }
     const response = await this.#send("steer", { message }, undefined, () => {
       // Check at the receipt frame: the Turn may settle before the await resumes.
       targetEnded = target !== null && this.#activeTurn !== target;
@@ -1109,12 +1139,15 @@ export class OmpRpcSession {
       throw new Error("Omp RPC Session already has an active operation");
     }
     if (text.length === 0) throw new Error("Omp text Turn must not be empty");
-    if (isOmpNativeSpeedMutation(text)) this.#releaseOverlay();
+    const nativeSpeedMutation = isOmpNativeSpeedMutation(text);
+    if (nativeSpeedMutation) this.#releaseOverlay();
     const promptId = `codexhost-${randomUUID()}`;
 
     const settled = new Promise<OmpTurnResult>((resolve, reject) => {
       this.#activeTurn = {
         promptId,
+        fastScope: this.#fastScope,
+        nativeSpeedMutation,
         localResult: null,
         text: "",
         assistantMessageId: null,
@@ -1329,13 +1362,11 @@ export class OmpRpcSession {
       return;
     }
     if (value.type === "extension_ui_request") {
+      const scope = this.#activeTurn ? this.#activeTurn.fastScope : this.#fastScope;
       if (value.method === "setStatus" && value.statusKey === hookStatus) {
         if (value.statusText === proof(this.#hookKey, "ready")) this.#hookReady = true;
         else if (value.statusText === proof(this.#hookKey, "shutdown")) this.#hookReady = false;
-        else if (
-          this.#fastScope &&
-          value.statusText === proof(this.#hookKey, "missed", this.#fastScope)
-        ) {
+        else if (scope && value.statusText === proof(this.#hookKey, "missed", scope)) {
           this.#releaseOverlay();
           this.#fail(
             new OmpRpcFaultError("protocolError", "Omp Fast request could not be confirmed"),
@@ -1351,9 +1382,7 @@ export class OmpRpcSession {
       }
       if (value.method === "input" && value.title === this.#hookTitle && nonBlankString(value.id)) {
         const lane =
-          this.speedAvailable && this.#fastScope && value.placeholder === this.#fastScope
-            ? "priority"
-            : "native";
+          this.speedAvailable && scope && value.placeholder === scope ? "priority" : "native";
         void this.#write({ type: "extension_ui_response", id: value.id, value: lane }).catch(
           (error) =>
             this.#fail(

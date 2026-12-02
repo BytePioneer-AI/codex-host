@@ -640,7 +640,7 @@ describe("OMP Adapter Model speed", () => {
     }
   });
 
-  it("preserves unowned native Ultra on a same-Model selection and guards actual speed changes during a Turn", async () => {
+  it("confirms the next turn's speed during generation without changing the active model or native speed", async () => {
     const directory = await journalDirectory();
     const transport = codexTransport(directory, "guarded", true);
     transport.autoCompleteTurn = false;
@@ -650,6 +650,8 @@ describe("OMP Adapter Model speed", () => {
       const opened = await adapter.open({ kind: "create", cwd: directory });
       if (!opened.ok) throw new Error(opened.error.message);
       const session = opened.value;
+      const events = session.outputs[Symbol.asyncIterator]();
+      const standard = encodeOmpModelRef(codexModel);
       await expect(
         session.execute({ type: "model.select", model: encodeOmpModelRef(codexModel) }),
       ).resolves.toMatchObject({ ok: true });
@@ -660,14 +662,65 @@ describe("OMP Adapter Model speed", () => {
         turnId: "busy" as HostTurnId,
         input: [{ type: "text", text: "go" }],
       });
-      for (const model of [encodeOmpModelRef(codexModel), encodeOmpModelRef(apiModel)]) {
+      transport.event({ type: "agent.started" });
+      await expect(
+        session.execute({ type: "model.select", model: encodeOmpModelRef(apiModel) }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+      for (const model of [standard, fastModel, standard]) {
         await expect(session.execute({ type: "model.select", model })).resolves.toMatchObject({
-          ok: false,
-          error: { code: "sessionBusy" },
+          ok: true,
         });
       }
+      transport.succeed("done");
+      const updates = (await nextTurnEvents(events)).flatMap((event) =>
+        event.type === "session.state.changed" ? [event.state.effectiveModel] : [],
+      );
+      expect(updates.slice(-3)).toEqual([standard, fastModel, standard]);
+      expect(transport.state.fastModeEnabled).toBe(true);
       expect(transport.state.provider).toBe("openai-codex");
-      expect(speed.mock.calls).toEqual([["priority"]]);
+      expect(speed.mock.calls).toEqual([["priority"], [null], ["priority"], [null]]);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("does not switch back or fault the turn when the native route changes during a Fast click", async () => {
+    const directory = await journalDirectory();
+    const transport = codexTransport(directory, "route-drift");
+    transport.autoCompleteTurn = false;
+    const setModel = vi.spyOn(transport, "selectModel");
+    const adapter = new OmpAdapter({}, { createTransport: () => transport });
+    try {
+      const opened = await adapter.open({ kind: "create", cwd: directory });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const session = opened.value;
+      const events = session.outputs[Symbol.asyncIterator]();
+      await session.execute({
+        type: "turn.start",
+        turnId: "routed" as HostTurnId,
+        input: [{ type: "text", text: "go" }],
+      });
+      vi.spyOn(transport, "selectSpeed").mockImplementationOnce(async () => {
+        transport.state = { ...transport.state, provider: apiModel.provider };
+        throw new Error("Omp Fast selection target changed");
+      });
+      await expect(
+        session.execute({ type: "model.select", model: fastModel }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "nativeFailure" },
+      });
+      transport.succeed("done");
+      const completed = await nextTurnEvents(events);
+      expect(completed.at(-1)).toMatchObject({
+        type: "turn.completed",
+        outcome: { status: "succeeded" },
+      });
+      expect(await session.readSnapshot()).toMatchObject({
+        ok: true,
+        value: { state: { effectiveModel: encodeOmpModelRef(apiModel) } },
+      });
+      expect(setModel).not.toHaveBeenCalled();
     } finally {
       await adapter.close();
     }

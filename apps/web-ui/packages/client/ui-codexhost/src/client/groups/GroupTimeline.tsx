@@ -127,10 +127,7 @@ export function GroupTimeline({
                   {renderReplyQuote(msg.replyToSeq)}
                   <div>{msg.content}</div>
                 </div>
-                <div className={css.userMeta}>
-                  <span>{t("timeline.you")}</span>
-                  {clock && <span>· {clock}</span>}
-                </div>
+                {clock && <div className={css.userMeta}>{clock}</div>}
               </div>
             );
           }

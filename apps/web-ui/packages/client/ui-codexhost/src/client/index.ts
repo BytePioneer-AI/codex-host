@@ -554,6 +554,17 @@ export function apply(ctx: ClientContext): void {
         GroupSidebarRowSlot,
       ),
     );
+    const searchLocalSessions = async (
+      query: string,
+      signal: AbortSignal,
+    ): Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]> => {
+      const result = await scope.sessions.search(query, signal);
+      return result.ok ? result.value.items : [];
+    };
+    const loadSessionSummary = (sessionId: SessionId): Promise<void> =>
+      scope.sessions.loadSummary(sessionId);
+    const loadMoreSessions = (): Promise<void> => scope.sessions.loadMore();
+
     scope.slots.inject("main", () =>
       scope.slots.register(
         {
@@ -568,6 +579,9 @@ export function apply(ctx: ClientContext): void {
             rolesStore: roles.store,
             loadRoles: () => roles.load(),
             harnessCatalog,
+            searchSessions: searchLocalSessions,
+            loadSessionSummary,
+            loadMoreSessions,
           }),
         },
         GroupChatPage,
@@ -597,6 +611,9 @@ export function apply(ctx: ClientContext): void {
             harnessCatalog,
             workspacesList: scope.workspaces.list,
             sessionsList: scope.sessions.list,
+            searchSessions: searchLocalSessions,
+            loadSessionSummary,
+            loadMoreSessions,
           }),
         },
         GroupOverlays,

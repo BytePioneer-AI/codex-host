@@ -2,6 +2,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
@@ -19,7 +20,7 @@ import {
   type RoleAvatar as RoleAvatarRef,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
-import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { HostObservable, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
@@ -67,6 +68,14 @@ export interface GroupEditorModalProps {
   readonly harnessCatalog: HostObservable<RolesPageCatalogState>;
   readonly workspacesList: HostObservable<WorkspaceSnapshot>;
   readonly sessionsList: HostObservable<SessionListState>;
+  readonly searchSessions?:
+    | ((
+        query: string,
+        signal: AbortSignal,
+      ) => Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]>)
+    | undefined;
+  readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
+  readonly loadMoreSessions?: (() => Promise<void>) | undefined;
   readonly onCreateRoom?:
     | ((input: {
         title?: string;
@@ -121,6 +130,9 @@ export function GroupEditorModal({
   harnessCatalog,
   workspacesList,
   sessionsList,
+  searchSessions,
+  loadSessionSummary,
+  loadMoreSessions,
   onCreateRoom,
   onAddMembers,
   onClose,
@@ -155,6 +167,14 @@ export function GroupEditorModal({
   const [allowAgentMentions, setAllowAgentMentions] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [existingVisibleLimit, setExistingVisibleLimit] = useState(60);
+  const [loadingMoreExisting, setLoadingMoreExisting] = useState(false);
+  const [remoteHits, setRemoteHits] = useState<{
+    readonly query: string;
+    readonly loading: boolean;
+    readonly items: readonly { readonly sessionId: SessionId; readonly snippet: string }[];
+  }>({ query: "", loading: false, items: [] });
+  const requestedSummaryIdsRef = useRef(new Set<string>());
 
   const localWorkspaces = useMemo(
     () =>
@@ -184,6 +204,10 @@ export function GroupEditorModal({
     setAllowAgentMentions(true);
     setSubmitting(false);
     setError(null);
+    setExistingVisibleLimit(60);
+    setLoadingMoreExisting(false);
+    setRemoteHits({ query: "", loading: false, items: [] });
+    requestedSummaryIdsRef.current.clear();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally reset only on open transition
   }, [open, mode, existingRoom?.roomId]);
 
@@ -229,56 +253,165 @@ export function GroupEditorModal({
     [harnesses, query],
   );
 
-  const existingThreads = useMemo(() => {
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!open || tab !== "existing" || trimmed.length === 0 || !searchSessions) {
+      setRemoteHits({ query: "", loading: false, items: [] });
+      return;
+    }
+    const normalized = trimmed.toLowerCase();
+    const controller = new AbortController();
+    setRemoteHits({ query: normalized, loading: true, items: [] });
+    const timer = window.setTimeout(() => {
+      searchSessions(trimmed, controller.signal)
+        .then((items) => {
+          if (controller.signal.aborted) return;
+          setRemoteHits({ query: normalized, loading: false, items });
+          if (loadSessionSummary) {
+            const byId = sessionsList.getSnapshot().byId;
+            for (const hit of items) {
+              const sid = String(hit.sessionId);
+              if (sid.startsWith("web-remote:")) continue;
+              if (byId[hit.sessionId] !== undefined || requestedSummaryIdsRef.current.has(sid)) {
+                continue;
+              }
+              requestedSummaryIdsRef.current.add(sid);
+              void loadSessionSummary(hit.sessionId).catch(() => undefined);
+            }
+          }
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return;
+          setRemoteHits({ query: normalized, loading: false, items: [] });
+        });
+    }, 220);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, tab, search, searchSessions, loadSessionSummary, sessionsList]);
+
+  const { existingThreads, hasMoreExisting, totalLocalExisting } = useMemo(() => {
     const workspaceNameBySession = new Map<string, string>();
     for (const ws of localWorkspaces) {
       const label = ws.title || workspaceTitleOf(ws.path ?? "") || ws.path || "";
       for (const sid of ws.sessionIds) workspaceNameBySession.set(sid, label);
     }
     const archived = new Set(workspacesSnapshot.archivedSessionIds);
-    return sessionsSnapshot.ids
+    const activeHits = query.length > 0 && remoteHits.query === query ? remoteHits.items : [];
+    const snippetById = new Map<string, string>();
+    for (const hit of activeHits) {
+      if (!snippetById.has(hit.sessionId) && hit.snippet.trim().length > 0) {
+        snippetById.set(hit.sessionId, hit.snippet.trim());
+      }
+    }
+
+    const toRow = (id: SessionId) => {
+      const summary = sessionsSnapshot.byId[id];
+      if (!summary || summary.blank || archived.has(id)) return null;
+      if (summary.projectionValues?.remoteHost) return null;
+      if (String(id).startsWith("web-remote:")) return null;
+      const label = summary.displayTitle || String(id);
+      const wsName =
+        workspaceNameBySession.get(id) ?? (summary.cwd ? workspaceTitleOf(summary.cwd) : "");
+      const harness = summary.projectionValues?.harnessIdentity;
+      const roleSnap = summary.projectionValues?.roleSnapshot ?? undefined;
+      return {
+        id,
+        title: label,
+        workspaceLabel: wsName,
+        harnessId: harness?.id ?? "codex",
+        harnessLabel:
+          harness?.name ?? harnessDisplayName(catalogState.value, harness?.id ?? "codex"),
+        roleSnapshot: roleSnap,
+        updatedAt: summary.updatedAt,
+        snippet: snippetById.get(id),
+      };
+    };
+
+    const localMatched = sessionsSnapshot.ids
       .flatMap((id) => {
-        const summary = sessionsSnapshot.byId[id];
-        if (!summary || summary.blank || archived.has(id)) return [];
-        if (summary.projectionValues?.remoteHost) return [];
-        if (String(id).startsWith("web-remote:")) return [];
-        const label = summary.displayTitle || String(id);
-        const wsName =
-          workspaceNameBySession.get(id) ?? (summary.cwd ? workspaceTitleOf(summary.cwd) : "");
-        const harness = summary.projectionValues?.harnessIdentity;
-        const roleSnap = summary.projectionValues?.roleSnapshot ?? undefined;
+        const row = toRow(id);
+        if (!row) return [];
         if (
           query &&
-          !label.toLowerCase().includes(query) &&
-          !wsName.toLowerCase().includes(query) &&
-          !(harness?.name.toLowerCase().includes(query) ?? false) &&
-          !(roleSnap?.name.toLowerCase().includes(query) ?? false)
+          !row.title.toLowerCase().includes(query) &&
+          !row.workspaceLabel.toLowerCase().includes(query) &&
+          !row.harnessLabel.toLowerCase().includes(query) &&
+          !(row.roleSnapshot?.name.toLowerCase().includes(query) ?? false)
         ) {
           return [];
         }
-        return [
-          {
-            id,
-            title: label,
-            workspaceLabel: wsName,
-            harnessId: harness?.id ?? "codex",
-            harnessLabel:
-              harness?.name ?? harnessDisplayName(catalogState.value, harness?.id ?? "codex"),
-            roleSnapshot: roleSnap,
-            updatedAt: summary.updatedAt,
-          },
-        ];
+        return [row];
       })
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 60);
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+
+    if (query.length === 0) {
+      return {
+        existingThreads: localMatched.slice(0, existingVisibleLimit),
+        totalLocalExisting: localMatched.length,
+        hasMoreExisting:
+          localMatched.length > existingVisibleLimit ||
+          (sessionsSnapshot.hasMore === true && loadMoreSessions !== undefined),
+      };
+    }
+
+    const seen = new Set<string>(localMatched.map((item) => item.id));
+    const merged = [...localMatched];
+    for (const hit of activeHits) {
+      if (seen.has(hit.sessionId) || archived.has(hit.sessionId)) continue;
+      if (String(hit.sessionId).startsWith("web-remote:")) continue;
+      const row = toRow(hit.sessionId);
+      if (row) {
+        seen.add(hit.sessionId);
+        merged.push(row);
+      } else if (sessionsSnapshot.byId[hit.sessionId] === undefined) {
+        seen.add(hit.sessionId);
+        merged.push({
+          id: hit.sessionId,
+          title: hit.snippet.trim() || String(hit.sessionId),
+          workspaceLabel: "",
+          harnessId: "codex",
+          harnessLabel: harnessDisplayName(catalogState.value, "codex"),
+          roleSnapshot: undefined,
+          updatedAt: 0,
+          snippet: hit.snippet.trim() || undefined,
+        });
+      }
+    }
+    return {
+      existingThreads: merged,
+      totalLocalExisting: localMatched.length,
+      hasMoreExisting: false,
+    };
   }, [
     localWorkspaces,
     workspacesSnapshot.archivedSessionIds,
     sessionsSnapshot.ids,
     sessionsSnapshot.byId,
+    sessionsSnapshot.hasMore,
     catalogState.value,
     query,
+    remoteHits,
+    existingVisibleLimit,
+    loadMoreSessions,
   ]);
+
+  const handleLoadMoreExisting = async (): Promise<void> => {
+    if (loadingMoreExisting) return;
+    if (existingVisibleLimit < totalLocalExisting) {
+      setExistingVisibleLimit((n) => n + 60);
+      return;
+    }
+    if (!loadMoreSessions || !sessionsSnapshot.hasMore) return;
+    setLoadingMoreExisting(true);
+    try {
+      await loadMoreSessions();
+      setExistingVisibleLimit((n) => n + 60);
+    } finally {
+      setLoadingMoreExisting(false);
+    }
+  };
 
   const roleCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -568,7 +701,7 @@ export function GroupEditorModal({
               </div>
             </div>
 
-            {tab === "existing" && (
+            {tab === "existing" && mode === "add-member" && (
               <div className={css.historyToggleRow}>
                 <div className={css.historyToggleText}>
                   <span className={css.historyToggleTitle}>{t("editor.includeHistory")}</span>
@@ -699,62 +832,90 @@ export function GroupEditorModal({
 
               {tab === "existing" &&
                 (existingThreads.length === 0 ? (
-                  <div className={css.pickerEmpty}>{t("editor.existingEmpty")}</div>
+                  <div className={css.pickerEmpty}>
+                    {remoteHits.loading
+                      ? t("editor.existingSearching")
+                      : query.length > 0
+                        ? t("editor.existingNoMatch")
+                        : t("editor.existingEmpty")}
+                  </div>
                 ) : (
-                  existingThreads.map((thread) => {
-                    const alreadyInRoom = existingThreadIds.has(thread.id);
-                    const picked = selectedThreadIds.has(thread.id);
-                    const accent = resolveAccentHex(thread.roleSnapshot?.accentColor);
-                    return (
-                      <div
-                        key={thread.id}
-                        style={{ ["--member-accent" as string]: accent } as CSSProperties}
-                        className={clsx(
-                          css.pickerRow,
-                          picked && css.pickerRowPicked,
-                          alreadyInRoom && css.pickerRowDisabled,
-                        )}
-                        onClick={() => toggleExistingThread(thread)}
-                        role="button"
-                        tabIndex={alreadyInRoom ? -1 : 0}
-                        aria-disabled={alreadyInRoom}
-                        onKeyDown={(e) => {
-                          if (!alreadyInRoom && (e.key === "Enter" || e.key === " ")) {
-                            e.preventDefault();
-                            toggleExistingThread(thread);
-                          }
-                        }}
-                      >
-                        <RoleBezelAvatar
-                          avatar={thread.roleSnapshot?.avatar}
-                          accentColor={thread.roleSnapshot?.accentColor}
-                          harnessId={thread.harnessId}
-                          size={28}
-                        />
-                        <div className={css.pickerCopy}>
-                          <div className={css.pickerNameLine}>
-                            <span className={css.pickerName}>{thread.title}</span>
+                  <>
+                    {existingThreads.map((thread) => {
+                      const alreadyInRoom = existingThreadIds.has(thread.id);
+                      const picked = selectedThreadIds.has(thread.id);
+                      const accent = resolveAccentHex(thread.roleSnapshot?.accentColor);
+                      return (
+                        <div
+                          key={thread.id}
+                          style={{ ["--member-accent" as string]: accent } as CSSProperties}
+                          className={clsx(
+                            css.pickerRow,
+                            picked && css.pickerRowPicked,
+                            alreadyInRoom && css.pickerRowDisabled,
+                          )}
+                          onClick={() => toggleExistingThread(thread)}
+                          role="button"
+                          tabIndex={alreadyInRoom ? -1 : 0}
+                          aria-disabled={alreadyInRoom}
+                          onKeyDown={(e) => {
+                            if (!alreadyInRoom && (e.key === "Enter" || e.key === " ")) {
+                              e.preventDefault();
+                              toggleExistingThread(thread);
+                            }
+                          }}
+                        >
+                          <RoleBezelAvatar
+                            avatar={thread.roleSnapshot?.avatar}
+                            accentColor={thread.roleSnapshot?.accentColor}
+                            harnessId={thread.harnessId}
+                            size={28}
+                          />
+                          <div className={css.pickerCopy}>
+                            <div className={css.pickerNameLine}>
+                              <span className={css.pickerName}>{thread.title}</span>
+                            </div>
+                            <div className={css.pickerDesc}>
+                              {thread.harnessLabel}
+                              {thread.workspaceLabel ? ` · ${thread.workspaceLabel}` : ""}
+                            </div>
+                            {thread.snippet && thread.snippet !== thread.title && (
+                              <div className={css.pickerSnippet}>{thread.snippet}</div>
+                            )}
                           </div>
-                          <div className={css.pickerDesc}>
-                            {thread.harnessLabel}
-                            {thread.workspaceLabel ? ` · ${thread.workspaceLabel}` : ""}
-                          </div>
+                          {alreadyInRoom ? (
+                            <span className={css.inRoomTag}>
+                              {t("editor.existingAlreadyInRoom")}
+                            </span>
+                          ) : (
+                            <span onClick={(e) => e.stopPropagation()}>
+                              <Checkbox
+                                checked={picked}
+                                label=""
+                                title={thread.title}
+                                onChange={() => toggleExistingThread(thread)}
+                              />
+                            </span>
+                          )}
                         </div>
-                        {alreadyInRoom ? (
-                          <span className={css.inRoomTag}>{t("editor.existingAlreadyInRoom")}</span>
-                        ) : (
-                          <span onClick={(e) => e.stopPropagation()}>
-                            <Checkbox
-                              checked={picked}
-                              label=""
-                              title={thread.title}
-                              onChange={() => toggleExistingThread(thread)}
-                            />
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })
+                      );
+                    })}
+                    {remoteHits.loading && (
+                      <div className={css.pickerStatus}>{t("editor.existingSearching")}</div>
+                    )}
+                    {hasMoreExisting && (
+                      <button
+                        type="button"
+                        className={css.loadMoreBtn}
+                        disabled={loadingMoreExisting || sessionsSnapshot.loading === true}
+                        onClick={() => void handleLoadMoreExisting()}
+                      >
+                        {loadingMoreExisting || sessionsSnapshot.loading === true
+                          ? t("editor.existingLoadingMore")
+                          : t("editor.existingLoadMore")}
+                      </button>
+                    )}
+                  </>
                 ))}
             </div>
           </div>

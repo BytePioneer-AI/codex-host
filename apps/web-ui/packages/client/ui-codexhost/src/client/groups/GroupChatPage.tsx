@@ -7,7 +7,7 @@ import type {
   GroupMessage,
   GroupUnmentionedPolicy,
 } from "@codexhost/shared-contracts";
-import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
@@ -30,6 +30,14 @@ export interface GroupChatPageFace {
   readonly rolesStore: HostObservable<RolesPageStoreState>;
   readonly loadRoles: () => Promise<readonly AgentRole[]>;
   readonly harnessCatalog: HostObservable<RolesPageCatalogState>;
+  readonly searchSessions?:
+    | ((
+        query: string,
+        signal: AbortSignal,
+      ) => Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]>)
+    | undefined;
+  readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
+  readonly loadMoreSessions?: (() => Promise<void>) | undefined;
 }
 
 export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroups">;
@@ -42,6 +50,9 @@ export function GroupChatPage({
   rolesStore,
   loadRoles,
   harnessCatalog,
+  searchSessions,
+  loadSessionSummary,
+  loadMoreSessions,
   t,
 }: GroupChatPageProps): ReactNode {
   const state = useSyncExternalStore(
@@ -238,6 +249,9 @@ export function GroupChatPage({
         harnessCatalog={harnessCatalog}
         workspacesList={workspacesList}
         sessionsList={sessionsList}
+        searchSessions={searchSessions}
+        loadSessionSummary={loadSessionSummary}
+        loadMoreSessions={loadMoreSessions}
         onAddMembers={handleAddMembers}
         onClose={() => setAddMemberOpen(false)}
         t={t}

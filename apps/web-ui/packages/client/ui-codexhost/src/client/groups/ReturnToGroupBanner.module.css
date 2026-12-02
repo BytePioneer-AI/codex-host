@@ -13,6 +13,10 @@
   flex: none;
 }
 
+:global(body[data-codexhost-wallpaper]) .banner {
+  background: transparent;
+}
+
 .pill {
   display: inline-flex;
   align-items: center;

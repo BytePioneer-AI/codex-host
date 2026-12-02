@@ -1027,6 +1027,25 @@
   padding-left: 44px;
 }
 
+/* Native wallpaper frosted glass alignment (matches MessageItem & InputBar) */
+:global(body[data-codexhost-wallpaper]) .page,
+:global(body[data-codexhost-wallpaper]) .header,
+:global(body[data-codexhost-wallpaper]) .composerDock {
+  background: transparent;
+}
+
+:global(body[data-codexhost-wallpaper]) .userBubble {
+  background: color-mix(in srgb, var(--dsw-specific-bubble) 84%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+:global(body[data-codexhost-wallpaper]) .composerBox {
+  background: color-mix(in srgb, var(--dsw-specific-input-major) 72%, transparent);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .statusRunning {
     animation: none;

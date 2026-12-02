@@ -40,6 +40,31 @@ const MAX_WAIT_REQUEST_MS = 240_000;
 const EVENT_FOLLOW_POLL_MS = 55_000;
 const MAX_LIMIT = 100;
 
+/** Restore one complete namespaced Host environment without choosing between identities. */
+function prefixedDelegationEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (environment.CODEXHOST_RUNTIME_TOKEN) {
+    return environment;
+  }
+  const keys = [
+    "CODEXHOST_RUNTIME_ENDPOINT",
+    "CODEXHOST_RUNTIME_TOKEN",
+    "CODEXHOST_THREAD_ID",
+    "CODEXHOST_CLI_PATH",
+  ] as const;
+  const suffix = "_CODEXHOST_RUNTIME_TOKEN";
+  const prefixes = Object.keys(environment)
+    .filter((key) => key.endsWith(suffix) && key.length > suffix.length)
+    .map((key) => key.slice(0, -suffix.length))
+    .filter((prefix) => keys.every((key) => environment[`${prefix}_${key}`]));
+  if (prefixes.length !== 1) {
+    return environment;
+  }
+  return {
+    ...environment,
+    ...Object.fromEntries(keys.map((key) => [key, environment[`${prefixes[0]}_${key}`]])),
+  };
+}
+
 function normalizeThreadId(value: string): string {
   const prefix = "codex://threads/";
   const normalized = value.startsWith(prefix) ? value.slice(prefix.length) : value;
@@ -234,7 +259,7 @@ export async function runDelegationCli(input: {
 }): Promise<number> {
   const output = input.output ?? process.stdout;
   const diagnosticOutput = input.diagnosticOutput ?? process.stderr;
-  const environment = input.environment ?? process.env;
+  const environment = prefixedDelegationEnvironment(input.environment ?? process.env);
   try {
     const [group, command, ...rest] = input.arguments;
     const help = delegationCliHelp(input.arguments);

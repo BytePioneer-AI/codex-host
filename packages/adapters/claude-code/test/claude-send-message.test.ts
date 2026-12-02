@@ -152,6 +152,28 @@ function completions(events: HostEvent[]) {
 
 const refusal = { success: false, message: "Agent was stopped by the user and won't be resumed." };
 
+const peerSocketTarget = "uds:/tmp/cc-socks/46237.sock";
+const peerSocketResult = {
+  success: true,
+  message:
+    "“Coordinate parallel edits” → uds:/tmp/cc-socks/46237.sock; in that session's inbox, not yet read by its Claude — a [Cross-session delivery notice] follows if that session holds it (usually a different permission mode) or refuses it",
+  display: "“Coordinate parallel edits” → uds:/tmp/cc-socks/46237.sock",
+  msg_id: "732ee69d-ede5-496b-89cf-f47270f0f6a1",
+};
+const peerNamedResult = {
+  success: true,
+  message:
+    "“Coordinate parallel edits” → peer-session (another Claude session on this machine; in that session's inbox, not yet read by its Claude — a [Cross-session delivery notice] follows if that session holds it (usually a different permission mode) or refuses it)",
+  display:
+    "“Coordinate parallel edits” → sent to peer-session — another Claude session on this machine",
+  msg_id: "87f24416-1469-40b5-88a6-4347fe0463c2",
+};
+const peerIdleSubscriptionResult = {
+  success: true,
+  message: 'Subscribed — "peer-session" will send one notice when it is next idle.',
+  display: "Subscribed to idle notice from peer-session",
+};
+
 const resumedId = "a45fecc62e5c2aff6";
 const queuedId = "ae463978a2c44bbd5";
 const resumedText = {
@@ -501,6 +523,154 @@ describe("Claude SendMessage occupancy", () => {
         expect.objectContaining({
           item: expect.objectContaining({ type: "toolExecution", toolName: "SendMessage" }),
           outcome: expect.objectContaining({ status: "failed" }),
+        }),
+      );
+    },
+  );
+
+  it.each([
+    {
+      label: "uds socket target",
+      input: { to: peerSocketTarget, summary: "Coordinate parallel edits", message: "status?" },
+      result: peerSocketResult,
+      expectToolItem: true,
+    },
+    {
+      label: "idle subscription",
+      input: { to: "peer-session", notify_when_idle: true },
+      result: peerIdleSubscriptionResult,
+      expectToolItem: true,
+    },
+    {
+      label: "bare peer session name",
+      input: { to: "peer-session", summary: "Coordinate parallel edits", message: "status?" },
+      result: peerNamedResult,
+      expectToolItem: false,
+    },
+  ])(
+    "completes a Turn after a cross-session peer SendMessage ($label)",
+    async ({ input, result, expectToolItem }) => {
+      const live = await liveSession();
+      try {
+        await live.session.execute(textTurn("root"));
+        live.push(
+          toolCall("SendMessage", "peer-send", input),
+          toolResult("peer-send", result),
+          answer("root-answer"),
+        );
+        live.result();
+        await vi.waitFor(() => expect(completions(live.events)).toHaveLength(1));
+        expect(completions(live.events)[0]).toMatchObject({ outcome: { status: "succeeded" } });
+        if (expectToolItem) {
+          expect(live.events).toContainEqual(
+            expect.objectContaining({
+              type: "item.completed",
+              snapshot: expect.objectContaining({
+                item: expect.objectContaining({ type: "toolExecution", toolName: "SendMessage" }),
+                outcome: { status: "succeeded" },
+              }),
+            }),
+          );
+          expect(
+            live.events.some(
+              (event) => event.type === "item.started" && event.item.type === "subagentDelegation",
+            ),
+          ).toBe(false);
+        } else {
+          expect(live.events).toContainEqual(
+            expect.objectContaining({
+              type: "item.completed",
+              snapshot: expect.objectContaining({
+                item: expect.objectContaining({
+                  type: "subagentDelegation",
+                  operation: "send",
+                  subagents: [expect.objectContaining({ status: "completed" })],
+                }),
+                outcome: { status: "succeeded" },
+              }),
+            }),
+          );
+        }
+        await expect(live.session.execute(textTurn("next"))).resolves.toMatchObject({ ok: true });
+        live.push(answer("next-answer"));
+        live.result();
+        await vi.waitFor(() =>
+          expect(live.events).toContainEqual(
+            expect.objectContaining({ type: "turn.completed", turnId: "next" }),
+          ),
+        );
+      } finally {
+        await live.close();
+      }
+    },
+  );
+
+  it("keeps waiting on a real background Subagent when a Turn also sends a cross-session peer message", async () => {
+    const live = await liveSession();
+    try {
+      await live.session.execute(textTurn("root"));
+      live.push(
+        ...spawn("real-agent"),
+        toolCall("SendMessage", "peer-send", {
+          to: "peer-session",
+          summary: "Coordinate parallel edits",
+          message: "heads up",
+        }),
+        toolResult("peer-send", peerNamedResult),
+        answer("root-answer"),
+      );
+      live.result();
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(completions(live.events)).toHaveLength(0);
+      live.push(taskNotification("real-agent"), answer("continuation"));
+      live.result();
+      await vi.waitFor(() => expect(completions(live.events)).toHaveLength(1));
+    } finally {
+      await live.close();
+    }
+  });
+
+  it.each([
+    {
+      label: "uds socket target",
+      input: { to: peerSocketTarget, message: "status?" },
+      result: peerSocketResult,
+      expectNextToolOrdinal: 2,
+    },
+    {
+      label: "bare peer session name (text-only JSON)",
+      input: { to: "peer-session", message: "status?" },
+      result: peerNamedResult,
+      expectNextToolOrdinal: 1,
+    },
+  ])(
+    "does not hold history occupancy after a cross-session peer SendMessage ($label)",
+    ({ input, result, expectNextToolOrdinal }) => {
+      const sendResult = toolResult("peer-send", result);
+      const snapshot = mapClaudeSnapshot(
+        [
+          message("user", "root", "work"),
+          toolCall("SendMessage", "peer-send", input),
+          { ...sendResult, tool_use_result: undefined },
+          toolCall("Read", "read-1", { file_path: "README.md" }),
+          toolResult("read-1", {}, false, "contents"),
+          answer("root-answer"),
+          notification("unrelated"),
+          answer("autonomous"),
+        ],
+        sessionId,
+      );
+      expect(snapshot.turns.map((turn) => turn.nativeTurnRef.nativeTurnKey)).toEqual([
+        "root",
+        "notification-unrelated",
+      ]);
+      expect(snapshot.turns[0]?.items).toContainEqual(
+        expect.objectContaining({
+          item: expect.objectContaining({
+            type: "toolExecution",
+            toolName: "Read",
+            itemId: `claude-item-v2-root-tool-${expectNextToolOrdinal}`,
+          }),
         }),
       );
     },

@@ -102,7 +102,9 @@ export class NativeAsyncQuestions {
   observe(method: string, params: JsonObject): boolean {
     if (typeof params.threadId !== "string") return false;
     const before = this.#pending.size;
-    if (method === "thread/closed") {
+    const settledBefore = this.#settled.get(params.threadId)?.size ?? 0;
+    const dismissedBefore = this.#dismissed.get(params.threadId)?.size ?? 0;
+    if (method === "thread/closed" || method === "thread/reverted") {
       this.#settled.delete(params.threadId);
       this.#dismissed.delete(params.threadId);
       for (const [key, pending] of this.#pending)
@@ -114,7 +116,11 @@ export class NativeAsyncQuestions {
         typeof params.turnId === "string" ? params.turnId : undefined,
       );
     }
-    return this.#pending.size !== before;
+    return (
+      this.#pending.size !== before ||
+      (this.#settled.get(params.threadId)?.size ?? 0) !== settledBefore ||
+      (this.#dismissed.get(params.threadId)?.size ?? 0) !== dismissedBefore
+    );
   }
 
   observeTurns(threadId: string, turns: JsonValue[]): void {

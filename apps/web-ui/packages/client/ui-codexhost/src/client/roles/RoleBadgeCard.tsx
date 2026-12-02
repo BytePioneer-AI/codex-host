@@ -322,39 +322,36 @@ export function RoleBadgeCard({
               </button>
             )}
 
-            {/* Flush Full-Width Frosted Bottom Bar */}
-            <footer className={css.footerBar}>
-              <div className={css.engineWrap} title={engineLine}>
-                <span className={css.harnessIcon} aria-hidden="true">
-                  <RoleHarnessIcon harnessId={role.harnessId} size={14} />
-                </span>
-                <span className={css.engine}>{primaryEngineLabel}</span>
-              </div>
-
-              {!preview && onStartChat ? (
-                <button
-                  type="button"
-                  className={css.startAction}
-                  aria-label={t("card.startAria", { name: displayName })}
-                  disabled={busy}
-                  tabIndex={flipped ? -1 : 0}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onStartChat();
-                  }}
-                >
-                  <span>{t("card.start")}</span>
-                  <span className={css.startArrow} aria-hidden="true">
-                    →
+            {/* Flush Full-Width Frosted Bottom Bar (gallery only; preview stays clean) */}
+            {!preview && (
+              <footer className={css.footerBar}>
+                <div className={css.engineWrap} title={engineLine}>
+                  <span className={css.harnessIcon} aria-hidden="true">
+                    <RoleHarnessIcon harnessId={role.harnessId} size={14} />
                   </span>
-                </button>
-              ) : (
-                <span className={clsx(css.startAction, css.startActionPreview)} aria-hidden="true">
-                  <span>{t("card.start")}</span>
-                  <span className={css.startArrow}>→</span>
-                </span>
-              )}
-            </footer>
+                  <span className={css.engine}>{primaryEngineLabel}</span>
+                </div>
+
+                {onStartChat && (
+                  <button
+                    type="button"
+                    className={css.startAction}
+                    aria-label={t("card.startAria", { name: displayName })}
+                    disabled={busy}
+                    tabIndex={flipped ? -1 : 0}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onStartChat();
+                    }}
+                  >
+                    <span>{t("card.start")}</span>
+                    <span className={css.startArrow} aria-hidden="true">
+                      →
+                    </span>
+                  </button>
+                )}
+              </footer>
+            )}
           </div>
 
           {/* ===================== BACK FACE (DOSSIER) ===================== */}

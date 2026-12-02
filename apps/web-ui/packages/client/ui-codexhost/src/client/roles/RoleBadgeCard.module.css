@@ -685,12 +685,6 @@
   cursor: default;
 }
 
-.startActionPreview {
-  cursor: default;
-  pointer-events: none;
-  opacity: 0.72;
-}
-
 .startArrow {
   display: inline-block;
   transition:

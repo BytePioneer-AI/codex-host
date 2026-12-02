@@ -11,10 +11,19 @@ import {
   roleModelToSelectionKey,
   type AgentRole,
   type RoleAvatar,
+  type RoleCatalogEntry,
+  type RolesCatalogResult,
+  type RolesLikeResult,
   type SaveAgentRoleInput,
 } from "@codexhost/shared-contracts";
 
-export type { AgentRole, SaveAgentRoleInput } from "@codexhost/shared-contracts";
+export type {
+  AgentRole,
+  RoleCatalogEntry,
+  RolesCatalogResult,
+  RolesLikeResult,
+  SaveAgentRoleInput,
+} from "@codexhost/shared-contracts";
 
 /** Observable Role list and its load lifecycle. */
 export interface AgentRoleState {
@@ -130,6 +139,16 @@ export class AgentRoleStore {
   async remove(slug: string): Promise<void> {
     await roleCall<{ deleted: boolean }>("delete", { slug });
     this.replace(this.store.getSnapshot().roles.filter((role) => role.slug !== slug));
+  }
+
+  /** Fetch the curated Role catalog from the Host (cached with mirror fallback). */
+  async loadCatalog(refresh = false): Promise<RolesCatalogResult> {
+    return roleCall<RolesCatalogResult>("catalog", refresh ? { refresh: true } : {});
+  }
+
+  /** Record a like for a curated Role (enforced up to 5 per Role on the Host). */
+  async likeCatalogRole(slug: string): Promise<RolesLikeResult> {
+    return roleCall<RolesLikeResult>("like", { slug });
   }
 
   /**

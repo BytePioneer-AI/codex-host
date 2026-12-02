@@ -1,12 +1,18 @@
 import {
+  ROLES_CATALOG_METHOD,
   ROLES_DELETE_METHOD,
   ROLES_GET_METHOD,
+  ROLES_LIKE_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
+  rolesCatalogParamsSchema,
+  rolesCatalogResultSchema,
   rolesDeleteParamsSchema,
   rolesDeleteResultSchema,
   rolesGetParamsSchema,
   rolesGetResultSchema,
+  rolesLikeParamsSchema,
+  rolesLikeResultSchema,
   rolesListParamsSchema,
   rolesListResultSchema,
   rolesSaveParamsSchema,
@@ -46,5 +52,7 @@ export class WebRoles {
     proxy(ROLES_GET_METHOD, rolesGetParamsSchema, rolesGetResultSchema);
     proxy(ROLES_SAVE_METHOD, rolesSaveParamsSchema, rolesSaveResultSchema, true);
     proxy(ROLES_DELETE_METHOD, rolesDeleteParamsSchema, rolesDeleteResultSchema, true);
+    proxy(ROLES_CATALOG_METHOD, rolesCatalogParamsSchema, rolesCatalogResultSchema);
+    proxy(ROLES_LIKE_METHOD, rolesLikeParamsSchema, rolesLikeResultSchema);
   }
 }

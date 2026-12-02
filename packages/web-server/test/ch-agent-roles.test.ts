@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
   HARNESS_PREFERENCES_PATCH_METHOD,
+  ROLES_CATALOG_METHOD,
   ROLES_GET_METHOD,
+  ROLES_LIKE_METHOD,
   ROLES_SAVE_METHOD,
   decodeHarnessPluginRoute,
   harnessModelRefKey,
@@ -264,6 +266,51 @@ it("validates Role RPCs before forwarding and announces saved changes", async ()
   const invalid = await rpc.dispatch(ROLES_SAVE_METHOD, { args: { ...input, slug: "Bad Slug" } });
   assert.equal(invalid.ok ? undefined : invalid.error.code, "roles/invalid");
   assert.equal(forwarded.length, 1);
+
+  const catalogRpc = new RpcRegistry();
+  const catalogForwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  new WebRoles(
+    {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        catalogForwarded.push({ method, params });
+        if (method === ROLES_LIKE_METHOD) {
+          return { slug: "reviewer", likes: 3, myLikes: 1, maxLikes: 5 } as T;
+        }
+        return {
+          roles: [
+            {
+              slug: "reviewer",
+              name: { en: "Code Reviewer", "zh-CN": "代码审查员" },
+              description: { en: "Static review.", "zh-CN": "静态代码审查。" },
+              avatar: "builtin:reviewer-otter",
+              accentColor: "sage",
+              recommendedHarnessId: "codex",
+              author: "codexhost",
+              official: true,
+              instructions: "# Review",
+              updatedAt: ROLE.updatedAt,
+            },
+          ],
+          fetchedAt: ROLE.updatedAt,
+          likes: { reviewer: 2 },
+          myLikes: {},
+        } as T;
+      },
+    },
+    { emit: () => undefined },
+  ).register(catalogRpc);
+  const catalogResult = await catalogRpc.dispatch(ROLES_CATALOG_METHOD, {
+    args: { refresh: true },
+  });
+  assert.ok(catalogResult.ok);
+  const likeResult = await catalogRpc.dispatch(ROLES_LIKE_METHOD, {
+    args: { slug: "reviewer" },
+  });
+  assert.ok(likeResult.ok);
+  assert.deepEqual(catalogForwarded, [
+    { method: ROLES_CATALOG_METHOD, params: { refresh: true } },
+    { method: ROLES_LIKE_METHOD, params: { slug: "reviewer" } },
+  ]);
 });
 
 it("projects confirmed Role modelSelection on the initial follow snapshot even while Harness inspect is slow", async (t) => {

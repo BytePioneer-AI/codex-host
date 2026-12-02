@@ -21,7 +21,7 @@ import { jsonObjectSchema } from "@codexhost/shared-contracts";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
   createDesktopMcpBridge,
-  resolveDesktopMcpHelperPath,
+  resolveDesktopMcpClientPath,
   runDesktopMcpClient,
 } from "../src/desktop-mcp-bridge.js";
 import { JsonLineCollector } from "./app-server-host-fixture.js";
@@ -1313,6 +1313,36 @@ it("hibernates untouched MCP tool processes while SSE stays open and wakes trans
       .structuredContent,
   );
   expect(secondCall).toMatchObject({ pid: wokenPid, calls: 2 });
+
+  // Verify the same hibernate -> wake -> tools/call path through the standalone lightweight client helper.
+  const helperArgs = f.config.args as string[];
+  expect(path.basename(String(helperArgs[0]))).toBe("desktop-mcp-client-main.js");
+  const helperClient = new Client({ name: "desktop-mcp-helper-wake", version: "1" });
+  const helperTransport = new StdioClientTransport({
+    command: process.execPath,
+    args: helperArgs,
+    stderr: "pipe",
+  });
+  cleanup.push(() => helperClient.close());
+  await helperClient.connect(helperTransport);
+  expect((await helperClient.listTools()).tools.map((tool) => tool.name)).toContain("echo");
+  const startedBeforeHibernate = (await f.records()).filter((record) => record.event === "started");
+  const helperInitialPid = Number(startedBeforeHibernate.at(-1)?.pid);
+  expect(helperInitialPid).toBeGreaterThan(0);
+  expect(helperInitialPid).not.toBe(wokenPid);
+  await vi.waitFor(() => expect(() => process.kill(helperInitialPid, 0)).toThrow(), {
+    timeout: 6_000,
+  });
+  const helperWakeCall = jsonObjectSchema.parse(
+    (await helperClient.callTool({ name: "echo", arguments: { input: "helper-after-wake" } }))
+      .structuredContent,
+  );
+  expect(Number(helperWakeCall.pid)).toBeGreaterThan(0);
+  expect(Number(helperWakeCall.pid)).not.toBe(helperInitialPid);
+  expect(helperWakeCall).toMatchObject({
+    arguments: { input: "helper-after-wake" },
+    calls: 1,
+  });
 }, 20_000);
 
 it("delivers post-hibernate notifications/initialized once and settles close() when wake-up reinit exits or hangs", async () => {
@@ -1478,35 +1508,29 @@ it("delivers post-hibernate notifications/initialized once and settles close() w
   }
 }, 30_000);
 
-it("resolves sibling Desktop MCP helper entrypoints and falls back to the Host Runtime", async () => {
+it("resolves sibling Desktop MCP client helper entrypoints and falls back to the Host Runtime", async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "desktop-mcp-helper-resolve-")));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const releaseHost = path.join(root, "app", "host-runtime.mjs");
   const releaseClient = path.join(root, "app", "desktop-mcp-client.mjs");
-  const releaseServer = path.join(root, "app", "desktop-mcp-server.mjs");
   await mkdir(path.dirname(releaseHost), { recursive: true });
   await writeFile(releaseHost, "");
-  expect(resolveDesktopMcpHelperPath(releaseHost, "client")).toBe(releaseHost);
-  expect(resolveDesktopMcpHelperPath(releaseHost, "server")).toBe(releaseHost);
+  expect(resolveDesktopMcpClientPath(releaseHost)).toBe(releaseHost);
+  await mkdir(releaseClient);
+  expect(resolveDesktopMcpClientPath(releaseHost)).toBe(releaseHost);
+  await rm(releaseClient, { recursive: true });
   await writeFile(releaseClient, "");
-  await writeFile(releaseServer, "");
-  expect(resolveDesktopMcpHelperPath(releaseHost, "client")).toBe(releaseClient);
-  expect(resolveDesktopMcpHelperPath(releaseHost, "server")).toBe(releaseServer);
+  expect(resolveDesktopMcpClientPath(releaseHost)).toBe(releaseClient);
 
   const distMain = path.join(root, "dist", "release-main.js");
   const distClient = path.join(root, "dist", "desktop-mcp-client-main.js");
-  const distServer = path.join(root, "dist", "desktop-mcp-server-main.js");
   await mkdir(path.dirname(distMain), { recursive: true });
   await writeFile(distMain, "");
   await writeFile(distClient, "");
-  await writeFile(distServer, "");
-  expect(resolveDesktopMcpHelperPath(distMain, "client")).toBe(distClient);
-  expect(resolveDesktopMcpHelperPath(distMain, "server")).toBe(distServer);
-  expect(resolveDesktopMcpHelperPath(path.join(root, "dist", "main.js"), "client")).toBe(
-    distClient,
-  );
+  expect(resolveDesktopMcpClientPath(distMain)).toBe(distClient);
+  expect(resolveDesktopMcpClientPath(path.join(root, "dist", "main.js"))).toBe(distClient);
   const custom = path.join(root, "custom-entry.mjs");
-  expect(resolveDesktopMcpHelperPath(custom, "client")).toBe(custom);
+  expect(resolveDesktopMcpClientPath(custom)).toBe(custom);
 });
 
 it("runs concurrent elicitation and cancellation through the standalone lightweight client entrypoint", async () => {
@@ -1728,7 +1752,168 @@ it("does not starve elicitation replies or DELETE behind >16 pending tool POSTs 
     output: stalledOutput,
   });
   input2.write(JSON.stringify(initializationRequest) + "\n");
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await vi.waitFor(() => expect(stalledOutput.writableNeedDrain).toBe(true), { timeout: 5_000 });
   input2.end();
   expect(await connection2).toBe(0);
+}, 15_000);
+
+it("exits non-zero when standalone SSE reconnect attempts are exhausted", async () => {
+  let getCount = 0;
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    if (req.method === "DELETE") {
+      res.writeHead(200).end();
+      return;
+    }
+    if (req.method === "GET") {
+      getCount += 1;
+      if (getCount === 1) {
+        res.writeHead(200, { "content-type": "text/event-stream", "mcp-session-id": "s-sse-fail" });
+        res.write("retry: 1\n\n");
+        res.end();
+        return;
+      }
+      res.writeHead(503).end();
+      return;
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+    if (body.method === "initialize") {
+      res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "s-sse-fail" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { protocolVersion: "2025-11-25", capabilities: {} },
+        }),
+      );
+      return;
+    }
+    res.writeHead(202, { "mcp-session-id": "s-sse-fail" }).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  cleanup.push(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  );
+  const bound = server.address();
+  if (bound === null || typeof bound === "string") throw new Error("Server has no address");
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const messages = new JsonLineCollector(output);
+  const connection = runDesktopMcpClient(
+    [`http://127.0.0.1:${bound.port}/mcp`, "Bearer synthetic"],
+    { input, output },
+  );
+  input.write(JSON.stringify(initializationRequest) + "\n");
+  await messages.waitFor((m) => m.id === 0, 5_000);
+  input.write(
+    JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }) + "\n",
+  );
+  expect(await connection).toBe(1);
+  expect(getCount).toBe(6);
+}, 10_000);
+
+it("keeps stdout error handling attached until DELETE and output cleanup finish", async () => {
+  const deleteStarted = Promise.withResolvers<void>();
+  const allowDelete = Promise.withResolvers<void>();
+  const deleteFinished = Promise.withResolvers<void>();
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    if (req.method === "DELETE") {
+      deleteStarted.resolve();
+      await allowDelete.promise;
+      res.writeHead(200).end();
+      deleteFinished.resolve();
+      return;
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+    if (body.method === "initialize") {
+      res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "s-epipe" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { protocolVersion: "2025-11-25", capabilities: {} },
+        }),
+      );
+      return;
+    }
+    res.writeHead(202, { "mcp-session-id": "s-epipe" }).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  cleanup.push(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  );
+  const bound = server.address();
+  if (bound === null || typeof bound === "string") throw new Error("Server has no address");
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const messages = new JsonLineCollector(output);
+  const connection = runDesktopMcpClient(
+    [`http://127.0.0.1:${bound.port}/mcp`, "Bearer synthetic"],
+    { input, output },
+  );
+  input.write(JSON.stringify(initializationRequest) + "\n");
+  await messages.waitFor((m) => m.id === 0, 5_000);
+  input.end();
+  await deleteStarted.promise;
+  expect(() => {
+    output.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+  }).not.toThrow();
+  allowDelete.resolve();
+  await deleteFinished.promise;
+  expect(await connection).toBe(0);
+  expect(output.listenerCount("error")).toBe(0);
+}, 10_000);
+
+it("fails when an SSE stream exceeds the buffer byte limit on an unterminated line or multi-line event", async () => {
+  const chunk = Buffer.alloc(1024 * 1024, "a");
+  for (const mode of ["unterminated-line", "multiline-event"] as const) {
+    const server = createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { "content-type": "text/event-stream", "mcp-session-id": `s-${mode}` });
+      res.flushHeaders();
+      if (mode === "unterminated-line") {
+        res.write("data: ");
+        for (let i = 0; i < 17; i++) res.write(chunk);
+      } else {
+        for (let i = 0; i < 17; i++) {
+          res.write("data: ");
+          res.write(chunk);
+          res.write("\n");
+        }
+      }
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    );
+    const bound = server.address();
+    if (bound === null || typeof bound === "string") throw new Error("Server has no address");
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const connection = runDesktopMcpClient(
+      [`http://127.0.0.1:${bound.port}/mcp`, "Bearer synthetic"],
+      { input, output },
+    );
+    input.write(JSON.stringify(initializationRequest) + "\n");
+    expect(await connection).toBe(1);
+    await cleanup.pop()!();
+  }
 }, 15_000);

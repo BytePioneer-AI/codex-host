@@ -20,12 +20,27 @@ function headerValue(headers: IncomingMessage["headers"], name: string): string 
 
 function createSseParser(
   onEvent: (event: { data: string; id?: string }) => void,
+  onOverflow: () => void,
   onRetry?: (retryMs: number) => void,
+  maxBytes = MAX_MCP_REQUEST_BYTES,
 ) {
   const decoder = new TextDecoder("utf-8");
   let remainder = "";
+  let remainderBytes = 0;
   let dataLines: string[] = [];
+  let dataBytes = 0;
   let eventId: string | undefined;
+  let overflowed = false;
+
+  const failOverflow = () => {
+    overflowed = true;
+    remainder = "";
+    remainderBytes = 0;
+    dataLines = [];
+    dataBytes = 0;
+    eventId = undefined;
+    onOverflow();
+  };
 
   const dispatch = () => {
     if (dataLines.length > 0) {
@@ -35,10 +50,12 @@ function createSseParser(
       });
     }
     dataLines = [];
+    dataBytes = 0;
     eventId = undefined;
   };
 
   const processLine = (rawLine: string) => {
+    if (overflowed) return;
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     if (line.length === 0) {
       dispatch();
@@ -50,6 +67,11 @@ function createSseParser(
     let value = colon === -1 ? "" : line.slice(colon + 1);
     if (value.startsWith(" ")) value = value.slice(1);
     if (field === "data") {
+      dataBytes += (dataLines.length > 0 ? 1 : 0) + Buffer.byteLength(value, "utf8");
+      if (dataBytes > maxBytes) {
+        failOverflow();
+        return;
+      }
       dataLines.push(value);
     } else if (field === "id" && !value.includes("\0")) {
       eventId = value;
@@ -60,20 +82,32 @@ function createSseParser(
 
   return {
     push(chunk: Buffer | Uint8Array): void {
-      remainder += decoder.decode(chunk, { stream: true });
+      if (overflowed) return;
+      const decoded = decoder.decode(chunk, { stream: true });
+      remainder += decoded;
+      remainderBytes += Buffer.byteLength(decoded, "utf8");
       let start = 0;
       let index: number;
       while ((index = remainder.indexOf("\n", start)) !== -1) {
         processLine(remainder.slice(start, index));
+        if (overflowed) return;
         start = index + 1;
       }
-      if (start > 0) remainder = remainder.slice(start);
+      if (start > 0) {
+        remainder = remainder.slice(start);
+        remainderBytes = Buffer.byteLength(remainder, "utf8");
+      }
+      if (remainderBytes > maxBytes) {
+        failOverflow();
+      }
     },
     end(): void {
       // Flush the decoder only; per WHATWG SSE, incomplete events without a blank line are discarded.
       decoder.decode();
       remainder = "";
+      remainderBytes = 0;
       dataLines = [];
+      dataBytes = 0;
       eventId = undefined;
     },
   };
@@ -282,6 +316,10 @@ export async function runDesktopMcpClient(
             if (event.id !== undefined) lastEventId = event.id;
             emitPayload(event.data, false);
           },
+          () => {
+            fail();
+            res.destroy();
+          },
           (retryMs) => {
             standaloneRetryMs = retryMs;
           },
@@ -315,7 +353,7 @@ export async function runDesktopMcpClient(
   const scheduleStandaloneReconnect = (): void => {
     if (closed || !sessionId || standaloneRequest || standaloneReconnectTimer) return;
     if (standaloneAttempts >= SSE_RECONNECT_MAX_ATTEMPTS) {
-      finish(0);
+      fail();
       return;
     }
     const delayMs = Math.min(standaloneRetryMs * 2 ** standaloneAttempts, SSE_RECONNECT_MAX_MS);
@@ -378,17 +416,23 @@ export async function runDesktopMcpClient(
           if (contentType.includes("text/event-stream")) {
             let sawResponse = false;
             trackResponse(res);
-            const parser = createSseParser((event) =>
-              emitPayload(event.data, isInitialize, (item) => {
-                if (
-                  expectedResponseId !== undefined &&
-                  isRecord(item) &&
-                  item.id === expectedResponseId &&
-                  ("result" in item || "error" in item)
-                ) {
-                  sawResponse = true;
-                }
-              }),
+            const parser = createSseParser(
+              (event) =>
+                emitPayload(event.data, isInitialize, (item) => {
+                  if (
+                    expectedResponseId !== undefined &&
+                    isRecord(item) &&
+                    item.id === expectedResponseId &&
+                    ("result" in item || "error" in item)
+                  ) {
+                    sawResponse = true;
+                  }
+                }),
+              () => {
+                fail();
+                res.destroy();
+                reject(new Error("Desktop MCP SSE buffer exceeded its limit"));
+              },
             );
             res.on("data", (chunk: Buffer) => {
               if (!closed) parser.push(chunk);
@@ -530,7 +574,7 @@ export async function runDesktopMcpClient(
   streams.input.once("end", inputClosed);
   streams.input.once("close", inputClosed);
   streams.input.once("error", fail);
-  streams.output.once("error", fail);
+  streams.output.on("error", fail);
   if (streams.input.readableEnded || streams.input.destroyed) inputClosed();
 
   const terminateSession = async (timeoutMs: number): Promise<void> => {
@@ -577,7 +621,6 @@ export async function runDesktopMcpClient(
     streams.input.off("end", inputClosed);
     streams.input.off("close", inputClosed);
     streams.input.off("error", fail);
-    streams.output.off("error", fail);
     if (listenSignals) {
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
@@ -595,6 +638,7 @@ export async function runDesktopMcpClient(
       agent.destroy();
       streams.input.destroy();
       await outputChain.catch(() => undefined);
+      streams.output.off("error", fail);
     }
   }
 }

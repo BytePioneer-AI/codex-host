@@ -7,7 +7,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
-  auditDesktopMcpHelperMetafile,
+  auditDesktopMcpClientMetafile,
   auditHostBundleMetafile,
   auditHostBundleSource,
   buildReleaseHostBundle,
@@ -165,45 +165,35 @@ describe("release Host and independent plugin Bundles", () => {
     }
   });
 
-  it("enforces zero third-party packages in Desktop MCP helper bundles", () => {
+  it("enforces zero third-party packages in the Desktop MCP client helper bundle", () => {
     expect(
-      auditDesktopMcpHelperMetafile(
-        {
-          inputs: {
-            "packages/host-runtime/src/desktop-mcp-server-main.ts": {},
-            "packages/host-runtime/src/desktop-mcp-server.ts": {},
-          },
+      auditDesktopMcpClientMetafile({
+        inputs: {
+          "packages/host-runtime/src/desktop-mcp-client-main.ts": {},
+          "packages/host-runtime/src/desktop-mcp-client.ts": {},
         },
-        "server",
-      ),
+      }),
     ).toMatchObject({ runtimePackages: [] });
     expect(() =>
-      auditDesktopMcpHelperMetafile(
-        {
-          inputs: {
-            "packages/host-runtime/src/desktop-mcp-client-main.ts": {},
-            "node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js": {},
-          },
+      auditDesktopMcpClientMetafile({
+        inputs: {
+          "packages/host-runtime/src/desktop-mcp-client-main.ts": {},
+          "node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js": {},
         },
-        "client",
-      ),
+      }),
     ).toThrow("must not bundle third-party packages");
     expect(() =>
-      auditDesktopMcpHelperMetafile(
-        {
-          inputs: {
-            "packages/host-runtime/src/desktop-mcp-client-main.ts": {},
-            "packages/host-runtime/src/app-server-host.ts": {},
-          },
+      auditDesktopMcpClientMetafile({
+        inputs: {
+          "packages/host-runtime/src/desktop-mcp-client-main.ts": {},
+          "packages/host-runtime/src/app-server-host.ts": {},
         },
-        "client",
-      ),
+      }),
     ).toThrow("forbidden inputs");
     expect(() =>
-      auditDesktopMcpHelperMetafile(
-        { inputs: { "packages/host-runtime/src/desktop-mcp-server.ts": {} } },
-        "server",
-      ),
+      auditDesktopMcpClientMetafile({
+        inputs: { "packages/host-runtime/src/desktop-mcp-client.ts": {} },
+      }),
     ).toThrow("missing required input");
   });
 
@@ -237,11 +227,8 @@ describe("release Host and independent plugin Bundles", () => {
         "yaml",
         "zod",
       ]);
-      expect(hostAudit.desktopMcpHelpers.server.runtimePackages).toEqual([]);
-      expect(hostAudit.desktopMcpHelpers.client.runtimePackages).toEqual([]);
-      const serverHelperSource = await readFile(path.join(app, "desktop-mcp-server.mjs"), "utf8");
+      expect(hostAudit.desktopMcpClient.runtimePackages).toEqual([]);
       const clientHelperSource = await readFile(path.join(app, "desktop-mcp-client.mjs"), "utf8");
-      expect(serverHelperSource).toContain("runDesktopMcpServer");
       expect(clientHelperSource).toContain("runDesktopMcpClient");
       const pluginAudits = await buildPreinstalledHarnessPlugins({
         repositoryRoot,
@@ -342,91 +329,36 @@ describe("release Host and independent plugin Bundles", () => {
         result: { official: true },
       });
 
-      // Actually execute the relocated standalone Desktop MCP server helper bundle.
-      const serverHelperRun = await new Promise((resolve, reject) => {
-        const child = spawn(
-          process.execPath,
-          [
-            path.join(relocated, "desktop-mcp-server.mjs"),
-            "--codexhost-desktop-mcp-server",
-            process.execPath,
-            "-e",
-            "process.stdin.pipe(process.stdout);",
-          ],
-          { stdio: ["pipe", "pipe", "pipe"] },
-        );
-        let stdout = "";
-        let stderr = "";
-        child.stdout.on("data", (chunk) => {
-          stdout += String(chunk);
-        });
-        child.stderr.on("data", (chunk) => {
-          stderr += String(chunk);
-        });
-        child.on("error", reject);
-        child.on("close", (code) => resolve({ code, stdout, stderr }));
-        child.stdin.end("relocated-server-ok\n");
-      });
-      expect(serverHelperRun).toEqual({
-        code: 0,
-        stdout: "relocated-server-ok\n",
-        stderr: "",
-      });
-
       // Verify the relocated standalone Desktop MCP client helper bundle runs and rejects invalid args cleanly.
-      const clientHelperRun = await new Promise((resolve, reject) => {
-        const child = spawn(
-          process.execPath,
-          [
-            path.join(relocated, "desktop-mcp-client.mjs"),
-            "--codexhost-desktop-mcp-client",
-            "https://127.0.0.1:1/mcp",
-            "Bearer synthetic",
-          ],
-          { stdio: ["pipe", "pipe", "pipe"] },
-        );
-        let stderr = "";
-        child.stderr.on("data", (chunk) => {
-          stderr += String(chunk);
+      const runClient = (entryPath) =>
+        new Promise((resolve, reject) => {
+          const child = spawn(
+            process.execPath,
+            [
+              entryPath,
+              "--codexhost-desktop-mcp-client",
+              "https://127.0.0.1:1/mcp",
+              "Bearer synthetic",
+            ],
+            { stdio: ["pipe", "pipe", "pipe"] },
+          );
+          let stderr = "";
+          child.stderr.on("data", (chunk) => {
+            stderr += String(chunk);
+          });
+          child.on("error", reject);
+          child.on("close", (code) => resolve({ code, stderr }));
+          child.stdin.end();
         });
-        child.on("error", reject);
-        child.on("close", (code) => resolve({ code, stderr }));
-        child.stdin.end();
-      });
+      const clientHelperRun = await runClient(path.join(relocated, "desktop-mcp-client.mjs"));
       expect(clientHelperRun.code).toBe(1);
       expect(clientHelperRun.stderr).toContain("loopback HTTP endpoint");
 
       // Removing the sibling helper leaves host-runtime.mjs able to handle the fallback CLI mode directly.
-      await rm(path.join(relocated, "desktop-mcp-server.mjs"));
-      const fallbackServerRun = await new Promise((resolve, reject) => {
-        const child = spawn(
-          process.execPath,
-          [
-            path.join(relocated, "host-runtime.mjs"),
-            "--codexhost-desktop-mcp-server",
-            process.execPath,
-            "-e",
-            "process.stdin.pipe(process.stdout);",
-          ],
-          { stdio: ["pipe", "pipe", "pipe"] },
-        );
-        let stdout = "";
-        let stderr = "";
-        child.stdout.on("data", (chunk) => {
-          stdout += String(chunk);
-        });
-        child.stderr.on("data", (chunk) => {
-          stderr += String(chunk);
-        });
-        child.on("error", reject);
-        child.on("close", (code) => resolve({ code, stdout, stderr }));
-        child.stdin.end("fallback-server-ok\n");
-      });
-      expect(fallbackServerRun).toEqual({
-        code: 0,
-        stdout: "fallback-server-ok\n",
-        stderr: "",
-      });
+      await rm(path.join(relocated, "desktop-mcp-client.mjs"));
+      const fallbackClientRun = await runClient(path.join(relocated, "host-runtime.mjs"));
+      expect(fallbackClientRun.code).toBe(1);
+      expect(fallbackClientRun.stderr).toContain("loopback HTTP endpoint");
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

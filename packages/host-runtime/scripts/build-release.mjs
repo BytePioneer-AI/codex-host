@@ -90,7 +90,7 @@ export function auditHostBundleMetafile(metafile) {
   return { inputs: inputs.sort(), runtimePackages };
 }
 
-export function auditDesktopMcpHelperMetafile(metafile, role) {
+export function auditDesktopMcpClientMetafile(metafile) {
   const inputs = Object.keys(metafile.inputs ?? {});
   const normalized = inputs.map(normalizedInputPath);
   const forbidden = normalized.filter(
@@ -100,21 +100,19 @@ export function auditDesktopMcpHelperMetafile(metafile, role) {
   );
   if (forbidden.length > 0) {
     throw new Error(
-      `Desktop MCP ${role} helper bundle contains forbidden inputs: ${forbidden.join(", ")}`,
+      `Desktop MCP client helper bundle contains forbidden inputs: ${forbidden.join(", ")}`,
     );
   }
-  const requiredEntry = `/packages/host-runtime/src/desktop-mcp-${role}-main.ts/`;
+  const requiredEntry = "/packages/host-runtime/src/desktop-mcp-client-main.ts/";
   if (!normalized.some((input) => input.includes(requiredEntry))) {
-    throw new Error(
-      `Desktop MCP ${role} helper bundle is missing required input: ${requiredEntry}`,
-    );
+    throw new Error(`Desktop MCP client helper bundle is missing required input: ${requiredEntry}`);
   }
   const runtimePackages = [
     ...new Set(inputs.map(packageNameFromInput).filter((name) => name !== null)),
   ].sort();
   if (runtimePackages.length > 0) {
     throw new Error(
-      `Desktop MCP ${role} helper bundle must not bundle third-party packages: ${runtimePackages.join(", ")}`,
+      `Desktop MCP client helper bundle must not bundle third-party packages: ${runtimePackages.join(", ")}`,
     );
   }
   return { inputs: inputs.sort(), runtimePackages };
@@ -157,32 +155,29 @@ export async function buildReleaseHostBundle({ repositoryRoot, outputPath }) {
   auditHostBundleSource(await readFile(outputPath, "utf8"));
 
   const outputDirectory = path.dirname(outputPath);
-  const helpers = {};
-  for (const role of ["server", "client"]) {
-    const helperPath = path.join(outputDirectory, `desktop-mcp-${role}.mjs`);
-    const helperResult = await esbuildBuild({
-      absWorkingDir: repositoryRoot,
-      entryPoints: [`packages/host-runtime/src/desktop-mcp-${role}-main.ts`],
-      outfile: helperPath,
-      bundle: true,
-      platform: "node",
-      format: "esm",
-      target: "node22",
-      packages: "bundle",
-      sourcemap: false,
-      metafile: true,
-      minify: false,
-      treeShaking: true,
-      charset: "utf8",
-      legalComments: "none",
-      logLevel: "silent",
-    });
-    if (!helperResult.metafile)
-      throw new Error(`Desktop MCP ${role} helper build did not return a metafile`);
-    helpers[role] = auditDesktopMcpHelperMetafile(helperResult.metafile, role);
-    auditHostBundleSource(await readFile(helperPath, "utf8"));
-  }
-  return { ...audit, desktopMcpHelpers: helpers };
+  const clientHelperPath = path.join(outputDirectory, "desktop-mcp-client.mjs");
+  const clientHelperResult = await esbuildBuild({
+    absWorkingDir: repositoryRoot,
+    entryPoints: ["packages/host-runtime/src/desktop-mcp-client-main.ts"],
+    outfile: clientHelperPath,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node22",
+    packages: "bundle",
+    sourcemap: false,
+    metafile: true,
+    minify: false,
+    treeShaking: true,
+    charset: "utf8",
+    legalComments: "none",
+    logLevel: "silent",
+  });
+  if (!clientHelperResult.metafile)
+    throw new Error("Desktop MCP client helper build did not return a metafile");
+  const desktopMcpClient = auditDesktopMcpClientMetafile(clientHelperResult.metafile);
+  auditHostBundleSource(await readFile(clientHelperPath, "utf8"));
+  return { ...audit, desktopMcpClient };
 }
 
 function parseOutput(arguments_) {

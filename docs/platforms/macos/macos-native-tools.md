@@ -38,10 +38,10 @@ Desktop-provided first-party browser `node_repl` MCP servers and the bundled
 effective native and plugin server definitions through the official CLI's
 `mcp list --json`. Native stdio command overrides connect through a lightweight Host Streamable HTTP
 transport client (`desktop-mcp-client.mjs`, falling back to `host-runtime.mjs`) to
-standard Streamable HTTP MCP on an authenticated loopback listener. Each MCP session
-owns a separate stdio process beneath a signed Desktop Node tool host
-(`desktop-mcp-server.mjs`, falling back to `host-runtime.mjs`) so per-session child
-wrappers stay zero-dependency and do not parse the full Host Runtime bundle. This
+standard Streamable HTTP MCP on an authenticated loopback listener; when the sibling
+helper is present, each MCP client wrapper stays zero-dependency and avoids parsing the
+full Host Runtime bundle. Each MCP session owns a separate stdio process beneath a
+signed Desktop Node tool host running an inline zero-dependency stdio wrapper. This
 keeps the peer and its two checked ancestors on the selected signed runtime. Requests,
 metadata, notifications, elicitation, cancellation and responses pass through standard
 Streamable HTTP MCP and the Desktop bridge's MCP SDK server transports. The native configuration supplies

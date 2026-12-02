@@ -1,5 +1,6 @@
+import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -19,15 +20,15 @@ import {
   desktopNativeMcpOverrides,
 } from "./desktop-mcp-config.js";
 import { jsonBody } from "./delegation-control-server.js";
+import { OfficialProcessLifecycle } from "./official-process-lifecycle.js";
 import { MAX_MCP_REQUEST_BYTES, runDesktopMcpClient } from "./desktop-mcp-client.js";
-import { runDesktopMcpServer } from "./desktop-mcp-server.js";
 import {
   DESKTOP_APP_TOOLS_PIPE_ENV,
   DESKTOP_BROWSER_ACCESS_ENV,
   DESKTOP_BROWSER_MCP_ARGUMENTS_ENV,
 } from "./desktop-context-environment.js";
 
-export { runDesktopMcpClient, runDesktopMcpServer };
+export { runDesktopMcpClient };
 
 // A live client keeps its standalone SSE stream open and reconnects it within seconds.
 const DETACHED_SESSION_TIMEOUT_MS = 30_000;
@@ -37,23 +38,22 @@ const TOOL_REINIT_TIMEOUT_MS = 10_000;
 const SSE_KEEP_ALIVE_MS = 15_000;
 
 /**
- * Resolves the dedicated lightweight helper bundle sitting beside `runtimePath`
- * so MCP child wrappers avoid parsing the full Host Runtime, falling back to
+ * Resolves the dedicated lightweight client helper bundle sitting beside `runtimePath`
+ * so MCP child clients avoid parsing the full Host Runtime, falling back to
  * `runtimePath` when only the monolithic entrypoint is present.
  */
-export function resolveDesktopMcpHelperPath(
-  runtimePath: string,
-  role: "client" | "server",
-): string {
+export function resolveDesktopMcpClientPath(runtimePath: string): string {
   const base = path.basename(runtimePath);
   const directory = path.dirname(runtimePath);
   const candidate =
     base === "host-runtime.mjs"
-      ? path.join(directory, `desktop-mcp-${role}.mjs`)
+      ? path.join(directory, "desktop-mcp-client.mjs")
       : base === "main.js" || base === "release-main.js"
-        ? path.join(directory, `desktop-mcp-${role}-main.js`)
+        ? path.join(directory, "desktop-mcp-client-main.js")
         : undefined;
-  return candidate && existsSync(candidate) ? candidate : runtimePath;
+  return candidate && statSync(candidate, { throwIfNoEntry: false })?.isFile()
+    ? candidate
+    : runtimePath;
 }
 
 const STATELESS_MCP_METHODS = new Set([
@@ -760,7 +760,7 @@ export async function createDesktopMcpBridge(options: {
       ...config,
       command: process.execPath,
       args: [
-        resolveDesktopMcpHelperPath(options.runtimePath, "client"),
+        resolveDesktopMcpClientPath(options.runtimePath),
         "--codexhost-desktop-mcp-client",
         `${address}/${profile.id}`,
         `Bearer ${profile.token}`,
@@ -961,4 +961,54 @@ export async function createDesktopMcpBridge(options: {
       return closing;
     },
   };
+}
+
+/** Keeps the tool's peer, parent and grandparent on genuine signed Desktop runtimes. */
+export async function runDesktopMcpServer(arguments_: string[]): Promise<number> {
+  const [command, ...args] = arguments_;
+  if (!command) throw new Error("Desktop MCP executable is unavailable");
+  const child = spawn(command, args, { stdio: "pipe", windowsHide: true });
+  const lifecycle = new OfficialProcessLifecycle(child, {
+    // Finish cleanup inside the MCP SDK's tool-host shutdown grace period.
+    timeoutMs: 500,
+    endInput: () => child.stdin.end(),
+  });
+  const done = Promise.withResolvers<number>();
+  void lifecycle.closed.then(({ code }) => done.resolve(code ?? 1));
+  const stop = () => {
+    void lifecycle.stop().catch(done.reject);
+  };
+  const interrupt = () => {
+    child.kill("SIGINT");
+    stop();
+  };
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", stop);
+  process.stdin.once("end", stop);
+  process.stdin.once("close", stop);
+  child.stdin.on("error", stop);
+  child.stdout.on("error", stop);
+  child.stderr.on("error", stop);
+  process.stdin.on("error", stop);
+  process.stdout.on("error", stop);
+  process.stderr.on("error", stop);
+  process.stdin.pipe(child.stdin);
+  child.stdout.pipe(process.stdout, { end: false });
+  child.stderr.pipe(process.stderr, { end: false });
+  if (process.stdin.readableEnded || process.stdin.destroyed) stop();
+  try {
+    return await done.promise;
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", stop);
+    process.stdin.off("end", stop);
+    process.stdin.off("close", stop);
+    process.stdin.off("error", stop);
+    process.stdout.off("error", stop);
+    process.stderr.off("error", stop);
+    process.stdin.unpipe(child.stdin);
+    process.stdin.pause();
+    child.stdin.destroy();
+    // The output pipes drain buffered responses before the tool host exits.
+  }
 }

@@ -27,8 +27,8 @@ it("seeds three editable defaults once, bound to an installed Harness", async ()
   const roles = await store.list();
   expect(roles.map(({ slug, name, harnessId }) => [slug, name, harnessId])).toEqual([
     ["frontend-designer", "前端设计师", "pi"],
-    ["lead", "指挥者", "pi"],
-    ["reviewer", "审查官", "pi"],
+    ["lead", "总控工程师", "pi"],
+    ["reviewer", "代码审查员", "pi"],
   ]);
   const lead = roles.find(({ slug }) => slug === "lead")!;
   expect(lead.instructions).toContain("codexhost delegate");

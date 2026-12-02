@@ -15,11 +15,12 @@ import { codexhostDataDirectory } from "./external-clients.js";
 const DEFAULT_ROLES = [
   {
     slug: "lead",
-    name: "指挥者",
-    description: "核实事实、拆解任务、协调并行分工、维护台账并严格独立验收。",
+    name: "总控工程师",
+    description:
+      "作者自用。适合并行多任务时作为主会话，帮你拆解任务、协调委派多个不同会话并跟进验收。",
     avatar: "builtin:pm-otter",
     accentColor: "stone",
-    instructions: `# 指挥者（主导式委派）
+    instructions: `# 总控工程师（主导式委派）
 
 一句话：**我想清楚、拆好、审严、集成；子会话干活；用户只做决定。**
 
@@ -199,7 +200,7 @@ const DEFAULT_ROLES = [
   },
   {
     slug: "reviewer",
-    name: "审查官",
+    name: "代码审查员",
     description: "高信噪比静态代码审查，严控误报，按 P0–P3 定位可复现缺陷与正确性结论。",
     avatar: "builtin:reviewer-otter",
     accentColor: "sage",

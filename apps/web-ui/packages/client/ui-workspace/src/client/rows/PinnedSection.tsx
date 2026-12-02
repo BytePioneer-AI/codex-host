@@ -89,12 +89,24 @@ export function PinnedSection({
   hasWorkspaces?: boolean;
   /** Extra non-session items (e.g. pinned Group Chats) can keep the section visible. */
   hasExtraItems?: boolean;
+  /**
+   * Host/workspace scope narrowed away from "all hosts": custom sections kept
+   * only as drag-in targets lose that purpose and hide when nothing is visible.
+   */
+  hideWhenEmpty?: boolean;
 }) {
-  if (rows.length === 0 && !hasWorkspaces && !hasExtraItems && !customSection) return null;
+  const hasChildren = Array.isArray(children) ? children.length > 0 : Boolean(children);
+  if (
+    rows.length === 0 &&
+    !hasWorkspaces &&
+    !hasExtraItems &&
+    (!customSection || (hideWhenEmpty === true && !hasChildren))
+  ) {
+    return null;
+  }
   const section = customSection?.section;
   const label = section?.name ?? t("section.pinned");
   const isCustomManageable = section !== undefined && isManageableCustomSection(section);
-  const hasChildren = Array.isArray(children) ? children.length > 0 : Boolean(children);
   const acceptsSectionDrop =
     isCustomManageable && section !== undefined && sectionDrag?.active === true;
   const isSectionEndTarget =

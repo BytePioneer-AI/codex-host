@@ -1552,6 +1552,7 @@ function SessionTree({
         <NativeSections
           sections={nativeLayout}
           groupRows={sectionGroupRows}
+          hideWhenEmpty={hostScopeFiltered}
           projectSectionDrop={projectSectionDrop}
           manageThreadSection={manageThreadSection}
           sectionDrag={sectionDrag.interaction}
@@ -1962,6 +1963,7 @@ function FlatList({
         })}
         <NativeSections
           sections={nativeLayout}
+          hideWhenEmpty={hostScopeFiltered}
           manageThreadSection={manageThreadSection}
           sectionDrag={sectionDrag.interaction}
           currentId={currentId}

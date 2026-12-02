@@ -75,10 +75,10 @@ describe("read-only Harness accounts", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it("caches each Harness account for 15 seconds and lets manual refresh bypass it", async () => {
+  it("caches each Harness account for 15 seconds and forwards explicit refresh only", async () => {
     let now = 0;
     const inspectAccount = vi
-      .fn<() => Promise<HarnessAccountSnapshot | null>>()
+      .fn<(input?: { refresh?: boolean }) => Promise<HarnessAccountSnapshot | null>>()
       .mockResolvedValueOnce(snapshot)
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(snapshot);
@@ -88,14 +88,17 @@ describe("read-only Harness accounts", () => {
     expect((await cache.inspect(native, [])).account).toEqual(snapshot);
     expect((await cache.inspect(native, [])).account).toEqual(snapshot);
     expect(inspectAccount).toHaveBeenCalledOnce();
+    expect(inspectAccount).toHaveBeenLastCalledWith();
 
     expect((await cache.inspect(native, [], true)).account).toBeNull();
     expect(inspectAccount).toHaveBeenCalledTimes(2);
+    expect(inspectAccount).toHaveBeenLastCalledWith({ refresh: true });
     expect((await cache.inspect(native, [])).account).toBeNull();
 
     now = 15_001;
     expect((await cache.inspect(native, [])).account).toEqual(snapshot);
     expect(inspectAccount).toHaveBeenCalledTimes(3);
+    expect(inspectAccount).toHaveBeenLastCalledWith();
   });
 
   it.each(["old-first", "new-first"])(
@@ -158,10 +161,16 @@ describe("read-only Harness accounts", () => {
       label: "qingge-2",
       balance: { amount: 1, currency: "USD", label: "钱包余额" },
     };
-    const ready = Object.assign(adapter("pi"), {
-      inspectAccounts: async () => [wallet, other, { ...wallet, token: "must not escape" }],
-    });
+    const inspectAccounts = vi.fn(async () => [
+      wallet,
+      other,
+      { ...wallet, token: "must not escape" },
+    ]);
+    const ready = Object.assign(adapter("pi"), { inspectAccounts });
     const inspected = await inspectHarnessAccount(ready, []);
+    expect(inspectAccounts).toHaveBeenLastCalledWith();
+    await inspectHarnessAccount(ready, [], 12_000, { refresh: true });
+    expect(inspectAccounts).toHaveBeenLastCalledWith({ refresh: true });
     expect(inspected).toEqual({
       harnessId: "pi",
       harnessName: "pi",

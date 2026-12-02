@@ -1274,55 +1274,54 @@ export class ChSessions {
     const id = view.thread.id;
     if ((this.threads.get(id)?.configurationRevision ?? 0) !== configurationRevision) return;
     if (!force && this.threads.get(id)?.controls) return;
-    let loading: Promise<void> | undefined;
-    const isCurrent = () =>
-      !this.closed &&
-      this.threads.view(id) === view &&
-      this.threads.get(id)?.controls === loading &&
-      (this.threads.get(id)?.configurationRevision ?? 0) === configurationRevision;
-    // Decouple confirmed Thread configuration from Harness discovery so slow or
-    // failing `catalog.inspect` never delays or hides modelSelection.
-    const ownerTask = view.ownerSnapshot
-      ? Promise.resolve()
-      : this.owner(id)
-          .then((owner) => {
-            if (!isCurrent()) return;
-            view.log.setProjection(WEB_HANDOFF_PROJECTION, owner.handoff ?? null);
-            this.projectOwnerConfiguration(view, harnessId, owner);
-          })
-          .catch(() => {
-            // Preserve confirmed configuration on failure; later reads retry.
+    const loading: Promise<void> = (async () => {
+      const isCurrent = () =>
+        !this.closed &&
+        this.threads.view(id) === view &&
+        this.threads.get(id)?.controls === loading &&
+        (this.threads.get(id)?.configurationRevision ?? 0) === configurationRevision;
+      // Decouple confirmed Thread configuration from Harness discovery so slow or
+      // failing `catalog.inspect` never delays or hides modelSelection.
+      const ownerTask = view.ownerSnapshot
+        ? Promise.resolve()
+        : this.owner(id)
+            .then((owner) => {
+              if (!isCurrent()) return;
+              view.log.setProjection(WEB_HANDOFF_PROJECTION, owner.handoff ?? null);
+              this.projectOwnerConfiguration(view, harnessId, owner);
+            })
+            .catch(() => {
+              // Preserve confirmed configuration on failure; later reads retry.
+            });
+      const inspectTask = this.catalog
+        .inspect(harnessId, view.thread.cwd)
+        .then((inspection: HarnessInspection) => {
+          if (!isCurrent()) return;
+          const target = view.editableMessage();
+          view.log.setProjection("sentMessageEdit", {
+            seq:
+              target &&
+              inspection.status === "ready" &&
+              inspection.capabilities.history.rollbackLastTurn &&
+              !view.thread.parentThreadId &&
+              view.thread.canAcceptDirectInput !== false &&
+              editedNativeInput(target.input, "")
+                ? target.seq
+                : null,
           });
-    const inspectTask = this.catalog
-      .inspect(harnessId, view.thread.cwd)
-      .then((inspection: HarnessInspection) => {
-        if (!isCurrent()) return;
-        const target = view.editableMessage();
-        view.log.setProjection("sentMessageEdit", {
-          seq:
-            target &&
-            inspection.status === "ready" &&
-            inspection.capabilities.history.rollbackLastTurn &&
-            !view.thread.parentThreadId &&
-            view.thread.canAcceptDirectInput !== false &&
-            editedNativeInput(target.input, "")
-              ? target.seq
-              : null,
+          view.log.setProjection(
+            "nativePermissions",
+            nativePermissionView(harnessId, inspection as Inspection, true),
+          );
+        })
+        .catch(() => {
+          // Controls remain absent on failure; history stays usable and later reads retry.
         });
-        view.log.setProjection(
-          "nativePermissions",
-          nativePermissionView(harnessId, inspection as Inspection, true),
-        );
-      })
-      .catch(() => {
-        // Controls remain absent on failure; history stays usable and later reads retry.
-      });
-    loading = Promise.all([ownerTask, inspectTask])
-      .then(() => undefined)
-      .finally(() => {
-        const current = this.threads.get(id);
-        if (current && current.controls === loading) delete current.controls;
-      });
+      await Promise.all([ownerTask, inspectTask]);
+    })().finally(() => {
+      const current = this.threads.get(id);
+      if (current && current.controls === loading) delete current.controls;
+    });
     this.threads.ensure(id).controls = loading;
   }
   private async summary(row: ChThread, harnessId = this.threads.harnessId(row.id)) {

@@ -476,3 +476,353 @@ it("bounds delegation metadata with the newest edges, breaking ties by child ID"
   expect(bounded.parents).not.toHaveProperty("old");
   expect(bounded.parents).not.toHaveProperty("missing");
 });
+
+it("notifies Web after a late on-demand read while a Desktop watches the externalOnly Host", async () => {
+  vi.useFakeTimers();
+  const events = new ClientChannelEvents();
+  const changes: string[] = [];
+  const stopEvents = events.subscribe((event) => {
+    if (event.type === "changed") changes.push(event.method);
+  });
+  const release = Promise.withResolvers<void>();
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: { readWithDelegations: async () => ({ delegations: {}, parents: { child: "parent" } }) },
+    repository: { listSummaries: async () => [] },
+    events,
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      await release.promise;
+      return { result: { thread: { id, name: `${id} title`, status: { type: "idle" } } } };
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  try {
+    await watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
+    const pending = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(threadTreeSnapshotSchema.parse(await pending).nodes).toHaveProperty(
+      "child.status",
+      "unknown",
+    );
+    release.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    // The Desktop push does not reach Web; only this event makes Web read the tree again.
+    expect(changes).toContain("codexhost/thread/tree/changed");
+    expect(threadTreeSnapshotSchema.parse(await watch.readSnapshot()).nodes).toHaveProperty(
+      "child.title",
+      "child title",
+    );
+  } finally {
+    stopEvents();
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+it("stops a failed batch, backs off while native Codex is down, and recovers once it is ready", async () => {
+  vi.useFakeTimers();
+  const requests: string[] = [];
+  let available = false;
+  const children = ["a", "b", "c", "d", "e", "f", "g", "gone"];
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: {
+      readWithDelegations: async () => ({
+        delegations: {},
+        parents: Object.fromEntries(children.map((id) => [id, "root"])),
+      }),
+    },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      requests.push(id);
+      if (id === "gone") return { error: { code: -32600, message: "no rollout found" } };
+      if (!available) throw new Error("native Codex is unavailable");
+      return { result: { thread: { id, name: `${id} title`, status: { type: "idle" } } } };
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  const snapshot = async () => threadTreeSnapshotSchema.parse(await watch.readSnapshot());
+  try {
+    // Only the first concurrent requests go out; the failure stops the rest of the batch.
+    expect((await snapshot()).nodes).not.toHaveProperty("a.title");
+    const firstWave = requests.length;
+    expect(firstWave).toBeGreaterThan(0);
+    expect(firstWave).toBeLessThanOrEqual(4);
+    // Within the cooldown, snapshots send no requests.
+    await snapshot();
+    expect(requests).toHaveLength(firstWave);
+    // After 5 s the next snapshot retries; failing again doubles the cooldown to 10 s.
+    await vi.advanceTimersByTimeAsync(5_000);
+    await snapshot();
+    const secondWave = requests.length;
+    expect(secondWave).toBeGreaterThan(firstWave);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await snapshot();
+    expect(requests).toHaveLength(secondWave);
+    // Native Codex becoming ready ends the cooldown, so it is read at once.
+    available = true;
+    watch.officialReady();
+    expect((await snapshot()).nodes).toHaveProperty("a.title", "a title");
+    // A reply without the Thread is final: that Thread is not requested again.
+    await snapshot();
+    expect(requests.filter((id) => id === "gone")).toHaveLength(1);
+  } finally {
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the current generation's read when a read from the retired generation fails", async () => {
+  vi.useFakeTimers();
+  const retired = Promise.withResolvers<JsonObject>();
+  const current = Promise.withResolvers<JsonObject>();
+  let requests = 0;
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: {
+      readWithDelegations: async () => ({ delegations: {}, parents: { official: "parent" } }),
+    },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      if (id !== "official") return {};
+      requests += 1;
+      // A third request would only be a retry; it gets no Thread, so it cannot hide a lost read.
+      return requests === 1 ? retired.promise : requests === 2 ? current.promise : {};
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  try {
+    const first = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(200);
+    await first;
+    watch.resetOfficial();
+    const second = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(200);
+    await second;
+    retired.reject(new Error("official connection closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    current.resolve({
+      result: { thread: { id: "official", name: "current title", status: { type: "idle" } } },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const latest = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(threadTreeSnapshotSchema.parse(await latest).nodes).toHaveProperty(
+      "official.title",
+      "current title",
+    );
+  } finally {
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+it("notifies Web when a read started for a Desktop watch finishes after an on-demand reply", async () => {
+  vi.useFakeTimers();
+  const events = new ClientChannelEvents();
+  const changes: string[] = [];
+  const stopEvents = events.subscribe((event) => {
+    if (event.type === "changed") changes.push(event.method);
+  });
+  const release = Promise.withResolvers<void>();
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: { readWithDelegations: async () => ({ delegations: {}, parents: { child: "parent" } }) },
+    repository: { listSummaries: async () => [] },
+    events,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      await release.promise;
+      return { result: { thread: { id, name: `${id} title`, status: { type: "idle" } } } };
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  try {
+    // The Desktop watch starts the reads, and they outlast its reply budget.
+    const watching = watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
+    await vi.advanceTimersByTimeAsync(200);
+    await watching;
+    // Web's on-demand read finds them in flight and replies without their results.
+    expect(threadTreeSnapshotSchema.parse(await watch.readSnapshot()).nodes).not.toHaveProperty(
+      "child.title",
+    );
+    release.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(changes).toContain("codexhost/thread/tree/changed");
+  } finally {
+    stopEvents();
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+it("sends no new requests from any batch during a cooldown and keeps doubling it", async () => {
+  vi.useFakeTimers();
+  const requests: string[] = [];
+  const failLater = Promise.withResolvers<void>();
+  const succeedLater = Promise.withResolvers<void>();
+  let parents: Record<string, string> = { a: "root" };
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: { readWithDelegations: async () => ({ delegations: {}, parents }) },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      requests.push(id);
+      if (id === "x" || id === "y") {
+        await succeedLater.promise;
+        return { result: { thread: { id, name: `${id} title`, status: { type: "idle" } } } };
+      }
+      await failLater.promise;
+      throw new Error("native Codex is unavailable");
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  const snapshot = async () => {
+    const pending = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(200);
+    return threadTreeSnapshotSchema.parse(await pending);
+  };
+  try {
+    // The first batch reads a and root; a second batch reads x and y, with z queued behind them.
+    await snapshot();
+    parents = { a: "root", x: "root", y: "root", z: "root" };
+    await snapshot();
+    expect([...requests].sort()).toEqual(["a", "root", "x", "y"]);
+    // The first batch fails and starts a cooldown; the second batch's reads then succeed.
+    failLater.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    succeedLater.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).not.toContain("z");
+    // Those successes landed during the cooldown, so the next failure doubles it to 10 s.
+    await vi.advanceTimersByTimeAsync(5_000);
+    await snapshot();
+    const afterRetry = requests.length;
+    expect(afterRetry).toBeGreaterThan(4);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await snapshot();
+    expect(requests).toHaveLength(afterRetry);
+  } finally {
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+it("sends nothing more from a batch whose request failed, even after the cooldown ends", async () => {
+  vi.useFakeTimers();
+  const requests: string[] = [];
+  const slow = Promise.withResolvers<void>();
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: {
+      readWithDelegations: async () => ({
+        delegations: {},
+        parents: Object.fromEntries(["a", "b", "c", "d", "e"].map((id) => [id, "root"])),
+      }),
+    },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      requests.push(id);
+      if (id === "root" || id === "b" || id === "c") {
+        await slow.promise;
+        return { result: { thread: { id, name: `${id} title`, status: { type: "idle" } } } };
+      }
+      throw new Error("native Codex is unavailable");
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  try {
+    const pending = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(200);
+    await pending;
+    // a fails at once; root, b and c stay in flight, with d and e queued behind them.
+    expect([...requests].sort()).toEqual(["a", "b", "c", "root"]);
+    // The reads in flight succeed only after the 5 s cooldown has ended.
+    await vi.advanceTimersByTimeAsync(6_000);
+    slow.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).not.toContain("d");
+    expect(requests).not.toContain("e");
+  } finally {
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the cooldown when the official backend stops right after a failed request", async () => {
+  vi.useFakeTimers();
+  const requests: string[] = [];
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: {
+      readWithDelegations: async () => ({ delegations: {}, parents: { child: "parent" } }),
+    },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      requests.push(id);
+      throw new Error("native Codex exited during startup");
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  try {
+    await watch.readSnapshot();
+    const failedRequests = requests.length;
+    expect(failedRequests).toBeGreaterThan(0);
+    // The crashed process's teardown drops its caches but keeps the cooldown.
+    watch.resetOfficial();
+    await watch.readSnapshot();
+    expect(requests).toHaveLength(failedRequests);
+    // Only native Codex becoming ready ends the cooldown early.
+    watch.officialReady();
+    await watch.readSnapshot();
+    expect(requests.length).toBeGreaterThan(failedRequests);
+  } finally {
+    watch.close();
+    vi.useRealTimers();
+  }
+});

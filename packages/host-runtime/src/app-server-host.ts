@@ -1340,7 +1340,12 @@ export class AppServerHost {
       : undefined;
     const { gate, owner } = this.#officialRuntimeScope;
     let readyGeneration = gate.phase === "ready" ? owner.generation : undefined;
+    let wasReady = gate.phase === "ready";
     this.#unsubscribeOfficialState = gate.subscribe(() => {
+      // Native Codex turning ready ends the Thread tree's read cooldown.
+      const ready = gate.phase === "ready";
+      if (ready && !wasReady) this.#treeWatch?.officialReady();
+      wasReady = ready;
       if (this.#options.externalOnly) {
         // Only the shared channel owner publishes catalog invalidations for the scope.
         if (gate.phase !== "ready") return;

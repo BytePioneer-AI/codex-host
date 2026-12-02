@@ -2420,7 +2420,7 @@ describe("inspection and errors", () => {
     },
   );
   it.skipIf(process.platform === "win32")(
-    "preserves cached quota on failure, applies exponential and severe-stderr backoff, and resets on recovery",
+    "preserves cached quota on passive failure, clears it on explicit refresh failure, and applies backoff",
     async () => {
       const home = await mkdtemp(path.join(os.tmpdir(), "agy-quota-backoff-"));
       directories.push(home);
@@ -2459,24 +2459,24 @@ describe("inspection and errors", () => {
         expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 25 } });
         expect(await callCount()).toBe(1);
 
-        // Failure #1 (generic): preserves previous snapshot and backs off to 10m (600_000ms).
+        // Passive failure #1 (generic): preserves previous snapshot and backs off to 10m (600_000ms).
         await writeQuota(failingScript());
-        now = 110_000;
-        expect(await adapter.inspectAccount({ refresh: true })).toMatchObject({
+        now = 400_000;
+        expect(await adapter.inspectAccount()).toMatchObject({
           credits: { usedPercent: 25 },
         });
         expect(adapter.credits()).toMatchObject({ usedPercent: 25 });
         expect(await callCount()).toBe(2);
 
-        // +5m is suppressed by 10m backoff; +10m triggers failure #2 (backoff -> 20m).
-        now = 110_000 + 300_000;
+        // +5m is suppressed by 10m backoff; +10m triggers passive failure #2 (backoff -> 20m).
+        now = 400_000 + 300_000;
         expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 25 } });
         expect(await callCount()).toBe(2);
-        now = 110_000 + 600_000;
+        now = 400_000 + 600_000;
         expect(await adapter.refreshCredits()).toMatchObject({ usedPercent: 25 });
         expect(await callCount()).toBe(3);
 
-        // +10m is suppressed by 20m backoff; +20m triggers failure #3 (backoff -> 40m).
+        // +10m is suppressed by 20m backoff; +20m triggers passive failure #3 (backoff -> 40m).
         now += 600_000;
         expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 25 } });
         expect(await callCount()).toBe(3);
@@ -2484,7 +2484,7 @@ describe("inspection and errors", () => {
         expect(await adapter.refreshCredits()).toMatchObject({ usedPercent: 25 });
         expect(await callCount()).toBe(4);
 
-        // +40m triggers failure #4 (backoff capped at 60m = 3_600_000ms).
+        // +40m triggers passive failure #4 (backoff capped at 60m = 3_600_000ms).
         now += 2_400_000;
         expect(await adapter.refreshCredits()).toMatchObject({ usedPercent: 25 });
         expect(await callCount()).toBe(5);
@@ -2506,12 +2506,11 @@ describe("inspection and errors", () => {
         expect(await adapter.refreshCredits()).toMatchObject({ usedPercent: 40 });
         expect(await callCount()).toBe(7);
 
-        // Severe stderr (429 / RESOURCE_EXHAUSTED) immediately amplifies backoff to 20m.
+        // Passive failure with severe stderr (429 / RESOURCE_EXHAUSTED) preserves cache and jumps to 20m backoff.
         await writeQuota(failingScript("HTTP 429 RESOURCE_EXHAUSTED"));
-        now += 10_000;
-        expect(await adapter.inspectAccount({ refresh: true })).toMatchObject({
-          credits: { usedPercent: 40 },
-        });
+        now += 300_000;
+        expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 40 } });
+        expect(adapter.credits()).toMatchObject({ usedPercent: 40 });
         expect(await callCount()).toBe(8);
         now += 600_000;
         expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 40 } });
@@ -2520,7 +2519,48 @@ describe("inspection and errors", () => {
         expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 40 } });
         expect(await callCount()).toBe(9);
 
-        // close() clears the preserved snapshot.
+        // Recover via explicit refresh, then verify explicit refresh failure clears cached quota and still backs off.
+        await writeQuota(quotaScript(0.6));
+        expect(await adapter.inspectAccount({ refresh: true })).toMatchObject({
+          credits: { usedPercent: 40 },
+        });
+        expect(await callCount()).toBe(10);
+
+        await writeQuota(failingScript("HTTP 403 PERMISSION_DENIED"));
+        now += 10_000;
+        expect(await adapter.inspectAccount({ refresh: true })).toBeNull();
+        expect(adapter.credits()).toBeNull();
+        expect(await callCount()).toBe(11);
+        // Passive polling respects the 20m severe-stderr backoff accumulated by the explicit failure.
+        now += 600_000;
+        expect(await adapter.inspectAccount()).toBeNull();
+        expect(await callCount()).toBe(11);
+
+        // Concurrent explicit refresh joining an in-flight passive failure must not receive stale quota.
+        await writeQuota(quotaScript(0.6));
+        expect(await adapter.inspectAccount({ refresh: true })).toMatchObject({
+          credits: { usedPercent: 40 },
+        });
+        expect(await callCount()).toBe(12);
+        const gateFile = path.join(home, "release-fail");
+        await writeQuota(
+          `#!/bin/sh\nprintf 'gated-fail\\n' >> '${callsFile}'\nwhile [ ! -f '${gateFile}' ]; do sleep 0.01; done\nexit 1\n`,
+        );
+        now += 300_000;
+        const passiveFlight = adapter.refreshCredits();
+        await vi.waitFor(async () => expect(await callCount()).toBe(13));
+        const explicitFlight = adapter.inspectAccount({ refresh: true });
+        await writeFile(gateFile, "go");
+        expect(await explicitFlight).toBeNull();
+        expect(await passiveFlight).toBeNull();
+        expect(adapter.credits()).toBeNull();
+        expect(await callCount()).toBe(13);
+
+        // close() clears any cached snapshot.
+        await writeQuota(quotaScript(0.75));
+        expect(await adapter.inspectAccount({ refresh: true })).toMatchObject({
+          credits: { usedPercent: 25 },
+        });
         await adapter.close();
         expect(adapter.credits()).toBeNull();
       } finally {

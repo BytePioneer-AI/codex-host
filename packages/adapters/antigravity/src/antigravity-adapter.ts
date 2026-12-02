@@ -2176,6 +2176,7 @@ export class AntigravityAdapter implements HarnessAdapter {
   #quotaFetchedAt = Number.NEGATIVE_INFINITY;
   #quotaFailureCount = 0;
   #quotaRefresh: Promise<AntigravityQuotaReading | null> | undefined;
+  #quotaRefreshForce = false;
   #quotaCwd = process.cwd();
   constructor(readonly options: AntigravityAdapterOptions = {}) {
     this.#environment = options.environment ?? process.env;
@@ -2467,20 +2468,21 @@ export class AntigravityAdapter implements HarnessAdapter {
         2 ** Math.min(this.#quotaFailureCount, QUOTA_BACKOFF_MAX_EXPONENT),
     );
   }
-  #refreshQuota(
+  async #refreshQuota(
     force = false,
     options?: { activeTurn?: boolean },
   ): Promise<AntigravityQuotaReading | null> {
-    if (this.#closed) return Promise.resolve(null);
+    if (this.#closed) return null;
     if (!force && !this.#quotaRefresh) {
       if (options?.activeTurn && this.#quotaFetchedAt !== Number.NEGATIVE_INFINITY) {
-        return Promise.resolve(this.#quota);
+        return this.#quota;
       }
       if (Date.now() - this.#quotaFetchedAt < this.#quotaCooldownMs()) {
-        return Promise.resolve(this.#quota);
+        return this.#quota;
       }
     }
-    return (this.#quotaRefresh ??= (async () => {
+    if (force) this.#quotaRefreshForce = true;
+    const flight = (this.#quotaRefresh ??= (async () => {
       const command = resolveAntigravityExecutable({
         ...(this.options.command ? { command: this.options.command } : {}),
         environment: this.#environment,
@@ -2506,17 +2508,23 @@ export class AntigravityAdapter implements HarnessAdapter {
           this.#quota = quota;
           this.#quotaFailureCount = 0;
         } else {
+          if (this.#quotaRefreshForce) this.#quota = null;
           this.#quotaFailureCount = Math.min(
             QUOTA_BACKOFF_MAX_EXPONENT,
             this.#quotaFailureCount + (severeFailure ? 2 : 1),
           );
         }
       }
-      return this.#closed ? null : this.#quota;
+      return this.#closed ? null : quota;
     })().finally(() => {
       if (!this.#closed) this.#quotaFetchedAt = Date.now();
       this.#quotaRefresh = undefined;
+      this.#quotaRefreshForce = false;
     }));
+    const quota = await flight;
+    if (this.#closed) return null;
+    if (quota) return quota;
+    return force ? null : this.#quota;
   }
   async inspectAccount(input?: InspectHarnessAccountInput) {
     const force = input?.refresh === true;
@@ -2543,6 +2551,7 @@ export class AntigravityAdapter implements HarnessAdapter {
     this.#quota = null;
     this.#quotaFetchedAt = Number.NEGATIVE_INFINITY;
     this.#quotaFailureCount = 0;
+    this.#quotaRefreshForce = false;
     await Promise.all([...this.#sessions].map((session) => session.close()));
     this.#sessions.clear();
   }

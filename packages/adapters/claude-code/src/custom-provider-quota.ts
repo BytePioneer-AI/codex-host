@@ -347,15 +347,25 @@ async function withTimeout<T>(
 ): Promise<T> {
   callerSignal?.throwIfAborted();
   const controller = new AbortController();
-  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  let rejectOnAbort!: (reason?: unknown) => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    rejectOnAbort = reject;
+  });
+  const abort = (reason: unknown) => {
+    if (!controller.signal.aborted) controller.abort(reason);
+    rejectOnAbort(reason);
+  };
+  const onCallerAbort = () => abort(callerSignal?.reason ?? new Error("Aborted"));
   callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
   const timer = setTimeout(
-    () => controller.abort(new Error("Custom Provider quota request timed out")),
+    () => abort(new Error("Custom Provider quota request timed out")),
     timeoutMs,
   );
   timer.unref();
+  const pending = Promise.resolve().then(() => task(controller.signal));
+  void pending.catch(() => undefined);
   try {
-    return await task(controller.signal);
+    return await Promise.race([pending, aborted]);
   } finally {
     clearTimeout(timer);
     callerSignal?.removeEventListener("abort", onCallerAbort);

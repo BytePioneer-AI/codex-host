@@ -8411,7 +8411,9 @@ describe("Claude Code HarnessAdapter", () => {
         .mockResolvedValueOnce([]);
 
       const session = await openSession(adapter);
+      const planOnlySession = await openSession(adapter);
       const iterator = session.outputs[Symbol.asyncIterator]();
+      const planOnlyIterator = planOnlySession.outputs[Symbol.asyncIterator]();
       await session.execute(textTurn("clear-custom-plan"));
       await nextEvent(iterator);
       await nextEvent(iterator);
@@ -8438,6 +8440,10 @@ describe("Claude Code HarnessAdapter", () => {
           planSevenDayUsedPercent: 13,
         },
       });
+      expect(await nextEvent(planOnlyIterator)).toMatchObject({
+        type: "session.usage.changed",
+        usage: { planFiveHourUsedPercent: 12, planSevenDayUsedPercent: 13 },
+      });
 
       await vi.advanceTimersByTimeAsync(60_000);
       await expect(adapter.refreshCredits()).resolves.toBeNull();
@@ -8446,9 +8452,16 @@ describe("Claude Code HarnessAdapter", () => {
         type: "session.usage.changed",
         usage: { inputTokens: 100, outputTokens: 20 },
       });
-      if (cleared.type !== "session.usage.changed") throw new Error("Expected usage event");
+      if (cleared.type !== "session.usage.changed" || !cleared.usage) {
+        throw new Error("Expected non-null usage event");
+      }
       expect(cleared.usage.planFiveHourUsedPercent).toBeUndefined();
       expect(cleared.usage.planSevenDayUsedPercent).toBeUndefined();
+      // A session whose snapshot only held plan windows emits usage: null to revoke it.
+      expect(await nextEvent(planOnlyIterator)).toEqual({
+        type: "session.usage.changed",
+        usage: null,
+      });
 
       // Subsequent usage updates do not re-emit cleared custom plan windows.
       transport.event({
@@ -8460,11 +8473,52 @@ describe("Claude Code HarnessAdapter", () => {
         type: "session.usage.changed",
         usage: { inputTokens: 150, outputTokens: 30 },
       });
-      if (subsequent.type !== "session.usage.changed") throw new Error("Expected usage event");
+      if (subsequent.type !== "session.usage.changed" || !subsequent.usage) {
+        throw new Error("Expected non-null usage event");
+      }
       expect(subsequent.usage.planFiveHourUsedPercent).toBeUndefined();
       expect(subsequent.usage.planSevenDayUsedPercent).toBeUndefined();
 
+      // Re-seed custom 5h + 7d windows, then switch to a native single-window push:
+      // the custom 7d window must be replaced, while later native pushes merge normally.
+      dependencies.inspectCustomProviderAccounts = vi.fn(async () => [
+        {
+          label: "TEAM",
+          credits: {
+            usedPercent: 12,
+            periodType: "five_hour" as const,
+            productUsage: [
+              { product: "7-day window", periodType: "seven_day" as const, usagePercent: 13 },
+            ],
+          },
+        },
+      ]);
+      await adapter.inspectAccounts();
+      await nextEvent(iterator);
+      await nextEvent(planOnlyIterator);
+
+      transport.planLimit({ fiveHour: { utilizationPercent: 44 } });
+      const switched = await nextEvent(iterator);
+      if (switched.type !== "session.usage.changed" || !switched.usage) {
+        throw new Error("Expected switched usage event");
+      }
+      expect(switched.usage.planFiveHourUsedPercent).toBe(44);
+      expect(switched.usage.planSevenDayUsedPercent).toBeUndefined();
+      const switchedPeer = await nextEvent(planOnlyIterator);
+      if (switchedPeer.type !== "session.usage.changed" || !switchedPeer.usage) {
+        throw new Error("Expected switched peer usage event");
+      }
+      expect(switchedPeer.usage.planFiveHourUsedPercent).toBe(44);
+      expect(switchedPeer.usage.planSevenDayUsedPercent).toBeUndefined();
+
+      transport.planLimit({ sevenDay: { utilizationPercent: 20 } });
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "session.usage.changed",
+        usage: { planFiveHourUsedPercent: 44, planSevenDayUsedPercent: 20 },
+      });
+
       transport.finish({ status: "succeeded" });
+      await planOnlySession.close();
       await session.close();
       await adapter.close();
     } finally {

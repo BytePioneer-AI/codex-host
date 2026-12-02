@@ -389,6 +389,13 @@ describe("Claude Code custom Provider quota", () => {
       caller.abort();
       await expect(aborted).resolves.toEqual([]);
       expect(abortedUrls).toEqual(["https://gateway.example.test/quota-api/seats"]);
+
+      // A stalled config read that ignores AbortSignal still settles at the overall deadline.
+      const stalledConfig = fetchClaudeCustomProviderAccounts({
+        readConfig: () => new Promise(() => undefined),
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(stalledConfig).resolves.toEqual([]);
     } finally {
       vi.useRealTimers();
     }

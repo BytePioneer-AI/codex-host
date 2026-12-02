@@ -712,7 +712,9 @@ class ClaudeHarnessSession implements HarnessSession {
   readonly #cwd: string;
   readonly #nativeRef: NativeSessionRef;
   readonly #onClosed: () => void;
-  readonly #onPlanLimitObserved: (planLimit: ClaudePlanLimitEvent) => ClaudePlanLimitEvent | null;
+  readonly #onPlanLimitObserved: (
+    planLimit: ClaudePlanLimitEvent,
+  ) => { planLimit: ClaudePlanLimitEvent; replace: boolean } | null;
   #openMode: "create" | "resume";
   readonly #pendingSessions: ClaudePendingSessions;
   #pendingClaimed = false;
@@ -772,7 +774,9 @@ class ClaudeHarnessSession implements HarnessSession {
     dependencies: ClaudeAdapterDependencies,
     closeTimeoutMs: number,
     onClosed: () => void,
-    onPlanLimitObserved: (planLimit: ClaudePlanLimitEvent) => ClaudePlanLimitEvent | null,
+    onPlanLimitObserved: (
+      planLimit: ClaudePlanLimitEvent,
+    ) => { planLimit: ClaudePlanLimitEvent; replace: boolean } | null,
     options: {
       environment?: NodeJS.ProcessEnv;
       bypassPermissionsAvailable: boolean;
@@ -3052,7 +3056,9 @@ class ClaudeHarnessSession implements HarnessSession {
    */
   #handlePlanLimit(planLimit: ClaudePlanLimitEvent): void {
     const effective = this.#onPlanLimitObserved(planLimit);
-    if (effective) this.publishPlanLimit(effective);
+    if (!effective) return;
+    if (effective.replace) this.replacePlanLimit(effective.planLimit);
+    else this.publishPlanLimit(effective.planLimit);
   }
 
   #observePromptCacheTtl(ttlSeconds: ClaudePromptCacheTtlSeconds): void {
@@ -3121,7 +3127,15 @@ class ClaudeHarnessSession implements HarnessSession {
       }
     }
     if (Object.keys(next).length === 0) {
+      if (this.#latestUsage === null) return;
       this.#latestUsage = null;
+      this.#event({
+        type: "session.usage.changed",
+        ...(this.#active?.command.turnId !== undefined
+          ? { observedForTurnId: this.#active.command.turnId }
+          : {}),
+        usage: null,
+      });
       return;
     }
     let usage: HostUsage;
@@ -4190,7 +4204,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   #recordPlanLimit(
     origin: ClaudeHarnessSession,
     planLimit: ClaudePlanLimitEvent,
-  ): ClaudePlanLimitEvent | null {
+  ): { planLimit: ClaudePlanLimitEvent; replace: boolean } | null {
     const next: ClaudePlanLimitEvent = { ...(this.#latestPlanLimit ?? {}) };
     if (planLimit.fiveHour) next.fiveHour = planLimit.fiveHour;
     if (planLimit.sevenDay) next.sevenDay = planLimit.sevenDay;
@@ -4201,6 +4215,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       // Optional quota observations must not fault the Session when native timestamps are invalid.
       return null;
     }
+    const hadCustomProvider = this.#customProviderActive || this.#customProviderCredits !== null;
     this.#latestPlanLimit = next.fiveHour || next.sevenDay ? next : null;
     if (this.#latestPlanLimit) {
       this.#committedQuotaGeneration = ++this.#quotaGeneration;
@@ -4210,11 +4225,18 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       this.#creditsSeeded = true;
       this.#accountCreditsSupported = true;
       for (const session of this.#sessions) {
-        session.publishAccountCreditsSupport(true);
-        if (session !== origin) session.publishPlanLimit(this.#latestPlanLimit);
+        if (hadCustomProvider && session !== origin) {
+          session.replacePlanLimit(this.#latestPlanLimit);
+          session.publishAccountCreditsSupport(true);
+        } else {
+          session.publishAccountCreditsSupport(true);
+          if (session !== origin) session.publishPlanLimit(this.#latestPlanLimit);
+        }
       }
     }
-    return this.#latestPlanLimit;
+    return this.#latestPlanLimit
+      ? { planLimit: this.#latestPlanLimit, replace: hadCustomProvider }
+      : null;
   }
 
   credits(): AccountCreditsSnapshot | null {

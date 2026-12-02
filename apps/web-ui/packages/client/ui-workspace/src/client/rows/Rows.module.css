@@ -530,13 +530,9 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.slot:has([data-harness-id]) {
-  width: 14px;
-  color: inherit;
-}
-
+.slot:has([data-harness-id]),
 .slot:has([data-role-avatar]) {
-  width: 20px;
+  width: 14px;
   color: inherit;
 }
 
@@ -564,6 +560,10 @@
   bottom: -3px;
   transform: scale(0.65);
   transform-origin: bottom right;
+}
+
+.slot:has([data-role-avatar]) .statusOverlay {
+  right: -5px;
 }
 
 .visuallyHidden {

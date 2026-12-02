@@ -646,7 +646,11 @@ export function GroupEditorModal({
                       options={localWorkspaces.map((ws) => {
                         const cwd = ws.path ?? "";
                         const label = ws.title || workspaceTitleOf(cwd) || cwd;
-                        return { value: cwd, label: `${label} — ${cwd}` };
+                        return {
+                          value: cwd,
+                          label,
+                          ...(cwd && cwd !== label ? { description: cwd } : {}),
+                        };
                       })}
                       onChange={setDefaultCwd}
                     />

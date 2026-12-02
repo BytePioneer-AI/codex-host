@@ -16,6 +16,7 @@ const fromMenuId = (id: string): string => (id === EMPTY_VALUE_ID ? "" : id);
 export interface SelectFieldOption<T extends string = string> {
   readonly value: T;
   readonly label: string;
+  readonly description?: string;
   readonly icon?: ReactNode;
   readonly disabled?: boolean;
 }
@@ -64,7 +65,14 @@ export function SelectField<T extends string = string>({
     () =>
       options.map((option) => ({
         id: toMenuId(option.value),
-        label: option.label,
+        label: option.description ? (
+          <span className={css.optionStack} title={`${option.label} — ${option.description}`}>
+            <span className={css.optionTitle}>{option.label}</span>
+            <span className={css.optionDesc}>{option.description}</span>
+          </span>
+        ) : (
+          option.label
+        ),
         ...(option.icon !== undefined ? { icon: option.icon } : {}),
         ...(option.disabled ? { disabled: true } : {}),
       })),
@@ -72,6 +80,8 @@ export function SelectField<T extends string = string>({
   );
 
   const displayLabel = selected?.label ?? placeholder ?? value;
+  const displayDesc = selected?.description;
+  const fullTitle = displayDesc ? `${displayLabel} — ${displayDesc}` : displayLabel;
   const triggerIcon = leadingIcon ?? selected?.icon;
 
   return (
@@ -104,7 +114,7 @@ export function SelectField<T extends string = string>({
           aria-haspopup="listbox"
           aria-expanded={open && !disabled}
           disabled={disabled}
-          title={displayLabel}
+          title={fullTitle}
           onClick={(event) => {
             event.stopPropagation();
             if (!disabled) setOpen((prev) => !prev);
@@ -115,9 +125,16 @@ export function SelectField<T extends string = string>({
               {triggerIcon}
             </span>
           )}
-          <span className={clsx(css.label, !selected && placeholder && css.placeholder)}>
-            {displayLabel}
-          </span>
+          {displayDesc ? (
+            <span className={css.triggerPair}>
+              <span className={css.triggerTitle}>{displayLabel}</span>
+              <span className={css.triggerDesc}>{displayDesc}</span>
+            </span>
+          ) : (
+            <span className={clsx(css.label, !selected && placeholder && css.placeholder)}>
+              {displayLabel}
+            </span>
+          )}
           <IconChevronDownOutlineRegular
             size={size === "sm" ? 12 : 13}
             className={clsx(css.chevron, open && css.chevronOpen)}

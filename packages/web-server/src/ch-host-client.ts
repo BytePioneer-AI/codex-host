@@ -58,6 +58,7 @@ export interface ChHostClient {
   pins(change?: ChPinChange): Promise<string[]>;
   close(): void;
   readonly realtime?: {
+    followThread?(threadId: string, signal: AbortSignal): Promise<void>;
     subscribe(listener: (event: HostClientUpdate) => void, after?: ClientChannelCursor): () => void;
     request<T = unknown>(
       method: string,
@@ -379,6 +380,7 @@ export async function createChHostClient(
   ): Promise<T> => hostOperation(channel.request<T>(method, params, timeoutMs));
   return {
     realtime: {
+      followThread: (threadId, signal) => channel.followThread(threadId, signal),
       subscribe: (listener, after) => channel.subscribe(listener, after),
       request: realtimeRequest,
       snapshot: (threadId, options) => hostOperation(channel.snapshot(threadId, options)),

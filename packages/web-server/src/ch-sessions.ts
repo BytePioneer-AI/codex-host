@@ -1142,6 +1142,7 @@ export class ChSessions {
         throw new RpcError("session/ownership-unconfirmed", "CH did not confirm Thread identity.");
       this.threads.setHarness(id, harnessId);
     }
+    if (harnessId === "codex") await this.realtime?.waitForFollow(id);
     let view = this.threads.view(id);
     if (!view) {
       const history: ChThreadHistory = new ChThreadHistory(

@@ -78,6 +78,7 @@ export function isNativeThreadActivityMethod(method: string): boolean {
  */
 export class NativeThreadIdleRelease {
   readonly #threads = new Map<string, TrackedNativeThread>();
+  readonly #followers = new Map<string, number>();
   readonly #operations = new Map<string, number>();
   readonly #closing = new Map<string, Promise<void>>();
   readonly #pending = new Set<Promise<unknown>>();
@@ -91,6 +92,7 @@ export class NativeThreadIdleRelease {
     private readonly options: {
       isRunning(threadId: string): boolean;
       canRelease(threadId: string): boolean;
+      hasPausedQueue?(threadId: string): Promise<boolean>;
       unsubscribe(threadId: string): Promise<void>;
       onUnsubscribed?(threadId: string): void;
       queue: DesktopRequestQueue;
@@ -126,6 +128,18 @@ export class NativeThreadIdleRelease {
     if (!state) return;
     state.lastActivity = Date.now();
     if (title !== undefined) state.title = title;
+  }
+
+  follow(threadId: string): () => void {
+    this.#followers.set(threadId, (this.#followers.get(threadId) ?? 0) + 1);
+    return () => {
+      const count = this.#followers.get(threadId)!;
+      if (count > 1) this.#followers.set(threadId, count - 1);
+      else {
+        this.#followers.delete(threadId);
+        this.touch(threadId);
+      }
+    };
   }
 
   forget(threadId: string): void {
@@ -181,7 +195,7 @@ export class NativeThreadIdleRelease {
       } else if (this.#operations.has(threadId)) {
         status = "busy";
         reason = "operation";
-      } else if (!this.options.canRelease(threadId)) {
+      } else if (this.#followers.has(threadId) || !this.options.canRelease(threadId)) {
         status = "busy";
         reason = "background";
       } else if (!this.#settings.enabled) {
@@ -208,6 +222,7 @@ export class NativeThreadIdleRelease {
       !!state &&
       !this.#closing.has(threadId) &&
       !this.#operations.has(threadId) &&
+      !this.#followers.has(threadId) &&
       !this.options.isRunning(threadId) &&
       this.options.canRelease(threadId) &&
       Date.now() - state.lastActivity >= this.#settings.timeoutMinutes * 60_000
@@ -222,6 +237,10 @@ export class NativeThreadIdleRelease {
         .run(threadId, async () => {
           // Requests, Turns, or settings may have changed while this candidate was queued.
           if (!this.#eligible(threadId)) return;
+          if (this.options.hasPausedQueue) {
+            if (await this.options.hasPausedQueue(threadId)) return;
+            if (!this.#eligible(threadId)) return;
+          }
           const closing = this.#release(threadId);
           this.#closing.set(threadId, closing);
           try {
@@ -360,6 +379,7 @@ export function observeOfficialOutputForIdleRelease(
     value.method.startsWith("turn/") ||
     value.method.startsWith("item/") ||
     value.method === "thread/settings/updated" ||
+    value.method === "thread/queue/changed" ||
     value.method === "serverRequest/resolved" ||
     "id" in value
   ) {

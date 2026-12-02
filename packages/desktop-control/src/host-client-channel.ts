@@ -248,6 +248,23 @@ export class HostClientChannel {
         120_000,
     );
   }
+  async followThread(threadId: string, signal: AbortSignal): Promise<void> {
+    if (this.descriptor.capabilities?.nativeThreadFollow !== 1) return;
+    const connection = this.controller;
+    if (!this.online || !connection) throw new Error("CH is disconnected");
+    const url = new URL(`http://127.0.0.1:${this.descriptor.port}/v1/follow`);
+    url.searchParams.set("threadId", threadId);
+    const response = await fetch(url, {
+      redirect: "error",
+      headers: { authorization: `Bearer ${this.descriptor.token}` },
+      signal: AbortSignal.any([signal, connection.signal]),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("Host refused Thread observation");
+    }
+  }
+
   get peerDelegationSupported(): boolean {
     return this.descriptor.capabilities?.peerDelegation === 1;
   }

@@ -4,6 +4,10 @@ import type { NativeClientReply } from "./native-client-channel.js";
 const object = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+export function nativeQueuePauseReason(status: unknown): "interrupted" | "failed" | null {
+  return status === "interrupted" || status === "failed" ? status : null;
+}
+
 /** Submit through the native queue; only its idle-only start may begin execution. */
 export async function submitNativeQueuedInput(
   request: (method: string, params: JsonObject) => Promise<NativeClientReply>,

@@ -247,6 +247,7 @@ export async function runSharedHostService(
               clientEvents: host.clientEvents,
               handleClientRequest: (method, params) => host.handleClientRequest(method, params),
               clientSnapshot: (id, snapshotOptions) => host.clientSnapshot(id, snapshotOptions),
+              followNativeThread: (id) => host.followNativeThread(id),
               respondClient: (input) => host.respondClient(input),
             },
             peerDelegation: (params) => registry.handlePeerDelegationChannelRequest(params),

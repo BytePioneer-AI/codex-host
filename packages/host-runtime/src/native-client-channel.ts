@@ -389,6 +389,7 @@ function turnIdFromPage(turn: unknown): string | undefined {
 }
 
 const RESUME_BEFORE = new Set([
+  "codexhost/thread/queue/send-now",
   "turn/start",
   "turn/steer",
   "turn/interrupt",
@@ -780,18 +781,9 @@ export class NativeClientChannel {
         if (writing) this.#goalWrites.delete(threadId);
       }
     }
-    if (method === "codexhost/thread/queue/send-now") {
-      if (!threadId || typeof params.itemId !== "string" || !params.itemId)
-        return { error: { code: -32602, message: "threadId and itemId are required" } };
-      return sendNativeQueuedMessage(
-        (method, params) =>
-          generation === this.#generationToken
-            ? this.#dispatchRequest(method, params)
-            : Promise.resolve(stale()),
-        threadId,
-        params.itemId,
-      );
-    }
+    const queueItemId = stringValue(params.itemId);
+    if (method === "codexhost/thread/queue/send-now" && (!threadId || !queueItemId))
+      return { error: { code: -32602, message: "threadId and itemId are required" } };
     if (method === "codexhost/thread/inspect") {
       if (!threadId) return { error: { code: -32602, message: "threadId is required" } };
       if (!this.#configuration.has(threadId)) {
@@ -815,6 +807,16 @@ export class NativeClientChannel {
       if (generation !== this.#generationToken) return stale();
       this.observeResponse("thread/resume", { threadId }, resumed);
       if ("error" in resumed) return resumed;
+    }
+    if (method === "codexhost/thread/queue/send-now" && threadId && queueItemId) {
+      return sendNativeQueuedMessage(
+        (method, params) =>
+          generation === this.#generationToken
+            ? this.#dispatchRequest(method, params)
+            : Promise.resolve(stale()),
+        threadId,
+        queueItemId,
+      );
     }
     if (method === "turn/start" && params.delivery === "queue") {
       return submitNativeQueuedInput(

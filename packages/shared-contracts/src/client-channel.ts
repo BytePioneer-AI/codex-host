@@ -628,6 +628,7 @@ export const clientChannelDescriptorSchema = z.object({
   epoch: z.string().uuid(),
   capabilities: z
     .object({
+      nativeThreadFollow: z.literal(1).optional(),
       peerDelegation: z.literal(1).optional(),
       threadReferenceContext: z.literal(1).optional(),
     })

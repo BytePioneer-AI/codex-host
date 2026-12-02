@@ -59,6 +59,7 @@ import {
   NativeClientChannel,
   type NativeClientChannelDependencies,
 } from "./native-client-channel.js";
+import { nativeQueuePauseReason } from "./native-queued-input.js";
 import { classifyCreateRequestRoute } from "./route-observation.js";
 import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";

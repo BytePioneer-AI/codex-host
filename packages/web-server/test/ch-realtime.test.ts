@@ -63,6 +63,53 @@ async function wait(check: () => boolean) {
   }
 }
 
+it("registers shared Host observation before reading a followed Thread and releases it on last close", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-native-follow-"));
+  const host = nativeCodex(new FakeChChannel());
+  const row = host.add("native-follow", root);
+  row.modelProvider = "openai";
+  const signals: AbortSignal[] = [];
+  Object.assign(host.realtime, {
+    followThread: async (id: string, signal: AbortSignal) => {
+      assert.equal(id, row.id);
+      signals.push(signal);
+    },
+  });
+  host.delaySnapshot = async () => {
+    assert.ok(
+      signals.some((signal) => !signal.aborted),
+      "follow must precede snapshot",
+    );
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const streams = new Streams();
+  const first = sink(),
+    second = sink();
+  t.after(async () => {
+    if (!first.sink.closed) first.sink.end();
+    if (!second.sink.closed) second.sink.end();
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  sessions.register(new RpcRegistry(), streams);
+  const follow = defined(streams.endpoints.get("session/follow"));
+  const args = { request: { address: { sessionId: row.id } } };
+  await follow(args, first.sink);
+  await follow(args, second.sink);
+  assert.equal(signals.length, 1);
+  first.sink.end();
+  assert.equal(signals[0]?.aborted, false);
+  host.connection(false);
+  host.connection(true);
+  await wait(() => signals.length === 2);
+  second.sink.end();
+  assert.equal(signals[1]?.aborted, true);
+});
+
 it("projects native goals on open, mutation, notification and reconnect without stale-read rollback", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-goal-projection-"));
   const host = nativeCodex(new FakeChChannel());

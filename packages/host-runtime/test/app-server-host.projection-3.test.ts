@@ -1,6 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import type {
   HarnessResult,
@@ -48,6 +49,71 @@ import {
 } from "./app-server-host-fixture.js";
 
 describe("AppServerHost HarnessAdapter projection", () => {
+  it("persists a context notification received while the error reply is backpressured", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const output = new PassThrough({
+      highWaterMark: 1,
+      transform(chunk, _encoding, callback) {
+        if (JSON.parse(chunk.toString()).id === 91) {
+          entered.resolve();
+          void release.promise.then(() => {
+            this.push(chunk);
+            callback();
+          });
+        } else {
+          this.push(chunk);
+          callback();
+        }
+      },
+    });
+    const fixture = createFixture({ desktopOutput: output });
+    try {
+      const threadId = await startPiThread(fixture);
+      const session = fixture.adapter.sessions[0]!;
+      session.capabilities.configuration.selectContextWindow = true;
+      session.setStateForSnapshot({
+        ...session.state,
+        contextWindow: { currentValue: 300000, options: [{ value: 300000, label: "300K" }] },
+      });
+      const model = fixture.adapter.catalog.models[1]!.ref;
+      writeRequest(fixture.desktopInput, {
+        id: 91,
+        method: "codexhost/thread/model/select",
+        params: { threadId, model, contextWindowTokens: 600000 },
+      });
+      await entered.promise;
+      session.setStateForSnapshot({
+        ...session.state,
+        contextWindow: { currentValue: 600000, options: [{ value: 600000, label: "600K" }] },
+      });
+      await session.execute({ type: "thinking.select", thinkingOptionId: "off" });
+      await expect
+        .poll(async () => {
+          const reply = await fixture.host.handleClientRequest("codexhost/thread/inspect", {
+            threadId,
+          });
+          return reply.result;
+        })
+        .toMatchObject({ contextWindow: { currentValue: 600000 } });
+      release.resolve();
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 91)),
+      ).resolves.toMatchObject({
+        error: { code: -32078 },
+      });
+      await expect
+        .poll(async () => {
+          const record = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId));
+          return decodeExternalTransportSelection("pi", record?.transportModelId);
+        })
+        .toMatchObject({ model, contextWindowTokens: 600000 });
+    } finally {
+      release.resolve();
+      await stopFixture(fixture);
+    }
+  });
+
   it.each([true, false])(
     "persists the confirmed Model when its context confirmation arrives (%s)",
     async (confirmed) => {

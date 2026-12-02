@@ -6614,12 +6614,10 @@ export class AppServerHost {
         });
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
       } catch (error) {
-        let revision = beforeRevision;
-        while (
+        if (
           this.#externalRuntime.get(thread.id) === thread &&
-          revision < thread.stateObserver.revision
+          beforeRevision < thread.stateObserver.revision
         ) {
-          revision = thread.stateObserver.revision;
           await this.#persistObservedConfiguration(thread, thread.stateObserver.state);
         }
         await this.#writer.json(
@@ -6866,9 +6864,27 @@ export class AppServerHost {
     try {
       return await operation();
     } finally {
-      const remaining = (this.#activeConfigurationSelects.get(threadId) ?? 1) - 1;
-      if (remaining > 0) this.#activeConfigurationSelects.set(threadId, remaining);
-      else this.#activeConfigurationSelects.delete(threadId);
+      try {
+        const thread = this.#externalRuntime.get(threadId);
+        let revision = 0;
+        while (
+          thread &&
+          !thread.unsubmittedPrewarm &&
+          this.#externalRuntime.get(threadId) === thread &&
+          this.#activeConfigurationSelects.get(threadId) === 1 &&
+          revision < thread.stateObserver.revision
+        ) {
+          revision = thread.stateObserver.revision;
+          await this.#persistObservedConfiguration(thread, thread.stateObserver.state);
+        }
+      } finally {
+        const remaining = (this.#activeConfigurationSelects.get(threadId) ?? 1) - 1;
+        if (remaining > 0) {
+          this.#activeConfigurationSelects.set(threadId, remaining);
+        } else {
+          this.#activeConfigurationSelects.delete(threadId);
+        }
+      }
     }
   }
 

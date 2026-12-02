@@ -96,9 +96,11 @@ export function RoleBadgeCard({
   const displayDescription = role.description.trim() || (preview ? t("preview.description") : "");
   const isPlaceholderDesc = role.description.trim().length === 0;
   const trimmedInstructions = (role.instructions ?? "").trim();
-  const engineLine = role.modelLabel
-    ? `${role.modelLabel} · ${role.harnessLabel}`
+  const trimmedModelLabel = role.modelLabel?.trim();
+  const engineLine = trimmedModelLabel
+    ? `${trimmedModelLabel} · ${role.harnessLabel}`
     : role.harnessLabel;
+  const primaryEngineLabel = trimmedModelLabel || role.harnessLabel;
 
   const resetTilt = useCallback(() => {
     if (rafRef.current !== null) {
@@ -320,19 +322,19 @@ export function RoleBadgeCard({
               </button>
             )}
 
-            {/* Frosted Glass Bottom HUD Dock */}
-            <footer className={css.dock}>
+            {/* Flush Full-Width Frosted Bottom Bar */}
+            <footer className={css.footerBar}>
               <div className={css.engineWrap} title={engineLine}>
-                <span className={css.harnessChip} aria-hidden="true">
-                  <RoleHarnessIcon harnessId={role.harnessId} size={13} />
+                <span className={css.harnessIcon} aria-hidden="true">
+                  <RoleHarnessIcon harnessId={role.harnessId} size={14} />
                 </span>
-                <span className={css.engine}>{engineLine}</span>
+                <span className={css.engine}>{primaryEngineLabel}</span>
               </div>
 
               {!preview && onStartChat ? (
                 <button
                   type="button"
-                  className={css.startButton}
+                  className={css.startAction}
                   aria-label={t("card.startAria", { name: displayName })}
                   disabled={busy}
                   tabIndex={flipped ? -1 : 0}
@@ -347,7 +349,7 @@ export function RoleBadgeCard({
                   </span>
                 </button>
               ) : (
-                <span className={clsx(css.startButton, css.startButtonPreview)} aria-hidden="true">
+                <span className={clsx(css.startAction, css.startActionPreview)} aria-hidden="true">
                   <span>{t("card.start")}</span>
                   <span className={css.startArrow}>→</span>
                 </span>

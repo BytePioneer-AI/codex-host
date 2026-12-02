@@ -51,6 +51,7 @@ export interface RoleEditorDrawerProps {
   readonly target: RoleEditorTarget | null;
   readonly harnesses: readonly ModelProviderGroup[];
   readonly defaultHarnessId: string;
+  readonly defaultModelLabelOf?: ((harnessId: string) => string | undefined) | undefined;
   readonly onSave: (input: SaveAgentRoleInput) => Promise<AgentRole>;
   readonly onClose: () => void;
   readonly t: TranslateNS<"codexhostRoles">;
@@ -105,6 +106,7 @@ export function RoleEditorDrawer({
   target,
   harnesses,
   defaultHarnessId,
+  defaultModelLabelOf,
   onSave,
   onClose,
   t,
@@ -232,7 +234,7 @@ export function RoleEditorDrawer({
   const modelDisplayName =
     model.length > 0
       ? (availableModels.find((candidate) => candidate.id === model)?.name ?? fallbackModelLabel)
-      : undefined;
+      : (defaultModelLabelOf?.(harnessId) ?? availableModels[0]?.name);
   const stageAccent = ROLE_ACCENT_SWATCHES[accentColor];
 
   const handleHarnessChange = (nextHarnessId: string) => {

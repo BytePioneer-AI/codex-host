@@ -337,6 +337,8 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   /** Handle an authenticated inbound Peer delegation request arriving over the local Client Channel. */
   async handlePeerDelegationChannelRequest(params: unknown): Promise<{ result: JsonValue }> {
     const result = await dispatchPeerDelegationRequest(this, params, {
+      roleHarness: async (slug, input) =>
+        (await this.#registrationForStart(input)).roleHarness?.(slug),
       onRemoteThreadStarted: (threadId, hopCount) => {
         this.markRemoteOriginThread(threadId, hopCount);
       },

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   delegationMentionPath,
   remoteDelegationMentionPath,
+  roleDelegationMentionPath,
   formatDelegationMentionLink,
   harnessCommandMentionPath,
   harnessCommandReferences,
@@ -34,6 +35,24 @@ describe("delegation mention carrier", () => {
       { harnessId: "claude-code", label: "Claude Code" },
       { harnessId: "grok", label: "Grok" },
     ]);
+  });
+
+  it("round-trips Role carriers in order without conflating them with Harness targets", () => {
+    const role = formatDelegationMentionLink({ roleSlug: "reviewer", label: "审查官" });
+    expect(role).toBe("[@审查官](subagent://codexhost-role/reviewer)");
+    expect(
+      stripDelegationMentions(
+        `${role}, [@Native](subagent://codexhost.reviewer), [@再审](<${roleDelegationMentionPath("reviewer")}>)`,
+      ),
+    ).toEqual({
+      text: "@审查官, @Native, @再审",
+      mentions: [
+        { roleSlug: "reviewer", label: "审查官" },
+        { harnessId: "reviewer", label: "Native" },
+      ],
+    });
+    const invalid = "[@bad](subagent://codexhost-role/../reviewer)";
+    expect(stripDelegationMentions(invalid)).toEqual({ text: invalid, mentions: [] });
   });
 
   it("leaves native custom agent roles and plain text alone", () => {

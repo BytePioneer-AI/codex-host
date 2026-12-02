@@ -327,7 +327,7 @@ export interface ModernHarnessSessionOptions {
   readonly recoveryOpenTimeoutMs?: number;
   readonly promptCorrelationGraceMs?: number;
   readonly acceptedCorrelationTimeoutMs?: number;
-  readonly onClosed?: () => void;
+  readonly onClosed?: () => void | Promise<void>;
   readonly flushSession?: () => Promise<void>;
   /**
    * Returns the active fault teardown Promise for the owning managed `dsh web` connection, or
@@ -374,7 +374,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   readonly #recoveryOpenTimeoutMs: number;
   readonly #promptCorrelationGraceMs: number;
   readonly #acceptedCorrelationTimeoutMs: number;
-  readonly #onClosed: () => void;
+  readonly #onClosed: () => void | Promise<void>;
   readonly #flushSession: (() => Promise<void>) | undefined;
   readonly #managedProcessStop: (() => Promise<void> | undefined) | undefined;
   readonly #fallbackModel: HarnessModelRef;
@@ -411,6 +411,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   #closing = false;
   #nativeCloseTerminal: (() => void) | undefined;
   #closedNotified = false;
+  #closedNotificationFailed = false;
   #faulted?: HarnessError;
   #faultMayHaveNativeWork = false;
   #closeStopUnconfirmed = false;
@@ -640,12 +641,25 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   }
 
   close(): Promise<void> {
+    return this.#close(true);
+  }
+
+  /** Local teardown must drain before the Adapter can stop the managed process. */
+  closeForAdapter(): Promise<void> {
+    return this.#close(false);
+  }
+
+  #close(waitForManagedStop: boolean): Promise<void> {
     this.#localClosePromise ??= this.#performClose();
     return this.#localClosePromise.then(
       () => {
-        if (!this.#faultMayHaveNativeWork) return;
+        if (!this.#faultMayHaveNativeWork) {
+          return;
+        }
         const processStop = this.#managedProcessStop?.();
-        if (processStop) return processStop;
+        if (processStop) {
+          return waitForManagedStop ? processStop : undefined;
+        }
         // Local fault cleanup cannot certify that the managed DSH process tree exited.
         throw new Error(
           "DeepSeek Harness native execution stop was not confirmed before the Session fault",
@@ -653,10 +667,12 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       },
       (error: unknown) => {
         // A stop result can confirm release after a fault or unconfirmed cancellation,
-        // but cannot replace a failed persistence confirmation.
-        if (this.#faulted || this.#closeStopUnconfirmed) {
+        // but cannot replace a failed persistence or cleanup confirmation.
+        if (!this.#closedNotificationFailed && (this.#faulted || this.#closeStopUnconfirmed)) {
           const processStop = this.#managedProcessStop?.();
-          if (processStop) return processStop;
+          if (processStop) {
+            return waitForManagedStop ? processStop : undefined;
+          }
         }
         throw error;
       },
@@ -665,7 +681,15 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
 
   /** Adapter-owned local teardown drain after fault; never waits on managed process exit. */
   async waitForFaultCleanup(): Promise<void> {
-    await this.#localClosePromise?.catch(() => undefined);
+    try {
+      await this.#localClosePromise;
+    } catch (error) {
+      // The Adapter confirms native stop after this drain, without replacing cleanup failures.
+      if (!this.#closedNotificationFailed && (this.#faulted || this.#closeStopUnconfirmed)) {
+        return;
+      }
+      throw error;
+    }
   }
 
   /** Adapter-owned transport/control fault convergence. */
@@ -2889,6 +2913,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#abortOperations();
     this.#nativeCloseTerminal?.();
     this.#localClosePromise ??= this.#performFault(failure, acceptedPending);
+    // Observe background cleanup while preserving its failure for close().
+    void this.#localClosePromise.catch(() => undefined);
   }
 
   async #performFault(failure: HarnessError, acceptedPending: PendingPrompt[]): Promise<void> {
@@ -2947,7 +2973,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#emit({ type: "session.faulted", error: failure });
     this.#channel.end();
     await Promise.allSettled([this.#journal.close(), this.#pumpPromise]);
-    this.#notifyClosed();
+    await this.#notifyClosed();
   }
 
   async #performClose(): Promise<void> {
@@ -3002,7 +3028,11 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     }
     if (this.#faulted) {
       // A fault can close admission while this Promise already owns cleanup.
-      await this.#performFault(this.#faulted, this.#acceptedPending(pendingAtClose));
+      try {
+        await this.#performFault(this.#faulted, this.#acceptedPending(pendingAtClose));
+      } catch (error) {
+        throw sessionCloseFailure(stopFailure, error);
+      }
       throw stopFailure ?? new Error(this.#faulted.message);
     }
     if (!this.#closed) {
@@ -3065,7 +3095,11 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       flushFailure = error;
       stopFailure ??= error;
     }
-    this.#notifyClosed();
+    try {
+      await this.#notifyClosed();
+    } catch (error) {
+      throw sessionCloseFailure(stopFailure, error);
+    }
     if (stopFailure) {
       this.#closeStopUnconfirmed = !flushFailure;
       throw stopFailure;
@@ -3117,13 +3151,16 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     pending.correlationTimer = undefined;
   }
 
-  #notifyClosed(): void {
-    if (this.#closedNotified) return;
+  async #notifyClosed(): Promise<void> {
+    if (this.#closedNotified) {
+      return;
+    }
     this.#closedNotified = true;
     try {
-      this.#onClosed();
-    } catch {
-      // Adapter bookkeeping cannot break Session terminal convergence.
+      await this.#onClosed();
+    } catch (error) {
+      this.#closedNotificationFailed = true;
+      throw error;
     }
   }
 
@@ -3245,6 +3282,22 @@ function journalHistoryBytes(events: readonly ModernJournalEvent[], maximum: num
 
 function journalEventBytes(event: ModernJournalEvent): number {
   return Buffer.byteLength(JSON.stringify(event), "utf8");
+}
+
+function sessionCloseFailure(stopFailure: unknown, cleanupFailure: unknown): unknown {
+  if (stopFailure === undefined) {
+    return cleanupFailure;
+  }
+  const stopMessage =
+    stopFailure instanceof Error ? stopFailure.message : "Native stop or persistence failed";
+  const cleanupMessage =
+    cleanupFailure instanceof Error ? cleanupFailure.message : "Session cleanup failed";
+  return new AggregateError(
+    [stopFailure, cleanupFailure],
+    redactModernCredential(
+      `DeepSeek Harness Session close failed: ${stopMessage}; ${cleanupMessage}`,
+    ),
+  );
 }
 
 function unavailableError(error: unknown, message: string, retryable = true): HarnessError {

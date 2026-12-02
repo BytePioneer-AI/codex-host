@@ -17,6 +17,10 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
+  ROLES_DELETE_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_SAVE_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_HANDOFF_METHOD,
   clientThreadPinsSchema,
@@ -120,6 +124,10 @@ const METHODS = new Set([
   "codexhost/harness/session-import/sources",
   "codexhost/harness/session-import/list",
   "codexhost/harness/session-import/import",
+  ROLES_LIST_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_SAVE_METHOD,
+  ROLES_DELETE_METHOD,
 ]);
 
 async function requestPins(

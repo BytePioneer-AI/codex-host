@@ -16,9 +16,9 @@ import {
 } from "@codexhost/shared-contracts";
 
 import {
-  CLAUDE_SUBAGENT_TOOLS,
   ClaudeNativeTurnAccumulator,
   claudeSendMessageFailed,
+  isClaudeSubagentToolUse,
 } from "./native-message.js";
 import { ClaudeBackgroundOccupancy } from "./background-occupancy.js";
 import { claudeToolItem, type ClaudeToolItem } from "./claude-tool-item.js";
@@ -312,7 +312,9 @@ function conversationMessages(values: unknown[], sessionId: string): ClaudeHisto
       } else if (event.type === "subagent.completed") {
         if (sends.has(event.callId)) {
           const agentId = event.nativeSubagentId ?? sends.get(event.callId);
-          if (!event.isError && agentId) occupancy.occupyAgent(agentId);
+          if (!event.isError && event.continuesInBackground !== false && agentId) {
+            occupancy.occupyAgent(agentId);
+          }
           sends.delete(event.callId);
         } else if (!event.isError && event.continuesInBackground) {
           occupancy.occupySpawn(event.callId, event.nativeSubagentId);
@@ -625,7 +627,9 @@ export function mapClaudeSnapshotWithCheckpointIds(
             continue;
           }
           const toolItem =
-            !message.nested && !CLAUDE_SUBAGENT_TOOLS.has(block.name) ? (toolOrdinal += 1) : null;
+            !message.nested && !isClaudeSubagentToolUse(block.name, block.input)
+              ? (toolOrdinal += 1)
+              : null;
           const result = results.get(block.id);
           if (!result) continue;
           const output = toolResultOutput(result);

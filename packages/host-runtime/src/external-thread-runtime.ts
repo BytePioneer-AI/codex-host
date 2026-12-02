@@ -1289,15 +1289,27 @@ export class ExternalThreadRuntime {
       const existing = thread.record.turnMappings.find((mapping) => nativeTurnKey(mapping) === key);
       if (existing && thread.turns.some(({ id }) => id === existing.hostTurnId)) return;
       const turnId = existing?.hostTurnId ?? hostTurnIdSchema.parse(randomUUID());
+      const timing =
+        snapshot.startedAtMs !== undefined &&
+        snapshot.completedAtMs !== undefined &&
+        snapshot.completedAtMs >= snapshot.startedAtMs
+          ? { startedAtMs: snapshot.startedAtMs, completedAtMs: snapshot.completedAtMs }
+          : undefined;
       thread.record = await this.#repository.persistTurn(
         thread.record,
         turnId,
         snapshot.nativeTurnRef,
         snapshot.checkpoint,
+        timing,
       );
       const record = thread.record;
-      const projected = await projectExternalTurn(record, turnId, snapshot, (child) =>
-        this.#repository.materializeSubagent(record, child),
+      const projected = await projectExternalTurn(
+        record,
+        turnId,
+        snapshot,
+        (child) => this.#repository.materializeSubagent(record, child),
+        undefined,
+        record.turnTimes?.[turnId],
       );
       thread.turns.push(projected);
       const updatedAt = Math.floor(Date.now() / 1000);
@@ -1372,6 +1384,7 @@ export class ExternalThreadRuntime {
   async persistTerminalIdentity(
     thread: ExternalThread,
     event: TurnCompletedEvent,
+    timing?: { startedAtMs: number; completedAtMs: number },
   ): Promise<Error | null> {
     const nativeTurnRef = event.nativeTurnRef;
     if (!nativeTurnRef) {
@@ -1387,6 +1400,7 @@ export class ExternalThreadRuntime {
           event.turnId,
           nativeTurnRef,
           event.outcome.checkpoint,
+          timing,
         );
       });
       thread.persistenceError = null;

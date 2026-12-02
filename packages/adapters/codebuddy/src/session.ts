@@ -71,6 +71,7 @@ import {
   compactionEvidenceForTurn,
   historyUsage,
   historyUsageRequests,
+  nativeRawHistoryRows,
   pendingNativeHistoryRewind,
   readNativeHistory,
   snapshotFromHistory,
@@ -256,6 +257,17 @@ export class CodeBuddySession implements HarnessSession {
       this.#usage = historyUsage(history);
       this.#meterHistory(history, true);
       rewind = pendingNativeHistoryRewind(history);
+      // A pending rewind anchored at a nonexistent parent cannot be restored; fail closed
+      // before touching the client even though the display/usage reads tolerate the gap.
+      if (rewind?.forkPointId) {
+        const knownIds = new Set(
+          nativeRawHistoryRows(history)
+            .map((row) => text(row.id))
+            .filter(Boolean),
+        );
+        if (!knownIds.has(rewind.forkPointId))
+          throw new CodeBuddyError("protocolError", "Native history parent is missing");
+      }
     } else {
       // A new Session has no native requests yet.
       this.#emit({ type: "usage.history", complete: true });

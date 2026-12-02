@@ -21,6 +21,7 @@ import { WeakMapWithValues } from "@deepseek-ai/dsh-util-values";
 import { ModelCatalogDirectory } from "./catalog.ts";
 import { preferenceCall } from "./preferences-api.ts";
 import { ModelDirectory } from "./directory.ts";
+import { AgentRoleStore, roleModelSelection, type AgentRole } from "./roles.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -47,6 +48,43 @@ export class ModelDirectoryResolver extends Service {
     return this.catalog.store;
   }
 
+  /** Page-wide Role directory shared by the Roles gallery, Harness picker, and `@` menu. */
+  readonly roles = new AgentRoleStore();
+
+  /**
+   * Resolve the ready model selection for a Role before creating a blank draft.
+   * @param role - the Role to start from.
+   * @returns the resolved selection, or throws when the Role's Harness has no available models.
+   */
+  async resolveRoleSelection(role: AgentRole) {
+    const catalog = await this.catalog.load();
+    const group = catalog.groups.find((candidate) => candidate.id === role.harnessId);
+    const selection = roleModelSelection(
+      role,
+      group,
+      catalog.rememberedSelections?.[role.harnessId],
+    );
+    if (group === undefined || selection === undefined)
+      throw new Error(`No models are available for ${role.harnessId}.`);
+    return selection;
+  }
+
+  /**
+   * Bind a local blank draft to a Role, pre-filling its Harness, Model, and Thinking.
+   * @param sessionId - the draft to bind.
+   * @param role - the Role to start from.
+   * @returns the Host outcome.
+   */
+  async startWithRole(sessionId: SessionId, role: AgentRole): Promise<void> {
+    const selection = await this.resolveRoleSelection(role);
+    const result = await this.ctx.remote.session.selectModel({
+      sessionId,
+      ...selection,
+      roleSlug: role.slug,
+    });
+    if (!result.ok) throw new Error(result.error.message);
+  }
+
   /**
    * @param ctx - owning root context (the service registers itself as `models`).
    */
@@ -57,6 +95,9 @@ export class ModelDirectoryResolver extends Service {
     ctx.remote.$on("codexhost/preferences-changed", () => this.refreshCatalogs());
     ctx.remote.$on("codexhost/display-settings-changed", () => this.refreshCatalogs());
     ctx.remote.$on("codexhost/harness-inspection-changed", () => this.catalog.refresh());
+    ctx.remote.$on("codexhost/roles/changed", () => {
+      void this.roles.refresh().catch(() => undefined);
+    });
     ctx.effect(() => {
       const focus = () => this.refreshCatalogs();
       const visible = () => {
@@ -77,6 +118,8 @@ export class ModelDirectoryResolver extends Service {
     });
     ctx.on("connection/reset", () => {
       this.catalog.resetGeneration();
+      if (this.roles.store.getSnapshot().status !== "idle")
+        void this.roles.refresh().catch(() => undefined);
       for (const catalog of this.remoteCatalogs) catalog.resetGeneration();
       for (const directory of this.live.directories.values) directory.resetConnected();
     });

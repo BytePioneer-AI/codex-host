@@ -7,6 +7,17 @@ export type { CodeToolbarLabels } from "./CodeToolbar.tsx";
 export { StateDot } from "./StateDot.tsx";
 export { RemotePluginIcon } from "./RemotePluginIcon.tsx";
 export { harnessIconSources } from "./harness-icon-sources.ts";
+export { RoleAvatar } from "./RoleAvatar.tsx";
+export type { RoleAvatarProps } from "./RoleAvatar.tsx";
+export {
+  ROLE_ACCENT_SWATCHES,
+  knownRoleAvatar,
+  publishRoleAvatars,
+  roleAvatarUrl,
+  roleAvatarsVersion,
+  subscribeRoleAvatars,
+} from "./role-avatars.ts";
+export type { RoleAvatarIdentity } from "./role-avatars.ts";
 export type { HarnessIconSources } from "./harness-icon-sources.ts";
 export type { StateDotState } from "./StateDot.tsx";
 export { IconFileDiffOutlineRegular } from "./icons/file-diff.tsx";
@@ -88,7 +99,7 @@ export {
   PermissionIconWorkspaceWriteMedium,
   PermissionIconWorkspaceWriteRegular,
 } from "./PermissionIcon.tsx";
-export { ReferenceIconMedium, ReferenceIconRegular } from "./ReferenceIcon.tsx";
+export { ReferenceIconMedium, ReferenceIconRegular, RoleBadgeGlyph } from "./ReferenceIcon.tsx";
 export type { ReferenceIconKind, ReferenceIconProps } from "./ReferenceIcon.tsx";
 export { LinkIconMedium, LinkIconRegular, classifyLinkPath } from "./LinkIcon.tsx";
 export type { LinkIconKind, LinkIconProps } from "./LinkIcon.tsx";

@@ -356,3 +356,30 @@ describe("native Session branch restoration", () => {
     expect(await inputs(session)).toEqual(["kept-user", "retry"]);
   });
 });
+
+describe("tolerating a broken parent inside the active branch", () => {
+  it("opens and reads a snapshot of the main Thread whose chain has a missing parent", async () => {
+    const native = setup();
+    // #1406: the real file carries a message whose parent link is absent mid-chain. Both the
+    // display projection and historyUsage() must survive it, or open()/readSnapshot() fail.
+    native.history.push(
+      message("orphan-user", "user", "missing-parent"),
+      message("orphan-answer", "assistant", "orphan-user"),
+    );
+    const session = await native.resume();
+    expect(await inputs(session)).toContain("kept-user");
+  });
+
+  it("keeps the legal Turns of a post-rewind branch above a later gap", async () => {
+    const native = setup("kept-answer");
+    // u1 -> a1 -> notice(a1) -> n1(a1) -> n2(n1) -> orphan(ghost). The new branch roots at the
+    // fork anchor in an earlier segment; rejecting that anchor would drop n1 -> n2 entirely.
+    native.history.push(
+      message("new-user", "user", "kept-answer"),
+      message("new-answer", "assistant", "new-user"),
+      message("new-orphan", "user", "ghost"),
+    );
+    const session = await native.resume();
+    expect(await inputs(session)).toEqual(["kept-user", "new-user", "new-orphan"]);
+  });
+});

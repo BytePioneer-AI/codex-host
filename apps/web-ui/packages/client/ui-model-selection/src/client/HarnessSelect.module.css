@@ -58,6 +58,58 @@
   overflow-wrap: anywhere;
 }
 
+/* Role rows carry a quiet Harness sub-label, so the picker widens slightly. */
+.menu.menuWide[role="menu"] {
+  width: 272px;
+  min-width: min(272px, calc(100vw - 24px));
+}
+
+/* A bound Role shows its portrait and name; the plain Harness trigger stays icon-only. */
+.trigger.roleTrigger {
+  width: auto;
+  max-width: 168px;
+  gap: 6px;
+  padding: 0 8px 0 3px;
+  border-radius: 14px;
+}
+
+.roleTriggerName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font:
+    500 12px/16px system-ui,
+    sans-serif;
+  color: var(--dsw-alias-label-primary);
+}
+
+.roleIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+
+.roleRowButton {
+  gap: 9px;
+  padding-left: 7px;
+}
+
+.roleHarness {
+  flex: 0 1 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .group {
   display: flex;
   flex-direction: column;

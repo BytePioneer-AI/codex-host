@@ -24,6 +24,7 @@ import {
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
   type ThreadHandoffMetadata,
+  type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { NativeThreadTitles, type NativeTitleDiagnostic } from "./native-thread-title.js";
 
@@ -60,6 +61,7 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   [NATIVE_CODEX_GOAL_METHOD]: "native",
   "thread/resume": "native",
   "thread/fork": "native",
+  "thread/revert": "native",
   "thread/turns/list": "native",
   "thread/items/list": "native",
   "thread/name/set": "native",
@@ -89,6 +91,28 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export async function prepareClientNativeThreadStart(
+  params: JsonObject,
+  environment: NodeJS.ProcessEnv,
+) {
+  const nativeParams = { ...params };
+  if (isRecord(params.model)) {
+    const model = harnessModelRefSchema.safeParse(params.model);
+    if (!model.success) return { error: { code: -32602, message: "Invalid official Model Ref" } };
+    Object.assign(nativeParams, officialCodexModelSelection(model.data));
+  }
+  if (params.projectlessWorkspace !== undefined) {
+    const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
+    if (!choice.success || params.cwd !== undefined || params.ephemeral === true)
+      return { error: { code: -32602, message: "Invalid projectless workspace choice" } };
+    nativeParams.cwd = (
+      await allocateProjectlessWorkspace(environment, choice.data.prompt ?? "")
+    ).cwd;
+    delete nativeParams.projectlessWorkspace;
+  }
+  return { params: nativeParams };
 }
 
 /** A Host approval or question request still awaiting its first accepted answer. */
@@ -123,6 +147,8 @@ export interface ClientChannelHostDependencies {
   queueSnapshot(threadId: string): ExternalThreadQueueSnapshot;
   /** Reads persisted handoff provenance without waking a cold Thread. */
   readThreadHandoff?(threadId: string): Promise<ThreadHandoffMetadata | null>;
+  /** Reads persisted official Codex Role identity without waking a cold Thread. */
+  readThreadRoleSnapshot?(threadId: string): Promise<ThreadRoleSnapshot | null>;
   onNativeTurnStart?(): void;
   onNativeThreadDeleted?(threadId: string): void | Promise<void>;
   /** Native Codex calls use the shared service's already-attached official client. */
@@ -281,7 +307,7 @@ export class ClientChannelHost {
         }
       );
     let native = method.startsWith("project/");
-    if (method === "thread/start") {
+    if (method === "thread/start" && params.roleSlug === undefined) {
       const route = classifyCreateRequestRoute(parsed.data);
       native = !route || route.selectedHarness === "codex";
       if (native && !this.#native)
@@ -420,26 +446,9 @@ export class ClientChannelHost {
         }
       }
       if (method === "thread/start") {
-        nativeParams = { ...params };
-        if (typeof params.model === "object" && params.model && !Array.isArray(params.model)) {
-          try {
-            Object.assign(
-              nativeParams,
-              officialCodexModelSelection(harnessModelRefSchema.parse(params.model)),
-            );
-          } catch {
-            return { error: { code: -32602, message: "Invalid official Model Ref" } };
-          }
-        }
-        if (params.projectlessWorkspace !== undefined) {
-          const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
-          if (!choice.success || params.cwd !== undefined || params.ephemeral === true)
-            return { error: { code: -32602, message: "Invalid projectless workspace choice" } };
-          nativeParams.cwd = (
-            await allocateProjectlessWorkspace(this.#host.environment(), choice.data.prompt ?? "")
-          ).cwd;
-          delete nativeParams.projectlessWorkspace;
-        }
+        const prepared = await prepareClientNativeThreadStart(params, this.#host.environment());
+        if (prepared.error) return { error: prepared.error };
+        nativeParams = prepared.params;
       }
       if (method === "turn/start") this.#host.onNativeTurnStart?.();
       const reply = normalize(await nativeChannel.request(method, nativeParams));
@@ -473,8 +482,11 @@ export class ClientChannelHost {
       throw new ClientChannelRequestError(location.error.code, location.error.message);
     if (location.kind === "official") {
       if (!this.#native) throw new Error("Thread is not owned by this local Host");
-      const handoff = (await this.#host.readThreadHandoff?.(threadId)) ?? undefined;
-      const snapshot = await this.#native.snapshot(threadId, {});
+      const [handoff, roleSnapshot, snapshot] = await Promise.all([
+        this.#host.readThreadHandoff?.(threadId).then((value) => value ?? undefined),
+        this.#host.readThreadRoleSnapshot?.(threadId).then((value) => value ?? undefined),
+        this.#native.snapshot(threadId, {}),
+      ]);
       const queue = snapshot.thread.nativeSendError
         ? { result: { data: [] } }
         : await this.#native.request("thread/queue/list", { threadId });
@@ -503,6 +515,7 @@ export class ClientChannelHost {
       return compactClientSnapshot(
         clientThreadSnapshotSchema.parse({
           ...snapshot,
+          thread: roleSnapshot ? { ...snapshot.thread, roleSnapshot } : snapshot.thread,
           queue: { items, pausedReason },
           ...(handoff ? { handoff } : {}),
         }),

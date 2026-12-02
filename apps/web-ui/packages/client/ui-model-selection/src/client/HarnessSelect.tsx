@@ -1,10 +1,11 @@
-/** Native Harness identity picker beside the independent model/effort control. */
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+/** Native Harness identity picker beside the independent model/effort control, with Roles as peers. */
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   harnessIconSources,
   IconCheckOutlineRegular,
   IconDataOutlineRegular,
   RemotePluginIcon,
+  RoleAvatar,
   IconWarningOutlineRegular,
   Menu,
   type MenuEntry,
@@ -12,13 +13,18 @@ import {
   Toast,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
+import type { ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 import { buildHarnessMenuLayout, type HarnessMenuEntry } from "./harness-menu.ts";
+import { roleModelSelection, type AgentRole, type AgentRoleState } from "./roles.ts";
 import type { HarnessHandoffStatus, ModelSelectInjected } from "./slots.ts";
 import css from "./HarnessSelect.module.css";
 
 const noopSubscribe = () => () => {};
 const noopHostId = () => undefined;
 const noopHandoffStatus = (): HarnessHandoffStatus => "unsupported";
+const noopNull = () => null;
+const EMPTY_ROLES: AgentRoleState = { roles: [], status: "idle", error: null };
+const emptyRoles = () => EMPTY_ROLES;
 
 function HandoffSwapIcon({ className }: { className?: string }) {
   return (
@@ -80,6 +86,7 @@ export function HarnessSelect({
   iconHost,
   handoff,
   openConnections,
+  roles,
   locked,
   t,
 }: ModelSelectInjected & { locked: boolean } & PropsLocale<"model">) {
@@ -95,20 +102,45 @@ export function HarnessSelect({
     handoff?.subscribe ?? noopSubscribe,
     handoff?.getStatus ?? noopHandoffStatus,
   );
+  const roleState = useSyncExternalStore(
+    roles === undefined ? noopSubscribe : (fn) => roles.store.subscribe(fn),
+    roles === undefined ? emptyRoles : () => roles.store.getSnapshot(),
+  );
+  const draftRoleSlug = useSyncExternalStore(
+    roles?.subscribe ?? noopSubscribe,
+    roles?.getDraftRoleSlug ?? noopNull,
+  );
+  const roleSnapshot = useSyncExternalStore(
+    roles?.subscribe ?? noopSubscribe,
+    roles?.getRoleSnapshot ?? noopNull,
+  );
   const deferRemoteIcon = iconHost?.isRemoteSession === true && iconHostId === undefined;
   const [open, setOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; seq: number } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const currentId = state.current?.provider;
-  const currentName =
-    state.harnesses.find((group) => group.id === currentId)?.name ??
-    state.failures.find((failure) => failure.id === currentId)?.name ??
-    state.notInstalled.find((missing) => missing.id === currentId)?.name ??
-    currentId;
+  const harnessName = (id: string | undefined) =>
+    state.harnesses.find((group) => group.id === id)?.name ??
+    state.failures.find((failure) => failure.id === id)?.name ??
+    state.notInstalled.find((missing) => missing.id === id)?.name ??
+    id;
+  const currentName = harnessName(currentId);
   const busy = state.pending !== null;
   const boundHarnessId = state.boundHarnessId;
   const boundHandoffEnabled = boundHarnessId !== null && handoffStatus !== "unsupported";
+  const draftMode = boundHarnessId === null;
+  const draftRole: AgentRole | undefined =
+    draftMode && draftRoleSlug !== null
+      ? roleState.roles.find((role) => role.slug === draftRoleSlug)
+      : undefined;
+  const shownRole: Pick<ThreadRoleSnapshot, "name" | "avatar" | "accentColor"> | undefined =
+    draftMode ? draftRole : (roleSnapshot ?? undefined);
+  const roleRows = draftMode && roles !== undefined ? roleState.roles : [];
+
+  useEffect(() => {
+    if (draftMode) roles?.load();
+  }, [draftMode, roles]);
 
   const layout = useMemo(
     () =>
@@ -172,10 +204,46 @@ export function HarnessSelect({
 
   if (!available) return null;
 
+  const submit = async (
+    selection: Parameters<typeof select>[0],
+    roleSlug?: string | null,
+  ): Promise<void> => {
+    close();
+    try {
+      const result = await select(selection, roleSlug);
+      if (result !== undefined && !result.ok)
+        report(t("error.action", { message: result.error.message }));
+    } catch (error) {
+      report(
+        t("error.action", { message: error instanceof Error ? error.message : String(error) }),
+      );
+    }
+  };
+
+  const chooseRole = async (role: AgentRole): Promise<void> => {
+    if (locked || busy || !draftMode) return;
+    if (role.slug === draftRoleSlug) {
+      close();
+      return;
+    }
+    const group = state.harnesses.find((candidate) => candidate.id === role.harnessId);
+    const selection = roleModelSelection(role, group, state.rememberedSelections?.[role.harnessId]);
+    if (group === undefined || selection === undefined) {
+      report(t("roles.harnessUnavailable", { harness: harnessName(role.harnessId) ?? "" }));
+      return;
+    }
+    await submit(selection, role.slug);
+  };
+
   const chooseDraft = async (id: string): Promise<void> => {
     if (locked || busy || (boundHarnessId !== null && id !== boundHarnessId)) return;
-    if (id === currentId) {
+    // A plain Harness row always unbinds a draft Role, even on the same Harness.
+    if (id === currentId && draftRoleSlug === null) {
       close();
+      return;
+    }
+    if (id === currentId && state.current !== null) {
+      await submit(state.current, null);
       return;
     }
     const group = state.harnesses.find((candidate) => candidate.id === id);
@@ -189,20 +257,14 @@ export function HarnessSelect({
       ? remembered?.reasoningEffort
       : undefined;
     const reasoningEffort = rememberedEffort ?? model.reasoning?.defaultEffort;
-    close();
-    try {
-      const result = await select({
+    await submit(
+      {
         provider: id,
         model: model.id,
         ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-      });
-      if (result !== undefined && !result.ok)
-        report(t("error.action", { message: result.error.message }));
-    } catch (error) {
-      report(
-        t("error.action", { message: error instanceof Error ? error.message : String(error) }),
-      );
-    }
+      },
+      draftRoleSlug === null ? undefined : null,
+    );
   };
 
   const triggerHandoff = (targetHarnessId: string): void => {
@@ -230,7 +292,8 @@ export function HarnessSelect({
     mode: "current" | "draft" | "handoff",
     labelOverride?: string,
   ) => {
-    const isCurrent = mode === "current" || (mode === "draft" && entry.id === currentId);
+    const isCurrent =
+      mode === "current" || (mode === "draft" && entry.id === currentId && draftRoleSlug === null);
     const rowDisabled =
       locked ||
       busy ||
@@ -315,12 +378,65 @@ export function HarnessSelect({
   };
 
   const rowMode: "draft" | "handoff" = boundHandoffEnabled ? "handoff" : "draft";
+  const showRoleGroup = roleRows.length > 0;
   const hasSecondaryContent =
     layout.showSameHarnessHandoff || layout.main.length > 0 || layout.more.length > 0;
   const hasHandoffTarget =
     layout.showSameHarnessHandoff ||
     layout.main.some((entry) => entry.kind === "ready" && entry.hasModels) ||
     layout.more.some((entry) => entry.kind === "ready" && entry.hasModels);
+
+  const renderRoleRow = (role: AgentRole) => {
+    const isCurrent = role.slug === draftRoleSlug;
+    const harness = harnessName(role.harnessId) ?? role.harnessId;
+    const ready = state.harnesses.some(
+      (group) => group.id === role.harnessId && group.models.length > 0,
+    );
+    return (
+      <div key={`role:${role.slug}`} className={css.row}>
+        <button
+          type="button"
+          role="menuitem"
+          className={`${css.rowButton} ${css.roleRowButton}`}
+          data-current={isCurrent ? "" : undefined}
+          disabled={locked || busy || (!ready && !isCurrent)}
+          title={
+            ready
+              ? t("roles.title", { name: role.name, harness })
+              : t("roles.harnessUnavailable", { harness })
+          }
+          onClick={() => {
+            void chooseRole(role);
+          }}
+        >
+          <span className={css.roleIcon}>
+            <RoleAvatar
+              avatar={role.avatar}
+              accentColor={role.accentColor}
+              size={22}
+              fallback={<HarnessIcon id={role.harnessId} size={18} />}
+            />
+          </span>
+          <span className={css.harnessName}>{role.name}</span>
+          <span className={css.roleHarness}>{harness}</span>
+        </button>
+        <span className={css.actionSlot}>
+          {isCurrent ? <IconCheckOutlineRegular className={css.checkIcon} /> : null}
+        </span>
+      </div>
+    );
+  };
+
+  const triggerTitle =
+    shownRole === undefined
+      ? (currentName ?? t("harness.select"))
+      : t("roles.title", { name: shownRole.name, harness: currentName ?? "" });
+  const triggerAria =
+    shownRole !== undefined
+      ? t("roles.aria", { name: shownRole.name, harness: currentName ?? "" })
+      : currentName === undefined
+        ? t("harness.select")
+        : t("harness.aria", { name: currentName });
 
   return (
     <>
@@ -329,21 +445,16 @@ export function HarnessSelect({
         portal
         side="top"
         align="end"
-        autoFocus
-        listClassName={css.menu}
+        listClassName={roleRows.length > 0 ? `${css.menu} ${css.menuWide}` : css.menu}
         onClose={close}
         footer={footer}
         anchor={
           <button
             ref={trigger}
             type="button"
-            className={css.trigger}
-            title={currentName ?? t("harness.select")}
-            aria-label={
-              currentName === undefined
-                ? t("harness.select")
-                : t("harness.aria", { name: currentName })
-            }
+            className={shownRole === undefined ? css.trigger : `${css.trigger} ${css.roleTrigger}`}
+            title={triggerTitle}
+            aria-label={triggerAria}
             aria-haspopup="menu"
             aria-expanded={open}
             aria-busy={busy}
@@ -353,11 +464,26 @@ export function HarnessSelect({
               else {
                 setOpen(true);
                 load();
+                if (draftMode) roles?.load();
               }
             }}
           >
             {busy ? (
               <StateDot state="ongoing" />
+            ) : shownRole !== undefined ? (
+              <>
+                <RoleAvatar
+                  avatar={shownRole.avatar}
+                  accentColor={shownRole.accentColor}
+                  size={22}
+                  fallback={
+                    currentId === undefined ? undefined : (
+                      <HarnessIcon id={currentId} hostId={iconHostId} size={16} />
+                    )
+                  }
+                />
+                <span className={css.roleTriggerName}>{shownRole.name}</span>
+              </>
             ) : currentId === undefined ? (
               <IconDataOutlineRegular size={16} />
             ) : (
@@ -372,6 +498,22 @@ export function HarnessSelect({
           </button>
         }
       >
+        {showRoleGroup && (
+          <>
+            <div className={css.sectionLabel} role="presentation">
+              {t("roles.section")}
+            </div>
+            <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
+            {(layout.main.length > 0 || layout.more.length > 0) && (
+              <>
+                <div className={css.separator} role="separator" />
+                <div className={css.sectionLabel} role="presentation">
+                  {t("roles.harnessSection")}
+                </div>
+              </>
+            )}
+          </>
+        )}
         {boundHandoffEnabled && layout.boundEntry !== undefined && (
           <div className={css.group}>{renderEntryRow(layout.boundEntry, "current")}</div>
         )}

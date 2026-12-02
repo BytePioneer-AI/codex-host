@@ -9,6 +9,7 @@ import {
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
   type ThreadHandoffMetadata,
+  type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 
 import type { ClientChannelEvents } from "./client-channel-events.js";
@@ -50,6 +51,7 @@ export interface NativeClientChannelDependencies {
   ): Promise<void>;
   desktopConnected?(): boolean;
   readThreadHandoff?(threadId: string): Promise<ThreadHandoffMetadata | null>;
+  readThreadRoleSnapshot?(threadId: string): Promise<ThreadRoleSnapshot | null>;
 }
 
 interface PendingNativeInteraction {
@@ -377,6 +379,7 @@ const RESUME_BEFORE = new Set([
   "turn/start",
   "turn/steer",
   "turn/interrupt",
+  "thread/revert",
   "thread/queue/list",
   "thread/queue/add",
   "thread/queue/update",
@@ -427,6 +430,7 @@ export class NativeClientChannel {
   readonly #unconfirmedResponses = new Set<string>();
   readonly #interactionErrors = new Map<string, string>();
   readonly #goalWrites = new Set<string>();
+  readonly #reverts = new Set<string>();
   #generationToken = 0;
 
   constructor(host: NativeClientChannelDependencies) {
@@ -444,8 +448,8 @@ export class NativeClientChannel {
     const params = isRecord(value.params) ? (value.params as JsonObject) : {};
     this.#items.observe(value.method, params);
     for (const listener of this.#settingsListeners) listener(value);
-    const asyncQuestionsChanged = this.#asyncQuestions.observe(value.method, params);
     const threadId = threadIdFromParams(params);
+    const asyncQuestionsChanged = this.#asyncQuestions.observe(value.method, params);
     if (threadId) {
       if (value.method === "thread/deleted") {
         this.#forgetThread(threadId);
@@ -627,6 +631,8 @@ export class NativeClientChannel {
         };
       if (this.#changingMode.has(threadId))
         return { error: { code: -32078, message: "Codex is already changing plan mode" } };
+      if (this.#reverts.has(threadId))
+        return { error: { code: -32078, message: "Wait for Codex revert to finish" } };
       if (this.#sending.has(threadId))
         return {
           error: {
@@ -641,9 +647,35 @@ export class NativeClientChannel {
         this.#changingMode.delete(threadId);
       }
     }
+    if (method === "thread/revert") {
+      const beforeTurnId = stringValue(params.beforeTurnId);
+      if (!threadId || !beforeTurnId) {
+        return { error: { code: -32602, message: "threadId and beforeTurnId are required" } };
+      }
+      if (this.#reverts.has(threadId)) {
+        return { error: { code: -32078, message: "A Codex revert is already in progress" } };
+      }
+      if (this.#changingMode.has(threadId)) {
+        return {
+          error: { code: -32078, message: "Wait for Codex to confirm plan mode before reverting" },
+        };
+      }
+      if (this.#sending.has(threadId)) {
+        return {
+          error: { code: -32078, message: "Wait for Codex to finish sending before reverting" },
+        };
+      }
+      this.#reverts.add(threadId);
+      try {
+        return await this.#revertThread(threadId, beforeTurnId, this.#generationToken);
+      } finally {
+        this.#reverts.delete(threadId);
+      }
+    }
     const sending =
       threadId &&
       (method === "turn/start" ||
+        method === "turn/steer" ||
         method === "thread/queue/add" ||
         method === "thread/queue/start" ||
         method === "codexhost/thread/queue/send-now");
@@ -659,6 +691,10 @@ export class NativeClientChannel {
     if (this.#changingMode.has(threadId))
       return {
         error: { code: -32078, message: "Wait for Codex to confirm plan mode before sending" },
+      };
+    if (this.#reverts.has(threadId))
+      return {
+        error: { code: -32078, message: "Wait for Codex revert to finish before sending" },
       };
     this.#sending.set(threadId, (this.#sending.get(threadId) ?? 0) + 1);
     try {
@@ -718,13 +754,15 @@ export class NativeClientChannel {
         await this.#request("thread/resume", { threadId, excludeTurns: true });
       }
       const handoff = (await this.#host.readThreadHandoff?.(threadId)) ?? undefined;
+      const roleSnapshot = await this.#host.readThreadRoleSnapshot?.(threadId);
       return {
         result: jsonValueSchema.parse({
           owner: "codex",
           locked: false,
           ...this.#configuration.get(threadId),
-          history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
+          history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
           ...(handoff ? { handoff } : {}),
+          ...(roleSnapshot ? { roleSnapshot } : {}),
         }),
       };
     }
@@ -823,6 +861,95 @@ export class NativeClientChannel {
       if (method === "thread/delete") this.#host.events.changed(threadId, "thread/deleted");
       else if (CHANGED_METHODS.has(method)) this.#host.events.changed(threadId, method);
     }
+    return reply;
+  }
+
+  async #revertThread(
+    threadId: string,
+    beforeTurnId: string,
+    generation: number,
+  ): Promise<NativeClientReply> {
+    const stale = (): NativeClientReply => ({
+      error: {
+        code: -32094,
+        message: "Codex connection restarted during request; Do not retry automatically",
+      },
+    });
+    if (!this.#resumedThreads.has(threadId)) {
+      const resumed = await this.#host.request("thread/resume", { threadId, excludeTurns: true });
+      if (generation !== this.#generationToken) return stale();
+      this.observeResponse("thread/resume", { threadId }, resumed);
+      if ("error" in resumed) return resumed;
+    }
+    const read = await this.#host.request("thread/read", { threadId, includeTurns: false });
+    if (generation !== this.#generationToken) return stale();
+    if ("error" in read) return read;
+    const thread = resultThread(read);
+    if (
+      thread?.id !== threadId ||
+      thread.parentThreadId ||
+      thread.canAcceptDirectInput === false ||
+      !isRecord(thread.status) ||
+      thread.status.type !== "idle"
+    ) {
+      return {
+        error: { code: -32081, message: "Cannot revert a non-idle or read-only Codex Thread" },
+      };
+    }
+    const queue = await this.#host.request("thread/queue/list", { threadId, limit: 1 });
+    if (generation !== this.#generationToken) return stale();
+    if ("error" in queue) return queue;
+    const queued = resultObject(queue)?.data;
+    if (!Array.isArray(queued) || queued.length > 0) {
+      return {
+        error: { code: -32081, message: "Clear pending queued messages before editing history" },
+      };
+    }
+    const listed = await this.#host.request("thread/turns/list", {
+      threadId,
+      limit: 1,
+      sortDirection: "desc",
+      itemsView: "summary",
+    });
+    if (generation !== this.#generationToken) return stale();
+    let lastTurn: unknown;
+    if ("error" in listed) {
+      if (listed.error.code === -32601 && listed.error.message === LIST_TURNS_UNSUPPORTED_ERROR) {
+        const full = await this.#host.request("thread/read", { threadId, includeTurns: true });
+        if (generation !== this.#generationToken) return stale();
+        if ("error" in full) return full;
+        const fullThread = resultThread(full);
+        lastTurn = Array.isArray(fullThread?.turns) ? fullThread.turns.at(-1) : undefined;
+      } else {
+        return listed;
+      }
+    } else {
+      const data = resultObject(listed)?.data;
+      lastTurn = Array.isArray(data) ? data[0] : undefined;
+    }
+    if (!isRecord(lastTurn) || lastTurn.id !== beforeTurnId) {
+      return {
+        error: {
+          code: -32081,
+          message: "Edit boundary changed; only the latest settled Turn can be reverted",
+        },
+      };
+    }
+    if (lastTurn.status === "inProgress") {
+      return { error: { code: -32081, message: "Cannot revert an in-progress Turn" } };
+    }
+    const reply = await this.#host.request("thread/revert", { threadId, beforeTurnId });
+    if (generation !== this.#generationToken) return stale();
+    if ("error" in reply) return reply;
+    for (const pending of this.#pending.values()) {
+      if (pending.threadId === threadId && pending.params.turnId === beforeTurnId) {
+        this.#deletePending(pending.requestId);
+      }
+    }
+    if (this.#asyncQuestions.revertLastTurn(threadId, beforeTurnId)) {
+      this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
+    }
+    this.#host.events.changed(threadId, "thread/reverted");
     return reply;
   }
 
@@ -1003,6 +1130,7 @@ export class NativeClientChannel {
         throw new Error("Native Codex did not return the requested Thread");
       if (typeof thread.modelProvider !== "string" || thread.modelProvider.length === 0)
         throw new Error("Native Codex Thread has no modelProvider");
+      const applyHistory = this.#asyncQuestions.captureHistory(threadId);
       const turnsReply = await this.#request("thread/turns/list", {
         threadId,
         limit: 5,
@@ -1014,7 +1142,7 @@ export class NativeClientChannel {
         throw new ClientChannelRequestError(turnsReply.error.code, turnsReply.error.message);
       const turnsResult = resultObject(turnsReply) ?? {};
       const data = Array.isArray(turnsResult.data) ? turnsResult.data : [];
-      this.#asyncQuestions.observeTurns(threadId, data);
+      applyHistory(data);
       const turnsPage = {
         data,
         nextCursor: typeof turnsResult.nextCursor === "string" ? turnsResult.nextCursor : null,

@@ -535,8 +535,15 @@
   color: inherit;
 }
 
+.slot:has([data-role-avatar]) {
+  width: 20px;
+  color: inherit;
+}
+
 .sessionRow:has([data-harness-id]) .title,
-.searchResultHeading:has([data-harness-id]) .searchResultTitle {
+.searchResultHeading:has([data-harness-id]) .searchResultTitle,
+.sessionRow:has([data-role-avatar]) .title,
+.searchResultHeading:has([data-role-avatar]) .searchResultTitle {
   margin-left: 8px;
 }
 
@@ -545,7 +552,8 @@
 }
 
 /* Only an idle ambient decoration may overlay identity; activity lives at the right. */
-.slot:has([data-harness-id]) .statusOverlay {
+.slot:has([data-harness-id]) .statusOverlay,
+.slot:has([data-role-avatar]) .statusOverlay {
   display: inline-flex;
   position: absolute;
   right: -3px;

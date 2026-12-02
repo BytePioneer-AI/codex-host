@@ -365,7 +365,7 @@ it("uses official profiles and waits for settings confirmation; forwards command
       },
       capabilities: {
         configuration: { selectPermissionMode: true },
-        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
+        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
       },
     },
   });
@@ -1228,3 +1228,84 @@ it.each(["turn/start", "thread/queue/add", "thread/queue/start"])(
     });
   },
 );
+
+it("routes thread/revert for official Codex threads through ClientChannelHost", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  const external = await startPiThread(fixture);
+  const record = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(external));
+  if (!record) throw new Error("Missing fixture Thread");
+  const home = mkdtempSync(path.join(tmpdir(), "official-revert-"));
+  cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+  const calls: Array<{ method: string; params: JsonObject }> = [];
+  const nativeReply: NativeClientReply = {
+    result: {
+      thread: { id: "official", cwd: "/workspace", turns: [] },
+      turnsBackwardsCursor: null,
+      itemsBackwardsCursor: null,
+    },
+  };
+  const request = vi.fn(async (method: string, params: JsonObject): Promise<NativeClientReply> => {
+    calls.push({ method, params });
+    if (method === "thread/resume")
+      return { result: { thread: { id: "official", cwd: "/workspace" } } };
+    if (method === "thread/read")
+      return {
+        result: { thread: { id: "official", cwd: "/workspace", status: { type: "idle" } } },
+      };
+    if (method === "thread/queue/list") return { result: { data: [], nextCursor: null } };
+    if (method === "thread/turns/list")
+      return {
+        result: { data: [{ id: "turn-last", status: "completed", items: [] }], nextCursor: null },
+      };
+    if (method === "thread/revert") return nativeReply;
+    return { result: {} };
+  });
+  const submit = vi.fn(async () => ({ result: { thread: { id: external, turns: [] } } }));
+  const events = new ClientChannelEvents();
+  const changed = vi.spyOn(events, "changed");
+  const host = new ClientChannelHost({
+    events,
+    environment: () => ({ HOME: home, USERPROFILE: home }),
+    waitForPlugins: async () => {},
+    listRecords: async () => [],
+    listSectionPlacements: async () => [],
+    locateExternalThread: async (id) =>
+      id === external ? { kind: "external", record, thread: null } : { kind: "official" },
+    loadedThread: () => undefined,
+    clientHistoryTurns: () => [],
+    queueSnapshot: () => ({ items: [], pausedReason: null }),
+    interactions: {
+      approvals: new Map(),
+      questions: () => new Map(),
+      isApprovalRequestId: (value): value is number => typeof value === "number",
+      isQuestionRequestId: (value): value is number => typeof value === "number",
+      respondApproval: async () => false,
+      respondQuestion: async () => false,
+    },
+    native: { events, request, respond: async () => {} },
+    submit,
+  });
+
+  const reply = await host.handleClientRequest("thread/revert", {
+    threadId: "official",
+    beforeTurnId: "turn-last",
+  });
+  expect(reply).toEqual(nativeReply);
+  expect(submit).not.toHaveBeenCalled();
+  expect(calls).toContainEqual({
+    method: "thread/revert",
+    params: { threadId: "official", beforeTurnId: "turn-last" },
+  });
+  expect(changed).toHaveBeenCalledWith("official", "thread/reverted");
+
+  await host.handleClientRequest("thread/revert", {
+    threadId: external,
+    beforeTurnId: "turn-last",
+  });
+  expect(submit).toHaveBeenLastCalledWith(
+    "thread/revert",
+    { threadId: external, beforeTurnId: "turn-last" },
+    undefined,
+  );
+});

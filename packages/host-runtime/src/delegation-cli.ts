@@ -7,6 +7,7 @@ import type { Readable, Writable } from "node:stream";
 import { delegationCliHelp, type DelegationCliCommand } from "./delegation-cli-help.js";
 import {
   parseDelegationArguments,
+  parseDelegationRoleSlug,
   parseDelegationTurnRange,
   type DelegationCliArguments,
 } from "./delegation-cli-options.js";
@@ -38,6 +39,31 @@ import {
 const MAX_WAIT_REQUEST_MS = 240_000;
 const EVENT_FOLLOW_POLL_MS = 55_000;
 const MAX_LIMIT = 100;
+
+/** Restore one complete namespaced Host environment without choosing between identities. */
+function prefixedDelegationEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (environment.CODEXHOST_RUNTIME_TOKEN) {
+    return environment;
+  }
+  const keys = [
+    "CODEXHOST_RUNTIME_ENDPOINT",
+    "CODEXHOST_RUNTIME_TOKEN",
+    "CODEXHOST_THREAD_ID",
+    "CODEXHOST_CLI_PATH",
+  ] as const;
+  const suffix = "_CODEXHOST_RUNTIME_TOKEN";
+  const prefixes = Object.keys(environment)
+    .filter((key) => key.endsWith(suffix) && key.length > suffix.length)
+    .map((key) => key.slice(0, -suffix.length))
+    .filter((prefix) => keys.every((key) => environment[`${prefix}_${key}`]));
+  if (prefixes.length !== 1) {
+    return environment;
+  }
+  return {
+    ...environment,
+    ...Object.fromEntries(keys.map((key) => [key, environment[`${prefixes[0]}_${key}`]])),
+  };
+}
 
 function normalizeThreadId(value: string): string {
   const prefix = "codex://threads/";
@@ -233,7 +259,7 @@ export async function runDelegationCli(input: {
 }): Promise<number> {
   const output = input.output ?? process.stdout;
   const diagnosticOutput = input.diagnosticOutput ?? process.stderr;
-  const environment = input.environment ?? process.env;
+  const environment = prefixedDelegationEnvironment(input.environment ?? process.env);
   try {
     const [group, command, ...rest] = input.arguments;
     const help = delegationCliHelp(input.arguments);
@@ -485,6 +511,7 @@ export async function runDelegationCli(input: {
       rejectUnknown(parsed, [
         "--host",
         "--harness",
+        "--role",
         "--task",
         "--task-file",
         "--task-name",
@@ -508,11 +535,12 @@ export async function runDelegationCli(input: {
       assertRemotePeerHostOption(hostId);
       const remote = isRemoteHostId(hostId);
       const harnessId = value(parsed, "--harness");
+      const roleSlug = parseDelegationRoleSlug(value(parsed, "--role"));
       const task = await resolveCliTextInput(parsed.options, "--task", input.stdin);
-      if (!harnessId || !task)
+      if ((!harnessId && !roleSlug) || !task)
         throw new DelegationControlError(
           "INVALID_ARGUMENT",
-          "--harness and either --task or --task-file are required",
+          "--harness or --role, and either --task or --task-file, are required",
         );
       const caller = callerThreadId(environment);
       const parentThread = value(parsed, "--parent-thread") ?? caller;
@@ -535,7 +563,8 @@ export async function runDelegationCli(input: {
       const worktree = value(parsed, "--worktree");
       const base = value(parsed, "--base");
       const body = {
-        harnessId,
+        ...(harnessId ? { harnessId } : {}),
+        ...(roleSlug ? { roleSlug } : {}),
         task,
         ...(hostId ? { hostId } : {}),
         ...(value(parsed, "--task-name") !== undefined
@@ -556,7 +585,7 @@ export async function runDelegationCli(input: {
             }
           : {}),
       };
-      if (remote) {
+      if (remote || roleSlug) {
         writeResult(
           "delegate start",
           await requestRuntime({
@@ -564,6 +593,7 @@ export async function runDelegationCli(input: {
             path: "/v1/delegate/start",
             body: {
               ...body,
+              ...(!remote && worktree && !cwd ? { cwd: process.cwd() } : {}),
               ...(worktree !== undefined ? { worktree } : {}),
               ...(base !== undefined ? { base } : {}),
             },

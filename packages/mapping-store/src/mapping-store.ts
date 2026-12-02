@@ -1,6 +1,8 @@
 import {
   usageMeasurementsSchema,
   mergeUsageOutputTimings,
+  threadRoleSnapshotSchema,
+  type ThreadRoleSnapshot,
   type UsageMeasurementsSnapshot,
 } from "@codexhost/shared-contracts";
 import { randomUUID } from "node:crypto";
@@ -18,12 +20,13 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 
-import type {
-  HarnessId,
-  HostThreadId,
-  HostTurnId,
-  NativeSessionRef,
-  ThreadHandoffMetadata,
+import {
+  hostTurnIdSchema,
+  type HarnessId,
+  type HostThreadId,
+  type HostTurnId,
+  type NativeSessionRef,
+  type ThreadHandoffMetadata,
 } from "@codexhost/shared-contracts";
 
 import {
@@ -37,6 +40,7 @@ import {
   storedDelegationRecordV1Schema,
   storedThreadMetadataV1Schema,
   storedThreadRecordV1Schema,
+  storedTurnTimingV1Schema,
   type CommitReadyThreadInput,
   type CreateDelegationInput,
   type CreateProvisionalThreadInput,
@@ -51,6 +55,7 @@ import {
   type StoredThreadRecordV1,
   type StoredThreadSummaryV1,
   type StoredTurnMappingV1,
+  type StoredTurnTimingV1,
   type ThreadMetadataPatch,
 } from "./records.js";
 import {
@@ -106,6 +111,7 @@ export interface MappingStoreOptions {
   instanceId?: string;
   now?: () => Date;
   beforeReplace?: (record: StoredThreadRecordV1) => Promise<void> | void;
+  diagnose?: (message: string) => void;
 }
 
 const MAX_CACHED_TURN_MAPPING_THREADS = 128;
@@ -185,6 +191,18 @@ function failuresBeforeRollback(
   return kept.length ? kept : undefined;
 }
 
+function retainedTurnTimes(
+  turnTimes: StoredThreadRecordV1["turnTimes"],
+  retained: readonly StoredTurnMappingV1[],
+): StoredThreadRecordV1["turnTimes"] {
+  if (!turnTimes) return undefined;
+  const keepIds = new Set<string>(retained.map((mapping) => mapping.hostTurnId));
+  const kept = Object.fromEntries(
+    Object.entries(turnTimes).filter(([turnId]) => keepIds.has(turnId)),
+  ) as Record<HostTurnId, StoredTurnTimingV1>;
+  return Object.keys(kept).length ? kept : undefined;
+}
+
 /** Records must not persist credentials, such as a token embedded in a Git remote URL. */
 function withoutUrlCredentials(value: string): string {
   let url: URL;
@@ -242,8 +260,9 @@ function threadMetadataOf(
 
 /** The record as written to the Thread file, which older releases must still accept. */
 function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThreadRecordV1 {
-  const { preview, projectId, projectlessWorkspace, daybreakEnabled, gitInfo, ...core } = record;
-  void [preview, projectId, projectlessWorkspace, daybreakEnabled, gitInfo];
+  const { turnTimes, preview, projectId, projectlessWorkspace, daybreakEnabled, gitInfo, ...core } =
+    record;
+  void [turnTimes, preview, projectId, projectlessWorkspace, daybreakEnabled, gitInfo];
   return core;
 }
 
@@ -311,6 +330,7 @@ export class MappingStore {
   readonly #handoffsDirectory: string;
   readonly #beforeReplace: MappingStoreOptions["beforeReplace"];
   readonly #directory: string;
+  readonly #diagnose: ((message: string) => void) | undefined;
   readonly #instanceId: string;
   readonly #lockPath: string;
   readonly #metadataDirectory: string;
@@ -349,6 +369,7 @@ export class MappingStore {
     this.#instanceId = options.instanceId ?? randomUUID();
     this.#now = options.now ?? (() => new Date());
     this.#beforeReplace = options.beforeReplace;
+    this.#diagnose = options.diagnose;
   }
 
   async initialize(): Promise<void> {
@@ -742,6 +763,8 @@ export class MappingStore {
           ? { inheritedTurnCount: input.inheritedTurnCount }
           : {}),
         ...(input.subagent ? { subagent: input.subagent } : {}),
+        ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
+        ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
         turnMappings: [],
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -810,8 +833,9 @@ export class MappingStore {
 
   async replaceReadySession(input: ReplaceReadySessionInput): Promise<StoredThreadRecordV1> {
     const replaced = await this.#replaceReadySession(input);
-    await this.#recordSuperseded(input.expectedNativeSessionRef, replaced);
-    return replaced;
+    const synced = await this.#pruneTurnTimesBestEffort(replaced);
+    await this.#recordSuperseded(input.expectedNativeSessionRef, synced);
+    return synced;
   }
 
   #replaceReadySession(input: ReplaceReadySessionInput): Promise<StoredThreadRecordV1> {
@@ -849,8 +873,9 @@ export class MappingStore {
     input: ReplaceReadySessionAfterLastTurnInput,
   ): Promise<StoredThreadRecordV1> {
     const replaced = await this.#replaceReadySessionAfterLastTurn(input);
-    await this.#recordSuperseded(input.expectedNativeSessionRef, replaced);
-    return replaced;
+    const synced = await this.#pruneTurnTimesBestEffort(replaced);
+    await this.#recordSuperseded(input.expectedNativeSessionRef, synced);
+    return synced;
   }
 
   #replaceReadySessionAfterLastTurn(
@@ -932,6 +957,56 @@ export class MappingStore {
     });
     if (!result) throw new MappingStoreError("IO_ERROR", "Measurement update produced no record");
     return cloneRecord(result);
+  }
+
+  /** Optional turn timestamps update only the metadata sidecar, never core activity or mappings. */
+  async saveTurnTimes(
+    hostThreadId: HostThreadId,
+    timings: Record<HostTurnId, StoredTurnTimingV1>,
+  ): Promise<StoredThreadRecordV1> {
+    this.#requireInitialized();
+    const parsed = Object.entries(timings).map(
+      ([turnId, timing]) =>
+        [hostTurnIdSchema.parse(turnId), storedTurnTimingV1Schema.parse(timing)] as const,
+    );
+    let result: StoredThreadRecordV1 | undefined;
+    await this.#enqueue(async () => {
+      const current = await this.#loadRecord(hostThreadId);
+      if (!current)
+        throw new MappingStoreError("THREAD_NOT_FOUND", "External Thread was not found");
+      const retained = new Set<string>(current.turnMappings.map((mapping) => mapping.hostTurnId));
+      const merged: Record<HostTurnId, StoredTurnTimingV1> = {
+        ...(retainedTurnTimes(current.turnTimes, current.turnMappings) ?? {}),
+      };
+      for (const [turnId, timing] of parsed) {
+        if (retained.has(turnId)) merged[turnId] = timing;
+      }
+      const next = { ...current };
+      if (Object.keys(merged).length) next.turnTimes = merged;
+      else delete next.turnTimes;
+      if (sameJson(current.turnTimes, next.turnTimes)) {
+        result = current;
+        return;
+      }
+      await this.#writeMetadataFile(hostThreadId, threadMetadataOf(next));
+      this.#records.set(hostThreadId, toThreadSummary(next));
+      result = next;
+    });
+    if (!result) throw new MappingStoreError("IO_ERROR", "Turn timing update produced no record");
+    return cloneRecord(result);
+  }
+
+  async #pruneTurnTimesBestEffort(record: StoredThreadRecordV1): Promise<StoredThreadRecordV1> {
+    const pruned = retainedTurnTimes(record.turnTimes, record.turnMappings);
+    if (sameJson(record.turnTimes, pruned)) return record;
+    try {
+      return await this.saveTurnTimes(record.hostThreadId, {});
+    } catch {
+      const next = cloneRecord(record);
+      if (pruned) next.turnTimes = pruned;
+      else delete next.turnTimes;
+      return next;
+    }
   }
 
   async upsertTurnMappings(
@@ -1043,9 +1118,10 @@ export class MappingStore {
     // Clients sort by updatedAt. Rewriting what the Harness records about the same Turns, such as
     // checkpoints a newer Harness version writes, is not conversation activity; adding, removing
     // or reordering Turns is.
-    return this.#update(hostThreadId, reconcile, (current, next) =>
+    const updated = await this.#update(hostThreadId, reconcile, (current, next) =>
       sameTurns(current.turnMappings, next.turnMappings),
     );
+    return this.#pruneTurnTimesBestEffort(updated);
   }
 
   async setTitle(
@@ -1216,6 +1292,75 @@ export class MappingStore {
       result = this.#sectionPlacements.map((placement) => cloneRecord(placement));
     });
     return result;
+  }
+
+  // Official Codex owns its Thread records, so only their Role identity lives here.
+  #officialRoleSnapshotPath(threadId: string): string {
+    return path.join(
+      this.#directory,
+      "official-role-snapshots",
+      `${encodeURIComponent(threadId)}.json`,
+    );
+  }
+
+  async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
+    this.#requireInitialized();
+    const file = this.#officialRoleSnapshotPath(threadId);
+    const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (text === null) return null;
+    try {
+      return threadRoleSnapshotSchema.parse(JSON.parse(text));
+    } catch (error) {
+      this.#diagnose?.(`${file}: ${String(error)}`);
+      return null;
+    }
+  }
+
+  async saveOfficialRoleSnapshot(threadId: string, snapshot: ThreadRoleSnapshot): Promise<void> {
+    this.#requireInitialized();
+    const file = this.#officialRoleSnapshotPath(threadId);
+    await mkdir(path.dirname(file), { recursive: true });
+    // Publish exclusively, with no replace path for an existing snapshot.
+    await createLockFile(file, `${JSON.stringify(threadRoleSnapshotSchema.parse(snapshot))}\n`);
+  }
+
+  async removeOfficialRoleSnapshot(threadId: string): Promise<void> {
+    this.#requireInitialized();
+    await rm(this.#officialRoleSnapshotPath(threadId), { force: true });
+  }
+
+  async listOfficialRoleSnapshots(): Promise<Map<string, ThreadRoleSnapshot>> {
+    this.#requireInitialized();
+    const directory = path.join(this.#directory, "official-role-snapshots");
+    const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [] as string[];
+      throw error;
+    });
+    const snapshots = new Map<string, ThreadRoleSnapshot>();
+    await Promise.all(
+      entries
+        .filter((entry) => entry.endsWith(".json"))
+        .map(async (entry) => {
+          let threadId: string;
+          try {
+            threadId = decodeURIComponent(entry.slice(0, -".json".length));
+          } catch {
+            return;
+          }
+          const file = path.join(directory, entry);
+          const text = await readFile(file, "utf8").catch(() => null);
+          if (text === null) return;
+          try {
+            snapshots.set(threadId, threadRoleSnapshotSchema.parse(JSON.parse(text)));
+          } catch (error) {
+            this.#diagnose?.(`${file}: ${String(error)}`);
+          }
+        }),
+    );
+    return snapshots;
   }
 
   /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */

@@ -19,6 +19,7 @@ import type { ExternalTurnSteering } from "./external-turn-steering.js";
 
 export interface ProjectedTurn {
   projector: CodexTurnProjector;
+  startedAtMs?: number;
 }
 
 export type ExternalThreadStatus = { type: "active"; activeFlags: [] } | { type: "idle" };
@@ -187,6 +188,7 @@ export interface ExternalTurnProjectionHost {
   persistTerminalIdentity(
     thread: ExternalThread,
     event: Parameters<ExternalThreadRuntime["persistTerminalIdentity"]>[1],
+    timing?: Parameters<ExternalThreadRuntime["persistTerminalIdentity"]>[2],
   ): Promise<Error | null>;
   retainFailedTurn(...args: Parameters<ExternalThreadRuntime["retainFailedTurn"]>): Promise<void>;
   captureCompletedPreview(thread: ExternalThread, turn: JsonObject): Promise<void>;
@@ -226,12 +228,14 @@ export class ExternalTurnProjection {
       if (thread.running || thread.activeTurnId) {
         throw new Error("External autonomous Turn started while another Turn is active");
       }
+      const startedAtMs = Date.now();
       const projection: ProjectedTurn = {
+        startedAtMs,
         projector: new CodexTurnProjector({
           threadId: thread.id,
           turnId: event.turnId,
           cwd: thread.cwd,
-          startedAtMs: Date.now(),
+          startedAtMs,
           initialInput: event.input,
         }),
       };
@@ -286,7 +290,12 @@ export class ExternalTurnProjection {
           (thread.ephemeralTurnIds.has(event.turnId) && !conversationalCommand)
         : thread.ephemeralTurnIds.has(event.turnId);
     if (event.type === "turn.completed" && !ephemeralTurn) {
-      const persistenceError = await this.#host.persistTerminalIdentity(thread, event);
+      const completedAtMs = Date.now();
+      const startedAtMs = projection.startedAtMs ?? completedAtMs;
+      const persistenceError = await this.#host.persistTerminalIdentity(thread, event, {
+        startedAtMs,
+        completedAtMs: Math.max(startedAtMs, completedAtMs),
+      });
       if (persistenceError) {
         this.#host.outputFailed(thread);
         event = {

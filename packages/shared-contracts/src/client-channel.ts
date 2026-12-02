@@ -6,6 +6,13 @@ import {
   HOST_EXTENSION_MANAGEMENT_METHODS,
   hostExtensionRevisionSchema,
 } from "./host-extension-management.js";
+import {
+  ROLES_DELETE_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_SAVE_METHOD,
+  threadRoleSnapshotSchema,
+} from "./agent-role.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
 import { THREAD_HANDOFF_METHOD, threadHandoffMetadataSchema } from "./thread-handoff.js";
 import {
@@ -73,6 +80,10 @@ export type ClientThreadSectionMutationResult = z.infer<
 
 export const CLIENT_CHANNEL_METHODS = [
   "codexhost/skills/list",
+  ROLES_LIST_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_SAVE_METHOD,
+  ROLES_DELETE_METHOD,
   "codexhost/voice/status",
   "codexhost/voice/transcribe",
   "codexhost/harness/display-settings/get",
@@ -420,6 +431,7 @@ export const clientThreadSnapshotSchema = z.object({
       status: z.object({ type: z.string() }).passthrough(),
       name: z.string().nullable().optional(),
       preview: z.string().optional(),
+      roleSnapshot: threadRoleSnapshotSchema.optional(),
       codexhostImportSource: clientThreadImportSourceSchema.optional(),
       turns: z.array(clientTurnSchema).length(0),
     })

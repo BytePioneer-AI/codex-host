@@ -107,6 +107,8 @@ import { nativeProjectCommands } from "./ch-project-commands.ts";
 import { inspectImage, readImageFile, WebImages } from "./web-images.ts";
 import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
+import { WebRoles } from "./roles.ts";
+import { serveCustomRoleAvatar, serveRoleAvatarUpload } from "./role-avatars-http.ts";
 import { registerVoiceStatus, serveVoiceTranscription } from "./voice-http.ts";
 import { defaultWebDataDirectory } from "./data-paths.ts";
 import { snapshotPackagedHost } from "./packaged-host.ts";
@@ -400,7 +402,7 @@ if (!values["safe-mode"]) {
       builtins: builtInAssets!.clientSources(),
       address: () => ({ host: values.host as string, port: listeningPort }),
       reserved: [
-        ...["/api", "/plugins", "/assets", "/harness-icons"].map((path) => ({
+        ...["/api", "/plugins", "/assets", "/harness-icons", "/role-avatars"].map((path) => ({
           kind: "prefix" as const,
           path,
         })),
@@ -562,6 +564,7 @@ streams.setFallback((endpoint, args, sink) => {
   return dsh ? dsh.stream(endpoint, args, sink) : false;
 });
 preferences.register(rpc);
+new WebRoles(chHost, events).register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);
 push.register(rpc);
@@ -924,6 +927,10 @@ const server = createWebServer((request, response) => {
         );
         return;
       }
+      if (pathname === "/api/codexhost/roles/avatar") {
+        await serveRoleAvatarUpload(request, response, displayDirectory);
+        return;
+      }
       if (pathname === "/api/workspace-file/download-ticket") {
         const body = await readBody(request, response);
         if (body === undefined) return;
@@ -1026,6 +1033,25 @@ const server = createWebServer((request, response) => {
         assets.plugin(url) ?? cachedRecoveryAssets?.plugin(url),
         url.includes("rev=") ? IMMUTABLE_CACHE : undefined,
       );
+      return;
+    }
+    if (pathname.startsWith("/role-avatars/")) {
+      if (pathname.startsWith("/role-avatars/custom/")) {
+        let filename: string | undefined;
+        try {
+          filename = decodeURIComponent(pathname.slice("/role-avatars/custom/".length));
+        } catch {
+          filename = undefined;
+        }
+        if (filename !== undefined) {
+          await serveCustomRoleAvatar(request, response, displayDirectory, filename);
+          return;
+        }
+      } else if (pathname.startsWith("/role-avatars/builtin/")) {
+        await send(request, response, assets.dist(pathname), IMMUTABLE_CACHE);
+        return;
+      }
+      response.writeHead(404, { "cache-control": "no-store" }).end();
       return;
     }
     if (pathname.startsWith("/harness-icons/peer/")) {

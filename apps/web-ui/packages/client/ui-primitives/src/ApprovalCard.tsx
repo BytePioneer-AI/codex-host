@@ -198,6 +198,7 @@ export function ApprovalCard({
   const [denyMenuOpen, setDenyMenuOpen] = useState(false);
   const composing = useRef(false);
   const compositionEnded = useRef(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   const parsedDiff = useMemo(() => parseUnifiedDiffRows(files ?? []), [files]);
   const { primaryDeny, secondaryDenies, primaryAllow, secondaryAllows } = useMemo(
@@ -213,6 +214,14 @@ export function ApprovalCard({
   const isDiffLong = parsedDiff.rows.length > DIFF_PREVIEW_LINE_CAP;
   const pathList = !parsedDiff.hasDiffText ? (files ?? []).map((file) => file.path) : [];
   const isPathListLong = pathList.length > PATH_PREVIEW_LINE_CAP;
+
+  // Grab keyboard focus on mount so Enter/Esc shortcuts work without an
+  // initial click; without this the card ignores keys until focused.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (active !== null && rootRef.current?.contains(active)) return;
+    rootRef.current?.focus({ preventScroll: true });
+  }, []);
 
   // Reset local disclosure/menu state when a new approval takes over the seat.
   useEffect(() => {
@@ -476,8 +485,10 @@ export function ApprovalCard({
 
   return (
     <div
+      ref={rootRef}
       className={css.root}
       data-approval-key={cardKey}
+      tabIndex={-1}
       aria-busy={busy}
       onKeyDown={handleKeyDown}
       onKeyUpCapture={() => {

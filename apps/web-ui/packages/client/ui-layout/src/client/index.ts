@@ -168,6 +168,19 @@ export const inject = ["slots", "theme", "locale", "shortcuts"];
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register("shortcuts.layout", { zh, en }), "layout: command labels");
   const t = ctx.locale.bind("shortcuts.layout");
+  if (document.documentElement.matches("[data-tauri-shell][data-windows-titlebar]")) {
+    ctx.effect(
+      () =>
+        ctx.shortcuts.registerFixed({
+          id: "shell.focus.toggle" as ShortcutCommandId,
+          label: () => t("focus"),
+          keys: ["F11"],
+          bindings: [{ code: "F11", modifiers: [] }],
+          group: "application",
+        }),
+      "layout: fullscreen focus shortcut",
+    );
+  }
 
   ctx.effect(() => {
     const handle = createLayoutStore();

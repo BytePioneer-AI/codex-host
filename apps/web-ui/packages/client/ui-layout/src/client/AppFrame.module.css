@@ -285,6 +285,25 @@
   --dsh-frame-chrome-top: 0px;
 }
 
+/* Focus the current panel without changing saved sidebar widths or open state. */
+:global(html[data-tauri-shell][data-fullscreen]) .frame:not([data-phone]) {
+  --dsh-main-seam-radius: 0px;
+  --dsh-frame-leading-clearance: 0px;
+  padding-top: 0;
+}
+
+:global(html[data-tauri-shell][data-fullscreen]) .frame:not([data-phone]) .centerCol {
+  grid-area: 1 / 1 / 2 / -1;
+}
+
+:global(html[data-tauri-shell][data-fullscreen]) .frame:not([data-phone])::before,
+:global(html[data-tauri-shell][data-fullscreen]) .frame:not([data-phone]) > .centerCol::after,
+:global(html[data-tauri-shell][data-fullscreen])
+  .frame:not([data-phone])
+  > :is(.sidebarCol, .rightbarCol, .leadingSeat, .handle) {
+  display: none;
+}
+
 :global([data-platform="darwin"]:not([data-tauri-shell]))
   :global(body[data-codexhost-wallpaper])
   .sidebarCol {

@@ -10,6 +10,7 @@
     "allow-window-start-dragging",
     "allow-window-minimize",
     "allow-window-toggle-maximize",
+    "allow-window-toggle-fullscreen",
     "allow-window-close",
     "allow-window-set-theme",
     "allow-window-chrome-state",

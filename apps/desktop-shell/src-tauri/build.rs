@@ -51,6 +51,7 @@ fn main() {
                 "window_start_dragging",
                 "window_minimize",
                 "window_toggle_maximize",
+                "window_toggle_fullscreen",
                 "window_close",
                 "window_set_theme",
                 "window_chrome_state",

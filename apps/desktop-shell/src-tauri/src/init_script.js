@@ -56,7 +56,7 @@ function __codexhostDesktopShellInit(config) {
 
   let applyZoomCssVar = () => {};
   let applyWindowHiddenAttr = () => {};
-  let showZoomToast = () => {};
+  let showShellToast = () => {};
 
   const normalizeZoomState = (raw) => {
     if (!raw || typeof raw !== "object") return { state: currentZoomState, revision: null };
@@ -81,7 +81,7 @@ function __codexhostDesktopShellInit(config) {
     currentZoomState = next;
     writeCachedZoomPercent(next.percent);
     applyZoomCssVar(next.percent);
-    if (showFeedback) showZoomToast(next.percent);
+    if (showFeedback) showShellToast(`${next.percent}%`);
     for (const listener of [...zoomListeners]) {
       try {
         listener(currentZoomState);
@@ -454,12 +454,12 @@ function __codexhostDesktopShellInit(config) {
     return true;
   };
 
-  showZoomToast = (percent) => {
+  showShellToast = (message, duration = 1350) => {
     if (!ensureZoomToast()) return;
     syncZoomToastTheme();
     window.clearTimeout(zoomToastHideTimer);
     window.clearTimeout(zoomToastClearTimer);
-    zoomToastPill.textContent = `${percent}%`;
+    zoomToastPill.textContent = message;
     zoomToastPill.setAttribute("data-visible", "");
     zoomToastHideTimer = window.setTimeout(() => {
       zoomToastPill?.removeAttribute("data-visible");
@@ -472,7 +472,7 @@ function __codexhostDesktopShellInit(config) {
         },
         reduced ? 0 : 160,
       );
-    }, 1350);
+    }, duration);
   };
 
   applyWindowHiddenAttr = () => {
@@ -576,6 +576,7 @@ function __codexhostDesktopShellInit(config) {
   };
 
   const isInDragZone = (event) => {
+    if (document.documentElement.hasAttribute("data-fullscreen")) return false;
     if (!(event.target instanceof Element)) return false;
     if (isInteractiveTarget(event.target)) return false;
     if (isWindows && event.clientY >= 0 && event.clientY <= currentWinTitlebarHeight) return true;
@@ -626,12 +627,46 @@ function __codexhostDesktopShellInit(config) {
         maximized = Boolean(state.maximized);
         updateMaxIcon();
         const root = document.documentElement;
-        if (!root) return;
-        if (state.fullscreen) root.setAttribute("data-fullscreen", "");
-        else root.removeAttribute("data-fullscreen");
+        if (!root || root.hasAttribute("data-fullscreen") === state.fullscreen) return;
+        root.toggleAttribute("data-fullscreen", state.fullscreen);
+        if (!isWindows) return;
+        const zh = root.lang.startsWith("zh");
+        const message = state.fullscreen
+          ? zh
+            ? "再按 F11 退出专注模式"
+            : "Press F11 again to exit focus mode"
+          : zh
+            ? "已退出专注模式"
+            : "Exited focus mode";
+        showShellToast(message, 2400);
       })
       .catch(() => {});
   };
+
+  if (isWindows) {
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (
+          event.key !== "F11" ||
+          event.defaultPrevented ||
+          event.isComposing ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey
+        ) {
+          return;
+        }
+        event.preventDefault();
+        if (!event.repeat)
+          invoke("window_toggle_fullscreen")
+            ?.then(syncChromeState)
+            .catch(() => {});
+      },
+      true,
+    );
+  }
 
   if (isWindows || isMacos) {
     document.addEventListener("mousedown", (event) => {
@@ -651,12 +686,12 @@ function __codexhostDesktopShellInit(config) {
         })
         ?.catch?.(() => {});
     });
-    window.addEventListener("resize", () => syncChromeState());
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", syncChromeState, { once: true });
-    } else {
-      syncChromeState();
-    }
+  }
+  window.addEventListener("resize", syncChromeState);
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", syncChromeState, { once: true });
+  } else {
+    syncChromeState();
   }
 
   if (isWindows) {
@@ -674,6 +709,7 @@ function __codexhostDesktopShellInit(config) {
           --cap-hover: rgba(0, 0, 0, 0.06);
           --cap-active: rgba(0, 0, 0, 0.1);
         }
+        :host-context(html[data-fullscreen]) { display: none !important; }
         :host([data-dark]) {
           --cap-fg: rgba(255, 255, 255, 0.78);
           --cap-hover: rgba(255, 255, 255, 0.08);

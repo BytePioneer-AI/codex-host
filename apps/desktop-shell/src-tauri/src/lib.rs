@@ -627,6 +627,14 @@ fn window_toggle_maximize(window: tauri::WebviewWindow) -> Result<bool, String> 
 }
 
 #[tauri::command]
+fn window_toggle_fullscreen(window: tauri::WebviewWindow) -> Result<(), String> {
+    let fullscreen = window.is_fullscreen().map_err(|error| error.to_string())?;
+    window
+        .set_fullscreen(!fullscreen)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn window_close(window: tauri::WebviewWindow) -> Result<(), String> {
     window.close().map_err(|error| error.to_string())
 }
@@ -995,6 +1003,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_start_dragging,
             window_minimize,
             window_toggle_maximize,
+            window_toggle_fullscreen,
             window_close,
             window_set_theme,
             window_chrome_state,

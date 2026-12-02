@@ -36,6 +36,8 @@ it.each([
   "same-model-threw",
   "same-model-unconfirmed",
   "same-model-rollback-failed",
+  "same-model-unavailable",
+  "invalid-model",
 ])(
   "selects a Model and context together and restores a rejected selection (%s)",
   async (scenario) => {
@@ -54,6 +56,9 @@ it.each([
         client.open = async () => ({ sessionId: "native-session", configOptions: options() });
         client.configure = async (_sessionId, id, value) => {
           if (id === "model") {
+            if (scenario === "same-model-unavailable" || scenario === "invalid-model") {
+              throw new Error("A local rejection must not reset the native Model");
+            }
             if (scenario.endsWith("rollback-failed") && value === "native/model") {
               throw new Error("Native Model restore failed");
             }
@@ -88,8 +93,14 @@ it.each([
       await session.initialize();
       const selected = await session.execute({
         type: "model.select",
-        model: modelRef(scenario.startsWith("same-model-") ? "native/model" : "other"),
-        contextWindowTokens: scenario === "unavailable" ? 1000000 : 600000,
+        model: modelRef(
+          scenario.startsWith("same-model-")
+            ? "native/model"
+            : scenario === "invalid-model"
+              ? "missing"
+              : "other",
+        ),
+        contextWindowTokens: scenario.includes("unavailable") ? 1000000 : 600000,
       });
       expect(selected.ok).toBe(scenario === "accepted");
       const snapshot = await session.readSnapshot();

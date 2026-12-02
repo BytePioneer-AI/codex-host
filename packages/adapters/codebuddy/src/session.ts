@@ -572,15 +572,9 @@ export class CodeBuddySession implements HarnessSession {
     };
   }
 
-  async #configure(id: string, value: string) {
+  async #configure(id: string, value: string, request = this.#configurationRequest()) {
     const generation = this.#generation;
-    const confirmed = await selectConfiguration(
-      this.#config,
-      id,
-      value,
-      this.profile,
-      this.#configurationRequest(),
-    );
+    const confirmed = await selectConfiguration(this.#config, id, value, this.profile, request);
     this.#assertClient(generation);
     this.#apply(confirmed);
   }
@@ -870,12 +864,21 @@ export class CodeBuddySession implements HarnessSession {
         }
         const saved = this.#state;
         const changedModel = saved.effectiveModel?.id !== command.model.id;
+        let requested = false;
+        const nativeRequest = this.#configurationRequest();
+        const request = (id: string, value: string) => {
+          requested = true;
+          return nativeRequest(id, value);
+        };
         try {
           if (changedModel) {
-            await this.#configure("model", command.model.id);
+            await this.#configure("model", command.model.id, request);
           }
-          await this.#configure("context_window", String(command.contextWindowTokens));
+          await this.#configure("context_window", String(command.contextWindowTokens), request);
         } catch (error) {
+          if (!requested) {
+            throw error;
+          }
           try {
             if (!saved.effectiveModel) {
               throw new CodeBuddyError("invalidState", "Confirmed Model is unavailable");

@@ -831,6 +831,11 @@ export function RolesPage({
         defaultHarnessId={defaultHarnessId}
         defaultModelLabelOf={defaultModelLabelOf}
         onSave={saveRole}
+        onSaveAndSubmit={(savedRole) => {
+          setActionError(null);
+          setNotice(null);
+          setSubmitModalTarget({ open: true, initialSlug: savedRole.slug });
+        }}
         onClose={() => setEditorTarget(null)}
         t={t}
       />

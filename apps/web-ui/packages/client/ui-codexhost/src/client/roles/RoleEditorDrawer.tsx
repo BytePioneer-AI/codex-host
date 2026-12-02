@@ -53,8 +53,29 @@ export interface RoleEditorDrawerProps {
   readonly defaultHarnessId: string;
   readonly defaultModelLabelOf?: ((harnessId: string) => string | undefined) | undefined;
   readonly onSave: (input: SaveAgentRoleInput) => Promise<AgentRole>;
+  readonly onSaveAndSubmit?: ((role: AgentRole) => void) | undefined;
   readonly onClose: () => void;
   readonly t: TranslateNS<"codexhostRoles">;
+}
+
+function SubmitUpIcon({ size = 13 }: { size?: number }): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.45}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 10.5V2.75" />
+      <path d="M5.25 5.25 8 2.5l2.75 2.75" />
+      <path d="M3 9.75v2.5A1.25 1.25 0 0 0 4.25 13.5h7.5A1.25 1.25 0 0 0 13 12.25v-2.5" />
+    </svg>
+  );
 }
 
 function ExpandIcon({ expanded }: { expanded: boolean }): ReactNode {
@@ -108,6 +129,7 @@ export function RoleEditorDrawer({
   defaultHarnessId,
   defaultModelLabelOf,
   onSave,
+  onSaveAndSubmit,
   onClose,
   t,
 }: RoleEditorDrawerProps): ReactNode {
@@ -294,7 +316,7 @@ export function RoleEditorDrawer({
     }
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (submitAfterSave = false) => {
     const trimmedName = name.trim();
     if (trimmedName.length === 0) {
       setNameError(t("editor.nameRequired"));
@@ -327,8 +349,11 @@ export function RoleEditorDrawer({
         accentColor,
         instructions,
       };
-      await onSave(payload);
+      const saved = await onSave(payload);
       onClose();
+      if (submitAfterSave) {
+        onSaveAndSubmit?.(saved);
+      }
     } catch (error: unknown) {
       setSaveError(
         t("editor.saveFailed", {
@@ -711,6 +736,20 @@ export function RoleEditorDrawer({
               <IconWarningOutlineRegular size={14} className={css.saveErrorIcon} />
               <span>{saveError}</span>
             </div>
+          ) : onSaveAndSubmit !== undefined ? (
+            <div className={css.footerSubmitGroup}>
+              <button
+                type="button"
+                className={css.submitShortcutButton}
+                data-role-editor-submit-shortcut=""
+                disabled={saving || uploading}
+                onClick={() => void handleSubmit(true)}
+              >
+                <SubmitUpIcon size={12.5} />
+                <span>{t("editor.saveAndSubmit")}</span>
+              </button>
+              <span className={css.submitPolishHint}>{t("editor.submitPolishHint")}</span>
+            </div>
           ) : (
             <span />
           )}
@@ -723,7 +762,7 @@ export function RoleEditorDrawer({
               size="sm"
               className={css.saveButton}
               disabled={saving || uploading}
-              onClick={() => void handleSubmit()}
+              onClick={() => void handleSubmit(false)}
             >
               {saving ? t("editor.saving") : isEdit ? t("editor.save") : t("editor.create")}
             </Button>

@@ -6517,7 +6517,18 @@ export class AppServerHost {
         return;
       }
       try {
-        const state = await thread.stateObserver.waitForChange(beforeRevision);
+        const deadline = Date.now() + 2_000;
+        let revision = beforeRevision;
+        do {
+          await thread.stateObserver.waitForChange(revision, Math.max(1, deadline - Date.now()));
+          revision = thread.stateObserver.revision;
+        } while (
+          params.data.contextWindowTokens !== undefined &&
+          thread.stateObserver.state.contextWindow?.currentValue !==
+            params.data.contextWindowTokens &&
+          Date.now() < deadline
+        );
+        const state = thread.stateObserver.state;
         const projected = harnessModelSelectionStateSchema.parse({
           ...(state.effectiveModel ? { effectiveModel: state.effectiveModel } : {}),
           ...(state.resolvedModelLabel ? { resolvedModelLabel: state.resolvedModelLabel } : {}),

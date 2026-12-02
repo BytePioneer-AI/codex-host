@@ -873,20 +873,24 @@ export class CodeBuddySession implements HarnessSession {
         }
         const saved = this.#state;
         const changedModel = saved.effectiveModel?.id !== command.model.id;
-        if (changedModel) {
-          await this.#configure("model", command.model.id);
-        }
         try {
+          if (changedModel) {
+            await this.#configure("model", command.model.id);
+          }
           await this.#configure("context_window", String(command.contextWindowTokens));
         } catch (error) {
           if (changedModel) {
             try {
-              const restored = await restoreConfiguration(
-                this.#config!,
-                saved,
+              const request = this.#configurationRequest();
+              // A failed reply may have applied the Model; explicitly restore it.
+              const reset = await selectConfiguration(
+                this.#config,
+                "model",
+                saved.effectiveModel!.id,
                 this.profile,
-                this.#configurationRequest(),
+                request,
               );
+              const restored = await restoreConfiguration(reset, saved, this.profile, request);
               this.#apply(restored);
             } catch (restoreError) {
               this.#onFault(restoreError);

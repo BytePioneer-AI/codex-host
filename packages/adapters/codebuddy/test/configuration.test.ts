@@ -25,7 +25,15 @@ const window = (currentValue: unknown, options: unknown) => ({
 });
 const available = [{ value: "300000", name: "300K" }];
 
-it.each(["accepted", "unavailable", "rejected", "rollback-failed"])(
+it.each([
+  "accepted",
+  "unavailable",
+  "rejected",
+  "rollback-failed",
+  "model-threw",
+  "model-unconfirmed",
+  "model-rollback-failed",
+])(
   "selects a Model and context together and restores a rejected selection (%s)",
   async (scenario) => {
     const native = fixture();
@@ -43,11 +51,19 @@ it.each(["accepted", "unavailable", "rejected", "rollback-failed"])(
         client.open = async () => ({ sessionId: "native-session", configOptions: options() });
         client.configure = async (_sessionId, id, value) => {
           if (id === "model") {
-            if (scenario === "rollback-failed" && value === "native/model") {
+            if (scenario.endsWith("rollback-failed") && value === "native/model") {
               throw new Error("Native Model restore failed");
             }
             model = value;
             context = "300000";
+            if (value === "other") {
+              if (scenario === "model-threw" || scenario === "model-rollback-failed") {
+                throw new Error("Native Model response was lost");
+              }
+              if (scenario === "model-unconfirmed") {
+                return { configOptions: [] };
+              }
+            }
           } else if (id === "context_window" && scenario === "accepted") {
             context = value;
           }
@@ -68,7 +84,7 @@ it.each(["accepted", "unavailable", "rejected", "rollback-failed"])(
       });
       expect(selected.ok).toBe(scenario === "accepted");
       const snapshot = await session.readSnapshot();
-      if (scenario === "rollback-failed") {
+      if (scenario.endsWith("rollback-failed")) {
         expect(snapshot).toMatchObject({ ok: false, error: { code: "invalidState" } });
       } else {
         const accepted = scenario === "accepted";

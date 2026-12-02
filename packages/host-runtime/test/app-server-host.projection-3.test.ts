@@ -2,7 +2,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { HarnessResult, HarnessSession, OpenSessionInput } from "@codexhost/harness-adapter";
+import type {
+  HarnessResult,
+  HarnessSession,
+  ModelSelectCommand,
+  OpenSessionInput,
+} from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
 import {
@@ -43,6 +48,48 @@ import {
 } from "./app-server-host-fixture.js";
 
 describe("AppServerHost HarnessAdapter projection", () => {
+  it("waits for the requested context instead of confirming an intermediate Model state", async () => {
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const fixture = createFixture({ externalAdapters: new Map([["pi", adapter]]) });
+    let notification: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const threadId = await startPiThread(fixture);
+      const session = adapter.sessions[0]!;
+      session.capabilities.configuration.selectContextWindow = true;
+      const execute = session.execute.bind(session);
+      session.execute = (async (command: ModelSelectCommand) => {
+        const result = await execute(command);
+        session.setStateForSnapshot({
+          ...session.state,
+          contextWindow: {
+            currentValue: command.contextWindowTokens!,
+            options: [{ value: command.contextWindowTokens!, label: "600K" }],
+          },
+        });
+        notification = setTimeout(() => {
+          void execute({ type: "thinking.select", thinkingOptionId: "off" });
+        }, 25);
+        return result;
+      }) as typeof session.execute;
+      const model = adapter.catalog.models[1]!.ref;
+      const result = await fixture.host.handleClientRequest("codexhost/thread/model/select", {
+        threadId,
+        model,
+        contextWindowTokens: 600000,
+      });
+      expect(result).toMatchObject({
+        result: { effectiveModel: model, contextWindow: { currentValue: 600000 } },
+      });
+      const record = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId));
+      expect(
+        decodeExternalTransportSelection("pi", record?.transportModelId)?.contextWindowTokens,
+      ).toBe(600000);
+    } finally {
+      clearTimeout(notification);
+      await stopFixture(fixture);
+    }
+  });
+
   it.each([
     { kind: "thinking", contextWindowTokens: 600000 },
     { kind: "thinking", contextWindowTokens: undefined },

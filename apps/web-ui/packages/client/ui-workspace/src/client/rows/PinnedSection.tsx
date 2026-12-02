@@ -58,8 +58,10 @@ export function PinnedSection({
   showHost = true,
   expanded,
   onToggle,
+  leadingChildren,
   children,
   hasWorkspaces = false,
+  hasExtraItems = false,
 }: Pick<
   RowProps,
   "currentId" | "onOpen" | "onRenameRequest" | "renderSlot" | "useMovingSectionSessions" | "t"
@@ -79,12 +81,16 @@ export function PinnedSection({
   expanded: boolean;
   /** Fold or unfold the section. */
   onToggle: () => void;
+  /** Optional leading items rendered before the section's own Threads (e.g. pinned Group Chats). */
+  leadingChildren?: ReactNode;
   /** Rows after the section's own Threads, shown while it is expanded (its Workspaces). */
   children?: ReactNode;
   /** Workspace rows can keep the section visible even when it has no Sessions. */
   hasWorkspaces?: boolean;
+  /** Extra non-session items (e.g. pinned Group Chats) can keep the section visible. */
+  hasExtraItems?: boolean;
 }) {
-  if (rows.length === 0 && !hasWorkspaces && !customSection) return null;
+  if (rows.length === 0 && !hasWorkspaces && !hasExtraItems && !customSection) return null;
   const section = customSection?.section;
   const label = section?.name ?? t("section.pinned");
   const isCustomManageable = section !== undefined && isManageableCustomSection(section);
@@ -140,6 +146,7 @@ export function PinnedSection({
         onDragOver={handleSectionEndDragOver}
         onDrop={handleSectionEndDrop}
       />
+      {expanded && leadingChildren}
       {expanded && rows.length > 0 && (
         <ThreadTreeRows roots={rows}>
           {(node) => {

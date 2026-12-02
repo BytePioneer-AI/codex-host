@@ -9,11 +9,13 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import type {
-  GroupMember,
-  GroupMessage,
-  GroupRoom,
-  GroupUnmentionedPolicy,
+import {
+  GROUP_MEMBER_MENTION_ALL_TARGET,
+  formatGroupMemberMentionLink,
+  type GroupMember,
+  type GroupMessage,
+  type GroupRoom,
+  type GroupUnmentionedPolicy,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -48,8 +50,111 @@ interface MentionMatch {
   readonly query: string;
 }
 
+interface ComposerMentionSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly token: string;
+  readonly label: string;
+  readonly target: string;
+}
+
+interface MentionDraft {
+  readonly text: string;
+  readonly spans: readonly ComposerMentionSpan[];
+}
+
+function reconcileMentionSpans(
+  prevText: string,
+  nextText: string,
+  spans: readonly ComposerMentionSpan[],
+): ComposerMentionSpan[] {
+  if (spans.length === 0) return [];
+  if (prevText === nextText) return [...spans];
+  let prefixLen = 0;
+  const minLen = Math.min(prevText.length, nextText.length);
+  while (prefixLen < minLen && prevText[prefixLen] === nextText[prefixLen]) prefixLen++;
+  let suffixLen = 0;
+  const maxSuffix = minLen - prefixLen;
+  while (
+    suffixLen < maxSuffix &&
+    prevText[prevText.length - 1 - suffixLen] === nextText[nextText.length - 1 - suffixLen]
+  ) {
+    suffixLen++;
+  }
+  const prevEditEnd = prevText.length - suffixLen;
+  const delta = nextText.length - prevText.length;
+  const nextSpans: ComposerMentionSpan[] = [];
+  for (const span of spans) {
+    if (span.end <= prefixLen) {
+      if (nextText.slice(span.start, span.end) === span.token) nextSpans.push(span);
+    } else if (span.start >= prevEditEnd) {
+      const start = span.start + delta;
+      const end = span.end + delta;
+      if (nextText.slice(start, end) === span.token) nextSpans.push({ ...span, start, end });
+    }
+  }
+  return nextSpans;
+}
+
+function insertMentionInDraft(
+  draft: MentionDraft,
+  replaceStart: number,
+  replaceEnd: number,
+  label: string,
+  target: string,
+  ensureLeadingSpace: boolean,
+): { readonly draft: MentionDraft; readonly nextCursor: number } {
+  const cleanLabel = label.trim().replace(/^@+/u, "");
+  const token = `@${cleanLabel}`;
+  const prefix = draft.text.slice(0, replaceStart);
+  const suffix = draft.text.slice(replaceEnd);
+  const leading = ensureLeadingSpace && prefix.length > 0 && !/\s$/u.test(prefix) ? " " : "";
+  const inserted = `${leading}${token} `;
+  const nextText = `${prefix}${inserted}${suffix}`;
+  const delta = inserted.length - (replaceEnd - replaceStart);
+  const tokenStart = replaceStart + leading.length;
+  const nextSpans: ComposerMentionSpan[] = [];
+  for (const span of draft.spans) {
+    if (span.end <= replaceStart) nextSpans.push(span);
+    else if (span.start >= replaceEnd) {
+      nextSpans.push({ ...span, start: span.start + delta, end: span.end + delta });
+    }
+  }
+  nextSpans.push({
+    start: tokenStart,
+    end: tokenStart + token.length,
+    token,
+    label: cleanLabel,
+    target,
+  });
+  nextSpans.sort((a, b) => a.start - b.start);
+  return {
+    draft: { text: nextText, spans: nextSpans },
+    nextCursor: replaceStart + inserted.length,
+  };
+}
+
+function serializeMentionDraft(draft: MentionDraft): string {
+  const sorted = [...draft.spans].sort((a, b) => a.start - b.start);
+  let output = "";
+  let cursor = 0;
+  for (const span of sorted) {
+    if (span.start < cursor || draft.text.slice(span.start, span.end) !== span.token) continue;
+    output += draft.text.slice(cursor, span.start);
+    output += formatGroupMemberMentionLink(span.label, span.target);
+    cursor = span.end;
+  }
+  output += draft.text.slice(cursor);
+  return output.trim();
+}
+
 /** Match active `@name` query at cursor (supports CJK prose without spaces, letters, digits, hyphens). */
-function detectActiveMention(value: string, cursor: number): MentionMatch | null {
+function detectActiveMention(
+  value: string,
+  cursor: number,
+  spans: readonly ComposerMentionSpan[],
+): MentionMatch | null {
+  if (spans.some((span) => cursor > span.start && cursor <= span.end)) return null;
   const before = value.slice(0, cursor);
   const match = /(^|[^A-Za-z0-9_+./@-])@([^\s@]*)$/u.exec(before);
   if (!match) return null;
@@ -80,13 +185,20 @@ export function GroupComposer({
   onChangePolicy,
   t,
 }: GroupComposerProps): ReactNode {
-  const [text, setText] = useState("");
+  const [draft, setDraft] = useState<MentionDraft>({ text: "", spans: [] });
+  const text = draft.text;
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [policyMenuOpen, setPolicyMenuOpen] = useState(false);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    setDraft({ text: "", spans: [] });
+    setMentionMatch(null);
+    setError(null);
+  }, [room.roomId]);
 
   const activeMembers = useMemo<GroupMember[]>(
     () => room.members.filter((m) => m.status === "active"),
@@ -99,7 +211,7 @@ export function GroupComposer({
   const allToken = t("composer.all");
   const allLabel = allToken.replace(/^@/u, "");
 
-  // Auto-prepend `@displayName ` when user clicks Reply on an agent message.
+  // Auto-prepend `@displayName ` mention span when user clicks Reply on an agent message.
   useEffect(() => {
     if (!replyTarget) return;
     const targetMember =
@@ -107,19 +219,18 @@ export function GroupComposer({
         ? memberById.get(replyTarget.senderMemberId)
         : undefined;
     const name = targetMember?.displayName ?? replyTarget.senderName;
-    if (name) {
-      setText((prev) => {
-        const token = `@${name}`;
-        if (prev.includes(token)) return prev;
-        return prev.trim().length === 0 ? `${token} ` : `${token} ${prev}`;
+    const targetId = targetMember?.memberId ?? replyTarget.senderMemberId;
+    if (name && targetId) {
+      setDraft((prev) => {
+        if (prev.spans.some((span) => span.target === targetId)) return prev;
+        return insertMentionInDraft(prev, 0, 0, name, targetId, false).draft;
       });
     }
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (el) {
         el.focus();
-        el.selectionStart = el.value.length;
-        el.selectionEnd = el.value.length;
+        el.setSelectionRange(el.value.length, el.value.length);
       }
     });
   }, [replyTarget, memberById]);
@@ -136,8 +247,13 @@ export function GroupComposer({
     if (!mentionMatch) return [];
     const q = mentionMatch.query;
     const items: Array<
-      | { readonly kind: "all"; readonly insert: string }
-      | { readonly kind: "member"; readonly member: GroupMember; readonly insert: string }
+      | { readonly kind: "all"; readonly label: string; readonly target: string }
+      | {
+          readonly kind: "member";
+          readonly member: GroupMember;
+          readonly label: string;
+          readonly target: string;
+        }
     > = [];
     if (
       activeMembers.length > 0 &&
@@ -146,53 +262,64 @@ export function GroupComposer({
         "所有人".includes(q) ||
         allLabel.toLowerCase().includes(q))
     ) {
-      items.push({ kind: "all", insert: `${allToken} ` });
+      items.push({ kind: "all", label: allLabel, target: GROUP_MEMBER_MENTION_ALL_TARGET });
     }
     for (const member of activeMembers) {
       if (q === "" || member.displayName.toLowerCase().includes(q)) {
-        items.push({ kind: "member", member, insert: `@${member.displayName} ` });
+        items.push({
+          kind: "member",
+          member,
+          label: member.displayName,
+          target: member.memberId,
+        });
       }
     }
     return items;
-  }, [activeMembers, mentionMatch, allToken, allLabel]);
+  }, [activeMembers, mentionMatch, allLabel]);
 
   useEffect(() => {
     setMentionIndex(0);
   }, [mentionMatch?.query]);
 
-  const insertToken = (token: string): void => {
+  const insertMention = (label: string, target: string): void => {
     if (sending) return;
     const el = textareaRef.current;
-    const tokenWithSpace = `${token} `;
     if (!el) {
-      setText((prev) =>
-        prev.length === 0 || /\s$/u.test(prev)
-          ? `${prev}${tokenWithSpace}`
-          : `${prev} ${tokenWithSpace}`,
+      setDraft(
+        (prev) =>
+          insertMentionInDraft(prev, prev.text.length, prev.text.length, label, target, true).draft,
       );
       return;
     }
-    const start = el.selectionStart ?? text.length;
-    const end = el.selectionEnd ?? text.length;
-    const prefix = text.slice(0, start);
-    const suffix = text.slice(end);
-    const needsLeadingSpace = prefix.length > 0 && !/\s$/u.test(prefix);
-    const inserted = `${needsLeadingSpace ? " " : ""}${tokenWithSpace}`;
-    const next = `${prefix}${inserted}${suffix}`;
-    setText(next);
+    const start = el.selectionStart ?? draft.text.length;
+    const end = el.selectionEnd ?? draft.text.length;
+    const { draft: nextDraft, nextCursor } = insertMentionInDraft(
+      draft,
+      start,
+      end,
+      label,
+      target,
+      true,
+    );
+    setDraft(nextDraft);
     setMentionMatch(null);
-    const nextCursor = prefix.length + inserted.length;
     requestAnimationFrame(() => {
       el.focus();
       el.setSelectionRange(nextCursor, nextCursor);
     });
   };
 
-  const applyMentionChoice = (insertText: string): void => {
+  const applyMentionChoice = (label: string, target: string): void => {
     if (sending || !mentionMatch) return;
-    const next = `${text.slice(0, mentionMatch.start)}${insertText}${text.slice(mentionMatch.end)}`;
-    const nextCursor = mentionMatch.start + insertText.length;
-    setText(next);
+    const { draft: nextDraft, nextCursor } = insertMentionInDraft(
+      draft,
+      mentionMatch.start,
+      mentionMatch.end,
+      label,
+      target,
+      false,
+    );
+    setDraft(nextDraft);
     setMentionMatch(null);
     requestAnimationFrame(() => {
       const el = textareaRef.current;
@@ -204,16 +331,16 @@ export function GroupComposer({
   };
 
   const handleSend = async (): Promise<void> => {
-    const trimmed = text.trim();
-    if (!trimmed || sending) return;
+    const serialized = serializeMentionDraft(draft);
+    if (!serialized || sending) return;
     setSending(true);
     setError(null);
     try {
       await onSend({
-        content: trimmed,
+        content: serialized,
         ...(replyTarget ? { replyToSeq: replyTarget.seq } : {}),
       });
-      setText("");
+      setDraft({ text: "", spans: [] });
       setMentionMatch(null);
       onClearReply();
     } catch (err: unknown) {
@@ -241,13 +368,33 @@ export function GroupComposer({
       if (event.key === "Enter" || event.key === "Tab") {
         event.preventDefault();
         const choice = mentionCandidates[mentionIndex] ?? mentionCandidates[0];
-        if (choice) applyMentionChoice(choice.insert);
+        if (choice) applyMentionChoice(choice.label, choice.target);
         return;
       }
       if (event.key === "Escape") {
         event.preventDefault();
         setMentionMatch(null);
         return;
+      }
+    }
+
+    if (event.key === "Backspace") {
+      const el = event.currentTarget;
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      if (start !== null && end !== null && start === end) {
+        const hit = draft.spans.find((span) => span.end === start);
+        if (hit) {
+          event.preventDefault();
+          const nextText = `${draft.text.slice(0, hit.start)}${draft.text.slice(hit.end)}`;
+          const nextSpans = reconcileMentionSpans(draft.text, nextText, draft.spans);
+          setDraft({ text: nextText, spans: nextSpans });
+          setMentionMatch(detectActiveMention(nextText, hit.start, nextSpans));
+          requestAnimationFrame(() => {
+            el.setSelectionRange(hit.start, hit.start);
+          });
+          return;
+        }
       }
     }
 
@@ -310,7 +457,7 @@ export function GroupComposer({
                     )}
                     onMouseDown={(e) => {
                       e.preventDefault();
-                      applyMentionChoice(item.insert);
+                      applyMentionChoice(item.label, item.target);
                     }}
                   >
                     {item.kind === "member" ? (
@@ -344,7 +491,7 @@ export function GroupComposer({
                 type="button"
                 className={clsx(css.quickChip, css.quickChipAll)}
                 disabled={sending}
-                onClick={() => insertToken(allToken)}
+                onClick={() => insertMention(allLabel, GROUP_MEMBER_MENTION_ALL_TARGET)}
               >
                 <span className={css.quickChipAllBadge} aria-hidden="true">
                   <AtSignIcon size={10} />
@@ -358,7 +505,7 @@ export function GroupComposer({
                   type="button"
                   className={css.quickChip}
                   disabled={sending}
-                  onClick={() => insertToken(`@${member.displayName}`)}
+                  onClick={() => insertMention(member.displayName, member.memberId)}
                 >
                   <MemberAvatar member={member} size={16} />
                   <span>{member.displayName}</span>
@@ -397,16 +544,21 @@ export function GroupComposer({
             disabled={sending}
             onChange={(e) => {
               const nextVal = e.target.value;
-              setText(nextVal);
+              const nextSpans = reconcileMentionSpans(draft.text, nextVal, draft.spans);
+              setDraft({ text: nextVal, spans: nextSpans });
               setError(null);
               setMentionMatch(
-                detectActiveMention(nextVal, e.target.selectionStart ?? nextVal.length),
+                detectActiveMention(nextVal, e.target.selectionStart ?? nextVal.length, nextSpans),
               );
             }}
             onClick={(e) => {
               const target = e.currentTarget;
               setMentionMatch(
-                detectActiveMention(target.value, target.selectionStart ?? target.value.length),
+                detectActiveMention(
+                  target.value,
+                  target.selectionStart ?? target.value.length,
+                  draft.spans,
+                ),
               );
             }}
             onKeyDown={handleKeyDown}

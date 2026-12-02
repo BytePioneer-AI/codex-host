@@ -31,6 +31,7 @@ it("packs only unread public messages from other Threads and includes rules and 
   expect(context).not.toContain("room_id=");
   expect(context).toContain("Public group chat:");
   expect(context).toContain('<roster version="1">');
+  expect(context).toContain('mention="[@pi](group-member://pi)"');
   expect(context).toContain(`threadId="${self.threadId}" status="active" self="true"`);
   expect(context).toContain(
     'displayName="&lt;Other &amp; &quot;Co&quot;&gt;" note="line&#10;&quot;quote&quot;"',

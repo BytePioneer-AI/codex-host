@@ -538,6 +538,20 @@
   word-break: break-word;
 }
 
+.mentionChip {
+  display: inline;
+  padding: 1px 6px;
+  margin: 0 1px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 500;
+}
+
+.mentionChipAll {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+}
+
 .userMeta {
   display: inline-flex;
   align-items: center;

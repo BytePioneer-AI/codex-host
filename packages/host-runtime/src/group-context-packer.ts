@@ -1,5 +1,6 @@
 import {
   GROUP_CONTEXT_MAX_BYTES,
+  formatGroupMemberMentionLink,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
@@ -30,14 +31,15 @@ function header(
   let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", `@${self.displayName}`)}>\n`;
   if (includeRules) {
     result +=
-      "Public group chat: reply publicly without leaking private Thread history or tool traces; address teammates by displayName to ask them to reply.\n";
+      "Public group chat: reply publicly without leaking private Thread history or tool traces; to ask a teammate to reply, include their exact mention token from <roster>.\n";
   }
   if (!includeRoster) return result;
   result += `<roster version="${room.rosterVersion}">\n`;
   for (const member of room.members) {
     if (member.status === "removed") continue;
+    const mention = formatGroupMemberMentionLink(member.displayName, member.handle);
     result +=
-      `<member${attribute("mention", `@${member.displayName}`)}${attribute("displayName", member.displayName)}` +
+      `<member${attribute("mention", mention)}${attribute("displayName", member.displayName)}` +
       `${member.note === undefined ? "" : attribute("note", member.note)}${attribute("harnessId", member.harnessId)}` +
       `${attribute("threadId", member.threadId)}${attribute("status", member.status)}` +
       `${member.memberId === self.memberId ? ' self="true"' : ""}/>\n`;

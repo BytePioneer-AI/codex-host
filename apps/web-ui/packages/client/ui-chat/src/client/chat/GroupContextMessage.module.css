@@ -112,3 +112,13 @@
 .triggerText {
   color: var(--dsw-alias-label-primary);
 }
+
+.mentionChip {
+  display: inline;
+  padding: 1px 6px;
+  margin: 0 1px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 500;
+}

@@ -640,3 +640,16 @@
 .annotationCitation {
   white-space: nowrap;
 }
+
+/* Group chat member mention carrier `[@name](group-member://<id>)` rendered inline. */
+.groupMentionChip {
+  display: inline;
+  padding: 1px 6px;
+  margin: 0 1px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 500;
+  white-space: inherit;
+  overflow-wrap: anywhere;
+}

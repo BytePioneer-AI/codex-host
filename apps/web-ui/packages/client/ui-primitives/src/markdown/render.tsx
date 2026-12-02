@@ -782,6 +782,17 @@ function renderAnchor(
   glyph = true,
   streaming = false,
 ): ReactNode {
+  if (url.startsWith("group-member://")) {
+    return (
+      <span
+        key={key}
+        className={css.groupMentionChip}
+        data-group-mention={url.slice("group-member://".length)}
+      >
+        {children}
+      </span>
+    );
+  }
   const file = streaming ? undefined : parseFileLink(url);
   if (file !== undefined) {
     return (

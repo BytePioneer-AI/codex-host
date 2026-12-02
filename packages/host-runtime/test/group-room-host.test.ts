@@ -10,6 +10,7 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_METHOD,
   ROLES_SAVE_METHOD,
+  formatGroupMemberMentionLink,
   groupsCreateResultSchema,
   groupsGetResultSchema,
   groupsPostMessageResultSchema,
@@ -178,8 +179,13 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
     member: { status: "muted", note: "Opted out" },
     room: { rosterVersion: rosterVersion + 2 },
   });
-  expect((await post(roomId, "@pi")).awakenedMemberIds).toEqual([]);
-  await post(roomId, "@reviewer Please review");
+  expect(
+    (await post(roomId, formatGroupMemberMentionLink("pi", pi!.memberId))).awakenedMemberIds,
+  ).toEqual([]);
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("Reviewer", reviewer!.memberId)} Please review`,
+  );
   const turnId = await started(reviewer!.threadId);
   await answer(turnId, 0, "Public review");
   const snapshot = await fixture.adapter.sessions[0]!.readSnapshot();
@@ -232,15 +238,15 @@ it("coalesces while a private Turn is busy and never republishes that Turn", asy
   const threadId = await startPiThread(fixture);
   const privateTurn = await startPiTurn(fixture, threadId);
   const { roomId } = await create([{ kind: "existing", threadId }]);
-  await post(roomId, "@pi first request");
-  await post(roomId, "@pi second request");
+  await post(roomId, `${formatGroupMemberMentionLink("pi", "pi")} first request`);
+  await post(roomId, `${formatGroupMemberMentionLink("pi", "pi")} second request`);
   await answer(privateTurn, 0, "private answer");
   const turnId = await started(threadId, privateTurn);
   await answer(turnId, 0, "public answer");
   await vi.waitFor(async () =>
     expect((await read(roomId)).map((message) => message.content)).toEqual([
-      "@pi first request",
-      "@pi second request",
+      `${formatGroupMemberMentionLink("pi", "pi")} first request`,
+      `${formatGroupMemberMentionLink("pi", "pi")} second request`,
       "public answer",
     ]),
   );
@@ -267,7 +273,7 @@ it("starts official Codex Turns natively and reads only the matching completed T
   });
   await nativeReply("thread/name/set", {});
   const { roomId } = await creating;
-  await post(roomId, "@codex hello");
+  await post(roomId, `${formatGroupMemberMentionLink("codex", "codex")} hello`);
   const start = await readJsonLine(fixture.official.stdin);
   expect(start).toMatchObject({
     method: "turn/start",
@@ -324,11 +330,17 @@ it("stops after five agent hops and clears the breaker on the next human post", 
     { kind: "harness", harnessId: "pi", handle: "a" },
     { kind: "harness", harnessId: "pi", handle: "b" },
   ]);
-  await post(roomId, "@a start");
+  await post(roomId, `${formatGroupMemberMentionLink("a", "a")} start`);
   for (let hop = 0; hop <= 5; hop++) {
     const session = hop % 2;
     const turn = await started(members[session]!.threadId);
-    await answer(turn, session, session === 0 ? "@b next" : "@a next");
+    await answer(
+      turn,
+      session,
+      session === 0
+        ? `${formatGroupMemberMentionLink("b", "b")} next`
+        : `${formatGroupMemberMentionLink("a", "a")} next`,
+    );
   }
   await vi.waitFor(async () => {
     const messages = await read(roomId);
@@ -338,7 +350,7 @@ it("stops after five agent hops and clears the breaker on the next human post", 
       content: expect.stringContaining("5-hop limit"),
     });
   });
-  const resumed = await post(roomId, "@a resume");
+  const resumed = await post(roomId, `${formatGroupMemberMentionLink("a", "a")} resume`);
   expect(resumed.room).toMatchObject({ humanEpoch: 2, relayPaused: false });
   await started(members[0]!.threadId);
 });
@@ -353,24 +365,69 @@ it("drops a queued relay and rejects stale replies as relay sources after new hu
     { kind: "harness", harnessId: "pi", handle: "b" },
   ]);
   const busy = await startPiTurn(fixture, b!.threadId);
-  await post(roomId, "@a first");
-  await answer(await started(a!.threadId), 0, "@b queued relay");
-  await vi.waitFor(async () =>
-    expect((await read(roomId)).at(-1)?.content).toBe("@b queued relay"),
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} first`);
+  await answer(
+    await started(a!.threadId),
+    0,
+    `${formatGroupMemberMentionLink("b", "b")} queued relay`,
   );
-  await post(roomId, "@a second");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toBe(
+      `${formatGroupMemberMentionLink("b", "b")} queued relay`,
+    ),
+  );
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} second`);
   const old = await started(a!.threadId);
   await post(roomId, "Pause the conversation");
-  await answer(old, 0, "@b stale reply");
-  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("@b stale reply"));
+  await answer(old, 0, `${formatGroupMemberMentionLink("b", "b")} stale reply`);
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toBe(
+      `${formatGroupMemberMentionLink("b", "b")} stale reply`,
+    ),
+  );
   await answer(busy, 1, "private output");
   await vi.waitFor(() => expect(fixture.host.runningThreadIds()).not.toContain(b!.threadId));
-  await post(roomId, "@b resume only now");
+  await post(roomId, `${formatGroupMemberMentionLink("b", b!.memberId)} resume only now`);
   await answer(await started(b!.threadId, busy), 1, "Resumed");
   const snapshot = await fixture.adapter.sessions[1]!.readSnapshot();
   if (!snapshot.ok) throw new Error(snapshot.error.message);
   expect(snapshot.value.turns).toHaveLength(2);
   expect(snapshot.value.turns[1]?.input[0]?.text).toContain("resume only now");
+});
+
+it("keeps an in-flight member's relay alive when the human delegates a parallel task to a different member", async () => {
+  const { create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, reviewer, worker],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "lead", displayName: "总控工程师" },
+    { kind: "harness", harnessId: "pi", handle: "reviewer", displayName: "代码审查员1" },
+    { kind: "harness", harnessId: "pi", handle: "worker", displayName: "Codex1" },
+  ]);
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("总控工程师", lead!.memberId)} 给其他人说你好`,
+  );
+  const leadTurn = await started(lead!.threadId);
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("代码审查员1", reviewer!.memberId)} 当前有几个群友`,
+  );
+  const reviewerTurn = await started(reviewer!.threadId);
+  await answer(
+    leadTurn,
+    0,
+    `大家好！${formatGroupMemberMentionLink("Codex1", worker!.handle)} 你好`,
+  );
+  const workerTurn = await started(worker!.threadId);
+  await answer(workerTurn, 2, "总控工程师，你好！");
+  await answer(reviewerTurn, 1, "当前有 3 位群友");
+  await vi.waitFor(async () => {
+    const contents = (await read(roomId)).map((message) => message.content);
+    expect(contents).toContain("总控工程师，你好！");
+    expect(contents).toContain("当前有 3 位群友");
+  });
 });
 
 it("rejects duplicate display names on rename and isolates private pendingInjectedText from group wakes", async () => {
@@ -392,7 +449,7 @@ it("rejects duplicate display names on rename and isolates private pendingInject
 
   await fixture.mappingStore.appendPendingInjectedText(a!.threadId, ["TOP SECRET 1:1 NOTE"]);
 
-  await post(roomId, "@Alice please respond");
+  await post(roomId, `${formatGroupMemberMentionLink("Alice", a!.memberId)} please respond`);
   const firstTurn = await started(a!.threadId);
   await answer(firstTurn, 0, "public group reply");
 

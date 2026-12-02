@@ -1,28 +1,29 @@
+import {
+  GROUP_MEMBER_MENTION_ALL_TARGET,
+  formatGroupMemberMentionLink,
+  stripGroupMentionLinks,
+} from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
 import { parseGroupMentions } from "../src/group-mention-parser.js";
 import { groupMember } from "./group-chat-fixture.js";
 
-it("matches bounded prose mentions, not Markdown code, emails, scoped paths, or repeated handles", () => {
+it("matches structured group-member:// carriers by memberId or handle and ignores code or plain @text", () => {
   const pi = groupMember("pi");
-  const reviewer = groupMember("reviewer");
+  const reviewer = groupMember("reviewer", { displayName: "代码审查员1" });
   const decoy = groupMember("decoy");
   const content = [
     "````ts",
     "```",
-    "@decoy",
+    formatGroupMemberMentionLink("decoy", decoy.memberId),
     "````",
     "~~~",
-    "@decoy",
+    formatGroupMemberMentionLink("decoy", decoy.handle),
     "~~~",
     "> ```ts",
-    "> @decoy",
+    `> ${formatGroupMemberMentionLink("decoy", decoy.handle)}`,
     "> ```",
-    "- ~~~",
-    "  @decoy",
-    "  ~~~",
-    "``const `x` = '@decoy'`` and `@decoy` and `line",
-    "@decoy`",
-    "Email foo@decoy.com or <@decoy.dev>; import @decoy/pkg. Talk to (@PI), @pi, and @reviewer.",
+    `Inline code \`${formatGroupMemberMentionLink("decoy", decoy.handle)}\` and plain @decoy @pi @代码审查员1 stay inert.`,
+    `Wake ${formatGroupMemberMentionLink("pi", pi.handle)} and ${formatGroupMemberMentionLink("代码审查员1", reviewer.memberId)}.`,
   ].join("\n");
   expect(
     parseGroupMentions({ content, senderType: "user", members: [pi, reviewer, decoy] }),
@@ -31,18 +32,23 @@ it("matches bounded prose mentions, not Markdown code, emails, scoped paths, or 
     mentionAll: false,
     addressed: true,
   });
+  expect(
+    stripGroupMentionLinks(formatGroupMemberMentionLink("代码审查员1", reviewer.memberId)),
+  ).toBe("@代码审查员1");
 });
 
-it("broadcasts only for humans and excludes self, muted, and removed members", () => {
+it("broadcasts group-member://all only for humans and excludes self, muted, and removed members", () => {
   const pi = groupMember("pi");
   const other = groupMember("other");
-  const members = [
-    pi,
-    other,
-    groupMember("muted", { status: "muted" }),
-    groupMember("removed", { status: "removed" }),
-  ];
-  const content = "@all @所有人 @pi @muted @removed";
+  const muted = groupMember("muted", { status: "muted" });
+  const removed = groupMember("removed", { status: "removed" });
+  const members = [pi, other, muted, removed];
+  const content = [
+    formatGroupMemberMentionLink("所有人", GROUP_MEMBER_MENTION_ALL_TARGET),
+    formatGroupMemberMentionLink("pi", pi.memberId),
+    formatGroupMemberMentionLink("muted", muted.memberId),
+    formatGroupMemberMentionLink("removed", removed.memberId),
+  ].join(" ");
   expect(parseGroupMentions({ content, senderType: "user", members })).toMatchObject({
     memberIds: [pi.memberId, other.memberId],
     mentionAll: true,
@@ -55,30 +61,12 @@ it("broadcasts only for humans and excludes self, muted, and removed members", (
   });
 });
 
-it("matches Unicode/Chinese @displayName and spaced names (longest-first) while still ignoring code", () => {
-  const lead = groupMember("role-b7a01358", { displayName: "指挥者" });
-  const ag1 = groupMember("antigravity", { displayName: "Antigravity" });
-  const ag2 = groupMember("antigravity-2", { displayName: "Antigravity 2" });
-  const content = "请`@指挥者`留在代码里，正文里让@指挥者帮我看下，再叫 @Antigravity 2 一起核对。";
-  expect(parseGroupMentions({ content, senderType: "user", members: [lead, ag1, ag2] })).toEqual({
-    memberIds: [lead.memberId, ag2.memberId],
-    mentionAll: false,
-    addressed: true,
-  });
-});
-
-it("does not split @All prefix of a full displayName into broadcast and prioritizes displayName over handle", () => {
+it("resolves spaced or Unicode display names cleanly without ambiguity via memberId/handle", () => {
   const allHands = groupMember("all-hands", { displayName: "All Hands" });
-  const aliceByName = groupMember("worker", { displayName: "Alice" });
-  const bobByHandle = groupMember("alice", { displayName: "Bob" });
-  expect(
-    parseGroupMentions({
-      content: "Hey @All Hands and @Alice please check",
-      senderType: "user",
-      members: [allHands, aliceByName, bobByHandle],
-    }),
-  ).toEqual({
-    memberIds: [allHands.memberId, aliceByName.memberId],
+  const ag2 = groupMember("antigravity-2", { displayName: "Antigravity 2" });
+  const content = `请 ${formatGroupMemberMentionLink("All Hands", allHands.handle)} 和 ${formatGroupMemberMentionLink("Antigravity 2", ag2.memberId)} 核对。`;
+  expect(parseGroupMentions({ content, senderType: "user", members: [allHands, ag2] })).toEqual({
+    memberIds: [allHands.memberId, ag2.memberId],
     mentionAll: false,
     addressed: true,
   });

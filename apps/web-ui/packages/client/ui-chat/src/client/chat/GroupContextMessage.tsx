@@ -1,8 +1,9 @@
 /** Display-only projection of a `<codexhost_group>` wake message inside a member's own Thread. */
 import { useState, type ReactNode } from "react";
-import type {
-  ParsedGroupContextEntry,
-  ParsedGroupContextMessage,
+import {
+  splitGroupMentionSegments,
+  type ParsedGroupContextEntry,
+  type ParsedGroupContextMessage,
 } from "@codexhost/shared-contracts";
 import {
   IconChevronDownOutlineRegular,
@@ -35,6 +36,20 @@ function GroupIcon(): ReactNode {
 function formatSender(entry: ParsedGroupContextEntry, t: ChatViewSlotProps["t"]): string {
   if (entry.senderType === "user" || entry.from === "user") return t("message.group.you");
   return entry.from.replace(/^@/u, "");
+}
+
+function renderGroupMentions(text: string): ReactNode {
+  const segments = splitGroupMentionSegments(text);
+  if (segments.length === 1 && segments[0]?.kind === "text") return text;
+  return segments.map((segment, index) =>
+    segment.kind === "mention" ? (
+      <span key={index} className={css.mentionChip} data-group-mention={segment.target}>
+        @{segment.label}
+      </span>
+    ) : (
+      <span key={index}>{segment.text}</span>
+    ),
+  );
 }
 
 export function GroupContextMessage({
@@ -77,7 +92,7 @@ export function GroupContextMessage({
               {earlierEntries.map((entry, idx) => (
                 <li key={entry.seq ?? idx} className={css.contextItem}>
                   <span className={css.contextSender}>{formatSender(entry, t)}</span>
-                  <span className={css.contextBody}>{entry.content}</span>
+                  <span className={css.contextBody}>{renderGroupMentions(entry.content)}</span>
                 </li>
               ))}
             </ul>
@@ -90,7 +105,7 @@ export function GroupContextMessage({
           {lastEntry.senderType !== "user" && lastEntry.from !== "user" && (
             <span className={css.triggerSender}>{formatSender(lastEntry, t)}：</span>
           )}
-          <span className={css.triggerText}>{lastEntry.content}</span>
+          <span className={css.triggerText}>{renderGroupMentions(lastEntry.content)}</span>
         </div>
       ) : null}
     </div>

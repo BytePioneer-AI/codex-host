@@ -1,4 +1,8 @@
-import type { GroupMember } from "@codexhost/shared-contracts";
+import {
+  GROUP_MEMBER_MENTION_ALL_TARGET,
+  splitGroupMentionSegments,
+  type GroupMember,
+} from "@codexhost/shared-contracts";
 
 function maskCode(content: string): string {
   let fence: { run: string; quotes: number } | undefined;
@@ -56,14 +60,6 @@ function maskCode(content: string): string {
     .join("\n\n");
 }
 
-function escapeRegex(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-}
-
-function isAsciiWordChar(char: string | undefined): boolean {
-  return char !== undefined && /[A-Za-z0-9_/-]/u.test(char);
-}
-
 export function parseGroupMentions(input: {
   content: string;
   senderType: "user" | "agent";
@@ -75,69 +71,27 @@ export function parseGroupMentions(input: {
 
   const nonRemoved = input.members.filter((member) => member.status !== "removed");
   const addressedIds = new Set<string>();
-
-  // Resolve @displayName (primary), @handle (fallback only when no displayName claims the same
-  // lowercase token), and human @all / @所有人 in a single longest-token-first pass so full
-  // display names like "@All Hands" never split into a broadcast "@All" prefix.
-  const tokenToMember = new Map<string, string>();
-  const tokenList: string[] = [];
-  const registerToken = (token: string, memberId?: string): void => {
-    const key = token.toLowerCase();
-    if (tokenToMember.has(key)) return;
-    if (memberId !== undefined) tokenToMember.set(key, memberId);
-    tokenList.push(token);
-  };
+  const byMemberId = new Map<string, string>();
+  const byHandle = new Map<string, string>();
 
   for (const member of nonRemoved) {
-    const trimmedName = member.displayName.trim();
-    if (trimmedName.length > 0 && trimmedName.toLowerCase() !== "all" && trimmedName !== "所有人") {
-      registerToken(trimmedName, member.memberId);
-    }
-  }
-  for (const member of nonRemoved) {
-    const handle = member.handle.trim();
-    if (handle.length > 0 && handle.toLowerCase() !== "all") {
-      registerToken(handle, member.memberId);
-    }
-  }
-  const broadcastTokens = new Set<string>();
-  if (input.senderType === "user") {
-    for (const token of ["all", "所有人"]) {
-      broadcastTokens.add(token);
-      tokenList.push(token);
+    byMemberId.set(member.memberId, member.memberId);
+    const handleKey = member.handle.trim().toLowerCase();
+    if (handleKey.length > 0 && handleKey !== GROUP_MEMBER_MENTION_ALL_TARGET) {
+      byHandle.set(handleKey, member.memberId);
     }
   }
 
-  tokenList.sort((a, b) => b.length - a.length);
-
-  if (tokenList.length > 0) {
-    const pattern = new RegExp(
-      `(?<![A-Za-z0-9_+./@-])@(${tokenList.map((token) => escapeRegex(token)).join("|")})`,
-      "giu",
-    );
-    for (const match of prose.matchAll(pattern)) {
-      const matched = match[1];
-      if (!matched) continue;
-      const endIndex = (match.index ?? 0) + match[0].length;
-      const lastChar = matched.at(-1);
-      const nextChar = prose[endIndex];
-      const nextNextChar = prose[endIndex + 1];
-      // Prevent partial ASCII identifier or domain/email suffix matches like @lead2 or @lead.com.
-      if (
-        isAsciiWordChar(lastChar) &&
-        (isAsciiWordChar(nextChar) ||
-          (nextChar === "." && /[\p{L}\p{N}]/u.test(nextNextChar ?? "")))
-      ) {
-        continue;
-      }
-      const key = matched.toLowerCase();
-      if (broadcastTokens.has(key)) {
-        mentionAll = true;
-        continue;
-      }
-      const id = tokenToMember.get(key);
-      if (id !== undefined) addressedIds.add(id);
+  for (const segment of splitGroupMentionSegments(prose)) {
+    if (segment.kind !== "mention") continue;
+    const target = segment.target.trim();
+    const lower = target.toLowerCase();
+    if (lower === GROUP_MEMBER_MENTION_ALL_TARGET) {
+      if (input.senderType === "user") mentionAll = true;
+      continue;
     }
+    const id = byMemberId.get(target) ?? byHandle.get(lower);
+    if (id !== undefined) addressedIds.add(id);
   }
 
   return {

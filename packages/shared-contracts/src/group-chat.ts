@@ -229,6 +229,81 @@ export type GroupsPostMessageResult = z.infer<typeof groupsPostMessageResultSche
 export type GroupsReadMessagesParams = z.infer<typeof groupsReadMessagesParamsSchema>;
 export type GroupsReadMessagesResult = z.infer<typeof groupsReadMessagesResultSchema>;
 
+export const GROUP_MEMBER_MENTION_SCHEME = "group-member://";
+export const GROUP_MEMBER_MENTION_ALL_TARGET = "all";
+
+const GROUP_MEMBER_MENTION_LINK_PATTERN =
+  /\[@([^\]\n]+)\]\(group-member:\/\/([A-Za-z0-9._:%-]+)\)/gu;
+
+function sanitizeGroupMentionLabel(label: string): string {
+  const cleaned = label
+    .trim()
+    .replace(/^@+/u, "")
+    .replace(/[[\]()\n\r]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return cleaned.length > 0 ? cleaned : "member";
+}
+
+function encodeGroupMentionTarget(target: string): string {
+  const trimmed = target.trim();
+  if (!trimmed) throw new Error("Group mention target must not be empty");
+  return encodeURIComponent(trimmed).replace(/%3A/giu, ":");
+}
+
+function decodeGroupMentionTarget(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw).trim();
+    return decoded.length > 0 ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Format an internal group mention carrier `[@displayName](group-member://<target>)`
+ * shared by the composer, Host mention parser, Agent roster, and message renderers.
+ */
+export function formatGroupMemberMentionLink(label: string, target: string): string {
+  return `[@${sanitizeGroupMentionLabel(label)}](${GROUP_MEMBER_MENTION_SCHEME}${encodeGroupMentionTarget(target)})`;
+}
+
+export type GroupMentionSegment =
+  | { readonly kind: "text"; readonly text: string }
+  | {
+      readonly kind: "mention";
+      readonly label: string;
+      readonly target: string;
+      readonly raw: string;
+    };
+
+/** Split plain text into prose runs and structured `group-member://` mentions. */
+export function splitGroupMentionSegments(text: string): GroupMentionSegment[] {
+  const segments: GroupMentionSegment[] = [];
+  let cursor = 0;
+  for (const match of text.matchAll(GROUP_MEMBER_MENTION_LINK_PATTERN)) {
+    const start = match.index ?? 0;
+    const raw = match[0];
+    const label = match[1]?.trim() ?? "";
+    const decoded = match[2] ? decodeGroupMentionTarget(match[2]) : null;
+    if (!label || decoded === null) continue;
+    if (start > cursor) segments.push({ kind: "text", text: text.slice(cursor, start) });
+    segments.push({ kind: "mention", label, target: decoded, raw });
+    cursor = start + raw.length;
+  }
+  if (cursor < text.length) segments.push({ kind: "text", text: text.slice(cursor) });
+  return segments;
+}
+
+/** Replace internal `group-member://` carriers with readable `@label` text for excerpts/previews. */
+export function stripGroupMentionLinks(text: string): string {
+  return text.replace(
+    GROUP_MEMBER_MENTION_LINK_PATTERN,
+    (full, label: string, rawTarget: string) =>
+      label.trim() && decodeGroupMentionTarget(rawTarget) !== null ? `@${label.trim()}` : full,
+  );
+}
+
 export interface ParsedGroupContextEntry {
   readonly seq?: number;
   readonly from: string;

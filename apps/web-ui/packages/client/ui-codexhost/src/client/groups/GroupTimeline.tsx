@@ -1,6 +1,14 @@
 /** Public Group Chat timeline: human bubbles, Morandi ambient Agent cards, system dividers, and live running strip. */
 import { useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
-import type { GroupMember, GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
+import clsx from "clsx";
+import {
+  GROUP_MEMBER_MENTION_ALL_TARGET,
+  splitGroupMentionSegments,
+  stripGroupMentionLinks,
+  type GroupMember,
+  type GroupMessage,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { MarkdownText, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
@@ -76,7 +84,9 @@ export function GroupTimeline({
         : target.senderType === "user"
           ? t("timeline.you")
           : (targetMember?.displayName ?? target.senderName ?? `#${String(replyToSeq)}`);
-    const excerpt = target ? target.content.replace(/\s+/gu, " ").slice(0, 72) : "";
+    const excerpt = target
+      ? stripGroupMentionLinks(target.content).replace(/\s+/gu, " ").slice(0, 72)
+      : "";
     return (
       <div className={css.replyQuote}>
         <span>{t("timeline.replyingTo", { seq: String(replyToSeq), sender })}</span>
@@ -121,11 +131,30 @@ export function GroupTimeline({
           const clock = formatMessageClock(msg.createdAt);
 
           if (msg.senderType === "user") {
+            const segments = splitGroupMentionSegments(msg.content);
             return (
               <div key={msg.messageId} className={css.userRow} data-group-msg-seq={msg.seq}>
                 <div className={css.userBubble}>
                   {renderReplyQuote(msg.replyToSeq)}
-                  <div>{msg.content}</div>
+                  <div>
+                    {segments.map((segment, index) =>
+                      segment.kind === "mention" ? (
+                        <span
+                          key={index}
+                          className={clsx(
+                            css.mentionChip,
+                            segment.target.toLowerCase() === GROUP_MEMBER_MENTION_ALL_TARGET &&
+                              css.mentionChipAll,
+                          )}
+                          data-group-mention={segment.target}
+                        >
+                          @{segment.label}
+                        </span>
+                      ) : (
+                        <span key={index}>{segment.text}</span>
+                      ),
+                    )}
+                  </div>
                 </div>
                 {clock && <div className={css.userMeta}>{clock}</div>}
               </div>

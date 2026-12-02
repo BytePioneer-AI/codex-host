@@ -245,6 +245,14 @@
   gap: 10px;
 }
 
+.moves {
+  display: inline-flex;
+}
+
+.moves .action {
+  width: 24px;
+}
+
 .actionWrap {
   display: inline-flex;
   flex: none;

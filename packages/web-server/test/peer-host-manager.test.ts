@@ -1559,6 +1559,24 @@ it("forwards queued steer on remote peers via codexhost/thread/queue/send-now an
   assert.equal(status.supportsDelivery, true);
   assert.equal(status.supportsQueuedSteer, true);
 
+  assert.deepEqual(
+    await deliverRemoteInput(
+      invoke,
+      identity,
+      "codexhost/reorderQueue",
+      { itemIds: ["q-2", "q-1"] },
+      readLegacyStatus,
+    ),
+    { accepted: true },
+  );
+  assert.deepEqual(rpcCalls, [
+    {
+      method: "thread/queue/reorder",
+      params: { threadId: "t-steer", queuedSubmissionIds: ["q-2", "q-1"] },
+    },
+  ]);
+  rpcCalls = [];
+
   // Active external thread steers queued message via codexhost/thread/queue/send-now.
   assert.deepEqual(
     await deliverRemoteInput(

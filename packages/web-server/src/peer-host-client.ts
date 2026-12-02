@@ -866,6 +866,7 @@ export class PeerHostClient {
           epoch,
           supportsDelivery: true,
           supportsQueuedSteer: true,
+          supportsQueueReorder: true,
           ...(s.thread.canAcceptDirectInput === false ? { readOnly: true } : {}),
         };
       }
@@ -927,6 +928,10 @@ export class PeerHostClient {
         const external = thread.modelProvider === "codexhost" && thread.cliVersion === "codexhost";
         if (thread.canAcceptDirectInput === false)
           return { accepted: false, code: "remote/send-rejected", message: "Thread is read-only" };
+        if (a.kind === "reorder") {
+          await rpc("thread/queue/reorder", { threadId, queuedSubmissionIds: a.itemIds });
+          return { accepted: true };
+        }
         if (a.kind === "sendNow") {
           try {
             const result = (await rpc("codexhost/thread/queue/send-now", {

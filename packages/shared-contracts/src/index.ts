@@ -513,6 +513,7 @@ export {
   type WebUiExtensionsState,
 } from "./web-ui-extensions.js";
 export {
+  queueReorderItemIdsSchema,
   remoteDeliveryReplySchema,
   remoteQueueSnapshotSchema,
   remoteSessionOperationSchema,

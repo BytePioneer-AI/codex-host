@@ -2842,7 +2842,10 @@ export class RemoteSessions {
       .then((raw) => {
         if (!isCurrent() || view.thread.canAcceptDirectInput === false) return;
         const queue = remoteQueueSnapshotSchema.parse(raw);
-        project("queueState", { previewOnly: true });
+        project("queueState", {
+          previewOnly: true,
+          ...(queue.available && queue.canReorder ? { canReorder: true } : {}),
+        });
         project("inbox", {
           "next-turn": (queue.available ? queue.items : []).map((item) => ({
             id: item.id,
@@ -3552,7 +3555,8 @@ export class RemoteSessions {
     }
     if (
       (method === "session/prompt" && request.mode !== undefined) ||
-      method === "session/updateQueue"
+      method === "session/updateQueue" ||
+      method === "codexhost/reorderQueue"
     ) {
       const identity = remoteSessionIdentity(id);
       if (!identity) throw new RpcError("remote/identity-invalid", "Remote identity required");

@@ -32,9 +32,14 @@ import css from "./QueueDock.module.css";
 
 const EMPTY_QUEUE = [] as const;
 const QUEUE_PREVIEW_CHARS = 200;
+const QUEUE_MOVES = [
+  { offset: -1, label: "queue.moveUp", Icon: IconChevronUpOutlineRegular },
+  { offset: 1, label: "queue.moveDown", Icon: IconChevronDownOutlineRegular },
+] as const;
 type QueueState = {
   readonly pausedReason?: "interrupted" | "outcome-unknown" | "failed" | null;
   readonly previewOnly?: boolean;
+  readonly canReorder?: boolean;
   readonly stale?: boolean;
   readonly editable?: Readonly<Record<string, string>>;
 };
@@ -43,6 +48,14 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {
     queueState: QueueState;
   }
+}
+
+/** Native Codex requires the complete order, including unchanged submissions. */
+function swapQueueItems(queue: Readonly<InboxState["next-turn"]>, from: number, to: number) {
+  const ids = queue.map((row) => row.id);
+  ids[from] = queue[to]!.id;
+  ids[to] = queue[from]!.id;
+  return ids;
 }
 
 function truncatePreview(text: string): string {
@@ -143,6 +156,7 @@ export interface QueueDockInjected {
   editQueue: (itemId: MessageId, target: QueueEditTarget) => Promise<void>;
   hasStructuredQueueEdit: () => boolean;
   updateQueue: (itemId: MessageId, action: QueueAction) => Promise<void>;
+  reorderQueue?: (itemIds: readonly MessageId[]) => Promise<void>;
   notify: (level: "info" | "error", text: string) => void;
   /** Resolve one durable queued image into a session-scoped browser URL. */
   loadImage: (attachment: ImageAttachmentRef) => Promise<string>;
@@ -257,6 +271,7 @@ export function QueueDock({
   useSession,
   useProjection,
   updateQueue,
+  reorderQueue,
   editQueue,
   hasStructuredQueueEdit,
   notify,
@@ -266,8 +281,8 @@ export function QueueDock({
   const inbox = useProjection("inbox") as unknown as InboxState | undefined;
   const queueState = useProjection("queueState") as unknown as QueueState | undefined;
   const pendingSubmissions = useSession((s) => s.pendingSubmissions);
+  const rows = inbox?.["next-turn"] ?? EMPTY_QUEUE;
   const queue = useMemo(() => {
-    const rows = inbox?.["next-turn"] ?? EMPTY_QUEUE;
     const inChat = new Set(
       pendingSubmissions
         .filter((item) => item.placement === "transcript")
@@ -279,7 +294,7 @@ export function QueueDock({
           ({ source }) =>
             source.kind !== "user" || !("rpcId" in source) || !inChat.has(source.rpcId),
         );
-  }, [inbox, pendingSubmissions]);
+  }, [rows, pendingSubmissions]);
   const pendingQueue = useMemo(() => {
     const admitted = new Set(
       queue.flatMap(({ source }) =>
@@ -297,6 +312,8 @@ export function QueueDock({
   );
   const queueMutable = canMutateQueue && queueState?.stale !== true;
   const previewOnly = queueState?.previewOnly === true;
+  const canReorder =
+    queueState?.canReorder === true && queue.length > 1 && queue.length === rows.length;
   const actionPending = useRef(false);
   const [busy, setBusy] = useState<MessageId | null>(null);
   const [collapsed, setCollapsed] = useState(true);
@@ -382,7 +399,7 @@ export function QueueDock({
         )}
         <ul id={listId} className={css.list} hidden={!listVisible}>
           {listVisible &&
-            queue.map((row) => {
+            queue.map((row, index) => {
               const attachments = queueAttachments(row.content);
               const display = queueDisplayOf(row.content);
               const rpcId =
@@ -444,6 +461,33 @@ export function QueueDock({
                   <QueueRowPreview display={display} t={t} />
                   {queueMutable && (
                     <div className={css.actions}>
+                      {canReorder && reorderQueue && (
+                        <span className={css.moves}>
+                          {QUEUE_MOVES.map(({ offset, label, Icon }) => {
+                            const to = index + offset;
+                            const text = t(label);
+                            return (
+                              <Tooltip key={offset} portal label={text} side="bottom" delayMs={500}>
+                                <button
+                                  type="button"
+                                  className={css.action}
+                                  aria-label={text}
+                                  disabled={busy !== null || !queue[to]}
+                                  onClick={() => {
+                                    void applyAction(
+                                      row.id,
+                                      () => reorderQueue(swapQueueItems(queue, index, to)),
+                                      t("queue.reorderFailed"),
+                                    );
+                                  }}
+                                >
+                                  <Icon size={14} />
+                                </button>
+                              </Tooltip>
+                            );
+                          })}
+                        </span>
+                      )}
                       {!previewOnly && (
                         <Tooltip
                           portal
@@ -615,8 +659,12 @@ export const queueDockEntry = {
               throw new Error("queue dock: conversation service unavailable");
             const loadImage = (attachment: ImageAttachmentRef) =>
               ctx.uiConversation.imageUrl(sessionId, attachment);
+            const reorder = ctx.get("queueMessageEditing")?.reorder;
             return {
               updateQueue: (itemId, action) => conversation.updateQueue(itemId, action),
+              ...(reorder && {
+                reorderQueue: (ids: readonly MessageId[]) => reorder(sessionId, ids),
+              }),
               hasStructuredQueueEdit: () => {
                 const controller = ctx.get("conversation") as ConversationController | undefined;
                 return (

@@ -658,4 +658,73 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
       watches.close();
     }
   });
+
+  it("does not leave or deliver a mailbox message after restart when polling overlaps a failed initial save", async () => {
+    const diagnose = vi.fn();
+    const store = memoryStore();
+    const fake = runtime({
+      child: { status: "running" },
+      parent: { status: "completed" },
+      other: { status: "running" },
+      observer: { status: "completed" },
+    });
+    const watches = new DelegationWatchService(fake, {
+      pollIntervalMs: POLL_MS,
+      restoreGraceMs: GRACE_MS,
+      store,
+      diagnose,
+    });
+    let restarted: DelegationWatchService | undefined;
+    try {
+      // Keep polling active while the mailbox message's initial save is in flight.
+      await watches.watch({ threadId: "other", notifyThreadId: "observer", timeoutMs: 60_000 });
+
+      const originalSave = store.save.bind(store);
+      const initialSaveStarted = Promise.withResolvers<void>();
+      const initialSave = Promise.withResolvers<void>();
+      let interceptedInitial = false;
+      vi.spyOn(store, "save").mockImplementation(async (record) => {
+        if (!interceptedInitial && record.message === "do not duplicate") {
+          interceptedInitial = true;
+          initialSaveStarted.resolve();
+          return initialSave.promise;
+        }
+        return originalSave(record);
+      });
+
+      fake.send.mockRejectedValueOnce(new DelegationControlError("THREAD_BUSY", "busy"));
+      const mailPromise = watches.mail({
+        threadId: "child",
+        message: "do not duplicate",
+        from: "parent",
+      });
+      await initialSaveStarted.promise;
+
+      // Trigger a polling tick before the initial save settles.
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+
+      initialSave.reject(new Error("disk full"));
+      await expect(mailPromise).rejects.toMatchObject({
+        code: "INTERNAL_ERROR",
+        message: expect.stringContaining("disk full"),
+      });
+
+      // Let any queued store writes finish, then restart with the same store.
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect([...store.records.values()].filter((record) => record.message !== undefined)).toEqual(
+        [],
+      );
+
+      watches.close();
+      restarted = service(fake, store);
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent).toEqual([]);
+      expect([...store.records.values()].filter((record) => record.message !== undefined)).toEqual(
+        [],
+      );
+    } finally {
+      watches.close();
+      restarted?.close();
+    }
+  });
 });

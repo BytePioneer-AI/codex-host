@@ -769,8 +769,7 @@ export class DelegationWatchService {
     try {
       await this.#persist(watch, true);
     } catch (error) {
-      const index = this.#watches.indexOf(watch);
-      if (index >= 0) this.#watches.splice(index, 1);
+      this.#remove(watch);
       throw new DelegationControlError("INTERNAL_ERROR", `${failure}: ${errorMessage(error)}`);
     }
     this.#schedule();

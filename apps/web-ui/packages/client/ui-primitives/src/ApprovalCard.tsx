@@ -198,6 +198,13 @@ export function ApprovalCard({
   const [denyMenuOpen, setDenyMenuOpen] = useState(false);
   const composing = useRef(false);
   const compositionEnded = useRef(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (el === null || el.contains(document.activeElement)) return;
+    el.focus({ preventScroll: true });
+  }, []);
 
   const parsedDiff = useMemo(() => parseUnifiedDiffRows(files ?? []), [files]);
   const { primaryDeny, secondaryDenies, primaryAllow, secondaryAllows } = useMemo(
@@ -476,6 +483,8 @@ export function ApprovalCard({
 
   return (
     <div
+      ref={rootRef}
+      tabIndex={-1}
       className={css.root}
       data-approval-key={cardKey}
       aria-busy={busy}

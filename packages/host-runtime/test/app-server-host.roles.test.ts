@@ -506,3 +506,39 @@ it("resolves ~fast/~ultrafast Role models and drops Role model/thinking when ove
   expect(nativeModelRef).toMatchObject({ model: { id: "gpt-5.4", serviceTier: "priority" } });
   expect(nativeModelRef).not.toHaveProperty("config");
 });
+
+it("seeds default Roles with the preferred lastHarness when available, falling back to the first ready adapter", async () => {
+  const preferredFixture = createFixture();
+  try {
+    await preferredFixture.ready;
+    await preferredFixture.host.handleClientRequest(HARNESS_PREFERENCES_PATCH_METHOD, {
+      scope: "external",
+      operations: [{ kind: "newThread", lastHarness: "codex" }],
+    });
+    expect(await preferredFixture.host.handleClientRequest(ROLES_LIST_METHOD, {})).toMatchObject({
+      result: {
+        roles: expect.arrayContaining([
+          expect.objectContaining({ slug: "lead", harnessId: "codex" }),
+        ]),
+      },
+    });
+  } finally {
+    await stopFixture(preferredFixture);
+  }
+
+  const fallbackFixture = createFixture();
+  try {
+    await fallbackFixture.ready;
+    await fallbackFixture.host.handleClientRequest(HARNESS_PREFERENCES_PATCH_METHOD, {
+      scope: "external",
+      operations: [{ kind: "newThread", lastHarness: "antigravity" }],
+    });
+    expect(await fallbackFixture.host.handleClientRequest(ROLES_LIST_METHOD, {})).toMatchObject({
+      result: {
+        roles: expect.arrayContaining([expect.objectContaining({ slug: "lead", harnessId: "pi" })]),
+      },
+    });
+  } finally {
+    await stopFixture(fallbackFixture);
+  }
+});

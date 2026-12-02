@@ -1428,6 +1428,16 @@ export class AppServerHost {
       diagnose: (message) => this.#diagnose(message),
       installedHarness: async () => {
         await this.#waitForPlugins();
+        const preferred = (await this.#preferences.get("external").catch(() => null))?.values
+          .newThread?.lastHarness;
+        if (preferred === "codex") return "codex";
+        if (preferred) {
+          const preferredInspection = await this.#externalAdapters
+            .get(preferred)
+            ?.inspect({ purpose: "availability" })
+            .catch(() => null);
+          if (preferredInspection?.status === "ready") return preferred;
+        }
         const adapters = [...this.#externalAdapters.values()];
         const inspections = await Promise.all(
           adapters.map((adapter) => adapter.inspect({ purpose: "availability" }).catch(() => null)),

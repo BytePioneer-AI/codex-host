@@ -64,6 +64,30 @@ export class InvertedClickGuard {
   }
 
   /**
+   * The fallback timer fired: atomically consume the pending orphan state and
+   * report whether the fallback may activate. Consuming unconditionally —
+   * even when the late pointerdown was never observed — is what keeps a
+   * stale orphanUpId from making a later normal pointerdown be misread as
+   * the late down of this press.
+   */
+  takeFallback(): boolean {
+    const allowed = !this.activated && this.lateDownSeen;
+    this.lateDownSeen = false;
+    this.pendingDownId = undefined;
+    this.orphanUpId = undefined;
+    return allowed;
+  }
+
+  /**
+   * A press released outside the row (its pointerup lands elsewhere) or the
+   * pointer left the row: drop the pending pairing so the next inverted
+   * press is not swallowed. An in-flight orphan-up fallback is unaffected.
+   */
+  abandonPress(): void {
+    this.pendingDownId = undefined;
+  }
+
+  /**
    * The fallback timer fired: consume the inverted press so its state cannot
    * leak into the next press — a stale `lateDownSeen` would let a later
    * orphan-up-without-late-down still activate, and pending pairings would

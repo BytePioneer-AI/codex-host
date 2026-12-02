@@ -44,6 +44,19 @@ import {
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { SessionRowContent } from "./SessionRowContent.tsx";
 import { InvertedClickGuard } from "./inverted-click.ts";
+import { sessionStatuses, SessionStatusDots } from "./session-status.tsx";
+import css from "./Rows.module.css";
+import { HostBadge } from "./HostBadge.tsx";
+import { isRemoteFallbackWorkspace } from "./host-scope-filter.ts";
+import { useThreadTreeView } from "./ThreadTreeView.tsx";
+import { ThreadTreeSummary, useThreadChildGroup } from "./ThreadTreeControls.tsx";
+import { ThreadTreeRing } from "./ThreadTreeRing.tsx";
+import {
+  threadActivityPriority,
+  threadActivitySegments,
+  threadTreeSummary,
+} from "./thread-tree-presentation.ts";
+import { isSectionRowMoving } from "./section-dnd.ts";
 
 /**
  * Whether a pointer event landed on an interactive in-row control (collapse
@@ -62,19 +75,6 @@ const rowInteractiveTarget = (target: EventTarget, row: Element | null): boolean
     el.closest("button, a, input, textarea, select, [role='menuitem'], [data-row-actions]") !== null
   );
 };
-import { sessionStatuses, SessionStatusDots } from "./session-status.tsx";
-import css from "./Rows.module.css";
-import { HostBadge } from "./HostBadge.tsx";
-import { isRemoteFallbackWorkspace } from "./host-scope-filter.ts";
-import { useThreadTreeView } from "./ThreadTreeView.tsx";
-import { ThreadTreeSummary, useThreadChildGroup } from "./ThreadTreeControls.tsx";
-import { ThreadTreeRing } from "./ThreadTreeRing.tsx";
-import {
-  threadActivityPriority,
-  threadActivitySegments,
-  threadTreeSummary,
-} from "./thread-tree-presentation.ts";
-import { isSectionRowMoving } from "./section-dnd.ts";
 
 const EMPTY_MOVING_SECTION_SESSIONS: ReadonlySet<SessionId> = new Set();
 
@@ -792,8 +792,16 @@ export function SessionNodeItem({
       aria-description={row.archived ? t("toast.archivedNotOpenable") : undefined}
       onPointerDown={(e) => {
         dragged.current = false;
+        if (!e.isPrimary || e.button !== 0) return;
         if (rowInteractiveTarget(e.target, rowRef.current)) return;
         clickGuard.current.down(e.pointerId);
+      }}
+      onPointerLeave={() => {
+        // A press released outside the row (its pointerup lands elsewhere)
+        // would otherwise leave `pendingDownId` set and swallow the next
+        // inverted click on this row. Drop the pending pairing when the
+        // pointer leaves; an in-flight orphan-up fallback is unaffected.
+        clickGuard.current.abandonPress();
       }}
       onPointerUp={(e) => {
         // The macOS desktop shell can deliver pointerup before pointerdown
@@ -810,8 +818,10 @@ export function SessionNodeItem({
         if (!clickGuard.current.orphanUp(e.pointerId)) return;
         window.clearTimeout(fallbackTimer.current);
         fallbackTimer.current = window.setTimeout(() => {
-          if (!clickGuard.current.needsFallback()) return;
-          clickGuard.current.consumeFallback();
+          // Consume the pending orphan state unconditionally, even when the
+          // fallback is not allowed: a stale orphanUpId would make a later
+          // normal pointerdown be misread as the late down of an old press.
+          if (!clickGuard.current.takeFallback()) return;
           activateRow();
         }, 32);
       }}
@@ -832,6 +842,9 @@ export function SessionNodeItem({
           ? undefined
           : (e) => {
               dragged.current = true;
+              // A drag abandons the press: drop every pending pairing so the
+              // state machine cannot swallow the next inverted click.
+              clickGuard.current.cancel();
               e.dataTransfer.effectAllowed =
                 reference === undefined ? "move" : reorderable ? "copyMove" : "copy";
               e.dataTransfer.setData(

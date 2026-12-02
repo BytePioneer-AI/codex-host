@@ -77,3 +77,34 @@ it("stops a pending fallback once the real click arrives", () => {
   guard.clicked();
   assert.equal(guard.needsFallback(), false);
 });
+
+it("takeFallback consumes the orphan state even when the fallback is not allowed", () => {
+  const guard = new InvertedClickGuard();
+  // An orphan up whose late down never arrives: the timer must clear the
+  // orphan state anyway, or a later normal down is misread as the late down.
+  assert.equal(guard.orphanUp(1), true);
+  assert.equal(guard.takeFallback(), false);
+  guard.down(1);
+  // A fresh press pairs normally; no stale orphan state remains.
+  assert.equal(guard.orphanUp(1), false);
+  assert.equal(guard.takeFallback(), false);
+});
+
+it("takeFallback activates exactly once for a confirmed inverted press", () => {
+  const guard = new InvertedClickGuard();
+  assert.equal(guard.orphanUp(1), true);
+  guard.down(1);
+  assert.equal(guard.takeFallback(), true);
+  // Consumed: firing the timer again must not activate twice.
+  assert.equal(guard.takeFallback(), false);
+});
+
+it("abandonPress drops the pending down without touching an orphan fallback", () => {
+  const guard = new InvertedClickGuard();
+  guard.down(1); // released outside the row
+  guard.abandonPress();
+  // The orphan-up fallback is unaffected: no stale pendingDownId remains.
+  assert.equal(guard.orphanUp(1), true);
+  guard.down(1);
+  assert.equal(guard.needsFallback(), true);
+});

@@ -17,6 +17,7 @@ import { startWithDelegationWorktree } from "./delegation-worktree.js";
 import { assertDelegationTextCommand, textDelegationOutput } from "./delegation-cli-text.js";
 import { resolveRuntimeConnection, usesExternalClient } from "./delegation-runtime-connection.js";
 import { runClientCommand } from "./external-client-cli.js";
+import { runGroupCli } from "./group-cli.js";
 import { originClientName } from "./external-client-origin.js";
 import { isRemoteHostId, isRemotePeerHostId } from "./remote-peer-delegation.js";
 
@@ -240,6 +241,24 @@ export async function runDelegationCli(input: {
     const help = delegationCliHelp(input.arguments);
     if (help !== undefined) {
       output.write(help);
+      return 0;
+    }
+    if (group === "group") {
+      output.write(
+        await runGroupCli({
+          command,
+          arguments: rest,
+          stdin: input.stdin,
+          callerThreadId: callerThreadId(environment),
+          request: (path, body) =>
+            requestRuntime({
+              environment,
+              path,
+              body,
+              ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+            }),
+        }),
+      );
       return 0;
     }
     const parsed = parseDelegationArguments(group === "events" ? input.arguments.slice(1) : rest);

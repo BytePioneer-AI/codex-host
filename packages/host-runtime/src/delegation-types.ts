@@ -406,6 +406,7 @@ export interface DelegationWatchApi {
 }
 
 export interface DelegationControlApi {
+  groups?: import("./group-cli.js").GroupCliApi | undefined;
   listHosts?(): Promise<PeerDelegationHostsResult>;
   listHarnesses(input?: HarnessListInput): Promise<HarnessListResult>;
   inspect(input: HarnessInspectInput): Promise<HarnessInspectResult>;

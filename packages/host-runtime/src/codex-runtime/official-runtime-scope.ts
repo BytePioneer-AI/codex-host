@@ -246,12 +246,16 @@ export class OfficialRuntimeClient {
       },
     };
   }
-  request(method: string, params: JsonObject): Promise<JsonObject> {
+  knowsThread(threadId: string): boolean {
+    return this.#session.knowsThread(threadId);
+  }
+  request(method: string, params: JsonObject, beforeSend?: () => void): Promise<JsonObject> {
     if (this.#refreshBeforeRequests) {
       const refreshing = this.#scope.refreshBeforeRequest();
-      if (refreshing) return refreshing.then(() => this.#session.request(method, params));
+      if (refreshing)
+        return refreshing.then(() => this.#session.request(method, params, beforeSend));
     }
-    return this.#session.request(method, params);
+    return this.#session.request(method, params, beforeSend);
   }
   send(value: JsonObject): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));

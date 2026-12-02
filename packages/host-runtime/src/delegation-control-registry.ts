@@ -445,6 +445,13 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     return this.#callRemotePeerVerified<T>(hostId, operation, input, callOptions);
   }
 
+  get groups() {
+    return (
+      this.#harnessCatalog?.groups ??
+      [...this.#registrations].find((registration) => registration.groups)?.groups
+    );
+  }
+
   get size(): number {
     return this.#registrations.size;
   }

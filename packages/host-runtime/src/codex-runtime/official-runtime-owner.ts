@@ -28,7 +28,8 @@ export interface OwnedOfficialBackend {
 export interface OfficialClientSession {
   configure(params: JsonObject): void;
   initialize(params: JsonObject): Promise<JsonObject>;
-  request(method: string, params: JsonObject): Promise<JsonObject>;
+  request(method: string, params: JsonObject, beforeSend?: () => void): Promise<JsonObject>;
+  knowsThread(threadId: string): boolean;
   send(value: JsonObject): Promise<void>;
   close(): void;
 }
@@ -97,6 +98,7 @@ export class OfficialRuntimeOwner {
   readonly #factory: () => OwnedOfficialBackend;
   readonly #diagnosticOutput: Writable;
   readonly #clients = new Set<Client>();
+  readonly #turnCompletedListeners = new Set<(threadId: string, turn: JsonObject) => void>();
   /** Observed active official Turns per Thread, keyed by Turn ID -> live observer clients. */
   readonly #activeTurns = new Map<string, Map<string | null, Set<Client>>>();
   readonly #executionHosts = new WeakMap<Set<Client>, string>();
@@ -120,6 +122,17 @@ export class OfficialRuntimeOwner {
   }
   get generation(): number {
     return this.#generation;
+  }
+
+  onTurnCompleted(listener: (threadId: string, turn: JsonObject) => void): () => void {
+    this.#turnCompletedListeners.add(listener);
+    return () => this.#turnCompletedListeners.delete(listener);
+  }
+
+  hasPendingTurnStart(threadId: string): boolean {
+    return [...this.#clients].some((client) =>
+      [...client.pendingTurnStarts].some((pending) => pending.threadId === threadId),
+    );
   }
 
   get activeThreadIds(): readonly string[] {
@@ -328,7 +341,9 @@ export class OfficialRuntimeOwner {
     return {
       configure: (params) => this.#configure(client, params),
       initialize: (params) => this.#initialize(client, params),
-      request: (method, params) => this.#request(client, method, structuredClone(params)),
+      request: (method, params, beforeSend) =>
+        this.#request(client, method, structuredClone(params), beforeSend),
+      knowsThread: (threadId) => client.threads.has(threadId),
       send: (value) => this.#send(client, structuredClone(value)),
       close: () => {
         this.#clients.delete(client);
@@ -434,7 +449,12 @@ export class OfficialRuntimeOwner {
     }
   }
 
-  async #request(client: Client, method: string, params: JsonObject): Promise<JsonObject> {
+  async #request(
+    client: Client,
+    method: string,
+    params: JsonObject,
+    beforeSend?: () => void,
+  ): Promise<JsonObject> {
     this.#checkMethod(method);
     const finish = this.gate.admit();
     const turnStart =
@@ -451,6 +471,7 @@ export class OfficialRuntimeOwner {
         typeof params.threadId === "string"
           ? (this.#threadStartOrdinal.get(params.threadId) ?? 0)
           : undefined;
+      beforeSend?.();
       if (turnStart) client.pendingTurnStarts.add(turnStart);
       response = await runtime.request(method, forwarded);
       if (
@@ -576,7 +597,7 @@ export class OfficialRuntimeOwner {
       if (value.method === "turn/completed") {
         const turn = object(value.params.turn) ? value.params.turn : null;
         const turnId = turn && typeof turn.id === "string" ? turn.id : null;
-        if (turnId) {
+        if (turnId && turn) {
           this.#rememberCompletedTurn(value.params.threadId, turnId);
           for (const attached of this.#clients) {
             for (const pending of attached.pendingTurnStarts) {
@@ -588,6 +609,8 @@ export class OfficialRuntimeOwner {
             active.delete(turnId);
             if (active.size === 0) this.#activeTurns.delete(value.params.threadId);
           }
+          for (const listener of this.#turnCompletedListeners)
+            listener(value.params.threadId, turn);
         } else {
           this.#activeTurns.delete(value.params.threadId);
         }

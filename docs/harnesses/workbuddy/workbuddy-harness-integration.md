@@ -55,7 +55,7 @@ ELECTRON_RUN_AS_NODE=1 "/Applications/WorkBuddy AI.app/Contents/MacOS/Electron" 
   --acp
 ```
 
-这是 macOS 应用内置入口的运行时与脚本配对；Linux 使用同一路径规则，以 `/opt/WorkBuddy/workbuddy` 作为 Electron 运行时。插件在加载内置脚本前通过 Electron 的 `--eval` 执行下述凭据引导，保持原生 CLI 的 `process.argv` 与参数。显式原生 CLI 覆盖直接追加公开的 `--acp` 参数，不注入应用内置引导；显式 Desktop 入口沿用内置启动路径。每个可写 Host Session 拥有一个 stdio ACP 子进程。普通 Prompt 不进入 Shell 参数，Host 只通过 ACP 请求发送内容。
+这是 macOS 应用内置入口的运行时与脚本配对；Linux 按发行使用 `/opt/WorkBuddy AI/workbuddyai`（国际版）或 `/opt/WorkBuddy/workbuddy`（国内版）作为 Electron 运行时。插件在加载内置脚本前通过 Electron 的 `--eval` 执行下述凭据引导，保持原生 CLI 的 `process.argv` 与参数。显式原生 CLI 覆盖直接追加公开的 `--acp` 参数，不注入应用内置引导；显式 Desktop 入口沿用内置启动路径。每个可写 Host Session 拥有一个 stdio ACP 子进程。普通 Prompt 不进入 Shell 参数，Host 只通过 ACP 请求发送内容。
 
 ### 仅包含精简 CLI 的发行
 
@@ -88,7 +88,7 @@ ELECTRON_RUN_AS_NODE=1 \
 "/Applications/WorkBuddy AI.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy"
 ```
 
-仅包含精简 CLI 的发行不提供该 TUI 入口，应通过 WorkBuddy 应用自身的官方登录流程完成认证。包含 TUI 的发行进入后输入 `/login`，完成浏览器认证再重试 Harness。国内版把上例的两处根换成 `$HOME/.workbuddy`（或 `WORKBUDDYCN_CONFIG_DIR` 指定的根），并改用 `/Applications/WorkBuddy.app` 的同名入口；Linux 把应用路径替换为 `/opt/WorkBuddy/workbuddy` 与 `/opt/WorkBuddy/resources/app.asar.unpacked/cli/bin/codebuddy`，国内版配置根使用 `$HOME/.workbuddy`，国际版使用 `$HOME/.workbuddy-ai`；不要在另一发行的根上登录。这里使用的仍是 App 内置 CLI，不表示需要另装一个 CLI。不要使用 Desktop owner runtime 的凭据，也不要发明 `codebuddy auth login` 命令。
+仅包含精简 CLI 的发行不提供该 TUI 入口，应通过 WorkBuddy 应用自身的官方登录流程完成认证。包含 TUI 的发行进入后输入 `/login`，完成浏览器认证再重试 Harness。国内版把上例的两处根换成 `$HOME/.workbuddy`（或 `WORKBUDDYCN_CONFIG_DIR` 指定的根），并改用 `/Applications/WorkBuddy.app` 的同名入口；Linux 国际版把应用路径替换为 `/opt/WorkBuddy AI/workbuddyai` 与 `/opt/WorkBuddy AI/resources/app.asar.unpacked/cli/bin/codebuddy`，配置根使用 `$HOME/.workbuddy-ai`，国内版替换为 `/opt/WorkBuddy/workbuddy` 与 `/opt/WorkBuddy/resources/app.asar.unpacked/cli/bin/codebuddy`，配置根使用 `$HOME/.workbuddy`；不要在另一发行的根上登录。这里使用的仍是 App 内置 CLI，不表示需要另装一个 CLI。不要使用 Desktop owner runtime 的凭据，也不要发明 `codebuddy auth login` 命令。
 
 若 `session/new` 成功而首个 Turn 返回 `refusal`，应检查 ACP 终态 `_meta["codebuddy.ai/errorMessage"]`。共享 CodeBuddy Session 会提取其中的 `data.details` 或 `message`，经诊断脱敏后显示；`data.category="auth"` 映射为 `authenticationRequired`，而不是仅显示 `FAILED_MODEL_REQUEST`。JSON-RPC `-32000` 本身不区分认证与其他原生拒绝。缺少可读诊断时保留原有的 stop reason / outcome 提示。
 

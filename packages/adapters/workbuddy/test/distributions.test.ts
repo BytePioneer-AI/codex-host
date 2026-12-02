@@ -456,7 +456,7 @@ describe("WorkBuddy release product configuration", () => {
 
   it("resolves a relative ACC_PRODUCT_CONFIG_PATH before validation and child launch", () => {
     const relative = "relative-product.json";
-    const absolute = path.resolve(relative);
+    const absolute = path.posix.resolve(relative);
     const own = JSON.stringify({ dataFolderName: ".workbuddy-ai" });
     const invocation = workBuddyInvocation(
       { HOME: "/Users/test", ACC_PRODUCT_CONFIG_PATH: relative },

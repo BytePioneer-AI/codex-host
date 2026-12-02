@@ -6,30 +6,56 @@
  * input context reorders mouse events). The browser then never synthesizes a
  * `click`, so a single sidebar click looks ignored. The guard flags an
  * "orphan" pointerup — one that arrives while no pointerdown is outstanding —
- * so the row can activate through a short fallback instead of relying on
- * `click` alone.
+ * and only blesses the fallback once the same pointer's late pointerdown
+ * shows up, which is the actual inverted-order signature. An orphaned up
+ * without its late down (a drag released over the row, a stray secondary
+ * button) never activates the row.
  */
 export class InvertedClickGuard {
-  private expectingUp = false;
+  /** Pointer id of a pointerdown still awaiting its pointerup. */
+  private pendingDownId: number | undefined = undefined;
+  /** Pointer id of an orphaned pointerup still awaiting its late pointerdown. */
+  private orphanUpId: number | undefined = undefined;
+  /** The late pointerdown of an inverted press has been observed. */
+  private lateDownSeen = false;
   private activated = false;
 
-  /** A pointerdown arrived: the matching pointerup should now be expected. */
-  down(): void {
-    this.expectingUp = true;
+  /**
+   * A pointerdown arrived. Completes an inverted press when it matches a
+   * pending orphan pointerup, otherwise records the press as pending.
+   */
+  down(pointerId: number): void {
     this.activated = false;
+    if (this.orphanUpId === pointerId) {
+      this.orphanUpId = undefined;
+      this.lateDownSeen = true;
+      return;
+    }
+    this.pendingDownId = pointerId;
   }
 
   /**
-   * A pointerup arrived. Returns true when it is orphaned (no pointerdown
-   * preceded it), i.e. the press came through in inverted order and no
-   * `click` will follow.
+   * A pointerup arrived. Returns true only when it is orphaned (no matching
+   * pointerdown preceded it), i.e. the press came through in inverted order.
    */
-  orphanUp(): boolean {
-    if (this.expectingUp) {
-      this.expectingUp = false;
+  orphanUp(pointerId: number): boolean {
+    if (this.pendingDownId === pointerId) {
+      this.pendingDownId = undefined;
       return false;
     }
+    this.pendingDownId = undefined;
+    this.orphanUpId = pointerId;
+    this.lateDownSeen = false;
     return true;
+  }
+
+  /**
+   * Whether the pending fallback may still activate the row: the orphan up
+   * must have been followed by the same pointer's late pointerdown, and no
+   * real click may have landed in the meantime.
+   */
+  needsFallback(): boolean {
+    return !this.activated && this.lateDownSeen;
   }
 
   /** The row's real `click` fired: the fallback must stay inactive. */
@@ -37,8 +63,25 @@ export class InvertedClickGuard {
     this.activated = true;
   }
 
-  /** Whether the pending fallback may still activate the row. */
-  needsFallback(): boolean {
-    return !this.activated;
+  /**
+   * The fallback timer fired: consume the inverted press so its state cannot
+   * leak into the next press — a stale `lateDownSeen` would let a later
+   * orphan-up-without-late-down still activate, and pending pairings would
+   * keep subsequent inverted presses stuck.
+   */
+  consumeFallback(): void {
+    this.lateDownSeen = false;
+    this.pendingDownId = undefined;
+    this.orphanUpId = undefined;
+  }
+
+  /**
+   * The press was aborted (drag start, touch scrolling, `pointercancel`,
+   * unmount): drop every pending pairing so the state machine never wedges.
+   */
+  cancel(): void {
+    this.pendingDownId = undefined;
+    this.orphanUpId = undefined;
+    this.lateDownSeen = false;
   }
 }

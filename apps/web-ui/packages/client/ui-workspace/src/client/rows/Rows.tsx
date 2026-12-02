@@ -44,6 +44,24 @@ import {
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { SessionRowContent } from "./SessionRowContent.tsx";
 import { InvertedClickGuard } from "./inverted-click.ts";
+
+/**
+ * Whether a pointer event landed on an interactive in-row control (collapse
+ * tree button, `...` menu trigger, quick actions) or on portal-rendered
+ * content such as the context menu. Those controls own their clicks, and
+ * their onClick stopPropagation keeps the row's onClick from cancelling the
+ * inverted-click fallback — so a stray pointerup there must not schedule one.
+ * Portal content is not a DOM descendant of the row, so the containment
+ * check excludes it too.
+ */
+const rowInteractiveTarget = (target: EventTarget, row: Element | null): boolean => {
+  const el = target instanceof Element ? target : null;
+  if (el === null) return true;
+  if (row === null || !row.contains(el)) return true;
+  return (
+    el.closest("button, a, input, textarea, select, [role='menuitem'], [data-row-actions]") !== null
+  );
+};
 import { sessionStatuses, SessionStatusDots } from "./session-status.tsx";
 import css from "./Rows.module.css";
 import { HostBadge } from "./HostBadge.tsx";
@@ -772,21 +790,36 @@ export function SessionNodeItem({
         }
       }}
       aria-description={row.archived ? t("toast.archivedNotOpenable") : undefined}
-      onPointerDown={() => {
+      onPointerDown={(e) => {
         dragged.current = false;
-        clickGuard.current.down();
+        if (rowInteractiveTarget(e.target, rowRef.current)) return;
+        clickGuard.current.down(e.pointerId);
       }}
-      onPointerUp={() => {
+      onPointerUp={(e) => {
         // The macOS desktop shell can deliver pointerup before pointerdown
         // (WebKit bug 219670), which suppresses the synthetic click and makes
-        // a single press look ignored. An orphaned pointerup schedules a short
-        // fallback so the row still activates; a real click cancels it.
-        if (!clickGuard.current.orphanUp()) return;
+        // a single press look ignored. An orphaned pointerup schedules a
+        // short fallback so the row still activates once the same pointer's
+        // late pointerdown confirms the inverted order; a real click cancels
+        // it. Only primary-button releases count, and releases on in-row
+        // controls are skipped: those have their own onClick handling, whose
+        // stopPropagation would block the row's onClick from cancelling the
+        // fallback timer.
+        if (!e.isPrimary || e.button !== 0) return;
+        if (rowInteractiveTarget(e.target, rowRef.current)) return;
+        if (!clickGuard.current.orphanUp(e.pointerId)) return;
         window.clearTimeout(fallbackTimer.current);
         fallbackTimer.current = window.setTimeout(() => {
           if (!clickGuard.current.needsFallback()) return;
+          clickGuard.current.consumeFallback();
           activateRow();
         }, 32);
+      }}
+      onPointerCancel={() => {
+        // Drags and touch scrolling dispatch pointercancel: drop any pending
+        // pairing so the state machine cannot wedge.
+        clickGuard.current.cancel();
+        window.clearTimeout(fallbackTimer.current);
       }}
       onClick={() => {
         clickGuard.current.clicked();
@@ -912,6 +945,7 @@ export function SessionNodeItem({
             {!row.blank && (
               <span
                 className={css.rowActions}
+                data-row-actions=""
                 onClick={(e) => {
                   e.stopPropagation();
                 }}

@@ -525,7 +525,7 @@ it("notifies Web after a late on-demand read while a Desktop watches the externa
   }
 });
 
-it("stops a failed batch, backs off while native Codex is down, and recovers on reconnect", async () => {
+it("stops a failed batch, backs off while native Codex is down, and recovers once it is ready", async () => {
   vi.useFakeTimers();
   const requests: string[] = [];
   let available = false;
@@ -572,9 +572,9 @@ it("stops a failed batch, backs off while native Codex is down, and recovers on 
     await vi.advanceTimersByTimeAsync(5_000);
     await snapshot();
     expect(requests).toHaveLength(secondWave);
-    // A reconnect ends the cooldown, so the recovered native Codex is read at once.
+    // Native Codex becoming ready ends the cooldown, so it is read at once.
     available = true;
-    watch.resetOfficial();
+    watch.officialReady();
     expect((await snapshot()).nodes).toHaveProperty("a.title", "a title");
     // A reply without the Thread is final: that Thread is not requested again.
     await snapshot();
@@ -781,6 +781,46 @@ it("sends nothing more from a batch whose request failed, even after the cooldow
     await vi.advanceTimersByTimeAsync(0);
     expect(requests).not.toContain("d");
     expect(requests).not.toContain("e");
+  } finally {
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the cooldown when the official backend stops right after a failed request", async () => {
+  vi.useFakeTimers();
+  const requests: string[] = [];
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: {
+      readWithDelegations: async () => ({ delegations: {}, parents: { child: "parent" } }),
+    },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      requests.push(id);
+      throw new Error("native Codex exited during startup");
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  try {
+    await watch.readSnapshot();
+    const failedRequests = requests.length;
+    expect(failedRequests).toBeGreaterThan(0);
+    // The crashed process's teardown drops its caches but keeps the cooldown.
+    watch.resetOfficial();
+    await watch.readSnapshot();
+    expect(requests).toHaveLength(failedRequests);
+    // Only native Codex becoming ready ends the cooldown early.
+    watch.officialReady();
+    await watch.readSnapshot();
+    expect(requests.length).toBeGreaterThan(failedRequests);
   } finally {
     watch.close();
     vi.useRealTimers();

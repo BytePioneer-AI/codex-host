@@ -268,13 +268,19 @@ export class ThreadTreeWatch {
   }
 
   resetOfficial(): void {
+    // The read cooldown stays: native Codex that crashes on start stops right after the failed
+    // request that set it. officialReady() ends it.
     this.#officialGeneration++;
-    // A reconnected native Codex is read at once.
-    this.#officialFailures = 0;
-    this.#officialRetryAt = 0;
     this.#official.clear();
     this.#read.clear();
     this.#interactions.clear();
+    this.changed();
+  }
+
+  /** Native Codex became ready: end the read cooldown, so official Threads are read at once. */
+  officialReady(): void {
+    this.#officialFailures = 0;
+    this.#officialRetryAt = 0;
     this.changed();
   }
 

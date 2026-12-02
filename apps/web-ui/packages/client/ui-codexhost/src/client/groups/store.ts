@@ -3,6 +3,8 @@
  * and lightweight `returnToGroupRoomId` navigation memory.
  */
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
+import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type {
   GroupMessage,
@@ -17,12 +19,44 @@ import { groupsApi } from "./api.ts";
 import { deriveSidebarGroupRooms, roomTimestampMs } from "./derive.ts";
 
 const MESSAGE_PAGE_LIMIT = 80;
+const LAST_READ_STORAGE_KEY = "codexhost.groups.lastReadSeq.v1";
+const WAKE_SUPPRESS_TTL_MS = 30 * 60_000;
+const REPLY_SUPPRESS_GRACE_MS = 15_000;
+
+function readPersistedLastReadSeq(): Record<string, number> {
+  try {
+    if (typeof window === "undefined") return {};
+    const raw = window.localStorage.getItem(LAST_READ_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    const result: Record<string, number> = {};
+    for (const [roomId, value] of Object.entries(parsed)) {
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+        result[roomId] = Math.floor(value);
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedLastReadSeq(map: Readonly<Record<string, number>>): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(LAST_READ_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore storage quota or private mode errors */
+  }
+}
 
 export interface GroupStoreState {
   readonly rooms: readonly GroupRoom[];
   readonly listStatus: "idle" | "loading" | "ready" | "error";
   readonly listError: string | null;
   readonly activeRoomId: string | null;
+  readonly lastReadSeqByRoom: Readonly<Record<string, number>>;
   readonly messagesByRoom: Readonly<Record<string, readonly GroupMessage[]>>;
   readonly hasMoreByRoom: Readonly<Record<string, boolean>>;
   readonly loadingRoomId: string | null;
@@ -59,6 +93,8 @@ export interface GroupStoreCallbacks {
   readonly selectGroupPanel: () => void;
   readonly closeGroupPanelIfActive: () => void;
   readonly openNativeThread: (threadId: string) => void;
+  readonly isGroupPanelActive: () => boolean;
+  readonly markMemberSessionsRead: (threadIds: readonly string[]) => void;
 }
 
 export class GroupStore {
@@ -67,6 +103,7 @@ export class GroupStore {
     listStatus: "idle",
     listError: null,
     activeRoomId: null,
+    lastReadSeqByRoom: readPersistedLastReadSeq(),
     messagesByRoom: {},
     hasMoreByRoom: {},
     loadingRoomId: null,
@@ -88,6 +125,8 @@ export class GroupStore {
   private roomInflight = new Map<string, Promise<void>>();
   private roomStale = new Set<string>();
   private messageWindowGen = new Map<string, number>();
+  /** Member Thread IDs currently expected to complete a group-triggered Turn, mapped to expiry timestamp. */
+  private suppressedMemberThreads = new Map<string, number>();
 
   constructor(private readonly callbacks: GroupStoreCallbacks) {}
 
@@ -129,14 +168,52 @@ export class GroupStore {
   }
 
   openRoom(roomId: string): void {
+    const existingRoom = this.store.getSnapshot().rooms.find((room) => room.roomId === roomId);
     this.store.update((draft) => {
       draft.activeRoomId = roomId;
       draft.roomError = null;
       draft.returnToGroupRoomId = null;
       draft.returnToGroupThreadId = null;
     });
+    if (existingRoom !== undefined) {
+      this.markRoomRead(roomId, existingRoom.lastSeq);
+    }
     this.callbacks.selectGroupPanel();
     void this.loadRoom(roomId).catch(() => undefined);
+  }
+
+  /** Sync read cursor when the user switches back into the Group Chat panel. */
+  handleGroupPanelActive(active: boolean): void {
+    if (!active) return;
+    const state = this.store.getSnapshot();
+    if (state.activeRoomId === null) return;
+    const room = state.rooms.find((item) => item.roomId === state.activeRoomId);
+    if (room !== undefined) {
+      this.markRoomRead(room.roomId, room.lastSeq);
+    }
+  }
+
+  /** Clear background completion unread dots for member Threads that just finished a group Turn. */
+  reconcileSessionStatuses(statuses: SessionStatusSnapshot): void {
+    if (this.suppressedMemberThreads.size === 0) return;
+    const now = Date.now();
+    const toClear: string[] = [];
+    for (const [threadId, expiresAt] of this.suppressedMemberThreads) {
+      if (expiresAt <= now) {
+        this.suppressedMemberThreads.delete(threadId);
+        continue;
+      }
+      const status = statuses.get(threadId as SessionId);
+      if (status?.completionUnread === true) {
+        toClear.push(threadId);
+        if (status.running !== true) {
+          this.suppressedMemberThreads.delete(threadId);
+        }
+      }
+    }
+    if (toClear.length > 0) {
+      this.callbacks.markMemberSessionsRead(toClear);
+    }
   }
 
   loadRoom(roomId: string): Promise<void> {
@@ -300,8 +377,16 @@ export class GroupStore {
   }
 
   async postMessage(params: GroupsPostMessageParams): Promise<GroupMessage> {
-    const { room, message } = await groupsApi.postMessage(params);
+    const { room, message, awakenedMemberIds } = await groupsApi.postMessage(params);
+    if (awakenedMemberIds.length > 0) {
+      const awakenedSet = new Set(awakenedMemberIds);
+      const threadIds = room.members
+        .filter((member) => awakenedSet.has(member.memberId))
+        .map((member) => member.threadId);
+      this.suppressMemberCompletionUnread(threadIds, WAKE_SUPPRESS_TTL_MS);
+    }
     this.upsertRoom(room);
+    this.markRoomRead(room.roomId, room.lastSeq);
     let needsRefresh = false;
     this.store.update((draft) => {
       const prev = draft.messagesByRoom[room.roomId];
@@ -362,6 +447,10 @@ export class GroupStore {
 
   /** Called when the user navigates to another native session outside the return target. */
   reconcileActiveSession(sessionId: string | undefined): void {
+    if (sessionId !== undefined && !this.callbacks.isGroupPanelActive()) {
+      // Opening a Thread directly in 1:1 releases any prior group suppression so private turns stay normal.
+      this.suppressedMemberThreads.delete(sessionId);
+    }
     const state = this.store.getSnapshot();
     if (state.returnToGroupRoomId === null) return;
     if (sessionId === undefined) return;
@@ -415,12 +504,80 @@ export class GroupStore {
     }
   }
 
+  private isViewingRoom(roomId: string): boolean {
+    return this.store.getSnapshot().activeRoomId === roomId && this.callbacks.isGroupPanelActive();
+  }
+
+  private markRoomRead(roomId: string, seq: number): void {
+    const current = this.store.getSnapshot().lastReadSeqByRoom;
+    const prev = current[roomId];
+    if (prev !== undefined && prev >= seq) return;
+    const next = { ...current, [roomId]: seq };
+    this.store.update((draft) => {
+      draft.lastReadSeqByRoom = next;
+    });
+    writePersistedLastReadSeq(next);
+  }
+
+  private suppressMemberCompletionUnread(threadIds: readonly string[], ttlMs: number): void {
+    if (threadIds.length === 0) return;
+    const until = Date.now() + ttlMs;
+    for (const threadId of threadIds) {
+      const existing = this.suppressedMemberThreads.get(threadId) ?? 0;
+      if (until > existing) this.suppressedMemberThreads.set(threadId, until);
+    }
+    this.callbacks.markMemberSessionsRead(threadIds);
+  }
+
+  private trackGroupMemberActivity(
+    previousRooms: readonly GroupRoom[],
+    nextRooms: readonly GroupRoom[],
+  ): void {
+    if (previousRooms.length === 0) return;
+    const prevById = new Map(previousRooms.map((room) => [room.roomId, room]));
+    const wokenThreads: string[] = [];
+    const repliedThreads: string[] = [];
+    for (const room of nextRooms) {
+      const prev = prevById.get(room.roomId);
+      if (prev === undefined) continue;
+      const prevMembers = new Map(prev.members.map((member) => [member.memberId, member]));
+      for (const member of room.members) {
+        const prevMember = prevMembers.get(member.memberId);
+        if (prevMember !== undefined && member.lastDeliveredSeq > prevMember.lastDeliveredSeq) {
+          wokenThreads.push(member.threadId);
+        }
+      }
+      if (room.lastSeq > prev.lastSeq && room.lastSpeakerMemberId !== undefined) {
+        const speaker = room.members.find((member) => member.memberId === room.lastSpeakerMemberId);
+        if (speaker !== undefined) repliedThreads.push(speaker.threadId);
+      }
+    }
+    if (wokenThreads.length > 0) {
+      this.suppressMemberCompletionUnread(wokenThreads, WAKE_SUPPRESS_TTL_MS);
+    }
+    if (repliedThreads.length > 0) {
+      this.suppressMemberCompletionUnread(repliedThreads, REPLY_SUPPRESS_GRACE_MS);
+    }
+  }
+
   private replaceRooms(rooms: readonly GroupRoom[]): void {
+    const prevRooms = this.store.getSnapshot().rooms;
+    this.trackGroupMemberActivity(prevRooms, rooms);
     const sorted = sortRooms(rooms);
+    const prevLastRead = this.store.getSnapshot().lastReadSeqByRoom;
+    let nextLastRead: Record<string, number> | null = null;
+    for (const room of sorted) {
+      const recorded = prevLastRead[room.roomId];
+      if (recorded === undefined || (this.isViewingRoom(room.roomId) && recorded < room.lastSeq)) {
+        nextLastRead ??= { ...prevLastRead };
+        nextLastRead[room.roomId] = room.lastSeq;
+      }
+    }
     this.store.update((draft) => {
       draft.rooms = sorted;
       draft.listStatus = "ready";
       draft.listError = null;
+      if (nextLastRead !== null) draft.lastReadSeqByRoom = nextLastRead;
       if (
         draft.returnToGroupRoomId !== null &&
         !sorted.some((room) => room.roomId === draft.returnToGroupRoomId)
@@ -429,23 +586,38 @@ export class GroupStore {
         draft.returnToGroupThreadId = null;
       }
     });
+    if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
     this.sidebarRooms.set(deriveSidebarGroupRooms(sorted));
   }
 
   private upsertRoom(room: GroupRoom): void {
     const current = this.store.getSnapshot().rooms;
+    this.trackGroupMemberActivity(current, [room]);
     const next = sortRooms([...current.filter((item) => item.roomId !== room.roomId), room]);
+    const prevLastRead = this.store.getSnapshot().lastReadSeqByRoom;
+    const recorded = prevLastRead[room.roomId];
+    const shouldAdvanceRead =
+      recorded === undefined || (this.isViewingRoom(room.roomId) && recorded < room.lastSeq);
+    const nextLastRead = shouldAdvanceRead
+      ? { ...prevLastRead, [room.roomId]: room.lastSeq }
+      : null;
     this.store.update((draft) => {
       draft.rooms = next;
       if (draft.listStatus !== "ready") draft.listStatus = "ready";
+      if (nextLastRead !== null) draft.lastReadSeqByRoom = nextLastRead;
     });
+    if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
     this.sidebarRooms.set(deriveSidebarGroupRooms(next));
   }
 
   private removeRoomLocal(roomId: string): void {
     const next = this.store.getSnapshot().rooms.filter((item) => item.roomId !== roomId);
+    const prevLastRead = this.store.getSnapshot().lastReadSeqByRoom;
+    const { [roomId]: _removedRead, ...restLastRead } = prevLastRead;
+    const removedReadEntry = roomId in prevLastRead;
     this.store.update((draft) => {
       draft.rooms = next;
+      if (removedReadEntry) draft.lastReadSeqByRoom = restLastRead;
       if (draft.activeRoomId === roomId) draft.activeRoomId = null;
       if (draft.returnToGroupRoomId === roomId) {
         draft.returnToGroupRoomId = null;
@@ -458,6 +630,7 @@ export class GroupStore {
       draft.messagesByRoom = restMsgs;
       draft.hasMoreByRoom = restMore;
     });
+    if (removedReadEntry) writePersistedLastReadSeq(restLastRead);
     this.sidebarRooms.set(deriveSidebarGroupRooms(next));
   }
 }

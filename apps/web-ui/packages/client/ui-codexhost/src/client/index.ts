@@ -501,10 +501,31 @@ export function apply(ctx: ClientContext): void {
         scope.layout.selectPanel(null);
         scope.uiWorkspace.openSession(threadId as SessionId);
       },
+      isGroupPanelActive: () =>
+        scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID,
+      markMemberSessionsRead: (threadIds) => {
+        scope.uiSession.markCompletionsRead(threadIds as readonly SessionId[]);
+      },
     });
     void groupStore.loadRooms().catch(() => {
       /* surfaced on the Group Chat page when opened */
     });
+    scope.effect(
+      () =>
+        scope.layout.panelInfo.subscribe(() => {
+          groupStore.handleGroupPanelActive(
+            scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID,
+          );
+        }),
+      "ui-codexhost: sync group read cursor on panel switch",
+    );
+    scope.effect(
+      () =>
+        scope.uiSession.sessionStatus.subscribe(() => {
+          groupStore.reconcileSessionStatuses(scope.uiSession.sessionStatus.getSnapshot());
+        }),
+      "ui-codexhost: suppress group-triggered member completion unread",
+    );
     scope.effect(
       () =>
         scope.remote.$on(GROUPS_CHANGED_EVENT, (payload) => {

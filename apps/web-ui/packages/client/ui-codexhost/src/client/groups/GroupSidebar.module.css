@@ -239,6 +239,13 @@
   animation: groupPulse 1.5s ease-in-out infinite;
 }
 
+.dotUnread {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-business-primary);
+}
+
 @keyframes groupPulse {
   0%,
   100% {

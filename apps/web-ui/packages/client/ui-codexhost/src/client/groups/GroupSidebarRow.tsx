@@ -56,8 +56,13 @@ export function GroupSidebarRowView({
     (fn) => sessionStatus.subscribe(fn),
     () => sessionStatus.getSnapshot(),
   );
+  const lastReadSeq = useSyncExternalStore(
+    (fn) => groupStore.store.subscribe(fn),
+    () => groupStore.store.getSnapshot().lastReadSeqByRoom[room.roomId],
+  );
 
   const activity = deriveRoomActivity(room, list, statuses);
+  const hasUnread = !selected && lastReadSeq !== undefined && room.lastSeq > lastReadSeq;
   const timeText =
     placement === "recent" ? formatGroupRelativeTime(room.updatedAt, Date.now(), t) : null;
 
@@ -118,6 +123,8 @@ export function GroupSidebarRowView({
               title={t("row.running", { count: String(activity.runningCount) })}
               aria-label={t("row.running", { count: String(activity.runningCount) })}
             />
+          ) : hasUnread ? (
+            <span className={css.dotUnread} title={t("row.unread")} aria-label={t("row.unread")} />
           ) : null}
           <span className={css.memberCount}>{timeText ?? String(activity.activeCount)}</span>
         </span>

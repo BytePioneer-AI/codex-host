@@ -7,7 +7,7 @@ import { formatDelegationMentionLink, type AgentRole } from "@codexhost/shared-c
 import { RoleAvatar, RoleBadgeGlyph, type IconProps } from "@deepseek-ai/dsh-client-ui-primitives";
 
 const ROLE_MENTION_SOURCE = "codexhost-roles";
-const ROLE_MENTION_AVATAR_SIZE = 22;
+const ROLE_MENTION_AVATAR_SIZE = 24;
 
 type RoleIconComponent = Exclude<InputTriggerCandidate["icon"], string | undefined>;
 const roleIconCache = new Map<string, RoleIconComponent>();

@@ -161,7 +161,7 @@ export function ConversationSessionHeader({
                         <RoleAvatar
                           avatar={liveRole.avatar}
                           accentColor={liveRole.accentColor}
-                          size={20}
+                          size={24}
                           title={roleTooltip}
                           label={roleTooltip}
                           className={css.crumbRoleAvatar}

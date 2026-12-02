@@ -5,17 +5,20 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { serveWorkspaceVideo } from "../src/workspace-video.ts";
+import { serveWorkspaceMedia } from "../src/workspace-video.ts";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { startServer } from "./support/server.ts";
 
-test("video streaming requires authentication and a local workspace, and supports byte seeking", async (t) => {
+test("workspace media requires authentication and a local workspace, and supports byte seeking", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-workspace-video-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bytes = Buffer.from("0123456789");
-  const name = "视频 #1.MP4";
-  writeFileSync(join(root, name), bytes);
+  const videoName = "视频 #1.MP4";
+  const audioName = "音频 #1.MP3";
+  writeFileSync(join(root, videoName), bytes);
+  writeFileSync(join(root, audioName), bytes);
   writeFileSync(join(root, "page.html"), "<script>alert(1)</script>");
+  writeFileSync(join(root, "audio.wav"), bytes);
   writeFileSync(join(root, "empty.mp4"), "");
   const host = new FakeChHost();
   host.add("video-thread", root);
@@ -41,92 +44,121 @@ test("video streaming requires authentication and a local workspace, and support
       payload: { args: {} },
     }),
   });
-  const media = (path = name, sessionId = "video-thread") =>
-    new URL(`/api/workspace-file/video?${new URLSearchParams({ sessionId, path })}`, url);
-  assert.equal((await fetch(media(), { redirect: "manual" })).status, 401);
-  const full = await fetch(media(), { headers });
-  assert.equal(full.status, 200);
-  assert.equal(full.headers.get("content-type"), "video/mp4");
-  assert.equal(full.headers.get("accept-ranges"), "bytes");
-  assert.equal(full.headers.get("content-disposition"), "inline");
-  assert.equal(full.headers.get("x-content-type-options"), "nosniff");
-  assert.equal(full.headers.get("cache-control"), "private, no-store");
-  assert.deepEqual(Buffer.from(await full.arrayBuffer()), bytes);
-  for (const [range, start, end] of [
-    ["bytes=2-5", 2, 5],
-    ["bytes=7-", 7, 9],
-    ["bytes=-3", 7, 9],
-    ["bytes=8-999999999999999999999", 8, 9],
-    ["bytes=-99", 0, 9],
+  const fileUrl = (route: string, path: string, sessionId = "video-thread") =>
+    new URL(
+      `/api/workspace-file/${route}?${new URLSearchParams({ sessionId, path, revision: "1" })}`,
+      url,
+    );
+  for (const [route, name, contentType] of [
+    ["media", audioName, "audio/mpeg"],
+    ["video", videoName, "video/mp4"],
   ] as const) {
-    const part = await fetch(media(), { headers: { ...headers, range } });
-    assert.equal(part.status, 206, range);
-    assert.equal(part.headers.get("content-range"), `bytes ${start}-${end}/10`);
-    assert.equal(part.headers.get("content-length"), String(end - start + 1));
-    assert.deepEqual(Buffer.from(await part.arrayBuffer()), bytes.subarray(start, end + 1));
+    await t.test(`${route} serves ${contentType}`, async () => {
+      const media = fileUrl(route, name);
+      assert.equal((await fetch(media, { redirect: "manual" })).status, 401);
+      const full = await fetch(media, { headers });
+      assert.equal(full.status, 200);
+      assert.equal(full.headers.get("content-type"), contentType);
+      assert.equal(full.headers.get("content-length"), "10");
+      assert.equal(full.headers.get("accept-ranges"), "bytes");
+      assert.equal(full.headers.get("content-disposition"), "inline");
+      assert.equal(full.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(full.headers.get("cache-control"), "private, no-store");
+      assert.deepEqual(Buffer.from(await full.arrayBuffer()), bytes);
+      for (const [range, start, end] of [
+        ["bytes=2-5", 2, 5],
+        ["bytes=7-", 7, 9],
+        ["bytes=-3", 7, 9],
+        ["bytes=8-999999999999999999999", 8, 9],
+        ["bytes=-99", 0, 9],
+      ] as const) {
+        const part = await fetch(media, { headers: { ...headers, range } });
+        assert.equal(part.status, 206, range);
+        assert.equal(part.headers.get("content-type"), contentType);
+        assert.equal(part.headers.get("content-range"), `bytes ${start}-${end}/10`);
+        assert.equal(part.headers.get("content-length"), String(end - start + 1));
+        assert.deepEqual(Buffer.from(await part.arrayBuffer()), bytes.subarray(start, end + 1));
+      }
+      for (const range of ["bytes=10-", "bytes=-0", "bytes=999999999999999999999-"]) {
+        const part = await fetch(media, { headers: { ...headers, range } });
+        assert.equal(part.status, 416);
+        assert.equal(part.headers.get("content-range"), "bytes */10");
+        assert.equal(part.headers.get("content-length"), "0");
+        assert.equal((await part.arrayBuffer()).byteLength, 0);
+      }
+      // Unsupported/invalid ranges and conditional ranges fall back to a complete response.
+      for (const extra of [
+        { range: "bytes=5-2" },
+        { range: "bytes=0-1,4-5" },
+        { range: "items=0-1" },
+        { range: "bytes=2-5", "if-range": '"old"' },
+      ]) {
+        const reply = await fetch(media, { headers: { ...headers, ...extra } });
+        assert.equal(reply.status, 200);
+        assert.deepEqual(Buffer.from(await reply.arrayBuffer()), bytes);
+      }
+      const head = await fetch(media, {
+        method: "HEAD",
+        headers: { ...headers, range: "bytes=2-5" },
+      });
+      assert.equal(head.status, 200);
+      assert.equal(head.headers.get("content-type"), contentType);
+      assert.equal(head.headers.get("content-length"), "10");
+      assert.equal((await head.arrayBuffer()).byteLength, 0);
+      for (const [path, id, status] of [
+        [name, "unknown", 404],
+        [".", "video-thread", 404],
+        [`missing-${name}`, "video-thread", 404],
+        ["page.html", "video-thread", 415],
+      ] as const)
+        assert.equal((await fetch(fileUrl(route, path, id), { headers })).status, status);
+    });
   }
-  for (const range of ["bytes=10-", "bytes=-0", "bytes=999999999999999999999-"]) {
-    const part = await fetch(media(), { headers: { ...headers, range } });
-    assert.equal(part.status, 416);
-    assert.equal(part.headers.get("content-range"), "bytes */10");
-    assert.equal((await part.arrayBuffer()).byteLength, 0);
-  }
-  // Unsupported/invalid ranges and conditional ranges fall back to a complete response.
-  for (const extra of [
-    { range: "bytes=5-2" },
-    { range: "bytes=0-1,4-5" },
-    { range: "items=0-1" },
-    { range: "bytes=2-5", "if-range": '"old"' },
-  ]) {
-    const reply = await fetch(media(), { headers: { ...headers, ...extra } });
-    assert.equal(reply.status, 200);
-    assert.deepEqual(Buffer.from(await reply.arrayBuffer()), bytes);
-  }
-  const head = await fetch(media(), {
-    method: "HEAD",
-    headers: { ...headers, range: "bytes=2-5" },
+  const video = await fetch(fileUrl("media", videoName), { headers });
+  assert.equal(video.status, 200);
+  assert.equal(video.headers.get("content-type"), "video/mp4");
+  assert.deepEqual(Buffer.from(await video.arrayBuffer()), bytes);
+  const empty = await fetch(fileUrl("video", "empty.mp4"), {
+    headers: { ...headers, range: "bytes=0-" },
   });
-  assert.equal(head.status, 200);
-  assert.equal(head.headers.get("content-length"), "10");
-  assert.equal((await head.arrayBuffer()).byteLength, 0);
-  for (const [path, id, status] of [
-    [name, "unknown", 404],
-    [".", "video-thread", 404],
-    ["missing.mp4", "video-thread", 404],
-    ["page.html", "video-thread", 415],
-  ] as const)
-    assert.equal((await fetch(media(path, id), { headers })).status, status);
+  assert.equal(empty.status, 416);
+  assert.equal((await fetch(fileUrl("media", "audio.wav"), { headers })).status, 415);
+
+  const download = await fetch(fileUrl("download", audioName), { headers });
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get("content-type"), "application/octet-stream");
   assert.equal(
-    (await fetch(media("empty.mp4"), { headers: { ...headers, range: "bytes=0-" } })).status,
-    416,
+    download.headers.get("content-disposition"),
+    `attachment; filename="download"; filename*=UTF-8''${encodeURIComponent(audioName)}`,
   );
-  // Match existing preview/download semantics for absolute paths outside cwd.
-  const absolute = await fetch(media(join(root, name)), { headers });
-  assert.equal(absolute.status, 200);
-  assert.deepEqual(Buffer.from(await absolute.arrayBuffer()), bytes);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
 });
 
-test(
-  "streams Windows drive paths emitted by Codex Markdown",
-  { skip: process.platform !== "win32" },
-  async (t) => {
-    const root = mkdtempSync(join(tmpdir(), "ch-video-drive-link-"));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    const file = join(root, "视频 #1.mp4");
-    writeFileSync(file, "0123456789");
-    const server = createServer((request, response) => {
-      const url = new URL(request.url ?? "/", "http://127.0.0.1");
-      void serveWorkspaceVideo(request, response, url, () => root);
-    });
-    t.after(() => new Promise<void>((done) => server.close(() => done())));
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+test("streams absolute media paths, including Windows drive paths in Codex Markdown", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "ch-media-absolute-link-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const root = join(directory, "workspace");
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    void serveWorkspaceMedia(request, response, url, () => root);
+  });
+  t.after(() => new Promise<void>((done) => server.close(() => done())));
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
 
-    const markdownPath = `/${file.replaceAll("\\", "/")}`;
+  for (const [name, contentType] of [
+    ["音频 #1.mp3", "audio/mpeg"],
+    ["视频 #1.mp4", "video/mp4"],
+  ] as const) {
+    const file = join(directory, name);
+    writeFileSync(file, "0123456789");
+    const paths = process.platform === "win32" ? [file, `/${file.replaceAll("\\", "/")}`] : [file];
     const url = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-    url.searchParams.set("path", markdownPath);
-    const preview = await fetch(url, { headers: { range: "bytes=0-3" } });
-    assert.equal(preview.status, 206);
-    assert.equal(preview.headers.get("content-type"), "video/mp4");
-    assert.equal(await preview.text(), "0123");
-  },
-);
+    for (const path of paths) {
+      url.searchParams.set("path", path);
+      const preview = await fetch(url, { headers: { range: "bytes=0-3" } });
+      assert.equal(preview.status, 206, path);
+      assert.equal(preview.headers.get("content-type"), contentType);
+      assert.equal(await preview.text(), "0123");
+    }
+  }
+});

@@ -49,7 +49,7 @@ import {
   type VoiceInputFace,
 } from "./VoiceInput.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
-import { registerVideoPreview } from "./VideoPreview.tsx";
+import { registerMediaPreview } from "./MediaPreview.tsx";
 import { DocumentDownload, DocumentDownloadAction } from "./DocumentDownload.tsx";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
@@ -180,7 +180,7 @@ export function apply(ctx: ClientContext): void {
     "ui-codexhost: roles dictionaries",
   );
   const t = ctx.locale.bind(NS);
-  registerVideoPreview(ctx);
+  registerMediaPreview(ctx);
   ctx.slots.inject("sidebar.right.tab.document.actions", () =>
     ctx.slots.register(
       {

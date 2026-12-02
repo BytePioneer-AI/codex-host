@@ -19,14 +19,14 @@ const publicId = (prefix: string, pending: Pending) =>
  * Keep only a volatile interaction projection; native history remains authoritative. */
 export class NativeAsyncQuestions {
   readonly #pending = new Map<string, Pending>();
-  readonly #settled = new Map<string, Set<string>>();
+  readonly #settled = new Map<string, Map<string, string | undefined>>();
   readonly #unconfirmed = new Set<string>();
   readonly #dismissed = new Map<string, Set<string>>();
 
-  #settle(threadId: string, questionId: string): void {
+  #settle(threadId: string, questionId: string, turnId?: string): void {
     let settled = this.#settled.get(threadId);
-    if (!settled) this.#settled.set(threadId, (settled = new Set()));
-    settled.add(questionId);
+    if (!settled) this.#settled.set(threadId, (settled = new Map()));
+    if (!settled.has(questionId) || turnId !== undefined) settled.set(questionId, turnId);
     this.#pending.delete(keyOf(threadId, questionId));
   }
 
@@ -49,7 +49,7 @@ export class NativeAsyncQuestions {
               typeof reply.questionItemId === "string" &&
               typeof reply.answer === "string"
             )
-              this.#settle(threadId, reply.questionItemId);
+              this.#settle(threadId, reply.questionItemId, turnId);
         } catch {
           // Ordinary or malformed user text cannot resolve a structured question.
         }
@@ -104,11 +104,27 @@ export class NativeAsyncQuestions {
     const before = this.#pending.size;
     const settledBefore = this.#settled.get(params.threadId)?.size ?? 0;
     const dismissedBefore = this.#dismissed.get(params.threadId)?.size ?? 0;
-    if (method === "thread/closed" || method === "thread/reverted") {
+    if (method === "thread/closed") {
       this.#settled.delete(params.threadId);
-      if (method === "thread/closed") this.#dismissed.delete(params.threadId);
+      this.#dismissed.delete(params.threadId);
       for (const [key, pending] of this.#pending)
         if (pending.threadId === params.threadId) this.#pending.delete(key);
+    } else if (method === "thread/reverted") {
+      const beforeTurnId =
+        typeof params.beforeTurnId === "string" ? params.beforeTurnId : undefined;
+      if (beforeTurnId !== undefined) {
+        for (const [key, pending] of this.#pending) {
+          if (pending.threadId === params.threadId && pending.turnId === beforeTurnId)
+            this.#pending.delete(key);
+        }
+        const settled = this.#settled.get(params.threadId);
+        if (settled) {
+          for (const [questionId, settledTurnId] of settled) {
+            if (settledTurnId === beforeTurnId) settled.delete(questionId);
+          }
+          if (settled.size === 0) this.#settled.delete(params.threadId);
+        }
+      }
     } else if ((method === "item/started" || method === "item/completed") && object(params.item)) {
       this.#observeItem(
         params.threadId,
@@ -254,7 +270,12 @@ export class NativeAsyncQuestions {
         : !object(sent.result.turn) || typeof sent.result.turn.id !== "string")
     )
       throw new Error("Codex did not confirm the question reply; delivery outcome is unknown");
-    this.#settle(threadId, pending.question.id);
+    const settledTurnId = object(active)
+      ? String(active.id)
+      : object(sent.result.turn) && typeof sent.result.turn.id === "string"
+        ? sent.result.turn.id
+        : undefined;
+    this.#settle(threadId, pending.question.id, settledTurnId);
     this.#unconfirmed.delete(key);
     return true;
   }

@@ -1118,13 +1118,25 @@ it("preserves skipped async questions across thread/reverted and releases claim 
   };
   channel.observeMessage({
     method: "item/completed",
-    params: { threadId: "native-thread", turnId: "turn-2", item: answerableItem },
+    params: { threadId: "native-thread", turnId: "turn-1", item: answerableItem },
   });
   const busyInteraction = channel.interactions("native-thread")[0];
   if (!busyInteraction || busyInteraction.interaction.type !== "question")
     throw new Error("Missing answerable interaction");
   const busyQuestionId = busyInteraction.interaction.questions[0]?.id;
   if (!busyQuestionId) throw new Error("Missing answerable question ID");
+
+  const revertedTurnItem = {
+    type: "agentMessage",
+    id: "msg-reverted-turn",
+    delivery: "async",
+    questions: [{ title: "Drop on revert?" }],
+  };
+  channel.observeMessage({
+    method: "item/completed",
+    params: { threadId: "native-thread", turnId: "turn-2", item: revertedTurnItem },
+  });
+  expect(channel.interactions("native-thread")).toHaveLength(2);
 
   let releaseRevert!: (reply: NativeClientReply) => void;
   request.mockResolvedValueOnce({ result: { thread: { ...thread, status: { type: "idle" } } } });
@@ -1150,9 +1162,12 @@ it("preserves skipped async questions across thread/reverted and releases claim 
     }),
   );
 
+  // Native thread/reverted notifications carry only threadId and arrive before RPC reply.
+  channel.observeMessage({ method: "thread/reverted", params: { threadId: "native-thread" } });
+
   request.mockResolvedValueOnce({
     result: {
-      data: [{ id: "turn-2", status: "completed", items: [answerableItem] }],
+      data: [{ id: "turn-1", status: "completed", items: [questionItem, answerableItem] }],
       nextCursor: null,
     },
   });
@@ -1171,7 +1186,12 @@ it("preserves skipped async questions across thread/reverted and releases claim 
   });
   await pendingRevert;
 
-  // Turn 1 remains skipped even when snapshot re-observes its async question item.
+  // Before any snapshot refresh, turn-2's question is cleared while turn-1's pending question remains visible.
+  expect(channel.interactions("native-thread").map((item) => item.requestId)).toEqual([
+    busyInteraction.requestId,
+  ]);
+
+  // Turn 1 remains skipped even when snapshot re-observes its async question items.
   request.mockResolvedValueOnce({ result: { thread } });
   request.mockResolvedValueOnce({
     result: {

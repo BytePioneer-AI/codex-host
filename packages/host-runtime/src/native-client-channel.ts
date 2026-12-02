@@ -446,8 +446,11 @@ export class NativeClientChannel {
     const params = isRecord(value.params) ? (value.params as JsonObject) : {};
     this.#items.observe(value.method, params);
     for (const listener of this.#settingsListeners) listener(value);
-    const asyncQuestionsChanged = this.#asyncQuestions.observe(value.method, params);
     const threadId = threadIdFromParams(params);
+    const asyncQuestionsChanged =
+      value.method === "thread/reverted" && threadId && this.#reverts.has(threadId)
+        ? false
+        : this.#asyncQuestions.observe(value.method, params);
     if (threadId) {
       if (value.method === "thread/deleted") {
         this.#forgetThread(threadId);
@@ -941,7 +944,7 @@ export class NativeClientChannel {
         this.#deletePending(pending.requestId);
       }
     }
-    if (this.#asyncQuestions.observe("thread/reverted", { threadId })) {
+    if (this.#asyncQuestions.observe("thread/reverted", { threadId, beforeTurnId })) {
       this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
     }
     this.#host.events.changed(threadId, "thread/reverted");

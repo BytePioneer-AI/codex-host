@@ -3,12 +3,18 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import {
+  ROLE_AVATAR_FILENAME_PATTERN,
+  ROLE_CATALOG_ASSET_BASE_URL,
+  ROLE_CATALOG_ASSET_MIRROR_BASE_URL,
   ROLE_CATALOG_MIRROR_URL,
   ROLE_CATALOG_STATS_URL,
   ROLE_CATALOG_URL,
   ROLE_LIKES_MAX_PER_ROLE,
+  materializedCatalogAvatar,
   roleCatalogDocumentSchema,
   roleSlugSchema,
+  type CatalogRoleAvatar,
+  type CustomRoleAvatar,
   type RoleCatalogDocument,
   type RoleSlug,
   type RolesCatalogResult,
@@ -22,8 +28,38 @@ const FETCH_TIMEOUT_MS = 8_000;
 const LIKES_FETCH_TIMEOUT_MS = 2_500;
 const LIKES_ATTACH_BUDGET_MS = 450;
 const MAX_CATALOG_BYTES = 2 * 1024 * 1024;
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 const CATALOG_CACHE_FILENAME = ".catalog-cache.json";
 const LOCAL_LIKES_FILENAME = ".likes.json";
+const CATALOG_AVATARS_DIR = "catalog-avatars";
+const CUSTOM_AVATARS_DIR = "role-avatars";
+
+function detectImageExtension(bytes: Buffer): "png" | "jpg" | "webp" | undefined {
+  if (
+    bytes.length >= 8 &&
+    bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  ) {
+    return "png";
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "jpg";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes.toString("latin1", 0, 4) === "RIFF" &&
+    bytes.toString("latin1", 8, 12) === "WEBP"
+  ) {
+    return "webp";
+  }
+  return undefined;
+}
+
+function extensionMatchesDetected(filename: string, detected: "png" | "jpg" | "webp"): boolean {
+  const lower = filename.toLowerCase();
+  if (detected === "png") return lower.endsWith(".png");
+  if (detected === "webp") return lower.endsWith(".webp");
+  return lower.endsWith(".jpg") || lower.endsWith(".jpeg");
+}
 
 const diskCacheSchema = z.object({
   fetchedAt: z.iso.datetime(),
@@ -48,6 +84,7 @@ type CachedCatalog = z.infer<typeof diskCacheSchema>;
 export interface RoleCatalogServiceOptions {
   readonly codexhostHome: string;
   readonly urls?: readonly string[];
+  readonly assetBaseUrls?: readonly string[];
   readonly statsUrl?: string | null;
   readonly fetchImpl?: typeof fetch;
   readonly cacheTtlMs?: number;
@@ -57,7 +94,7 @@ export interface RoleCatalogServiceOptions {
   readonly diagnose?: (message: string) => void;
 }
 
-async function atomicWrite(file: string, content: string): Promise<void> {
+async function atomicWrite(file: string, content: string | Uint8Array): Promise<void> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
@@ -87,7 +124,10 @@ function normalizeLikesRecord(raw: Record<string, unknown>): Record<string, numb
 export class RoleCatalogService {
   readonly #cacheFile: string;
   readonly #likesFile: string;
+  readonly #catalogAvatarsDir: string;
+  readonly #customAvatarsDir: string;
   readonly #urls: readonly string[];
+  readonly #assetBaseUrls: readonly string[];
   readonly #statsUrl: string | undefined;
   readonly #fetch: typeof fetch;
   readonly #cacheTtlMs: number;
@@ -106,7 +146,12 @@ export class RoleCatalogService {
   constructor(options: RoleCatalogServiceOptions) {
     this.#cacheFile = join(options.codexhostHome, "roles", CATALOG_CACHE_FILENAME);
     this.#likesFile = join(options.codexhostHome, "roles", LOCAL_LIKES_FILENAME);
+    this.#catalogAvatarsDir = join(options.codexhostHome, "roles", CATALOG_AVATARS_DIR);
+    this.#customAvatarsDir = join(options.codexhostHome, CUSTOM_AVATARS_DIR);
     this.#urls = options.urls ?? [ROLE_CATALOG_URL, ROLE_CATALOG_MIRROR_URL];
+    this.#assetBaseUrls = (
+      options.assetBaseUrls ?? [ROLE_CATALOG_ASSET_BASE_URL, ROLE_CATALOG_ASSET_MIRROR_BASE_URL]
+    ).map((url) => url.replace(/\/+$/u, ""));
     this.#statsUrl =
       options.statsUrl === null
         ? undefined
@@ -411,6 +456,71 @@ export class RoleCatalogService {
     } catch {
       return {};
     }
+  }
+
+  /** Download (or copy from catalog cache) a curated `catalog:<file>` avatar into the local custom avatars directory. */
+  async materializeCatalogAvatar(avatar: CatalogRoleAvatar): Promise<CustomRoleAvatar> {
+    const filename = avatar.slice("catalog:".length);
+    if (!ROLE_AVATAR_FILENAME_PATTERN.test(filename)) {
+      throw new Error(`Invalid catalog avatar filename: ${filename}`);
+    }
+    const bytes = await this.#loadCatalogAvatarBytes(filename);
+    const localRef = materializedCatalogAvatar(avatar);
+    const localFilename = localRef.slice("custom:".length);
+    await atomicWrite(join(this.#customAvatarsDir, localFilename), bytes);
+    return localRef;
+  }
+
+  async #loadCatalogAvatarBytes(filename: string): Promise<Buffer> {
+    const cachedPath = join(this.#catalogAvatarsDir, filename);
+    try {
+      const cached = await readFile(cachedPath);
+      const detected = detectImageExtension(cached);
+      if (
+        cached.length > 0 &&
+        cached.length <= MAX_AVATAR_BYTES &&
+        detected !== undefined &&
+        extensionMatchesDetected(filename, detected)
+      ) {
+        return cached;
+      }
+    } catch {
+      /* cache miss */
+    }
+
+    const errors: string[] = [];
+    for (const base of this.#assetBaseUrls) {
+      const url = `${base}/${encodeURIComponent(filename)}`;
+      try {
+        const response = await this.#fetch(url, {
+          method: "GET",
+          headers: { "user-agent": "codexhost-role-catalog" },
+          signal: AbortSignal.timeout(this.#timeoutMs),
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${String(response.status)}`);
+        }
+        const contentLength = Number(response.headers.get("content-length"));
+        if (Number.isFinite(contentLength) && contentLength > MAX_AVATAR_BYTES) {
+          throw new Error(`Avatar exceeds ${String(MAX_AVATAR_BYTES)} bytes`);
+        }
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (bytes.length === 0 || bytes.length > MAX_AVATAR_BYTES) {
+          throw new Error(`Invalid avatar size (${String(bytes.length)} bytes)`);
+        }
+        const detected = detectImageExtension(bytes);
+        if (detected === undefined || !extensionMatchesDetected(filename, detected)) {
+          throw new Error("Invalid avatar image content");
+        }
+        await atomicWrite(cachedPath, bytes).catch((error: unknown) => {
+          this.#diagnose(`Role catalog avatar cache write failed: ${errorMessage(error)}`);
+        });
+        return bytes;
+      } catch (error) {
+        errors.push(`${url}: ${errorMessage(error)}`);
+      }
+    }
+    throw new Error(`Failed to fetch catalog avatar ${filename}: ${errors.join("; ")}`);
   }
 
   async #writeLocalLikes(likes: Record<string, number>): Promise<void> {

@@ -12,6 +12,7 @@ import {
   rolesLikeParamsSchema,
   rolesListParamsSchema,
   rolesSaveParamsSchema,
+  type CatalogRoleAvatar,
 } from "@codexhost/shared-contracts";
 import type { JsonRpcRequest } from "@codexhost/protocol-core";
 import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
@@ -50,7 +51,18 @@ export async function handleRoleRequest(
     }
     case ROLES_SAVE_METHOD: {
       const params = rolesSaveParamsSchema.safeParse(request.params);
-      return params.success ? reply({ role: await store.save(params.data) }) : invalid();
+      if (!params.success) return invalid();
+      let input = params.data;
+      if (input.avatar.startsWith("catalog:")) {
+        if (!catalog) {
+          return rpcError(request, -32603, "Role catalog is not configured");
+        }
+        const materialized = await catalog.materializeCatalogAvatar(
+          input.avatar as CatalogRoleAvatar,
+        );
+        input = { ...input, avatar: materialized };
+      }
+      return reply({ role: await store.save(input) });
     }
     case ROLES_DELETE_METHOD: {
       const params = rolesDeleteParamsSchema.safeParse(request.params);

@@ -1,5 +1,9 @@
 /** Pure comparison & unified line-diff helpers for curated Role catalog updates. */
-import type { AgentRole, RoleCatalogEntry } from "@codexhost/shared-contracts";
+import {
+  materializedCatalogAvatar,
+  type AgentRole,
+  type RoleCatalogEntry,
+} from "@codexhost/shared-contracts";
 
 export type RoleCatalogInstallState = "new" | "installed" | "update";
 
@@ -220,7 +224,10 @@ export function compareCatalogRole(
 
   const nameChanged = existingRole.name.trim() !== localizedName.trim();
   const descriptionChanged = existingRole.description.trim() !== localizedDescription.trim();
-  const avatarChanged = existingRole.avatar !== entry.avatar;
+  const expectedAvatar = entry.avatar.startsWith("catalog:")
+    ? materializedCatalogAvatar(entry.avatar)
+    : entry.avatar;
+  const avatarChanged = existingRole.avatar !== expectedAvatar;
   const accentColorChanged = existingRole.accentColor !== entry.accentColor;
   const instructionsChanged =
     existingRole.instructions.replace(/\r\n/gu, "\n").trim() !==

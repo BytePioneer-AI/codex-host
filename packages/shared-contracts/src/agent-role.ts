@@ -30,10 +30,40 @@ export const builtinRoleAvatarSchema = z.templateLiteral([
   "builtin:",
   z.enum(BUILTIN_ROLE_AVATAR_IDS),
 ]);
-export const roleAvatarSchema = z.union([
-  builtinRoleAvatarSchema,
-  z.templateLiteral(["custom:", z.string().regex(/^[a-zA-Z0-9_-]{1,64}\.(png|jpg|jpeg|webp)$/u)]),
+export const ROLE_AVATAR_FILENAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}\.(png|jpg|jpeg|webp)$/u;
+export const customRoleAvatarSchema = z.templateLiteral([
+  "custom:",
+  z.string().regex(ROLE_AVATAR_FILENAME_PATTERN),
 ]);
+export const catalogRoleAvatarSchema = z.templateLiteral([
+  "catalog:",
+  z.string().regex(ROLE_AVATAR_FILENAME_PATTERN),
+]);
+export const roleAvatarSchema = z.union([builtinRoleAvatarSchema, customRoleAvatarSchema]);
+export const roleCatalogAvatarSchema = z.union([builtinRoleAvatarSchema, catalogRoleAvatarSchema]);
+export const saveRoleAvatarSchema = z.union([roleAvatarSchema, catalogRoleAvatarSchema]);
+
+function shortAvatarHash(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/** Deterministic `custom:<file>` name for a curated `catalog:<file>` avatar when installed locally. */
+export function materializedCatalogAvatar(avatar: CatalogRoleAvatar): CustomRoleAvatar {
+  const filename = avatar.slice("catalog:".length);
+  const direct = `catalog-${filename}`;
+  if (ROLE_AVATAR_FILENAME_PATTERN.test(direct)) {
+    return `custom:${direct}` as CustomRoleAvatar;
+  }
+  const dot = filename.lastIndexOf(".");
+  const stem = dot > 0 ? filename.slice(0, dot) : filename;
+  const ext = dot > 0 ? filename.slice(dot + 1) : "png";
+  return `custom:cat-${stem.slice(0, 48)}-${shortAvatarHash(filename)}.${ext}` as CustomRoleAvatar;
+}
 
 const httpsUrlSchema = z
   .string()
@@ -50,7 +80,7 @@ export const roleCatalogEntrySchema = z.object({
   slug: roleSlugSchema,
   name: localizedRoleTextSchema,
   description: localizedRoleTextSchema,
-  avatar: builtinRoleAvatarSchema,
+  avatar: roleCatalogAvatarSchema,
   accentColor: roleAccentColorSchema,
   recommendedHarnessId: harnessIdSchema.optional(),
   author: z.string().trim().min(1).max(128),
@@ -84,7 +114,8 @@ export const agentRoleSchema = roleIdentitySchema.extend({
   updatedAt: z.iso.datetime(),
 });
 export const saveAgentRoleInputSchema = agentRoleSchema
-  .omit({ updatedAt: true })
+  .omit({ updatedAt: true, avatar: true })
+  .extend({ avatar: saveRoleAvatarSchema })
   .partial({ slug: true });
 
 export const ROLES_LIST_METHOD = "codexhost/roles/list";
@@ -100,6 +131,10 @@ export const ROLE_CATALOG_URL =
   "https://raw.githubusercontent.com/BytePioneer-AI/codexhost-extensions-registry/main/roles-catalog.json";
 export const ROLE_CATALOG_MIRROR_URL =
   "https://cdn.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles-catalog.json";
+export const ROLE_CATALOG_ASSET_BASE_URL =
+  "https://raw.githubusercontent.com/BytePioneer-AI/codexhost-extensions-registry/main/roles/assets";
+export const ROLE_CATALOG_ASSET_MIRROR_BASE_URL =
+  "https://cdn.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles/assets";
 export const ROLE_CATALOG_SUBMIT_URL =
   "https://github.com/BytePioneer-AI/codexhost-extensions-registry/issues/new?template=submit-role.yml";
 export const ROLE_CATALOG_STATS_URL = "https://ext-stats.chost.dev";
@@ -141,7 +176,11 @@ export const rolesLikeResultSchema = z.object({
 export type RoleSlug = z.infer<typeof roleSlugSchema>;
 export type RoleAccentColor = z.infer<typeof roleAccentColorSchema>;
 export type BuiltinRoleAvatar = z.infer<typeof builtinRoleAvatarSchema>;
+export type CustomRoleAvatar = z.infer<typeof customRoleAvatarSchema>;
+export type CatalogRoleAvatar = z.infer<typeof catalogRoleAvatarSchema>;
 export type RoleAvatar = z.infer<typeof roleAvatarSchema>;
+export type RoleCatalogAvatar = z.infer<typeof roleCatalogAvatarSchema>;
+export type SaveRoleAvatar = z.infer<typeof saveRoleAvatarSchema>;
 export type LocalizedRoleText = z.infer<typeof localizedRoleTextSchema>;
 export type RoleCatalogEntry = z.infer<typeof roleCatalogEntrySchema>;
 export type RoleCatalogDocument = z.infer<typeof roleCatalogDocumentSchema>;

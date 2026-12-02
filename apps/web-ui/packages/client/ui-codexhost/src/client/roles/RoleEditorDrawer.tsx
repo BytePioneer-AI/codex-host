@@ -19,8 +19,8 @@ import {
   selectionKeyToRoleModel,
   type AgentRole,
   type RoleAccentColor,
-  type RoleAvatar as RoleAvatarRef,
   type SaveAgentRoleInput,
+  type SaveRoleAvatar,
 } from "@codexhost/shared-contracts";
 import type { ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import {
@@ -129,8 +129,8 @@ export function RoleEditorDrawer({
   const [harnessId, setHarnessId] = useState(defaultHarnessId);
   const [model, setModel] = useState("");
   const [thinkingOptionId, setThinkingOptionId] = useState("");
-  const [avatar, setAvatar] = useState<RoleAvatarRef>(defaultAvatar());
-  const [customAvatar, setCustomAvatar] = useState<RoleAvatarRef | null>(null);
+  const [avatar, setAvatar] = useState<SaveRoleAvatar>(defaultAvatar());
+  const [customAvatar, setCustomAvatar] = useState<SaveRoleAvatar | null>(null);
   const [accentColor, setAccentColor] = useState<RoleAccentColor>("stone");
   const [instructions, setInstructions] = useState("");
   const [expandedInstructions, setExpandedInstructions] = useState(false);
@@ -173,7 +173,11 @@ export function RoleEditorDrawer({
     setModel(toEditorModelKey(seed?.model));
     setThinkingOptionId(seed?.thinkingOptionId ?? "");
     setAvatar(seededAvatar);
-    setCustomAvatar(seededAvatar.startsWith("custom:") ? seededAvatar : null);
+    setCustomAvatar(
+      seededAvatar.startsWith("custom:") || seededAvatar.startsWith("catalog:")
+        ? seededAvatar
+        : null,
+    );
     setAccentColor(seed?.accentColor ?? "stone");
     setInstructions(seed?.instructions ?? "");
   }, [target]);

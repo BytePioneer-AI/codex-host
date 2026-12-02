@@ -115,7 +115,11 @@ import {
   serveGroupAttachmentImage,
   serveGroupAttachmentUpload,
 } from "./group-attachments-http.ts";
-import { serveCustomRoleAvatar, serveRoleAvatarUpload } from "./role-avatars-http.ts";
+import {
+  serveCatalogRoleAvatar,
+  serveCustomRoleAvatar,
+  serveRoleAvatarUpload,
+} from "./role-avatars-http.ts";
 import { registerVoiceStatus, serveVoiceTranscription } from "./voice-http.ts";
 import { defaultWebDataDirectory } from "./data-paths.ts";
 import { snapshotPackagedHost } from "./packaged-host.ts";
@@ -1062,6 +1066,17 @@ const server = createWebServer((request, response) => {
         }
         if (filename !== undefined) {
           await serveCustomRoleAvatar(request, response, displayDirectory, filename);
+          return;
+        }
+      } else if (pathname.startsWith("/role-avatars/catalog/")) {
+        let filename: string | undefined;
+        try {
+          filename = decodeURIComponent(pathname.slice("/role-avatars/catalog/".length));
+        } catch {
+          filename = undefined;
+        }
+        if (filename !== undefined) {
+          await serveCatalogRoleAvatar(request, response, displayDirectory, filename);
           return;
         }
       } else if (pathname.startsWith("/role-avatars/builtin/")) {

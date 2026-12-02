@@ -37,8 +37,29 @@ export interface RoleBadgeCardProps {
   readonly busy?: boolean;
   readonly onEdit?: () => void;
   readonly onDuplicate?: () => void;
+  readonly onSubmit?: () => void;
   readonly onDelete?: () => void;
   readonly onStartChat?: () => void;
+}
+
+function SubmitShareIcon({ size = 14 }: { size?: number }): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.4}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 10.5V2.75" />
+      <path d="M5.25 5.25 8 2.5l2.75 2.75" />
+      <path d="M3 9.75v2.5A1.25 1.25 0 0 0 4.25 13.5h7.5A1.25 1.25 0 0 0 13 12.25v-2.5" />
+    </svg>
+  );
 }
 
 function FlipIcon({ size = 14 }: { size?: number }): ReactNode {
@@ -79,6 +100,7 @@ export function RoleBadgeCard({
   busy = false,
   onEdit,
   onDuplicate,
+  onSubmit,
   onDelete,
   onStartChat,
 }: RoleBadgeCardProps): ReactNode {
@@ -286,6 +308,17 @@ export function RoleBadgeCard({
                         }}
                       >
                         {t("card.duplicate")}
+                      </MenuItemButton>
+                    )}
+                    {onSubmit && (
+                      <MenuItemButton
+                        icon={<SubmitShareIcon size={14} />}
+                        onSelect={() => {
+                          setMenuOpen(false);
+                          onSubmit();
+                        }}
+                      >
+                        {t("card.submit")}
                       </MenuItemButton>
                     )}
                     {onDelete && (

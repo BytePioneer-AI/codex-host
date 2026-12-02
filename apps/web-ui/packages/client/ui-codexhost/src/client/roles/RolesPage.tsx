@@ -10,7 +10,6 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  ROLE_CATALOG_SUBMIT_URL,
   ROLE_LIKES_MAX_PER_ROLE,
   roleModelToSelectionKey,
   type AgentRole,
@@ -34,6 +33,7 @@ import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
 import { RoleCatalogCard } from "./RoleCatalogCard.tsx";
 import { RoleCatalogPreviewModal } from "./RoleCatalogPreviewModal.tsx";
 import { RoleEditorDrawer, type RoleEditorTarget } from "./RoleEditorDrawer.tsx";
+import { RoleSubmitModal } from "./RoleSubmitModal.tsx";
 import { compareCatalogRole } from "./role-diff.ts";
 import css from "./RolesPage.module.css";
 
@@ -126,6 +126,10 @@ export function RolesPage({
   const [notice, setNotice] = useState<string | null>(null);
 
   const [editorTarget, setEditorTarget] = useState<RoleEditorTarget | null>(null);
+  const [submitModalTarget, setSubmitModalTarget] = useState<{
+    readonly open: boolean;
+    readonly initialSlug: string | null;
+  }>({ open: false, initialSlug: null });
   const [deleteTarget, setDeleteTarget] = useState<AgentRole | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [startingSlug, setStartingSlug] = useState<string | null>(null);
@@ -578,15 +582,18 @@ export function RolesPage({
               >
                 {refreshingCatalog ? t("catalog.refreshing") : t("catalog.refresh")}
               </button>
-              <a
-                href={ROLE_CATALOG_SUBMIT_URL}
-                target="_blank"
-                rel="noopener noreferrer"
+              <button
+                type="button"
                 className={css.toolbarPill}
+                data-role-submit-trigger="toolbar"
+                onClick={() => {
+                  setActionError(null);
+                  setNotice(null);
+                  setSubmitModalTarget({ open: true, initialSlug: null });
+                }}
               >
                 <span>{t("catalog.submit")}</span>
-                <span aria-hidden="true">↗</span>
-              </a>
+              </button>
             </div>
           )}
         </div>
@@ -690,6 +697,11 @@ export function RolesPage({
                       setEditorTarget({ mode: "edit", role });
                     }}
                     onDuplicate={() => handleDuplicate(role)}
+                    onSubmit={() => {
+                      setActionError(null);
+                      setNotice(null);
+                      setSubmitModalTarget({ open: true, initialSlug: role.slug });
+                    }}
                     onDelete={() => {
                       setActionError(null);
                       setNotice(null);
@@ -795,14 +807,18 @@ export function RolesPage({
             {curatedCatalog.roles.length > 0 && (
               <footer className={css.catalogFooterNote}>
                 <span>{t("catalog.footerInvite")}</span>
-                <a
-                  href={ROLE_CATALOG_SUBMIT_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <button
+                  type="button"
                   className={css.catalogFooterLink}
+                  data-role-submit-trigger="footer"
+                  onClick={() => {
+                    setActionError(null);
+                    setNotice(null);
+                    setSubmitModalTarget({ open: true, initialSlug: null });
+                  }}
                 >
-                  {t("catalog.submit")} ↗
-                </a>
+                  {t("catalog.submit")} →
+                </button>
               </footer>
             )}
           </>
@@ -855,6 +871,15 @@ export function RolesPage({
         onCustomize={handleCustomizeCatalogRole}
         onSaveAsCopy={handleSaveCatalogRoleAsCopy}
         onLike={handleLikeCatalogRole}
+        t={t}
+      />
+
+      <RoleSubmitModal
+        open={submitModalTarget.open}
+        roles={roleState.roles}
+        initialSlug={submitModalTarget.initialSlug}
+        harnessLabelOf={harnessLabelOf}
+        onClose={() => setSubmitModalTarget({ open: false, initialSlug: null })}
         t={t}
       />
 

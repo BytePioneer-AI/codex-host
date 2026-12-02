@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
   ROLE_AVATAR_MAX_BYTES,
+  serveCatalogRoleAvatar,
   serveCustomRoleAvatar,
   serveRoleAvatarUpload,
 } from "../src/role-avatars-http.ts";
@@ -100,4 +101,51 @@ it("answers invalid or traversal avatar names with 404 and never reads outside t
   }
   const post = await fetch(`${base}/role-avatars/custom/x.png`, { method: "DELETE" });
   assert.equal(post.status, 405);
+});
+
+it("fetches, validates, caches, and serves curated catalog avatars with mirror fallback", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "role-catalog-avatars-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  let mirrorHits = 0;
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.startsWith("https://primary.example/")) {
+      return new Response("down", { status: 503 });
+    }
+    if (url === "https://mirror.example/curated-otter.png") {
+      mirrorHits += 1;
+      return new Response(PNG, { status: 200 });
+    }
+    if (url === "https://mirror.example/bad.png") {
+      return new Response("<svg/>", { status: 200 });
+    }
+    return new Response("missing", { status: 404 });
+  };
+  const http = createServer((request, response) => {
+    const pathname = (request.url ?? "/").split("?")[0] ?? "/";
+    const filename = decodeURIComponent(pathname.slice("/role-avatars/catalog/".length));
+    void serveCatalogRoleAvatar(request, response, home, filename, {
+      baseUrls: ["https://primary.example", "https://mirror.example"],
+      fetchImpl,
+    });
+  });
+  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  t.after(() => http.close());
+  const base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+
+  const first = await fetch(`${base}/role-avatars/catalog/curated-otter.png`);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("content-type"), "image/png");
+  assert.equal(first.headers.get("content-security-policy"), "sandbox; default-src 'none'");
+  assert.deepEqual(Buffer.from(await first.arrayBuffer()), PNG);
+  assert.equal(mirrorHits, 1);
+
+  // Second request hits local disk cache without refetching upstream.
+  const second = await fetch(`${base}/role-avatars/catalog/curated-otter.png`);
+  assert.equal(second.status, 200);
+  assert.equal(mirrorHits, 1);
+
+  // Invalid magic bytes and path traversal are rejected with 404.
+  assert.equal((await fetch(`${base}/role-avatars/catalog/bad.png`)).status, 404);
+  assert.equal((await fetch(`${base}/role-avatars/catalog/..%2Fsecret.png`)).status, 404);
 });

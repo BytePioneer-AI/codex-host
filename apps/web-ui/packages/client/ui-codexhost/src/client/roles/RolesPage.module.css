@@ -911,6 +911,11 @@
 }
 
 .catalogFooterLink {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
   color: var(--dsw-alias-label-secondary);
   font-weight: 560;
   text-decoration: none;

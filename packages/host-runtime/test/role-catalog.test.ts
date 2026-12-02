@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ROLES_CATALOG_METHOD,
   ROLES_LIKE_METHOD,
+  ROLES_SAVE_METHOD,
   type RoleCatalogDocument,
   type RoleCatalogEntry,
 } from "@codexhost/shared-contracts";
@@ -244,5 +245,60 @@ describe("RoleCatalogService", () => {
       limitReached: true,
     });
     expect(postCount).toBe(5);
+  });
+
+  it("materializes catalog:<file> avatars via mirror fallback into local custom avatars on save", async () => {
+    const home = await makeHome();
+    const store = new RoleStore({ directory: join(home, "roles") });
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const requested: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      requested.push(url);
+      if (url.startsWith("https://raw.example/")) {
+        return new Response("not found", { status: 404 });
+      }
+      if (url === "https://mirror.example/assets/custom-otter.png") {
+        return new Response(pngBytes, { status: 200, headers: { "content-type": "image/png" } });
+      }
+      return new Response("not found", { status: 404 });
+    };
+    const service = new RoleCatalogService({
+      codexhostHome: home,
+      assetBaseUrls: ["https://raw.example/assets", "https://mirror.example/assets"],
+      statsUrl: null,
+      fetchImpl,
+    });
+
+    const saved = await handleRoleRequest(
+      {
+        id: 1,
+        method: ROLES_SAVE_METHOD,
+        params: {
+          slug: "custom-otter",
+          name: "Custom Otter",
+          description: "Uses a curated custom portrait.",
+          avatar: "catalog:custom-otter.png",
+          accentColor: "sage",
+          harnessId: "codex",
+          instructions: "# Custom Otter",
+        },
+      },
+      store,
+      service,
+    );
+
+    expect("result" in saved && saved.result).toMatchObject({
+      role: {
+        slug: "custom-otter",
+        avatar: "custom:catalog-custom-otter.png",
+      },
+    });
+    expect(requested).toEqual([
+      "https://raw.example/assets/custom-otter.png",
+      "https://mirror.example/assets/custom-otter.png",
+    ]);
+    const stored = await readFile(join(home, "role-avatars", "catalog-custom-otter.png"));
+    expect(stored.equals(pngBytes)).toBe(true);
   });
 });

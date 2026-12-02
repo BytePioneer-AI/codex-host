@@ -15,6 +15,10 @@
   background: color-mix(in srgb, var(--role-accent, #8e8a84) 11%, rgb(15 23 42 / 3%));
 }
 
+:global([data-group-prefix]) + .roleBadge {
+  margin-inline-start: 4px;
+}
+
 :global(body[data-ds-dark-theme]) .roleBadge {
   color: color-mix(in srgb, var(--role-accent, #8e8a84) 55%, #d1d5db);
   background: color-mix(in srgb, var(--role-accent, #8e8a84) 18%, rgb(255 255 255 / 5%));

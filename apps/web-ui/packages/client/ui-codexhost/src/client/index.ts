@@ -27,6 +27,7 @@ import { GroupStore } from "./groups/store.ts";
 import { GroupChatPage, type GroupChatPageFace } from "./groups/GroupChatPage.tsx";
 import { GroupSidebarSection } from "./groups/GroupSidebarSection.tsx";
 import { GroupSidebarRowSlot, type GroupSidebarRowFace } from "./groups/GroupSidebarRow.tsx";
+import { SessionGroupPrefix } from "./groups/SessionGroupPrefix.tsx";
 import {
   ReturnToGroupBanner,
   type ReturnToGroupBannerFace,
@@ -561,6 +562,17 @@ export function apply(ctx: ClientContext): void {
       sessionStatus: scope.uiSession.sessionStatus,
       groupPanelId: GROUP_CHAT_PANEL_ID,
     };
+    scope.slots.inject("sidebar.session.row.titlePrefix", () =>
+      scope.slots.register(
+        {
+          name: "sidebar.session.row.titlePrefix",
+          id: "codexhost.groupPrefix",
+          order: 10,
+          inject: () => ({ groupStore }),
+        },
+        SessionGroupPrefix,
+      ),
+    );
     scope.slots.inject("sidebar.workspaces.groups.section", () =>
       scope.slots.register(
         {
@@ -991,6 +1003,7 @@ export function apply(ctx: ClientContext): void {
       {
         name: "sidebar.session.row.titlePrefix",
         id: "codexhost.roleBadge",
+        order: 20,
         inject: () => ({ list: ctx.sessions.list }),
       },
       SessionRoleBadge,

@@ -550,6 +550,10 @@
   margin-left: 5px;
 }
 
+.sessionRow:has([data-group-prefix]) .title {
+  margin-left: 4px;
+}
+
 .statusOverlay {
   display: contents;
 }

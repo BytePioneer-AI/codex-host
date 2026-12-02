@@ -13,6 +13,7 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   Button,
+  IconChevronDownOutlineRegular,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconPinFillRegular,
@@ -65,6 +66,10 @@ export function GroupChatHeader({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(room.title);
   const [hopsDraft, setHopsDraft] = useState(String(room.maxAgentHops));
+  const [memberNamesOpen, setMemberNamesOpen] = useState(false);
+  const [memberNameDrafts, setMemberNameDrafts] = useState<Record<string, string>>({});
+  const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
+  const [memberNameError, setMemberNameError] = useState<string | null>(null);
   const [openMemberMenuId, setOpenMemberMenuId] = useState<string | null>(null);
   const [editingMember, setEditingMember] = useState<GroupMember | null>(null);
   const [editDisplayName, setEditDisplayName] = useState("");
@@ -80,8 +85,36 @@ export function GroupChatHeader({
     setHopsDraft(String(room.maxAgentHops));
   }, [room.title, room.maxAgentHops]);
 
+  useEffect(() => {
+    setMemberNamesOpen(false);
+    setMemberNameDrafts({});
+    setMemberNameError(null);
+  }, [room.roomId]);
+
   const members = visibleRoomMembers(room);
   const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
+
+  const saveInlineMemberName = async (member: GroupMember): Promise<void> => {
+    const draft = (memberNameDrafts[member.memberId] ?? member.displayName).trim();
+    if (!draft || draft === member.displayName || savingMemberId !== null) return;
+    setSavingMemberId(member.memberId);
+    setMemberNameError(null);
+    try {
+      await groupStore.updateMember({
+        roomId: room.roomId,
+        memberId: member.memberId,
+        displayName: draft,
+      });
+      setMemberNameDrafts((prev) => {
+        const { [member.memberId]: _cleared, ...rest } = prev;
+        return rest;
+      });
+    } catch (err: unknown) {
+      setMemberNameError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingMemberId(null);
+    }
+  };
 
   const saveRoomName = (): void => {
     const trimmed = nameDraft.trim();
@@ -204,7 +237,11 @@ export function GroupChatHeader({
 
           <Menu
             open={settingsOpen}
-            onClose={() => setSettingsOpen(false)}
+            onClose={() => {
+              setSettingsOpen(false);
+              setMemberNamesOpen(false);
+              setMemberNameError(null);
+            }}
             align="end"
             portal
             anchor={
@@ -301,6 +338,80 @@ export function GroupChatHeader({
                   }}
                 />
               </div>
+
+              {members.length > 0 && (
+                <div className={css.settingsMembersSection}>
+                  <button
+                    type="button"
+                    className={css.settingsMembersToggle}
+                    aria-expanded={memberNamesOpen}
+                    onClick={() => {
+                      setMemberNamesOpen((v) => !v);
+                      setMemberNameError(null);
+                    }}
+                  >
+                    <span className={css.settingsLabel}>
+                      {t("settings.memberNames", { count: String(members.length) })}
+                    </span>
+                    <IconChevronDownOutlineRegular
+                      size={12}
+                      className={clsx(
+                        css.settingsMembersChevron,
+                        memberNamesOpen && css.settingsMembersChevronOpen,
+                      )}
+                    />
+                  </button>
+                  {memberNamesOpen && (
+                    <div className={css.settingsMembersList}>
+                      {members.map((member) => {
+                        const draft = memberNameDrafts[member.memberId] ?? member.displayName;
+                        const trimmed = draft.trim();
+                        const dirty = trimmed.length > 0 && trimmed !== member.displayName;
+                        const busy = savingMemberId === member.memberId;
+                        return (
+                          <div key={member.memberId} className={css.settingsMemberRow}>
+                            <MemberAvatar member={member} size={18} />
+                            <input
+                              type="text"
+                              className={css.settingsMemberInput}
+                              aria-label={t("member.displayNameLabel")}
+                              placeholder={t("member.displayNamePlaceholder")}
+                              value={draft}
+                              disabled={busy}
+                              onChange={(e) => {
+                                setMemberNameDrafts((prev) => ({
+                                  ...prev,
+                                  [member.memberId]: e.target.value,
+                                }));
+                                setMemberNameError(null);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && !e.nativeEvent.isComposing && dirty) {
+                                  e.preventDefault();
+                                  void saveInlineMemberName(member);
+                                }
+                              }}
+                            />
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={!dirty || busy}
+                              onClick={() => void saveInlineMemberName(member)}
+                            >
+                              {t("save")}
+                            </Button>
+                          </div>
+                        );
+                      })}
+                      {memberNameError !== null && (
+                        <div className={css.settingsMemberError} role="alert">
+                          {memberNameError}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className={css.settingsDivider} />
 

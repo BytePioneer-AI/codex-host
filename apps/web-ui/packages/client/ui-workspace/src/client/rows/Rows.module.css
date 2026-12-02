@@ -547,6 +547,10 @@
   margin-left: 8px;
 }
 
+.sessionRow:has([data-role-badge]) .title {
+  margin-left: 5px;
+}
+
 .statusOverlay {
   display: contents;
 }

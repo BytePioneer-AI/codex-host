@@ -53,7 +53,7 @@ import { registerMediaPreview } from "./MediaPreview.tsx";
 import { DocumentDownload, DocumentDownloadAction } from "./DocumentDownload.tsx";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
-import { SessionHarnessIcon } from "./SessionHarnessIcon.tsx";
+import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
 import { HostConnectionStatus } from "./HostConnectionStatus.tsx";
 import { SessionOpeningNotice } from "./SessionOpeningNotice.tsx";
@@ -776,6 +776,17 @@ export function apply(ctx: ClientContext): void {
       ),
     );
   }
+
+  ctx.slots.inject("sidebar.session.row.titlePrefix", () =>
+    ctx.slots.register(
+      {
+        name: "sidebar.session.row.titlePrefix",
+        id: "codexhost.roleBadge",
+        inject: () => ({ list: ctx.sessions.list }),
+      },
+      SessionRoleBadge,
+    ),
+  );
 
   ctx.slots.inject("conversation.header.notice", () =>
     ctx.slots.register(

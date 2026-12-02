@@ -31,11 +31,11 @@ const macSpec: HarnessDiscoverySpec = {
     ],
   },
 };
-const linuxSpec: HarnessDiscoverySpec = {
+const linuxSpecs: HarnessDiscoverySpec[] = ["workbuddy", "workbuddyai"].map((command) => ({
   id: "workbuddy",
-  command: "workbuddy",
+  command,
   installRoots: { posix: linuxRoots },
-};
+}));
 
 type WorkBuddyBundle = { executable: string; cli: string };
 
@@ -54,7 +54,7 @@ export function resolveWorkBuddyInstallDirectory(
       : platform === "darwin"
         ? [paths.join("Contents", "MacOS", "Electron")]
         : platform === "linux"
-          ? ["workbuddy"]
+          ? ["workbuddy", "workbuddyai"]
           : [];
   for (const entry of entries) {
     const bundle = resolveWorkBuddyBundle(
@@ -130,7 +130,7 @@ export function resolveWorkBuddyBundle(
             installRoots: { windows: windowsRoots },
           }))
         : platform === "linux"
-          ? [linuxSpec]
+          ? linuxSpecs
           : [];
   const paths = targetPath(platform);
   const candidates = explicitExecutable

@@ -160,6 +160,14 @@ export function verifiedWorkBuddyRootSnapshot(
  * same `codebuddy` entry name, and installation folder names are not a reliable region marker.
  * Plain CodeBuddy declares neither release; contradictory metadata identifies none.
  */
+export function workBuddyDistributionOfProduct(
+  product: unknown,
+): WorkBuddyDistribution | undefined {
+  const declared = workBuddyReleasesDeclaredBy(product);
+  const release = declared.length === 1 ? declared[0] : undefined;
+  return release && !foreignWorkBuddyProduct(product, release) ? release : undefined;
+}
+
 export function workBuddyDistributionOf(
   cliScript: string,
   readProduct: (cliScript: string) => unknown = readWorkBuddyProduct,
@@ -171,7 +179,5 @@ export function workBuddyDistributionOf(
     // Missing or unreadable third-party metadata identifies no WorkBuddy release.
     return undefined;
   }
-  const declared = workBuddyReleasesDeclaredBy(product);
-  const release = declared.length === 1 ? declared[0] : undefined;
-  return release && !foreignWorkBuddyProduct(product, release) ? release : undefined;
+  return workBuddyDistributionOfProduct(product);
 }

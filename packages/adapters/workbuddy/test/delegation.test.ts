@@ -11,7 +11,11 @@ import {
 import { WORKBUDDY_DELEGATION_INSTRUCTIONS } from "../src/delegation.js";
 import { WorkBuddyAdapter } from "../src/workbuddy-adapter.js";
 
-const internationalRelease = () => ({ dataFolderName: ".workbuddy-ai" });
+const internationalRelease = (cli: string) => {
+  if (!cli.includes("cli/bin/codebuddy") && !cli.includes("cli\\bin\\codebuddy"))
+    throw new Error("ENOENT");
+  return { dataFolderName: ".workbuddy-ai" };
+};
 
 const runtimeEnvironment = {
   CODEXHOST_CLI_PATH: "/configured/cli with spaces",
@@ -71,7 +75,7 @@ describe("WorkBuddy cross-Harness delegation", () => {
       false,
       {
         platform: "darwin",
-        readProduct: internationalRelease,
+        readProduct: () => ({ dataFolderName: ".workbuddy-ai" }),
         isExecutable: (candidate) => candidate === "/custom/workbuddy",
       },
     );

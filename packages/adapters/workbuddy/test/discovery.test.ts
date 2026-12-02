@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { workBuddyInvocation } from "../src/command.js";
 
-const internationalRelease = () => ({ dataFolderName: ".workbuddy-ai" });
+const internationalRelease = (cli: string) => {
+  if (!cli.includes("cli/bin/codebuddy") && !cli.includes("cli\\bin\\codebuddy"))
+    throw new Error("ENOENT");
+  return { dataFolderName: ".workbuddy-ai" };
+};
 
 describe("WorkBuddy app discovery", () => {
   it.each(["WorkBuddy.exe", "WorkBuddy AI.exe", "WorkBuddyAI.exe"])(
@@ -241,9 +245,23 @@ describe("WorkBuddy app discovery", () => {
     expect(invocation.arguments).toEqual(["--eval", expect.any(String), cli, "--acp"]);
     expect(invocation.environment).toMatchObject({
       ELECTRON_RUN_AS_NODE: "1",
-      WORKBUDDY_CONFIG_DIR: "/home/test/.workbuddy",
-      CODEBUDDY_CONFIG_DIR: "/home/test/.workbuddy",
+      WORKBUDDY_CONFIG_DIR: "/home/test/.workbuddy-ai",
+      CODEBUDDY_CONFIG_DIR: "/home/test/.workbuddy-ai",
     });
+  });
+
+  it("finds the international Linux app's workbuddyai executable", () => {
+    const root = "/opt/WorkBuddy AI";
+    const executable = `${root}/workbuddyai`;
+    const cli = `${root}/resources/app.asar.unpacked/cli/bin/codebuddy`;
+    const invocation = workBuddyInvocation({ HOME: "/home/test", PATH: "/usr/bin" }, false, {
+      platform: "linux",
+      readProduct: internationalRelease,
+      isExecutable: (candidate) => [executable, cli].includes(candidate),
+      isFile: () => false,
+    });
+    expect(invocation.command).toBe(executable);
+    expect(invocation.arguments).toEqual(["--eval", expect.any(String), cli, "--acp"]);
   });
 
   it("finds a Linux app selected by installation directory", () => {

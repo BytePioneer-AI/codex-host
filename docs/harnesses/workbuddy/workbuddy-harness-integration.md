@@ -41,9 +41,9 @@ WorkBuddy 以两个独立 Harness 运行应用随附的原生 CLI：`workbuddy` 
 
 - macOS：依次检查 `/Applications`、`~/Applications` 下的 `WorkBuddy AI.app` 和 `WorkBuddy.app`，按上节的产品元数据只保留本发行，使用 `Contents/MacOS/Electron` 与 `Contents/Resources/app.asar.unpacked/cli/bin/codebuddy`。
 - Windows：检查 PATH 及 `%LOCALAPPDATA%/Programs`、`%ProgramFiles%` 下的 `WorkBuddy AI`、`WorkBuddy`、`WorkBuddyAI`，匹配 `WorkBuddy AI.exe`、`WorkBuddy.exe` 或新版安装器使用的 `WorkBuddyAI.exe`，并配对同目录 `resources/app.asar.unpacked/cli/bin/codebuddy`；不混用不同安装的可执行文件与 CLI。用户标准安装根依据[官方常见问题](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/FAQ)。路径发现和启动参数已通过模拟 Windows 文件布局测试。
-- Linux：依次检查 `/opt/WorkBuddy`、`/opt/WorkBuddy AI`、`/opt/WorkBuddyAI` 下的 `workbuddy`，并配对同目录 `resources/app.asar.unpacked/cli/bin/codebuddy`。Linux 自动发现只接受这些安装根，不把 PATH 上的 `workbuddy` 包装脚本当作应用；其他布局通过安装目录或 `CODEXHOST_WORKBUDDY_COMMAND` 显式指定。
+- Linux：依次检查 `/opt/WorkBuddy`、`/opt/WorkBuddy AI`、`/opt/WorkBuddyAI` 下的 `workbuddy`（国内版）与 `workbuddyai`（国际版），并配对同目录 `resources/app.asar.unpacked/cli/bin/codebuddy`。Linux 自动发现只接受这些安装根，不把 PATH 上的包装脚本当作应用；其他布局通过安装目录或对应发行的启动覆盖显式指定。官方 Linux 包的产品元数据同样分离：WorkBuddy AI 声明 `.workbuddy-ai` 并使用 `/opt/WorkBuddy AI/workbuddyai`，WorkBuddy 声明 `.workbuddy` 并使用 `/opt/WorkBuddy/workbuddy`。
 
-标准布局下只需安装 WorkBuddy App，不需要另外全局安装 CLI，也不要求 App 窗口保持运行；应用内部打包路径并非 WorkBuddy 对外承诺的稳定接口。`CODEXHOST_WORKBUDDY_COMMAND`（国内版为 `CODEXHOST_WORKBUDDYCN_COMMAND`）支持应用安装目录，也可显式选择支持 `--acp` 且随包声明本发行 `product.json` 的原生 CLI，或 Windows `WorkBuddy.exe` / `WorkBuddy AI.exe` / `WorkBuddyAI.exe`、macOS WorkBuddy 应用内的 `Contents/MacOS/Electron`、Linux 应用内的 `workbuddy`。明确指定 Desktop 入口时仍校验并使用同安装目录的内置 CLI，缺失时检查失败，不把 EXE 或包装脚本当裸 CLI 启动，也不静默换用其他安装。
+标准布局下只需安装 WorkBuddy App，不需要另外全局安装 CLI，也不要求 App 窗口保持运行；应用内部打包路径并非 WorkBuddy 对外承诺的稳定接口。`CODEXHOST_WORKBUDDY_COMMAND`（国内版为 `CODEXHOST_WORKBUDDYCN_COMMAND`）支持应用安装目录，也可显式选择支持 `--acp` 且随包声明本发行 `product.json` 的原生 CLI，或 Windows `WorkBuddy.exe` / `WorkBuddy AI.exe` / `WorkBuddyAI.exe`、macOS WorkBuddy 应用内的 `Contents/MacOS/Electron`、Linux 应用内的 `workbuddy` 或 `workbuddyai`。明确指定 Desktop 入口时仍校验并使用同安装目录的内置 CLI，缺失时检查失败，不把 EXE 或包装脚本当裸 CLI 启动，也不静默换用其他安装。
 
 连接设置页的本地 WorkBuddy 与 WorkBuddy CN 右侧详情卡片分别填写各自的应用安装目录，例如 `D:\program\WorkBuddy` 或 `/opt/WorkBuddy`，无需填写 `.exe`、可执行文件或脚本。Adapter 自动校验该目录内的应用与内置脚本；目录不完整时不回退到其他安装。支持保存和清除；设置优先于命令环境变量，清除后恢复环境变量或自动发现。路径保存在 Host 数据目录，重启 codexhost 后应用，不切换运行中的 Session。详见[自定义启动路径设置](../../architecture/harness-plugin-runtime.md#自定义启动路径设置)。
 
@@ -67,7 +67,7 @@ WorkBuddy AI 5.8.4 的 macOS 安装包仅包含 `dist/codebuddy-lite-wb.mjs`，�
 
 ## 认证与数据隔离
 
-直接运行内置 CLI 时，其内部默认值可能回退到 `~/.codebuddy`。插件不会沿用这一跨产品默认值：它只把所选发行的数据根覆盖（`WORKBUDDY_CONFIG_DIR` / `WORKBUDDYCN_CONFIG_DIR`）视为用户选择；没有该值时，macOS 与 Windows 使用所选发行的根（`~/.workbuddy-ai` 或 `~/.workbuddy`），Linux 使用应用自身的 `~/.workbuddy`，随后强制传给子进程的 `WORKBUDDY_CONFIG_DIR` 与 `CODEBUDDY_CONFIG_DIR` 指向同一 WorkBuddy 根。这样即使普通 CodeBuddy 配置了自己的 `CODEBUDDY_CONFIG_DIR`，WorkBuddy 的历史、认证和设置也不会泄漏到该目录。WorkBuddy CLI 负责认证、原生设置、工具和 MCP 配置；codexhost 不保存、复制或推断其凭据。
+直接运行内置 CLI 时，其内部默认值可能回退到 `~/.codebuddy`。插件不会沿用这一跨产品默认值：它只把所选发行的数据根覆盖（`WORKBUDDY_CONFIG_DIR` / `WORKBUDDYCN_CONFIG_DIR`）视为用户选择；没有该值时，各平台都使用所选发行的根（国际版 `~/.workbuddy-ai`，国内版 `~/.workbuddy`），随后强制传给子进程的 `WORKBUDDY_CONFIG_DIR` 与 `CODEBUDDY_CONFIG_DIR` 指向同一 WorkBuddy 根。这样即使普通 CodeBuddy 配置了自己的 `CODEBUDDY_CONFIG_DIR`，WorkBuddy 的历史、认证和设置也不会泄漏到该目录。WorkBuddy CLI 负责认证、原生设置、工具和 MCP 配置；codexhost 不保存、复制或推断其凭据。
 
 新版内置 CLI 的独立 ACP 启动不会自行初始化加密凭据读取能力。对于应用内置入口，插件先在同一个 WorkBuddy Electron 进程中调用其 `electron_browser_workbuddy_storage` 原生绑定，再通过内置 CLI 的 credential bootstrap 接收器初始化字段加密。密钥按原生 `normalizeAtRestKeyPayload` 规则规范化，只在该进程内存与本次随机管道中传递；不写入参数、环境变量或文件，也不由 Host 解密、复制登录 Token。CLI 随后按自己的认证逻辑读取已有登录文件。完整的受管 bootstrap 环境保持原样；已有 socket、Token 或 Session ID 配置时，要求加密策略与四项通信配置均非空，否则在加载 CLI 前明确报错。`disabled` 策略交给原生 CLI；`fields`、`required` 或空策略执行字段加密引导；旧应用没有该原生绑定时继续原有启动流程。
 
@@ -88,7 +88,7 @@ ELECTRON_RUN_AS_NODE=1 \
 "/Applications/WorkBuddy AI.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy"
 ```
 
-仅包含精简 CLI 的发行不提供该 TUI 入口，应通过 WorkBuddy 应用自身的官方登录流程完成认证。包含 TUI 的发行进入后输入 `/login`，完成浏览器认证再重试 Harness。国内版把上例的两处根换成 `$HOME/.workbuddy`（或 `WORKBUDDYCN_CONFIG_DIR` 指定的根），并改用 `/Applications/WorkBuddy.app` 的同名入口；Linux 把应用路径替换为 `/opt/WorkBuddy/workbuddy` 与 `/opt/WorkBuddy/resources/app.asar.unpacked/cli/bin/codebuddy`，配置根使用 `$HOME/.workbuddy`；不要在另一发行的根上登录。这里使用的仍是 App 内置 CLI，不表示需要另装一个 CLI。不要使用 Desktop owner runtime 的凭据，也不要发明 `codebuddy auth login` 命令。
+仅包含精简 CLI 的发行不提供该 TUI 入口，应通过 WorkBuddy 应用自身的官方登录流程完成认证。包含 TUI 的发行进入后输入 `/login`，完成浏览器认证再重试 Harness。国内版把上例的两处根换成 `$HOME/.workbuddy`（或 `WORKBUDDYCN_CONFIG_DIR` 指定的根），并改用 `/Applications/WorkBuddy.app` 的同名入口；Linux 把应用路径替换为 `/opt/WorkBuddy/workbuddy` 与 `/opt/WorkBuddy/resources/app.asar.unpacked/cli/bin/codebuddy`，国内版配置根使用 `$HOME/.workbuddy`，国际版使用 `$HOME/.workbuddy-ai`；不要在另一发行的根上登录。这里使用的仍是 App 内置 CLI，不表示需要另装一个 CLI。不要使用 Desktop owner runtime 的凭据，也不要发明 `codebuddy auth login` 命令。
 
 若 `session/new` 成功而首个 Turn 返回 `refusal`，应检查 ACP 终态 `_meta["codebuddy.ai/errorMessage"]`。共享 CodeBuddy Session 会提取其中的 `data.details` 或 `message`，经诊断脱敏后显示；`data.category="auth"` 映射为 `authenticationRequired`，而不是仅显示 `FAILED_MODEL_REQUEST`。JSON-RPC `-32000` 本身不区分认证与其他原生拒绝。缺少可读诊断时保留原有的 stop reason / outcome 提示。
 
@@ -96,7 +96,7 @@ ELECTRON_RUN_AS_NODE=1 \
 
 ## 工作目录与原生历史定位
 
-Session 的执行工作目录始终来自 Codex Desktop 传入的 `cwd`，包括 Desktop 选择的 worktree；配置根（macOS/Windows 为 `~/.workbuddy-ai`，Linux 为 `~/.workbuddy`）只是原生状态目录，不替代执行目录。历史文件使用 WorkBuddy 内置 CLI 的 `PathUtils.canonicalizeStorePath` / `compressPath` 规则：先解析工作目录的真实路径，再将 `/`、`\`、`:` 转为连字符、去除首尾连字符并合并连续连字符，保留大小写、点号、空格、下划线及 Unicode 字符。
+Session 的执行工作目录始终来自 Codex Desktop 传入的 `cwd`，包括 Desktop 选择的 worktree；配置根（国际版 `~/.workbuddy-ai`，国内版 `~/.workbuddy`）只是原生状态目录，不替代执行目录。历史文件使用 WorkBuddy 内置 CLI 的 `PathUtils.canonicalizeStorePath` / `compressPath` 规则：先解析工作目录的真实路径，再将 `/`、`\`、`:` 转为连字符、去除首尾连字符并合并连续连字符，保留大小写、点号、空格、下划线及 Unicode 字符。
 
 WorkBuddy Profile 声明该目录编码；历史读取、跨目录 Fork 的临时桥接和派生 locator 校验均使用同一规则。普通会话仍拒绝只存在于其他项目目录的文件，并逐条验证历史中的 cwd 和 Session 身份；不以全局搜索结果或跳过归属校验来容错。此规则来自原生文件存储实现，不是 ACP 承诺的存储协议，升级时应以原生目录样本回归验证。测试使用独立目录样本覆盖首条 Turn、恢复、路径别名、跨目录 Fork 和错误归属，避免用被测路径函数生成全部输入。
 
@@ -135,7 +135,7 @@ WorkBuddy 插件复用经过验证的 CodeBuddy ACP Session 语义，但保持�
 | Usage | 读取原生模型请求用量，上下文窗口沿用 ACP 当前会话预算，不替换为模型最大支持值。确认模型改变时旧上下文失效，累计用量保留；重复确认同一模型不清除其新用量。未实现账号总额度，也不把 credits 推断为美元。 |
 | Native history | 从隔离的 WorkBuddy 原生历史读取当前父链，保留持久化用户消息 ID；缺失、歧义、损坏或不完整状态不会伪装成成功。 |
 | Native subagents | 投影原生 Agent 子任务状态，并从同一 WorkBuddy 数据根读取受约束的只读子 Thread；派生 Session 会固定并复制已保留 Agent 结果引用的子 Transcript 前缀。这不等于获得 Desktop 私有任务或连接器。 |
-| Autonomous Turn | 国内 CLI 2.147.0 静态包含无需外部 Prompt 的后台 drain 与自主 Turn 开始/结束通知；共用 Session 已声明 `autonomousTurns.observe`，按受限实时观测接入：同一连接的公告至 `session_end` 为一轮，不分配 `nativeTurnRef`，不从历史推断终态或分组，重开后的历史可能与实时分组不同。仅静态核对内置 CLI，未真实触发后台任务。详见[能力清单](../../../packages/adapters/workbuddy-cn/CAPABILITIES.md#b12-原生依据与接入核对)。 |
+| Autonomous Turn | 国内 CLI 2.176.0 静态包含无需外部 Prompt 的后台 drain 与自主 Turn 开始/结束通知；共用 Session 已声明 `autonomousTurns.observe`，按受限实时观测接入：同一连接的公告至 `session_end` 为一轮，不分配 `nativeTurnRef`，不从历史推断终态或分组，重开后的历史可能与实时分组不同。仅静态核对内置 CLI，未真实触发后台任务。详见[能力清单](../../../packages/adapters/workbuddy-cn/CAPABILITIES.md#b12-原生依据与接入核对)。 |
 | Slash commands | 暴露固定且可安全映射的 `/compact` 与 `/init`。命令目录在 Adapter 与 Session 之间保持一致；会切换 Session、脱离当前 Thread 或依赖原生 UI 的命令不通过 Host 暴露。 |
 | Context compaction | `/compact` 交给原生 WorkBuddy 执行；只有原生历史持久化了成功的压缩记录才投影成功的 `contextCompaction` Item。自动压缩保留在触发它的原 Turn 内。 |
 | Fork | 创建独立、可继续写入的 WorkBuddy Native Session，精确保留所选 checkpoint 及以前的完整 Turn。支持同目录和跨目录，来源 Session 不被修改。 |
@@ -153,7 +153,7 @@ WorkBuddy 内置 CLI 支持 unsolicited drain：原生空闲时因后台任务�
 
 只读历史保持原生行投影规则，不保存或恢复实时区间；重开会话后，自主输出按原生落盘展示，分组和终态可能与实时不同。前台 Turn 在观察到 drain 交叠时禁用无 `userMessageId` 的单轮回退，压缩确认也只消费可归属该前台 Turn 自身（含其前置压缩边、排除 drain 压缩）的落盘证据。
 
-静态证据覆盖 WorkBuddy AI App 5.7.6（完整 bundle SHA-256 `76b75e8513c70f696148278cf5621cd0a9bc9a8105318a451fbed7e63bae38c5`）和 WorkBuddy App 5.6.2（`3e88ad84178ba2903c48c40e7d7149d10d209976afd3fc8b7fa738e4524a470d`）：均有公告/drain/终态路径，但隐藏通知复用 conversationRequestId、输入帧被省略，不足以可靠恢复每轮身份。没有启动 WorkBuddy 或真实触发后台任务、cron、取消；在线表现尚未验证。
+静态证据覆盖 WorkBuddy AI App 5.7.6（完整 bundle SHA-256 `76b75e8513c70f696148278cf5621cd0a9bc9a8105318a451fbed7e63bae38c5`）和 WorkBuddy App 5.11.3（`c4f1e9d05a51e1bc2e7db20cdcfb4b42875676dd5f8f9a701b4c40e8d458f5cf`）：均有公告/drain/终态路径，但隐藏通知复用 conversationRequestId、输入帧被省略，不足以可靠恢复每轮身份。没有启动 WorkBuddy 或真实触发后台任务、cron、取消；在线表现尚未验证。
 
 ### 原生历史续行
 
@@ -242,7 +242,7 @@ codexhost broker status --harness workbuddy
 
 2026-11-14 在 macOS 27.2 上只做静态核对：本机安装的 WorkBuddy AI 5.7.6（内置 CLI 2.168.0）与 WorkBuddy 5.6.2（内置 CLI 2.147.0）的 `product.json` 分别声明各自发行，两个 Harness 的发现各自解析到对应应用、内置 CLI 与数据根；没有启动 CLI、创建会话或使用真实账号，国内版在线能力仍以前述未验证范围为限。
 
-2026-10-01 拆分国内版身份时，以受控 fixture 覆盖 macOS/Windows 仅装一版、两版同装、显式目录/Desktop/独立 CLI 的正确与错误发行、普通 CodeBuddy 拒绝、数据根在子进程/产品快照/历史间一致、跨身份 Native Ref 拒绝、插件加载与发行预装、Renderer 路由与按 Agent 的选择状态；同一批受控 fixture 另覆盖两版数据根覆盖同时或单独存在、继承的文件/内联产品配置与根下快照声明另一发行时拒绝、无身份字段的局部配置保留。国内版 5.6.2（内置 CLI 2.147.0）的真实对话、历史、Fork/修订与 Windows 安装布局尚未在线验收；受控 fixture 不代表真实产品验收。
+2026-10-01 拆分国内版身份时，以受控 fixture 覆盖 macOS/Windows 仅装一版、两版同装、显式目录/Desktop/独立 CLI 的正确与错误发行、普通 CodeBuddy 拒绝、数据根在子进程/产品快照/历史间一致、跨身份 Native Ref 拒绝、插件加载与发行预装、Renderer 路由与按 Agent 的选择状态；同一批受控 fixture 另覆盖两版数据根覆盖同时或单独存在、继承的文件/内联产品配置与根下快照声明另一发行时拒绝、无身份字段的局部配置保留。国内版 5.11.3（内置 CLI 2.176.0）的真实对话、历史、Fork/修订与 Windows 安装布局尚未在线验收；受控 fixture 不代表真实产品验收。
 
 2026-11-15，`bc441fa0f` 已包含显式局部/空配置叠加错误数据根的拒绝断言；这些新增回归不属于 10 月 1 日的历史记录。在该 HEAD 上增加真实文件回归，确认独立 CLI 两种配置、快照 `0644`、根 `0775`、根/cache/快照符号链接仍可绕过，两版共 14 条失败。对应回归保存在 `packages/adapters/workbuddy/test/root-isolation.test.ts`，同时覆盖自动发现、显式应用目录/Desktop、各显式配置来源和有效对照；修订采用独立于转发资格的根身份校验。最终提交与逐项执行结果随交付记录，不作为国内版在线验收证据。
 

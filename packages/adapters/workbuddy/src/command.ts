@@ -18,9 +18,11 @@ import { WORKBUDDY_CREDENTIAL_PRELOAD } from "./credential-bootstrap.js";
 import {
   WORKBUDDY_DISTRIBUTIONS,
   rejectForeignWorkBuddyProduct,
+  readWorkBuddyProduct,
   readWorkBuddyProductConfiguration,
   verifiedWorkBuddyRootSnapshot,
   workBuddyDistributionOf,
+  workBuddyDistributionOfProduct,
   type WorkBuddyDistribution,
 } from "./distribution.js";
 import {
@@ -65,10 +67,24 @@ const WORKBUDDY_PRODUCT_CONFIG_INLINE_ENVS = [
   "ACC_PRODUCT_CONFIG",
 ] as const;
 
-function hasExplicitProductConfiguration(environment: NodeJS.ProcessEnv): boolean {
+function platformEnvironmentValue(
+  environment: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  return platform === "win32" ? environmentValue(environment, name) : environment[name];
+}
+
+function hasExplicitProductConfiguration(
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): boolean {
   return (
-    environment[WORKBUDDY_PRODUCT_CONFIG_PATH_ENV] !== undefined ||
-    WORKBUDDY_PRODUCT_CONFIG_INLINE_ENVS.some((name) => environment[name] !== undefined)
+    platformEnvironmentValue(environment, WORKBUDDY_PRODUCT_CONFIG_PATH_ENV, platform) !==
+      undefined ||
+    WORKBUDDY_PRODUCT_CONFIG_INLINE_ENVS.some(
+      (name) => platformEnvironmentValue(environment, name, platform) !== undefined,
+    )
   );
 }
 
@@ -106,15 +122,20 @@ function forwardableRootProductConfigPath(
 function verifyExplicitProductConfiguration(
   environment: NodeJS.ProcessEnv,
   distribution: WorkBuddyDistribution,
+  platform: NodeJS.Platform,
   readText: (file: string) => string,
 ): void {
-  const path = environment[WORKBUDDY_PRODUCT_CONFIG_PATH_ENV]?.trim();
+  const path = platformEnvironmentValue(
+    environment,
+    WORKBUDDY_PRODUCT_CONFIG_PATH_ENV,
+    platform,
+  )?.trim();
   const sources: [string, () => string][] = [
     ...(path
       ? [[WORKBUDDY_PRODUCT_CONFIG_PATH_ENV, () => readText(path)] as [string, () => string]]
       : []),
     ...WORKBUDDY_PRODUCT_CONFIG_INLINE_ENVS.flatMap((name) => {
-      const value = environment[name];
+      const value = platformEnvironmentValue(environment, name, platform);
       return value?.trim() ? [[name, () => value] as [string, () => string]] : [];
     }),
   ];
@@ -141,13 +162,19 @@ export function workBuddyEnvironment(
   const paths = targetPath(platform);
   const { configDirectoryEnvironmentVariable, dataFolderName } =
     WORKBUDDY_DISTRIBUTIONS[distribution];
-  const configuredRoot = environment[configDirectoryEnvironmentVariable];
+  const configuredRoot = platformEnvironmentValue(
+    environment,
+    configDirectoryEnvironmentVariable,
+    platform,
+  );
   const root = paths.resolve(
     configuredRoot?.trim()
       ? configuredRoot
       : paths.join(
-          environment.HOME || environment.USERPROFILE || homedir(),
-          platform === "linux" ? ".workbuddy" : dataFolderName,
+          platformEnvironmentValue(environment, "HOME", platform) ||
+            platformEnvironmentValue(environment, "USERPROFILE", platform) ||
+            homedir(),
+          dataFolderName,
         ),
   );
   return {
@@ -189,17 +216,39 @@ export function resolveWorkBuddyLaunch(
           { isExecutable },
         )?.executable
       : undefined;
+  const explicitBundle = explicitExecutable
+    ? resolveWorkBuddyBundle(
+        environment,
+        platform,
+        isExecutable,
+        explicitExecutable,
+        () => true,
+        subdirectories,
+      )
+    : undefined;
+  let explicitCliProduct: unknown;
+  let hasExplicitCliProduct = false;
+  if (explicitExecutable && !explicitBundle) {
+    try {
+      explicitCliProduct = (dependencies.readProduct ?? readWorkBuddyProduct)(explicitExecutable);
+      hasExplicitCliProduct = true;
+    } catch {
+      // Desktop executables do not sit in a CLI package; missing bundled CLIs fail below.
+    }
+  }
   const explicitDesktop =
     explicitExecutable !== undefined &&
-    ((platform === "win32" &&
-      /^(?:WorkBuddy(?:-app)?|WorkBuddy AI|WorkBuddyAI)\.exe$/iu.test(
-        targetPath(platform).basename(explicitExecutable),
-      )) ||
-      (platform === "darwin" &&
-        /\/(?:WorkBuddy|WorkBuddy AI)\.app\/Contents\/MacOS\/Electron$/u.test(
-          explicitExecutable,
-        )) ||
-      (platform === "linux" && targetPath(platform).basename(explicitExecutable) === "workbuddy"));
+    (explicitBundle !== undefined ||
+      (!hasExplicitCliProduct &&
+        (platform === "linux" ||
+          (platform === "win32" &&
+            /^(?:WorkBuddy(?:-app)?|WorkBuddy AI|WorkBuddyAI)\.exe$/iu.test(
+              targetPath(platform).basename(explicitExecutable),
+            )) ||
+          (platform === "darwin" &&
+            /\/(?:WorkBuddy|WorkBuddy AI)\.app\/Contents\/MacOS\/Electron$/u.test(
+              explicitExecutable,
+            )))));
   const bundle = configuredDirectory
     ? resolveWorkBuddyInstallDirectory(
         configuredDirectory,
@@ -208,17 +257,18 @@ export function resolveWorkBuddyLaunch(
         isExecutable,
         subdirectories,
       )
-    : !configured || explicitDesktop
+    : !configured
       ? resolveWorkBuddyBundle(
           environment,
           platform,
           isExecutable,
-          explicitExecutable,
-          // Automatic discovery selects only this release; an explicit path is checked below.
-          configured ? () => true : (cli) => releaseOf(cli) === distribution,
+          undefined,
+          (cli) => releaseOf(cli) === distribution,
           subdirectories,
         )
-      : undefined;
+      : explicitDesktop
+        ? explicitBundle
+        : undefined;
   const executable =
     configured && !explicitDesktop && !configuredDirectory
       ? explicitExecutable
@@ -231,7 +281,10 @@ export function resolveWorkBuddyLaunch(
   if (configured) {
     // An explicit app, folder or standalone CLI must declare this release; plain CodeBuddy and
     // the other WorkBuddy release are rejected instead of silently changing the Harness.
-    const release = releaseOf(bundle?.cli ?? executable);
+    const release =
+      hasExplicitCliProduct && executable === explicitExecutable
+        ? workBuddyDistributionOfProduct(explicitCliProduct)
+        : releaseOf(bundle?.cli ?? executable);
     if (release !== distribution)
       throw new CodeBuddyError(
         "invalidRequest",
@@ -286,8 +339,16 @@ export function workBuddyInvocation(
 
   const rootEnvironment = workBuddyEnvironment(environment, platform, distribution);
   const configuredEnvironment = withNodeRuntimeOnPath(rootEnvironment, process.execPath, platform);
+  const explicitProductConfigPath = platformEnvironmentValue(
+    configuredEnvironment,
+    WORKBUDDY_PRODUCT_CONFIG_PATH_ENV,
+    platform,
+  )?.trim();
+  if (explicitProductConfigPath)
+    configuredEnvironment[WORKBUDDY_PRODUCT_CONFIG_PATH_ENV] =
+      paths.resolve(explicitProductConfigPath);
   const readText = dependencies.readText ?? readWorkBuddyProductConfiguration;
-  verifyExplicitProductConfiguration(configuredEnvironment, distribution, readText);
+  verifyExplicitProductConfiguration(configuredEnvironment, distribution, platform, readText);
   // Every launch checks the selected root, including standalone CLIs and readable snapshots
   // reached through links or unsuitable permissions. Forwarding eligibility is separate.
   const rootSnapshot = verifiedWorkBuddyRootSnapshot(
@@ -297,7 +358,7 @@ export function workBuddyInvocation(
     readText,
   );
   const productConfigPath =
-    bundle && rootSnapshot && !hasExplicitProductConfiguration(configuredEnvironment)
+    bundle && rootSnapshot && !hasExplicitProductConfiguration(configuredEnvironment, platform)
       ? forwardableRootProductConfigPath(rootSnapshot, platform, dependencies)
       : undefined;
   const childEnvironment = bundle

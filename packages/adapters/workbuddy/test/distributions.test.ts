@@ -7,7 +7,7 @@ import {
   type CodeBuddyClientFactory,
 } from "@codexhost/adapter-codebuddy";
 import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
-import { workBuddyInvocation } from "../src/command.js";
+import { workBuddyEnvironment, workBuddyInvocation } from "../src/command.js";
 import { workBuddyRuntimeProfile } from "../src/common.js";
 import { workBuddyDistributionOf, type WorkBuddyDistribution } from "../src/distribution.js";
 import { createHarnessAdapter as createWorkBuddyAdapter } from "../src/plugin.js";
@@ -263,8 +263,28 @@ describe("WorkBuddy release data roots", () => {
         ACC_PRODUCT_CONFIG_PATH: `${root}/cache/acc-product-config-v3.json`,
       });
       expect(historyPath(distribution, environment)).toBe(
-        `${root}/projects/work/native-session.jsonl`,
+        path.join(root, "projects", "work", "native-session.jsonl"),
       );
+    },
+  );
+
+  it.each([
+    ["global", ".workbuddy-ai"],
+    ["cn", ".workbuddy"],
+  ] as const)(
+    "keeps the Linux %s default root in its own product data folder",
+    (distribution, folder) => {
+      const environment = { HOME: "/home/test" };
+      const dependencies = {
+        platform: "linux" as const,
+        distribution,
+        isExecutable: () => false,
+      };
+      expect(() => workBuddyInvocation(environment, false, dependencies)).toThrow(/unavailable/u);
+      expect(workBuddyEnvironment(environment, "linux", distribution)).toMatchObject({
+        CODEBUDDY_CONFIG_DIR: `/home/test/${folder}`,
+        WORKBUDDY_CONFIG_DIR: `/home/test/${folder}`,
+      });
     },
   );
 
@@ -278,7 +298,7 @@ describe("WorkBuddy release data roots", () => {
       ACC_PRODUCT_CONFIG_PATH: "/Users/test/.workbuddy/cache/acc-product-config-v3.json",
     });
     expect(historyPath("cn", environment)).toBe(
-      "/Users/test/.workbuddy/projects/work/native-session.jsonl",
+      path.join("/Users/test/.workbuddy", "projects", "work", "native-session.jsonl"),
     );
     expect(launch("global", environment, bothDefaultSnapshots).WORKBUDDY_CONFIG_DIR).toBe(
       "/Users/test/.workbuddy-ai",
@@ -305,7 +325,7 @@ describe("WorkBuddy release data roots", () => {
         ACC_PRODUCT_CONFIG_PATH: `${root}/cache/acc-product-config-v3.json`,
       });
       expect(historyPath(distribution, environment)).toBe(
-        `${root}/projects/work/native-session.jsonl`,
+        path.join(root, "projects", "work", "native-session.jsonl"),
       );
     }
   });
@@ -417,6 +437,66 @@ describe("WorkBuddy release product configuration", () => {
     accountToken: "private-account-value",
   });
   const internationalFile = "/Users/test/.workbuddy-ai/cache/acc-product-config-v3.json";
+
+  const windowsCliDependencies = (
+    distribution: WorkBuddyDistribution,
+    files: Record<string, string> = {},
+  ) => ({
+    platform: "win32" as const,
+    distribution,
+    isExecutable: () => true,
+    isFile: () => false,
+    readProduct: () => ({ dataFolderName: dataFolder[distribution] }),
+    readText: (file: string) => {
+      const contents = files[file];
+      if (contents === undefined) throw new Error("ENOENT");
+      return contents;
+    },
+  });
+
+  it("resolves a relative ACC_PRODUCT_CONFIG_PATH before validation and child launch", () => {
+    const relative = "relative-product.json";
+    const absolute = path.resolve(relative);
+    const own = JSON.stringify({ dataFolderName: ".workbuddy-ai" });
+    const invocation = workBuddyInvocation(
+      { HOME: "/Users/test", ACC_PRODUCT_CONFIG_PATH: relative },
+      false,
+      dependencies("global", { [absolute]: own }),
+    );
+    expect(invocation.environment.ACC_PRODUCT_CONFIG_PATH).toBe(absolute);
+  });
+
+  it("reads Windows product configuration overrides case-insensitively", () => {
+    const productFile = "C:\\Config\\product.json";
+    expect(() =>
+      workBuddyInvocation(
+        {
+          ...windowsEnvironment,
+          CODEXHOST_WORKBUDDYCN_COMMAND: "C:\\CLI\\codebuddy",
+          acc_product_config_path: productFile,
+        },
+        false,
+        windowsCliDependencies("cn", { [productFile]: international }),
+      ),
+    ).toThrow("ACC_PRODUCT_CONFIG_PATH declares WorkBuddy, not WorkBuddy CN");
+  });
+
+  it("reads the Windows root override case-insensitively", () => {
+    const root = "C:\\Roots\\International";
+    const invocation = workBuddyInvocation(
+      {
+        ...windowsEnvironment,
+        CODEXHOST_WORKBUDDY_COMMAND: "C:\\CLI\\codebuddy",
+        workbuddy_config_dir: root,
+      },
+      false,
+      windowsCliDependencies("global"),
+    );
+    expect(invocation.environment).toMatchObject({
+      CODEBUDDY_CONFIG_DIR: root,
+      WORKBUDDY_CONFIG_DIR: root,
+    });
+  });
 
   // An explicit snapshot of the other release must be rejected.
   it("rejects an explicit snapshot file of the other release and keeps it for its own", () => {
@@ -656,7 +736,7 @@ describe("WorkBuddy release Harness identity", () => {
       const adapter = createWorkBuddyAdapter(
         {
           environment: { HOME: international.root },
-          platform: process.platform,
+          platform: "linux",
           managedRemoteHost: false,
           launchCommand: international.link,
         },

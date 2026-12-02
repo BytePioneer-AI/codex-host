@@ -6,7 +6,7 @@
 |---|---|
 | Harness ID | `workbuddy-cn`；国内版 WorkBuddy CN，与 `workbuddy` 国际版身份隔离 |
 | 原生接口与传输方式 | WorkBuddy 桌面应用内置 CodeBuddy CLI 的 ACP stdio；共用 `@codexhost/adapter-codebuddy` |
-| 已验证的原生版本 | 国内版 App 5.6.2 / 内置 CLI 2.147.0：只静态读取 `product.json` 与 CLI 入口字符串，未运行；共用实现的历史在线验证来自国际版 CLI 2.137.1 |
+| 已验证的原生版本 | 国内版 App 5.11.3 / 内置 CLI 2.176.0：只静态读取 `product.json` 与 CLI 入口及控制流字符串，未运行；共用实现的历史在线验证来自国际版 CLI 2.137.1 |
 | 交付范围 | 预装发行候选；B12 已随共用 CodeBuddy Session 接入，国内版真实在线、Desktop 与完整委派未验收 |
 | 参考插件 | `qoder` / `qoder-cn`：独立 Harness ID 与薄工厂；`workbuddy`：共用 Adapter、Session 与历史实现 |
 | 最后验证 | 2026-11-30，macOS 27.2 / arm64 / Node 24.21.0；未启动国内版 CLI、Desktop 或 Host |
@@ -31,7 +31,7 @@
 | B2 | 切换 Thinking | 原生有则必做 | P1 | 支持 | packages/adapters/codebuddy/src/configuration.ts、packages/adapters/codebuddy/src/session.ts | packages/adapters/workbuddy/test/workbuddy-adapter.test.ts | 原生 thinking 选项与读回 |
 | B3 | 权限模式 | 原生有则必做 | P1 | 支持 | packages/adapters/codebuddy/src/configuration.ts、packages/adapters/codebuddy/src/session.ts | packages/adapters/workbuddy/test/workbuddy-adapter.test.ts、packages/adapters/workbuddy/test/delegation.test.ts | 活动 Session 内切换；无人值守冲突拒绝 |
 | B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 支持 | packages/adapters/workbuddy/src/workbuddy-adapter.ts | packages/adapters/workbuddy/test/delegation.test.ts、packages/adapters/workbuddy/test/workbuddy-adapter.test.ts | unattended 映射 fullAccess；冲突返回 invalidRequest |
-| B5 | Fork | 原生有则必做 | P1 | 支持 | packages/adapters/workbuddy/src/common.ts | packages/adapters/workbuddy/test/distributions.test.ts、packages/adapters/workbuddy/test/history-derivation.test.ts | 共用实现并静态确认国内版 CLI 2.147.0 入口；国内版在线未验收 |
+| B5 | Fork | 原生有则必做 | P1 | 支持 | packages/adapters/workbuddy/src/common.ts | packages/adapters/workbuddy/test/distributions.test.ts、packages/adapters/workbuddy/test/history-derivation.test.ts | 共用实现并静态确认国内版 CLI 2.176.0 入口；国内版在线未验收 |
 | B6 | 跨目录 Fork | 原生有则必做 | P2 | 支持 | packages/adapters/workbuddy/src/common.ts | packages/adapters/workbuddy/test/distributions.test.ts、packages/adapters/workbuddy/test/history-derivation.test.ts | `forkAcrossCwd` 声明 true；国内版在线未验收 |
 | B7 | 回滚最后一轮 | 原生有则必做 | P1 | 支持 | packages/adapters/workbuddy/src/common.ts | packages/adapters/workbuddy/test/distributions.test.ts、packages/adapters/workbuddy/test/history-derivation.test.ts | `rollbackLastTurn` 声明 true；国内版在线未验收 |
 | B8 | 工具、命令、文件内容 | 原生有则必做 | P0 | 支持 | packages/adapters/codebuddy/src/session.ts | packages/adapters/workbuddy/test/streaming-boundaries.test.ts、packages/adapters/codebuddy/test/turn-output.test.ts、packages/adapters/codebuddy/test/history-projection.test.ts | 工具、命令、文件、推理与压缩投影 |
@@ -59,7 +59,7 @@
 
 ## 受限与已知缺口
 
-- B5–B7、B11、C6：能力与共用实现测试一致，国内版 CLI 2.147.0 静态包含公开 `--fork-session` 与 `_codebuddy.ai/session/rollback` 入口；国内版真实对话、历史、Fork/修订、子 Agent 与会话导入尚未在线验收，不能把国际版实机结果当国内版证据。
+- B5–B7、B11、C6：能力与共用实现测试一致，国内版 CLI 2.176.0 静态包含公开 `--fork-session` 与 `_codebuddy.ai/session/rollback` 入口；国内版真实对话、历史、Fork/修订、子 Agent 与会话导入尚未在线验收，不能把国际版实机结果当国内版证据。
 - B12：共用 CodeBuddy Session 已接入自主 Turn 并声明 `autonomousTurns.observe`；国内版插件经 `workbuddy-cn` → `@codexhost/adapter-workbuddy/plugin` → `WorkBuddyAdapter` → `CodeBuddyAdapter` 使用同一路径。支持仅限同一连接上的实时观测：不分配 `nativeTurnRef`，不从历史推断身份、成败或分组，重开后可能与实时分组不同；国内版真实后台运行仍未验收。
 - B15：执行策略、权限模式与 Thread 环境已有测试；真实跨 Harness 委派链路未验收。
 - B16：只注入系统提示与 Runtime 环境变量并验证参数；原生 Agent 工具入口能运行子任务，但不能据此认定它能发现并调用 codexhost CLI。国内版真实向下委派仍待后续 P2 验收，不能作为完整委派交付。
@@ -67,7 +67,7 @@
 
 ### B12 原生依据与接入核对
 
-2026-11-15 静态读取国内版 App 5.6.2 随附的 `cli/dist/codebuddy-headless.js`（内嵌 CLI 版本 2.147.0；SHA-256 `3e88ad84178ba2903c48c40e7d7149d10d209976afd3fc8b7fa738e4524a470d`），没有启动 CLI 或访问账号目录：
+2026-12-02 静态读取国内版 App 5.11.3 随附的 `cli/dist/codebuddy-lite-wb.mjs`（内嵌 CLI 版本 2.176.0；SHA-256 `c4f1e9d05a51e1bc2e7db20cdcfb4b42875676dd5f8f9a701b4c40e8d458f5cf`），没有启动 CLI 或访问账号目录：
 
 - `AcpView.triggerDrain` 在没有外部 Prompt 时注入 `prompt: []`、`isDrain: true` 的内部请求。
 - `drainBackgroundTaskNotifications` 调用 `announceUnsolicitedTurn`，建立 ACP 事件转发，运行 `agentService.runDefault`，最后发送 `session_end`。
@@ -127,7 +127,7 @@
 | B12 Host 集成（2026-11-30） | `npx vitest run --config tests/vitest.config.js tests/integration/codebuddy-autonomous-host.test.ts` | exit 0；1 file、6 passed |
 | 插件加载（同批执行） | `packages/host-runtime/test/harness-plugin-loader.test.ts`、`packages/host-runtime/test/installed-harness-plugins.test.ts` | exit 0；2 files、77 passed、1 skipped；跳过的是需要 `CODEXHOST_OPENCODE_REAL_COMMAND` 的 OpenCode 真实 CLI 用例 |
 | 发行（同批执行） | `tests/release/npm-package.test.mjs`、`tests/release/payload.test.mjs` | exit 0；2 files、85 passed、1 skipped；跳过的是 Windows 专用 npm CLI 启动用例 |
-| 原生边界 | 只读取国内版 App 5.6.2 / 内置 CLI 2.147.0 的 `product.json` 与公开入口字符串 | 未启动 CLI；不构成原生运行验证 |
+| 原生边界 | 只读取国内版 App 5.11.3 / 内置 CLI 2.176.0 的 `product.json` 与公开入口字符串 | 未启动 CLI；不构成原生运行验证 |
 | Host 集成 | 未启动 Host 或 Desktop | 未验证 |
 | 真实原生验收 | 国内版真实对话、历史、Fork/修订、认证与取消 | 未执行；OpenSpec tasks 4.2 仍未完成 |
 | Desktop / 委派 | 国内版连接页、选择器、设置卡片与真实委派 | 未验收 |

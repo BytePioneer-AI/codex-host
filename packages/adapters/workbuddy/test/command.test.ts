@@ -13,7 +13,11 @@ import {
   workBuddyInvocation,
 } from "../src/command.js";
 
-const internationalRelease = () => ({ dataFolderName: ".workbuddy-ai" });
+const internationalRelease = (cli: string) => {
+  if (!cli.includes("cli/bin/codebuddy") && !cli.includes("cli\\bin\\codebuddy"))
+    throw new Error("ENOENT");
+  return { dataFolderName: ".workbuddy-ai" };
+};
 const internationalSnapshot = () =>
   JSON.stringify({ dataFolderName: ".workbuddy-ai", endpoint: "https://www.workbuddy.ai" });
 // An explicit local Model configuration without any release identity.
@@ -221,7 +225,7 @@ describe("WorkBuddy command invocation", () => {
   });
 
   it("forwards the Linux product snapshot from the app data root", () => {
-    const productConfigPath = "/home/test/.workbuddy/cache/acc-product-config-v3.json";
+    const productConfigPath = "/home/test/.workbuddy-ai/cache/acc-product-config-v3.json";
     const executable = "/opt/WorkBuddy/workbuddy";
     const cli = "/opt/WorkBuddy/resources/app.asar.unpacked/cli/bin/codebuddy";
     const invocation = workBuddyInvocation({ HOME: "/home/test" }, true, {
@@ -392,7 +396,7 @@ describe("WorkBuddy command invocation", () => {
       false,
       {
         platform: "darwin",
-        readProduct: internationalRelease,
+        readProduct: () => ({ dataFolderName: ".workbuddy-ai" }),
         isExecutable: (candidate) => candidate === "/custom/workbuddy-cli",
       },
     );
@@ -417,7 +421,7 @@ describe("WorkBuddy command invocation", () => {
       false,
       {
         platform: "darwin",
-        readProduct: internationalRelease,
+        readProduct: () => ({ dataFolderName: ".workbuddy-ai" }),
         isExecutable: (candidate) => candidate === "/custom/workbuddy-cli",
         lstat: () => {
           inspected = true;
@@ -495,8 +499,8 @@ describe("WorkBuddy command invocation", () => {
 
   it("uses the Linux app's own WorkBuddy data root", () => {
     expect(workBuddyEnvironment({ HOME: "/home/test" }, "linux")).toMatchObject({
-      CODEBUDDY_CONFIG_DIR: "/home/test/.workbuddy",
-      WORKBUDDY_CONFIG_DIR: "/home/test/.workbuddy",
+      CODEBUDDY_CONFIG_DIR: "/home/test/.workbuddy-ai",
+      WORKBUDDY_CONFIG_DIR: "/home/test/.workbuddy-ai",
     });
     expect(
       workBuddyEnvironment({ HOME: "/home/test", WORKBUDDY_CONFIG_DIR: "/srv/workbuddy" }, "linux"),
@@ -611,7 +615,7 @@ describe("WorkBuddy model-free history copy startup", () => {
       false,
       {
         platform: "darwin",
-        readProduct: internationalRelease,
+        readProduct: () => ({ dataFolderName: ".workbuddy-ai" }),
         isExecutable: (candidate) => candidate === "/custom/workbuddy",
       },
       copyArguments,

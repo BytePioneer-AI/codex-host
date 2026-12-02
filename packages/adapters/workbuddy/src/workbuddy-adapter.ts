@@ -31,6 +31,7 @@ export type WorkBuddyAdapterOptions = Omit<
 };
 
 export class WorkBuddyAdapter extends CodeBuddyAdapter {
+  readonly #displayName: string;
   readonly #productModels: () => Promise<readonly WorkBuddyProductModel[]>;
 
   constructor(options: WorkBuddyAdapterOptions = {}) {
@@ -43,11 +44,7 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
     const environment = { ...(codeBuddyOptions.environment ?? process.env) };
     const baseProfile = workBuddyRuntimeProfile(distribution);
     const profile =
-      platform === "win32"
-        ? { ...baseProfile, allowUnlistedModelSelection: true }
-        : platform === "linux"
-          ? { ...baseProfile, defaultConfigDirectoryName: ".workbuddy" }
-          : baseProfile;
+      platform === "win32" ? { ...baseProfile, allowUnlistedModelSelection: true } : baseProfile;
     // Session, history copy, Fork and native child processes all start this release only.
     const invocation: CodeBuddyInvocationFactory = (invocationEnvironment, ephemeral, args) =>
       workBuddyInvocation(invocationEnvironment, ephemeral, { distribution, platform }, args);
@@ -56,6 +53,7 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
       profile,
       invocationFactory: invocation,
     });
+    this.#displayName = baseProfile.displayName;
     this.#productModels =
       platform === "win32"
         ? (productModels ?? (() => loadWorkBuddyProductModels(environment, distribution)))
@@ -84,7 +82,7 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
         ok: false,
         error: {
           code: "invalidRequest",
-          message: "WorkBuddy: unattended execution requires native fullAccess permissions",
+          message: `${this.#displayName}: unattended execution requires native fullAccess permissions`,
           retryable: false,
         },
       };

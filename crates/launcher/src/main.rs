@@ -1966,8 +1966,7 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("proxy-environment") => Err("proxy-environment accepts no arguments".into()),
         Some("broker") => run_native_harness_broker_cli(&arguments[1..]),
-        Some("project") | Some("harness") | Some("delegate") | Some("thread") | Some("client")
-        | Some("events") => run_delegation_cli(arguments),
+        Some(command) if is_delegation_cli_command(command) => run_delegation_cli(arguments),
         _ => {
             usage();
             Err("invalid launcher arguments".into())
@@ -2043,6 +2042,13 @@ fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
+fn is_delegation_cli_command(command: &str) -> bool {
+    matches!(
+        command,
+        "project" | "harness" | "delegate" | "thread" | "client" | "events" | "group"
+    )
+}
+
 fn is_delegation_host_command(arguments: &[String]) -> bool {
     arguments.first().is_some_and(|arg| arg == "host")
         && arguments
@@ -2103,6 +2109,12 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn group_dispatches_to_delegation_cli() {
+        assert!(super::is_delegation_cli_command("group"));
+        assert!(!super::is_delegation_cli_command("broker"));
+    }
+
     use std::env;
     #[cfg(target_os = "windows")]
     use std::ffi::OsStr;

@@ -172,6 +172,7 @@ export interface ExternalTurnProjectionHost {
     "getDelegationByChild" | "setDelegationStatus"
   >;
   readonly steering: Pick<ExternalTurnSteering, "hasPending" | "terminal">;
+  onTurnCompleted?(thread: ExternalThread, turn: JsonObject): void;
   readonly queue: Pick<ExternalThreadQueue, "pause">;
   /** Turns started by an explicit /compact command, announced when compaction begins. */
   readonly manualCompactionTurns: WeakMap<ExternalThread, HostTurnId>;
@@ -431,6 +432,8 @@ export class ExternalTurnProjection {
       await this.#host.writeJson(message);
     }
     if (event.type === "turn.completed") {
+      const turn = thread.turns.at(-1);
+      if (turn?.id === event.turnId) this.#host.onTurnCompleted?.(thread, turn);
       await this.#host.setThreadStatus(
         thread,
         this.#host.hasRunningSubagents(thread.id)

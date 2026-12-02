@@ -19,7 +19,7 @@ const DEFAULT_ROLES = [
     description:
       "作者自用。适合并行多任务时作为主会话，帮你拆解任务、协调委派多个不同会话并跟进验收。",
     avatar: "builtin:pm-otter",
-    accentColor: "stone",
+    accentColor: "mist",
     instructions: `# 总控工程师（主导式委派）
 
 一句话：**我想清楚、拆好、审严、集成；子会话干活；用户只做决定。**

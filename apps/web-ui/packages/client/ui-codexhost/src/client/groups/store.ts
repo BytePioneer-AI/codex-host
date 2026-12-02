@@ -20,8 +20,29 @@ import { deriveSidebarGroupRooms, roomTimestampMs } from "./derive.ts";
 
 const MESSAGE_PAGE_LIMIT = 80;
 const LAST_READ_STORAGE_KEY = "codexhost.groups.lastReadSeq.v1";
+const SHOW_IN_SIDEBAR_STORAGE_KEY = "codexhost.groups.showInSidebar.v1";
 const WAKE_SUPPRESS_TTL_MS = 30 * 60_000;
 const REPLY_SUPPRESS_GRACE_MS = 15_000;
+
+function readPersistedShowInSidebar(): boolean {
+  try {
+    if (typeof window === "undefined") return true;
+    const raw = window.localStorage.getItem(SHOW_IN_SIDEBAR_STORAGE_KEY);
+    if (raw === "false" || raw === "0") return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function writePersistedShowInSidebar(visible: boolean): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(SHOW_IN_SIDEBAR_STORAGE_KEY, visible ? "true" : "false");
+  } catch {
+    /* ignore storage quota or private mode errors */
+  }
+}
 
 function readPersistedLastReadSeq(): Record<string, number> {
   try {
@@ -71,6 +92,10 @@ export interface GroupStoreState {
   readonly createModalOpen: boolean;
   readonly renameRoomId: string | null;
   readonly deleteRoomId: string | null;
+  /** Whether Group Chats are shown in the sidebar (togglable from sidebar or Settings -> General). */
+  readonly showInSidebar: boolean;
+  /** Monotonic sequence for the one-shot "Hidden, re-enable in Settings" toast. */
+  readonly hideToastSeq: number | null;
 }
 
 function sortRooms(rooms: readonly GroupRoom[]): GroupRoom[] {
@@ -122,6 +147,8 @@ export class GroupStore {
     createModalOpen: false,
     renameRoomId: null,
     deleteRoomId: null,
+    showInSidebar: readPersistedShowInSidebar(),
+    hideToastSeq: null,
   });
 
   readonly sidebarRooms: SnapshotStore<readonly SidebarGroupRoomItem[]> = createSnapshotStore<
@@ -133,6 +160,7 @@ export class GroupStore {
   private roomInflight = new Map<string, Promise<void>>();
   private roomStale = new Set<string>();
   private messageWindowGen = new Map<string, number>();
+  private hideToastCounter = 0;
   /** Per-room reading scroll memory so revisiting a group restores where the reader left off. */
   private scrollStateByRoom = new Map<string, GroupScrollState>();
   /** Member Thread IDs currently expected to complete a group-triggered Turn, mapped to expiry timestamp. */
@@ -524,6 +552,38 @@ export class GroupStore {
     });
   }
 
+  setShowInSidebar(visible: boolean, options?: { readonly notify?: boolean }): void {
+    const prev = this.store.getSnapshot().showInSidebar;
+    writePersistedShowInSidebar(visible);
+    if (prev !== visible || (!visible && options?.notify)) {
+      this.store.update((draft) => {
+        draft.showInSidebar = visible;
+        if (!visible && options?.notify) {
+          this.hideToastCounter += 1;
+          draft.hideToastSeq = this.hideToastCounter;
+        } else if (visible) {
+          draft.hideToastSeq = null;
+        }
+      });
+    }
+    this.syncSidebarRooms(this.store.getSnapshot().rooms, visible);
+    if (!visible && this.callbacks.isGroupPanelActive()) {
+      this.callbacks.closeGroupPanelIfActive();
+    }
+  }
+
+  clearHideToast(): void {
+    if (this.store.getSnapshot().hideToastSeq === null) return;
+    this.store.update((draft) => {
+      draft.hideToastSeq = null;
+    });
+  }
+
+  private syncSidebarRooms(rooms: readonly GroupRoom[], showInSidebar?: boolean): void {
+    const visible = showInSidebar ?? this.store.getSnapshot().showInSidebar;
+    this.sidebarRooms.set(visible ? deriveSidebarGroupRooms(rooms) : []);
+  }
+
   /** Realtime push handler for `codexhost/groups/changed`. */
   handleGroupsChanged(roomId?: string): void {
     void this.refreshRooms().catch(() => undefined);
@@ -616,7 +676,7 @@ export class GroupStore {
       }
     });
     if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
-    this.sidebarRooms.set(deriveSidebarGroupRooms(sorted));
+    this.syncSidebarRooms(sorted);
   }
 
   private upsertRoom(room: GroupRoom): void {
@@ -636,7 +696,7 @@ export class GroupStore {
       if (nextLastRead !== null) draft.lastReadSeqByRoom = nextLastRead;
     });
     if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
-    this.sidebarRooms.set(deriveSidebarGroupRooms(next));
+    this.syncSidebarRooms(next);
   }
 
   private removeRoomLocal(roomId: string): void {
@@ -661,6 +721,6 @@ export class GroupStore {
     });
     if (removedReadEntry) writePersistedLastReadSeq(restLastRead);
     this.scrollStateByRoom.delete(roomId);
-    this.sidebarRooms.set(deriveSidebarGroupRooms(next));
+    this.syncSidebarRooms(next);
   }
 }

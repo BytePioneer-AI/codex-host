@@ -11,6 +11,20 @@ import {
 import { GroupSidebarRowView, type GroupSidebarRowFace } from "./GroupSidebarRow.tsx";
 import css from "./GroupSidebar.module.css";
 
+function EyeOffIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.2 2.2L13.8 13.8M6.53 6.53a2.1 2.1 0 0 0 2.94 2.94M4.3 4.35C2.96 5.28 1.98 6.62 1.5 8c1.1 3.05 3.68 4.75 6.5 4.75 1.15 0 2.23-.28 3.2-.78M7.34 3.3c.22-.03.44-.05.66-.05 2.82 0 5.4 1.7 6.5 4.75-.38 1.05-1 2-1.82 2.75"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function GroupSidebarSection({
   expanded,
   onToggle,
@@ -30,6 +44,8 @@ export function GroupSidebarSection({
     () => groupStore.store.getSnapshot(),
   );
   const activePanelId = usePanelInfo((info) => info.activePanelId);
+
+  if (!state.showInSidebar) return null;
 
   const handleOpenCreate = (): void => {
     phoneSidebar?.close();
@@ -69,19 +85,34 @@ export function GroupSidebarSection({
           size={12}
           className={clsx(css.chevron, !expanded && css.chevronCollapsed)}
         />
-        <Tooltip label={t("section.new")} portal>
-          <button
-            type="button"
-            className={css.addButton}
-            aria-label={t("section.new")}
-            onClick={(event) => {
-              event.stopPropagation();
-              handleOpenCreate();
-            }}
-          >
-            <IconPlusOutlineRegular size={14} />
-          </button>
-        </Tooltip>
+        <span className={css.headingActions}>
+          <Tooltip label={t("section.hide")} portal>
+            <button
+              type="button"
+              className={css.addButton}
+              aria-label={t("section.hide")}
+              onClick={(event) => {
+                event.stopPropagation();
+                groupStore.setShowInSidebar(false, { notify: true });
+              }}
+            >
+              <EyeOffIcon />
+            </button>
+          </Tooltip>
+          <Tooltip label={t("section.new")} portal>
+            <button
+              type="button"
+              className={css.addButton}
+              aria-label={t("section.new")}
+              onClick={(event) => {
+                event.stopPropagation();
+                handleOpenCreate();
+              }}
+            >
+              <IconPlusOutlineRegular size={14} />
+            </button>
+          </Tooltip>
+        </span>
       </div>
       {expanded && (
         <div className={css.rows}>

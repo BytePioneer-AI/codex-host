@@ -27,6 +27,10 @@ import { GroupStore } from "./groups/store.ts";
 import { GroupChatPage, type GroupChatPageFace } from "./groups/GroupChatPage.tsx";
 import { GroupSidebarSection } from "./groups/GroupSidebarSection.tsx";
 import { GroupSidebarRowSlot, type GroupSidebarRowFace } from "./groups/GroupSidebarRow.tsx";
+import {
+  GroupChatsVisibilityRow,
+  type GroupChatsVisibilityFace,
+} from "./groups/GroupChatsVisibilityRow.tsx";
 import { SessionGroupPrefix } from "./groups/SessionGroupPrefix.tsx";
 import {
   ReturnToGroupBanner,
@@ -562,6 +566,18 @@ export function apply(ctx: ClientContext): void {
       sessionStatus: scope.uiSession.sessionStatus,
       groupPanelId: GROUP_CHAT_PANEL_ID,
     };
+    scope.slots.inject("settings.general.item", () =>
+      scope.slots.register(
+        {
+          name: "settings.general.item",
+          id: "codexhost.group-chats-visibility",
+          order: 26,
+          locale: GROUPS_NS,
+          inject: (): GroupChatsVisibilityFace => ({ groupStore }),
+        },
+        GroupChatsVisibilityRow,
+      ),
+    );
     scope.slots.inject("sidebar.session.row.titlePrefix", () =>
       scope.slots.register(
         {

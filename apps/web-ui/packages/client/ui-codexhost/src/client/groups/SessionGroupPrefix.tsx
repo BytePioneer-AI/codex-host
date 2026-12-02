@@ -14,8 +14,9 @@ export function SessionGroupPrefix({
   const roomTitle = useSyncExternalStore(
     (fn) => groupStore.store.subscribe(fn),
     () => {
-      const rooms = groupStore.store.getSnapshot().rooms;
-      for (const room of rooms) {
+      const snapshot = groupStore.store.getSnapshot();
+      if (!snapshot.showInSidebar) return null;
+      for (const room of snapshot.rooms) {
         if (
           room.members.some(
             (member) => member.threadId === sessionId && member.status !== "removed",

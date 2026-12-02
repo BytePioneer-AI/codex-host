@@ -4,7 +4,7 @@ import type { AgentRole } from "@codexhost/shared-contracts";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { Button, Modal } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Modal, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import type { GroupStore } from "./store.ts";
@@ -233,6 +233,20 @@ export function GroupOverlays({
           </div>
         )}
       </Modal>
+      {state.hideToastSeq !== null && (
+        <Toast
+          key={state.hideToastSeq}
+          text={t("section.hiddenToast")}
+          holdMs={5500}
+          actions={[
+            {
+              label: t("section.hiddenToastUndo"),
+              onClick: () => groupStore.setShowInSidebar(true),
+            },
+          ]}
+          onDone={() => groupStore.clearHideToast()}
+        />
+      )}
     </>
   );
 }

@@ -56,12 +56,18 @@
   transform: rotate(-90deg);
 }
 
+.headingActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
 .addButton {
   display: grid;
   place-items: center;
   width: 24px;
   height: 24px;
-  margin-inline-start: auto;
   padding: 0;
   border: none;
   border-radius: var(--dsw-radius-sm);

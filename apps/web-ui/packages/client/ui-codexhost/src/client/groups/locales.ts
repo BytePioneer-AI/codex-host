@@ -5,6 +5,12 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 export const en = {
   "section.title": "Group Chats",
   "section.new": "New Group Chat",
+  "section.hide": "Hide Group Chats",
+  "section.hiddenToast": "Group Chats hidden. Re-enable anytime in Settings → General.",
+  "section.hiddenToastUndo": "Undo",
+  "generalSettings.showGroups.title": "Show Group Chats in sidebar",
+  "generalSettings.showGroups.description":
+    "Display the Group Chats section and entries in the sidebar",
   "section.empty": "No group chats yet",
   "section.createHint": "Create a group",
   "row.members": "{count} members",
@@ -168,6 +174,11 @@ export type GroupsLocaleKey = keyof typeof en;
 export const zh: Record<GroupsLocaleKey, string> = {
   "section.title": "群聊",
   "section.new": "新建群聊",
+  "section.hide": "隐藏群聊",
+  "section.hiddenToast": "已隐藏「群聊」，后续可在「设置 → 通用」中重新开启。",
+  "section.hiddenToastUndo": "撤销",
+  "generalSettings.showGroups.title": "侧边栏显示群聊",
+  "generalSettings.showGroups.description": "在侧边栏展示「群聊」分组及入口",
   "section.empty": "还没有群聊",
   "section.createHint": "新建一个群聊",
   "row.members": "{count} 人",

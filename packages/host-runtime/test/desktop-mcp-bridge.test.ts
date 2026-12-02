@@ -1584,10 +1584,17 @@ it("runs concurrent elicitation and cancellation through the standalone lightwei
 }, 20_000);
 
 it("exits non-zero when an HTTP POST response closes prematurely", async () => {
-  const server = createServer((_req, res) => {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.write('{"jsonrpc":"2.0"');
-    res.destroy();
+  const server = createServer((req, res) => {
+    req.resume();
+    const partial = '{"jsonrpc":"2.0"';
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(partial) + 32),
+      connection: "close",
+    });
+    res.write(partial, () => {
+      res.socket?.end();
+    });
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -1736,6 +1743,7 @@ it("does not starve elicitation replies or DELETE behind >16 pending tool POSTs 
     );
   }
   await messages.waitFor((m) => m.id === "elicit-1", 5_000);
+  await vi.waitFor(() => expect(pendingCalls.size).toBe(18), { timeout: 5_000 });
   input.write(
     JSON.stringify({ jsonrpc: "2.0", id: "elicit-1", result: { action: "accept" } }) + "\n",
   );
@@ -1917,3 +1925,126 @@ it("fails when an SSE stream exceeds the buffer byte limit on an unterminated li
     await cleanup.pop()!();
   }
 }, 15_000);
+
+it("fails when a POST request receives HTTP 202 or a JSON body without a matching response id", async () => {
+  for (const mode of ["accepted-202", "mismatched-json-id"] as const) {
+    const initializedHandled = Promise.withResolvers<void>();
+    const badCallResponded = Promise.withResolvers<void>();
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      if (req.method === "DELETE") {
+        res.writeHead(200).end();
+        return;
+      }
+      if (req.method === "GET") {
+        res.writeHead(405).end();
+        return;
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      if (body.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json", "mcp-session-id": `s-${mode}` });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2025-11-25", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202, { "mcp-session-id": `s-${mode}` }).end(() => {
+          initializedHandled.resolve();
+        });
+        return;
+      }
+      if (body.id === 7) {
+        if (mode === "accepted-202") {
+          res.writeHead(202, { "mcp-session-id": `s-${mode}` }).end(() => {
+            badCallResponded.resolve();
+          });
+        } else {
+          res.writeHead(200, { "content-type": "application/json", "mcp-session-id": `s-${mode}` });
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: 8, result: {} }), () => {
+            badCallResponded.resolve();
+          });
+        }
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json", "mcp-session-id": `s-${mode}` });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    );
+    const bound = server.address();
+    if (bound === null || typeof bound === "string") throw new Error("Server has no address");
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const messages = new JsonLineCollector(output);
+    let settledCode: number | undefined;
+    const connection = runDesktopMcpClient(
+      [`http://127.0.0.1:${bound.port}/mcp`, "Bearer synthetic"],
+      { input, output },
+    );
+    void connection.then((code) => {
+      settledCode = code;
+    });
+    output.on("data", (chunk: Buffer) => {
+      if (chunk.toString("utf8").includes('"id":9')) input.end();
+    });
+    input.write(JSON.stringify(initializationRequest) + "\n");
+    await messages.waitFor((m) => m.id === 0, 5_000);
+    input.write(
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }) + "\n",
+    );
+    await initializedHandled.promise;
+    input.write(
+      JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "echo" } }) +
+        "\n",
+    );
+    await badCallResponded.promise;
+    if (settledCode === undefined && !input.destroyed) {
+      input.write(JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" }) + "\n");
+    }
+    expect(await connection).toBe(1);
+    await cleanup.pop()!();
+  }
+}, 10_000);
+
+it("fails when an application/json response exceeds the byte limit without ending", async () => {
+  const chunk = Buffer.alloc(1024 * 1024, "a");
+  const server = createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "s-json-limit" });
+    res.flushHeaders();
+    res.write('{"jsonrpc":"2.0","id":0,"result":{"padding":"');
+    for (let i = 0; i < 17; i++) res.write(chunk);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  cleanup.push(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  );
+  const bound = server.address();
+  if (bound === null || typeof bound === "string") throw new Error("Server has no address");
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const connection = runDesktopMcpClient(
+    [`http://127.0.0.1:${bound.port}/mcp`, "Bearer synthetic"],
+    { input, output },
+  );
+  input.write(JSON.stringify(initializationRequest) + "\n");
+  expect(await connection).toBe(1);
+}, 5_000);

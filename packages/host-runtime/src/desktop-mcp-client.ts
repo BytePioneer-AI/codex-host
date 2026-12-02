@@ -394,6 +394,10 @@ export async function runDesktopMcpClient(
           if (sid) sessionId = sid;
           if (status === 202) {
             res.resume();
+            if (expectedResponseId !== undefined) {
+              reject(new Error("Desktop MCP HTTP POST returned 202 for a request"));
+              return;
+            }
             res.once("end", () => {
               if (!closed && method === "notifications/initialized" && sessionId) {
                 openStandaloneSse();
@@ -412,6 +416,11 @@ export async function runDesktopMcpClient(
             reject(new Error(`Desktop MCP HTTP POST failed with status ${status}`));
             return;
           }
+          const matchesExpectedResponse = (item: unknown): boolean =>
+            expectedResponseId !== undefined &&
+            isRecord(item) &&
+            item.id === expectedResponseId &&
+            ("result" in item || "error" in item);
           const contentType = (headerValue(res.headers, "content-type") ?? "").toLowerCase();
           if (contentType.includes("text/event-stream")) {
             let sawResponse = false;
@@ -419,14 +428,7 @@ export async function runDesktopMcpClient(
             const parser = createSseParser(
               (event) =>
                 emitPayload(event.data, isInitialize, (item) => {
-                  if (
-                    expectedResponseId !== undefined &&
-                    isRecord(item) &&
-                    item.id === expectedResponseId &&
-                    ("result" in item || "error" in item)
-                  ) {
-                    sawResponse = true;
-                  }
+                  if (matchesExpectedResponse(item)) sawResponse = true;
                 }),
               () => {
                 fail();
@@ -454,12 +456,43 @@ export async function runDesktopMcpClient(
           }
           if (contentType.includes("application/json")) {
             const chunks: Buffer[] = [];
-            res.on("data", (chunk: Buffer) => chunks.push(chunk));
+            let totalBytes = 0;
+            let overflowed = false;
+            res.on("data", (chunk: Buffer) => {
+              if (closed || overflowed) return;
+              totalBytes += chunk.length;
+              if (totalBytes > MAX_MCP_REQUEST_BYTES) {
+                overflowed = true;
+                chunks.length = 0;
+                fail();
+                res.destroy();
+                reject(new Error("Desktop MCP HTTP JSON response exceeded its limit"));
+                return;
+              }
+              chunks.push(chunk);
+            });
             res.once("end", () => {
-              if (!closed) emitPayload(Buffer.concat(chunks).toString("utf8"), isInitialize);
-              resolve();
+              if (overflowed) return;
+              let sawResponse = false;
+              if (!closed) {
+                emitPayload(
+                  Buffer.concat(chunks, totalBytes).toString("utf8"),
+                  isInitialize,
+                  (item) => {
+                    if (matchesExpectedResponse(item)) sawResponse = true;
+                  },
+                );
+              }
+              if (!closed && expectedResponseId !== undefined && !sawResponse) {
+                reject(
+                  new Error("Desktop MCP HTTP JSON response did not include a matching response"),
+                );
+              } else {
+                resolve();
+              }
             });
             res.once("close", () => {
+              if (overflowed) return;
               if (!res.complete) reject(new Error("Desktop MCP HTTP response closed prematurely"));
               else resolve();
             });

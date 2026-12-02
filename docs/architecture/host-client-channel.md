@@ -14,6 +14,8 @@ GUI、Web 和其他 App 的共享外部 Threads 由一个独立后台中的 `App
 
 `request_user_input_async` 通过原生 `agentMessage {delivery: "async", questions: [{title, options?}]}` 发布，不是等待工具结果的 server request。客户端通道从实时 Item 与最近 5 轮快照恢复问题，每个问题保留原生 `questionItemId` 和索引，复用 Web 提问卡，支持选项及自由文本。Web 的“跳过”只撤下当前 Host 代次的问题投影，不发送原生输入或取消请求；Host 换代后，原生历史中的未答问题仍可恢复。答案按 Desktop 的 `<send_user_message_question_reply>` 用户消息格式提交：活动 Turn 用带 `expectedTurnId` 的 `turn/steer`，空闲时用 `turn/start`；不伪造工具响应。原生用户消息中已确认的答案会撤下问题卡，发送前再读取当前历史，多个 Web 响应在发送前认领同一问题。结果未知时不重发；明确的原生参数／状态拒绝保留问题供重试。该投影只保存在内存中，Host 换代后从当前快照窗口恢复，不扫描整份历史；原生协议没有跨 Desktop 与 Web 的原子异步答题接口，因此同时提交仍受原生用户输入语义约束。
 
+回退最后一轮时，`thread/reverted` 通知不含 Turn 边界；客户端通道以成功的 `thread/revert` 请求中的 `beforeTurnId` 更新问题投影。该轮创建的问题随之消失；若该轮仅回答了更早的问题，保留的来源可直接恢复为待答，无须重新读到来源 Turn。Web 已跳过的问题仍不显示，结果未知的回答仍禁止重发。回退前发出的历史读取即使晚到，也不能再写入问题投影；答题遇到回退而明确未派发时，可以刷新后重试。
+
 - `shared-contracts/client-channel` 定义浏览器安全的版本、游标、快照和交互契约。
 - `host-runtime` 提供本地认证 HTTP 通道，复用原请求分派、投影器、配置观察器和交互响应路径。
 - `desktop-control` 的公共 `HostClientChannel` 负责 Node 端发现、通知恢复和只读快照访问；命令不自动重试。

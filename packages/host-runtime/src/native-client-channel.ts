@@ -447,10 +447,7 @@ export class NativeClientChannel {
     this.#items.observe(value.method, params);
     for (const listener of this.#settingsListeners) listener(value);
     const threadId = threadIdFromParams(params);
-    const asyncQuestionsChanged =
-      value.method === "thread/reverted" && threadId && this.#reverts.has(threadId)
-        ? false
-        : this.#asyncQuestions.observe(value.method, params);
+    const asyncQuestionsChanged = this.#asyncQuestions.observe(value.method, params);
     if (threadId) {
       if (value.method === "thread/deleted") {
         this.#forgetThread(threadId);
@@ -676,6 +673,7 @@ export class NativeClientChannel {
     const sending =
       threadId &&
       (method === "turn/start" ||
+        method === "turn/steer" ||
         method === "thread/queue/add" ||
         method === "thread/queue/start" ||
         method === "codexhost/thread/queue/send-now");
@@ -944,7 +942,7 @@ export class NativeClientChannel {
         this.#deletePending(pending.requestId);
       }
     }
-    if (this.#asyncQuestions.observe("thread/reverted", { threadId, beforeTurnId })) {
+    if (this.#asyncQuestions.revertLastTurn(threadId, beforeTurnId)) {
       this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
     }
     this.#host.events.changed(threadId, "thread/reverted");
@@ -1128,6 +1126,7 @@ export class NativeClientChannel {
         throw new Error("Native Codex did not return the requested Thread");
       if (typeof thread.modelProvider !== "string" || thread.modelProvider.length === 0)
         throw new Error("Native Codex Thread has no modelProvider");
+      const applyHistory = this.#asyncQuestions.captureHistory(threadId);
       const turnsReply = await this.#request("thread/turns/list", {
         threadId,
         limit: 5,
@@ -1139,7 +1138,7 @@ export class NativeClientChannel {
         throw new ClientChannelRequestError(turnsReply.error.code, turnsReply.error.message);
       const turnsResult = resultObject(turnsReply) ?? {};
       const data = Array.isArray(turnsResult.data) ? turnsResult.data : [];
-      this.#asyncQuestions.observeTurns(threadId, data);
+      applyHistory(data);
       const turnsPage = {
         data,
         nextCursor: typeof turnsResult.nextCursor === "string" ? turnsResult.nextCursor : null,

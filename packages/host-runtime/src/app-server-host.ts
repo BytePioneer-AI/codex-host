@@ -3906,8 +3906,9 @@ export class AppServerHost {
   }
 
   async #readOfficialDelegationThread(input: ThreadReadInput): Promise<DelegationThreadSnapshot> {
+    const applyHistory = this.#asyncQuestions.captureHistory(input.threadId);
     const source = await this.#readFullOfficialDelegationThread(input.threadId);
-    this.#asyncQuestions.observeTurns(input.threadId, source.turns.slice(-5));
+    applyHistory(source.turns.slice(-5));
     const snapshot = projectDelegationThreadSnapshot({
       ...source,
       view: input.view,

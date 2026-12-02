@@ -479,6 +479,44 @@ describe("DelegationWatchService", () => {
     await expect(service.watches()).resolves.toEqual({ watches: [] });
   });
 
+  it("reports client event appends as inFlight during unwatch and clears delivering on failure", async () => {
+    const fake = runtime({ child: { status: "running" } });
+    const appendStarted = Promise.withResolvers<void>();
+    const appendFinish = Promise.withResolvers<void>();
+    const append = vi.fn(async () => {
+      appendStarted.resolve();
+      await appendFinish.promise;
+    });
+    const service = new DelegationWatchService(fake, {
+      pollIntervalMs: POLL_MS,
+      clientEvents: { append },
+    });
+    try {
+      await service.watch({ threadId: "child", notifyThreadId: "client:bot", timeoutMs: 60_000 });
+      fake.update("child", { status: "completed" });
+      const tick = vi.advanceTimersByTimeAsync(POLL_MS);
+      await appendStarted.promise;
+
+      await expect(service.unwatch({ notifyThreadId: "client:bot" })).resolves.toEqual({
+        notifyThreadId: "client:bot",
+        removed: [],
+        inFlight: [{ threadId: "child" }],
+      });
+
+      appendFinish.reject(new Error("log write failed"));
+      await tick;
+
+      await expect(service.unwatch({ notifyThreadId: "client:bot" })).resolves.toEqual({
+        notifyThreadId: "client:bot",
+        removed: [{ threadId: "child", state: "pendingDelivery" }],
+        inFlight: [],
+      });
+      await expect(service.watches()).resolves.toEqual({ watches: [] });
+    } finally {
+      service.close();
+    }
+  });
+
   it("reuses the existing watch timeoutMs when a direct mailbox send already has an active watch", async () => {
     const fake = runtime({ coord: { status: "running" }, line: { status: "running" } });
     const service = new DelegationWatchService(fake, { pollIntervalMs: POLL_MS });

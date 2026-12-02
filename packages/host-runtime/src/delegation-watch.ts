@@ -529,6 +529,7 @@ export class DelegationWatchService {
     const removed: ThreadUnwatchResult["removed"] = [];
     const inFlight: ThreadUnwatchResult["inFlight"] = [];
     for (const watch of [...this.#watches]) {
+      if (!this.#watches.includes(watch)) continue;
       if (threadId !== undefined && watch.threadId !== threadId) continue;
       const mail = watch.message !== undefined;
       const notifies = mail
@@ -538,15 +539,32 @@ export class DelegationWatchService {
       if (watch.delivering) {
         inFlight.push({ threadId: watch.threadId });
       } else if (mail) {
+        const updated = persisted(watch);
+        delete updated.watchAfterDelivery;
+        try {
+          await this.#write((store) => store.save(updated), true);
+        } catch (error) {
+          throw new DelegationControlError(
+            "INTERNAL_ERROR",
+            `Could not update mailbox watch: ${errorMessage(error)}`,
+          );
+        }
         delete watch.watchAfterDelivery;
         removed.push({ threadId: watch.threadId, state: "afterDelivery" });
-        void this.#persist(watch);
       } else {
+        try {
+          await this.#write((store) => store.remove(watch.id), true);
+        } catch (error) {
+          throw new DelegationControlError(
+            "INTERNAL_ERROR",
+            `Could not remove Thread watch: ${errorMessage(error)}`,
+          );
+        }
+        const index = this.#watches.indexOf(watch);
+        if (index >= 0) this.#watches.splice(index, 1);
         removed.push({ threadId: watch.threadId, state: watch.state });
-        this.#remove(watch);
       }
     }
-    await this.#writes;
     return { notifyThreadId, ...(threadId !== undefined ? { threadId } : {}), removed, inFlight };
   }
 
@@ -1077,7 +1095,10 @@ export class DelegationWatchService {
    * lands or fails locally, so a failure is retried within the delivery window.
    */
   async #deliverToClient(client: string, pending: readonly Watch[]): Promise<void> {
-    for (const watch of pending) delete watch.deliverGraceUntil;
+    for (const watch of pending) {
+      delete watch.deliverGraceUntil;
+      watch.delivering = true;
+    }
     try {
       if (!this.#clientEvents) throw new Error("This Runtime keeps no client events");
       await this.#clientEvents.append(
@@ -1103,6 +1124,7 @@ export class DelegationWatchService {
     } catch (error) {
       this.#diagnose(error);
       for (const watch of pending) {
+        delete watch.delivering;
         if (Date.now() < (watch.deliveryDeadline ?? 0)) continue;
         watch.state = "undeliverable";
         watch.reason = error instanceof Error ? error.message : String(error);

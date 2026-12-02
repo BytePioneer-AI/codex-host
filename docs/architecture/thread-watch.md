@@ -119,7 +119,7 @@ EOF
 - 已开始发送的通知撤不回，列在 `inFlight` 中，按原规则送达后清理。
 - `--notify` 必须写明，CLI 不用调用方补全，防止接任者误删自己的 watch。外部客户端通过 HTTP 省略 `notifyThreadId` 时删除通知自己的 watch，MCP `thread_unwatch` 只删除通知调用客户端的 watch。
 
-交接时先 `thread unwatch --notify <前任>`，再按需取消前任，最后对接手的每个子会话 `thread watch <子会话> --notify <接任者>`。
+交接时先 `thread unwatch --notify <前任>`，再按需取消前任，最后对接手的每个子会话 `thread watch <子会话> --notify <接任者>` 并检查每次返回值：`alreadyTerminal` 先读取并处理结果，`alreadyNeedsInput` 先处理待回答问题（这两种情况都不会注册 watch，也不会再发通知）。
 
 ## 被通知 Thread 的确定
 

@@ -727,4 +727,83 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
       restarted?.close();
     }
   });
+
+  it("propagates store errors from unwatch without dropping memory state and allows retry", async () => {
+    const store = memoryStore();
+    const fake = runtime({
+      old: { status: "running" },
+      child: { status: "running" },
+      coord: { status: "running" },
+    });
+    const watches = service(fake, store);
+    try {
+      await watches.watch({ threadId: "child", notifyThreadId: "old", timeoutMs: 60_000 });
+      fake.send.mockRejectedValueOnce(new DelegationControlError("THREAD_BUSY", "busy"));
+      await watches.mail({
+        threadId: "coord",
+        message: "keep me",
+        from: "old",
+        watch: { notifyThreadId: "old", timeoutMs: 60_000 },
+      });
+
+      vi.spyOn(store, "remove").mockRejectedValueOnce(new Error("remove failed"));
+      await expect(
+        watches.unwatch({ notifyThreadId: "old", threadId: "child" }),
+      ).rejects.toMatchObject({
+        code: "INTERNAL_ERROR",
+        message: expect.stringContaining("remove failed"),
+      });
+      expect([...store.records.values()]).toHaveLength(2);
+      await expect(watches.watches()).resolves.toMatchObject({
+        watches: expect.arrayContaining([
+          expect.objectContaining({ threadId: "child", notifyThreadId: "old", state: "watching" }),
+        ]),
+      });
+
+      await expect(watches.unwatch({ notifyThreadId: "old", threadId: "child" })).resolves.toEqual({
+        notifyThreadId: "old",
+        threadId: "child",
+        removed: [{ threadId: "child", state: "watching" }],
+        inFlight: [],
+      });
+      expect([...store.records.values()].filter((record) => record.threadId === "child")).toEqual(
+        [],
+      );
+
+      vi.spyOn(store, "save").mockRejectedValueOnce(new Error("save failed"));
+      await expect(
+        watches.unwatch({ notifyThreadId: "old", threadId: "coord" }),
+      ).rejects.toMatchObject({
+        code: "INTERNAL_ERROR",
+        message: expect.stringContaining("save failed"),
+      });
+      expect([...store.records.values()]).toMatchObject([
+        {
+          threadId: "coord",
+          message: "keep me",
+          watchAfterDelivery: { notifyThreadId: "old", timeoutMs: 60_000 },
+        },
+      ]);
+
+      await expect(watches.unwatch({ notifyThreadId: "old", threadId: "coord" })).resolves.toEqual({
+        notifyThreadId: "old",
+        threadId: "coord",
+        removed: [{ threadId: "coord", state: "afterDelivery" }],
+        inFlight: [],
+      });
+      const [mailRecord] = [...store.records.values()];
+      expect(mailRecord).toMatchObject({ threadId: "coord", message: "keep me" });
+      expect(mailRecord?.watchAfterDelivery).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent).toHaveLength(1);
+      expect(fake.sent[0]).toMatchObject({
+        threadId: "coord",
+        message: expect.stringContaining("keep me"),
+      });
+      await expect(watches.watches()).resolves.toEqual({ watches: [] });
+    } finally {
+      watches.close();
+    }
+  });
 });

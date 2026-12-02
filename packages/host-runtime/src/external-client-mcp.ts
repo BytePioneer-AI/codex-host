@@ -406,7 +406,7 @@ const TOOLS: Tool[] = [
     inputSchema: { type: "object", properties: { thread } },
     call: (args) => ({
       route: "/v1/thread/unwatch",
-      body: args.thread === undefined ? {} : { threadId: threadTarget(args).threadId },
+      body: args.thread === undefined ? {} : threadTarget(args),
     }),
   },
   {

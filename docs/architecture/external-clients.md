@@ -48,7 +48,7 @@ HTTP 与 MCP 的以下参数及 JSON 结果和 CLI 对齐（HTTP 用 `threadId`�
 
 | HTTP | MCP | 参数与结果 |
 | --- | --- | --- |
-| `POST /v1/thread/send` | `thread_send` | `message`、可选布尔值 `interrupt` 与 `steer`、`watch` 及正整数 `watchTimeoutMs` |
+| `POST /v1/thread/send` | `thread_send` | `message`、可选布尔值 `interrupt`、`steer` 与 `mailbox`、`watch` 及正整数 `watchTimeoutMs` |
 | `POST /v1/delegate/start` | `delegate_start` | 可选 `worktree`（新分支名）、`base`（Git ref）、`watch` 及 `watchTimeoutMs` |
 | `POST /v1/thread/watches` | `thread_watches` | 原样返回 Host 的 watches，含 `taskName`、`threadStatus`、`watchedForMs` |
 
@@ -56,7 +56,9 @@ HTTP 与 MCP 的以下参数及 JSON 结果和 CLI 对齐（HTTP 用 `threadId`�
 
 `steer: true` 与 CLI 的 `--steer true` 相同：空闲 Thread 启动新 Turn；运行中 Thread 复用 Desktop 的调整方向操作，原生 Codex 使用 `turn/steer`，外部 Harness 按能力原生接受或沿既有停止后重发路径。成功回执只表示已接受输入，不表示已在当前轮执行或任务完成。`steer: true` 与 `interrupt: true` 互斥，同时请求在发送前以 `INVALID_ARGUMENT` 拒绝。省略或 `false` 保留忙时 `THREAD_BUSY`。
 
-`watch: true` 在成功 start / send 后观察，默认 29 分钟；`watchTimeoutMs` 必须是正整数。为兼容 CLI 控制协议，单独提供 `watchTimeoutMs` 也会启用 watch；显式 `watch: false` 时不能提供超时。响应的 `watch` 与 CLI 相同：`watching` / `alreadyTerminal`（含 Thread、通知目标、状态、超时），或 `{state: "notRegistered", reason}`。watch 注册失败不撤销成功的消息提交；未请求时不增加 `watch` 字段。无父 Thread 的委派和未指定通知 Thread 的 send 均向调用客户端的事件日志投递，不启动通知 Turn。见 [Thread watch](thread-watch.md)。
+`mailbox: true` 与 CLI 的 `--mailbox true` 相同：目标忙时消息进入它的信箱，空闲后与其他待送内容合成一轮送达，返回 `delivery: "mailbox"`；外部客户端作为发件方显示为 `client <名称>`。同时请求 `watch` 且消息进入信箱时，响应返回 `watch: {state: "afterDelivery", notifyThreadId, timeoutMs}`，观察在消息送达后才注册。它不能与 `interrupt`、`steer` 同时给出，只用于本机 Host。语义见 [Thread watch 与信箱](thread-watch.md#信箱thread-send---mailbox)。
+
+`watch: true` 在成功 start / send 后观察，默认 29 分钟；`watchTimeoutMs` 必须是正整数。为兼容 CLI 控制协议，单独提供 `watchTimeoutMs` 也会启用 watch；显式 `watch: false` 时不能提供超时。响应的 `watch` 与 CLI 相同：`watching` / `alreadyTerminal`（含 Thread、通知目标、状态、超时）、信箱排队时的 `afterDelivery`（含通知目标、超时，消息送达后注册观察），或 `{state: "notRegistered", reason}`。watch 注册失败不撤销成功的消息提交；未请求时不增加 `watch` 字段。无父 Thread 的委派和未指定通知 Thread 的 send 均向调用客户端的事件日志投递，不启动通知 Turn。见 [Thread watch](thread-watch.md)。
 
 `worktree` 在接收请求的 Host 上创建，源目录必须是请求显式给出的绝对 `cwd`（有父 Thread 也必须提供），拒绝相对路径；`base` 仅与 worktree 同用，默认源 checkout 的 HEAD。创建路径、分支校验及目录净化与 CLI 共用实现；返回 `worktree: {path, branch, base}`（base 是提交 SHA）。创建后委派失败时保留分支和目录，错误保留原代码及 details，并附 `details.worktree`、`details.worktreeRetained: true`。不会自动合并、清理或复用已有分支；`requestId` 不使 worktree 创建幂等。CLI 仍在本地创建，以 `--cwd` 或调用进程 cwd 为源目录。见 [委派 worktree](delegation-worktrees.md)。
 

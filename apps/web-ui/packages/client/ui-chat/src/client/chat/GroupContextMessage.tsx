@@ -103,7 +103,9 @@ export function GroupContextMessage({
       {lastEntry ? (
         <div className={css.triggerBody}>
           {lastEntry.senderType !== "user" && lastEntry.from !== "user" && (
-            <span className={css.triggerSender}>{formatSender(lastEntry, t)}：</span>
+            <span className={css.triggerSender}>
+              {t("message.group.senderPrefix", { sender: formatSender(lastEntry, t) })}
+            </span>
           )}
           <span className={css.triggerText}>{renderGroupMentions(lastEntry.content)}</span>
         </div>

@@ -76,6 +76,75 @@ async function groupCall<TResult>(method: string, args: Record<string, unknown>)
 }
 
 const UPLOAD_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const IMAGE_EXT_TO_MIME: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+const MOBILE_PHOTO_MAX_EDGE = 2048;
+const MOBILE_PHOTO_COMPRESS_BYTES = 1.5 * 1024 * 1024;
+
+function resolveImageMime(file: File): string | undefined {
+  const raw = file.type.trim().toLowerCase();
+  if (raw === "image/jpg") return "image/jpeg";
+  if (UPLOAD_IMAGE_MIMES.has(raw)) return raw;
+  const extMatch = /\.[^.\s]+$/u.exec(file.name.toLowerCase());
+  if (extMatch) return IMAGE_EXT_TO_MIME[extMatch[0]];
+  return undefined;
+}
+
+async function prepareImageForUpload(
+  file: File,
+): Promise<{ readonly file: File; readonly mime?: string }> {
+  const rawType = file.type.trim().toLowerCase();
+  const knownMime = resolveImageMime(file);
+  const isConvertible =
+    rawType === "image/heic" ||
+    rawType === "image/heif" ||
+    /\.(?:heic|heif)$/iu.test(file.name) ||
+    ((knownMime === "image/jpeg" || knownMime === "image/png" || knownMime === "image/webp") &&
+      file.size > MOBILE_PHOTO_COMPRESS_BYTES);
+
+  if (!isConvertible || typeof createImageBitmap !== "function") {
+    return knownMime ? { file, mime: knownMime } : { file };
+  }
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, MOBILE_PHOTO_MAX_EDGE / Math.max(bitmap.width, bitmap.height, 1));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return knownMime ? { file, mime: knownMime } : { file };
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const targetMime = knownMime === "image/png" ? "image/png" : "image/jpeg";
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, targetMime, targetMime === "image/jpeg" ? 0.85 : undefined),
+    );
+    canvas.width = 0;
+    canvas.height = 0;
+    if (!blob || blob.size === 0 || (knownMime !== undefined && blob.size >= file.size)) {
+      return knownMime ? { file, mime: knownMime } : { file };
+    }
+    const nextExt = targetMime === "image/png" ? ".png" : ".jpg";
+    const nextName = file.name
+      ? `${file.name.replace(/\.[^.]*$/u, "")}${nextExt}`
+      : `photo${nextExt}`;
+    return {
+      file: new File([blob], nextName, { type: targetMime, lastModified: file.lastModified }),
+      mime: targetMime,
+    };
+  } catch {
+    return knownMime ? { file, mime: knownMime } : { file };
+  } finally {
+    bitmap?.close();
+  }
+}
 
 export function groupAttachmentImageUrl(attachmentId: string): string {
   return `api/codexhost/groups/image?id=${encodeURIComponent(attachmentId)}`;
@@ -87,12 +156,15 @@ export function formatAttachmentBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export async function uploadGroupAttachment(roomId: string, file: File): Promise<GroupAttachment> {
-  const mime = file.type.trim().toLowerCase();
+export async function uploadGroupAttachment(
+  roomId: string,
+  rawFile: File,
+): Promise<GroupAttachment> {
+  const { file, mime } = await prepareImageForUpload(rawFile);
   const params = new URLSearchParams({
     roomId,
     ...(file.name ? { name: file.name } : {}),
-    ...(UPLOAD_IMAGE_MIMES.has(mime) ? { imageMediaType: mime } : {}),
+    ...(mime ? { imageMediaType: mime } : {}),
   });
   const response = await fetch(`api/codexhost/groups/upload?${params.toString()}`, {
     method: "POST",

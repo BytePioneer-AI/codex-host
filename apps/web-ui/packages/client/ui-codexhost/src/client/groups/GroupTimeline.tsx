@@ -259,9 +259,16 @@ export function GroupTimeline({
 
         {messages.map((msg) => {
           if (msg.senderType === "system") {
+            const hopLimitMatch =
+              /^Automatic relay reached the (\d+)-hop limit\. Waiting for human input\.$/u.exec(
+                msg.content.trim(),
+              );
+            const systemText = hopLimitMatch
+              ? t("timeline.hopLimitReached", { hops: hopLimitMatch[1] ?? "" })
+              : msg.content;
             return (
               <div key={msg.messageId} className={css.systemRow} data-group-msg-seq={msg.seq}>
-                <span className={css.systemPill}>{msg.content}</span>
+                <span className={css.systemPill}>{systemText}</span>
               </div>
             );
           }
@@ -423,7 +430,9 @@ export function GroupTimeline({
                 {runningMembers.length === 1
                   ? t("timeline.runningOne", { name: runningMembers[0]!.displayName })
                   : t("timeline.runningMany", {
-                      names: runningMembers.map((m) => m.displayName).join("、"),
+                      names: runningMembers
+                        .map((m) => m.displayName)
+                        .join(t("timeline.nameSeparator")),
                     })}
               </span>
             </span>

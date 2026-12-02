@@ -197,6 +197,30 @@ function AtSignIcon({ size = 11 }: { readonly size?: number }): ReactNode {
   );
 }
 
+function ImageUploadIcon({ size = 15 }: { readonly size?: number }): ReactNode {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect
+        x="2"
+        y="2.75"
+        width="12"
+        height="10.5"
+        rx="2"
+        stroke="currentColor"
+        strokeWidth="1.35"
+      />
+      <circle cx="5.75" cy="6.25" r="1.1" fill="currentColor" />
+      <path
+        d="M2.5 11.25 6 8l2.5 2.5 2-1.75 3 2.5"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function PaperclipIcon({ size = 15 }: { readonly size?: number }): ReactNode {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -243,6 +267,7 @@ export function GroupComposer({
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentSeqRef = useRef(0);
   const previewUrlsRef = useRef<Set<string>>(new Set());
@@ -413,7 +438,8 @@ export function GroupComposer({
     }> = chosen.map((file) => {
       attachmentSeqRef.current += 1;
       const id = `att-${String(attachmentSeqRef.current)}`;
-      const isImage = file.type.startsWith("image/");
+      const isImage =
+        file.type.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|heic|heif)$/iu.test(file.name);
       const previewUrl = isImage ? URL.createObjectURL(file) : undefined;
       if (previewUrl) previewUrlsRef.current.add(previewUrl);
       return {
@@ -719,12 +745,14 @@ export function GroupComposer({
           onDrop={handleDrop}
         >
           <input
-            ref={fileInputRef}
+            ref={imageInputRef}
             type="file"
+            accept="image/*"
             multiple
-            className={css.hiddenFileInput}
+            hidden
             onChange={handleFileInputChange}
           />
+          <input ref={fileInputRef} type="file" multiple hidden onChange={handleFileInputChange} />
           {replyTarget !== null && (
             <div className={css.replyBar}>
               <span className={css.replyBarText}>
@@ -830,6 +858,18 @@ export function GroupComposer({
 
           <div className={css.composerToolbar}>
             <div className={css.composerToolbarLeft}>
+              <Tooltip label={t("composer.attachImage")} side="top">
+                <button
+                  type="button"
+                  className={css.attachBtn}
+                  aria-label={t("composer.attachImage")}
+                  disabled={sending || attachments.length >= MAX_ATTACHMENTS}
+                  onClick={() => imageInputRef.current?.click()}
+                >
+                  <ImageUploadIcon size={15} />
+                </button>
+              </Tooltip>
+
               <Tooltip label={t("composer.attach")} side="top">
                 <button
                   type="button"

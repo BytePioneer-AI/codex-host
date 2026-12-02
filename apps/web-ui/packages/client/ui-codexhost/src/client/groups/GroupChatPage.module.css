@@ -1211,9 +1211,31 @@
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
   flex: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transition:
     background-color 120ms ease,
     color 120ms ease;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .composerDock {
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+
+  .textarea {
+    font-size: 16px;
+  }
+
+  .attachBtn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .attachmentRemoveBtn {
+    width: 22px;
+    height: 22px;
+  }
 }
 
 .attachBtn:hover:not(:disabled) {

@@ -365,4 +365,45 @@ describe("Qwen Code history", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it("preserves historical turn timestamps from qwen transcript records", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "qwen-history-time-test-"));
+    try {
+      const cwd = path.join(root, "workspace");
+      const sessionId = "session-time-1";
+      const chats = path.join(cwd, ".qwen-runtime", "projects", projectDirectory(cwd), "chats");
+      await mkdir(chats, { recursive: true });
+      const started = "2026-11-20T10:00:00.000Z";
+      const completed = "2026-11-20T10:00:09.000Z";
+      await writeFile(
+        path.join(chats, `${sessionId}.jsonl`),
+        [
+          {
+            type: "user",
+            timestamp: started,
+            message: { role: "user", parts: [{ text: "hello" }] },
+          },
+          {
+            type: "assistant",
+            timestamp: completed,
+            message: { role: "model", parts: [{ text: "world" }] },
+          },
+        ]
+          .map((record) => JSON.stringify(record))
+          .join("\n"),
+        "utf8",
+      );
+
+      const snapshot = await readQwenCodeHistory(cwd, harnessId, sessionId, [], 64_000, {
+        QWEN_RUNTIME_DIR: ".qwen-runtime",
+      });
+
+      expect(snapshot.turns[0]).toMatchObject({
+        startedAtMs: Date.parse(started),
+        completedAtMs: Date.parse(completed),
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

@@ -157,6 +157,17 @@ function stableItemId(kind: string, turn: number, index: number) {
   return hostItemIdSchema.parse(`qwen-history-${kind}-${turn}-${index}`);
 }
 
+function parseTimestampMs(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+  }
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : undefined;
+  }
+  return undefined;
+}
+
 function projectHistory(
   records: readonly JsonRecord[],
   harnessId: HarnessId,
@@ -172,6 +183,14 @@ function projectHistory(
   let reasoning: HostReasoningItem | null = null;
   const tools = new Map<string, QwenCodeProjectedToolItem>();
   let itemIndex = 0;
+  let startedAtMs: number | undefined;
+  let completedAtMs: number | undefined;
+  const observeTime = (record: JsonRecord): void => {
+    const ts = parseTimestampMs(record.timestamp);
+    if (ts === undefined) return;
+    startedAtMs ??= ts;
+    completedAtMs = Math.max(startedAtMs, ts);
+  };
   const finishItem = (
     item: HostAgentMessageItem | HostReasoningItem | QwenCodeProjectedToolItem,
     outcome: HostItemSnapshot["outcome"],
@@ -203,6 +222,9 @@ function projectHistory(
         nativeTurnKey: qwenCodeTurnKey(ordinal),
         formatVersion: 1,
       }),
+      ...(startedAtMs !== undefined && completedAtMs !== undefined
+        ? { startedAtMs, completedAtMs }
+        : {}),
       input: [{ type: "text", text: input }],
       items,
       outcome,
@@ -213,6 +235,8 @@ function projectHistory(
     reasoning = null;
     tools.clear();
     itemIndex = 0;
+    startedAtMs = undefined;
+    completedAtMs = undefined;
   };
   for (const record of records) {
     if (record.type === "system") continue;
@@ -220,6 +244,7 @@ function projectHistory(
       const subtype = record.subtype;
       const result = toolResult(record);
       if (result) {
+        if (input.length > 0) observeTime(record);
         const tool = tools.get(result.id);
         if (tool) {
           tools.delete(result.id);
@@ -237,9 +262,11 @@ function projectHistory(
         continue;
       finishTurn();
       input = messageText(record);
+      if (input.length > 0) observeTime(record);
       continue;
     }
     if (record.type === "tool_result") {
+      if (input.length > 0) observeTime(record);
       const result = toolResult(record);
       const tool = result ? tools.get(result.id) : undefined;
       if (result && tool) {
@@ -253,6 +280,7 @@ function projectHistory(
       continue;
     }
     if (record.type !== "assistant" || input.length === 0) continue;
+    observeTime(record);
     for (const candidate of messageParts(record)) {
       if (!isRecord(candidate)) continue;
       const call = toolCall(candidate);

@@ -4,7 +4,6 @@ import {
   harnessIconSources,
   IconCheckOutlineRegular,
   IconDataOutlineRegular,
-  IconSearchOutlineRegular,
   RemotePluginIcon,
   RoleAvatar,
   IconWarningOutlineRegular,
@@ -15,12 +14,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ThreadRoleSnapshot } from "@codexhost/shared-contracts";
-import {
-  buildHarnessMenuLayout,
-  fuzzyMatches,
-  PICKER_SEARCH_THRESHOLD,
-  type HarnessMenuEntry,
-} from "./harness-menu.ts";
+import { buildHarnessMenuLayout, type HarnessMenuEntry } from "./harness-menu.ts";
 import { roleModelSelection, type AgentRole, type AgentRoleState } from "./roles.ts";
 import type { HarnessHandoffStatus, ModelSelectInjected } from "./slots.ts";
 import css from "./HarnessSelect.module.css";
@@ -123,10 +117,8 @@ export function HarnessSelect({
   const deferRemoteIcon = iconHost?.isRemoteSession === true && iconHostId === undefined;
   const [open, setOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [query, setQuery] = useState("");
   const [toast, setToast] = useState<{ text: string; seq: number } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const search = useRef<HTMLInputElement>(null);
   const currentId = state.current?.provider;
   const harnessName = (id: string | undefined) =>
     state.harnesses.find((group) => group.id === id)?.name ??
@@ -206,7 +198,6 @@ export function HarnessSelect({
   const close = () => {
     setOpen(false);
     setMoreOpen(false);
-    setQuery("");
   };
   const report = (text: string) =>
     setToast((previous) => ({ text, seq: (previous?.seq ?? 0) + 1 }));
@@ -387,20 +378,7 @@ export function HarnessSelect({
   };
 
   const rowMode: "draft" | "handoff" = boundHandoffEnabled ? "handoff" : "draft";
-  const searchable =
-    draftMode &&
-    roleRows.length > 0 &&
-    roleRows.length + layout.main.length + layout.more.length > PICKER_SEARCH_THRESHOLD;
-  const filtering = searchable && query.trim() !== "";
-  const visibleRoles = roleRows.filter((role) =>
-    fuzzyMatches(query, role.name, harnessName(role.harnessId), role.description),
-  );
-  const matchesEntry = (entry: HarnessMenuEntry) => fuzzyMatches(query, entry.name, entry.id);
-  const visibleMain = filtering
-    ? [...layout.main, ...layout.more].filter(matchesEntry)
-    : layout.main;
-  const visibleMore = filtering ? [] : layout.more;
-  const showRoleGroup = visibleRoles.length > 0;
+  const showRoleGroup = roleRows.length > 0;
   const hasSecondaryContent =
     layout.showSameHarnessHandoff || layout.main.length > 0 || layout.more.length > 0;
   const hasHandoffTarget =
@@ -467,7 +445,6 @@ export function HarnessSelect({
         portal
         side="top"
         align="end"
-        autoFocus={!searchable}
         listClassName={roleRows.length > 0 ? `${css.menu} ${css.menuWide}` : css.menu}
         onClose={close}
         footer={footer}
@@ -488,7 +465,6 @@ export function HarnessSelect({
                 setOpen(true);
                 load();
                 if (draftMode) roles?.load();
-                if (searchable) requestAnimationFrame(() => search.current?.focus());
               }
             }}
           >
@@ -522,32 +498,13 @@ export function HarnessSelect({
           </button>
         }
       >
-        {searchable && (
-          <label className={css.search}>
-            <IconSearchOutlineRegular size={14} className={css.searchIcon} />
-            <input
-              ref={search}
-              type="search"
-              value={query}
-              placeholder={t("roles.search")}
-              aria-label={t("roles.search")}
-              className={css.searchInput}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Home" || event.key === "End") event.stopPropagation();
-              }}
-            />
-          </label>
-        )}
         {showRoleGroup && (
           <>
             <div className={css.sectionLabel} role="presentation">
               {t("roles.section")}
             </div>
-            <div className={css.group}>{visibleRoles.map(renderRoleRow)}</div>
-            {(visibleMain.length > 0 || visibleMore.length > 0) && (
+            <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
+            {(layout.main.length > 0 || layout.more.length > 0) && (
               <>
                 <div className={css.separator} role="separator" />
                 <div className={css.sectionLabel} role="presentation">
@@ -556,11 +513,6 @@ export function HarnessSelect({
               </>
             )}
           </>
-        )}
-        {filtering && visibleRoles.length === 0 && visibleMain.length === 0 && (
-          <div className={css.sectionLabel} role="presentation">
-            {t("roles.noMatch")}
-          </div>
         )}
         {boundHandoffEnabled && layout.boundEntry !== undefined && (
           <div className={css.group}>{renderEntryRow(layout.boundEntry, "current")}</div>
@@ -575,7 +527,7 @@ export function HarnessSelect({
             )}
           </>
         )}
-        {(layout.showSameHarnessHandoff || visibleMain.length > 0) && (
+        {(layout.showSameHarnessHandoff || layout.main.length > 0) && (
           <div className={css.group}>
             {layout.showSameHarnessHandoff &&
               layout.boundEntry !== undefined &&
@@ -584,10 +536,10 @@ export function HarnessSelect({
                 "handoff",
                 t("harness.handoffSame", { name: layout.boundEntry.name }),
               )}
-            {visibleMain.map((entry) => renderEntryRow(entry, rowMode))}
+            {layout.main.map((entry) => renderEntryRow(entry, rowMode))}
           </div>
         )}
-        {visibleMore.length > 0 && (
+        {layout.more.length > 0 && (
           <>
             <button
               type="button"
@@ -598,12 +550,12 @@ export function HarnessSelect({
               <span className={css.moreArrow} aria-hidden="true">
                 {moreOpen ? "▾" : "▸"}
               </span>
-              <span>{t("harness.moreAgents", { count: visibleMore.length })}</span>
+              <span>{t("harness.moreAgents", { count: layout.more.length })}</span>
             </button>
             {moreOpen && (
               <div className={css.morePanel}>
                 <div className={css.group}>
-                  {visibleMore.map((entry) => renderEntryRow(entry, rowMode))}
+                  {layout.more.map((entry) => renderEntryRow(entry, rowMode))}
                 </div>
                 {openConnections !== undefined && (
                   <button

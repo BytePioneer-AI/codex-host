@@ -19,6 +19,7 @@ import {
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  hasCoarsePrimaryPointer,
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
   IconWarningOutlineRegular,
@@ -399,6 +400,7 @@ export function GroupComposer({
     }
 
     if (event.key === "Enter" && !event.shiftKey) {
+      if (hasCoarsePrimaryPointer() && !event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       void handleSend();
     }

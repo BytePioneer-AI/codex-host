@@ -116,27 +116,35 @@ export function GroupSidebarSection({
       </div>
       {expanded && (
         <div className={css.rows}>
-          {state.rooms.length === 0 ? (
+          {state.rooms.length === 0 && state.listStatus === "error" && (
+            <button
+              type="button"
+              className={css.emptyAction}
+              onClick={() => void groupStore.refreshRooms().catch(() => undefined)}
+            >
+              {t("list.retry")}
+            </button>
+          )}
+          {state.rooms.length === 0 && state.listStatus === "ready" && (
             <button type="button" className={css.emptyAction} onClick={handleOpenCreate}>
               <IconPlusOutlineRegular size={13} />
               <span>{t("section.createHint")}</span>
             </button>
-          ) : (
-            state.rooms.map((room) => (
-              <GroupSidebarRowView
-                key={room.roomId}
-                room={room}
-                rowKey={`group:${room.roomId}`}
-                placement="section"
-                selected={activePanelId === groupPanelId && state.activeRoomId === room.roomId}
-                groupStore={groupStore}
-                sessionsList={sessionsList}
-                sessionStatus={sessionStatus}
-                groupPanelId={groupPanelId}
-                t={t}
-              />
-            ))
           )}
+          {state.rooms.map((room) => (
+            <GroupSidebarRowView
+              key={room.roomId}
+              room={room}
+              rowKey={`group:${room.roomId}`}
+              placement="section"
+              selected={activePanelId === groupPanelId && state.activeRoomId === room.roomId}
+              groupStore={groupStore}
+              sessionsList={sessionsList}
+              sessionStatus={sessionStatus}
+              groupPanelId={groupPanelId}
+              t={t}
+            />
+          ))}
         </div>
       )}
     </div>

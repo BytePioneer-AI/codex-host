@@ -264,6 +264,7 @@ export class ModernRemoteConnection {
   #closing = false;
   #stoppingChild = false;
   #stopPromise: Promise<void> | undefined;
+  #processStopped = false;
 
   constructor(
     options: ModernRemoteConnectionOptions,
@@ -312,6 +313,11 @@ export class ModernRemoteConnection {
 
   get stderrTail(): string {
     return this.#stderrTail;
+  }
+
+  /** Managed process tree stop confirmation, independent of socket and file cleanup. */
+  get processStopped(): boolean {
+    return this.#processStopped;
   }
 
   connect(): Promise<void> {
@@ -1154,6 +1160,7 @@ export class ModernRemoteConnection {
       ...socketClosures,
       ...(connect ? [connect] : []),
     ]);
+    this.#processStopped = stopped?.status === "fulfilled";
     const socketResults = remaining.slice(0, socketClosures.length);
     this.#faultListeners.clear();
     if (child) {

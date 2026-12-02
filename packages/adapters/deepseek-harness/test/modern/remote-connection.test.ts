@@ -2,7 +2,9 @@ import { spawnSync, type ChildProcess } from "node:child_process";
 import type * as childProcess from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 
 import { describe, expect, it, vi } from "vitest";
@@ -26,6 +28,11 @@ vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof childProcess>()),
   spawnSync: vi.fn(),
 }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...original, rm: vi.fn(original.rm) };
+});
 
 const TOKEN = "A".repeat(43);
 const AUTHORITY = "127.0.0.1:4567";
@@ -1134,7 +1141,36 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
 
     await connection.connect();
     await expect(connection.close()).rejects.toMatchObject({ code: "unavailable" });
+    expect(connection.processStopped).toBe(false);
     expect(killProcessTree).toHaveBeenCalledOnce();
+  });
+
+  it("confirms process stop even when delegation file cleanup fails", async () => {
+    const { connection, spawn } = harness(
+      vi.fn(() => Promise.resolve(authResponse())),
+      {
+        connectionOptions: {
+          delegationBridge: true,
+          environment: {
+            CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1234",
+            CODEXHOST_RUNTIME_TOKEN: "test-runtime",
+          },
+        },
+      },
+    );
+    await connection.connect();
+    const args = spawn.mock.calls[0]![1];
+    expect(args).toContain("--patch");
+    const patchPath = args[args.indexOf("--patch") + 1]!;
+    const cleanupError = new Error("Temporary directory removal failed");
+    vi.mocked(rm).mockRejectedValueOnce(cleanupError);
+    try {
+      await expect(connection.close()).rejects.toBe(cleanupError);
+      expect(connection.processStopped).toBe(true);
+      await expect(connection.close()).rejects.toBe(cleanupError);
+    } finally {
+      await rm(path.dirname(patchPath), { recursive: true, force: true });
+    }
   });
 
   it("builds the complete Windows shim invocation only after appending Web arguments", async () => {

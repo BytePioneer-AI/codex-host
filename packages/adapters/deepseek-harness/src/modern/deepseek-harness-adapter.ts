@@ -123,6 +123,7 @@ export interface ModernDeepSeekHarnessAdapterOptions extends ModernRemoteConnect
 
 export interface ModernConnectionLike extends ModernJournalRemote {
   readonly stderrTail?: string;
+  readonly processStopped?: boolean;
   call<T>(
     endpoint: string,
     args: Readonly<Record<string, unknown>>,
@@ -1023,7 +1024,8 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
       [...this.#pendingRevocations].map((sessionId) => this.#clearSessionEnvironment(sessionId)),
     );
     const [connectionResult] = await Promise.allSettled([this.#connection.close()]);
-    this.#processStopped = connectionResult.status === "fulfilled";
+    this.#processStopped =
+      connectionResult.status === "fulfilled" || this.#connection.processStopped === true;
     throwCleanupFailures(
       [...sessionResults, ...revocationResults, connectionResult],
       this.#openingCleanupFailures,
@@ -1042,7 +1044,8 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
       [...this.#pendingRevocations].map((sessionId) => this.#clearSessionEnvironment(sessionId)),
     );
     const [connectionResult] = await Promise.allSettled([this.#connection.close()]);
-    this.#processStopped = connectionResult.status === "fulfilled";
+    this.#processStopped =
+      connectionResult.status === "fulfilled" || this.#connection.processStopped === true;
     await Promise.allSettled([...this.#inflight, this.#eventRecovery]);
     throwCleanupFailures(
       [...sessionResults, ...revocationResults, connectionResult],

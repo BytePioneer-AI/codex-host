@@ -131,6 +131,7 @@ class FakeConnection implements ModernConnectionLike {
   cancelResponse: Promise<ModernRemoteResult<unknown>> | undefined;
   closeError: Error | undefined;
   closeResult: Promise<void> | undefined;
+  processStopped = false;
 
   constructor(events?: Feed) {
     this.events = events ?? new Feed(() => this.timeline.push("events.return"));
@@ -715,9 +716,9 @@ describe("DSH V4 session operations", () => {
     await adapter.close();
   });
 
-  it.each([false, true])(
-    "allows fault replacement only after native stop despite binding cleanup errors (stop fails: %s)",
-    async (stopFails) => {
+  it.each(["binding", "transport", "process"] as const)(
+    "allows fault replacement only after native stop despite %s cleanup errors",
+    async (failure) => {
       const connections: FakeConnection[] = [];
       const delegates: ModernDeepSeekHarnessAdapter[] = [];
       const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("offline"));
@@ -760,8 +761,11 @@ describe("DSH V4 session operations", () => {
           "Binding cleanup unavailable",
         );
         connection.setSessionEnvironment.mockRejectedValue(revocationError);
-        if (stopFails) {
+        if (failure === "process") {
           connection.closeError = new Error("Managed process stop unconfirmed");
+        } else if (failure === "transport") {
+          connection.closeError = new Error("Socket cleanup failed");
+          connection.processStopped = true;
         }
         connection.fault(new ModernRemoteConnectionError("processExited", "DSH exited"));
         await expect(opened.value.close()).rejects.toBe(revocationError);
@@ -770,7 +774,7 @@ describe("DSH V4 session operations", () => {
           kind: "create",
           cwd: path.resolve("fixture-replace"),
         });
-        if (stopFails) {
+        if (failure === "process") {
           expect(reopened).toMatchObject({
             ok: false,
             error: { stage: "cleanup", retryable: false },

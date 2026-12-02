@@ -44,13 +44,13 @@ Thread 委派凭据桥接要求 DSH `0.2.2-rc.5` 或更高版本，与 Session F
 
 托管 `dsh web` 可以承载多个 Session。Adapter 使用 DSH 原生 `shellEnv` 扩展，按原生 Session ID 在插件内存中绑定当前 Thread 的 Runtime endpoint、Thread token、Thread ID 和 CLI 路径。命令执行时只恢复对应 Session 的 `DSH_CODEXHOST_*` 环境变量，保留 DSH 原有的全局凭据清理规则；凭据不写入生成的插件或 patch 文件。
 
-CLI 仅在存在 DSH 执行标识且桥接变量完整时恢复普通 `CODEXHOST_*` 环境，保留显式 Runtime token 的优先级，并据此认证及推断父 Thread。Host Runtime 和 CLI 必须配套更新；旧 CLI 不识别桥接变量，仅更新 Host Runtime 不能恢复完整链路。
+CLI 在缺少显式 Runtime token 时扫描带前缀的环境变量，仅在恰好一个非空前缀提供完整的 Runtime endpoint、token、Thread ID 和 CLI 路径时恢复普通 `CODEXHOST_*` 环境，并据此认证及推断父 Thread。没有完整来源或存在多个完整来源时保留原环境，不拼接不同来源的字段。DSH 的 `DSH_CODEXHOST_*` 使用此通用回退，无需在 Host Runtime 中识别 DSH 执行标识。Host Runtime 和 CLI 必须配套更新；旧 CLI 不识别桥接变量，仅更新 Host Runtime 不能恢复完整链路。
 
 桥接将 Runtime token 作为不透明凭据传递，不解析 Host 私有 token 格式。下文的绑定撤销仅指清除插件内存中的 Session 环境，阻止后续命令继续注入旧凭据；它不使已发给 Bash 子进程的 token 失效，也不删除子进程已持有的环境。token 的有效性遵循 Host Runtime 既有生命周期，Session 关闭不提供单独的 token 吊销或过期机制。
 
 桥接已加载时，每次打开或恢复 Session，完整环境替换旧绑定，缺失或不完整环境显式清除旧绑定；更新或清除请求失败时，打开操作返回错误，不交付可用的 Session。关闭时等待绑定清除请求；清除失败会使关闭操作返回错误，Session 仍完成本地终态收敛，Adapter 保留待清除的 Session ID。同 ID 再次打开须先确认旧绑定清除成功，再安装新身份。Adapter 正常或故障关闭时排空正在打开的 Session，重试待清除绑定，保留晚到的清理错误；重试失败仍继续停止连接。
 
-Session 自发故障时，后台清理立即接收 Promise 拒绝，保留绑定清除错误供后续关闭调用返回。代际替换单独等待旧连接确认停止，确认后允许按需启动新代际；清理诊断仍由关闭调用报告，旧连接停止未确认时禁止替换。插件释放时通过 Cordis effect 注销 HTTP 路由并清空全部内存绑定；连接关闭时删除临时插件和 patch 文件。
+Session 自发故障时，后台清理立即接收 Promise 拒绝，保留绑定清除错误供后续关闭调用返回。代际替换单独确认旧进程树停止，确认后允许按需启动新代际，不因 socket 或临时文件清理失败阻塞恢复；清理诊断仍由关闭调用报告，旧进程树停止未确认时禁止替换。插件释放时通过 Cordis effect 注销 HTTP 路由并清空全部内存绑定；连接关闭时删除临时插件和 patch 文件。
 
 ### 验证范围
 

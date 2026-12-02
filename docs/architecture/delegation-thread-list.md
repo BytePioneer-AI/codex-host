@@ -6,12 +6,12 @@
 
 协调多条线的 Agent 要用一条命令看到各 worktree 下的子 Thread，以及它们实际用的 Model、Thinking、跑了多少轮、当前这一轮跑了多久，才能发现跨目录的孤儿执行者、错派的模型、高轮复用和卡住的 Turn。
 
-- `--cwd-prefix <dir>` 列出工作区是该目录或其下任意目录的 Thread，`/` 即全部。Registry 不带 cwd 读取全部工作区，再按路径包含关系过滤（`/work/proj` 包含 `/work/proj/worktrees/a`，不包含 `/work/projector`）。页内过滤不补足，一页可能少于 `limit` 条甚至为空，仍按 `nextCursor` 继续直到 `null`。在 Registry 一处过滤，单注册、catalog 和多来源归并都不需要改动续读逻辑；在各来源内过滤会让多来源归并在前缀罕见时撞上每来源 256 页的请求界限。它不能与 `--cwd`、`--parent`、`--client`、`--ref`、`--host` 同时使用。
+- `--cwd-prefix <dir>` 列出工作区是该目录或其下任意目录的 Thread（POSIX 下给 `/` 即全部工作区；Windows 下按盘符根目录过滤，如 `C:\` 列出该盘符下全部工作区，`/` 会解析为当前盘符根目录）。路径判断要求工作区为绝对路径并按目录段边界匹配（`/work/proj` 包含 `/work/proj/worktrees/a` 和 `/work/proj/..cache`，不包含 `/work/projector`、空串或相对路径）。Registry 不带 cwd 读取全部工作区，底层对前缀外的行跳过详情与历史读取，Registry 再按路径包含关系过滤整页；页内过滤不补足，一页可能少于 `limit` 条甚至为空，仍按 `nextCursor` 继续直到 `null`。分页游标绑定规范化后的 `cwdPrefix`，换前缀或与非前缀查询混用游标时返回 `INVALID_ARGUMENT`。在 Registry 一处过滤，单注册、catalog 和多来源归并都不需要改动续读逻辑；在各来源内过滤会让多来源归并在前缀罕见时撞上每来源 256 页的请求界限。它不能与 `--cwd`、`--parent`、`--client`、`--ref`、`--host` 同时使用。
 - 工作区列表（不带 `--parent`、`--client`、`--ref`）的每一行增加：
-  - `parentThreadId`：委派记录中的父 Thread；没有委派记录的 native Codex 子 Thread 用 Codex 自己报告的父 Thread。
+  - `parentThreadId`：委派记录中的父 Thread；没有委派记录的 native Codex 子 Thread 用 Codex 自己报告的父 Thread。跨 Host 列表的 compact/text 输出在渲染 `parent` 链接时携带对应 `hostId`。
   - `model`、`thinking`：native Codex 取官方 `thread/list` 行的 `model`、`reasoningEffort`；外部 Harness 取 Thread 当前的传输选择（已加载时用内存中的值，否则用 Mapping Store 记录），格式与 `delegate start` 报告的一致。
 - 只有 running 的行再增加 `turnCount`（含正在跑的一轮）和 `turnStartedAt`（正在跑的一轮的开始时间）：
-  - native Codex 用官方 `thread/turns/list`（`itemsView: "notLoaded"`，倒序，每页 100）读出全部 Turn 计数，并取最新一轮的 `startedAt`；不读取 Codex 会话文件。读取失败时这一行不带这两个字段。
+  - native Codex 用官方 `thread/turns/list`（`itemsView: "notLoaded"`，倒序，每页 100，最多 256 页并拒绝重复游标）读出全部 Turn 计数；仅当最新一轮状态仍为 `inProgress` 且 `startedAt` 为有效时间时报告 `turnStartedAt`（时间越界时省略该字段而不影响 `turnCount`）；不读取 Codex 会话文件。共享外部 Thread 按共享归属识别，不调用官方 `thread/turns/list`；官方 RPC 失败直接报错。
   - 外部 Harness 用 Mapping Store 记录的 Turn 映射与失败 Turn，加上尚未落盘的当前 Turn 计数；开始时间取 Host 投影当前 Turn 时记下的时间，Thread 未加载时不带。
   - 只给 running 行，是因为 native Codex 的计数要读出整条 Thread 的 Turn 列表；巡查要看的孤儿、高轮复用、错派和卡轮都是在跑的 Thread，开销因此只与在跑的 Thread 数相关。
 
@@ -31,7 +31,7 @@ Registry 对每个来源请求一条记录，只有该记录实际返回给调�
 复合 cursor 是不透明的版本化编码，绑定：
 
 - Registry 实例和注册集合的 generation，包括同数量替换或重新注册；
-- cwd 和排序；
+- cwd、cwdPrefix 和排序；
 - 每个独立来源的原生续读位置或结束标记。
 
 调用方可以改变 `limit`，不能改变 cwd、排序或列表来源。格式错误、版本不支持、查询或注册集合不匹配时返回 `INVALID_ARGUMENT`，应不带 cursor 重新开始。Registry 的复合 cursor 不能用于 `--parent`、catalog 或退化为单注册后的列表。父 Thread 的列表由所属注册校验 cursor；SSH 注册合并旧 SSH 与 shared 子 Thread 时，使用绑定该注册、父 Thread、cwd 和排序的复合 cursor，不接受 Registry 全局列表的 cursor。单注册及 catalog 的 cursor 校验仍由原有来源负责。

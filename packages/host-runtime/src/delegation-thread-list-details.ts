@@ -9,6 +9,8 @@ import {
 
 import { formatDelegationModel } from "./delegation-model-argument.js";
 import type { DelegationThreadListItem } from "./delegation-types.js";
+import { withinFolder } from "./thread-catalog.js";
+import { MAX_OFFICIAL_PAGE_REQUESTS } from "./thread-list-aggregator.js";
 
 /**
  * What a workspace `thread list` row adds for coordinators checking dispatched work: Model and
@@ -20,11 +22,15 @@ export type ThreadListDetails = Pick<
   "model" | "thinking" | "turnCount" | "turnStartedAt"
 >;
 
+function isoTimestamp(ms: number): string | undefined {
+  const date = new Date(ms);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+}
+
 /** `--cwd-prefix`: the directory itself or any workspace below it. */
 export function withinCwdPrefix(cwd: string | undefined, prefix: string): boolean {
-  if (cwd === undefined) return false;
-  const relative = path.relative(prefix, cwd);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  if (!cwd || !path.isAbsolute(cwd) || !prefix || !path.isAbsolute(prefix)) return false;
+  return withinFolder(prefix, cwd);
 }
 
 /** Native Codex reports the selection on its list rows. */
@@ -62,11 +68,11 @@ export function externalTurnDetails(
     ...(record.failedTurns ?? []).map(({ hostTurnId }) => hostTurnId),
   ]);
   if (active) turnIds.add(active.turnId);
+  const turnStartedAt =
+    active?.startedAtMs !== undefined ? isoTimestamp(active.startedAtMs) : undefined;
   return {
     turnCount: turnIds.size,
-    ...(active?.startedAtMs !== undefined
-      ? { turnStartedAt: new Date(active.startedAtMs).toISOString() }
-      : {}),
+    ...(turnStartedAt !== undefined ? { turnStartedAt } : {}),
   };
 }
 
@@ -75,25 +81,47 @@ export async function officialTurnDetails(
   listTurns: (params: JsonObject) => Promise<JsonObject>,
 ): Promise<ThreadListDetails> {
   let turnCount = 0;
-  let startedAt: unknown;
+  let latestTurn: JsonObject | undefined;
   let cursor: string | null = null;
-  do {
+  const seen = new Set<string>();
+  for (let pages = 0; pages < MAX_OFFICIAL_PAGE_REQUESTS; pages += 1) {
     const response = await listTurns({
       limit: 100,
       sortDirection: "desc",
       itemsView: "notLoaded",
       ...(cursor ? { cursor } : {}),
     });
+    if ("error" in response && response.error !== undefined) {
+      const error = response.error as { message?: unknown } | null;
+      throw new Error(
+        typeof error?.message === "string" ? error.message : "Official thread/turns/list failed",
+      );
+    }
     const page = response.result as { data?: unknown; nextCursor?: unknown } | undefined;
     if (!page || !Array.isArray(page.data)) throw new Error("Official thread/turns/list failed");
-    if (turnCount === 0) startedAt = (page.data[0] as JsonObject | undefined)?.startedAt;
+    if (latestTurn === undefined && page.data.length > 0) {
+      latestTurn = page.data[0] as JsonObject | undefined;
+    }
     turnCount += page.data.length;
-    cursor = typeof page.nextCursor === "string" ? page.nextCursor : null;
-  } while (cursor);
-  return {
-    turnCount,
-    ...(typeof startedAt === "number"
-      ? { turnStartedAt: new Date(startedAt * 1000).toISOString() }
-      : {}),
-  };
+    if (page.nextCursor === null || page.nextCursor === undefined) {
+      const turnStartedAt =
+        latestTurn?.status === "inProgress" && typeof latestTurn.startedAt === "number"
+          ? isoTimestamp(latestTurn.startedAt * 1_000)
+          : undefined;
+      return {
+        turnCount,
+        ...(turnStartedAt !== undefined ? { turnStartedAt } : {}),
+      };
+    }
+    if (
+      typeof page.nextCursor !== "string" ||
+      page.nextCursor.length === 0 ||
+      seen.has(page.nextCursor)
+    ) {
+      throw new Error("Official thread/turns/list pagination did not advance");
+    }
+    seen.add(page.nextCursor);
+    cursor = page.nextCursor;
+  }
+  throw new Error("Official thread/turns/list pagination exceeded its request bound");
 }

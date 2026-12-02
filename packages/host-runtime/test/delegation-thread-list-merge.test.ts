@@ -64,4 +64,29 @@ describe("merged Thread list source boundaries", () => {
     ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     expect(source).not.toHaveBeenCalled();
   });
+
+  it("rejects merged cursors whose cwdPrefix changed without contacting any source", async () => {
+    const source = vi.fn(async (request: ThreadListInput) =>
+      request.cursor
+        ? { threads: [row("b")], nextCursor: null }
+        : { threads: [row("a")], nextCursor: "page-2" },
+    );
+    const first = await mergeThreadListPages(
+      [source],
+      { ...input, limit: 1, cwdPrefix: "/work/a" },
+      compare,
+      "generation",
+    );
+    expect(first.nextCursor).not.toBeNull();
+    const callsBefore = source.mock.calls.length;
+    await expect(
+      mergeThreadListPages(
+        [source],
+        { ...input, limit: 1, cwdPrefix: "/work/b", cursor: first.nextCursor ?? "" },
+        compare,
+        "generation",
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    expect(source).toHaveBeenCalledTimes(callsBefore);
+  });
 });

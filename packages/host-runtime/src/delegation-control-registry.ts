@@ -65,8 +65,57 @@ import {
 } from "./remote-peer-delegation.js";
 
 const REF_CURSOR_PREFIX = "ref:";
+const CWD_PREFIX_CURSOR_PREFIX = "cwd-prefix:";
 const MAX_LINEAGE_DEPTH = 64;
 const MAX_PEER_START_CACHE = 500;
+
+function encodeCwdPrefixCursor(cwdPrefix: string, cursor: string): string {
+  return `${CWD_PREFIX_CURSOR_PREFIX}${Buffer.from(
+    JSON.stringify({ v: 1, cwdPrefix, cursor }),
+    "utf8",
+  ).toString("base64url")}`;
+}
+
+function isCwdPrefixCursor(cursor: string): boolean {
+  return cursor.startsWith(CWD_PREFIX_CURSOR_PREFIX);
+}
+
+function decodeCwdPrefixCursor(cursor: string, expectedCwdPrefix: string): string {
+  if (!isCwdPrefixCursor(cursor)) {
+    throw new DelegationControlError(
+      "INVALID_ARGUMENT",
+      "List cursor does not match the current query",
+    );
+  }
+  const encoded = cursor.slice(CWD_PREFIX_CURSOR_PREFIX.length);
+  let value: unknown;
+  try {
+    const decoded = Buffer.from(encoded, "base64url").toString("utf8");
+    if (Buffer.from(decoded, "utf8").toString("base64url") !== encoded) throw new Error();
+    value = JSON.parse(decoded);
+  } catch {
+    throw new DelegationControlError("INVALID_ARGUMENT", "List cursor is invalid");
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new DelegationControlError("INVALID_ARGUMENT", "List cursor is invalid");
+  }
+  const parsed = value as { v?: unknown; cwdPrefix?: unknown; cursor?: unknown };
+  if (
+    parsed.v !== 1 ||
+    typeof parsed.cwdPrefix !== "string" ||
+    typeof parsed.cursor !== "string" ||
+    parsed.cursor.length === 0
+  ) {
+    throw new DelegationControlError("INVALID_ARGUMENT", "List cursor is invalid");
+  }
+  if (parsed.cwdPrefix !== expectedCwdPrefix) {
+    throw new DelegationControlError(
+      "INVALID_ARGUMENT",
+      "List cursor does not match the current query",
+    );
+  }
+  return parsed.cursor;
+}
 
 /** Adds references to a result only when there are some, so existing output stays unchanged. */
 function withRefs<T extends object>(value: T, refs: readonly string[]): T {
@@ -911,14 +960,33 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
           "INVALID_ARGUMENT",
           "--cwd-prefix cannot be combined with --cwd, --parent, --client, --ref or --host",
         );
-      // Every workspace is listed and filtered here, so a page may hold fewer rows than its limit.
-      const page = await this.#list(rest);
+      const normalizedPrefix = path.resolve(cwdPrefix);
+      const innerCursor =
+        rest.cursor !== undefined
+          ? decodeCwdPrefixCursor(rest.cursor, normalizedPrefix)
+          : undefined;
+      // Every workspace is listed so multi-source merges never spin on empty pages; each
+      // registration skips detail reads outside cwdPrefix, and Registry filters the page here.
+      const page = await this.#list({
+        ...rest,
+        cwdPrefix: normalizedPrefix,
+        ...(innerCursor !== undefined ? { cursor: innerCursor } : {}),
+      });
       return {
-        ...page,
+        nextCursor:
+          page.nextCursor === null
+            ? null
+            : encodeCwdPrefixCursor(normalizedPrefix, page.nextCursor),
         threads: await this.#withRefs(
-          page.threads.filter((thread) => withinCwdPrefix(thread.cwd, cwdPrefix)),
+          page.threads.filter((thread) => withinCwdPrefix(thread.cwd, normalizedPrefix)),
         ),
       };
+    }
+    if (rest.cursor !== undefined && isCwdPrefixCursor(rest.cursor)) {
+      throw new DelegationControlError(
+        "INVALID_ARGUMENT",
+        "List cursor does not match the current query",
+      );
     }
     if (isRemoteHostId(hostId)) {
       const result = await this.#callRemotePeer<DelegationThreadListResult>(

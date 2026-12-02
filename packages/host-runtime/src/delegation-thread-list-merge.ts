@@ -11,6 +11,7 @@ type SessionPosition = { cursor: string | null } | null;
 interface MergedListCursor {
   v: 2;
   cwd: string | null;
+  cwdPrefix: string | null;
   sort: ThreadListInput["sort"];
   /** The Registry instance and session set the positions were issued for, by session index. */
   generation: string;
@@ -81,10 +82,20 @@ function decodeCursor(
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw invalidCursor();
   const parsed = value as Partial<MergedListCursor>;
-  if (parsed.v !== 2 || !Array.isArray(parsed.sessions) || !parsed.sessions.every(validPosition)) {
+  if (
+    parsed.v !== 2 ||
+    (parsed.cwd !== null && typeof parsed.cwd !== "string") ||
+    (parsed.cwdPrefix !== null && typeof parsed.cwdPrefix !== "string") ||
+    !Array.isArray(parsed.sessions) ||
+    !parsed.sessions.every(validPosition)
+  ) {
     throw invalidCursor();
   }
-  if (parsed.sort !== input.sort || parsed.cwd !== (input.cwd ?? null)) {
+  if (
+    parsed.sort !== input.sort ||
+    parsed.cwd !== (input.cwd ?? null) ||
+    parsed.cwdPrefix !== (input.cwdPrefix ?? null)
+  ) {
     throw invalidCursor("List cursor does not match the current query");
   }
   if (parsed.sessions.length !== sessions || parsed.generation !== generation) {
@@ -179,6 +190,7 @@ export async function mergeThreadListPages(
   const cursor: MergedListCursor = {
     v: 2,
     cwd: input.cwd ?? null,
+    cwdPrefix: input.cwdPrefix ?? null,
     sort: input.sort,
     generation,
     sessions: positions,

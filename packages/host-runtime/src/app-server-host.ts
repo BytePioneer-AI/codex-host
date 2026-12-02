@@ -320,6 +320,7 @@ import {
   externalTurnDetails,
   officialSelectionDetails,
   officialTurnDetails,
+  withinCwdPrefix,
   type ThreadListDetails,
 } from "./delegation-thread-list-details.js";
 import { rememberNativeListSeconds } from "./delegation-thread-list-merge.js";
@@ -4547,13 +4548,16 @@ export class AppServerHost {
       this.#localThreadCatalog(),
       this.#repository.listDelegations(),
     ]);
+    const shared = this.#options.sharedThreads;
+    const sharedThreads = shared ? await shared.list(decoded.params) : undefined;
+    const sharedIds = new Set<string>(
+      (sharedThreads ?? []).flatMap((row) => (typeof row.id === "string" ? [row.id] : [])),
+    );
     const result = await aggregateThreadList({
       query: decoded,
       records,
       officialImportTimes,
-      ...(this.#options.sharedThreads
-        ? { sharedThreads: await this.#options.sharedThreads.list(decoded.params) }
-        : {}),
+      ...(sharedThreads ? { sharedThreads } : {}),
       runtimeFor: (threadId) => {
         const thread = this.#externalRuntime.get(threadId);
         return thread ? { running: thread.running } : null;
@@ -4561,6 +4565,27 @@ export class AppServerHost {
       requestOfficialPage: async (params) =>
         officialThreadListPageFromResponse(await this.#requestOfficial("thread/list", params)),
     });
+    const owners = new Map<string, string>(sharedOwners);
+    if (shared && sharedIds.size > 0) {
+      const missingSharedIds = result.data.flatMap((entry) => {
+        if (typeof entry.id !== "string" || !sharedIds.has(entry.id) || owners.has(entry.id)) {
+          return [];
+        }
+        const cwd = typeof entry.cwd === "string" ? entry.cwd : undefined;
+        if (input.cwdPrefix !== undefined && !withinCwdPrefix(cwd, input.cwdPrefix)) return [];
+        return [entry.id];
+      });
+      for (
+        let offset = 0;
+        offset < missingSharedIds.length;
+        offset += THREAD_OWNERSHIP_LIST_MAX_LENGTH
+      ) {
+        const resolved = await shared.ownership(
+          missingSharedIds.slice(offset, offset + THREAD_OWNERSHIP_LIST_MAX_LENGTH),
+        );
+        for (const [id, harnessId] of resolved) owners.set(id, harnessId);
+      }
+    }
     const parents = new Map<string, string>(
       delegations.map((delegation) => [
         delegation.childHostThreadId,
@@ -4572,19 +4597,33 @@ export class AppServerHost {
         if (typeof entry.id !== "string") return [];
         const threadId = entry.id;
         const cwd = typeof entry.cwd === "string" ? entry.cwd : undefined;
-        const record = records.find((candidate) => candidate.hostThreadId === threadId);
-        const harnessId = sharedOwners?.get(threadId) ?? record?.harnessId ?? "codex";
+        const inPrefix = input.cwdPrefix === undefined || withinCwdPrefix(cwd, input.cwdPrefix);
+        const isShared = sharedIds.has(threadId);
+        const record = isShared
+          ? undefined
+          : records.find((candidate) => candidate.hostThreadId === threadId);
+        const harnessId = isShared
+          ? owners.get(threadId)
+          : (owners.get(threadId) ?? record?.harnessId ?? "codex");
+        // Never mislabel a shared External Thread as native Codex when ownership is unconfirmed.
+        if (inPrefix && !harnessId) return [];
         const status =
           isRecord(entry.status) && entry.status.type === "active" ? "running" : "completed";
         const parentThreadId =
           parents.get(threadId) ??
           (typeof entry.parentThreadId === "string" ? entry.parentThreadId : undefined);
+        const isOfficial = !isShared && !record && !owners.has(threadId);
+        // The Registry filters out rows outside cwdPrefix after merging sources; skip detail
+        // reads here so out-of-prefix running Threads never read Turn history.
+        const detailsPromise = inPrefix
+          ? this.#threadListDetails(entry, harnessId!, record, status, isOfficial)
+          : Promise.resolve<ThreadListDetails>({});
         return [
-          this.#threadListDetails(entry, harnessId, record, status).then((details) =>
+          detailsPromise.then((details) =>
             rememberNativeListSeconds(
               {
                 threadId,
-                harnessId,
+                harnessId: harnessId ?? "codex",
                 deepLink: `codex://threads/${threadId}`,
                 status,
                 ...(cwd !== undefined ? { cwd } : {}),
@@ -4616,20 +4655,21 @@ export class AppServerHost {
     harnessId: string,
     record: StoredThreadSummaryV1 | undefined,
     status: DelegationThreadStatus,
+    isOfficial: boolean,
   ): Promise<ThreadListDetails> {
-    if (!record && harnessId !== "codex") {
-      // Another Host's shared External Thread: only the selection its row carries is known here.
-      return typeof entry.model === "string"
-        ? externalSelectionDetails(harnessId, entry.model)
-        : {};
-    }
-    if (!record) {
+    if (isOfficial) {
       const selection = officialSelectionDetails(entry);
       if (status !== "running") return selection;
       const turns = await officialTurnDetails((params) =>
         this.#requestOfficial("thread/turns/list", { threadId: entry.id as string, ...params }),
-      ).catch(() => ({}));
+      );
       return { ...selection, ...turns };
+    }
+    if (!record) {
+      // Another Host's shared External Thread: only the selection its row carries is known here.
+      return typeof entry.model === "string"
+        ? externalSelectionDetails(harnessId, entry.model)
+        : {};
     }
     const live = this.#externalRuntime.get(record.hostThreadId);
     const selection = externalSelectionDetails(

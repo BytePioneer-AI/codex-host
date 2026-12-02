@@ -219,6 +219,8 @@ enum RootExecutablePolicy {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) struct ObservedProcessTree {
+    #[cfg(target_os = "linux")]
+    transferred: super::linux_process_observation::TransferredInstances,
     pub(crate) root: ProcessSnapshot,
     known: Vec<ProcessSnapshot>,
     process_group_id: Option<u32>,
@@ -271,6 +273,8 @@ impl ObservedProcessTree {
             known,
             root,
             root_executable_policy: RootExecutablePolicy::Fixed,
+            #[cfg(target_os = "linux")]
+            transferred: Default::default(),
         }
     }
 
@@ -293,11 +297,22 @@ impl ObservedProcessTree {
         }
         #[cfg(target_os = "linux")]
         {
-            let scan = super::linux_process_observation::tree_snapshots(
-                &self.root,
-                self.known.iter().map(|p| p.id),
-                group,
-            )?;
+            let collect = |transferred: &super::linux_process_observation::TransferredInstances| {
+                super::linux_process_observation::tree_snapshots(
+                    &self.root,
+                    self.known.iter().map(|p| p.id).chain(transferred.ids()),
+                    group,
+                )
+            };
+            let scan = match collect(&self.transferred) {
+                Err(error)
+                    if super::linux_process_observation::fd_exhaustion(&error)
+                        && self.transferred.release_pins() =>
+                {
+                    collect(&self.transferred)?
+                }
+                result => result?,
+            };
             self.observe_linux_scan(scan)
         }
     }
@@ -305,21 +320,22 @@ impl ObservedProcessTree {
     #[cfg(target_os = "linux")]
     pub(super) fn observe_linux_scan(
         &mut self,
-        scan: super::linux_process_observation::ProcessScan,
+        mut scan: super::linux_process_observation::ProcessScan,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
+        // Registry cleanup has completed. Preserve confirmed transfers even if
+        // Desktop root or group validation rejects this frame.
+        scan.exclude_transfers(&self.root, &self.known, &mut self.transferred);
+        // A same-tick PID replacement must establish its own lineage.
         self.known.retain(|p| !scan.replaced.contains(&p.id));
         let mut owned = self.observe_frame(&scan.snapshots, |roots| {
             scan.descendants(roots, &scan.snapshots)
         })?;
-        let mut transferred = super::independent_service::transferred_processes(&self.root, &owned);
-        if !transferred.is_empty() {
-            // A transferred service can also have descendants reached through an exited parent.
-            transferred.extend(
-                scan.descendants(&transferred, &owned)
-                    .into_iter()
-                    .map(|p| p.id),
-            );
-            self.forget_transferred(&mut owned, &transferred);
+        if !scan.locked_registry {
+            let mut legacy = super::independent_service::transferred_processes(&self.root, &owned);
+            if !legacy.is_empty() {
+                legacy.extend(scan.descendants(&legacy, &owned).into_iter().map(|p| p.id));
+                self.forget_transferred(&mut owned, &legacy);
+            }
         }
         Ok(owned)
     }

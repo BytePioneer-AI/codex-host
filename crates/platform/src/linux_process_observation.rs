@@ -6,14 +6,20 @@ use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, open, openat};
+use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
 
 use super::linux_process_stat::read_linux_stat;
 use super::unix_process_observation::ProcessIdentity;
 use super::{PlatformError, ProcessSnapshot};
 
+#[path = "linux_service_transfers.rs"]
+mod transfers;
+pub(super) use transfers::TransferredInstances;
+
 pub(super) struct ProcessScan {
+    pub(super) locked_registry: bool,
+    registered: HashMap<(u32, u64), u64>,
     pub snapshots: Vec<ProcessSnapshot>,
     exited: Vec<ProcessIdentity>,
     samples: HashMap<u32, Sample>,
@@ -36,18 +42,44 @@ struct Sample {
 }
 
 impl ProcessScan {
+    fn registered_leader(&self, id: u32, start: u64, inode: u64) -> bool {
+        self.samples
+            .get(&id)
+            .is_some_and(|sample| sample.start == start && inode == sample.inodes.own)
+            && (self
+                .snapshots
+                .iter()
+                .any(|p| p.id == id && p.process_group_id == id)
+                || self
+                    .exited
+                    .iter()
+                    .any(|p| p.id == id && p.process_group_id == id))
+    }
+
     pub(super) fn descendants(
         &self,
         roots: &[u32],
         snapshots: &[ProcessSnapshot],
     ) -> Vec<ProcessSnapshot> {
-        let mut reached: HashSet<_> = roots.iter().copied().collect();
         let mut descendants = Vec::new();
+        self.trace(roots, snapshots, None, |p| descendants.push(p.clone()));
+        descendants
+    }
+
+    fn trace(
+        &self,
+        roots: &[u32],
+        snapshots: &[ProcessSnapshot],
+        boundary: Option<u32>,
+        mut visit: impl FnMut(&ProcessSnapshot),
+    ) -> HashSet<u32> {
+        let mut reached: HashSet<_> = roots.iter().copied().collect();
         loop {
             let before = reached.len();
             for process in &self.exited {
                 // An exited node can only relay a witnessed edge from this scan.
-                if reached.contains(&process.parent_id)
+                if Some(process.id) != boundary
+                    && reached.contains(&process.parent_id)
                     && self.parent_matches(process.id, process.parent_id)
                     && (snapshots.iter().any(|p| p.id == process.parent_id)
                         || self.exited.iter().any(|p| p.id == process.parent_id))
@@ -56,15 +88,16 @@ impl ProcessScan {
                 }
             }
             for process in snapshots {
-                if reached.contains(&process.parent_id)
+                if Some(process.id) != boundary
+                    && reached.contains(&process.parent_id)
                     && self.parent_matches(process.id, process.parent_id)
                     && reached.insert(process.id)
                 {
-                    descendants.push(process.clone());
+                    visit(process);
                 }
             }
             if reached.len() == before {
-                return descendants;
+                return reached;
             }
         }
     }
@@ -92,7 +125,7 @@ pub(super) enum ProcessImage {
     Unavailable,
 }
 
-fn fd_exhaustion(error: &PlatformError) -> bool {
+pub(super) fn fd_exhaustion(error: &PlatformError) -> bool {
     matches!(error, PlatformError::Io(error)
         if matches!(error.raw_os_error(), Some(nix::libc::EMFILE | nix::libc::ENFILE)))
 }
@@ -135,6 +168,8 @@ pub(super) fn resolve_tree_candidates<T>(
 ) -> Result<ProcessScan, PlatformError> {
     let anchors: HashSet<_> = anchor_ids.into_iter().collect();
     let mut scan = ProcessScan {
+        locked_registry: false,
+        registered: HashMap::new(),
         snapshots: Vec::new(),
         exited: Vec::new(),
         samples: HashMap::new(),
@@ -311,19 +346,15 @@ fn scan_pids<I: Iterator<Item = u32>>(
     anchor_ids: impl IntoIterator<Item = u32>,
     process_group: Option<(u32, u64)>,
 ) -> Result<ProcessScan, PlatformError> {
-    let proc_fd = open(
-        "/proc",
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
+    let registrations = super::independent_service::LinuxRegistrationScan::begin()?;
+    let locked_registry = registrations.uses_directory_lock();
     let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC;
     let sample = |id| {
         let mut path = [0_u8; 32];
         let mut tail = path.as_mut_slice();
-        write!(&mut tail, "{id}/stat")?;
+        write!(&mut tail, "/proc/{id}/stat")?;
         let len = 32 - tail.len();
-        let fd = match openat(&proc_fd, &path[..len], flags, Mode::empty()) {
+        let fd = match open(&path[..len], flags, Mode::empty()) {
             Ok(fd) => fd,
             // A failed scan must not retire live descendants from the ledger.
             Err(error @ (Errno::EMFILE | Errno::ENFILE)) => {
@@ -360,7 +391,7 @@ fn scan_pids<I: Iterator<Item = u32>>(
             (stat_file, stat.exited, stat.session_id == id),
         )))
     };
-    resolve_tree_candidates(
+    let mut scan = resolve_tree_candidates(
         ids()?.filter_map(|id| sample(id).transpose()),
         root,
         anchor_ids,
@@ -382,13 +413,20 @@ fn scan_pids<I: Iterator<Item = u32>>(
                 }
             };
             match inspect_image(process, stat_file, inodes, executable)? {
-                // Detached Host/Web supervisors start a new session. Once the
-                // supervisor exits its legacy registration can already be gone.
-                ProcessImage::Exited if session_leader => Ok(ProcessImage::Unavailable),
+                ProcessImage::Exited if session_leader && !locked_registry => {
+                    Ok(ProcessImage::Unavailable)
+                }
                 image => Ok(image),
             }
         },
-    )
+    )?;
+    scan.locked_registry = locked_registry;
+    registrations.finish_with_evidence(|pid, start, inode| {
+        if pid != root.id {
+            scan.registered.insert((pid, inode), start);
+        }
+    })?;
+    Ok(scan)
 }
 
 #[cfg(test)]

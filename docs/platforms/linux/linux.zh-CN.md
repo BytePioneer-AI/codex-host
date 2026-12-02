@@ -42,6 +42,8 @@ Renderer 集成失败会在后台恢复，不会显示兼容弹窗，也不会�
 
 ## 进程所有权
 
+Host 和 Web 的监督进程在启动子进程前，会向 `~/.codexhost/independent-processes` 写入注册记录。在 ext2/3/4、XFS、Btrfs、F2FS、tmpfs 和 overlayfs 上，扫描期间会锁住该目录，并核对 PID、启动时间和 `/proc/<pid>/stat` 的 inode。即使监督进程在扫描期间退出，Desktop 清理也会排除已识别的服务分支。每个 Desktop 观察器最多为 128 个已转移进程保持 stat 文件打开。无法固定 inode 时，观察器会持续排除该进程，直到发现启动时间改变、扫描中发生 PID 替换或 PID 消失。后续降级到无锁扫描时，已确认的排除仍然有效。NFS、FUSE 和其他文件系统沿用按 PID 和启动时间匹配的旧记录，不获取目录锁。在这些挂载上，如果服务在同一轮扫描内完成注册并退出，扫描可能错过所有权转移。
+
 codexhost 不会接管独立运行的 ChatGPT App。启动 codexhost 前，请完全退出 ChatGPT。受管启动会直接启动已校验的 Desktop 可执行文件，并通过 `/proc` 监督它；普通 ChatGPT 启动仍使用官方启动器。只有重新校验 PID、启动时间和可执行文件身份后才会发送关闭信号。
 
 在检测到活跃的 Wayland 会话（例如存在 `WAYLAND_DISPLAY`）时，受管启动会自动追加 `--ozone-platform=wayland`、`--enable-wayland-ime` 与 `--wayland-text-input-version=3` 参数，使 Fcitx5 等输入法通过 Wayland 原生协议渲染候选窗，避免 XWayland 兼容层下候选框周围出现黑边。如需回退，请设置 `CODEXHOST_DISABLE_WAYLAND=1`（例如 `CODEXHOST_DISABLE_WAYLAND=1 codexhost`）。

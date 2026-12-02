@@ -123,9 +123,8 @@ export function mergeWorkBuddyProductModels(
     }
     refs.add(ref.id);
     const creditLabel = productModel.credits?.replace(/^x/iu, "").replace(/\s*credits$/iu, "x");
-    const annotatedLabel = creditLabel
-      ? `${productModel.name} · ${creditLabel}`
-      : productModel.name;
+    const rateLabel = /^0+(?:\.0+)?x$/iu.test(creditLabel ?? "") ? "Free" : creditLabel;
+    const annotatedLabel = rateLabel ? `${productModel.name} · ${rateLabel}` : productModel.name;
     models.push({
       ref,
       label:

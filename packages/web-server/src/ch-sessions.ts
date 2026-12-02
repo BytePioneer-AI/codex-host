@@ -1277,6 +1277,10 @@ export class ChSessions {
         view.log.setProjection("modelSelection", {
           lastUsed: selection,
           next: selection,
+          ...(inspection.status === "ready" &&
+          inspection.capabilities.configuration.selectContextWindow === true
+            ? { contextWindowSelectionSupported: true }
+            : {}),
           ...(contextWindow ? { contextWindow } : {}),
         });
       })
@@ -1404,6 +1408,16 @@ export class ChSessions {
       controls = { provider, selection, inspection: selectedInspection, supportsPlan, name };
     } while (controls.selection !== draft.selection);
     const { inspection, supportsPlan, name } = controls;
+    const contextWindow =
+      inspection?.status === "ready" ? inspection.configuration?.contextWindow : undefined;
+    if (
+      contextWindow &&
+      draft.selection.contextWindowTokens !== undefined &&
+      !contextWindow.options.some(({ value }) => value === draft.selection.contextWindowTokens)
+    ) {
+      draft.selection = { ...draft.selection };
+      delete draft.selection.contextWindowTokens;
+    }
     const thinkingOptionId =
       draft.selection.reasoningEffort ??
       (inspection?.status === "ready"
@@ -1431,6 +1445,10 @@ export class ChSessions {
                   : {}),
                 modelSelection: {
                   lastUsed: null,
+                  ...(inspection?.status === "ready" &&
+                  inspection.capabilities.configuration.selectContextWindow === true
+                    ? { contextWindowSelectionSupported: true }
+                    : {}),
                   next: {
                     ...draft.selection,
                     ...(thinkingOptionId ? { reasoningEffort: thinkingOptionId } : {}),
@@ -2500,6 +2518,12 @@ export class ChSessions {
         state.view?.log.setProjection("modelSelection", {
           lastUsed: selection,
           next: selection,
+          ...((
+            state.view.log.projections.modelSelection as
+              { contextWindowSelectionSupported?: boolean } | undefined
+          )?.contextWindowSelectionSupported === true
+            ? { contextWindowSelectionSupported: true }
+            : {}),
           ...(configuration.contextWindow ? { contextWindow: configuration.contextWindow } : {}),
         });
         return configuration;

@@ -1,5 +1,6 @@
 import {
   encodeHarnessPluginRoute,
+  decodeHarnessPluginRoute,
   harnessIdSchema,
   harnessPluginDescriptorSchema,
   harnessModelRefKey,
@@ -461,12 +462,17 @@ describe("Renderer binding Harness directory diagnostics", () => {
     "locked",
     "locked-model-catalog-error",
     "locked-window-catalog-error",
+    "locked-thinking-context",
+    "locked-thinking-no-context",
+    "locked-permission-context",
+    "locked-permission-no-context",
     "draft",
     "foreign-draft",
     "refreshing-draft",
     "replaced-draft",
     "pending-draft-preferences",
     "removed-model-draft",
+    "withdrawn-window-draft",
   ] as const;
   it.each(workBuddyComposerConfigurationPhases)(
     "preserves WorkBuddy context for a %s Composer",
@@ -487,21 +493,41 @@ describe("Renderer binding Harness directory diagnostics", () => {
         currentValue: 300000,
         options: [{ value: 300000, label: "300K" }],
       };
+      const configurationSelection =
+        phase.startsWith("locked-thinking") || phase.startsWith("locked-permission");
       const inspection = {
         ...readyInspection(model.id),
         catalog: {
           models: [
-            { ref: model, label: "DeepSeek" },
+            {
+              ref: model,
+              label: "DeepSeek",
+              ...(configurationSelection ? { supportedThinkingOptionIds: ["high"] } : {}),
+            },
             { ref: other, label: "Other" },
           ],
           defaultModel: model,
-          thinkingOptions: [],
+          thinkingOptions: configurationSelection ? [{ id: "high", label: "High" }] : [],
         },
+        ...(configurationSelection
+          ? {
+              permissionModes: {
+                modes: [
+                  { id: "default", label: "Default" },
+                  { id: "plan", label: "Plan" },
+                ],
+                defaultModeId: "default",
+              },
+            }
+          : {}),
         capabilities: {
           ...readyInspection().capabilities,
           configuration: {
             ...readyInspection().capabilities.configuration,
             selectContextWindow: true,
+            ...(configurationSelection
+              ? { selectThinkingOption: true, selectPermissionMode: true }
+              : {}),
           },
         },
       };
@@ -510,6 +536,8 @@ describe("Renderer binding Harness directory diagnostics", () => {
       const preferences = Promise.withResolvers<unknown>();
       let modelSelected = false;
       let modelRemoved = false;
+      let windowWithdrawn = false;
+      let carrier: string | undefined;
       const host = {
         listHarnessPlugins: async () => ({
           plugins: [{ id: "workbuddy", name: "WorkBuddy", version: "1" }],
@@ -533,11 +561,15 @@ describe("Renderer binding Harness directory diagnostics", () => {
               ...(params.model
                 ? {
                     configuration: {
-                      contextWindow: modelRemoved
-                        ? { ...contextWindow, currentValue: 300000 }
-                        : params.cwd === "/repo/workbuddy-b"
-                          ? changedContextWindow
-                          : contextWindow,
+                      ...(windowWithdrawn
+                        ? {}
+                        : {
+                            contextWindow: modelRemoved
+                              ? { ...contextWindow, currentValue: 300000 }
+                              : params.cwd === "/repo/workbuddy-b"
+                                ? changedContextWindow
+                                : contextWindow,
+                          }),
                     },
                   }
                 : {}),
@@ -554,6 +586,16 @@ describe("Renderer binding Harness directory diagnostics", () => {
           modelSelected = true;
           return { effectiveModel: model, contextWindow: changedContextWindow };
         },
+        selectThreadThinking: async () => ({
+          effectiveModel: model,
+          effectiveThinkingOptionId: "high",
+          ...(phase.endsWith("no-context") ? {} : { contextWindow: changedContextWindow }),
+        }),
+        selectThreadPermissionMode: async () => ({
+          effectiveModel: model,
+          effectivePermissionModeId: "plan",
+          ...(phase.endsWith("no-context") ? {} : { contextWindow: changedContextWindow }),
+        }),
         inspectThread: async () => {
           if (modelSelected) {
             throw new Error("Catalog temporarily unavailable");
@@ -566,6 +608,7 @@ describe("Renderer binding Harness directory diagnostics", () => {
               model,
             }),
             effectiveModel: model,
+            ...(configurationSelection ? { effectivePermissionModeId: "default" } : {}),
             catalog: inspection.catalog,
             contextWindow,
             history: inspection.capabilities.history,
@@ -590,7 +633,16 @@ describe("Renderer binding Harness directory diagnostics", () => {
       probe.setAdapter(
         { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
         undefined,
-        () => true,
+        (agent, model, _thinking, _permission, _composer, contextWindowTokens) => {
+          if (agent !== "codex") {
+            carrier = encodeHarnessPluginRoute({
+              harnessId: harnessIdSchema.parse(agent),
+              ...(model ? { model } : {}),
+              ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+            });
+          }
+          return true;
+        },
         { currentHostId: () => "local", clientForHost: () => host } as never,
       );
       const latest = () => testState.renderedModelViews.at(-1);
@@ -610,6 +662,43 @@ describe("Renderer binding Harness directory diagnostics", () => {
         }
       }
       await vi.waitFor(() => expect(latest()?.status).toBe("ready"));
+      if (phase === "withdrawn-window-draft") {
+        expect(decodeHarnessPluginRoute(carrier)?.contextWindowTokens).toBe(600000);
+        windowWithdrawn = true;
+        window.dispatchEvent(
+          new CustomEvent("codexhost:draft-workspace", {
+            detail: { hostId: "local", cwd: "/repo/workbuddy-c", draftId: "draft-a" },
+          }),
+        );
+        await vi.waitFor(() =>
+          expect(latest()).toMatchObject({ status: "ready", selected: model }),
+        );
+        expect(latest()?.contextWindow).toBeUndefined();
+        expect(decodeHarnessPluginRoute(carrier)?.contextWindowTokens).toBeUndefined();
+        return;
+      }
+      if (configurationSelection) {
+        if (phase.startsWith("locked-thinking")) {
+          assert(testState.selectThinking);
+          testState.selectThinking("high");
+          await vi.waitFor(() =>
+            expect(latest()).toMatchObject({ status: "ready", selectedThinkingOptionId: "high" }),
+          );
+        } else {
+          await vi.waitFor(() => expect(testState.renderedPermissionMode?.status).toBe("ready"));
+          assert(testState.selectPermissionMode);
+          testState.selectPermissionMode("plan");
+          await vi.waitFor(() =>
+            expect(testState.renderedPermissionMode).toMatchObject({
+              status: "ready",
+              selected: "plan",
+            }),
+          );
+        }
+        const confirmed = phase.endsWith("no-context") ? contextWindow : changedContextWindow;
+        expect(latest()?.contextWindow).toEqual(confirmed);
+        return;
+      }
       if (phase === "removed-model-draft") {
         expect(latest()?.contextWindow?.currentValue).toBe(600000);
         modelRemoved = true;

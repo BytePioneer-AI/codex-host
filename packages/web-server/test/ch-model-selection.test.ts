@@ -31,10 +31,16 @@ class Streams extends StreamRegistry {
   }
 }
 
-async function fixture(t: TestContext, native = false, withPreferences = false) {
+async function fixture(
+  t: TestContext,
+  native = false,
+  withPreferences = false,
+  contextSelection?: boolean,
+) {
   const root = mkdtempSync(join(tmpdir(), "ch-model-selection-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const host = native ? nativeCodex(new FakeChChannel()) : new FakeChChannel();
+  host.inspection.capabilities.configuration.selectContextWindow = contextSelection;
   const source = host.add(native ? "native-source" : "source", root);
   let configuration = harnessModelSelectionStateSchema.parse({
     effectiveModel: { id: "native" },
@@ -221,6 +227,20 @@ for (const phase of ["probe", "preferences", "publication"]) {
   });
 }
 
+for (const supported of [undefined, false, true]) {
+  it(`projects native context selection support (${supported})`, async (t) => {
+    const f = await fixture(t, false, false, supported);
+    f.behavior.context = true;
+    assert.ok((await f.select(undefined, "requested-model", 600000)).ok);
+    const value = f.selections().at(-1)?.value as {
+      contextWindowSelectionSupported?: boolean;
+      contextWindow?: { currentValue: number };
+    };
+    assert.equal(value.contextWindow?.currentValue, 600000);
+    assert.equal(value.contextWindowSelectionSupported, supported === true ? true : undefined);
+  });
+}
+
 it("publishes only confirmed context options and retains the confirmed window on rejection", async (t) => {
   const f = await fixture(t);
   f.behavior.context = true;
@@ -307,112 +327,142 @@ it("preserves Codex draft permissions and Plan Mode when a Model probe fails", a
   assert.deepEqual(await read(), before);
 });
 
-it("loads and caches only the draft's selected Model context, then passes its budget to creation", async (t) => {
-  const f = await fixture(t);
-  const inspected: string[] = [];
-  const request = f.host.request.bind(f.host);
-  f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
-    if (method !== "codexhost/harness/inspect") {
-      return request<T>(method, params);
-    }
-    const model = (params.model as { id: string } | undefined)?.id;
-    if (model) {
-      inspected.push(model);
-    }
-    return {
-      ...f.host.inspection,
-      catalog: {
-        models: [
-          { ref: { id: "native" }, label: "Native" },
-          { ref: { id: "other" }, label: "Other" },
-        ],
-        defaultModel: { id: "native" },
-        thinkingOptions: [],
-      },
-      capabilities: {
-        ...f.host.inspection.capabilities,
-        configuration: {
-          ...f.host.inspection.capabilities.configuration,
-          selectContextWindow: true,
+for (const withdrawn of [false, true]) {
+  it(`loads the selected Model context and validates its budget at creation (withdrawn: ${withdrawn})`, async (t) => {
+    const f = await fixture(t);
+    const inspected: string[] = [];
+    let withdrawContext = false;
+    const request = f.host.request.bind(f.host);
+    f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (method !== "codexhost/harness/inspect") {
+        return request<T>(method, params);
+      }
+      const model = (params.model as { id: string } | undefined)?.id;
+      if (model) {
+        inspected.push(model);
+      }
+      return {
+        ...f.host.inspection,
+        catalog: {
+          models: [
+            { ref: { id: "native" }, label: "Native" },
+            { ref: { id: "other" }, label: "Other" },
+          ],
+          defaultModel: { id: "native" },
+          thinkingOptions: [],
         },
-      },
-      ...(model
-        ? {
-            configuration: {
-              effectiveModel: { id: model },
-              effectiveThinkingOptionId: "enabled",
-              contextWindow: {
-                currentValue: 300000,
-                options: (model === "other" ? [300000, 1000000] : [300000, 600000, 1000000]).map(
-                  (value) => ({ value, label: String(value / 1000) + "K" }),
-                ),
+        capabilities: {
+          ...f.host.inspection.capabilities,
+          configuration: {
+            ...f.host.inspection.capabilities.configuration,
+            selectContextWindow: true,
+          },
+        },
+        ...(model
+          ? {
+              configuration: {
+                effectiveModel: { id: model },
+                effectiveThinkingOptionId: "enabled",
+                contextWindow: {
+                  currentValue: 300000,
+                  options: (withdrawContext
+                    ? [300000]
+                    : model === "other"
+                      ? [300000, 1000000]
+                      : [300000, 600000, 1000000]
+                  ).map((value) => ({ value, label: String(value / 1000) + "K" })),
+                },
               },
-            },
-          }
-        : {}),
-    } as T;
-  };
-  await f.sessions.catalog.inspect("fake", f.root, true);
-  const created = await f.rpc.dispatch("session/create", { args: { request: { cwd: f.root } } });
-  assert.ok(created.ok);
-  const { sessionId } = created.value as { sessionId: string };
-  const select = (model: string, contextWindowTokens?: number) =>
-    f.rpc.dispatch("session/selectModel", {
-      args: {
-        request: {
-          sessionId,
-          provider: "fake",
-          model,
-          ...(contextWindowTokens ? { contextWindowTokens } : {}),
-        },
-      },
-    });
-  assert.ok((await select("native", 600000)).ok);
-  const projection = await f.rpc.dispatch("session/projections", {
-    args: { request: { sessionId } },
-  });
-  assert.ok(projection.ok);
-  assert.deepEqual(
-    (projection.value as { values: Record<string, unknown> }).values.modelSelection,
-    {
-      lastUsed: null,
-      next: {
-        sessionId,
-        provider: "fake",
-        model: "native",
-        contextWindowTokens: 600000,
-        reasoningEffort: "enabled",
-      },
-      contextWindow: {
-        currentValue: 600000,
-        options: [300000, 600000, 1000000].map((value) => ({
-          value,
-          label: String(value / 1000) + "K",
-        })),
-      },
-    },
-  );
-  assert.ok((await select("other")).ok);
-  assert.ok(!(await select("other", 600000)).ok);
-  assert.deepEqual(inspected, ["native", "other"]);
-  assert.ok((await select("native", 600000)).ok);
-  assert.ok(
-    (
-      await f.rpc.dispatch("session/prompt", {
+            }
+          : {}),
+      } as T;
+    };
+    await f.sessions.catalog.inspect("fake", f.root, true);
+    const created = await f.rpc.dispatch("session/create", { args: { request: { cwd: f.root } } });
+    assert.ok(created.ok);
+    const { sessionId } = created.value as { sessionId: string };
+    const select = (model: string, contextWindowTokens?: number) =>
+      f.rpc.dispatch("session/selectModel", {
         args: {
           request: {
             sessionId,
-            content: [{ type: "text", text: "hello" }],
+            provider: "fake",
+            model,
+            ...(contextWindowTokens ? { contextWindowTokens } : {}),
           },
         },
-      })
-    ).ok,
-  );
-  const start = f.host.requests.find(({ method }) => method === "thread/start");
-  assert.equal(typeof start?.params.model, "string");
-  const { decodeHarnessPluginRoute } = await import("@codexhost/shared-contracts");
-  assert.equal(decodeHarnessPluginRoute(start!.params.model)?.contextWindowTokens, 600000);
-});
+      });
+    assert.ok((await select("native", 600000)).ok);
+    const projection = await f.rpc.dispatch("session/projections", {
+      args: { request: { sessionId } },
+    });
+    assert.ok(projection.ok);
+    assert.deepEqual(
+      (projection.value as { values: Record<string, unknown> }).values.modelSelection,
+      {
+        lastUsed: null,
+        contextWindowSelectionSupported: true,
+        next: {
+          sessionId,
+          provider: "fake",
+          model: "native",
+          contextWindowTokens: 600000,
+          reasoningEffort: "enabled",
+        },
+        contextWindow: {
+          currentValue: 600000,
+          options: [300000, 600000, 1000000].map((value) => ({
+            value,
+            label: String(value / 1000) + "K",
+          })),
+        },
+      },
+    );
+    assert.ok((await select("other")).ok);
+    assert.ok(!(await select("other", 600000)).ok);
+    assert.deepEqual(inspected, ["native", "other"]);
+    assert.ok((await select("native", 600000)).ok);
+    if (withdrawn) {
+      withdrawContext = true;
+      await f.sessions.catalog.inspect("fake", f.root, true, { id: "native" });
+      const refreshed = await f.rpc.dispatch("session/projections", {
+        args: { request: { sessionId } },
+      });
+      assert.ok(refreshed.ok);
+      const selection = (
+        refreshed.value as {
+          values: {
+            modelSelection: {
+              next: { contextWindowTokens?: number };
+              contextWindow: { currentValue: number };
+            };
+          };
+        }
+      ).values.modelSelection;
+      assert.equal(selection.contextWindow.currentValue, 300000);
+      assert.equal(selection.next.contextWindowTokens, undefined);
+    }
+    assert.ok(
+      (
+        await f.rpc.dispatch("session/prompt", {
+          args: {
+            request: {
+              sessionId,
+              content: [{ type: "text", text: "hello" }],
+            },
+          },
+        })
+      ).ok,
+    );
+    const start = f.host.requests.find(({ method }) => method === "thread/start");
+    assert.equal(typeof start?.params.model, "string");
+    const { decodeHarnessPluginRoute } = await import("@codexhost/shared-contracts");
+    assert.equal(
+      decodeHarnessPluginRoute(start!.params.model)?.contextWindowTokens,
+      withdrawn ? undefined : 600000,
+    );
+  });
+}
 
 it(
   "publishes confirmed Model and Thinking without history or Harness discovery",

@@ -21,6 +21,7 @@ import { isModelRoute } from "./fast-model.ts";
 
 /** Directory snapshot both entries render from. */
 export interface ModelDirectoryState {
+  contextWindowSelectionSupported?: boolean;
   contextWindow?: ModelSelectionProjection["contextWindow"];
   /** Saved selection, retained even when its provider or model leaves the catalog. */
   current: ModelSelection | null;
@@ -255,6 +256,9 @@ export class ModelDirectory {
           group.models.some((model) => isModelRoute(model, selection.model)),
       );
     this.store.set({
+      ...(projected.contextWindowSelectionSupported === true
+        ? { contextWindowSelectionSupported: true }
+        : {}),
       ...(projected.contextWindow ? { contextWindow: projected.contextWindow } : {}),
       current: selection ?? null,
       ...(retainedEffort === undefined ? {} : { retainedEffort }),

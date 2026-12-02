@@ -23,6 +23,7 @@ const modelSelectionProjectionStateSchema = z.object({
 }) as z.ZodType<ModelSelectionProjectionState>;
 
 const modelSelectionProjectionSchema = z.object({
+  contextWindowSelectionSupported: z.boolean().optional(),
   contextWindow: z
     .object({
       currentValue: z.number().int().positive(),

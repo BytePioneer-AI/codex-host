@@ -49,6 +49,49 @@ import {
 } from "./app-server-host-fixture.js";
 
 describe("AppServerHost HarnessAdapter projection", () => {
+  it.each([undefined, 300000, 600000])(
+    "confirms an explicit create budget against the native window (%s)",
+    async (currentValue) => {
+      const fixture = createFixture();
+      const open = fixture.adapter.open.bind(fixture.adapter);
+      fixture.adapter.open = async (input) => {
+        const result = await open(input);
+        if (result.ok && currentValue !== undefined) {
+          Object.assign(result.value.initialState, {
+            contextWindow: {
+              currentValue,
+              options: [{ value: currentValue, label: String(currentValue) }],
+            },
+          });
+        }
+        return result;
+      };
+      try {
+        await fixture.ready;
+        writeRequest(fixture.desktopInput, {
+          id: 91,
+          method: "thread/start",
+          params: {
+            cwd: "/synthetic",
+            model: encodeHarnessPluginRoute({
+              harnessId: harnessIdSchema.parse("pi"),
+              model: fixture.adapter.catalog.defaultModel,
+              contextWindowTokens: 600000,
+            }),
+          },
+        });
+        const response = await fixture.collector.waitFor((message) => requestId(message, 91));
+        if (currentValue === 600000) {
+          expect(response).toHaveProperty("result");
+        } else {
+          expect(response).toMatchObject({ error: { code: -32078 } });
+          expect((await fixture.mappingStore.listThreads()).length).toBe(0);
+        }
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
   it("persists a context notification received while the error reply is backpressured", async () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -191,6 +234,19 @@ describe("AppServerHost HarnessAdapter projection", () => {
         permissions,
       );
       const fixture = createFixture({ externalAdapters: new Map([["pi", adapter]]) });
+      const open = adapter.open.bind(adapter);
+      adapter.open = async (input) => {
+        const result = await open(input);
+        if (result.ok && input.kind === "create" && input.contextWindowTokens !== undefined) {
+          Object.assign(result.value.initialState, {
+            contextWindow: {
+              currentValue: input.contextWindowTokens,
+              options: [{ value: input.contextWindowTokens, label: "300K" }],
+            },
+          });
+        }
+        return result;
+      };
       try {
         const threadId = await startExternalThread(
           fixture,

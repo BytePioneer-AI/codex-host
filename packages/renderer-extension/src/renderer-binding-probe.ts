@@ -1671,14 +1671,15 @@ export function installRendererBindingProbe(
     model: HarnessModelRef,
     thinkingOptionId?: HarnessThinkingOptionId,
     permissionModeId?: HarnessPermissionModeId,
-    contextWindowTokens = sameHarnessModelRef(
-      controller.modelForAgent(mounted.composer, agent),
-      model,
-    )
-      ? controller.contextWindowForAgent(mounted.composer, agent)
-      : undefined,
+    ...contextWindow: [] | [number | undefined]
   ): boolean => {
     if (isHarnessDirectoryUnsupported(mounted.hostId)) return false;
+    const contextWindowTokens =
+      contextWindow.length > 0
+        ? contextWindow[0]
+        : sameHarnessModelRef(controller.modelForAgent(mounted.composer, agent), model)
+          ? controller.contextWindowForAgent(mounted.composer, agent)
+          : undefined;
     return applyComposerModelWrite(
       mounted.modelTarget,
       () =>
@@ -2711,11 +2712,21 @@ export function installRendererBindingProbe(
             model,
             thinkingOptionId,
             effectivePermissionModeId,
+            state.contextWindow?.currentValue ??
+              controller.contextWindowForAgent(mounted.composer, agent),
           )
         ) {
           throw new Error("Confirmed Permission Mode could not be applied to the Composer");
         }
         mounted.threadConfiguration = state;
+        if (state.contextWindow) {
+          controller.setExternalContextWindow(
+            mounted.composer,
+            agent,
+            state.contextWindow.currentValue,
+          );
+          mounted.modelView = { ...mounted.modelView, contextWindow: state.contextWindow };
+        }
       }
       if (!isCurrentModelRequest(mounted, generation)) return;
       controller.setExternalPermissionMode(mounted.composer, agent, effectivePermissionModeId);
@@ -2855,11 +2866,21 @@ export function installRendererBindingProbe(
             model,
             effectiveThinkingOptionId,
             state.effectivePermissionModeId ?? permissionModeId,
+            state.contextWindow?.currentValue ??
+              controller.contextWindowForAgent(mounted.composer, agent),
           )
         ) {
           throw new Error("Confirmed external Thinking could not be applied to the Composer");
         }
         mounted.threadConfiguration = state;
+        if (state.contextWindow) {
+          controller.setExternalContextWindow(
+            mounted.composer,
+            agent,
+            state.contextWindow.currentValue,
+          );
+          contextView.contextWindow = state.contextWindow;
+        }
       }
       if (!isCurrentModelRequest(mounted, generation)) return;
       controller.setExternalThinkingOption(mounted.composer, agent, effectiveThinkingOptionId);

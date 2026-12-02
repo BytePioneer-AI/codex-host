@@ -43,7 +43,8 @@ export function ensureModelOptionStyle(ownerDocument: Document): void {
     [data-codexhost-model-row] > button[data-favorite-model-id][aria-pressed="true"] {
       color: #f59e0b;
     }
-    [data-codexhost-model-row] button:focus-visible {
+    [data-codexhost-model-row] button:focus-visible,
+    button[data-context-window-tokens]:focus-visible {
       outline: 2px solid var(--color-token-text-secondary, #85858f);
       outline-offset: -2px;
     }

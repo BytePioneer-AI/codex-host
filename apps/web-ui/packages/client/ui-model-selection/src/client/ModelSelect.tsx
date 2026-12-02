@@ -1010,7 +1010,7 @@ export function ModelSelect({
                           state.contextWindow?.currentValue === option.value && css.selected,
                         )}
                         key={option.value}
-                        disabled={busy}
+                        disabled={busy || state.contextWindowSelectionSupported !== true}
                         onClick={() => {
                           if (state.current) {
                             submit({ ...state.current, contextWindowTokens: option.value });

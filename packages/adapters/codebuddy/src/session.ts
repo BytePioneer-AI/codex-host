@@ -863,6 +863,7 @@ export class CodeBuddySession implements HarnessSession {
           return failure("unsupported", "Context window selection is unavailable", this.profile);
         }
         const saved = this.#state;
+        const generation = this.#generation;
         const changedModel = saved.effectiveModel?.id !== command.model.id;
         let requested = false;
         const nativeRequest = this.#configurationRequest();
@@ -876,7 +877,7 @@ export class CodeBuddySession implements HarnessSession {
           }
           await this.#configure("context_window", String(command.contextWindowTokens), request);
         } catch (error) {
-          if (!requested) {
+          if (!requested || this.#closed || generation !== this.#generation) {
             throw error;
           }
           try {
@@ -893,9 +894,12 @@ export class CodeBuddySession implements HarnessSession {
               request,
             );
             const restored = await restoreConfiguration(reset, saved, this.profile, request);
+            this.#assertClient(generation);
             this.#apply(restored);
           } catch (restoreError) {
-            this.#onFault(restoreError);
+            if (!this.#closed && generation === this.#generation) {
+              this.#onFault(restoreError);
+            }
           }
           throw error;
         }

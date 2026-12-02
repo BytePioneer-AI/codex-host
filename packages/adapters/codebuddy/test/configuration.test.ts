@@ -1,5 +1,9 @@
-import { expect, it } from "vitest";
-import { harnessIdSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
+import { expect, it, vi } from "vitest";
+import {
+  harnessIdSchema,
+  hostTurnIdSchema,
+  nativeSessionRefSchema,
+} from "@codexhost/shared-contracts";
 import { CODEBUDDY_RUNTIME_PROFILE } from "../src/common.js";
 import {
   capabilitiesForProfile,
@@ -24,6 +28,81 @@ const window = (currentValue: unknown, options: unknown) => ({
   options,
 });
 const available = [{ value: "300000", name: "300K" }];
+
+it.each(["selection", "restoration"])(
+  "resumes after cancellation retires a client during context %s",
+  async (stage) => {
+    const native = fixture();
+    const entered = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<Record<string, unknown>>();
+    const session = new CodeBuddySession(
+      { kind: "create", cwd: process.cwd() },
+      {},
+      (input) => {
+        const client = native.clientFactory(input);
+        client.open = async () => ({
+          sessionId: "native-session",
+          configOptions: [
+            ...configOptions(),
+            window("300000", [...available, { value: "600000", name: "600K" }]),
+          ],
+        });
+        client.configure = async () => ({
+          configOptions: [...configOptions(), window("300000", available)],
+        });
+        if (native.clients.length === 1) {
+          client.configure = async (_sessionId, id) => {
+            if (stage === "restoration" && id === "context_window") {
+              throw new Error("Native response lost");
+            }
+            entered.resolve();
+            return pending.promise;
+          };
+          const close = client.close.bind(client);
+          client.close = async () => {
+            pending.reject(new Error("Native client retired"));
+            await close();
+          };
+        }
+        return client;
+      },
+      native.readHistory,
+      () => {},
+      profile,
+    );
+    const turnId = hostTurnIdSchema.parse("cancel-context");
+    try {
+      await session.initialize();
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId,
+          input: [{ type: "text", text: "hold" }],
+        }),
+      ).toMatchObject({ ok: true });
+      const selection = session.execute({
+        type: "model.select",
+        model: modelRef("native/model"),
+        contextWindowTokens: 600000,
+      });
+      await entered.promise;
+      expect(await session.execute({ type: "turn.cancel", turnId })).toMatchObject({ ok: true });
+      expect(await selection).toMatchObject({ ok: false });
+      await vi.waitFor(async () =>
+        expect(await session.readSnapshot()).toMatchObject({ ok: true }),
+      );
+      expect(
+        await session.execute({ type: "model.select", model: modelRef("native/model") }),
+      ).toMatchObject({ ok: true });
+      expect(await session.readSnapshot()).toMatchObject({
+        ok: true,
+        value: { state: { contextWindow: { currentValue: 300000 } } },
+      });
+    } finally {
+      await session.close();
+    }
+  },
+);
 
 it.each([
   "accepted",

@@ -124,6 +124,7 @@ export interface ModelSelectionProjectionState {
 
 /** Client view of the durable model-selection fold. */
 export interface ModelSelectionProjection {
+  readonly contextWindowSelectionSupported?: boolean;
   readonly contextWindow?: {
     readonly currentValue: number;
     readonly options: readonly { readonly value: number; readonly label: string }[];

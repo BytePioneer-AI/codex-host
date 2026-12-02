@@ -7081,6 +7081,19 @@ export class AppServerHost {
       return;
     }
     const session = sessionResult.value;
+    if (
+      route?.harnessId !== "codex" &&
+      route?.contextWindowTokens !== undefined &&
+      session.initialState.contextWindow?.currentValue !== route.contextWindowTokens
+    ) {
+      this.#routeObservationTracker.rejectCreate(request.id);
+      await session.close().catch(() => undefined);
+      await this.#repository.removeProvisional(record.hostThreadId).catch(() => undefined);
+      await this.#writer.json(
+        rpcError(request, -32078, "External Harness did not confirm the requested context window"),
+      );
+      return;
+    }
     await this.#externalRuntime.idleRelease.runOperation(record.hostThreadId, async () => {
       try {
         if (session.initialState.nativeRef && !prewarm) {

@@ -538,7 +538,7 @@
 
 .sessionRow:has([data-harness-id]) .title,
 .searchResultHeading:has([data-harness-id]) .searchResultTitle {
-  margin-left: 8px;
+  margin-left: 9px;
 }
 
 .sessionRow:has([data-role-avatar]) .title,

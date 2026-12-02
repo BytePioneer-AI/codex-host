@@ -1,5 +1,13 @@
-/** Group Chat bottom composer: avatar quick-pick bar, @all, inline unmentionedPolicy selector, and @ autocomplete. */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+/** Group Chat bottom composer: name-first quick-pick bar, @all, inline unmentionedPolicy selector, and @name autocomplete. */
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import type {
   GroupMember,
@@ -15,14 +23,21 @@ import {
   Menu,
   MenuItemButton,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { MemberAvatar } from "./GroupAvatarStack.tsx";
+import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import css from "./GroupChatPage.module.css";
+
+export interface GroupComposerSendPayload {
+  readonly content: string;
+  readonly replyToSeq?: number;
+  readonly targetMemberIds?: string[];
+  readonly mentionAll?: boolean;
+}
 
 export interface GroupComposerProps {
   readonly room: GroupRoom;
   readonly replyTarget: GroupMessage | null;
   readonly onClearReply: () => void;
-  readonly onSend: (payload: { content: string; replyToSeq?: number }) => Promise<void>;
+  readonly onSend: (payload: GroupComposerSendPayload) => Promise<void>;
   readonly onChangePolicy: (policy: GroupUnmentionedPolicy) => Promise<void>;
   readonly t: TranslateNS<"codexhostGroups">;
 }
@@ -33,9 +48,10 @@ interface MentionMatch {
   readonly query: string;
 }
 
+/** Match active `@name` query at cursor (supports CJK prose without spaces, letters, digits, hyphens). */
 function detectActiveMention(value: string, cursor: number): MentionMatch | null {
   const before = value.slice(0, cursor);
-  const match = /(^|[\s(（[【])@([a-z0-9_-]*)$/iu.exec(before);
+  const match = /(^|[^A-Za-z0-9_+./@-])@([^\s@]*)$/u.exec(before);
   if (!match) return null;
   const query = match[2] ?? "";
   const start = cursor - query.length - 1;
@@ -62,14 +78,23 @@ export function GroupComposer({
     () => room.members.filter((m) => m.status === "active"),
     [room.members],
   );
+  const memberById = useMemo(
+    () => new Map(room.members.map((m) => [m.memberId, m])),
+    [room.members],
+  );
+  const allToken = t("composer.all");
 
-  // Auto-prepend `@handle ` when user clicks Reply on an agent message.
+  // Auto-prepend `@displayName ` when user clicks Reply on an agent message.
   useEffect(() => {
     if (!replyTarget) return;
-    const handle = replyTarget.senderHandle;
-    if (handle) {
+    const targetMember =
+      replyTarget.senderMemberId !== undefined
+        ? memberById.get(replyTarget.senderMemberId)
+        : undefined;
+    const name = targetMember?.displayName ?? replyTarget.senderName;
+    if (name) {
       setText((prev) => {
-        const token = `@${handle}`;
+        const token = `@${name}`;
         if (prev.includes(token)) return prev;
         return prev.trim().length === 0 ? `${token} ` : `${token} ${prev}`;
       });
@@ -82,14 +107,14 @@ export function GroupComposer({
         el.selectionEnd = el.value.length;
       }
     });
-  }, [replyTarget]);
+  }, [replyTarget, memberById]);
 
   // Auto-resize textarea height cleanly.
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(168, Math.max(24, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(168, Math.max(26, el.scrollHeight))}px`;
   }, [text]);
 
   const mentionCandidates = useMemo(() => {
@@ -100,19 +125,21 @@ export function GroupComposer({
       | { readonly kind: "all"; readonly insert: string }
     > = [];
     for (const member of activeMembers) {
-      if (
-        q === "" ||
-        member.handle.toLowerCase().includes(q) ||
-        member.displayName.toLowerCase().includes(q)
-      ) {
-        items.push({ kind: "member", member, insert: `@${member.handle} ` });
+      if (q === "" || member.displayName.toLowerCase().includes(q)) {
+        items.push({ kind: "member", member, insert: `@${member.displayName} ` });
       }
     }
-    if (activeMembers.length > 0 && (q === "" || "all".startsWith(q) || "所有人".includes(q))) {
-      items.push({ kind: "all", insert: "@all " });
+    if (
+      activeMembers.length > 0 &&
+      (q === "" ||
+        "all".startsWith(q) ||
+        "所有人".includes(q) ||
+        allToken.replace(/^@/u, "").toLowerCase().includes(q))
+    ) {
+      items.push({ kind: "all", insert: `${allToken} ` });
     }
     return items;
-  }, [activeMembers, mentionMatch]);
+  }, [activeMembers, mentionMatch, allToken]);
 
   useEffect(() => {
     setMentionIndex(0);
@@ -214,10 +241,19 @@ export function GroupComposer({
     }
   };
 
+  const replyTargetSender =
+    replyTarget === null
+      ? ""
+      : ((replyTarget.senderMemberId !== undefined
+          ? memberById.get(replyTarget.senderMemberId)?.displayName
+          : undefined) ??
+        replyTarget.senderName ??
+        t("timeline.you"));
+
   return (
     <div className={css.composerDock}>
       <div className={css.composerInner}>
-        {/* @ Autocomplete Popover */}
+        {/* @ Name Autocomplete Floating Glass Popover */}
         {mentionMatch !== null && (
           <div className={css.mentionPopover} role="listbox">
             {mentionCandidates.length === 0 ? (
@@ -237,6 +273,13 @@ export function GroupComposer({
                   type="button"
                   role="option"
                   aria-selected={idx === mentionIndex}
+                  style={
+                    item.kind === "member"
+                      ? ({
+                          ["--member-accent" as string]: resolveMemberAccent(item.member),
+                        } as CSSProperties)
+                      : undefined
+                  }
                   className={clsx(
                     css.mentionOption,
                     idx === mentionIndex && css.mentionOptionActive,
@@ -248,14 +291,15 @@ export function GroupComposer({
                 >
                   {item.kind === "member" ? (
                     <>
-                      <MemberAvatar member={item.member} size={20} />
+                      <MemberAvatar member={item.member} size={20} framed />
                       <span className={css.mentionName}>{item.member.displayName}</span>
-                      <span className={css.mentionHandle}>@{item.member.handle}</span>
                     </>
                   ) : (
                     <>
-                      <span className={css.mentionName}>{t("composer.all")}</span>
-                      <span className={css.mentionHandle}>@all</span>
+                      <span className={css.mentionAllBadge} aria-hidden="true">
+                        @
+                      </span>
+                      <span className={css.mentionName}>{allToken}</span>
                     </>
                   )}
                 </button>
@@ -264,27 +308,32 @@ export function GroupComposer({
           </div>
         )}
 
-        {/* Member Avatar Quick-Pick Bar + Unmentioned Policy Dropdown */}
+        {/* Member Avatar Quick-Pick Bar (name-first) + Unmentioned Policy Dropdown */}
         <div className={css.quickBar}>
           <div className={css.quickChips}>
-            {activeMembers.map((member) => (
-              <button
-                key={member.memberId}
-                type="button"
-                className={css.quickChip}
-                onClick={() => insertToken(`@${member.handle}`)}
-              >
-                <MemberAvatar member={member} size={16} />
-                <span>@{member.handle}</span>
-              </button>
-            ))}
+            {activeMembers.map((member) => {
+              const accent = resolveMemberAccent(member);
+              return (
+                <button
+                  key={member.memberId}
+                  type="button"
+                  style={{ ["--member-accent" as string]: accent } as CSSProperties}
+                  className={css.quickChip}
+                  onClick={() => insertToken(`@${member.displayName}`)}
+                >
+                  <MemberAvatar member={member} size={18} framed />
+                  <span className={css.quickChipDot} aria-hidden="true" />
+                  <span>{member.displayName}</span>
+                </button>
+              );
+            })}
             {activeMembers.length > 0 && (
               <button
                 type="button"
                 className={clsx(css.quickChip, css.quickChipAll)}
-                onClick={() => insertToken("@all")}
+                onClick={() => insertToken(allToken)}
               >
-                {t("composer.all")}
+                {allToken}
               </button>
             )}
           </div>
@@ -331,9 +380,7 @@ export function GroupComposer({
             <span className={css.replyBarText}>
               {t("timeline.replyingTo", {
                 seq: String(replyTarget.seq),
-                sender:
-                  replyTarget.senderName ??
-                  (replyTarget.senderHandle ? `@${replyTarget.senderHandle}` : t("timeline.you")),
+                sender: replyTargetSender,
               })}
             </span>
             <button
@@ -377,7 +424,16 @@ export function GroupComposer({
             disabled={sending || text.trim().length === 0}
             onClick={() => void handleSend()}
           >
-            {sending ? t("composer.sending") : t("composer.send")}
+            {sending ? (
+              t("composer.sending")
+            ) : (
+              <>
+                <span>{t("composer.send")}</span>
+                <span className={css.sendArrow} aria-hidden="true">
+                  →
+                </span>
+              </>
+            )}
           </button>
         </div>
 

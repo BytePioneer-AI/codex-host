@@ -1,5 +1,6 @@
 /** Main-column Multi-Harness Group Chat panel (`GROUP_CHAT_PANEL_ID = "codexhost-group-chat"`). */
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import clsx from "clsx";
 import type {
   AgentRole,
   GroupCreateMemberInput,
@@ -14,7 +15,7 @@ import { Button, IconWarningOutlineRegular, StateDot } from "@deepseek-ai/dsh-cl
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { deriveRoomActivity, deriveRoomNeedsYou } from "./derive.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
-import { GroupComposer } from "./GroupComposer.tsx";
+import { GroupComposer, type GroupComposerSendPayload } from "./GroupComposer.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import { GroupTimeline } from "./GroupTimeline.tsx";
@@ -99,9 +100,13 @@ export function GroupChatPage({
             <>
               <h2 className={css.emptyTitle}>{t("notFound.title")}</h2>
               <p className={css.emptyBody}>{t("notFound.body")}</p>
-              <Button variant="primary" size="sm" onClick={() => groupStore.openCreateModal()}>
+              <button
+                type="button"
+                className={clsx(css.headerActionBtn, css.headerPrimaryBtn)}
+                onClick={() => groupStore.openCreateModal()}
+              >
                 {t("section.new")}
-              </Button>
+              </button>
             </>
           )}
         </div>
@@ -122,11 +127,15 @@ export function GroupChatPage({
     }
   };
 
-  const handleSend = async (payload: { content: string; replyToSeq?: number }): Promise<void> => {
+  const handleSend = async (payload: GroupComposerSendPayload): Promise<void> => {
     await groupStore.postMessage({
       roomId: room.roomId,
       content: payload.content,
       ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
+      ...(payload.targetMemberIds === undefined
+        ? {}
+        : { targetMemberIds: payload.targetMemberIds }),
+      ...(payload.mentionAll === true ? { mentionAll: true } : {}),
     });
   };
 
@@ -151,7 +160,7 @@ export function GroupChatPage({
             <div key={item.member.memberId} className={css.needsYouItem}>
               <div className={css.needsYouInfo}>
                 <IconWarningOutlineRegular size={14} style={{ flex: "none" }} />
-                <MemberAvatar member={item.member} size={18} />
+                <MemberAvatar member={item.member} size={20} framed />
                 <span className={css.needsYouMemberName}>{item.member.displayName}</span>
                 <span className={css.needsYouHarness}>
                   · {harnessLabelOf(item.member.harnessId)}

@@ -1,9 +1,14 @@
-/** Stacked mini circular avatars for Group Chats and single member avatar renderer. */
-import { useSyncExternalStore, type ReactNode } from "react";
+/** Single-layer porcelain halo avatars, Morandi accent helpers, and stacked group avatars. */
+import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
-import type { GroupMember } from "@codexhost/shared-contracts";
+import type {
+  GroupMember,
+  RoleAccentColor,
+  RoleAvatar as RoleAvatarRef,
+} from "@codexhost/shared-contracts";
 import {
   knownRoleAvatar,
+  ROLE_ACCENT_SWATCHES,
   RoleAvatar,
   roleAvatarsVersion,
   subscribeRoleAvatars,
@@ -11,51 +16,160 @@ import {
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import css from "./GroupAvatarStack.module.css";
 
-export interface MemberAvatarProps {
-  readonly member: Pick<GroupMember, "roleSnapshot" | "roleSlug" | "harnessId" | "displayName">;
+/** Warm cool-mist blue used for plain Harness members without a Role accent. */
+export const PLAIN_HARNESS_ACCENT = "#7d95b5";
+
+export function resolveAccentHex(accentColor: RoleAccentColor | undefined): string {
+  return accentColor === undefined ? PLAIN_HARNESS_ACCENT : ROLE_ACCENT_SWATCHES[accentColor];
+}
+
+export function resolveMemberAccent(
+  member: Pick<GroupMember, "roleSnapshot" | "roleSlug"> | undefined,
+): string {
+  if (member === undefined) return PLAIN_HARNESS_ACCENT;
+  const accentColor =
+    member.roleSnapshot?.accentColor ??
+    (member.roleSlug !== undefined ? knownRoleAvatar(member.roleSlug)?.accentColor : undefined);
+  return resolveAccentHex(accentColor);
+}
+
+export interface PorcelainRingProps {
+  readonly accent: string;
+  readonly size: number;
+  readonly className?: string | undefined;
+  readonly children: ReactNode;
+}
+
+/** Single-layer porcelain halo ring preserving the warm, airy feel of wool otter portraits. */
+export function PorcelainRing({
+  accent,
+  size,
+  className,
+  children,
+}: PorcelainRingProps): ReactNode {
+  const tierClass = size <= 20 ? css.ringCompact : size >= 30 ? css.ringLarge : css.ringRegular;
+  return (
+    <span
+      className={clsx(css.porcelainRing, tierClass, className)}
+      style={{ ["--group-accent" as string]: accent } as CSSProperties}
+      aria-hidden="true"
+    >
+      {children}
+    </span>
+  );
+}
+
+export interface RoleBezelAvatarProps {
+  readonly avatar?: RoleAvatarRef | string | undefined;
+  readonly accentColor?: RoleAccentColor | undefined;
+  readonly harnessId?: string | undefined;
   readonly size?: number;
+  readonly fallback?: ReactNode;
   readonly className?: string | undefined;
 }
 
-/** Renders a member's otter Role portrait when backed by a Role, or its Harness icon in a circular chip. */
-export function MemberAvatar({ member, size = 20, className }: MemberAvatarProps): ReactNode {
+/** Single-layer porcelain halo squircle portrait for a Role or plain Harness (pickers & selected cards). */
+export function RoleBezelAvatar({
+  avatar,
+  accentColor,
+  harnessId = "codex",
+  size = 28,
+  fallback,
+  className,
+}: RoleBezelAvatarProps): ReactNode {
+  const accent = resolveAccentHex(accentColor);
+  const harnessFallback = (
+    <span
+      className={clsx(css.harnessAvatar, css.harnessSquircle)}
+      style={{ width: size, height: size, ["--group-accent" as string]: accent } as CSSProperties}
+      aria-hidden="true"
+    >
+      {fallback ?? (
+        <RoleHarnessIcon harnessId={harnessId} size={Math.max(10, Math.round(size * 0.58))} />
+      )}
+    </span>
+  );
+
+  return (
+    <PorcelainRing accent={accent} size={size} className={className}>
+      {avatar !== undefined ? (
+        <RoleAvatar
+          avatar={avatar}
+          accentColor={accentColor}
+          size={size}
+          shape="squircle"
+          fallback={harnessFallback}
+        />
+      ) : (
+        harnessFallback
+      )}
+    </PorcelainRing>
+  );
+}
+
+export interface MemberAvatarProps {
+  readonly member: Pick<GroupMember, "roleSnapshot" | "roleSlug" | "harnessId" | "displayName">;
+  readonly size?: number;
+  /** Wrap portrait in a single-layer porcelain halo ring. */
+  readonly framed?: boolean;
+  readonly shape?: "circle" | "squircle";
+  readonly className?: string | undefined;
+}
+
+/** Renders a member's otter Role portrait when backed by a Role, or its Harness icon in a squircle/circular chip. */
+export function MemberAvatar({
+  member,
+  size = 20,
+  framed = false,
+  shape = "squircle",
+  className,
+}: MemberAvatarProps): ReactNode {
   useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
   const roleIdentity =
     member.roleSnapshot ??
     (member.roleSlug !== undefined ? knownRoleAvatar(member.roleSlug) : undefined);
+  const accent = resolveAccentHex(roleIdentity?.accentColor);
 
-  if (roleIdentity !== undefined) {
-    return (
+  const harnessNode = (
+    <span
+      className={clsx(
+        css.harnessAvatar,
+        shape === "squircle" && css.harnessSquircle,
+        !framed && className,
+      )}
+      style={{ width: size, height: size, ["--group-accent" as string]: accent } as CSSProperties}
+      aria-hidden="true"
+    >
+      <RoleHarnessIcon
+        harnessId={member.harnessId}
+        size={Math.max(10, Math.round(size * (framed ? 0.58 : 0.62)))}
+      />
+    </span>
+  );
+
+  const innerNode =
+    roleIdentity !== undefined ? (
       <RoleAvatar
         avatar={roleIdentity.avatar}
         accentColor={roleIdentity.accentColor}
         size={size}
-        className={className}
-        fallback={
-          <span
-            className={clsx(css.harnessAvatar, className)}
-            style={{ width: size, height: size }}
-            aria-hidden="true"
-          >
-            <RoleHarnessIcon
-              harnessId={member.harnessId}
-              size={Math.max(10, Math.round(size * 0.6))}
-            />
-          </span>
-        }
+        shape={shape}
+        className={!framed ? className : undefined}
+        fallback={harnessNode}
       />
+    ) : (
+      harnessNode
+    );
+
+  if (framed) {
+    return (
+      <PorcelainRing accent={accent} size={size} className={className}>
+        {innerNode}
+      </PorcelainRing>
     );
   }
 
-  return (
-    <span
-      className={clsx(css.harnessAvatar, className)}
-      style={{ width: size, height: size }}
-      aria-hidden="true"
-    >
-      <RoleHarnessIcon harnessId={member.harnessId} size={Math.max(10, Math.round(size * 0.62))} />
-    </span>
-  );
+  return innerNode;
 }
 
 export interface GroupAvatarStackProps {
@@ -67,15 +181,16 @@ export interface GroupAvatarStackProps {
 const ITEM_PIXEL_SIZE = {
   xs: 15,
   sm: 18,
-  md: 26,
+  md: 24,
 } as const;
 
-/** Compact 2–3 overlapping circular member avatars distinguishing Group Chats from single Threads. */
+/** Compact 2–3 overlapping squircle member avatars distinguishing Group Chats from single Threads. */
 export function GroupAvatarStack({
   members,
   size = "xs",
   className,
 }: GroupAvatarStackProps): ReactNode {
+  useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
   const active = members.filter((m) => m.status !== "removed");
   const shown = active.slice(0, 3);
   const px = ITEM_PIXEL_SIZE[size];
@@ -111,8 +226,17 @@ export function GroupAvatarStack({
   return (
     <span className={clsx(css.stack, css[size], className)} aria-hidden="true">
       {shown.map((member, index) => (
-        <span key={member.memberId} className={css.item} style={{ zIndex: shown.length - index }}>
-          <MemberAvatar member={member} size={px} />
+        <span
+          key={member.memberId}
+          className={css.item}
+          style={
+            {
+              zIndex: shown.length - index,
+              ["--group-accent" as string]: resolveMemberAccent(member),
+            } as CSSProperties
+          }
+        >
+          <MemberAvatar member={member} size={px} shape="squircle" />
         </span>
       ))}
     </span>

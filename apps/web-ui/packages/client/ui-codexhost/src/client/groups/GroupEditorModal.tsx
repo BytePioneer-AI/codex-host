@@ -1,5 +1,12 @@
-/** Create Group Chat & Add Members modal with 3-in-1 member picker (Roles / Plain Harness / Existing Threads). */
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+/** Create Group Chat & Add Members glassmorphic modal with 3-in-1 member picker (Roles / Plain Harness / Existing Threads). */
+import {
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
@@ -17,7 +24,6 @@ import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controlle
 import type { HostObservable, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import {
-  Button,
   Checkbox,
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
@@ -25,13 +31,12 @@ import {
   IconSearchOutlineRegular,
   IconWarningOutlineRegular,
   Modal,
-  RoleAvatar,
   RoleBadgeGlyph,
   Switch,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
-import { isValidGroupHandle, suggestGroupHandle } from "./derive.ts";
+import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
 import css from "./GroupEditorModal.module.css";
 
 type PickerTab = "roles" | "harnesses" | "existing";
@@ -45,8 +50,8 @@ interface DraftMember {
   readonly harnessId?: string | undefined;
   readonly harnessLabel?: string | undefined;
   readonly threadId?: string | undefined;
+  readonly defaultName: string;
   readonly displayName: string;
-  readonly handle: string;
   readonly note: string;
   readonly model?: string | undefined;
   readonly worktree: boolean;
@@ -184,16 +189,6 @@ export function GroupEditorModal({
     if (candidate !== "") setDefaultCwd(candidate);
   }, [open, mode, defaultCwd, workspacesSnapshot, sessionsSnapshot]);
 
-  const existingHandles = useMemo(() => {
-    const set = new Set<string>();
-    if (existingRoom) {
-      for (const member of existingRoom.members) {
-        if (member.status !== "removed") set.add(member.handle);
-      }
-    }
-    return set;
-  }, [existingRoom]);
-
   const existingThreadIds = useMemo(() => {
     const set = new Set<string>();
     if (existingRoom) {
@@ -204,14 +199,6 @@ export function GroupEditorModal({
     return set;
   }, [existingRoom]);
 
-  const allTakenHandles = useMemo(() => {
-    const set = new Set<string>(existingHandles);
-    for (const item of selected) {
-      if (item.handle) set.add(item.handle);
-    }
-    return set;
-  }, [existingHandles, selected]);
-
   const harnesses: readonly ModelProviderGroup[] = catalogState.value?.groups ?? [];
   const query = search.trim().toLowerCase();
 
@@ -221,7 +208,6 @@ export function GroupEditorModal({
         if (!query) return true;
         return (
           role.name.toLowerCase().includes(query) ||
-          role.slug.toLowerCase().includes(query) ||
           role.description.toLowerCase().includes(query) ||
           role.harnessId.toLowerCase().includes(query)
         );
@@ -307,7 +293,6 @@ export function GroupEditorModal({
 
   const addRoleMember = (role: AgentRole): void => {
     setError(null);
-    const handle = suggestGroupHandle(role.slug || role.name, allTakenHandles);
     setSelected((prev) => [
       ...prev,
       {
@@ -318,8 +303,8 @@ export function GroupEditorModal({
         roleAccent: role.accentColor,
         harnessId: role.harnessId,
         harnessLabel: harnessDisplayName(catalogState.value, role.harnessId),
+        defaultName: role.name,
         displayName: role.name,
-        handle,
         note: role.description,
         worktree: false,
         includeRecentHistory: true,
@@ -330,7 +315,6 @@ export function GroupEditorModal({
   const addHarnessMember = (group: ModelProviderGroup): void => {
     setError(null);
     const chosenModel = harnessModels[group.id] ?? "";
-    const handle = suggestGroupHandle(group.id, allTakenHandles);
     setSelected((prev) => [
       ...prev,
       {
@@ -338,8 +322,8 @@ export function GroupEditorModal({
         kind: "harness",
         harnessId: group.id,
         harnessLabel: group.name,
+        defaultName: group.name,
         displayName: group.name,
-        handle,
         note: "",
         ...(chosenModel ? { model: chosenModel } : {}),
         worktree: false,
@@ -355,8 +339,7 @@ export function GroupEditorModal({
       setSelected((prev) => prev.filter((item) => item.threadId !== thread.id));
       return;
     }
-    const seed = thread.roleSnapshot?.slug ?? thread.harnessId ?? thread.title;
-    const handle = suggestGroupHandle(seed, allTakenHandles);
+    const initialName = thread.roleSnapshot?.name ?? thread.title;
     setSelected((prev) => [
       ...prev,
       {
@@ -367,8 +350,8 @@ export function GroupEditorModal({
         harnessLabel: thread.harnessLabel,
         roleAvatar: thread.roleSnapshot?.avatar,
         roleAccent: thread.roleSnapshot?.accentColor,
-        displayName: thread.roleSnapshot?.name ?? thread.title,
-        handle,
+        defaultName: initialName,
+        displayName: initialName,
         note: "",
         worktree: false,
         includeRecentHistory,
@@ -384,30 +367,16 @@ export function GroupEditorModal({
     setSelected((prev) => prev.filter((item) => item.key !== key));
   };
 
-  // Validate handles across selected + existing room members.
-  const handleErrorOf = (item: DraftMember): string | null => {
-    const normalized = item.handle.trim().toLowerCase();
-    if (!isValidGroupHandle(normalized)) return t("member.handleInvalid");
-    if (existingHandles.has(normalized)) return t("member.handleDuplicate", { handle: normalized });
-    const dupCount = selected.filter(
-      (other) => other.handle.trim().toLowerCase() === normalized,
-    ).length;
-    if (dupCount > 1) return t("member.handleDuplicate", { handle: normalized });
-    return null;
-  };
-
-  const hasInvalidHandles = selected.some((item) => handleErrorOf(item) !== null);
-
+  // Omit `handle` so the backend auto-generates a unique internal handle automatically.
   const buildInputs = (): GroupCreateMemberInput[] =>
     selected.map((item): GroupCreateMemberInput => {
-      const handle = item.handle.trim().toLowerCase();
+      const displayName = item.displayName.trim() || item.defaultName;
       const note = item.note.trim();
       if (item.kind === "role" && item.roleSlug !== undefined) {
         return {
           kind: "role",
           roleSlug: item.roleSlug,
-          handle,
-          displayName: item.displayName.trim() || handle,
+          displayName,
           ...(note.length > 0 ? { note } : {}),
           ...(item.worktree ? { worktree: true } : {}),
         };
@@ -416,8 +385,7 @@ export function GroupEditorModal({
         return {
           kind: "existing",
           threadId: item.threadId,
-          handle,
-          displayName: item.displayName.trim() || handle,
+          displayName,
           ...(note.length > 0 ? { note } : {}),
           includeRecentHistory,
         };
@@ -426,8 +394,7 @@ export function GroupEditorModal({
       return {
         kind: "harness",
         harnessId: item.harnessId ?? "codex",
-        handle,
-        displayName: item.displayName.trim() || handle,
+        displayName,
         ...(note.length > 0 ? { note } : {}),
         ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
         ...(item.worktree ? { worktree: true } : {}),
@@ -444,7 +411,6 @@ export function GroupEditorModal({
       setError(t("editor.membersRequired"));
       return;
     }
-    if (hasInvalidHandles) return;
 
     setSubmitting(true);
     setError(null);
@@ -472,448 +438,462 @@ export function GroupEditorModal({
     }
   };
 
+  const modalTitle = mode === "create" ? t("editor.createTitle") : t("editor.addTitle");
+  const canSubmit =
+    !submitting && selected.length > 0 && (mode !== "create" || defaultCwd.trim() !== "");
+
   return (
     <Modal
       open={open}
+      headless
       onClose={() => {
         if (!submitting) onClose();
       }}
-      title={mode === "create" ? t("editor.createTitle") : t("editor.addTitle")}
-      closeLabel={t("close")}
+      title={modalTitle}
       className={css.modal}
-      contentClassName={css.modalContent}
-      footer={
-        <>
-          <Button variant="outline" size="sm" disabled={submitting} onClick={onClose}>
-            {t("cancel")}
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            className={css.submitButton}
-            disabled={
-              submitting ||
-              selected.length === 0 ||
-              hasInvalidHandles ||
-              (mode === "create" && defaultCwd.trim() === "")
-            }
-            onClick={() => void handleSubmit()}
-          >
-            {mode === "create"
-              ? submitting
-                ? t("editor.creatingButton")
-                : t("editor.createButton")
-              : submitting
-                ? t("editor.addingButton")
-                : t("editor.addButton", { count: String(selected.length) })}
-          </Button>
-        </>
-      }
     >
-      <div className={css.body}>
-        {error !== null && (
-          <div className={css.errorBanner} role="alert">
-            <IconWarningOutlineRegular size={15} />
-            <span>{error}</span>
-          </div>
-        )}
+      <div className={css.header}>
+        <div className={css.headerTitleGroup}>
+          <span className={css.headerOrb} aria-hidden="true" />
+          <h2 className={css.title}>{modalTitle}</h2>
+        </div>
+        <button
+          type="button"
+          className={css.closeButton}
+          aria-label={t("close")}
+          disabled={submitting}
+          onClick={onClose}
+        >
+          <IconCloseOutlineRegular size={14} />
+        </button>
+      </div>
 
-        {mode === "create" && (
-          <div className={css.topFields}>
-            <label className={css.field}>
-              <span className={css.fieldLabel}>
-                {t("editor.name")}
-                <span className={css.optionalTag}>{t("editor.nameOptional")}</span>
-              </span>
-              <input
-                type="text"
-                className={css.textInput}
-                data-modal-autofocus
-                placeholder={t("editor.namePlaceholder")}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                disabled={submitting}
-              />
-            </label>
-
-            <label className={css.field}>
-              <span className={css.fieldLabel}>{t("editor.workspace")}</span>
-              {localWorkspaces.length === 0 ? (
-                <div className={css.emptyHint}>{t("editor.workspaceEmpty")}</div>
-              ) : (
-                <select
-                  className={css.selectInput}
-                  value={defaultCwd}
-                  onChange={(e) => setDefaultCwd(e.target.value)}
-                  disabled={submitting}
-                >
-                  {localWorkspaces.map((ws) => {
-                    const cwd = ws.cwd ?? "";
-                    const label = ws.title || workspaceTitleOf(cwd) || cwd;
-                    return (
-                      <option key={ws.workspaceId} value={cwd}>
-                        {label} — {cwd}
-                      </option>
-                    );
-                  })}
-                </select>
-              )}
-            </label>
-          </div>
-        )}
-
-        {/* 3-in-1 Member Picker */}
-        <div className={css.pickerPanel}>
-          <div className={css.pickerHeader}>
-            <div className={css.tabs} role="tablist">
-              {(["roles", "harnesses", "existing"] as const).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === key}
-                  className={clsx(css.tab, tab === key && css.tabActive)}
-                  onClick={() => setTab(key)}
-                >
-                  {t(`editor.tab.${key}`)}
-                </button>
-              ))}
-            </div>
-            <div className={css.searchBox}>
-              <IconSearchOutlineRegular size={13} className={css.searchIcon} />
-              <input
-                type="search"
-                className={css.searchInput}
-                placeholder={t("editor.searchPlaceholder")}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-          </div>
-
-          {tab === "existing" && (
-            <div className={css.historyToggleRow}>
-              <div className={css.historyToggleText}>
-                <span className={css.historyToggleTitle}>{t("editor.includeHistory")}</span>
-                <span className={css.historyToggleHint}>{t("editor.includeHistoryHint")}</span>
-              </div>
-              <Switch
-                checked={includeRecentHistory}
-                label={t("editor.includeHistory")}
-                onChange={setIncludeRecentHistory}
-              />
+      <div className={css.modalContent}>
+        <div className={css.body}>
+          {error !== null && (
+            <div className={css.errorBanner} role="alert">
+              <IconWarningOutlineRegular size={15} />
+              <span>{error}</span>
             </div>
           )}
 
-          <div className={css.pickerList}>
-            {tab === "roles" &&
-              (filteredRoles.length === 0 ? (
-                <div className={css.pickerEmpty}>{t("editor.rolesEmpty")}</div>
-              ) : (
-                filteredRoles.map((role) => {
-                  const count = roleCounts.get(role.slug) ?? 0;
-                  return (
-                    <div
-                      key={role.slug}
-                      className={clsx(css.pickerRow, count > 0 && css.pickerRowPicked)}
-                      onClick={() => addRoleMember(role)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          addRoleMember(role);
-                        }
-                      }}
-                    >
-                      <RoleAvatar
-                        avatar={role.avatar}
-                        accentColor={role.accentColor}
-                        size={30}
-                        shape="squircle"
-                        fallback={<RoleBadgeGlyph size={18} />}
-                      />
-                      <div className={css.pickerCopy}>
-                        <div className={css.pickerNameLine}>
-                          <span className={css.pickerName}>{role.name}</span>
-                          <span className={css.harnessTag}>
-                            <RoleHarnessIcon harnessId={role.harnessId} size={12} />
-                            <span>{harnessDisplayName(catalogState.value, role.harnessId)}</span>
-                          </span>
-                        </div>
-                        {role.description && (
-                          <div className={css.pickerDesc}>{role.description}</div>
-                        )}
-                      </div>
-                      <span className={clsx(css.addChip, count > 0 && css.addChipActive)}>
-                        <IconPlusOutlineRegular size={12} />
-                        <span>
-                          {count > 0
-                            ? t("editor.addedCount", { count: String(count) })
-                            : t("editor.add")}
-                        </span>
-                      </span>
-                    </div>
-                  );
-                })
-              ))}
+          {mode === "create" && (
+            <div className={css.sectionCard}>
+              <div className={css.topFields}>
+                <label className={css.field}>
+                  <span className={css.fieldLabel}>
+                    {t("editor.name")}
+                    <span className={css.optionalTag}>{t("editor.nameOptional")}</span>
+                  </span>
+                  <input
+                    type="text"
+                    className={css.textInput}
+                    data-modal-autofocus
+                    placeholder={t("editor.namePlaceholder")}
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    disabled={submitting}
+                  />
+                </label>
 
-            {tab === "harnesses" &&
-              (filteredHarnesses.length === 0 ? (
-                <div className={css.pickerEmpty}>{t("editor.harnessesEmpty")}</div>
-              ) : (
-                filteredHarnesses.map((group) => {
-                  const pickedCount = selected.filter(
-                    (s) => s.kind === "harness" && s.harnessId === group.id,
-                  ).length;
-                  return (
-                    <div
-                      key={group.id}
-                      className={clsx(css.pickerRow, pickedCount > 0 && css.pickerRowPicked)}
-                    >
-                      <span className={css.harnessIconCircle}>
-                        <RoleHarnessIcon harnessId={group.id} size={17} />
-                      </span>
-                      <div className={css.pickerCopy}>
-                        <div className={css.pickerNameLine}>
-                          <span className={css.pickerName}>{group.name}</span>
-                        </div>
-                        {group.models.length > 0 && (
-                          <select
-                            className={css.modelSelect}
-                            aria-label={group.name}
-                            value={harnessModels[group.id] ?? ""}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) =>
-                              setHarnessModels((prev) => ({ ...prev, [group.id]: e.target.value }))
-                            }
-                          >
-                            <option value="">{t("editor.modelDefault")}</option>
-                            {group.models.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.name}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        className={clsx(css.addChip, pickedCount > 0 && css.addChipActive)}
-                        onClick={() => addHarnessMember(group)}
+                <label className={css.field}>
+                  <span className={css.fieldLabel}>{t("editor.workspace")}</span>
+                  {localWorkspaces.length === 0 ? (
+                    <div className={css.emptyHint}>{t("editor.workspaceEmpty")}</div>
+                  ) : (
+                    <div className={css.selectWrap}>
+                      <select
+                        className={css.selectInput}
+                        value={defaultCwd}
+                        onChange={(e) => setDefaultCwd(e.target.value)}
+                        disabled={submitting}
                       >
-                        <IconPlusOutlineRegular size={12} />
-                        <span>
-                          {pickedCount > 0
-                            ? t("editor.addedCount", { count: String(pickedCount) })
-                            : t("editor.add")}
-                        </span>
-                      </button>
+                        {localWorkspaces.map((ws) => {
+                          const cwd = ws.cwd ?? "";
+                          const label = ws.title || workspaceTitleOf(cwd) || cwd;
+                          return (
+                            <option key={ws.workspaceId} value={cwd}>
+                              {label} — {cwd}
+                            </option>
+                          );
+                        })}
+                      </select>
+                      <span className={css.selectChevron} aria-hidden="true">
+                        <IconChevronDownOutlineRegular size={13} />
+                      </span>
                     </div>
-                  );
-                })
-              ))}
+                  )}
+                </label>
+              </div>
+            </div>
+          )}
 
-            {tab === "existing" &&
-              (existingThreads.length === 0 ? (
-                <div className={css.pickerEmpty}>{t("editor.existingEmpty")}</div>
-              ) : (
-                existingThreads.map((thread) => {
-                  const alreadyInRoom = existingThreadIds.has(thread.id);
-                  const picked = selectedThreadIds.has(thread.id);
+          {/* 3-in-1 Member Picker */}
+          <div className={css.pickerPanel}>
+            <div className={css.pickerHeader}>
+              <div className={css.tabs} role="tablist">
+                {(["roles", "harnesses", "existing"] as const).map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === key}
+                    className={clsx(css.tab, tab === key && css.tabActive)}
+                    onClick={() => setTab(key)}
+                  >
+                    {t(`editor.tab.${key}`)}
+                  </button>
+                ))}
+              </div>
+              <div className={css.searchBox}>
+                <IconSearchOutlineRegular size={13} className={css.searchIcon} />
+                <input
+                  type="search"
+                  className={css.searchInput}
+                  placeholder={t("editor.searchPlaceholder")}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {tab === "existing" && (
+              <div className={css.historyToggleRow}>
+                <div className={css.historyToggleText}>
+                  <span className={css.historyToggleTitle}>{t("editor.includeHistory")}</span>
+                  <span className={css.historyToggleHint}>{t("editor.includeHistoryHint")}</span>
+                </div>
+                <Switch
+                  checked={includeRecentHistory}
+                  label={t("editor.includeHistory")}
+                  onChange={setIncludeRecentHistory}
+                />
+              </div>
+            )}
+
+            <div className={css.pickerList}>
+              {tab === "roles" &&
+                (filteredRoles.length === 0 ? (
+                  <div className={css.pickerEmpty}>{t("editor.rolesEmpty")}</div>
+                ) : (
+                  filteredRoles.map((role) => {
+                    const count = roleCounts.get(role.slug) ?? 0;
+                    const accent = resolveAccentHex(role.accentColor);
+                    return (
+                      <div
+                        key={role.slug}
+                        style={{ ["--member-accent" as string]: accent } as CSSProperties}
+                        className={clsx(css.pickerRow, count > 0 && css.pickerRowPicked)}
+                        onClick={() => addRoleMember(role)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            addRoleMember(role);
+                          }
+                        }}
+                      >
+                        <RoleBezelAvatar
+                          avatar={role.avatar}
+                          accentColor={role.accentColor}
+                          harnessId={role.harnessId}
+                          size={30}
+                          fallback={<RoleBadgeGlyph size={17} />}
+                        />
+                        <div className={css.pickerCopy}>
+                          <div className={css.pickerNameLine}>
+                            <span className={css.pickerName}>{role.name}</span>
+                            <span className={css.harnessTag}>
+                              <RoleHarnessIcon harnessId={role.harnessId} size={11} />
+                              <span>{harnessDisplayName(catalogState.value, role.harnessId)}</span>
+                            </span>
+                          </div>
+                          {role.description && (
+                            <div className={css.pickerDesc}>{role.description}</div>
+                          )}
+                        </div>
+                        <span className={clsx(css.addChip, count > 0 && css.addChipActive)}>
+                          <IconPlusOutlineRegular size={12} />
+                          <span>
+                            {count > 0
+                              ? t("editor.addedCount", { count: String(count) })
+                              : t("editor.add")}
+                          </span>
+                        </span>
+                      </div>
+                    );
+                  })
+                ))}
+
+              {tab === "harnesses" &&
+                (filteredHarnesses.length === 0 ? (
+                  <div className={css.pickerEmpty}>{t("editor.harnessesEmpty")}</div>
+                ) : (
+                  filteredHarnesses.map((group) => {
+                    const pickedCount = selected.filter(
+                      (s) => s.kind === "harness" && s.harnessId === group.id,
+                    ).length;
+                    return (
+                      <div
+                        key={group.id}
+                        style={
+                          { ["--member-accent" as string]: PLAIN_HARNESS_ACCENT } as CSSProperties
+                        }
+                        className={clsx(css.pickerRow, pickedCount > 0 && css.pickerRowPicked)}
+                      >
+                        <RoleBezelAvatar harnessId={group.id} size={30} />
+                        <div className={css.pickerCopy}>
+                          <div className={css.pickerNameLine}>
+                            <span className={css.pickerName}>{group.name}</span>
+                          </div>
+                          {group.models.length > 0 && (
+                            <select
+                              className={css.modelSelect}
+                              aria-label={group.name}
+                              value={harnessModels[group.id] ?? ""}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) =>
+                                setHarnessModels((prev) => ({
+                                  ...prev,
+                                  [group.id]: e.target.value,
+                                }))
+                              }
+                            >
+                              <option value="">{t("editor.modelDefault")}</option>
+                              {group.models.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className={clsx(css.addChip, pickedCount > 0 && css.addChipActive)}
+                          onClick={() => addHarnessMember(group)}
+                        >
+                          <IconPlusOutlineRegular size={12} />
+                          <span>
+                            {pickedCount > 0
+                              ? t("editor.addedCount", { count: String(pickedCount) })
+                              : t("editor.add")}
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })
+                ))}
+
+              {tab === "existing" &&
+                (existingThreads.length === 0 ? (
+                  <div className={css.pickerEmpty}>{t("editor.existingEmpty")}</div>
+                ) : (
+                  existingThreads.map((thread) => {
+                    const alreadyInRoom = existingThreadIds.has(thread.id);
+                    const picked = selectedThreadIds.has(thread.id);
+                    const accent = resolveAccentHex(thread.roleSnapshot?.accentColor);
+                    return (
+                      <div
+                        key={thread.id}
+                        style={{ ["--member-accent" as string]: accent } as CSSProperties}
+                        className={clsx(
+                          css.pickerRow,
+                          picked && css.pickerRowPicked,
+                          alreadyInRoom && css.pickerRowDisabled,
+                        )}
+                        onClick={() => toggleExistingThread(thread)}
+                        role="button"
+                        tabIndex={alreadyInRoom ? -1 : 0}
+                        aria-disabled={alreadyInRoom}
+                        onKeyDown={(e) => {
+                          if (!alreadyInRoom && (e.key === "Enter" || e.key === " ")) {
+                            e.preventDefault();
+                            toggleExistingThread(thread);
+                          }
+                        }}
+                      >
+                        <RoleBezelAvatar
+                          avatar={thread.roleSnapshot?.avatar}
+                          accentColor={thread.roleSnapshot?.accentColor}
+                          harnessId={thread.harnessId}
+                          size={28}
+                        />
+                        <div className={css.pickerCopy}>
+                          <div className={css.pickerNameLine}>
+                            <span className={css.pickerName}>{thread.title}</span>
+                          </div>
+                          <div className={css.pickerDesc}>
+                            {thread.harnessLabel}
+                            {thread.workspaceLabel ? ` · ${thread.workspaceLabel}` : ""}
+                          </div>
+                        </div>
+                        {alreadyInRoom ? (
+                          <span className={css.inRoomTag}>{t("editor.existingAlreadyInRoom")}</span>
+                        ) : (
+                          <span onClick={(e) => e.stopPropagation()}>
+                            <Checkbox
+                              checked={picked}
+                              label=""
+                              title={thread.title}
+                              onChange={() => toggleExistingThread(thread)}
+                            />
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })
+                ))}
+            </div>
+          </div>
+
+          {/* Selected Members Section (displayName + optional note + Worktree switch, no handle/ID) */}
+          <div className={css.selectedSection}>
+            <div className={css.selectedTitle}>
+              {t("editor.selectedTitle", { count: String(selected.length) })}
+            </div>
+            {selected.length === 0 ? (
+              <div className={css.selectedEmpty}>{t("editor.selectedEmpty")}</div>
+            ) : (
+              <div className={css.selectedList}>
+                {selected.map((item) => {
+                  const accent = resolveAccentHex(item.roleAccent);
                   return (
                     <div
-                      key={thread.id}
-                      className={clsx(
-                        css.pickerRow,
-                        picked && css.pickerRowPicked,
-                        alreadyInRoom && css.pickerRowDisabled,
-                      )}
-                      onClick={() => toggleExistingThread(thread)}
-                      role="button"
-                      tabIndex={alreadyInRoom ? -1 : 0}
-                      aria-disabled={alreadyInRoom}
-                      onKeyDown={(e) => {
-                        if (!alreadyInRoom && (e.key === "Enter" || e.key === " ")) {
-                          e.preventDefault();
-                          toggleExistingThread(thread);
-                        }
-                      }}
+                      key={item.key}
+                      className={css.selectedRow}
+                      style={{ ["--member-accent" as string]: accent } as CSSProperties}
                     >
-                      {thread.roleSnapshot ? (
-                        <RoleAvatar
-                          avatar={thread.roleSnapshot.avatar}
-                          accentColor={thread.roleSnapshot.accentColor}
-                          size={28}
-                          fallback={<RoleHarnessIcon harnessId={thread.harnessId} size={15} />}
-                        />
-                      ) : (
-                        <span className={css.harnessIconCircle}>
-                          <RoleHarnessIcon harnessId={thread.harnessId} size={15} />
-                        </span>
-                      )}
-                      <div className={css.pickerCopy}>
-                        <div className={css.pickerNameLine}>
-                          <span className={css.pickerName}>{thread.title}</span>
-                        </div>
-                        <div className={css.pickerDesc}>
-                          {thread.harnessLabel}
-                          {thread.workspaceLabel ? ` · ${thread.workspaceLabel}` : ""}
-                        </div>
-                      </div>
-                      {alreadyInRoom ? (
-                        <span className={css.inRoomTag}>{t("editor.existingAlreadyInRoom")}</span>
-                      ) : (
-                        <span onClick={(e) => e.stopPropagation()}>
-                          <Checkbox
-                            checked={picked}
-                            label=""
-                            title={thread.title}
-                            onChange={() => toggleExistingThread(thread)}
-                          />
-                        </span>
-                      )}
-                    </div>
-                  );
-                })
-              ))}
-          </div>
-        </div>
-
-        {/* Selected Members Strip */}
-        <div className={css.selectedSection}>
-          <div className={css.selectedTitle}>
-            {t("editor.selectedTitle", { count: String(selected.length) })}
-          </div>
-          {selected.length === 0 ? (
-            <div className={css.selectedEmpty}>{t("editor.selectedEmpty")}</div>
-          ) : (
-            <div className={css.selectedList}>
-              {selected.map((item) => {
-                const handleErr = handleErrorOf(item);
-                return (
-                  <div key={item.key} className={css.selectedRow}>
-                    <div className={css.selectedMain}>
-                      {item.roleAvatar ? (
-                        <RoleAvatar
+                      <div className={css.selectedMain}>
+                        <RoleBezelAvatar
                           avatar={item.roleAvatar}
                           accentColor={item.roleAccent}
+                          harnessId={item.harnessId}
                           size={24}
-                          fallback={<RoleHarnessIcon harnessId={item.harnessId} size={13} />}
                         />
-                      ) : (
-                        <span className={css.harnessIconSmall}>
-                          <RoleHarnessIcon harnessId={item.harnessId} size={13} />
-                        </span>
-                      )}
-                      <span className={css.selectedName} title={item.displayName}>
-                        {item.displayName}
-                      </span>
-                      <div className={css.handleInputWrap}>
-                        <span className={css.atPrefix}>@</span>
+                        <span className={css.selectedAccentDot} aria-hidden="true" />
                         <input
                           type="text"
-                          className={clsx(css.handleInput, handleErr !== null && css.inputInvalid)}
-                          aria-label={t("member.handleLabel")}
-                          value={item.handle}
-                          onChange={(e) =>
-                            updateDraft(item.key, { handle: e.target.value.toLowerCase() })
-                          }
+                          className={css.selectedNameInput}
+                          aria-label={t("member.displayNameLabel")}
+                          placeholder={t("member.displayNamePlaceholder")}
+                          value={item.displayName}
+                          onChange={(e) => updateDraft(item.key, { displayName: e.target.value })}
                         />
+                        <button
+                          type="button"
+                          className={css.removeBtn}
+                          aria-label={t("editor.removeSelected", {
+                            name: item.displayName || item.defaultName,
+                          })}
+                          onClick={() => removeDraft(item.key)}
+                        >
+                          <IconCloseOutlineRegular size={12} />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        className={css.removeBtn}
-                        aria-label={t("editor.removeSelected", { name: item.displayName })}
-                        onClick={() => removeDraft(item.key)}
-                      >
-                        <IconCloseOutlineRegular size={12} />
-                      </button>
-                    </div>
-                    <div className={css.selectedExtras}>
-                      <input
-                        type="text"
-                        className={css.noteInput}
-                        placeholder={t("member.notePlaceholder")}
-                        value={item.note}
-                        onChange={(e) => updateDraft(item.key, { note: e.target.value })}
-                      />
-                      {item.kind !== "existing" && (
-                        <Checkbox
-                          className={css.worktreeToggle}
-                          checked={item.worktree}
-                          label={t("editor.worktree")}
-                          onChange={(checked) => updateDraft(item.key, { worktree: checked })}
+                      <div className={css.selectedExtras}>
+                        <input
+                          type="text"
+                          className={css.noteInput}
+                          placeholder={t("member.notePlaceholder")}
+                          value={item.note}
+                          onChange={(e) => updateDraft(item.key, { note: e.target.value })}
                         />
-                      )}
-                    </div>
-                    {handleErr !== null && (
-                      <div className={css.inlineError} role="alert">
-                        {handleErr}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Collapsible Collaboration Settings (Create mode only) */}
-        {mode === "create" && (
-          <div className={css.collabSection}>
-            <button
-              type="button"
-              className={css.collabHeader}
-              aria-expanded={collabOpen}
-              onClick={() => setCollabOpen((v) => !v)}
-            >
-              <span>{t("editor.collabToggle")}</span>
-              <IconChevronDownOutlineRegular
-                size={13}
-                className={clsx(css.collabChevron, collabOpen && css.collabChevronOpen)}
-              />
-            </button>
-            {collabOpen && (
-              <div className={css.collabBody}>
-                <div className={css.collabGroup}>
-                  <span className={css.fieldLabel}>{t("settings.unmentioned")}</span>
-                  <div className={css.policyGrid}>
-                    {(["none", "last_speaker", "all"] as const).map((policy) => (
-                      <button
-                        key={policy}
-                        type="button"
-                        className={clsx(
-                          css.policyOption,
-                          unmentionedPolicy === policy && css.policyOptionActive,
+                        {item.kind !== "existing" && (
+                          <div className={css.worktreePill}>
+                            <span>{t("editor.worktree")}</span>
+                            <Switch
+                              checked={item.worktree}
+                              label={t("editor.worktree")}
+                              onChange={(checked) => updateDraft(item.key, { worktree: checked })}
+                            />
+                          </div>
                         )}
-                        onClick={() => setUnmentionedPolicy(policy)}
-                      >
-                        <span className={css.policyTitle}>
-                          {t(`settings.unmentioned.${policy}`)}
-                        </span>
-                        <span className={css.policyDesc}>
-                          {t(`settings.unmentioned.${policy}.desc`)}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className={css.relayRow}>
-                  <div className={css.relayCopy}>
-                    <span className={css.relayTitle}>{t("editor.allowRelayShort")}</span>
-                    <span className={css.relayHint}>{t("settings.allowAgentMentions.desc")}</span>
-                  </div>
-                  <Switch
-                    checked={allowAgentMentions}
-                    label={t("editor.allowRelayShort")}
-                    onChange={setAllowAgentMentions}
-                  />
-                </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
-        )}
+
+          {/* Collapsible Collaboration Settings (Create mode only) */}
+          {mode === "create" && (
+            <div className={css.collabSection}>
+              <button
+                type="button"
+                className={css.collabHeader}
+                aria-expanded={collabOpen}
+                onClick={() => setCollabOpen((v) => !v)}
+              >
+                <span>{t("editor.collabToggle")}</span>
+                <IconChevronDownOutlineRegular
+                  size={13}
+                  className={clsx(css.collabChevron, collabOpen && css.collabChevronOpen)}
+                />
+              </button>
+              {collabOpen && (
+                <div className={css.collabBody}>
+                  <div className={css.collabGroup}>
+                    <span className={css.fieldLabel}>{t("settings.unmentioned")}</span>
+                    <div className={css.policyGrid}>
+                      {(["none", "last_speaker", "all"] as const).map((policy) => (
+                        <button
+                          key={policy}
+                          type="button"
+                          className={clsx(
+                            css.policyOption,
+                            unmentionedPolicy === policy && css.policyOptionActive,
+                          )}
+                          onClick={() => setUnmentionedPolicy(policy)}
+                        >
+                          <span className={css.policyTitle}>
+                            {t(`settings.unmentioned.${policy}`)}
+                          </span>
+                          <span className={css.policyDesc}>
+                            {t(`settings.unmentioned.${policy}.desc`)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className={css.relayRow}>
+                    <div className={css.relayCopy}>
+                      <span className={css.relayTitle}>{t("editor.allowRelayShort")}</span>
+                      <span className={css.relayHint}>{t("settings.allowAgentMentions.desc")}</span>
+                    </div>
+                    <Switch
+                      checked={allowAgentMentions}
+                      label={t("editor.allowRelayShort")}
+                      onChange={setAllowAgentMentions}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className={css.footer}>
+        <button type="button" className={css.cancelButton} disabled={submitting} onClick={onClose}>
+          {t("cancel")}
+        </button>
+        <button
+          type="button"
+          className={css.submitButton}
+          disabled={!canSubmit}
+          onClick={() => void handleSubmit()}
+        >
+          {mode === "create"
+            ? submitting
+              ? t("editor.creatingButton")
+              : t("editor.createButton")
+            : submitting
+              ? t("editor.addingButton")
+              : t("editor.addButton", { count: String(selected.length) })}
+        </button>
       </div>
     </Modal>
   );

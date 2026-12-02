@@ -1,10 +1,10 @@
-/** Public Group Chat timeline: human bubbles, Markdown agent cards, system dividers, and live running strip. */
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+/** Public Group Chat timeline: human bubbles, Morandi ambient Agent cards, system dividers, and live running strip. */
+import { useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import type { GroupMember, GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { MarkdownText, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
-import { GroupAvatarStack, MemberAvatar } from "./GroupAvatarStack.tsx";
+import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { formatMessageClock } from "./derive.ts";
 import { groupMarkdownLabels } from "./locales.ts";
 import css from "./GroupChatPage.module.css";
@@ -68,13 +68,14 @@ export function GroupTimeline({
   const renderReplyQuote = (replyToSeq: number | undefined): ReactNode => {
     if (replyToSeq === undefined) return null;
     const target = messageBySeq.get(replyToSeq);
+    const targetMember =
+      target?.senderMemberId !== undefined ? memberById.get(target.senderMemberId) : undefined;
     const sender =
       target === undefined
         ? `#${String(replyToSeq)}`
         : target.senderType === "user"
           ? t("timeline.you")
-          : (target.senderName ??
-            (target.senderHandle ? `@${target.senderHandle}` : `#${String(replyToSeq)}`));
+          : (targetMember?.displayName ?? target.senderName ?? `#${String(replyToSeq)}`);
     const excerpt = target ? target.content.replace(/\s+/gu, " ").slice(0, 72) : "";
     return (
       <div className={css.replyQuote}>
@@ -135,13 +136,18 @@ export function GroupTimeline({
           }
 
           const member = msg.senderMemberId ? memberById.get(msg.senderMemberId) : undefined;
-          const displayName = member?.displayName ?? msg.senderName ?? msg.senderHandle ?? "Agent";
-          const handle = member?.handle ?? msg.senderHandle;
+          const displayName = member?.displayName ?? msg.senderName ?? "Agent";
           const harnessId = member?.harnessId ?? "codex";
           const threadId = msg.senderThreadId ?? member?.threadId;
+          const accent = resolveMemberAccent(member);
 
           return (
-            <article key={msg.messageId} className={css.agentRow} data-group-msg-seq={msg.seq}>
+            <article
+              key={msg.messageId}
+              className={css.agentRow}
+              style={{ ["--member-accent" as string]: accent } as CSSProperties}
+              data-group-msg-seq={msg.seq}
+            >
               <div className={css.agentAvatarCol}>
                 <MemberAvatar
                   member={
@@ -150,13 +156,13 @@ export function GroupTimeline({
                       harnessId,
                     }
                   }
-                  size={28}
+                  size={32}
+                  framed
                 />
               </div>
               <div className={css.agentCard}>
                 <div className={css.agentHeader}>
                   <span className={css.agentName}>{displayName}</span>
-                  {handle && <span className={css.agentHandle}>@{handle}</span>}
                   <span className={css.agentHarnessBadge}>
                     <RoleHarnessIcon harnessId={harnessId} size={11} />
                     <span>{harnessLabelOf(harnessId)}</span>

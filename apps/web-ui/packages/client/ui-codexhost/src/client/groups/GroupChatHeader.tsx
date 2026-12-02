@@ -1,5 +1,5 @@
-/** Two-row compact Group Chat header: identity + actions on row 1, direct-jump member status pills on row 2. */
-import { useEffect, useState, type ReactNode } from "react";
+/** Two-row frosted HUD Group Chat header: identity + actions on row 1, direct-jump member status pills on row 2. */
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   MAX_GROUP_AGENT_HOPS,
@@ -26,8 +26,8 @@ import {
   Switch,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { deriveMemberRuntimeStatus, isValidGroupHandle, visibleRoomMembers } from "./derive.ts";
-import { GroupAvatarStack, MemberAvatar } from "./GroupAvatarStack.tsx";
+import { deriveMemberRuntimeStatus, visibleRoomMembers } from "./derive.ts";
+import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -66,7 +66,6 @@ export function GroupChatHeader({
   const [hopsDraft, setHopsDraft] = useState(String(room.maxAgentHops));
   const [openMemberMenuId, setOpenMemberMenuId] = useState<string | null>(null);
   const [editingMember, setEditingMember] = useState<GroupMember | null>(null);
-  const [editHandle, setEditHandle] = useState("");
   const [editDisplayName, setEditDisplayName] = useState("");
   const [editNote, setEditNote] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
@@ -106,7 +105,6 @@ export function GroupChatHeader({
   const startEditMember = (member: GroupMember): void => {
     setOpenMemberMenuId(null);
     setEditingMember(member);
-    setEditHandle(member.handle);
     setEditDisplayName(member.displayName);
     setEditNote(member.note ?? "");
     setEditError(null);
@@ -114,26 +112,14 @@ export function GroupChatHeader({
 
   const saveMemberEdits = async (): Promise<void> => {
     if (!editingMember || savingMember) return;
-    const normalizedHandle = editHandle.trim().toLowerCase();
-    if (!isValidGroupHandle(normalizedHandle)) {
-      setEditError(t("member.handleInvalid"));
-      return;
-    }
-    const dup = members.some(
-      (m) => m.memberId !== editingMember.memberId && m.handle === normalizedHandle,
-    );
-    if (dup) {
-      setEditError(t("member.handleDuplicate", { handle: normalizedHandle }));
-      return;
-    }
+    const trimmedName = editDisplayName.trim() || editingMember.displayName;
     setSavingMember(true);
     setEditError(null);
     try {
       await groupStore.updateMember({
         roomId: room.roomId,
         memberId: editingMember.memberId,
-        handle: normalizedHandle,
-        displayName: editDisplayName.trim() || editingMember.displayName,
+        displayName: trimmedName,
         note: editNote.trim(),
       });
       setEditingMember(null);
@@ -180,7 +166,7 @@ export function GroupChatHeader({
           <Tooltip label={t("header.addMember")} side="bottom">
             <button
               type="button"
-              className={css.headerActionBtn}
+              className={clsx(css.headerActionBtn, css.headerPrimaryBtn)}
               aria-label={t("header.addMember")}
               onClick={onOpenAddMember}
             >
@@ -348,10 +334,11 @@ export function GroupChatHeader({
         </div>
       </div>
 
-      {/* Row 2: Member Status Pills */}
+      {/* Row 2: Member Status Pills (avatar + displayName + live status dot, no @handle) */}
       <div className={css.memberStrip} role="list">
         {members.map((member) => {
           const runtime = deriveMemberRuntimeStatus(member, sessionList, sessionStatuses);
+          const accent = resolveMemberAccent(member);
           const statusClass = {
             running: css.statusRunning,
             "needs-you": css.statusNeedsYou,
@@ -364,12 +351,13 @@ export function GroupChatHeader({
             <div
               key={member.memberId}
               role="listitem"
+              style={{ ["--member-accent" as string]: accent } as CSSProperties}
               className={clsx(
                 css.memberPill,
                 runtime.status === "muted" && css.memberPillMuted,
                 runtime.status === "needs-you" && css.memberPillNeedsYou,
               )}
-              data-group-member-pill={member.handle}
+              data-group-member-pill={member.memberId}
             >
               <Tooltip
                 label={`${t("member.jumpTooltip", { name: member.displayName })} · ${statusLabel}`}
@@ -380,9 +368,8 @@ export function GroupChatHeader({
                   className={css.memberPillJump}
                   onClick={() => groupStore.jumpToMemberThread(room.roomId, member.threadId)}
                 >
-                  <MemberAvatar member={member} size={20} />
+                  <MemberAvatar member={member} size={19} framed />
                   <span className={css.memberPillName}>{member.displayName}</span>
-                  <span className={css.memberPillHandle}>@{member.handle}</span>
                   <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
                 </button>
               </Tooltip>
@@ -454,7 +441,7 @@ export function GroupChatHeader({
         })}
       </div>
 
-      {/* Edit Member Modal */}
+      {/* Edit Member Modal (displayName + optional note only, no handle/ID) */}
       <Modal
         open={editingMember !== null}
         onClose={() => {
@@ -475,7 +462,7 @@ export function GroupChatHeader({
             <Button
               variant="primary"
               size="sm"
-              disabled={savingMember}
+              disabled={savingMember || editDisplayName.trim() === ""}
               onClick={() => void saveMemberEdits()}
             >
               {t("save")}
@@ -488,25 +475,21 @@ export function GroupChatHeader({
             <span className={css.settingsLabel}>{t("member.displayNameLabel")}</span>
             <input
               type="text"
+              data-modal-autofocus
               className={css.settingsInput}
+              placeholder={t("member.displayNamePlaceholder")}
               value={editDisplayName}
-              onChange={(e) => setEditDisplayName(e.target.value)}
-            />
-          </label>
-          <label className={css.settingsField}>
-            <span className={css.settingsLabel}>{t("member.handleLabel")}</span>
-            <input
-              type="text"
-              className={css.settingsInput}
-              value={editHandle}
               onChange={(e) => {
-                setEditHandle(e.target.value.toLowerCase());
+                setEditDisplayName(e.target.value);
                 setEditError(null);
               }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void saveMemberEdits();
+                }
+              }}
             />
-            <span style={{ fontSize: 11.5, color: "var(--dsw-alias-label-tertiary)" }}>
-              {t("member.handleHint")}
-            </span>
           </label>
           <label className={css.settingsField}>
             <span className={css.settingsLabel}>{t("member.noteLabel")}</span>

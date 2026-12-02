@@ -375,6 +375,7 @@ export async function pairLan(
   target: LocalWebTarget,
   options: {
     interactive: boolean;
+    quiet?: boolean;
     msg: PairMessages;
     io: TerminalIO;
     initialAccess?: WebAccessState;
@@ -398,7 +399,10 @@ export async function pairLan(
     }
     const { changed } = await callLanSet(target, true);
     if (changed) {
-      const spinner = startSpinner(msg.waitingWebRestartLan, io, { showElapsed: true });
+      const spinner = startSpinner(msg.waitingWebRestartLan, io, {
+        showElapsed: true,
+        ...(options.quiet ? { quiet: true } : {}),
+      });
       try {
         access = await waitForWebReconnect(target, (state) => state.background?.lan === true, {
           ...(options.restartTimeoutMs === undefined
@@ -427,6 +431,7 @@ export async function pairPublicUrl(
   target: LocalWebTarget,
   options: {
     interactive: boolean;
+    quiet?: boolean;
     explicitUrl?: string;
     explicitTrustedProxy?: string;
     msg: PairMessages;
@@ -516,7 +521,10 @@ export async function pairPublicUrl(
   });
 
   if (saved.changed) {
-    const spinner = startSpinner(msg.waitingWebRestartPublicUrl, io, { showElapsed: true });
+    const spinner = startSpinner(msg.waitingWebRestartPublicUrl, io, {
+      showElapsed: true,
+      ...(options.quiet ? { quiet: true } : {}),
+    });
     try {
       access = await waitForWebReconnect(
         target,

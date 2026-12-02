@@ -353,6 +353,7 @@ export async function runWebPair(loginUrl: string, options: WebPairCliOptions = 
   if (options.lan) {
     pair = await pairLan(target, {
       interactive,
+      ...(options.json ? { quiet: true } : {}),
       msg,
       io,
       ...(options.restartTimeoutMs === undefined
@@ -363,6 +364,7 @@ export async function runWebPair(loginUrl: string, options: WebPairCliOptions = 
   } else if (options.publicUrl !== undefined) {
     pair = await pairPublicUrl(target, {
       interactive,
+      ...(options.json ? { quiet: true } : {}),
       explicitUrl: options.publicUrl,
       ...(options.trustedProxy === undefined ? {} : { explicitTrustedProxy: options.trustedProxy }),
       msg,

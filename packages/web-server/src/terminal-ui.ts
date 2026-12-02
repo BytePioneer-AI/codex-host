@@ -549,10 +549,10 @@ export interface SpinnerHandle {
 export function startSpinner(
   initialText: string,
   io: TerminalIO,
-  options: { showElapsed?: boolean; maxSeconds?: number } = {},
+  options: { showElapsed?: boolean; maxSeconds?: number; quiet?: boolean } = {},
 ): SpinnerHandle {
   const style = createStyle(supportsColor(io));
-  const isTty = Boolean(io.output.isTTY);
+  const isTty = !options.quiet && Boolean(io.output.isTTY);
   const startedAt = Date.now();
   let text = initialText;
   let frame = 0;

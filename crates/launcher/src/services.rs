@@ -94,9 +94,9 @@ fn replace_outdated(
     let host_mismatched = host.as_ref().is_some_and(|(runtime, version)| {
         runtime != &options.host_runtime || version.as_deref() != Some(env!("CARGO_PKG_VERSION"))
     });
-    let web_mismatched = web.as_ref().is_some_and(|owner| {
-        owner.runtime != options.runtime || owner.version != env!("CARGO_PKG_VERSION")
-    });
+    let web_mismatched = web
+        .as_ref()
+        .is_some_and(|owner| !owner.matches_installation(&options.runtime));
     if changed || host_mismatched || web_mismatched {
         web_service::stop(options, expected_runtime)?;
     }
@@ -619,10 +619,15 @@ fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error
     let login_url = {
         let _guard = host_service::lifecycle_lock(&options.data, "web-service-lifecycle.lock")?;
         web_service::ensure(options, None)?;
-        web_service::owner(&options.data)?
-            .ok_or("Web exited before its address could be read")?
-            .access
-            .login_url
+        let owner = web_service::owner(&options.data)?
+            .ok_or("Web exited before its address could be read")?;
+        if !owner.matches_installation(&options.runtime) {
+            return Err(
+                "The running Web service uses a different version or installation. When it is safe to switch services, run `codexhost web --background` from this installation, then retry pairing."
+                    .into(),
+            );
+        }
+        owner.access.login_url
     };
     let mut command = Command::new(&options.node);
     host_service::clean(&mut command);

@@ -48,6 +48,10 @@ pub(super) struct ReadyOwner {
 }
 
 impl ReadyOwner {
+    pub fn matches_installation(&self, runtime: &Path) -> bool {
+        self.runtime == runtime && self.version == env!("CARGO_PKG_VERSION")
+    }
+
     /// `Ok(true)` only when a live process with the recorded start time still
     /// has this record's supervisor as its parent. `Ok(false)` means the
     /// process is confirmed absent or replaced. An error means presence could

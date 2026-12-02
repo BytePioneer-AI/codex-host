@@ -244,6 +244,21 @@ server.listen(0, '127.0.0.1', () => console.log(server.address().port));
         command
     }
 
+    fn pair_command(&self, action: &str) -> Command {
+        let mut command = self.launcher_command(Path::new(env!("CARGO_BIN_EXE_codexhost")));
+        command
+            .args(["web", action, "--json", "--relay", "relay.example.test"])
+            .arg("--node")
+            .arg(&self.node)
+            .arg("--host-runtime")
+            .arg(self.root.join("host-runtime.mjs"))
+            .arg("--web-runtime")
+            .arg(self.root.join("web.mjs"))
+            .arg("--data")
+            .arg(&self.root);
+        command
+    }
+
     fn run(&self, action: &str) -> Output {
         self.command("web-service", action).output().unwrap()
     }
@@ -617,19 +632,7 @@ fn web_pair_and_alias_reuse_background_services_and_keep_clean_json_output() {
     }
     let fixture = Fixture::new();
     for action in ["pair", "--pair"] {
-        let output = fixture
-            .launcher_command(Path::new(env!("CARGO_BIN_EXE_codexhost")))
-            .args(["web", action, "--json", "--relay", "relay.example.test"])
-            .arg("--node")
-            .arg(&fixture.node)
-            .arg("--host-runtime")
-            .arg(fixture.root.join("host-runtime.mjs"))
-            .arg("--web-runtime")
-            .arg(fixture.root.join("web.mjs"))
-            .arg("--data")
-            .arg(&fixture.root)
-            .output()
-            .unwrap();
+        let output = fixture.pair_command(action).output().unwrap();
         assert!(output.status.success(), "{output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
         assert_eq!(
@@ -644,6 +647,65 @@ fn web_pair_and_alias_reuse_background_services_and_keep_clean_json_output() {
     );
     assert!(!fixture.root.join("web/service.json").exists());
     assert!(!fixture.root.join("web-service-failure.txt").exists());
+}
+
+#[test]
+fn web_pair_rejects_another_version_or_installation_without_restarting_services() {
+    #[cfg(windows)]
+    if windows_service::run_in_service_job() {
+        return;
+    }
+
+    let fixture = Fixture::new();
+    let started = fixture
+        .public_command("web")
+        .arg("--background")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let host = fixture.record("shared-host-ready.json");
+    let web = fixture.record("web-service-ready.json");
+    let ready = fixture.root.join("web-service-ready.json");
+    let events = fs::read_to_string(fixture.root.join("events")).unwrap();
+
+    for (field, value) in [
+        ("version", serde_json::json!("0.0.0")),
+        (
+            "runtime",
+            serde_json::json!(fixture.root.join("other-install/web.mjs")),
+        ),
+    ] {
+        let mut other_web = web.clone();
+        other_web[field] = value;
+        fs::write(&ready, serde_json::to_vec(&other_web).unwrap()).unwrap();
+
+        let output = fixture.pair_command("pair").output().unwrap();
+        assert!(!output.status.success(), "{field}: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("different version or installation"),
+            "{error}"
+        );
+        assert!(error.contains("codexhost web --background"), "{error}");
+        assert!(!error.contains("fixture-secret"), "{error}");
+        assert_eq!(fixture.record("web-service-ready.json"), other_web);
+        assert_eq!(fixture.record("shared-host-ready.json"), host);
+        assert_eq!(
+            fs::read_to_string(fixture.root.join("events")).unwrap(),
+            events
+        );
+    }
+
+    let switched = fixture
+        .public_command("web")
+        .arg("--background")
+        .output()
+        .unwrap();
+    assert!(switched.status.success(), "{switched:?}");
+    let paired = fixture.pair_command("pair").output().unwrap();
+    assert!(paired.status.success(), "{paired:?}");
+    assert_eq!(fixture.record("shared-host-ready.json"), host);
 }
 
 #[test]

@@ -24,6 +24,7 @@ import {
   IconCloseOutlineRegular,
   MarkdownText,
   StateDot,
+  Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import { formatAttachmentBytes, groupAttachmentImageUrl } from "./api.ts";
@@ -59,6 +60,34 @@ function TimelineFileIcon(): ReactNode {
         strokeLinejoin="round"
       />
       <path d="M9 2.25v3.25h3.25" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function ReplyActionIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M6.25 4.25 2.75 7.5l3.5 3.25M3.25 7.5h6.25a3.75 3.75 0 0 1 3.75 3.75v.5"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function OpenExecutionIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M6.25 3.75H12.25v6M12 4 4.25 11.75"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
@@ -355,18 +384,31 @@ export function GroupTimeline({
                   <MarkdownText text={msg.content} breaks labels={mdLabels} />
                 </div>
                 <div className={css.agentFooter}>
-                  {threadId && (
+                  <Tooltip label={t("timeline.reply").replace(/^↩\s*/u, "")} side="bottom">
                     <button
                       type="button"
                       className={css.msgActionBtn}
-                      onClick={() => onJumpThread(threadId)}
+                      aria-label={t("timeline.reply").replace(/^↩\s*/u, "")}
+                      onClick={() => onReply(msg)}
                     >
-                      {t("timeline.viewExecution")}
+                      <ReplyActionIcon />
                     </button>
+                  </Tooltip>
+                  {threadId && (
+                    <Tooltip
+                      label={t("timeline.viewExecution").replace(/\s*↗$/u, "")}
+                      side="bottom"
+                    >
+                      <button
+                        type="button"
+                        className={css.msgActionBtn}
+                        aria-label={t("timeline.viewExecution").replace(/\s*↗$/u, "")}
+                        onClick={() => onJumpThread(threadId)}
+                      >
+                        <OpenExecutionIcon />
+                      </button>
+                    </Tooltip>
                   )}
-                  <button type="button" className={css.msgActionBtn} onClick={() => onReply(msg)}>
-                    {t("timeline.reply")}
-                  </button>
                 </div>
               </div>
             </article>

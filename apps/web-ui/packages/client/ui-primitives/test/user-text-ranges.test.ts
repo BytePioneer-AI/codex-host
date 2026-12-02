@@ -165,6 +165,109 @@ describe("planUserTextRanges", () => {
     expect(performance.now() - startedNoMatch).toBeLessThan(150);
   });
 
+  it("resolves GFM web links under the patched autolink boundaries", () => {
+    const reference = "[文档][docs]\n\n[docs]: https://example.com/docs";
+    expect(planUserTextRanges(reference, [], [], true)).toEqual([
+      {
+        start: 0,
+        end: 10,
+        label: "[文档][docs]",
+        kind: "web",
+        href: "https://example.com/docs",
+      },
+    ]);
+    expect(planUserTextRanges("[文档][missing]", [], [], true)).toEqual([]);
+    expect(planUserTextRanges("[文档][ftp]\n\n[ftp]: ftp://example.com/f", [], [], true)).toEqual(
+      [],
+    );
+
+    // Duplicate identifiers follow CommonMark: the first definition wins.
+    const duplicate =
+      "[文档][docs]\n\n[docs]: https://example.com/first\n\n[docs]: https://example.com/second";
+    expect(planUserTextRanges(duplicate, [], [], true)).toEqual([
+      {
+        start: 0,
+        end: 10,
+        label: "[文档][docs]",
+        kind: "web",
+        href: "https://example.com/first",
+      },
+    ]);
+
+    const www = "www.example.com/docs。";
+    expect(planUserTextRanges(www, [], [], true)).toEqual([
+      {
+        start: 0,
+        end: 20,
+        label: "www.example.com/docs",
+        kind: "web",
+        href: "http://www.example.com/docs",
+      },
+    ]);
+
+    // HTTP, IPv4/localhost authorities, and uppercase schemes are recognized.
+    for (const url of [
+      "http://192.168.1.10:8080/x",
+      "http://localhost:3000",
+      "HTTP://EXAMPLE.COM/A",
+    ]) {
+      expect(planUserTextRanges(url, [], [], true)).toEqual([
+        { start: 0, end: url.length, label: url, kind: "web", href: url },
+      ]);
+    }
+
+    // Character references in an explicit target are decoded before the
+    // protocol check, so the fast path must still parse bracketed text.
+    const entity = "[x](http&#58;//example.com/entity)";
+    expect(planUserTextRanges(entity, [], [], true)).toEqual([
+      {
+        start: 0,
+        end: entity.length,
+        label: entity,
+        kind: "web",
+        href: "http://example.com/entity",
+      },
+    ]);
+
+    // The repository patch ends bare autolinks at non-ASCII punctuation, so a
+    // full-width bracket terminates the URL instead of joining its path.
+    const bracketed = "https://example.com/文档（新版）";
+    expect(planUserTextRanges(bracketed, [], [], true)).toEqual([
+      {
+        start: 0,
+        end: 22,
+        label: "https://example.com/文档",
+        kind: "web",
+        href: "https://example.com/文档",
+      },
+    ]);
+
+    // An explicit Markdown target may still carry full-width brackets.
+    const explicit = "[文档](https://example.com/文档（新版）)";
+    expect(planUserTextRanges(explicit, [], [], true)).toEqual([
+      {
+        start: 0,
+        end: explicit.length,
+        label: explicit,
+        kind: "web",
+        href: "https://example.com/文档（新版）",
+      },
+    ]);
+
+    const wrapped = "见（https://example.com/x）";
+    expect(planUserTextRanges(wrapped, [], [], true)).toEqual([
+      {
+        start: 2,
+        end: 23,
+        label: "https://example.com/x",
+        kind: "web",
+        href: "https://example.com/x",
+      },
+    ]);
+
+    expect(planUserTextRanges("https://example.com/docs", [], [], false)).toEqual([]);
+  });
+
   it("stays linear on large unclosed [@ prefixes followed by valid command, harness, and thread carriers", () => {
     const command = commandLink("/plan");
     const harness = "[@Antigravity](subagent://codexhost.antigravity)";

@@ -3626,7 +3626,22 @@ export class AppServerHost {
         await this.#repository.setDelegationStatus(delegation.delegationId, status);
       }
       this.#notifyThreadIdle(params.threadId);
+      if (delegation)
+        this.#releaseOfficialDelegationThread(
+          params.threadId,
+          typeof turn?.id === "string" ? turn.id : null,
+        );
     }
+  }
+
+  // A delegated official Thread keeps the codex app-server writer lock held until
+  // it is unsubscribed, which blocks manual archiving from other codex processes.
+  // After the last Turn reaches a terminal state with no pending user
+  // interactions, release it; follow-up sends re-subscribe via thread/resume.
+  #releaseOfficialDelegationThread(threadId: string, turnId: string | null): void {
+    if (!turnId || this.#activeOfficialTurns.get(threadId) !== turnId) return;
+    if (this.#pendingDelegationQuestions(threadId).length > 0) return;
+    void this.#requestOfficial("thread/unsubscribe", { threadId }).catch(() => undefined);
   }
 
   #notifyThreadIdle(threadId: string): void {

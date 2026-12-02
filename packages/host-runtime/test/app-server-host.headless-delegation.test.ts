@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { HarnessPreferencesStore } from "@codexhost/harness-plugin-files";
 import { MappingStore } from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
@@ -503,6 +503,119 @@ it("shares native question claims across a Desktop-owned API and the Web service
     desktop.close();
     web.close();
     await Promise.all([desktopRunning, webRunning]);
+    await scope.close();
+    await mappingStore.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("unsubscribes a delegated official Thread after its Turn completes", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "headless-unsubscribe-"));
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const closed = Promise.withResolvers<OfficialAppServerExit>();
+  const registration = Promise.withResolvers<DelegationControlRegistration>();
+  const requests = new JsonLineCollector(stdin);
+  const methods: string[] = [];
+  let initialized = false;
+  let turnStarts = 0;
+  stdin.on("data", () => {
+    for (const request of requests.messages.splice(0)) {
+      methods.push(String(request.method));
+      if (request.id === undefined) continue;
+      let response: JsonObject;
+      if (request.method === "initialize") {
+        initialized = true;
+        response = { result: { userAgent: "fixture" } };
+      } else if (!initialized) {
+        response = { error: { code: -32002, message: "Not initialized" } };
+      } else if (request.method === "thread/start") {
+        response = { result: { thread: { id: "native-child" } } };
+      } else if (request.method === "thread/read" || request.method === "thread/resume") {
+        response = {
+          result: {
+            thread: {
+              id: "native-child",
+              cwd: directory,
+              status: { type: "idle" },
+              turns: [{ id: "native-turn-0", status: "completed", items: [] }],
+            },
+          },
+        };
+      } else if (request.method === "turn/start") {
+        response = { result: { turn: { id: `native-turn-${++turnStarts}` } } };
+      } else {
+        response = { result: {} };
+      }
+      stdout.write(`${JSON.stringify({ id: request.id, ...response })}\n`);
+    }
+  });
+  const connection = {
+    stdin,
+    stdout,
+    stderr,
+    closed: closed.promise,
+    close() {
+      stdout.end();
+      closed.resolve({ code: 0, signal: null });
+    },
+  };
+  const scope = new OfficialRuntimeScope({
+    permanentHome: directory,
+    diagnosticOutput: stderr,
+    createBackend: () => ({
+      closed: closed.promise,
+      start: async () => {},
+      connect: async () => connection,
+      stop: async () => connection.close(),
+    }),
+  });
+  await scope.start();
+  const mappingStore = new MappingStore({ directory });
+  await mappingStore.initialize();
+  const host = new AppServerHost({
+    externalOnly: true,
+    stockCodexPath: "/unused",
+    arguments: [],
+    desktopInput: new PassThrough(),
+    desktopOutput: new PassThrough(),
+    diagnosticOutput: new PassThrough(),
+    environment: { CODEXHOST_DATA_DIR: directory },
+    mappingStore,
+    officialRuntimeScope: scope,
+    externalAdapters: new Map(),
+    onDelegationApi: (api) => {
+      registration.resolve(api);
+      return undefined;
+    },
+  });
+  const running = host.run();
+  try {
+    const api = await registration.promise;
+    const started = await api.start({
+      harnessId: "codex",
+      task: "finish quickly",
+      cwd: directory,
+      parentThreadId: "client:grokbot-user",
+      requestId: "headless-unsubscribe",
+    });
+    expect(started).toMatchObject({ threadId: "native-child", turnId: "native-turn-1" });
+    expect(methods).not.toContain("thread/unsubscribe");
+    stdout.write(
+      `${JSON.stringify({
+        method: "turn/completed",
+        params: { threadId: "native-child", turn: { id: "native-turn-1", status: "completed" } },
+      })}\n`,
+    );
+    await vi.waitFor(() => expect(methods).toContain("thread/unsubscribe"));
+    expect(methods.at(-1)).toBe("thread/unsubscribe");
+    // A follow-up send re-subscribes the Thread before starting the next Turn.
+    await api.send({ threadId: "native-child", message: "again" });
+    expect(methods).toContain("thread/resume");
+  } finally {
+    host.close();
+    await running;
     await scope.close();
     await mappingStore.close();
     rmSync(directory, { recursive: true, force: true });

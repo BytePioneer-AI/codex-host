@@ -1549,6 +1549,12 @@ describe("AppServerHost HarnessAdapter projection", () => {
         status: "completed",
       }),
     );
+    const unsubscribe = await readJsonLine(fixture.official.stdin);
+    expect(unsubscribe).toMatchObject({
+      method: "thread/unsubscribe",
+      params: { threadId: "native-child" },
+    });
+    fixture.official.stdout.write(`${JSON.stringify({ id: unsubscribe.id, result: {} })}\n`);
     const duplicate = delegationApi.start({
       harnessId: "codex",
       task: "review auth",

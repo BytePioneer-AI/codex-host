@@ -1,9 +1,9 @@
-import { GROUP_CONTEXT_MAX_BYTES } from "@codexhost/shared-contracts";
+import { GROUP_CONTEXT_MAX_BYTES, parseGroupContextMessage } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
 import { groupRosterFits, packGroupContext } from "../src/group-context-packer.js";
 import { groupMember, groupMessage, groupRoom } from "./group-chat-fixture.js";
 
-it("packs only unread public messages from other Threads and includes an escaped roster on version change", () => {
+it("packs only unread public messages from other Threads and includes rules and roster only when needed", () => {
   const self = groupMember("pi", { lastDeliveredSeq: 2 });
   const other = groupMember("other", {
     displayName: '<Other & "Co">',
@@ -28,6 +28,8 @@ it("packs only unread public messages from other Threads and includes an escaped
   ];
   const context = packGroupContext(room, self, messages);
   expect(context).toContain('room="Room &quot;&lt;&amp;&gt;"');
+  expect(context).not.toContain("room_id=");
+  expect(context).toContain("Public group chat:");
   expect(context).toContain('<roster version="1">');
   expect(context).toContain(`threadId="${self.threadId}" status="active" self="true"`);
   expect(context).toContain(
@@ -37,9 +39,54 @@ it("packs only unread public messages from other Threads and includes an escaped
     '<msg seq="4" from="@other" sender_type="agent">&lt;answer&gt; &amp; more</msg>',
   );
   expect(context).not.toMatch(/removed|already read|own output|tool_call_id|reasoning_signature/u);
-  expect(packGroupContext(room, { ...self, lastRosterVersion: 1 }, messages)).not.toContain(
-    "<roster",
-  );
+
+  const followUp = packGroupContext(room, { ...self, lastRosterVersion: 1 }, messages);
+  expect(followUp).not.toContain("<roster");
+  expect(followUp).not.toContain("Public group chat:");
+  expect(followUp).not.toContain("room_id=");
+});
+
+it("parses slim and legacy group wake envelopes cleanly for Thread display", () => {
+  const self = groupMember("pi", { lastRosterVersion: 1 });
+  const room = groupRoom([self], { title: 'Design & "QA"' });
+  const slim = packGroupContext(room, self, [
+    groupMessage(room.roomId, 1, "first &lt;raw&gt;"),
+    groupMessage(room.roomId, 2, "@pi please check", {
+      senderType: "agent",
+      senderHandle: "reviewer",
+    }),
+  ]);
+  expect(parseGroupContextMessage(slim)).toEqual({
+    roomTitle: 'Design & "QA"',
+    you: "@pi",
+    hasOmittedEarlier: false,
+    messages: [
+      { seq: 1, from: "user", senderType: "user", content: "first &lt;raw&gt;" },
+      { seq: 2, from: "@reviewer", senderType: "agent", content: "@pi please check" },
+    ],
+  });
+
+  const legacy = [
+    '<codexhost_group room_id="room-1" room="Legacy Room" you="@claude">',
+    "Public group chat: reply publicly.",
+    '<roster version="1">',
+    '<member mention="@claude" displayName="claude" harnessId="claude" threadId="t1" status="active" self="true"/>',
+    "</roster>",
+    "<![CDATA[Earlier messages (seq 1..5) omitted; run ...]]>",
+    "<messages>",
+    '<msg seq="6" from="user" sender_type="user">@所有人 大家好</msg>',
+    "</messages>",
+    "</codexhost_group>",
+  ].join("\n");
+  expect(parseGroupContextMessage(legacy)).toEqual({
+    roomTitle: "Legacy Room",
+    roomId: "room-1",
+    you: "@claude",
+    hasOmittedEarlier: true,
+    messages: [{ seq: 6, from: "user", senderType: "user", content: "@所有人 大家好" }],
+  });
+
+  expect(parseGroupContextMessage("plain user message")).toBeNull();
 });
 
 it("keeps the newest messages under the UTF-8 budget and indexes omitted history", () => {

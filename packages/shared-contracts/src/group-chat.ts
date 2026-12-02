@@ -228,3 +228,95 @@ export type GroupsPostMessageParams = z.infer<typeof groupsPostMessageParamsSche
 export type GroupsPostMessageResult = z.infer<typeof groupsPostMessageResultSchema>;
 export type GroupsReadMessagesParams = z.infer<typeof groupsReadMessagesParamsSchema>;
 export type GroupsReadMessagesResult = z.infer<typeof groupsReadMessagesResultSchema>;
+
+export interface ParsedGroupContextEntry {
+  readonly seq?: number;
+  readonly from: string;
+  readonly senderType?: "user" | "agent" | "system";
+  readonly content: string;
+}
+
+export interface ParsedGroupContextMessage {
+  readonly roomTitle: string;
+  readonly roomId?: string;
+  readonly you?: string;
+  readonly messages: readonly ParsedGroupContextEntry[];
+  readonly hasOmittedEarlier: boolean;
+}
+
+function unescapeGroupXml(text: string): string {
+  return text.replace(/&(amp|lt|gt|quot|#(\d+));/gu, (full, entity: string, digits?: string) => {
+    if (digits !== undefined) return String.fromCharCode(Number(digits));
+    switch (entity) {
+      case "amp":
+        return "&";
+      case "lt":
+        return "<";
+      case "gt":
+        return ">";
+      case "quot":
+        return '"';
+      default:
+        return full;
+    }
+  });
+}
+
+function readXmlAttribute(attrs: string, name: string): string | undefined {
+  const match = new RegExp(`(?:^|\\s)${name}="([^"]*)"`, "u").exec(attrs);
+  return match?.[1] === undefined ? undefined : unescapeGroupXml(match[1]);
+}
+
+/**
+ * Parse a `<codexhost_group ...>...</codexhost_group>` wake envelope sent to a member Thread
+ * into display-ready structured data, supporting both slim and legacy envelopes.
+ */
+export function parseGroupContextMessage(text: string): ParsedGroupContextMessage | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("<codexhost_group ") || !trimmed.endsWith("</codexhost_group>")) {
+    return null;
+  }
+  const openMatch = /^<codexhost_group(\s[^>]*)>/u.exec(trimmed);
+  if (!openMatch?.[1]) return null;
+  const openAttrs = openMatch[1];
+  const roomTitle = readXmlAttribute(openAttrs, "room");
+  if (roomTitle === undefined) return null;
+  const roomId = readXmlAttribute(openAttrs, "room_id");
+  const you = readXmlAttribute(openAttrs, "you");
+
+  const messagesOpen = trimmed.indexOf("<messages>");
+  const messagesClose = trimmed.lastIndexOf("</messages>");
+  if (messagesOpen < 0 || messagesClose < messagesOpen) return null;
+
+  const inner = trimmed.slice(messagesOpen + "<messages>".length, messagesClose);
+  const messages: ParsedGroupContextEntry[] = [];
+  const msgPattern = /<msg(\s[^>]*)>([\s\S]*?)<\/msg>/gu;
+  for (const match of inner.matchAll(msgPattern)) {
+    const attrs = match[1] ?? "";
+    const rawContent = match[2] ?? "";
+    const from = readXmlAttribute(attrs, "from") ?? "user";
+    const seqRaw = readXmlAttribute(attrs, "seq");
+    const seq = seqRaw !== undefined && /^\d+$/u.test(seqRaw) ? Number(seqRaw) : undefined;
+    const senderTypeRaw = readXmlAttribute(attrs, "sender_type");
+    const senderType =
+      senderTypeRaw === "user" || senderTypeRaw === "agent" || senderTypeRaw === "system"
+        ? senderTypeRaw
+        : from === "user"
+          ? "user"
+          : "agent";
+    messages.push({
+      ...(seq === undefined ? {} : { seq }),
+      from,
+      senderType,
+      content: unescapeGroupXml(rawContent),
+    });
+  }
+
+  return {
+    roomTitle,
+    ...(roomId === undefined ? {} : { roomId }),
+    ...(you === undefined ? {} : { you }),
+    messages,
+    hasOmittedEarlier: trimmed.slice(0, messagesOpen).includes("Earlier messages ("),
+  };
+}

@@ -136,6 +136,28 @@ export interface SessionRowScheduleOwnerProps {
   readonly sessionId: SessionId;
 }
 
+/** Lightweight group-chat metadata projected into Pinned and Recent sidebar sections. */
+export interface SidebarGroupRoomItem {
+  readonly roomId: string;
+  readonly title: string;
+  readonly pinned: boolean;
+  readonly updatedAt: number;
+}
+
+/** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
+export interface SidebarGroupSectionOwnerProps {
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly rowKey: string;
+}
+
+/** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
+export interface SidebarGroupRowOwnerProps {
+  readonly roomId: string;
+  readonly rowKey: string;
+  readonly placement: "pinned" | "recent";
+}
+
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface SlotMap {
     /** Directory-flow hole under the conversation empty-state picker (declared by the WorkspacePicker entry). */
@@ -238,6 +260,18 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "root";
       owner: SessionRowOwnerProps;
     };
+    /** Collapsible Group Chats sidebar section between Pinned and Workspaces. */
+    "sidebar.workspaces.groups.section": {
+      kind: "single";
+      scope: "root";
+      owner: SidebarGroupSectionOwnerProps;
+    };
+    /** Single Group Chat row projected into Pinned or interleaved into Recent. */
+    "sidebar.workspaces.groups.row": {
+      kind: "single";
+      scope: "root";
+      owner: SidebarGroupRowOwnerProps;
+    };
   }
 }
 
@@ -284,6 +318,8 @@ export type WorkspaceBrowserInjected = {
     nativeThreads: HostObservable<ReadonlySet<SessionId>>;
     /** Session IDs that currently have an in-flight custom section move request. */
     movingSectionSessions: HostObservable<ReadonlySet<SessionId>>;
+    /** Active Group Chat rooms projected into Pinned and Recent sidebar sections. */
+    groupRooms: HostObservable<readonly SidebarGroupRoomItem[]>;
   };
   /** Open the browser search and focus its input. */
   requestSearch: () => void;
@@ -609,6 +645,8 @@ export type WorkspaceBrowserProps = PropsRuntime<"sidebar.workspaces"> &
     | "sidebar.workspaces.directoryFlow"
     | "sidebar.workspaces.session.menu.item"
     | "sidebar.workspaces.session.row.action"
+    | "sidebar.workspaces.groups.section"
+    | "sidebar.workspaces.groups.row"
     | "sidebar.session.row.identity"
     | "sidebar.session.row.leading"
     | "sidebar.session.row.hover"

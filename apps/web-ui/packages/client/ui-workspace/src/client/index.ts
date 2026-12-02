@@ -133,6 +133,9 @@ export type {
   UseMenuOpenState,
   WorkspaceBrowserInjected,
   SessionRowScheduleOwnerProps,
+  SidebarGroupRoomItem,
+  SidebarGroupRowOwnerProps,
+  SidebarGroupSectionOwnerProps,
   WorkspaceBrowserProps,
   WorkspacePickerInjected,
   WorkspacePickerProps,
@@ -614,6 +617,7 @@ export function apply(ctx: Context): void {
       shortcuts: ctx.shortcuts.catalog,
       nativeThreads: nativeThreadIds,
       movingSectionSessions: sectionMoveCoordinator.movingSessionIds,
+      groupRooms: uiWorkspace.groupRooms,
     },
   });
   const pickerInjected = (): WorkspacePickerInjected => ({
@@ -639,6 +643,8 @@ export function apply(ctx: Context): void {
             },
           },
           "sidebar.workspaces.session.row.action": { kind: "list", scope: "root" },
+          "sidebar.workspaces.groups.section": { kind: "single", scope: "root" },
+          "sidebar.workspaces.groups.row": { kind: "single", scope: "root" },
           "sidebar.session.row.identity": { kind: "list", scope: "root" },
           "sidebar.session.row.leading": { kind: "list", scope: "root" },
           "sidebar.session.row.hover": { kind: "list", scope: "root" },

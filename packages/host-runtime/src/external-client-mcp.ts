@@ -275,7 +275,7 @@ const TOOLS: Tool[] = [
   {
     name: "thread_list",
     description:
-      "List Threads: by workspace (cwd), by every workspace below a directory (cwdPrefix), by parent Thread, by the client that started them, or by reference. Pass hostId (remote-peer:<id>) to list on a paired remote Peer. Workspace rows add parentThreadId, model and thinking, and running rows also turnCount and turnStartedAt.",
+      "List Threads: by workspace (cwd), by every workspace below a directory (cwdPrefix), by parent Thread, by the client that started them, or by reference. Pass hostId (remote-peer:<id>) to list on a paired remote Peer. Workspace rows add parentThreadId, model and thinking when available, and running rows also turnCount and turnStartedAt when Turn details are available.",
     inputSchema: {
       type: "object",
       properties: {

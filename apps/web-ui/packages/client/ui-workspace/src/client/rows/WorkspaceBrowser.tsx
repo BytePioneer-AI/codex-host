@@ -123,6 +123,7 @@ import {
   APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT,
   ensureWorkspaceVisibleInHostScope,
   filterSessionsByHostScope,
+  filterThreadSectionsByHostScope,
   filterWorkspacesByHostScope,
   hasRemotePeerWorkspaces,
   hasRemoteWorkspaces,
@@ -2763,6 +2764,29 @@ function WorkspaceBrowserContent({
     effectiveHostScopeFilter,
     threadOrder.rootOf,
   ]);
+  const scopedNativeSections = useMemo(
+    () =>
+      filterThreadSectionsByHostScope(
+        nativeSections,
+        effectiveHostScopeFilter,
+        orderedWorkspaces,
+        scopedSessionIds,
+        {
+          pinnedSessionIds: new Set(pinnedSessionIds),
+          archivedSessionIds: new Set(archivedSessionIds),
+          archivedFilter,
+        },
+      ),
+    [
+      nativeSections,
+      effectiveHostScopeFilter,
+      orderedWorkspaces,
+      scopedSessionIds,
+      pinnedSessionIds,
+      archivedSessionIds,
+      archivedFilter,
+    ],
+  );
   const scopedList = useMemo(
     () =>
       scopedSessionIds === null
@@ -3490,7 +3514,7 @@ function WorkspaceBrowserContent({
               groupRooms={groupRooms}
               sessionIds={scopedFlatSessionIds}
               rowState={rowState}
-              nativeSections={nativeSections}
+              nativeSections={scopedNativeSections}
               nativeThreadIds={nativeThreadIds}
               useMovingSectionSessions={useMovingSectionSessions}
               moveSessionToSection={moveSessionToSection}
@@ -3544,7 +3568,7 @@ function WorkspaceBrowserContent({
               pinnedWorkspaceIds={pinnedWorkspaceIds}
               setWorkspacePinned={setWorkspacePinned}
               rowState={rowState}
-              nativeSections={nativeSections}
+              nativeSections={scopedNativeSections}
               nativeThreadIds={nativeThreadIds}
               useMovingSectionSessions={useMovingSectionSessions}
               moveSessionToSection={moveSessionToSection}

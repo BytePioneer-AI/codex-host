@@ -3,6 +3,7 @@
  * workspace scope filter. Keeps storage parsing defensive and preserves saved
  * per-host workspace subsets when a remote host disconnects or disappears.
  */
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
 
 export const HOST_SCOPE_FILTER_STORAGE_KEY = "codexhost.sidebar.hostScopeFilter.v1";
@@ -337,6 +338,42 @@ export function filterSessionsByHostScope<T extends SessionFilterInput>(
     }
     return false;
   });
+}
+
+/**
+ * Hide custom Thread sections that have no visible rows under the active host
+ * & workspace scope. Sections normally stay rendered while empty so they keep
+ * accepting drag-in drops, but that exemption must not apply once the scope
+ * points away from the sections' own host: otherwise local sections linger as
+ * empty shells when scoping to a remote host (and vice versa). When the scope
+ * is unfiltered or covers all hosts, sections are returned unchanged.
+ */
+export function filterThreadSectionsByHostScope<
+  T extends { readonly id: string; readonly threadIds: readonly SessionId[] },
+>(
+  sections: readonly T[],
+  state: HostScopeFilterState,
+  workspaces: readonly WorkspaceView[],
+  visibleSessionIds: ReadonlySet<SessionId> | null,
+  options?: {
+    readonly pinnedSessionIds?: ReadonlySet<SessionId>;
+    readonly archivedSessionIds?: ReadonlySet<SessionId>;
+    readonly archivedFilter?: "default" | "show" | "only";
+  },
+): T[] {
+  const effective = reconcileHostScopeFilter(state, workspaces);
+  if (visibleSessionIds === null || effective.selectedHost === "all") return [...sections];
+  const pinned = options?.pinnedSessionIds;
+  const archived = options?.archivedSessionIds;
+  const showArchived = options?.archivedFilter === "show";
+  return sections.filter((section) =>
+    section.threadIds.some((id) => {
+      if (!visibleSessionIds.has(id)) return false;
+      if (pinned?.has(id) === true) return false;
+      if (showArchived !== true && archived?.has(id) === true) return false;
+      return true;
+    }),
+  );
 }
 
 /** Count how many of a host's current workspaces are selected under a subset scope. */

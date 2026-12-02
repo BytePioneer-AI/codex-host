@@ -69,7 +69,6 @@ export function GroupSidebarSection({
           size={12}
           className={clsx(css.chevron, !expanded && css.chevronCollapsed)}
         />
-        {state.rooms.length > 0 && <span className={css.headingCount}>{state.rooms.length}</span>}
         <Tooltip label={t("section.new")} portal>
           <button
             type="button"

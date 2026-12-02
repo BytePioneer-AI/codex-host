@@ -35,6 +35,7 @@ import {
   RoleBadgeGlyph,
   Switch,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { SelectField } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
@@ -633,34 +634,24 @@ export function GroupEditorModal({
                   />
                 </label>
 
-                <label className={css.field}>
+                <div className={css.field}>
                   <span className={css.fieldLabel}>{t("editor.workspace")}</span>
                   {localWorkspaces.length === 0 ? (
                     <div className={css.emptyHint}>{t("editor.workspaceEmpty")}</div>
                   ) : (
-                    <div className={css.selectWrap}>
-                      <select
-                        className={css.selectInput}
-                        value={defaultCwd}
-                        onChange={(e) => setDefaultCwd(e.target.value)}
-                        disabled={submitting}
-                      >
-                        {localWorkspaces.map((ws) => {
-                          const cwd = ws.path ?? "";
-                          const label = ws.title || workspaceTitleOf(cwd) || cwd;
-                          return (
-                            <option key={ws.workspaceId} value={cwd}>
-                              {label} — {cwd}
-                            </option>
-                          );
-                        })}
-                      </select>
-                      <span className={css.selectChevron} aria-hidden="true">
-                        <IconChevronDownOutlineRegular size={13} />
-                      </span>
-                    </div>
+                    <SelectField
+                      value={defaultCwd}
+                      ariaLabel={t("editor.workspace")}
+                      disabled={submitting}
+                      options={localWorkspaces.map((ws) => {
+                        const cwd = ws.path ?? "";
+                        const label = ws.title || workspaceTitleOf(cwd) || cwd;
+                        return { value: cwd, label: `${label} — ${cwd}` };
+                      })}
+                      onChange={setDefaultCwd}
+                    />
                   )}
-                </label>
+                </div>
               </div>
             </div>
           )}
@@ -771,25 +762,22 @@ export function GroupEditorModal({
                             <span className={css.pickerName}>{group.name}</span>
                           </div>
                           {group.models.length > 0 && (
-                            <select
+                            <SelectField
+                              size="sm"
                               className={css.modelSelect}
-                              aria-label={group.name}
+                              ariaLabel={group.name}
                               value={harnessModels[group.id] ?? ""}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={(e) =>
+                              options={[
+                                { value: "", label: t("editor.modelDefault") },
+                                ...group.models.map((m) => ({ value: m.id, label: m.name })),
+                              ]}
+                              onChange={(nextModel) =>
                                 setHarnessModels((prev) => ({
                                   ...prev,
-                                  [group.id]: e.target.value,
+                                  [group.id]: nextModel,
                                 }))
                               }
-                            >
-                              <option value="">{t("editor.modelDefault")}</option>
-                              {group.models.map((m) => (
-                                <option key={m.id} value={m.id}>
-                                  {m.name}
-                                </option>
-                              ))}
-                            </select>
+                            />
                           )}
                         </div>
                         <button

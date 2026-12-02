@@ -25,7 +25,6 @@ import {
 import type { ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import {
   Button,
-  IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
   IconPlusOutlineRegular,
   IconWarningOutlineRegular,
@@ -36,6 +35,7 @@ import {
   useModalLayer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import { SelectField } from "../SelectField.tsx";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
 import { RoleHarnessIcon } from "./RoleHarnessIcon.tsx";
 import { RoleAvatarUploadError, uploadRoleAvatar } from "./api.ts";
@@ -586,38 +586,30 @@ export function RoleEditorDrawer({
                     <label htmlFor={harnessSelectId} className={css.label}>
                       {t("editor.harness")}
                     </label>
-                    <div
-                      className={clsx(
-                        css.selectWrap,
-                        css.selectWithIcon,
-                        harnessError !== null && css.selectWrapError,
-                      )}
-                    >
-                      <span className={css.selectLeadingIcon} aria-hidden="true">
-                        <RoleHarnessIcon harnessId={harnessId} size={14} />
-                      </span>
-                      <select
-                        id={harnessSelectId}
-                        className={css.select}
-                        value={harnessId}
-                        disabled={saving}
-                        onChange={(event) => handleHarnessChange(event.target.value)}
-                      >
-                        {harnessUnavailable && (
-                          <option value={harnessId}>
-                            {t("editor.harnessUnavailable", { harness: harnessId })}
-                          </option>
-                        )}
-                        {harnesses.map((group) => (
-                          <option key={group.id} value={group.id}>
-                            {group.name}
-                          </option>
-                        ))}
-                      </select>
-                      <span className={css.selectChevron} aria-hidden="true">
-                        <IconChevronDownOutlineRegular size={13} />
-                      </span>
-                    </div>
+                    <SelectField
+                      id={harnessSelectId}
+                      value={harnessId}
+                      disabled={saving}
+                      invalid={harnessError !== null}
+                      leadingIcon={<RoleHarnessIcon harnessId={harnessId} size={14} />}
+                      options={[
+                        ...(harnessUnavailable
+                          ? [
+                              {
+                                value: harnessId,
+                                label: t("editor.harnessUnavailable", { harness: harnessId }),
+                                icon: <RoleHarnessIcon harnessId={harnessId} size={14} />,
+                              },
+                            ]
+                          : []),
+                        ...harnesses.map((group) => ({
+                          value: group.id,
+                          label: group.name,
+                          icon: <RoleHarnessIcon harnessId={group.id} size={14} />,
+                        })),
+                      ]}
+                      onChange={handleHarnessChange}
+                    />
                     {harnessError !== null && (
                       <p role="alert" className={css.fieldError}>
                         {harnessError}
@@ -629,28 +621,22 @@ export function RoleEditorDrawer({
                     <label htmlFor={modelSelectId} className={css.label}>
                       {t("editor.model")}
                     </label>
-                    <div className={css.selectWrap}>
-                      <select
-                        id={modelSelectId}
-                        className={css.select}
-                        value={model}
-                        disabled={saving}
-                        onChange={(event) => handleModelChange(event.target.value)}
-                      >
-                        <option value="">{t("editor.default")}</option>
-                        {modelUnavailable && (
-                          <option value={model}>{fallbackModelLabel ?? model}</option>
-                        )}
-                        {availableModels.map((candidate) => (
-                          <option key={candidate.id} value={candidate.id}>
-                            {candidate.name}
-                          </option>
-                        ))}
-                      </select>
-                      <span className={css.selectChevron} aria-hidden="true">
-                        <IconChevronDownOutlineRegular size={13} />
-                      </span>
-                    </div>
+                    <SelectField
+                      id={modelSelectId}
+                      value={model}
+                      disabled={saving}
+                      options={[
+                        { value: "", label: t("editor.default") },
+                        ...(modelUnavailable
+                          ? [{ value: model, label: fallbackModelLabel ?? model }]
+                          : []),
+                        ...availableModels.map((candidate) => ({
+                          value: candidate.id,
+                          label: candidate.name,
+                        })),
+                      ]}
+                      onChange={handleModelChange}
+                    />
                   </div>
 
                   {showThinking && (
@@ -658,29 +644,23 @@ export function RoleEditorDrawer({
                       <label htmlFor={thinkingSelectId} className={css.label}>
                         {t("editor.thinking")}
                       </label>
-                      <div className={css.selectWrap}>
-                        <select
-                          id={thinkingSelectId}
-                          className={css.select}
-                          value={thinkingOptionId}
-                          disabled={saving}
-                          onChange={(event) => setThinkingOptionId(event.target.value)}
-                        >
-                          <option value="">{t("editor.default")}</option>
-                          {thinkingOptionId.length > 0 &&
-                            !thinkingEfforts.some((effort) => effort.id === thinkingOptionId) && (
-                              <option value={thinkingOptionId}>{thinkingOptionId}</option>
-                            )}
-                          {thinkingEfforts.map((effort) => (
-                            <option key={effort.id} value={effort.id}>
-                              {effort.name}
-                            </option>
-                          ))}
-                        </select>
-                        <span className={css.selectChevron} aria-hidden="true">
-                          <IconChevronDownOutlineRegular size={13} />
-                        </span>
-                      </div>
+                      <SelectField
+                        id={thinkingSelectId}
+                        value={thinkingOptionId}
+                        disabled={saving}
+                        options={[
+                          { value: "", label: t("editor.default") },
+                          ...(thinkingOptionId.length > 0 &&
+                          !thinkingEfforts.some((effort) => effort.id === thinkingOptionId)
+                            ? [{ value: thinkingOptionId, label: thinkingOptionId }]
+                            : []),
+                          ...thinkingEfforts.map((effort) => ({
+                            value: effort.id,
+                            label: effort.name,
+                          })),
+                        ]}
+                        onChange={setThinkingOptionId}
+                      />
                     </div>
                   )}
                 </div>

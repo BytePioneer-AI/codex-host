@@ -634,22 +634,8 @@
 }
 
 .modelSelect {
-  margin-top: 2px;
-  height: 25px;
-  max-width: 220px;
-  padding: 0 8px;
-  border-radius: 8px;
-  border: 1px solid rgb(15 23 42 / 8%);
-  background: rgb(255 255 255 / 88%);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11.5px;
-  outline: none;
-}
-
-:global(body[data-ds-dark-theme]) .modelSelect {
-  border-color: rgb(255 255 255 / 11%);
-  background: rgb(16 19 28 / 86%);
-  color: rgb(208 214 226);
+  margin-top: 3px;
+  max-width: 240px;
 }
 
 .addChip {

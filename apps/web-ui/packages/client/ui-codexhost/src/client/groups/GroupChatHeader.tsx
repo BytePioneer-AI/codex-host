@@ -26,6 +26,7 @@ import {
   Switch,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { SelectField } from "../SelectField.tsx";
 import { deriveMemberRuntimeStatus, visibleRoomMembers } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import type { GroupStore } from "./store.ts";
@@ -251,20 +252,22 @@ export function GroupChatHeader({
 
               <div className={css.settingsField}>
                 <span className={css.settingsLabel}>{t("settings.unmentioned")}</span>
-                <select
-                  className={css.settingsSelect}
+                <SelectField<GroupUnmentionedPolicy>
+                  size="sm"
+                  portal={false}
+                  ariaLabel={t("settings.unmentioned")}
                   value={room.unmentionedPolicy}
-                  onChange={(e) => {
-                    const next = e.target.value as GroupUnmentionedPolicy;
+                  options={[
+                    { value: "none", label: t("settings.unmentioned.none") },
+                    { value: "last_speaker", label: t("settings.unmentioned.last_speaker") },
+                    { value: "all", label: t("settings.unmentioned.all") },
+                  ]}
+                  onChange={(next) => {
                     void groupStore
                       .updateRoom({ roomId: room.roomId, unmentionedPolicy: next })
                       .catch(() => undefined);
                   }}
-                >
-                  <option value="none">{t("settings.unmentioned.none")}</option>
-                  <option value="last_speaker">{t("settings.unmentioned.last_speaker")}</option>
-                  <option value="all">{t("settings.unmentioned.all")}</option>
-                </select>
+                />
               </div>
 
               <div className={css.settingsSwitchRow}>

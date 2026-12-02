@@ -1355,6 +1355,127 @@ describe("OpenCode HarnessAdapter", () => {
     },
   );
 
+  it("streams live output when message.updated carries sessionID only on properties.info while isolating other sessions", async () => {
+    const { adapter, session, transport } = await openFixture();
+    const outputs: HarnessOutput[] = [];
+    const consumed = (async () => {
+      for await (const output of session.outputs) outputs.push(output);
+    })();
+    const legacyMessageUpdated = (id: string, info: AssistantMessage): Event =>
+      ({
+        id,
+        type: "message.updated",
+        properties: { info },
+      }) as Event;
+
+    try {
+      await session.execute(turn("legacy-message-updated-stream"));
+      const promptID = transport.promptCalls.at(-1)?.messageID;
+      if (!promptID) throw new Error("OpenCode prompt has no Message ID");
+
+      // Another session's message.updated without outer properties.sessionID must remain isolated.
+      const otherInfo = assistantMessage("assistant-other", promptID).info;
+      if (otherInfo.role !== "assistant") throw new Error("Expected an Assistant Message");
+      otherInfo.sessionID = "session-other";
+      otherInfo.time = { created: 2 };
+      delete otherInfo.finish;
+      transport.emit(legacyMessageUpdated("assistant-other-stream", otherInfo));
+      transport.emit({
+        id: "part-other-start",
+        type: "message.part.updated",
+        properties: {
+          sessionID: "session-1",
+          part: {
+            id: "part-other",
+            sessionID: "session-1",
+            messageID: "assistant-other",
+            type: "text",
+            text: "leaked",
+            time: { start: 1 },
+          },
+          time: 1,
+        },
+      });
+
+      // Current session's message.updated with sessionID only on properties.info must register for live streaming.
+      const info = assistantMessage("assistant-live", promptID).info;
+      if (info.role !== "assistant") throw new Error("Expected an Assistant Message");
+      info.time = { created: 2 };
+      delete info.finish;
+      transport.emit(legacyMessageUpdated("assistant-live-stream", info));
+
+      const part: Extract<Part, { type: "text" }> = {
+        id: "part-live",
+        sessionID: "session-1",
+        messageID: "assistant-live",
+        type: "text",
+        text: "",
+        time: { start: 1 },
+      };
+      transport.emit({
+        id: "part-live-start",
+        type: "message.part.updated",
+        properties: { sessionID: "session-1", part, time: 1 },
+      });
+      for (const delta of ["hello", " world"]) {
+        transport.emit({
+          id: `delta-${delta}`,
+          type: "message.part.delta",
+          properties: {
+            sessionID: "session-1",
+            messageID: "assistant-live",
+            partID: part.id,
+            field: "text",
+            delta,
+          },
+        });
+      }
+
+      await vi.waitFor(() =>
+        expect(
+          outputs.filter(
+            (output) => output.kind === "event" && output.event.type === "item.updated",
+          ),
+        ).toHaveLength(2),
+      );
+      expect(
+        outputs.some((output) => output.kind === "event" && output.event.type === "turn.completed"),
+      ).toBe(false);
+      expect(
+        outputs.filter((output) => output.kind === "event" && output.event.type === "item.started"),
+      ).toMatchObject([{ event: { item: { type: "agentMessage", itemId: "part-live" } } }]);
+      expect(
+        outputs.filter((output) => output.kind === "event" && output.event.type === "item.updated"),
+      ).toMatchObject([
+        { event: { itemId: "part-live", update: { type: "text.append", text: "hello" } } },
+        { event: { itemId: "part-live", update: { type: "text.append", text: " world" } } },
+      ]);
+
+      transport.emit({
+        id: "part-live-end",
+        type: "message.part.updated",
+        properties: {
+          sessionID: "session-1",
+          part: { ...part, text: "hello world", time: { start: 1, end: 2 } },
+          time: 2,
+        },
+      });
+      appendTerminal(transport, [{ ...part, text: "hello world", time: { start: 1, end: 2 } }]);
+      await completeAfterBusy(transport);
+      await vi.waitFor(() =>
+        expect(
+          outputs.some(
+            (output) => output.kind === "event" && output.event.type === "turn.completed",
+          ),
+        ).toBe(true),
+      );
+    } finally {
+      await session.close();
+      await adapter.close();
+      await consumed;
+    }
+  });
+
   it("waits for Part identity before projecting an early delta", async () => {
     const { adapter, session, transport } = await openFixture();
     const iterator = session.outputs[Symbol.asyncIterator]();

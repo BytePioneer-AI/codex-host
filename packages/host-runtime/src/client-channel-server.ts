@@ -84,6 +84,14 @@ export async function startClientChannelServer(options: {
       });
       response.end(JSON.stringify(value));
     };
+    const heartbeatUntilClose = (unsubscribe: () => void) => {
+      const heartbeat = setInterval(() => response.write("\n"), 15_000);
+      heartbeat.unref();
+      response.once("close", () => {
+        clearInterval(heartbeat);
+        unsubscribe();
+      });
+    };
     void (async () => {
       if (!authorized(request)) {
         reply(401, { error: { code: -32001, message: "Unauthorized" } });
@@ -117,12 +125,7 @@ export async function startClientChannelServer(options: {
             : event;
           response.write(JSON.stringify(frame) + "\n");
         }, after);
-        const heartbeat = setInterval(() => response.write("\n"), 15_000);
-        heartbeat.unref();
-        response.on("close", () => {
-          clearInterval(heartbeat);
-          remove();
-        });
+        heartbeatUntilClose(remove);
         return;
       }
       if (request.method === "GET" && url.pathname === "/v1/follow" && followNativeThread) {
@@ -133,7 +136,7 @@ export async function startClientChannelServer(options: {
         }
         const unfollow = followNativeThread(threadId);
         if (unfollow) {
-          response.once("close", unfollow);
+          heartbeatUntilClose(unfollow);
           response.writeHead(200, { "cache-control": "no-store" }).flushHeaders();
           return;
         }

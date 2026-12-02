@@ -280,7 +280,12 @@ fn serve(mut options: Options) -> Result<(), Box<dyn Error>> {
     if !options.extras.iter().any(|value| value == "--stock-codex")
         && let Ok(installation) = codexhost_platform::discover_codex_desktop()
     {
-        options.extras.push("--stock-codex".into());
+        let discovered_cli_flag = if cfg!(target_os = "macos") {
+            "--bundled-codex"
+        } else {
+            "--stock-codex"
+        };
+        options.extras.push(discovered_cli_flag.into());
         options.extras.push(
             installation
                 .executable_codex_cli

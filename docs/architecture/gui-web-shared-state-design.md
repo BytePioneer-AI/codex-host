@@ -22,6 +22,6 @@ Rust 负责后台进程监管与正常退出时的子进程清理。生命周期
 
 ## 使用边界
 
-官方 Codex home 取自 `CODEX_HOME`，未设置时为 `~/.codex`。Host 优先使用 Desktop 自带程序，其次使用本机不低于 0.161.0 的 `codex`。Web 和通过 codexhost 打开的 Desktop 共用后台；被其他后台占用的 Thread 可读历史，发送返回官方占用错误，不绕过锁或自动 Fork。Host 不为独立进程提供原生 home 互斥。
+官方 Codex home 取自 `CODEX_HOME`，未设置时为 `~/.codex`。Host 优先使用 Desktop 自带程序，其次使用本机不低于 0.161.0 的 `codex`。macOS 独立启动时，兼容的本机 CLI 优先于自动发现的旧版 Desktop 内置程序。Web 和通过 codexhost 打开的 Desktop 共用后台；被其他后台占用的 Thread 可读历史，发送返回官方占用错误，不绕过锁或自动 Fork。Host 不为独立进程提供原生 home 互斥。
 
 不提供旧 standalone 数据迁移、回滚或交接入口，不检查或清理旧锁及迁移标记，不自动移动用户数据。`<data>/web-codex/` 的旧隔离来源数据不读取、不删除、不迁移，也不出现在 Web 会话列表。未知提交不重发，不恢复不存在的内存队列；Host 失联时 Web 不回退到本地执行。Push 依赖 Web 网关存活。

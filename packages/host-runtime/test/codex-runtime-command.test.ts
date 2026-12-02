@@ -32,11 +32,45 @@ async function installation(binDirectory = "bin") {
   return { command, environment: { HOME: home, PATH: bin, PATHEXT: ".exe" } };
 }
 
-it("prefers the Desktop program over a locally installed codex", async () => {
+it("honors an explicit Desktop program without probing automatic candidates", async () => {
   const { environment } = await installation();
+  const bundled = await installation();
   const desktop = path.resolve("synthetic-desktop", "codex");
-  expect(await resolveOfficialCodexExecutable(desktop, environment)).toBe(desktop);
+  expect(await resolveOfficialCodexExecutable(desktop, environment, bundled.command)).toBe(desktop);
   expect(runInstallationCommand).not.toHaveBeenCalled();
+});
+
+it("uses a compatible local CLI when the automatically discovered bundled CLI is too old", async () => {
+  const local = await installation();
+  const bundled = await installation();
+  vi.mocked(runInstallationCommand)
+    .mockResolvedValueOnce("codex-cli 0.159.2")
+    .mockResolvedValueOnce("codex-cli 0.172.0");
+
+  expect(await resolveOfficialCodexExecutable("", local.environment, bundled.command)).toBe(
+    local.command,
+  );
+});
+
+it("prefers a compatible automatically discovered bundled CLI", async () => {
+  const local = await installation();
+  const bundled = await installation();
+
+  expect(await resolveOfficialCodexExecutable("", local.environment, bundled.command)).toBe(
+    bundled.command,
+  );
+});
+
+it("falls back to the bundled CLI when no compatible local CLI is available", async () => {
+  const bundled = await installation();
+  vi.mocked(runInstallationCommand).mockImplementation(async () => "codex-cli 0.159.2");
+  try {
+    expect(await resolveOfficialCodexExecutable("", bundled.environment, bundled.command)).toBe(
+      bundled.command,
+    );
+  } finally {
+    vi.mocked(runInstallationCommand).mockImplementation(async () => "codex-cli 0.161.0");
+  }
 });
 
 it("refuses codexhost shim aliases and the routing proxy without executing them", async () => {

@@ -13,6 +13,7 @@ import { createHostUpdateCoordinator } from "./update-coordinator.js";
 import { HostReleaseAnnouncement } from "./release-announcement.js";
 import { HostProductTelemetry } from "./product-telemetry.js";
 import { prepareLocalCodex } from "./native-account-host.js";
+import { resolveOfficialCodexExecutable } from "./codex-runtime/command.js";
 import { startClientChannelServer } from "./client-channel-server.js";
 import { startConsoleControlServer } from "./console-control-server.js";
 import { SharedThreadOwner } from "./shared-thread-owner.js";
@@ -41,6 +42,7 @@ export async function runSharedHostService(
       plugins: { type: "string" },
       "codex-home": { type: "string" },
       "stock-codex": { type: "string" },
+      "bundled-codex": { type: "string" },
       "ready-file": { type: "string" },
       stop: { type: "boolean" },
     },
@@ -124,10 +126,16 @@ export async function runSharedHostService(
           hostRuntimePath: environment.CODEXHOST_HOST_RUNTIME_PATH ?? "",
         });
         const hostEnvironment = remote?.environment ?? delegationEnvironment;
+        const bundledCodex = values["bundled-codex"];
+        const stockCodex =
+          values["stock-codex"] ||
+          (bundledCodex
+            ? ((await resolveOfficialCodexExecutable("", hostEnvironment, bundledCodex)) ?? "")
+            : "");
         // The same native scope/account control serves every Desktop connection.
         // Web-only use does not start stock Codex or depend on it being installed.
         const official = await prepareLocalCodex({
-          stockCodexPath: values["stock-codex"] ?? "",
+          stockCodexPath: stockCodex,
           arguments: remote?.officialArguments ?? ["app-server"],
           environment: hostEnvironment,
           diagnosticOutput: process.stderr,
@@ -163,7 +171,7 @@ export async function runSharedHostService(
         }
         productTelemetry.start();
         const host = new AppServerHost({
-          stockCodexPath: values["stock-codex"] ?? "",
+          stockCodexPath: stockCodex,
           arguments: [],
           environment: hostEnvironment,
           desktopInput: owner.input,
@@ -206,7 +214,7 @@ export async function runSharedHostService(
         const desktopOptions = {
           environment: hostEnvironment,
           runtimeUrl,
-          stockCodex: values["stock-codex"] ?? "",
+          stockCodex,
           official,
           owner,
           hostExtensions: host.hostExtensions,

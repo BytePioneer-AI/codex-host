@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -129,6 +130,8 @@ export function RolesPage({
   const [deleting, setDeleting] = useState(false);
   const [startingSlug, setStartingSlug] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const myLikesRef = useRef<Record<string, number>>({});
+  const inflightLikesRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     void loadRoles().catch(() => {
@@ -147,24 +150,68 @@ export function RolesPage({
       }
       try {
         const result = await loadRoleCatalog(refresh);
+        if (result.myLikes !== undefined) {
+          const synced: Record<string, number> = { ...result.myLikes };
+          for (const [slug, pending] of Object.entries(inflightLikesRef.current)) {
+            if (pending > 0) {
+              synced[slug] = Math.max(synced[slug] ?? 0, myLikesRef.current[slug] ?? 0);
+            }
+          }
+          myLikesRef.current = synced;
+        }
+        const mergeMyLikes = (
+          serverMyLikes: Readonly<Record<string, number>> | undefined,
+          prevMyLikes: Readonly<Record<string, number>>,
+        ): Record<string, number> => {
+          const base = { ...(serverMyLikes ?? prevMyLikes) };
+          for (const [slug, pending] of Object.entries(inflightLikesRef.current)) {
+            if (pending > 0) {
+              base[slug] = Math.max(base[slug] ?? 0, myLikesRef.current[slug] ?? 0);
+            }
+          }
+          return base;
+        };
+        const mergeLikes = (
+          serverLikes: Readonly<Record<string, number>> | undefined,
+          prevLikes: Readonly<Record<string, number>>,
+          mergedMyLikes: Readonly<Record<string, number>>,
+        ): Record<string, number> => {
+          const base = { ...(serverLikes ?? prevLikes) };
+          for (const [slug, pending] of Object.entries(inflightLikesRef.current)) {
+            if (pending > 0) {
+              base[slug] = Math.max(
+                base[slug] ?? 0,
+                prevLikes[slug] ?? 0,
+                mergedMyLikes[slug] ?? 0,
+              );
+            }
+          }
+          return base;
+        };
         if (result.roles.length === 0 && result.error) {
-          setCuratedCatalog((prev) => ({
-            status: "error",
-            roles: [],
-            likes: result.likes ?? prev.likes,
-            myLikes: result.myLikes ?? prev.myLikes,
-            stale: false,
-            error: result.error ?? null,
-          }));
+          setCuratedCatalog((prev) => {
+            const nextMyLikes = mergeMyLikes(result.myLikes, prev.myLikes);
+            return {
+              status: "error",
+              roles: [],
+              likes: mergeLikes(result.likes, prev.likes, nextMyLikes),
+              myLikes: nextMyLikes,
+              stale: false,
+              error: result.error ?? null,
+            };
+          });
         } else {
-          setCuratedCatalog((prev) => ({
-            status: "ready",
-            roles: result.roles,
-            likes: result.likes ?? prev.likes,
-            myLikes: result.myLikes ?? prev.myLikes,
-            stale: result.stale === true,
-            error: result.error ?? null,
-          }));
+          setCuratedCatalog((prev) => {
+            const nextMyLikes = mergeMyLikes(result.myLikes, prev.myLikes);
+            return {
+              status: "ready",
+              roles: result.roles,
+              likes: mergeLikes(result.likes, prev.likes, nextMyLikes),
+              myLikes: nextMyLikes,
+              stale: result.stale === true,
+              error: result.error ?? null,
+            };
+          });
         }
       } catch (error: unknown) {
         setCuratedCatalog((prev) => ({
@@ -344,40 +391,73 @@ export function RolesPage({
 
   const handleLikeCatalogRole = useCallback(
     (slug: string) => {
-      let allowed = false;
+      const currentMy = myLikesRef.current[slug] ?? 0;
+      if (currentMy >= ROLE_LIKES_MAX_PER_ROLE) return;
+      const nextMy = currentMy + 1;
+      myLikesRef.current = { ...myLikesRef.current, [slug]: nextMy };
+      inflightLikesRef.current = {
+        ...inflightLikesRef.current,
+        [slug]: (inflightLikesRef.current[slug] ?? 0) + 1,
+      };
+
       setCuratedCatalog((prev) => {
-        const currentMy = prev.myLikes[slug] ?? 0;
-        if (currentMy >= ROLE_LIKES_MAX_PER_ROLE) return prev;
-        allowed = true;
+        const updatedMy = Math.min(
+          ROLE_LIKES_MAX_PER_ROLE,
+          Math.max((prev.myLikes[slug] ?? 0) + 1, nextMy),
+        );
         return {
           ...prev,
           likes: {
             ...prev.likes,
-            [slug]: (prev.likes[slug] ?? 0) + 1,
+            [slug]: Math.max((prev.likes[slug] ?? 0) + 1, updatedMy),
           },
           myLikes: {
             ...prev.myLikes,
-            [slug]: currentMy + 1,
+            [slug]: updatedMy,
           },
         };
       });
-      if (!allowed) return;
+
       void likeRoleCatalog(slug)
         .then((res) => {
+          const remaining = Math.max(0, (inflightLikesRef.current[slug] ?? 1) - 1);
+          inflightLikesRef.current = { ...inflightLikesRef.current, [slug]: remaining };
+          myLikesRef.current = {
+            ...myLikesRef.current,
+            [slug]:
+              remaining === 0 ? res.myLikes : Math.max(myLikesRef.current[slug] ?? 0, res.myLikes),
+          };
           setCuratedCatalog((prev) => ({
             ...prev,
             likes: {
               ...prev.likes,
-              [slug]: Math.max(prev.likes[slug] ?? 0, res.likes),
+              [slug]: remaining === 0 ? res.likes : Math.max(prev.likes[slug] ?? 0, res.likes),
             },
             myLikes: {
               ...prev.myLikes,
-              [slug]: Math.max(prev.myLikes[slug] ?? 0, res.myLikes),
+              [slug]:
+                remaining === 0 ? res.myLikes : Math.max(prev.myLikes[slug] ?? 0, res.myLikes),
             },
           }));
         })
         .catch(() => {
-          /* keep optimistic state; server count reconciles on next refresh */
+          const remaining = Math.max(0, (inflightLikesRef.current[slug] ?? 1) - 1);
+          inflightLikesRef.current = { ...inflightLikesRef.current, [slug]: remaining };
+          myLikesRef.current = {
+            ...myLikesRef.current,
+            [slug]: Math.max(0, (myLikesRef.current[slug] ?? 1) - 1),
+          };
+          setCuratedCatalog((prev) => ({
+            ...prev,
+            likes: {
+              ...prev.likes,
+              [slug]: Math.max(0, (prev.likes[slug] ?? 1) - 1),
+            },
+            myLikes: {
+              ...prev.myLikes,
+              [slug]: Math.max(0, (prev.myLikes[slug] ?? 1) - 1),
+            },
+          }));
         });
     },
     [likeRoleCatalog],

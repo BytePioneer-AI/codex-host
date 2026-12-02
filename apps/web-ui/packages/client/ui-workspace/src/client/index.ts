@@ -15,6 +15,7 @@
  * its relative time and its trailing status line. Export discipline:
  * packages/client/AGENTS.md.
  */
+import { writeClipboard } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {} from "@deepseek-ai/dsh-client-product-analytics/client";
 import type { Context } from "@deepseek-ai/cordis";
 import type { RemoteHostFacts } from "@deepseek-ai/dsh-api-remotes/client";
@@ -528,14 +529,9 @@ export function apply(ctx: Context): void {
       const session = sessions.list.getSnapshot().byId[sessionId];
       const reference = session === undefined ? undefined : threadReferenceOf(session);
       if (reference === undefined) return;
-      void (async () => {
-        try {
-          await navigator.clipboard.writeText(threadReferenceUri(reference));
-          notify({ kind: "sessionLinkCopied" });
-        } catch {
-          notify({ kind: "sessionLinkCopyFailed" });
-        }
-      })();
+      void writeClipboard(threadReferenceUri(reference)).then((copied) => {
+        notify({ kind: copied ? "sessionLinkCopied" : "sessionLinkCopyFailed" });
+      });
     },
   });
   const renameInjected = (): RenameSessionInjected => ({ requestSessionRename });

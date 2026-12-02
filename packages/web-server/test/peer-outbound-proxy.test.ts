@@ -17,7 +17,9 @@ import {
   PeerProxyConfigError,
   resolvePeerProxyUrl,
 } from "../src/peer-outbound-proxy.ts";
+import { RemotePeerAttachments } from "../src/remote-peer-attachments.ts";
 import { RemotePeerWorkspaceFiles } from "../src/remote-peer-workspace-files.ts";
+import { RpcError } from "../src/transport.ts";
 import { certPath, credentials } from "./support/relay.ts";
 
 const execFileAsync = promisify(execFile);
@@ -1213,4 +1215,116 @@ it("enforces DNS host policy on peerOutboundFetch, reuses probed addresses in wo
   assert.deepEqual(items, [{ path: "README.md", kind: "file" }]);
   assert.equal(dnsCalls, 1, "workspace file search should reuse PeerHostClient probed addresses");
   assert.equal(proxyHits, 0, "workspace file search should stay direct consistent with probe");
+});
+
+it("RemotePeerAttachments.prompt forwards outboundFetchOptions for DNS pinning and allowLoopback policy", async (t) => {
+  withProxyEnvironment(t, {});
+  let promptHits = 0;
+  const peerServer = createHttpServer((req, res) => {
+    if (req.url === "/api/peer/v1/manifest") {
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          version: "0.32.1",
+          epoch: "epoch-att-1",
+          platform: "linux",
+          hostname: "att-peer",
+          homeDir: "/home/me",
+          nodeId: "node-att-1",
+          projects: [],
+          capabilities: { attachments: 1 },
+        }),
+      );
+      return;
+    }
+    if (req.url === "/api/peer/v1/prompt" && req.method === "POST") {
+      promptHits += 1;
+      req.resume();
+      res
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ ok: true, value: { accepted: true } }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  peerServer.listen(0, "127.0.0.1");
+  await once(peerServer, "listening");
+  t.after(() => {
+    peerServer.closeAllConnections();
+    peerServer.close();
+  });
+  const peerPort = (peerServer.address() as { port: number }).port;
+
+  let dnsCalls = 0;
+  const client = new PeerHostClient(
+    makePeerRecord(`http://prompt-direct.corp.example:${peerPort}`),
+    () => {},
+    {
+      allowLoopback: true,
+      dnsLookup: async () => {
+        dnsCalls += 1;
+        return [{ address: "127.0.0.1", family: 4 }];
+      },
+    },
+  );
+  t.after(() => client.close());
+  await client.probe();
+  client.state = "connected";
+  assert.equal(dnsCalls, 1);
+
+  const hub = new RemotePeerAttachments({ requestTimeoutMs: 5_000 });
+  const result = await hub.prompt(client, {
+    threadId: "thread-1",
+    content: [{ type: "text", text: "hello" }],
+  });
+  assert.deepEqual(result, { accepted: true });
+  assert.equal(promptHits, 1);
+  assert.equal(
+    dnsCalls,
+    1,
+    "prompt should reuse PeerHostClient probed addresses without extra DNS",
+  );
+
+  // Explicit allowLoopback: false from outboundFetchOptions must be enforced for loopback literals.
+  const deniedLoopbackPeer = {
+    record: makePeerRecord(`http://127.0.0.1:${peerPort}`),
+    state: "connected" as const,
+    manifest: client.manifest,
+    outboundFetchOptions: () => ({ allowLoopback: false }),
+  };
+  await assert.rejects(
+    () =>
+      hub.prompt(deniedLoopbackPeer, {
+        threadId: "thread-1",
+        content: [{ type: "text", text: "blocked" }],
+      }),
+    (err: unknown) => err instanceof RpcError && err.code === "remote/request-failed",
+  );
+  assert.equal(promptHits, 1, "policy-rejected loopback prompt must never reach the server");
+});
+
+it("PeerHostClient.probe fails fast on unexpected HTTP 101 Switching Protocols response", async (t) => {
+  withProxyEnvironment(t, {});
+  const upgradeServer = createNetServer((socket) => {
+    socket.once("data", () => {
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+      );
+    });
+  });
+  upgradeServer.listen(0, "127.0.0.1");
+  await once(upgradeServer, "listening");
+  t.after(() => {
+    upgradeServer.close();
+  });
+  const port = (upgradeServer.address() as { port: number }).port;
+
+  const client = new PeerHostClient(makePeerRecord(`http://127.0.0.1:${port}`), () => {}, {
+    allowLoopback: true,
+  });
+  t.after(() => client.close());
+
+  const startedAt = Date.now();
+  await assert.rejects(() => client.probe(), /Remote peer manifest unavailable/u);
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(elapsedMs < 3_000, `probe should fail fast on HTTP 101, took ${elapsedMs}ms`);
 });

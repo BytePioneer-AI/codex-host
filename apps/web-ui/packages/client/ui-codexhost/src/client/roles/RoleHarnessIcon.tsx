@@ -1,0 +1,50 @@
+/** Compact Harness icon resolver shared by Role collectible cards and the Role editor. */
+import type { ReactNode } from "react";
+import {
+  harnessIconSources,
+  IconDataOutlineRegular,
+  RemotePluginIcon,
+  RoleBadgeGlyph,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+
+export interface RoleHarnessIconProps {
+  readonly harnessId?: string | undefined;
+  readonly size?: number;
+  readonly className?: string | undefined;
+}
+
+export function RoleHarnessIcon({
+  harnessId,
+  size = 14,
+  className,
+}: RoleHarnessIconProps): ReactNode {
+  if (!harnessId) {
+    return <RoleBadgeGlyph size={size} className={className} />;
+  }
+  const icon = harnessIconSources(harnessId);
+  if (harnessId === "codex") {
+    return (
+      <img
+        src={icon.src}
+        width={size}
+        height={size}
+        alt=""
+        aria-hidden="true"
+        draggable={false}
+        className={className}
+        data-native-codex-icon=""
+        style={{ flex: "none", display: "block" }}
+      />
+    );
+  }
+  return (
+    <RemotePluginIcon
+      id={harnessId}
+      src={icon.src}
+      presentationUrl={icon.presentationUrl}
+      size={size}
+      {...(className === undefined ? {} : { className })}
+      fallback={<IconDataOutlineRegular size={size} className={className} />}
+    />
+  );
+}

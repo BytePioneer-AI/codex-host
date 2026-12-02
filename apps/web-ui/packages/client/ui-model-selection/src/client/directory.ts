@@ -116,9 +116,10 @@ export class ModelDirectory {
    * projection frame updates the shared current; failures surface on the store
    * and return with the operation so each entry can present its own failure.
    * @param selection - provider, provider-owned model id, and optional adapter-owned effort.
+   * @param roleSlug - draft-only Role binding: a slug binds, null clears, omitted keeps it.
    * @returns the selection outcome, including the original Remote failure.
    */
-  async select(selection: ModelSelection): Promise<RemoteResult<void>> {
+  async select(selection: ModelSelection, roleSlug?: string | null): Promise<RemoteResult<void>> {
     this.assertAvailable();
     const previous = this.store.getSnapshot().current;
     const previousEffort =
@@ -142,6 +143,7 @@ export class ModelDirectory {
       ...(selection.reasoningEffort === undefined
         ? {}
         : { reasoningEffort: selection.reasoningEffort }),
+      ...(roleSlug === undefined ? {} : { roleSlug }),
     });
     if (this.disposed || generation !== this.generation) {
       return result.ok ? { ok: true, value: undefined } : result;

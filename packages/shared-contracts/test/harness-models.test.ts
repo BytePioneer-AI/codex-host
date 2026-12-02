@@ -405,21 +405,15 @@ describe("Harness Model runtime contracts", () => {
       locked: true,
     });
     expect(
-      threadInspectionSchema.parse({
+      threadInspectionSchema.safeParse({
         owner: "external",
         harnessId: "pi",
         transportModelId: "codexhost/pi-native",
         history: { fork: true, forkAcrossCwd: true, rollbackLastTurn: false },
         locked: true,
         nativeSessionRef: { nativeSessionId: "secret" },
-      }),
-    ).toEqual({
-      owner: "external",
-      harnessId: "pi",
-      transportModelId: "codexhost/pi-native",
-      history: { fork: true, forkAcrossCwd: true, rollbackLastTurn: false },
-      locked: true,
-    });
+      }).success,
+    ).toBe(false);
   });
 
   it("validates strict bounded Thread ownership lists", () => {

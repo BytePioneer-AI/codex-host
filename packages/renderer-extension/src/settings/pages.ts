@@ -131,6 +131,8 @@ export interface RendererUpdateClient extends MacOsSigningClient {
   /** Opens the local codexhost console; absent on Hosts that cannot. */
   openConsole?(): Promise<unknown>;
   openWeb?(): Promise<unknown>;
+  /** Opens or brings forward the CodexHost desktop window; local Host only. */
+  openDesktopShell?(): Promise<unknown>;
 }
 
 function panelIconName(view: string): RendererSettingsIconName {
@@ -557,7 +559,7 @@ function updatesPage(
       };
 
       const appendServiceStopOutput = (status: UpdateStatus | null): void => {
-        if (!status?.serviceStopOutput) return;
+        if (status?.phase !== "failed" || !status.serviceStopOutput) return;
         const output = document.createElement("pre");
         output.className = "settings-update-service-stop-output";
         output.textContent = status.serviceStopOutput;
@@ -770,7 +772,7 @@ function updatesPage(
           !backgroundFailed &&
           !stagedReady &&
           !backgroundDownloading &&
-          !result.status?.serviceStopOutput &&
+          !(result.status?.phase === "failed" && result.status.serviceStopOutput) &&
           result.updateAvailable &&
           result.installationAvailable;
         if (inlineUpdate) panel.dataset.inline = "";
@@ -983,7 +985,10 @@ export function createDefaultRendererSettingsPages(
       messages.locale,
       usageStatisticsHosts,
     ),
-    createAppearanceSettingsPage(messages, getLoadedSessionsClient),
+    createAppearanceSettingsPage(messages, getLoadedSessionsClient, () => {
+      const client = getUpdateClient();
+      return client?.openDesktopShell?.bind(client);
+    }),
     updatesPage(messages, getUpdateClient),
     aboutPage(messages, getUpdateClient),
   ]);

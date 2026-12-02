@@ -1,0 +1,50 @@
+import {
+  ROLES_DELETE_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_SAVE_METHOD,
+  jsonValueSchema,
+  rolesDeleteParamsSchema,
+  rolesGetParamsSchema,
+  rolesListParamsSchema,
+  rolesSaveParamsSchema,
+} from "@codexhost/shared-contracts";
+import type { JsonRpcRequest } from "@codexhost/protocol-core";
+import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
+import type { RoleStore } from "./role-store.js";
+
+const roleMethods: ReadonlySet<string> = new Set([
+  ROLES_LIST_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_SAVE_METHOD,
+  ROLES_DELETE_METHOD,
+]);
+
+export function isRoleMethod(method: string): boolean {
+  return roleMethods.has(method);
+}
+
+export async function handleRoleRequest(request: JsonRpcRequest, store: RoleStore) {
+  const invalid = () => rpcError(request, -32602, "Invalid Role request");
+  const reply = (result: unknown) =>
+    rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
+  switch (request.method) {
+    case ROLES_LIST_METHOD:
+      if (!rolesListParamsSchema.safeParse(request.params ?? {}).success) return invalid();
+      return reply({ roles: await store.list() });
+    case ROLES_GET_METHOD: {
+      const params = rolesGetParamsSchema.safeParse(request.params);
+      return params.success ? reply({ role: await store.get(params.data.slug) }) : invalid();
+    }
+    case ROLES_SAVE_METHOD: {
+      const params = rolesSaveParamsSchema.safeParse(request.params);
+      return params.success ? reply({ role: await store.save(params.data) }) : invalid();
+    }
+    case ROLES_DELETE_METHOD: {
+      const params = rolesDeleteParamsSchema.safeParse(request.params);
+      return params.success ? reply({ deleted: await store.delete(params.data.slug) }) : invalid();
+    }
+    default:
+      return rpcError(request, -32601, "Unknown Role method");
+  }
+}

@@ -207,7 +207,7 @@ const USAGE: &str = "usage:
   codexhost console
   codexhost update
   codexhost launch [--windows-direct] [--shim <absolute-file>] [--node <absolute-file>] [--host-runtime <absolute-file>] [--desktop-controller <absolute-file>] [--renderer <absolute-file>] [--pi <absolute-file>] [--custom-install <absolute-directory>]
-  codexhost desktop-screenshot
+  codexhost desktop-screenshot [--list-displays | --display <id>]
   codexhost broker install|status|stop|uninstall
   codexhost delegate --help
   codexhost host info|list ...
@@ -1269,6 +1269,9 @@ fn desktop_environment(
         ));
     }
     environment.extend(desktop_path_overrides::forwarded(env::vars_os()));
+    if let Some(value) = env::var_os("CODEXHOST_CLAUDE_CODE_ENTRYPOINT") {
+        environment.push((OsString::from("CODEXHOST_CLAUDE_CODE_ENTRYPOINT"), value));
+    }
     #[cfg(target_os = "linux")]
     environment.extend(linux_wayland_runtime_environment(env::vars_os()));
     #[cfg(target_os = "macos")]
@@ -1954,8 +1957,7 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             codexhost_platform::open_external_url(&url).map_err(Into::into)
         }
         Some("open-loopback-url") => Err("open-loopback-url accepts no arguments".into()),
-        Some("desktop-screenshot") if arguments.len() == 1 => run_desktop_screenshot(),
-        Some("desktop-screenshot") => Err("desktop-screenshot accepts no arguments".into()),
+        Some("desktop-screenshot") => run_desktop_screenshot(&arguments[1..]),
         Some("host") if is_delegation_host_command(arguments) => run_delegation_cli(arguments),
         Some("host") => host_service::run(&arguments[1..]),
         Some("web-service") => web_service::run(&arguments[1..]),
@@ -1974,10 +1976,20 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn run_desktop_screenshot() -> Result<(), Box<dyn Error>> {
-    let image = codexhost_platform::capture_primary_desktop()?;
-    std::io::stdout().lock().write_all(&image)?;
-    Ok(())
+fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    match codexhost_platform::parse_desktop_screenshot_args(arguments)? {
+        codexhost_platform::DesktopScreenshotCommand::ListDisplays => {
+            let displays = codexhost_platform::list_desktop_displays()?;
+            let encoded = codexhost_platform::serialize_desktop_displays(&displays)?;
+            std::io::stdout().lock().write_all(&encoded)?;
+            Ok(())
+        }
+        codexhost_platform::DesktopScreenshotCommand::Capture { display_id } => {
+            let image = codexhost_platform::capture_desktop(display_id)?;
+            std::io::stdout().lock().write_all(&image)?;
+            Ok(())
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1998,11 +2010,23 @@ fn resolve_windows_screenshot_helper(
 }
 
 #[cfg(target_os = "windows")]
-fn run_desktop_screenshot() -> Result<(), Box<dyn Error>> {
+fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let parsed = codexhost_platform::parse_desktop_screenshot_args(arguments)?;
     let executable = env::current_exe()?.canonicalize()?;
     let resources = InstalledResources::from_executable(&executable)?;
     let helper = resolve_windows_screenshot_helper(&executable, &resources)?;
     let mut command = Command::new(helper);
+    match parsed {
+        codexhost_platform::DesktopScreenshotCommand::ListDisplays => {
+            command.arg("--list-displays");
+        }
+        codexhost_platform::DesktopScreenshotCommand::Capture {
+            display_id: Some(id),
+        } => {
+            command.arg("--display").arg(id.to_string());
+        }
+        codexhost_platform::DesktopScreenshotCommand::Capture { display_id: None } => {}
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
@@ -3058,6 +3082,7 @@ mod tests {
                 .env("CODEX_HOME", root.join("codex"))
                 .env("CODEX_ELECTRON_USER_DATA_PATH", root.join("electron"))
                 .env("CODEXHOST_DEV_VERSION", "0.12.0")
+                .env("CODEXHOST_CLAUDE_CODE_ENTRYPOINT", "cli")
                 .env("OPENAI_API_KEY", "synthetic-not-forwarded")
                 .env_remove(super::REMOTE_SSH_MANAGED_ENV)
                 .output()
@@ -3083,6 +3108,7 @@ mod tests {
             "CODEX_HOME",
             "CODEX_ELECTRON_USER_DATA_PATH",
             "CODEXHOST_DEV_VERSION",
+            "CODEXHOST_CLAUDE_CODE_ENTRYPOINT",
         ] {
             assert!(
                 environment.contains(&(

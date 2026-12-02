@@ -7,6 +7,7 @@ import {
 import type { ExternalHarnessId, JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import {
   CONSOLE_OPEN_METHOD,
+  DESKTOP_SHELL_OPEN_METHOD,
   WEB_OPEN_METHOD,
   CREDENTIAL_IMPORTS_METHOD,
   credentialImportsParamsSchema,
@@ -52,6 +53,8 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
+import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
+import type { RoleStore } from "./role-store.js";
 import { handleCredentialImports } from "./credential-imports.js";
 import type { HostExtensionManager } from "./host-extension-manager.js";
 import { handleHostExtensionRequest } from "./host-extension-requests.js";
@@ -100,9 +103,11 @@ export interface DesktopControlRequestHost {
   ): Promise<HarnessAccountInspectResult>;
   readonly releaseAnnouncement: HostReleaseAnnouncement | undefined;
   readonly productTelemetry: HostProductTelemetry | undefined;
+  roles: RoleStore;
   handleUpdateRequest(request: JsonRpcRequest): Promise<void>;
   handleConsoleOpen(request: JsonRpcRequest): Promise<void>;
   handleWebOpen(request: JsonRpcRequest): Promise<void>;
+  handleDesktopShellOpen(request: JsonRpcRequest): Promise<void>;
   handleCodexAccountRequest(request: JsonRpcRequest): Promise<void>;
   inspectHarness(request: JsonRpcRequest): Promise<void>;
   openHarnessWebUi(request: JsonRpcRequest): Promise<void>;
@@ -123,6 +128,12 @@ export class DesktopControlRequests {
 
   /** Returns false when `request` is not a control request, leaving it to Thread routing. */
   async handle(request: JsonRpcRequest): Promise<boolean> {
+    if (isRoleMethod(request.method)) {
+      this.#host.dispatchReply(request, async () => {
+        await this.#host.writeJson(await handleRoleRequest(request, this.#host.roles));
+      });
+      return true;
+    }
     const method = request.method;
     if (isHostExtensionManagementMethod(method)) {
       this.#host.dispatchReply(request, async () => {
@@ -295,6 +306,10 @@ export class DesktopControlRequests {
     }
     if (request.method === WEB_OPEN_METHOD) {
       this.#host.dispatchReply(request, () => this.#host.handleWebOpen(request));
+      return true;
+    }
+    if (request.method === DESKTOP_SHELL_OPEN_METHOD) {
+      this.#host.dispatchReply(request, () => this.#host.handleDesktopShellOpen(request));
       return true;
     }
     if (request.method === CONSOLE_OPEN_METHOD) {

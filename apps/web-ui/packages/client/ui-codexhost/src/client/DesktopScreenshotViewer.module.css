@@ -61,6 +61,27 @@
   flex: 1;
 }
 
+.displayBadge {
+  min-width: 0;
+  max-width: min(260px, 45vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 13px;
+}
+
+/* On phones the badge would push the last action to a second row; give the badge that row instead. */
+@media (max-width: 560px) {
+  .displayBadge {
+    order: 1;
+    max-width: calc(100vw - 24px);
+  }
+}
+
 .text,
 .primary {
   min-width: 44px;

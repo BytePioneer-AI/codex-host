@@ -12,11 +12,17 @@ import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
+import type { AgentRole } from "@codexhost/shared-contracts";
 import { registerHarnessDiscovery } from "./harness-discovery.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
 import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
+import { RolesIcon } from "./roles/RolesIcon.tsx";
+import { RolesPage, type RolesPageFace } from "./roles/RolesPage.tsx";
+import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
+import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "./roles/locales.ts";
 import {
   desktopScreenshotApi,
   handoffApi,
@@ -110,6 +116,7 @@ import { ImportPage, type ImportPageFace } from "./ImportPage.tsx";
 import { HostSettingsSection, type HostSettingsSectionFace } from "./HostSettingsSection.tsx";
 import { SettingsLauncher, type SettingsLauncherFace } from "./SettingsLauncher.tsx";
 import { AndroidHostSwitcherAction } from "./AndroidHostSwitcherAction.tsx";
+import { CodexDesktopAction } from "./CodexDesktopAction.tsx";
 import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import type {} from "@deepseek-ai/dsh-client-shortcuts/client";
 import { en, zh, type ImportLocaleKey } from "./locales.ts";
@@ -118,14 +125,22 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
     /** CodexHost import panel copy. */
     codexhostImport: ImportLocaleKey;
+    /** CodexHost Custom Agent Roles copy. */
+    codexhostRoles: RolesLocaleKey;
   }
 }
 
 /** Dictionary namespace owned by this plugin. */
 export const NS = "codexhostImport";
 
+/** Dictionary namespace for Custom Agent Roles surfaces. */
+export const ROLES_NS = "codexhostRoles";
+
 /** The id shared by the sidebar entry and the main panel it opens. */
 export const PANEL_ID = "codexhost-import" as MainPanelId;
+
+/** The id shared by the Roles sidebar entry and its badge gallery panel. */
+export const ROLES_PANEL_ID = "codexhost-roles" as MainPanelId;
 
 /** Services used by the panel. */
 export const inject = [
@@ -160,7 +175,12 @@ const HOST_SETTINGS_PAGES = [
  */
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-codexhost: dictionaries");
+  ctx.effect(
+    () => ctx.locale.register(ROLES_NS, { zh: rolesZh, en: rolesEn }),
+    "ui-codexhost: roles dictionaries",
+  );
   const t = ctx.locale.bind(NS);
+  const tRoles = ctx.locale.bind(ROLES_NS);
   registerVideoPreview(ctx);
   ctx.slots.inject("sidebar.right.tab.document.actions", () =>
     ctx.slots.register(
@@ -273,7 +293,10 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("chatHandoff", handoffApi);
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation"], (scope) => {
-    const screenshot = new DesktopScreenshot(desktopScreenshotApi.capture);
+    const screenshot = new DesktopScreenshot(
+      desktopScreenshotApi.capture,
+      desktopScreenshotApi.listDisplays,
+    );
     const conversation = scope.conversation as ConversationController;
     const drafts: DesktopScreenshotFace["drafts"] = {
       create: (sessionId, file) => conversation.createDrafts(sessionId as SessionId, [file]),
@@ -365,8 +388,72 @@ export function apply(ctx: ClientContext): void {
     }, "ui-codexhost: voice shortcuts");
   });
   ctx.inject(["connection", "modelDirectories", "commandUi"], (scope) => {
+    registerRoleMentionDiscovery(scope);
     registerHarnessDiscovery(scope);
     registerSkillLibrary(scope);
+  });
+  ctx.inject(["modelDirectories"], (scope) => {
+    const { roles, harnessCatalog } = scope.modelDirectories;
+    void roles.load().catch(() => {
+      /* surfaced on the Roles page / Harness picker */
+    });
+    const startChatWithRole = async (role: AgentRole): Promise<void> => {
+      // Verify the Role's Harness has an available model before creating a blank draft.
+      await scope.modelDirectories.resolveRoleSelection(role);
+      const workspaces = scope.workspaces.list.getSnapshot();
+      const sessions = scope.sessions.list.getSnapshot();
+      let workspaceId: WorkspaceId | undefined;
+      if (!workspaces.canStartProjectless) {
+        const localWorkspaces = workspaces.items.filter(
+          (item) => !String(item.workspaceId).startsWith("web-remote:"),
+        );
+        const activeSessionId = Object.values(sessions.byId).find(
+          (item) => (item.retainedBy.mainView ?? 0) > 0,
+        )?.id;
+        workspaceId =
+          (activeSessionId === undefined
+            ? undefined
+            : localWorkspaces.find((item) => item.sessionIds.includes(activeSessionId))
+                ?.workspaceId) ?? localWorkspaces[0]?.workspaceId;
+      }
+      const sessionId = await scope.sessions.create(
+        workspaceId === undefined ? undefined : { workspaceId },
+      );
+      await scope.modelDirectories.startWithRole(sessionId, role);
+      scope.layout.selectPanel(null);
+      scope.uiWorkspace.openSession(sessionId);
+    };
+    scope.slots.inject("main", () =>
+      scope.slots.register(
+        {
+          name: "main",
+          key: ROLES_PANEL_ID,
+          locale: ROLES_NS,
+          inject: (): RolesPageFace => ({
+            rolesStore: roles.store,
+            loadRoles: () => roles.load(),
+            refreshRoles: () => roles.refresh(),
+            saveRole: (input) => roles.save(input),
+            deleteRole: (slug) => roles.remove(slug),
+            harnessCatalog,
+            startChatWithRole,
+          }),
+        },
+        RolesPage,
+      ),
+    );
+    scope.slots.inject("sidebar.panellist", () =>
+      scope.slots.register(
+        {
+          name: "sidebar.panellist",
+          id: ROLES_PANEL_ID,
+          order: 5,
+          label: () => tRoles("panel"),
+          locale: ROLES_NS,
+        },
+        RolesIcon,
+      ),
+    );
   });
   const hostIdOfSession = (sessionId: SessionId): string => {
     const row = ctx.sessions.list.getSnapshot().byId[sessionId];
@@ -609,6 +696,17 @@ export function apply(ctx: ClientContext): void {
       AndroidHostSwitcherAction,
     ),
   );
+  ctx.slots.inject("sidebar.footer.action", () =>
+    ctx.slots.register(
+      {
+        name: "sidebar.footer.action",
+        id: "codexhost-codex-desktop",
+        order: 20,
+        locale: NS,
+      },
+      CodexDesktopAction,
+    ),
+  );
 
   ctx.slots.inject("main", () =>
     ctx.slots.register(
@@ -662,16 +760,16 @@ export function apply(ctx: ClientContext): void {
     );
   });
 
-  for (const name of [
-    "sidebar.session.row.identity",
-    "workspace.recent.shortcut.identity",
+  for (const [name, roleSize] of [
+    ["sidebar.session.row.identity", 20],
+    ["workspace.recent.shortcut.identity", 16],
   ] as const) {
     ctx.slots.inject(name, () =>
       ctx.slots.register(
         {
           name,
           id: "codexhost.harness",
-          inject: () => ({ list: ctx.sessions.list }),
+          inject: () => ({ list: ctx.sessions.list, roleSize }),
         },
         SessionHarnessIcon,
       ),

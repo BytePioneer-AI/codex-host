@@ -234,6 +234,31 @@ function scanDshSessionMentions(text: string): RankedRange[] {
 }
 
 /**
+ * Role delegation carriers `[@Label](subagent://codexhost-role/<slug>)`. The
+ * label class excludes `]` and newlines, so each match is linear.
+ */
+const ROLE_MENTION_RE =
+  /\[@([^\]\n\r]+)\]\((<)?subagent:\/\/codexhost-role\/[a-z0-9][a-z0-9-]{0,63}(>)?\)/gu;
+
+function scanRoleMentions(text: string): RankedRange[] {
+  if (!text.includes("subagent://codexhost-role/")) return [];
+  const results: RankedRange[] = [];
+  for (const match of text.matchAll(ROLE_MENTION_RE)) {
+    if (Boolean(match[2]) !== Boolean(match[3])) continue;
+    const start = match.index;
+    results.push({
+      start,
+      end: start + match[0].length,
+      label: match[0],
+      kind: "harness",
+      display: (match[1] ?? "").trim(),
+      priority: 0,
+    });
+  }
+  return results;
+}
+
+/**
  * Resolve non-overlapping decoration ranges for sent user text. Explicit wire
  * carriers (skill, command, harness, thread, session) are resolved first so a
  * preceding plain `@` token cannot swallow an adjacent explicit reference;
@@ -264,6 +289,7 @@ export function planUserTextRanges(
   }
   explicit.push(
     ...scanHarnessMentions(text),
+    ...scanRoleMentions(text),
     ...scanThreadMentions(text),
     ...scanDshSessionMentions(text),
   );

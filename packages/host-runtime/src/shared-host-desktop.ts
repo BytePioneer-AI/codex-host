@@ -17,6 +17,7 @@ import {
 import type { ModelPriceCatalog } from "./model-prices.js";
 import { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { consoleEntrypoint, createHostConsoleOpener } from "./console-opener.js";
+import { createHostDesktopShellOpener } from "./desktop-shell-opener.js";
 import { createHostWebOpener } from "./web-opener.js";
 import type { HostUpdateCoordinator } from "./update-coordinator.js";
 import type { HostReleaseAnnouncement } from "./release-announcement.js";
@@ -95,6 +96,7 @@ export function sharedHostDesktop(
   const entry = runtimePath ? consoleEntrypoint(runtimePath) : null;
   const delegation = options.delegation();
   const webOpener = createHostWebOpener(options.environment);
+  const desktopShellOpener = createHostDesktopShellOpener(options.environment);
   const createHost = () =>
     new AppServerHost({
       stockCodexPath: options.stockCodex,
@@ -133,6 +135,7 @@ export function sharedHostDesktop(
         ? { consoleOpener: createHostConsoleOpener({ entrypoint: entry, environment }) }
         : {}),
       ...(webOpener ? { webOpener } : {}),
+      ...(desktopShellOpener ? { desktopShellOpener } : {}),
       onDelegationApi: options.register,
     });
   let host: AppServerHost | undefined;

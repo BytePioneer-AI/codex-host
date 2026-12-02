@@ -7,6 +7,7 @@ import type { Readable, Writable } from "node:stream";
 import { delegationCliHelp, type DelegationCliCommand } from "./delegation-cli-help.js";
 import {
   parseDelegationArguments,
+  parseDelegationRoleSlug,
   parseDelegationTurnRange,
   type DelegationCliArguments,
 } from "./delegation-cli-options.js";
@@ -485,6 +486,7 @@ export async function runDelegationCli(input: {
       rejectUnknown(parsed, [
         "--host",
         "--harness",
+        "--role",
         "--task",
         "--task-file",
         "--task-name",
@@ -508,11 +510,12 @@ export async function runDelegationCli(input: {
       assertRemotePeerHostOption(hostId);
       const remote = isRemoteHostId(hostId);
       const harnessId = value(parsed, "--harness");
+      const roleSlug = parseDelegationRoleSlug(value(parsed, "--role"));
       const task = await resolveCliTextInput(parsed.options, "--task", input.stdin);
-      if (!harnessId || !task)
+      if ((!harnessId && !roleSlug) || !task)
         throw new DelegationControlError(
           "INVALID_ARGUMENT",
-          "--harness and either --task or --task-file are required",
+          "--harness or --role, and either --task or --task-file, are required",
         );
       const caller = callerThreadId(environment);
       const parentThread = value(parsed, "--parent-thread") ?? caller;
@@ -535,7 +538,8 @@ export async function runDelegationCli(input: {
       const worktree = value(parsed, "--worktree");
       const base = value(parsed, "--base");
       const body = {
-        harnessId,
+        ...(harnessId ? { harnessId } : {}),
+        ...(roleSlug ? { roleSlug } : {}),
         task,
         ...(hostId ? { hostId } : {}),
         ...(value(parsed, "--task-name") !== undefined
@@ -556,7 +560,7 @@ export async function runDelegationCli(input: {
             }
           : {}),
       };
-      if (remote) {
+      if (remote || roleSlug) {
         writeResult(
           "delegate start",
           await requestRuntime({
@@ -564,6 +568,7 @@ export async function runDelegationCli(input: {
             path: "/v1/delegate/start",
             body: {
               ...body,
+              ...(!remote && worktree && !cwd ? { cwd: process.cwd() } : {}),
               ...(worktree !== undefined ? { worktree } : {}),
               ...(base !== undefined ? { base } : {}),
             },

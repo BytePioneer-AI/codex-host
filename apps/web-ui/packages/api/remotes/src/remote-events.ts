@@ -23,6 +23,8 @@ declare module "@deepseek-ai/cordis" {
     "codexhost/session-bound"(draftId: string, threadId: string): void;
     "codexhost/preferences-changed"(): void;
     "codexhost/skills/changed"(cwd?: string): void;
+    /** A Role was saved or deleted through the shared Host. */
+    "codexhost/roles/changed"(): void;
     "codexhost/display-settings-changed"(): void;
     "codexhost/harness-inspection-changed"(): void;
     "codexhost/preferences-error"(message: string): void;
@@ -41,6 +43,7 @@ export const API_REMOTE_FORWARDED_EVENTS = [
   { event: "codexhost/session-bound", mode: "emit" },
   { event: "codexhost/preferences-changed", mode: "emit" },
   { event: "codexhost/skills/changed", mode: "emit" },
+  { event: "codexhost/roles/changed", mode: "emit" },
   { event: "codexhost/display-settings-changed", mode: "emit" },
   { event: "codexhost/harness-inspection-changed", mode: "emit" },
   { event: "codexhost/preferences-error", mode: "emit" },

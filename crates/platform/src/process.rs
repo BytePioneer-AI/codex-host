@@ -7,10 +7,7 @@ use std::thread;
 #[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "linux")]
-static LINUX_CLOCK_TICKS_PER_SECOND: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 #[path = "process_observation_tests.rs"]
 mod observation_tests;
 
@@ -51,68 +48,9 @@ pub(crate) fn unix_process_snapshot(process_id: u32) -> Result<ProcessSnapshot, 
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn linux_stat_fields(process_id: u32) -> Result<(u32, u32, u64), PlatformError> {
-    let path = format!("/proc/{process_id}/stat");
-    let text = std::fs::read_to_string(&path).map_err(|error| {
-        // /proc can return ESRCH if the process exits after stat was opened.
-        if error.kind() == std::io::ErrorKind::NotFound
-            || error.raw_os_error() == Some(nix::libc::ESRCH)
-        {
-            PlatformError::NotFound(format!("cannot inspect PID {process_id}: {error}"))
-        } else {
-            PlatformError::Io(error)
-        }
-    })?;
-    let command_end = text.rfind(')').ok_or_else(|| {
-        PlatformError::Invalid(format!("PID {process_id} stat has no command terminator"))
-    })?;
-    let fields = text
-        .get(command_end + 2..)
-        .ok_or_else(|| PlatformError::Invalid(format!("PID {process_id} stat is truncated")))?
-        .split_ascii_whitespace()
-        .collect::<Vec<_>>();
-    if fields.len() < 20 {
-        return Err(PlatformError::Invalid(format!(
-            "PID {process_id} stat has too few fields"
-        )));
-    }
-    if fields[0] == "Z" {
-        return Err(PlatformError::NotFound(format!(
-            "PID {process_id} has exited"
-        )));
-    }
-    let parse = |index: usize, name: &str| {
-        fields[index].parse::<u64>().map_err(|error| {
-            PlatformError::Invalid(format!("PID {process_id} has invalid {name}: {error}"))
-        })
-    };
-    let parent_id = u32::try_from(parse(1, "parent PID")?)
-        .map_err(|_| PlatformError::Invalid(format!("PID {process_id} parent PID exceeds u32")))?;
-    let process_group_id = u32::try_from(parse(2, "process group")?).map_err(|_| {
-        PlatformError::Invalid(format!("PID {process_id} process group exceeds u32"))
-    })?;
-    let start_ticks = parse(19, "start time")?;
-    let ticks_per_second = if let Some(ticks) = LINUX_CLOCK_TICKS_PER_SECOND.get() {
-        *ticks
-    } else {
-        let ticks = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
-            .map_err(|error| PlatformError::Io(std::io::Error::from_raw_os_error(error as i32)))?
-            .and_then(|ticks| u64::try_from(ticks).ok())
-            .filter(|ticks| *ticks > 0)
-            .ok_or_else(|| PlatformError::Invalid("Linux clock tick rate is unavailable".into()))?;
-        let _ = LINUX_CLOCK_TICKS_PER_SECOND.set(ticks);
-        ticks
-    };
-    let started_at_micros = start_ticks
-        .saturating_mul(1_000_000)
-        .checked_div(ticks_per_second)
-        .ok_or_else(|| PlatformError::Invalid("Linux clock tick rate is zero".into()))?;
-    Ok((parent_id, process_group_id, started_at_micros))
-}
-
-#[cfg(target_os = "linux")]
 pub(crate) fn unix_process_snapshot(process_id: u32) -> Result<ProcessSnapshot, PlatformError> {
-    let (parent_id, process_group_id, started_at_micros) = linux_stat_fields(process_id)?;
+    let (parent_id, process_group_id, started_at_micros) =
+        super::linux_process_stat::linux_stat_fields(process_id)?;
     let executable = std::fs::read_link(format!("/proc/{process_id}/exe")).map_err(|error| {
         match error.kind() {
             std::io::ErrorKind::NotFound => {
@@ -341,28 +279,69 @@ impl ObservedProcessTree {
     }
 
     pub(crate) fn observe(&mut self) -> Result<Vec<ProcessSnapshot>, PlatformError> {
+        let group = self
+            .process_group_id
+            .map(|group| (group, self.process_group_started_at_micros));
         #[cfg(target_os = "macos")]
-        let snapshots = super::macos_process_observation::tree_snapshots(
-            self.root.id,
-            &self.known,
-            self.process_group_id
-                .map(|group| (group, self.process_group_started_at_micros)),
-        )?;
+        {
+            let snapshots =
+                super::macos_process_observation::tree_snapshots(self.root.id, &self.known, group)?;
+            let mut owned = self.observe_snapshots(&snapshots)?;
+            let transferred = super::independent_service::transferred_processes(&self.root, &owned);
+            self.forget_transferred(&mut owned, &transferred);
+            Ok(owned)
+        }
         #[cfg(target_os = "linux")]
-        let snapshots = process_snapshots()?;
-        let mut owned = self.observe_snapshots(&snapshots)?;
-        // A native service explicitly transfers to its own supervisor before
-        // starting children. Closing its former Desktop parent must not kill it.
-        let transferred = super::independent_service::transferred_processes(&self.root, &owned);
-        owned.retain(|process| !transferred.contains(&process.id));
-        self.known
-            .retain(|process| !transferred.contains(&process.id));
+        {
+            let scan = super::linux_process_observation::tree_snapshots(
+                &self.root,
+                self.known.iter().map(|p| p.id),
+                group,
+            )?;
+            self.observe_linux_scan(scan)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn observe_linux_scan(
+        &mut self,
+        scan: super::linux_process_observation::ProcessScan,
+    ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
+        self.known.retain(|p| !scan.replaced.contains(&p.id));
+        let mut owned = self.observe_frame(&scan.snapshots, |roots| {
+            scan.descendants(roots, &scan.snapshots)
+        })?;
+        let mut transferred = super::independent_service::transferred_processes(&self.root, &owned);
+        if !transferred.is_empty() {
+            // A transferred service can also have descendants reached through an exited parent.
+            transferred.extend(
+                scan.descendants(&transferred, &owned)
+                    .into_iter()
+                    .map(|p| p.id),
+            );
+            self.forget_transferred(&mut owned, &transferred);
+        }
         Ok(owned)
     }
 
+    fn forget_transferred(&mut self, owned: &mut Vec<ProcessSnapshot>, transferred: &[u32]) {
+        owned.retain(|process| !transferred.contains(&process.id));
+        self.known
+            .retain(|process| !transferred.contains(&process.id));
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
     fn observe_snapshots(
         &mut self,
         snapshots: &[ProcessSnapshot],
+    ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
+        self.observe_frame(snapshots, |roots| descendant_snapshots(roots, snapshots))
+    }
+
+    fn observe_frame(
+        &mut self,
+        snapshots: &[ProcessSnapshot],
+        descendants_of: impl FnOnce(&[u32]) -> Vec<ProcessSnapshot>,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
         let current_root = snapshots.iter().find(|process| process.id == self.root.id);
         if let Some(current) = current_root {
@@ -410,6 +389,7 @@ impl ObservedProcessTree {
             .iter()
             .map(|process| process.id)
             .collect::<Vec<_>>();
+        let descendants = descendants_of(&known_ids);
         let mut observed = self
             .process_group_id
             .map_or_else(Vec::new, |process_group_id| {
@@ -428,24 +408,21 @@ impl ObservedProcessTree {
         // process that cannot be traced from either is rejected before any
         // lifecycle signal can reach it.
         #[cfg(target_os = "linux")]
-        if self.process_group_id.is_some() {
-            let permitted = descendant_snapshots(&known_ids, snapshots);
-            if let Some(foreign) = observed.iter().find(|process| {
-                !self
-                    .known
+        if let Some(foreign) = observed.iter().find(|process| {
+            !self
+                .known
+                .iter()
+                .any(|known| same_process_instance(known, process))
+                && !descendants
                     .iter()
-                    .any(|known| same_process_instance(known, process))
-                    && !permitted
-                        .iter()
-                        .any(|descendant| same_process_instance(descendant, process))
-            }) {
-                return Err(PlatformError::Invalid(format!(
-                    "unattributed PID {} joined the managed Desktop process group",
-                    foreign.id
-                )));
-            }
+                    .any(|descendant| same_process_instance(descendant, process))
+        }) {
+            return Err(PlatformError::Invalid(format!(
+                "unattributed PID {} joined the managed Desktop process group",
+                foreign.id
+            )));
         }
-        observed.extend(descendant_snapshots(&known_ids, snapshots));
+        observed.extend(descendants);
         for process in observed {
             if !self.known.iter().any(|known| known.id == process.id) {
                 self.known.push(process);

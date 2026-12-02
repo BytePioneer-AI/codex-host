@@ -8,9 +8,22 @@ import type { RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
 import type { ModelSelection } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { ModelDirectoryState } from "./directory.ts";
+import type { AgentRoleState } from "./roles.ts";
+import type { ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 
 /** Availability of cross-Harness context handoff for the current session. */
 export type HarnessHandoffStatus = "ready" | "pending" | "unavailable" | "unsupported";
+
+/** Local-Host Role binding for this Session's Harness picker. */
+export interface RoleSelectionControl {
+  readonly store: SnapshotStore<AgentRoleState>;
+  readonly load: () => void;
+  readonly subscribe: (listener: () => void) => () => void;
+  /** Role a blank draft is bound to, or null. */
+  readonly getDraftRoleSlug: () => string | null;
+  /** Frozen Role identity of a started Thread, or null. */
+  readonly getRoleSnapshot: () => ThreadRoleSnapshot | null;
+}
 
 /** Reactive session handoff trigger injected when Chat context handoff is available. */
 export interface HarnessHandoffControl {
@@ -32,9 +45,15 @@ export interface ModelSelectInjected {
   /**
    * Select a complete provider/model/reasoning selection.
    * @param selection - model selection and optional adapter-owned effort.
+   * @param roleSlug - draft-only Role binding: a slug binds, null clears, omitted keeps it.
    * @returns the Host outcome, or undefined when this Session cannot select a model.
    */
-  select: (selection: ModelSelection) => Promise<RemoteResult<void> | undefined>;
+  select: (
+    selection: ModelSelection,
+    roleSlug?: string | null,
+  ) => Promise<RemoteResult<void> | undefined>;
+  /** Roles offered beside native Harnesses; local Host Sessions only. */
+  roles?: RoleSelectionControl;
   setFavorite?: (provider: string, modelId: string, enabled: boolean) => Promise<void>;
   /** Reactive remote host lookup used to resolve peer-scoped Harness icon URLs. */
   iconHost?: {

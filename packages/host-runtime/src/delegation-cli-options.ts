@@ -1,3 +1,4 @@
+import { roleSlugSchema } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
 
 /** Options whose value is user text: the next argument is taken verbatim, even empty or dash-leading. */
@@ -22,6 +23,13 @@ export function consumesNextArgument(argument: string, next: string | undefined)
   if (argument === "--interrupt") return false;
   if (FREE_TEXT_OPTIONS.has(argument)) return true;
   return next !== undefined && !next.startsWith("--");
+}
+
+export function parseDelegationRoleSlug(value: string | undefined): string | undefined {
+  const slug = roleSlugSchema.optional().safeParse(value);
+  if (!slug.success)
+    throw new DelegationControlError("INVALID_ARGUMENT", "--role requires a valid Role slug");
+  return slug.data;
 }
 
 export function parseDelegationTurnRange(options: ReadonlyMap<string, string>): {

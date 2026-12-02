@@ -476,7 +476,7 @@ it("serves client inspection and snapshots from confirmed configuration without 
       owner: "codex",
       locked: false,
       ...before,
-      history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
+      history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
     },
   });
   expect(request).toHaveBeenCalledExactlyOnceWith("thread/resume", {
@@ -606,7 +606,7 @@ it.each([
     result: {
       owner: "codex",
       locked: false,
-      history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
+      history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
     },
   });
   expect(request).toHaveBeenCalledExactlyOnceWith("thread/resume", {
@@ -983,4 +983,331 @@ it("drops native pending interactions and subscriptions on backend generation re
   expect(channel.interactions("native-thread")).toHaveLength(1);
   channel.resetGeneration();
   expect(channel.interactions("native-thread")).toEqual([]);
+});
+
+it("validates, guards, and forwards native thread/revert while clearing async question projections", async () => {
+  const { channel, request, events } = snapshotChannel();
+
+  expect(await channel.request("thread/revert", { threadId: "native-thread" })).toMatchObject({
+    error: { code: -32602 },
+  });
+  expect(request).not.toHaveBeenCalled();
+
+  await channel.request("codexhost/thread/inspect", { threadId: "native-thread" });
+  const changed = vi.spyOn(events, "changed");
+
+  channel.observeMessage({
+    method: "item/completed",
+    params: {
+      threadId: "native-thread",
+      turnId: "turn-1",
+      item: {
+        type: "agentMessage",
+        id: "msg-async",
+        delivery: "async",
+        questions: [{ title: "Need input?" }],
+      },
+    },
+  });
+  expect(channel.interactions("native-thread")).toHaveLength(1);
+
+  for (const statusType of ["notLoaded", "active", "systemError"]) {
+    request.mockResolvedValueOnce({
+      result: { thread: { ...thread, status: { type: statusType } } },
+    });
+    expect(
+      await channel.request("thread/revert", {
+        threadId: "native-thread",
+        beforeTurnId: "turn-1",
+      }),
+    ).toMatchObject({ error: { code: -32081 } });
+  }
+
+  request.mockResolvedValueOnce({ result: { thread: { ...thread, status: { type: "idle" } } } });
+  request.mockResolvedValueOnce({ result: { data: [{ id: "queued-1" }], nextCursor: null } });
+  expect(
+    await channel.request("thread/revert", { threadId: "native-thread", beforeTurnId: "turn-1" }),
+  ).toMatchObject({ error: { code: -32081 } });
+
+  request.mockResolvedValueOnce({ result: { thread: { ...thread, status: { type: "idle" } } } });
+  request.mockResolvedValueOnce({ result: { data: [], nextCursor: null } });
+  request.mockResolvedValueOnce({
+    result: { data: [{ id: "turn-1", status: "completed", items: [] }], nextCursor: null },
+  });
+  expect(
+    await channel.request("thread/revert", { threadId: "native-thread", beforeTurnId: "stale" }),
+  ).toMatchObject({ error: { code: -32081 } });
+  expect(changed).not.toHaveBeenCalledWith("native-thread", "thread/reverted");
+
+  let releaseRevert!: (reply: NativeClientReply) => void;
+  request.mockResolvedValueOnce({ result: { thread: { ...thread, status: { type: "idle" } } } });
+  request.mockResolvedValueOnce({ result: { data: [], nextCursor: null } });
+  request.mockResolvedValueOnce({
+    result: { data: [{ id: "turn-1", status: "completed", items: [] }], nextCursor: null },
+  });
+  request.mockImplementationOnce(
+    () =>
+      new Promise<NativeClientReply>((resolve) => {
+        releaseRevert = resolve;
+      }),
+  );
+
+  const first = channel.request("thread/revert", {
+    threadId: "native-thread",
+    beforeTurnId: "turn-1",
+  });
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith("thread/revert", {
+      threadId: "native-thread",
+      beforeTurnId: "turn-1",
+    }),
+  );
+  expect(
+    await channel.request("thread/revert", { threadId: "native-thread", beforeTurnId: "turn-1" }),
+  ).toMatchObject({ error: { code: -32078 } });
+  expect(
+    await channel.request("turn/start", { threadId: "native-thread", input: [] }),
+  ).toMatchObject({ error: { code: -32078 } });
+
+  const nativeReply = {
+    result: {
+      thread: { id: "native-thread", turns: [] },
+      turnsBackwardsCursor: null,
+      itemsBackwardsCursor: null,
+    },
+  };
+  releaseRevert(nativeReply);
+  expect(await first).toEqual(nativeReply);
+  expect(channel.interactions("native-thread")).toEqual([]);
+  expect(changed).toHaveBeenCalledWith("native-thread", "codexhost/thread/questions/updated");
+  expect(changed).toHaveBeenCalledWith("native-thread", "thread/reverted");
+});
+
+it("preserves skipped async questions across thread/reverted and releases claim on -32078 busy rejection", async () => {
+  const { channel, request } = snapshotChannel();
+  await channel.request("codexhost/thread/inspect", { threadId: "native-thread" });
+
+  const questionItem = {
+    type: "agentMessage",
+    id: "msg-skip-keep",
+    delivery: "async",
+    questions: [{ title: "Keep skipped?" }],
+  };
+  channel.observeMessage({
+    method: "item/completed",
+    params: { threadId: "native-thread", turnId: "turn-1", item: questionItem },
+  });
+  const skippedInteraction = channel.interactions("native-thread")[0];
+  if (!skippedInteraction || skippedInteraction.interaction.type !== "question")
+    throw new Error("Missing skipped interaction");
+  const skippedQuestionId = skippedInteraction.interaction.questions[0]?.id;
+  if (!skippedQuestionId) throw new Error("Missing skipped question ID");
+
+  expect(
+    await channel.respond(skippedInteraction.requestId, "native-thread", {
+      answers: { [skippedQuestionId]: { answers: [] } },
+    }),
+  ).toBe(true);
+  expect(channel.interactions("native-thread")).toEqual([]);
+
+  const answerableItem = {
+    type: "agentMessage",
+    id: "msg-busy-claim",
+    delivery: "async",
+    questions: [{ title: "Retry after revert?" }],
+  };
+  channel.observeMessage({
+    method: "item/completed",
+    params: { threadId: "native-thread", turnId: "turn-1", item: answerableItem },
+  });
+  const busyInteraction = channel.interactions("native-thread")[0];
+  if (!busyInteraction || busyInteraction.interaction.type !== "question")
+    throw new Error("Missing answerable interaction");
+  const busyQuestionId = busyInteraction.interaction.questions[0]?.id;
+  if (!busyQuestionId) throw new Error("Missing answerable question ID");
+
+  const revertedTurnItem = {
+    type: "agentMessage",
+    id: "msg-reverted-turn",
+    delivery: "async",
+    questions: [{ title: "Drop on revert?" }],
+  };
+  channel.observeMessage({
+    method: "item/completed",
+    params: { threadId: "native-thread", turnId: "turn-2", item: revertedTurnItem },
+  });
+  expect(channel.interactions("native-thread")).toHaveLength(2);
+
+  let releaseRevert!: (reply: NativeClientReply) => void;
+  request.mockResolvedValueOnce({ result: { thread: { ...thread, status: { type: "idle" } } } });
+  request.mockResolvedValueOnce({ result: { data: [], nextCursor: null } });
+  request.mockResolvedValueOnce({
+    result: { data: [{ id: "turn-2", status: "completed", items: [] }], nextCursor: null },
+  });
+  request.mockImplementationOnce(
+    () =>
+      new Promise<NativeClientReply>((resolve) => {
+        releaseRevert = resolve;
+      }),
+  );
+
+  const pendingRevert = channel.request("thread/revert", {
+    threadId: "native-thread",
+    beforeTurnId: "turn-2",
+  });
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith("thread/revert", {
+      threadId: "native-thread",
+      beforeTurnId: "turn-2",
+    }),
+  );
+
+  // Native thread/reverted notifications carry only threadId and arrive before RPC reply.
+  channel.observeMessage({ method: "thread/reverted", params: { threadId: "native-thread" } });
+
+  request.mockResolvedValueOnce({
+    result: {
+      data: [{ id: "turn-1", status: "completed", items: [questionItem, answerableItem] }],
+      nextCursor: null,
+    },
+  });
+  await expect(
+    channel.respond(busyInteraction.requestId, "native-thread", {
+      answers: { [busyQuestionId]: { answers: ["yes"] } },
+    }),
+  ).rejects.toThrow("Wait for Codex revert to finish before sending");
+
+  releaseRevert({
+    result: {
+      thread: { id: "native-thread", turns: [] },
+      turnsBackwardsCursor: null,
+      itemsBackwardsCursor: null,
+    },
+  });
+  await pendingRevert;
+
+  // Before any snapshot refresh, turn-2's question is cleared while turn-1's pending question remains visible.
+  expect(channel.interactions("native-thread").map((item) => item.requestId)).toEqual([
+    busyInteraction.requestId,
+  ]);
+
+  // Turn 1 remains skipped even when snapshot re-observes its async question items.
+  request.mockResolvedValueOnce({ result: { thread } });
+  request.mockResolvedValueOnce({
+    result: {
+      data: [{ id: "turn-1", status: "completed", items: [questionItem, answerableItem] }],
+      nextCursor: null,
+    },
+  });
+  await channel.snapshot("native-thread", {});
+  const remaining = channel.interactions("native-thread");
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0]?.requestId).toBe(busyInteraction.requestId);
+
+  request.mockResolvedValueOnce({
+    result: {
+      data: [{ id: "turn-1", status: "completed", items: [questionItem, answerableItem] }],
+      nextCursor: null,
+    },
+  });
+  request.mockResolvedValueOnce({ result: { turn: { id: "turn-3" } } });
+  await expect(
+    channel.respond(busyInteraction.requestId, "native-thread", {
+      answers: { [busyQuestionId]: { answers: ["yes"] } },
+    }),
+  ).resolves.toBe(true);
+});
+
+function asyncQuestion(id: string) {
+  return { id, type: "agentMessage", delivery: "async", questions: [{ title: id }] };
+}
+
+function revertChannel() {
+  const { channel, request } = snapshotChannel();
+  const revertLatest = (beforeTurnId: string) => {
+    request
+      .mockResolvedValueOnce({ result: { thread } })
+      .mockResolvedValueOnce({ result: { data: [] } })
+      .mockResolvedValueOnce({ result: { data: [{ id: beforeTurnId, status: "completed" }] } })
+      .mockResolvedValueOnce({
+        result: { thread, turnsBackwardsCursor: null, itemsBackwardsCursor: null },
+      });
+    return channel.request("thread/revert", { threadId: "native-thread", beforeTurnId });
+  };
+  return { channel, request, revertLatest };
+}
+
+it("restores an answered question outside the snapshot window, not one created in the reverted Turn", async () => {
+  const { channel, request, revertLatest } = revertChannel();
+  const threadId = "native-thread";
+  const observe = (turnId: string, item: JsonObject) =>
+    channel.observeMessage({ method: "item/completed", params: { threadId, turnId, item } });
+  await channel.request("codexhost/thread/inspect", { threadId });
+  observe("turn-1", asyncQuestion("older"));
+  const original = channel.interactions(threadId);
+  expect(original).toHaveLength(1);
+  observe("turn-8", asyncQuestion("same-turn"));
+  const answers = channel
+    .interactions(threadId)
+    .flatMap(({ interaction }) =>
+      interaction.type === "question"
+        ? interaction.questions.map(({ id }) => ({ questionItemId: id, answer: "yes" }))
+        : [],
+    );
+  expect(answers).toHaveLength(2);
+  observe("turn-8", {
+    type: "userMessage",
+    content: [
+      {
+        type: "text",
+        text: `<send_user_message_question_reply>${JSON.stringify(answers)}</send_user_message_question_reply>`,
+      },
+    ],
+  });
+  expect(channel.interactions(threadId)).toEqual([]);
+
+  await expect(revertLatest("turn-8")).resolves.toHaveProperty("result");
+  expect(channel.interactions(threadId)).toEqual(original);
+  request.mockResolvedValueOnce({ result: { thread } }).mockResolvedValueOnce({
+    result: {
+      data: Array.from({ length: 5 }, (_, i) => ({
+        id: `turn-${7 - i}`,
+        status: "completed",
+        items: [],
+      })),
+    },
+  });
+  expect((await channel.snapshot(threadId, {})).interactions).toEqual(original);
+});
+
+it.each(["snapshot", "answer"])("does not replay a late %s page after revert", async (reader) => {
+  const { channel, request, revertLatest } = revertChannel();
+  const threadId = "native-thread";
+  const item = asyncQuestion("removed");
+  await channel.request("codexhost/thread/inspect", { threadId });
+  channel.observeMessage({ method: "item/completed", params: { threadId, turnId: "last", item } });
+  const card = channel.interactions(threadId)[0];
+  if (!card || card.interaction.type !== "question") throw new Error("Missing async question");
+  const id = card.interaction.questions[0]?.id;
+  if (!id) throw new Error("Missing async question ID");
+
+  const started = Promise.withResolvers<void>();
+  const page = Promise.withResolvers<NativeClientReply>();
+  if (reader === "snapshot") request.mockResolvedValueOnce({ result: { thread } });
+  request.mockImplementationOnce((method) => {
+    expect(method).toBe("thread/turns/list");
+    started.resolve();
+    return page.promise;
+  });
+  const read =
+    reader === "snapshot"
+      ? channel.snapshot(threadId, {}).then((snapshot) => expect(snapshot.interactions).toEqual([]))
+      : expect(
+          channel.respond(card.requestId, threadId, { answers: { [id]: { answers: ["yes"] } } }),
+        ).rejects.toMatchObject({ code: -32078 });
+  await started.promise;
+  await expect(revertLatest("last")).resolves.toHaveProperty("result");
+  page.resolve({ result: { data: [{ id: "last", status: "completed", items: [item] }] } });
+  await read;
+  expect(channel.interactions(threadId)).toEqual([]);
 });

@@ -1,17 +1,4 @@
 /**
- * True when the primary input is a coarse pointer (touch), i.e. the Enter key
- * most likely comes from a mobile soft keyboard. Those keyboards cannot send
- * Shift+Enter, so Enter must insert a line break rather than submit.
- */
-function isSoftKeyboardEnter(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(pointer: coarse)").matches
-  );
-}
-
-/**
  * Composer keymap over the Lexical command layer: menu arbitration
  * (arrows/escape/enter), space adjudication, the Enter submit gesture, and
  * paste routing. Registered at CRITICAL priority so it decides before
@@ -44,6 +31,7 @@ import {
   PASTE_COMMAND,
 } from "lexical";
 import { mergeRegister } from "@lexical/utils";
+import { hasCoarsePrimaryPointer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArbitrateKey, ArbitrateOutcome } from "../../contract/draft-editor.ts";
 
 /** The bar-supplied behavior behind each intercepted gesture. */
@@ -228,7 +216,7 @@ export function registerComposerKeymap(
         // must insert a line break instead of submitting; the send button
         // stays the submit gesture. Falls through to Lexical's line break,
         // the same path Shift+Enter takes. Hardware modifiers keep submitting.
-        if (isSoftKeyboardEnter() && event?.ctrlKey !== true && event?.metaKey !== true)
+        if (hasCoarsePrimaryPointer() && event?.ctrlKey !== true && event?.metaKey !== true)
           return false;
         event?.preventDefault();
         if (event?.repeat === true) return true; // held-down Enter must not machine-gun sends

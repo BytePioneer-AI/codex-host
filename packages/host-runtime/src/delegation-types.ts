@@ -141,7 +141,8 @@ export interface DelegationStartInput {
   hostId?: string;
   /** SSH execution Host assigned by the Registry for a local Delegation. */
   sourceHostId?: string;
-  harnessId: RoutedHarnessId;
+  harnessId?: RoutedHarnessId;
+  roleSlug?: string;
   task: string;
   /** Short display name; the full task remains the initial message. */
   taskName?: string;
@@ -420,6 +421,7 @@ export interface DelegationControlApi {
 }
 
 export interface DelegationControlRegistration extends DelegationControlApi {
+  roleHarness?(slug: string): Promise<RoutedHarnessId | undefined>;
   executionHostId?(threadId: string): string | undefined;
   nativeExecutionHostId?(threadId: string): string | undefined;
   delegationParent?(threadId: string): Promise<string | undefined>;
@@ -434,6 +436,7 @@ export interface DelegationControlRegistration extends DelegationControlApi {
 export type DelegationControlErrorCode =
   | "INVALID_ARGUMENT"
   | "HARNESS_NOT_FOUND"
+  | "ROLE_NOT_FOUND"
   | "THREAD_NOT_FOUND"
   | "THREAD_BUSY"
   | "PARENT_THREAD_AMBIGUOUS"

@@ -25,6 +25,7 @@ import {
   THREAD_QUESTION_RESPOND_METHOD,
   harnessCommandsInspectParamsSchema,
   type HarnessId,
+  type AgentRole,
 } from "@codexhost/shared-contracts";
 
 import {
@@ -98,7 +99,11 @@ export interface DesktopThreadRoutingHost {
     resolution: ExternalThreadLocation | ExternalThreadResolution | ExternalThreadColdRead,
   ): Promise<boolean>;
   forwardOfficialRequest(request: JsonRpcRequest, frame: Buffer<ArrayBufferLike>): Promise<void>;
-  startExternalThread(request: JsonRpcRequest, harnessId: ExternalHarnessId): Promise<void>;
+  startExternalThread(
+    request: JsonRpcRequest,
+    harnessId: ExternalHarnessId,
+    role?: AgentRole,
+  ): Promise<void>;
   forkExternalThreadFromRenderer(request: JsonRpcRequest): Promise<void>;
   handoffThread(request: JsonRpcRequest): Promise<void>;
   inspectThread(request: JsonRpcRequest): Promise<void>;
@@ -219,6 +224,7 @@ export class DesktopThreadRouting {
     request: JsonRpcRequest,
     frame: Buffer<ArrayBufferLike>,
     origin: HostRequestOrigin,
+    role?: AgentRole,
   ): Promise<boolean> {
     if (request.method === THREAD_ARCHIVE_CONFIRM_METHOD) {
       this.#host.dispatchReply(request, () => this.#host.confirmThreadArchived(request));
@@ -463,7 +469,7 @@ export class DesktopThreadRouting {
       );
     }
     if (createRoute && createRoute.selectedHarness !== "codex") {
-      await this.#host.startExternalThread(request, createRoute.selectedHarness);
+      await this.#host.startExternalThread(request, createRoute.selectedHarness, role);
       return true;
     }
     if (request.method === "thread/fork") {

@@ -1,28 +1,84 @@
 #![deny(unsafe_code)]
 
-//! One-shot Windows primary-display capture helper spawned on demand by `codexhost desktop-screenshot`.
+//! One-shot Windows desktop display enumeration and capture helper spawned on demand by `codexhost desktop-screenshot`.
 
 use std::env;
 use std::io::Write;
 use std::process::ExitCode;
 
-use codexhost_platform::DesktopScreenshotError;
+use codexhost_platform::{
+    DesktopScreenshotCommand, DesktopScreenshotError, parse_desktop_screenshot_args,
+};
 
 #[cfg(target_os = "windows")]
-fn capture_primary_desktop() -> Result<Vec<u8>, DesktopScreenshotError> {
+fn list_desktop_displays() -> Result<Vec<u8>, DesktopScreenshotError> {
     use codexhost_platform::{
-        LimitedDesktopImage, check_desktop_screenshot_dimensions, select_primary_desktop_index,
+        DesktopDisplay, normalize_display_name, serialize_desktop_displays, sort_desktop_displays,
+    };
+
+    windows::check_session()?;
+
+    let monitors = xcap::Monitor::all().map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
+    if monitors.is_empty() {
+        return Err(DesktopScreenshotError::DisplayUnavailable);
+    }
+    let mut displays = Vec::with_capacity(monitors.len());
+    for (index, monitor) in monitors.iter().enumerate() {
+        let id = monitor
+            .id()
+            .map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
+        let width = monitor
+            .width()
+            .map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
+        let height = monitor
+            .height()
+            .map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
+        let is_primary = monitor
+            .is_primary()
+            .map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
+        let raw_name = monitor
+            .friendly_name()
+            .or_else(|_| monitor.name())
+            .unwrap_or_default();
+        displays.push(DesktopDisplay {
+            id: id.to_string(),
+            name: normalize_display_name(&raw_name, index),
+            width,
+            height,
+            is_primary,
+        });
+    }
+    sort_desktop_displays(&mut displays);
+    serialize_desktop_displays(&displays)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn list_desktop_displays() -> Result<Vec<u8>, DesktopScreenshotError> {
+    Err(DesktopScreenshotError::Unsupported)
+}
+
+#[cfg(target_os = "windows")]
+fn capture_desktop(display_id: Option<u32>) -> Result<Vec<u8>, DesktopScreenshotError> {
+    use codexhost_platform::{
+        LimitedDesktopImage, check_desktop_screenshot_dimensions, select_desktop_index,
     };
     use xcap::image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 
     windows::check_session()?;
 
     let monitors = xcap::Monitor::all().map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
-    let index = select_primary_desktop_index(monitors.iter().map(|monitor| {
-        monitor
-            .is_primary()
-            .map_err(|_| DesktopScreenshotError::DisplayUnavailable)
-    }))?;
+    let index = select_desktop_index(
+        monitors.iter().map(|monitor| {
+            let id = monitor
+                .id()
+                .map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
+            let is_primary = monitor
+                .is_primary()
+                .map_err(|_| DesktopScreenshotError::DisplayUnavailable)?;
+            Ok((id, is_primary))
+        }),
+        display_id,
+    )?;
     let monitor = &monitors[index];
     check_desktop_screenshot_dimensions(
         monitor
@@ -49,7 +105,7 @@ fn capture_primary_desktop() -> Result<Vec<u8>, DesktopScreenshotError> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn capture_primary_desktop() -> Result<Vec<u8>, DesktopScreenshotError> {
+fn capture_desktop(_display_id: Option<u32>) -> Result<Vec<u8>, DesktopScreenshotError> {
     Err(DesktopScreenshotError::Unsupported)
 }
 
@@ -103,10 +159,14 @@ mod windows {
 }
 
 fn run(arguments: &[String]) -> Result<Vec<u8>, String> {
-    if !arguments.is_empty() {
-        return Err("desktop-screenshot accepts no arguments".into());
+    match parse_desktop_screenshot_args(arguments)? {
+        DesktopScreenshotCommand::ListDisplays => {
+            list_desktop_displays().map_err(|error| error.to_string())
+        }
+        DesktopScreenshotCommand::Capture { display_id } => {
+            capture_desktop(display_id).map_err(|error| error.to_string())
+        }
     }
-    capture_primary_desktop().map_err(|error| error.to_string())
 }
 
 fn main() -> ExitCode {
@@ -131,15 +191,29 @@ mod tests {
     use super::run;
 
     #[test]
-    fn rejects_unexpected_arguments() {
-        let error = run(&["--output".into(), "untrusted.png".into()])
-            .expect_err("arguments must be rejected");
-        assert!(error.contains("desktop-screenshot accepts no arguments"));
+    fn rejects_unexpected_or_invalid_arguments() {
+        for arguments in [
+            vec!["--output".into(), "untrusted.png".into()],
+            vec!["--display".into(), "not-a-number".into()],
+            vec!["--display".into()],
+            vec!["--list-displays".into(), "--display".into(), "1".into()],
+        ] {
+            let error = run(&arguments).expect_err("invalid arguments must be rejected");
+            assert!(error.contains("desktop-screenshot"), "{error}");
+        }
     }
 
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn reports_unsupported_off_windows() {
         assert_eq!(run(&[]), Err("desktop-screenshot/unsupported".into()));
+        assert_eq!(
+            run(&["--list-displays".into()]),
+            Err("desktop-screenshot/unsupported".into())
+        );
+        assert_eq!(
+            run(&["--display".into(), "1".into()]),
+            Err("desktop-screenshot/unsupported".into())
+        );
     }
 }

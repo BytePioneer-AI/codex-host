@@ -106,7 +106,7 @@ export class NativeAsyncQuestions {
     const dismissedBefore = this.#dismissed.get(params.threadId)?.size ?? 0;
     if (method === "thread/closed" || method === "thread/reverted") {
       this.#settled.delete(params.threadId);
-      this.#dismissed.delete(params.threadId);
+      if (method === "thread/closed") this.#dismissed.delete(params.threadId);
       for (const [key, pending] of this.#pending)
         if (pending.threadId === params.threadId) this.#pending.delete(key);
     } else if ((method === "item/started" || method === "item/completed") && object(params.item)) {
@@ -240,9 +240,11 @@ export class NativeAsyncQuestions {
       clientUserMessageId: randomUUID(),
     });
     if ("error" in sent) {
-      // Native validation refusals did not accept input; a refreshed card can be answered again.
-      // Transport and generation failures retain the claim because delivery is uncertain.
-      if (sent.error.code === -32600 || sent.error.code === -32602) this.#unconfirmed.delete(key);
+      // Native validation and local pre-dispatch refusals (-32078) did not accept input;
+      // a refreshed card can be answered again. Transport/generation errors retain the claim.
+      if (sent.error.code === -32600 || sent.error.code === -32602 || sent.error.code === -32078) {
+        this.#unconfirmed.delete(key);
+      }
       throw new ClientChannelRequestError(sent.error.code, sent.error.message);
     }
     if (

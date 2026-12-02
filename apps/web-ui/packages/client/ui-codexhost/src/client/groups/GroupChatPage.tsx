@@ -160,7 +160,7 @@ export function GroupChatPage({
             <div key={item.member.memberId} className={css.needsYouItem}>
               <div className={css.needsYouInfo}>
                 <IconWarningOutlineRegular size={14} style={{ flex: "none" }} />
-                <MemberAvatar member={item.member} size={20} framed />
+                <MemberAvatar member={item.member} size={18} />
                 <span className={css.needsYouMemberName}>{item.member.displayName}</span>
                 <span className={css.needsYouHarness}>
                   · {harnessLabelOf(item.member.harnessId)}

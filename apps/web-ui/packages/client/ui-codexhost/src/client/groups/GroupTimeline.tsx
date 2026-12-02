@@ -156,8 +156,7 @@ export function GroupTimeline({
                       harnessId,
                     }
                   }
-                  size={32}
-                  framed
+                  size={28}
                 />
               </div>
               <div className={css.agentCard}>
@@ -167,7 +166,7 @@ export function GroupTimeline({
                     <RoleHarnessIcon harnessId={harnessId} size={11} />
                     <span>{harnessLabelOf(harnessId)}</span>
                   </span>
-                  {clock && <span className={css.msgTime}>{clock}</span>}
+                  {clock && <span className={css.msgTime}>· {clock}</span>}
                 </div>
                 {renderReplyQuote(msg.replyToSeq)}
                 <div className={css.agentBody}>

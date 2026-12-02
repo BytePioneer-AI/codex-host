@@ -1,94 +1,45 @@
-/* Scheme B Soft-Border Floating Frosted Return-to-Group Capsule Banner. */
+/* Restrained native Return-to-Group bar at the top of a member's single Thread. */
 
 .banner {
-  --dsh-group-avatar-ring: rgb(252 253 255);
+  --dsh-group-avatar-ring: var(--dsw-alias-bg-base);
   position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 16px;
-  border-bottom: 1px solid rgb(15 23 42 / 6%);
-  background: linear-gradient(
-    90deg,
-    rgb(138 178 232 / 10%) 0%,
-    rgb(252 253 255 / 86%) 38%,
-    rgb(214 156 196 / 8%) 100%
-  );
-  backdrop-filter: blur(18px) saturate(145%);
-  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  padding: 6px 16px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
   flex: none;
-}
-
-:global(body[data-ds-dark-theme]) .banner {
-  --dsh-group-avatar-ring: rgb(22 25 36);
-  border-bottom-color: rgb(255 255 255 / 8%);
-  background: linear-gradient(
-    90deg,
-    rgb(110 156 255 / 12%) 0%,
-    rgb(20 23 33 / 88%) 42%,
-    rgb(192 118 255 / 8%) 100%
-  );
 }
 
 .pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
-  height: 30px;
-  padding: 0 13px 0 8px;
+  height: 28px;
+  padding: 0 11px 0 6px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, #7d95b5 18%, rgb(15 23 42 / 6%));
-  background: linear-gradient(180deg, rgb(255 255 255 / 90%) 0%, rgb(246 249 254 / 86%) 100%);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  box-shadow:
-    0 6px 18px -8px rgb(35 58 96 / 16%),
-    0 1px 3px rgb(15 23 42 / 4%),
-    inset 0 1px 0 rgb(255 255 255 / 95%);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-primary);
   font-size: 12.5px;
-  font-weight: 580;
-  letter-spacing: -0.01em;
+  font-weight: 500;
   cursor: pointer;
   transition:
-    background 150ms ease,
-    border-color 150ms ease,
-    box-shadow 180ms ease,
-    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-:global(body[data-ds-dark-theme]) .pill {
-  border-color: color-mix(in srgb, #8ea8cc 24%, rgb(255 255 255 / 10%));
-  background: linear-gradient(180deg, rgb(32 37 52 / 84%) 0%, rgb(22 25 36 / 88%) 100%);
-  box-shadow:
-    0 8px 22px -8px rgb(0 0 0 / 54%),
-    inset 0 1px 0 rgb(255 255 255 / 14%);
-  color: rgb(238 242 250);
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
 .pill:hover {
-  transform: translateY(-1px);
-  border-color: color-mix(in srgb, #7d95b5 34%, rgb(15 23 42 / 8%));
-  background: linear-gradient(180deg, rgb(255 255 255 / 98%) 0%, rgb(242 246 254 / 94%) 100%);
-  box-shadow:
-    0 10px 24px -10px rgb(35 58 96 / 22%),
-    inset 0 1px 0 #ffffff;
-}
-
-:global(body[data-ds-dark-theme]) .pill:hover {
-  border-color: color-mix(in srgb, #9cb8e2 42%, rgb(255 255 255 / 16%));
-  background: linear-gradient(180deg, rgb(40 46 64 / 92%) 0%, rgb(28 32 46 / 94%) 100%);
-  box-shadow:
-    0 10px 26px -10px rgb(0 0 0 / 64%),
-    0 0 16px -6px rgb(126 176 255 / 32%),
-    inset 0 1px 0 rgb(255 255 255 / 20%);
+  border-color: var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .pill:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 2px;
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
 }
 
 .label {
@@ -103,43 +54,29 @@
   width: 26px;
   height: 26px;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: 9px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   flex: none;
   transition:
-    background-color 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease;
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .dismiss:hover {
-  border-color: rgb(15 23 42 / 7%);
-  background: rgb(255 255 255 / 76%);
+  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
 
-:global(body[data-ds-dark-theme]) .dismiss:hover {
-  border-color: rgb(255 255 255 / 10%);
-  background: rgb(255 255 255 / 8%);
-  color: #ffffff;
-}
-
 .dismiss:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 1px;
 }
 
 @media (max-width: 720px) {
   .banner {
-    padding: 7px 12px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pill {
-    transition: none;
+    padding: 6px 12px;
   }
 }

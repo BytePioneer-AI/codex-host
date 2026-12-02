@@ -291,7 +291,7 @@ export function GroupComposer({
                 >
                   {item.kind === "member" ? (
                     <>
-                      <MemberAvatar member={item.member} size={20} framed />
+                      <MemberAvatar member={item.member} size={18} />
                       <span className={css.mentionName}>{item.member.displayName}</span>
                     </>
                   ) : (
@@ -308,26 +308,21 @@ export function GroupComposer({
           </div>
         )}
 
-        {/* Member Avatar Quick-Pick Bar (name-first) + Unmentioned Policy Dropdown */}
-        <div className={css.quickBar}>
-          <div className={css.quickChips}>
-            {activeMembers.map((member) => {
-              const accent = resolveMemberAccent(member);
-              return (
+        {/* Restrained quick-pick @member strip above native composer card */}
+        {activeMembers.length > 0 && (
+          <div className={css.quickBar}>
+            <div className={css.quickChips}>
+              {activeMembers.map((member) => (
                 <button
                   key={member.memberId}
                   type="button"
-                  style={{ ["--member-accent" as string]: accent } as CSSProperties}
                   className={css.quickChip}
                   onClick={() => insertToken(`@${member.displayName}`)}
                 >
-                  <MemberAvatar member={member} size={18} framed />
-                  <span className={css.quickChipDot} aria-hidden="true" />
+                  <MemberAvatar member={member} size={16} />
                   <span>{member.displayName}</span>
                 </button>
-              );
-            })}
-            {activeMembers.length > 0 && (
+              ))}
               <button
                 type="button"
                 className={clsx(css.quickChip, css.quickChipAll)}
@@ -335,66 +330,30 @@ export function GroupComposer({
               >
                 {allToken}
               </button>
-            )}
-          </div>
-
-          <Menu
-            open={policyMenuOpen}
-            onClose={() => setPolicyMenuOpen(false)}
-            align="end"
-            dense
-            portal
-            anchor={
-              <button
-                type="button"
-                className={css.policyTrigger}
-                aria-expanded={policyMenuOpen}
-                onClick={() => setPolicyMenuOpen((v) => !v)}
-              >
-                <span>{t("composer.unmentionedPrefix")}</span>
-                <span className={css.policyTriggerValue}>
-                  {t(`settings.unmentioned.${room.unmentionedPolicy}`)}
-                </span>
-                <IconChevronDownOutlineRegular size={11} />
-              </button>
-            }
-          >
-            {(["none", "last_speaker", "all"] as const).map((policy) => (
-              <MenuItemButton
-                key={policy}
-                onClick={() => {
-                  setPolicyMenuOpen(false);
-                  if (policy !== room.unmentionedPolicy) {
-                    void onChangePolicy(policy).catch(() => undefined);
-                  }
-                }}
-              >
-                {t(`settings.unmentioned.${policy}`)}
-              </MenuItemButton>
-            ))}
-          </Menu>
-        </div>
-
-        {replyTarget !== null && (
-          <div className={css.replyBar}>
-            <span className={css.replyBarText}>
-              {t("timeline.replyingTo", {
-                seq: String(replyTarget.seq),
-                sender: replyTargetSender,
-              })}
-            </span>
-            <button
-              type="button"
-              className={css.replyCancelBtn}
-              aria-label={t("composer.replyCancel")}
-              onClick={onClearReply}
-            >
-              <IconCloseOutlineRegular size={12} />
-            </button>
+            </div>
           </div>
         )}
 
         <div className={css.composerBox}>
+          {replyTarget !== null && (
+            <div className={css.replyBar}>
+              <span className={css.replyBarText}>
+                {t("timeline.replyingTo", {
+                  seq: String(replyTarget.seq),
+                  sender: replyTargetSender,
+                })}
+              </span>
+              <button
+                type="button"
+                className={css.replyCancelBtn}
+                aria-label={t("composer.replyCancel")}
+                onClick={onClearReply}
+              >
+                <IconCloseOutlineRegular size={12} />
+              </button>
+            </div>
+          )}
+
           <textarea
             ref={textareaRef}
             rows={1}
@@ -418,23 +377,63 @@ export function GroupComposer({
             }}
             onKeyDown={handleKeyDown}
           />
-          <button
-            type="button"
-            className={css.sendBtn}
-            disabled={sending || text.trim().length === 0}
-            onClick={() => void handleSend()}
-          >
-            {sending ? (
-              t("composer.sending")
-            ) : (
-              <>
-                <span>{t("composer.send")}</span>
-                <span className={css.sendArrow} aria-hidden="true">
-                  →
-                </span>
-              </>
-            )}
-          </button>
+
+          <div className={css.composerToolbar}>
+            <Menu
+              open={policyMenuOpen}
+              onClose={() => setPolicyMenuOpen(false)}
+              align="start"
+              dense
+              portal
+              anchor={
+                <button
+                  type="button"
+                  className={css.policyTrigger}
+                  aria-expanded={policyMenuOpen}
+                  onClick={() => setPolicyMenuOpen((v) => !v)}
+                >
+                  <span>{t("composer.unmentionedPrefix")}</span>
+                  <span className={css.policyTriggerValue}>
+                    {t(`settings.unmentioned.${room.unmentionedPolicy}`)}
+                  </span>
+                  <IconChevronDownOutlineRegular size={11} />
+                </button>
+              }
+            >
+              {(["none", "last_speaker", "all"] as const).map((policy) => (
+                <MenuItemButton
+                  key={policy}
+                  onClick={() => {
+                    setPolicyMenuOpen(false);
+                    if (policy !== room.unmentionedPolicy) {
+                      void onChangePolicy(policy).catch(() => undefined);
+                    }
+                  }}
+                >
+                  {t(`settings.unmentioned.${policy}`)}
+                </MenuItemButton>
+              ))}
+            </Menu>
+
+            <button
+              type="button"
+              className={css.sendBtn}
+              aria-label={sending ? t("composer.sending") : t("composer.send")}
+              title={sending ? t("composer.sending") : t("composer.send")}
+              disabled={sending || text.trim().length === 0}
+              onClick={() => void handleSend()}
+            >
+              <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M8 13V3.5M8 3.5L4 7.5M8 3.5L12 7.5"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+          </div>
         </div>
 
         {error !== null && (

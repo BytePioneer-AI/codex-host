@@ -368,7 +368,7 @@ export function GroupChatHeader({
                   className={css.memberPillJump}
                   onClick={() => groupStore.jumpToMemberThread(room.roomId, member.threadId)}
                 >
-                  <MemberAvatar member={member} size={19} framed />
+                  <MemberAvatar member={member} size={18} />
                   <span className={css.memberPillName}>{member.displayName}</span>
                   <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
                 </button>

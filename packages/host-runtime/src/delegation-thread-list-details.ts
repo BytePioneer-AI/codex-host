@@ -29,7 +29,7 @@ function isoTimestamp(ms: number): string | undefined {
 
 /** `--cwd-prefix`: the directory itself or any workspace below it. */
 export function withinCwdPrefix(cwd: string | undefined, prefix: string): boolean {
-  if (!cwd || !path.isAbsolute(cwd) || !prefix || !path.isAbsolute(prefix)) return false;
+  if (!cwd || !path.isAbsolute(cwd)) return false;
   return withinFolder(prefix, cwd);
 }
 
@@ -68,11 +68,11 @@ export function externalTurnDetails(
     ...(record.failedTurns ?? []).map(({ hostTurnId }) => hostTurnId),
   ]);
   if (active) turnIds.add(active.turnId);
-  const turnStartedAt =
-    active?.startedAtMs !== undefined ? isoTimestamp(active.startedAtMs) : undefined;
   return {
     turnCount: turnIds.size,
-    ...(turnStartedAt !== undefined ? { turnStartedAt } : {}),
+    ...(active?.startedAtMs !== undefined
+      ? { turnStartedAt: new Date(active.startedAtMs).toISOString() }
+      : {}),
   };
 }
 

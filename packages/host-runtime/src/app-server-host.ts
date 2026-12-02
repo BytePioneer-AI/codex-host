@@ -4606,7 +4606,7 @@ export class AppServerHost {
           ? owners.get(threadId)
           : (owners.get(threadId) ?? record?.harnessId ?? "codex");
         // Never mislabel a shared External Thread as native Codex when ownership is unconfirmed.
-        if (inPrefix && !harnessId) return [];
+        if (!harnessId) return [];
         const status =
           isRecord(entry.status) && entry.status.type === "active" ? "running" : "completed";
         const parentThreadId =
@@ -4616,14 +4616,14 @@ export class AppServerHost {
         // The Registry filters out rows outside cwdPrefix after merging sources; skip detail
         // reads here so out-of-prefix running Threads never read Turn history.
         const detailsPromise = inPrefix
-          ? this.#threadListDetails(entry, harnessId!, record, status, isOfficial)
+          ? this.#threadListDetails(entry, harnessId, record, status, isOfficial)
           : Promise.resolve<ThreadListDetails>({});
         return [
           detailsPromise.then((details) =>
             rememberNativeListSeconds(
               {
                 threadId,
-                harnessId: harnessId ?? "codex",
+                harnessId,
                 deepLink: `codex://threads/${threadId}`,
                 status,
                 ...(cwd !== undefined ? { cwd } : {}),

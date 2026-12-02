@@ -71,7 +71,7 @@ const MAX_PEER_START_CACHE = 500;
 
 function encodeCwdPrefixCursor(cwdPrefix: string, cursor: string): string {
   return `${CWD_PREFIX_CURSOR_PREFIX}${Buffer.from(
-    JSON.stringify({ v: 1, cwdPrefix, cursor }),
+    JSON.stringify({ cwdPrefix, cursor }),
     "utf8",
   ).toString("base64url")}`;
 }
@@ -87,21 +87,19 @@ function decodeCwdPrefixCursor(cursor: string, expectedCwdPrefix: string): strin
       "List cursor does not match the current query",
     );
   }
-  const encoded = cursor.slice(CWD_PREFIX_CURSOR_PREFIX.length);
   let value: unknown;
   try {
-    const decoded = Buffer.from(encoded, "base64url").toString("utf8");
-    if (Buffer.from(decoded, "utf8").toString("base64url") !== encoded) throw new Error();
-    value = JSON.parse(decoded);
+    value = JSON.parse(
+      Buffer.from(cursor.slice(CWD_PREFIX_CURSOR_PREFIX.length), "base64url").toString("utf8"),
+    );
   } catch {
     throw new DelegationControlError("INVALID_ARGUMENT", "List cursor is invalid");
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new DelegationControlError("INVALID_ARGUMENT", "List cursor is invalid");
   }
-  const parsed = value as { v?: unknown; cwdPrefix?: unknown; cursor?: unknown };
+  const parsed = value as { cwdPrefix?: unknown; cursor?: unknown };
   if (
-    parsed.v !== 1 ||
     typeof parsed.cwdPrefix !== "string" ||
     typeof parsed.cursor !== "string" ||
     parsed.cursor.length === 0

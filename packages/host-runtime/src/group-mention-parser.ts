@@ -56,34 +56,89 @@ function maskCode(content: string): string {
     .join("\n\n");
 }
 
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function isAsciiWordChar(char: string | undefined): boolean {
+  return char !== undefined && /[A-Za-z0-9_/-]/u.test(char);
+}
+
 export function parseGroupMentions(input: {
   content: string;
   senderType: "user" | "agent";
   members: readonly GroupMember[];
   senderMemberId?: string | undefined;
 }): { memberIds: string[]; mentionAll: boolean; addressed: boolean } {
-  const handles = new Set<string>();
+  const prose = maskCode(input.content);
   let mentionAll = false;
-  for (const [, handle] of maskCode(input.content).matchAll(
-    /(?<![\p{L}\p{N}\p{M}_+./@-])@(所有人|[a-z0-9][a-z0-9_-]{0,47})(?![\p{L}\p{N}\p{M}_/@-]|\.[\p{L}\p{N}])/giu,
-  )) {
-    if (!handle) continue;
-    const normalized = handle.toLowerCase();
-    if (normalized === "all" || normalized === "所有人") {
-      if (input.senderType === "user") mentionAll = true;
-    } else handles.add(normalized);
+  if (input.senderType === "user") {
+    for (const _ of prose.matchAll(
+      /(?<![A-Za-z0-9_+./@-])@(?:all|所有人)(?![A-Za-z0-9_/@-]|\.[A-Za-z0-9])/giu,
+    )) {
+      mentionAll = true;
+      break;
+    }
   }
+
+  const nonRemoved = input.members.filter((member) => member.status !== "removed");
+  const addressedIds = new Set<string>();
+
+  // Match members by @displayName (Unicode/Chinese/spaces) and @handle (compat), longest token first.
+  const candidates: Array<{ token: string; memberId: string }> = [];
+  for (const member of nonRemoved) {
+    const trimmedName = member.displayName.trim();
+    if (trimmedName.length > 0 && trimmedName.toLowerCase() !== "all" && trimmedName !== "所有人") {
+      candidates.push({ token: trimmedName, memberId: member.memberId });
+    }
+    if (member.handle !== trimmedName.toLowerCase()) {
+      candidates.push({ token: member.handle, memberId: member.memberId });
+    }
+  }
+  candidates.sort((a, b) => b.token.length - a.token.length);
+
+  if (candidates.length > 0) {
+    const pattern = new RegExp(
+      `(?<![A-Za-z0-9_+./@-])@(${candidates.map((c) => escapeRegex(c.token)).join("|")})`,
+      "giu",
+    );
+    const byLowerToken = new Map<string, string[]>();
+    for (const candidate of candidates) {
+      const key = candidate.token.toLowerCase();
+      const list = byLowerToken.get(key) ?? [];
+      if (!list.includes(candidate.memberId)) list.push(candidate.memberId);
+      byLowerToken.set(key, list);
+    }
+    for (const match of prose.matchAll(pattern)) {
+      const matched = match[1];
+      if (!matched) continue;
+      const endIndex = (match.index ?? 0) + match[0].length;
+      const lastChar = matched.at(-1);
+      const nextChar = prose[endIndex];
+      const nextNextChar = prose[endIndex + 1];
+      // Prevent partial ASCII identifier or domain/email suffix matches like @lead2 or @lead.com.
+      if (
+        isAsciiWordChar(lastChar) &&
+        (isAsciiWordChar(nextChar) ||
+          (nextChar === "." && /[\p{L}\p{N}]/u.test(nextNextChar ?? "")))
+      ) {
+        continue;
+      }
+      for (const id of byLowerToken.get(matched.toLowerCase()) ?? []) {
+        addressedIds.add(id);
+      }
+    }
+  }
+
   return {
     mentionAll,
-    addressed:
-      mentionAll ||
-      input.members.some((member) => member.status !== "removed" && handles.has(member.handle)),
-    memberIds: input.members
+    addressed: mentionAll || addressedIds.size > 0,
+    memberIds: nonRemoved
       .filter(
         (member) =>
           member.status === "active" &&
           member.memberId !== input.senderMemberId &&
-          (mentionAll || handles.has(member.handle)),
+          (mentionAll || addressedIds.has(member.memberId)),
       )
       .map(({ memberId }) => memberId),
   };

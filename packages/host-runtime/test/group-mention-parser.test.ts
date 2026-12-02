@@ -54,3 +54,15 @@ it("broadcasts only for humans and excludes self, muted, and removed members", (
     mentionAll: false,
   });
 });
+
+it("matches Unicode/Chinese @displayName and spaced names (longest-first) while still ignoring code", () => {
+  const lead = groupMember("role-b7a01358", { displayName: "指挥者" });
+  const ag1 = groupMember("antigravity", { displayName: "Antigravity" });
+  const ag2 = groupMember("antigravity-2", { displayName: "Antigravity 2" });
+  const content = "请`@指挥者`留在代码里，正文里让@指挥者帮我看下，再叫 @Antigravity 2 一起核对。";
+  expect(parseGroupMentions({ content, senderType: "user", members: [lead, ag1, ag2] })).toEqual({
+    memberIds: [lead.memberId, ag2.memberId],
+    mentionAll: false,
+    addressed: true,
+  });
+});

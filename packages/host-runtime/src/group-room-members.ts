@@ -30,6 +30,15 @@ export interface GroupMemberThreads {
 type MemberPlan = { member: GroupMember; start?: () => Promise<{ threadId: HostThreadId }> };
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 
+function uniqueDisplayName(base: string, taken: ReadonlySet<string>): string {
+  const trimmed = base.trim() || "Member";
+  if (!taken.has(trimmed.toLowerCase())) return trimmed;
+  for (let i = 2; ; i++) {
+    const candidate = `${trimmed} ${i}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+}
+
 function newHandle(base: string, taken: ReadonlySet<string>): string {
   const root = (
     base
@@ -107,12 +116,17 @@ export async function planGroupMember(
   }
   const snapshot = role ? roleSnapshot(role) : thread.roleSnapshot;
   const note = input.note ?? (role?.description.trim() ? role.description : undefined);
+  const takenNames = new Set(bound.map((m) => m.displayName.trim().toLowerCase()));
+  const displayName = uniqueDisplayName(
+    input.displayName ?? snapshot?.name ?? thread.harnessId,
+    takenNames,
+  );
   const member: GroupMember = {
     memberId,
     threadId: thread.threadId,
     harnessId: thread.harnessId,
     handle: input.handle ?? newHandle(snapshot?.slug ?? thread.harnessId, taken),
-    displayName: input.displayName ?? snapshot?.name ?? thread.harnessId,
+    displayName,
     ...(note === undefined ? {} : { note }),
     ...(snapshot ? { roleSlug: snapshot.slug, roleSnapshot: snapshot } : {}),
     status: "active",

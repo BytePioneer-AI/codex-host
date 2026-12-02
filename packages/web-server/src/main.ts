@@ -74,7 +74,10 @@ import { RequestTrust } from "./request-trust.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayRpc } from "./remote-relay/rpc.ts";
-import { DESKTOP_SCREENSHOT_PATH } from "@codexhost/shared-contracts/desktop-screenshot";
+import {
+  DESKTOP_SCREENSHOT_DISPLAYS_PATH,
+  DESKTOP_SCREENSHOT_PATH,
+} from "@codexhost/shared-contracts/desktop-screenshot";
 import { DesktopScreenshots } from "./desktop-screenshot.ts";
 import { SIDEBAR_BROWSER_PATH } from "@codexhost/shared-contracts/sidebar-browser";
 import { SidebarBrowserDirect, sidebarDirectStunUrls } from "./sidebar-browser-direct.ts";
@@ -901,6 +904,10 @@ const server = createWebServer((request, response) => {
       }
       if (pathname === DESKTOP_SCREENSHOT_PATH) {
         await desktopScreenshots.serve(request, response);
+        return;
+      }
+      if (pathname === DESKTOP_SCREENSHOT_DISPLAYS_PATH) {
+        await desktopScreenshots.serveDisplays(request, response);
         return;
       }
       if (pathname === "/api/voice/transcribe") {

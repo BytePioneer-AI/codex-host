@@ -129,7 +129,7 @@ export function HarnessSelect({
   const busy = state.pending !== null;
   const boundHarnessId = state.boundHarnessId;
   const boundHandoffEnabled = boundHarnessId !== null && handoffStatus !== "unsupported";
-  const draftMode = boundHarnessId === null;
+  const draftMode = state.isBlank && boundHarnessId === null && roleSnapshot === null;
   const draftRole: AgentRole | undefined =
     draftMode && draftRoleSlug !== null
       ? roleState.roles.find((role) => role.slug === draftRoleSlug)
@@ -490,7 +490,7 @@ export function HarnessSelect({
               fallback={<HarnessIcon id={role.harnessId} size={16} />}
             />
           </span>
-          <span className={css.harnessName}>{role.name}</span>
+          <span className={css.roleName}>{role.name}</span>
           {!isCurrent && <span className={css.roleHarness}>{harness}</span>}
         </button>
         <span className={css.actionSlot}>

@@ -178,6 +178,7 @@ export const inject = [
   "locale",
   "remote",
   "remote.directoryPicker",
+  "remote.session",
   "layout",
   "shortcuts",
   "configForms",
@@ -222,6 +223,7 @@ export function apply(ctx: Context): void {
     sessions,
     viewInstance.actions,
     notify,
+    ctx.remote.session,
   );
   const workspacePreferences = registerWorkspacePreferences(ctx);
   registerRecentNavigation(ctx, uiWorkspace, workspacePreferences);

@@ -618,33 +618,6 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.slugBadge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 0.5px solid rgb(15 23 42 / 9%);
-  background: rgb(255 255 255 / 76%);
-  font-size: 11px;
-  line-height: 15px;
-  color: var(--dsw-alias-label-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-:global(body[data-ds-dark-theme]) .slugBadge {
-  border-color: rgb(255 255 255 / 11%);
-  background: rgb(255 255 255 / 6%);
-}
-
-.slugBadge code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  color: var(--dsw-alias-label-primary);
-}
-
 /* Refined inputs & textareas with luminous focus glow */
 .input,
 .textarea {

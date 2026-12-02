@@ -38,7 +38,7 @@ import {
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
 import { RoleHarnessIcon } from "./RoleHarnessIcon.tsx";
-import { deriveRoleSlugPreview, RoleAvatarUploadError, uploadRoleAvatar } from "./api.ts";
+import { RoleAvatarUploadError, uploadRoleAvatar } from "./api.ts";
 import css from "./RoleEditorDrawer.module.css";
 
 const ACCENT_COLORS: readonly RoleAccentColor[] = roleAccentColorSchema.options;
@@ -101,10 +101,6 @@ function toEditorModelKey(model: string | undefined): string {
   }
 }
 
-function randomSlugSuffix(): string {
-  return Math.random().toString(36).slice(2, 10);
-}
-
 export function RoleEditorDrawer({
   target,
   harnesses,
@@ -135,7 +131,6 @@ export function RoleEditorDrawer({
   const [customAvatar, setCustomAvatar] = useState<RoleAvatarRef | null>(null);
   const [accentColor, setAccentColor] = useState<RoleAccentColor>("stone");
   const [instructions, setInstructions] = useState("");
-  const [fallbackSuffix, setFallbackSuffix] = useState(randomSlugSuffix);
   const [expandedInstructions, setExpandedInstructions] = useState(false);
 
   const [uploading, setUploading] = useState(false);
@@ -155,7 +150,6 @@ export function RoleEditorDrawer({
     setHarnessError(null);
     setSaving(false);
     setSaveError(null);
-    setFallbackSuffix(randomSlugSuffix());
     if (target.mode === "edit") {
       const { role } = target;
       setName(role.name);
@@ -224,7 +218,6 @@ export function RoleEditorDrawer({
   if (!open || target === null) return null;
 
   const isEdit = target.mode === "edit";
-  const displaySlug = isEdit ? target.role.slug : deriveRoleSlugPreview(name, fallbackSuffix);
   const harnessDisplayName = selectedHarness?.name ?? harnessId;
   const fallbackModelLabel =
     model.length > 0
@@ -414,7 +407,7 @@ export function RoleEditorDrawer({
                     preview
                     t={t}
                     role={{
-                      slug: displaySlug,
+                      ...(isEdit ? { slug: target.role.slug } : {}),
                       name,
                       description,
                       avatar,
@@ -546,14 +539,9 @@ export function RoleEditorDrawer({
               <section className={css.sectionCard}>
                 <h3 className={css.sectionTitle}>{t("editor.identity")}</h3>
                 <div className={css.field}>
-                  <div className={css.labelRow}>
-                    <label htmlFor={nameInputId} className={css.label}>
-                      {t("editor.name")}
-                    </label>
-                    <span className={css.slugBadge} title={t("editor.slug")}>
-                      {t("editor.slug")}: <code>@{displaySlug}</code>
-                    </span>
-                  </div>
+                  <label htmlFor={nameInputId} className={css.label}>
+                    {t("editor.name")}
+                  </label>
                   <input
                     id={nameInputId}
                     type="text"

@@ -301,6 +301,8 @@ export type WorkspaceBrowserInjected = {
    * Workspace, then the recent Workspace, or clear into the New Session view.
    */
   startSession: (workspaceId?: WorkspaceId) => void;
+  /** Copy the source Host's exact directory path without opening its Workspace or Session. */
+  copyWorkingDirectory: (cwd: string) => void;
   /** Open a real Session. */
   open: (sessionId: SessionId) => void;
   /** Acknowledge unread completion reminders for the given Sessions without opening them. */
@@ -382,6 +384,8 @@ export type RowToast =
   | { kind: "defaultWorkspaceFailed" }
   | { kind: "sessionLinkCopied" }
   | { kind: "sessionLinkCopyFailed" }
+  | { kind: "workingDirectoryCopied" }
+  | { kind: "workingDirectoryCopyFailed" }
   | { kind: "sectionSyncPending" }
   /**
    * An explicit New Session request that failed. `message` is untranslated:
@@ -509,6 +513,11 @@ export interface SessionArchiveConfirmInjected {
 /** Clipboard action uses list metadata only. */
 export interface CopySessionLinkInjected {
   copySessionLink: (sessionId: SessionId) => void;
+}
+
+/** Shared clipboard action for Workspace and Session directory menus. */
+export interface CopyWorkingDirectoryInjected {
+  copyWorkingDirectory: (cwd: string) => void;
 }
 
 /** A menu-local action bound to its source and the draft that was current on opening. */

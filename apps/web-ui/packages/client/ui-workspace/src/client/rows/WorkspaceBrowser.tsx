@@ -389,6 +389,7 @@ type SessionTreeProps = Pick<
   | "useSessionStatus"
   | "useMovingSectionSessions"
   | "startSession"
+  | "copyWorkingDirectory"
   | "open"
   | "insertWorkspaceBefore"
   | "moveWorkspaceToSection"
@@ -508,6 +509,7 @@ function SessionTree({
   list,
   useSessionStatus,
   startSession,
+  copyWorkingDirectory,
   open,
   workspaces,
   allWorkspaces = workspaces,
@@ -1060,6 +1062,7 @@ function SessionTree({
           />
         ) : (
           <ProjectRowItem
+            copyWorkingDirectory={copyWorkingDirectory}
             newShortcut={shortcuts.find((row) => row.id === "session.new")}
             group={group}
             foldedActivity={foldedActivity}
@@ -2103,6 +2106,7 @@ function WorkspaceBrowserContent({
   useStore,
   actions,
   startSession,
+  copyWorkingDirectory,
   open,
   markCompletionsRead,
   requestSessionRename,
@@ -3354,6 +3358,7 @@ function WorkspaceBrowserContent({
               manageThreadSection={manageThreadSection}
               onLeaveArchivedOnly={leaveArchivedOnly}
               startSession={startSession}
+              copyWorkingDirectory={copyWorkingDirectory}
               open={guardedOpen}
               insertWorkspaceBefore={insertWorkspaceBefore}
               moveWorkspaceToSection={moveWorkspaceToSection}

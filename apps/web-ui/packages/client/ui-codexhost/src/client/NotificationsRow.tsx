@@ -1,5 +1,5 @@
 /** Settings row that turns notifications on or off for this browser or native shell. */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { pushApi } from "./api.ts";
@@ -30,6 +30,7 @@ export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
   const [suppressSubagent, setSuppressSubagent] = useState<boolean | null>(null);
   const [subagentBusy, setSubagentBusy] = useState(false);
   const [subagentError, setSubagentError] = useState<string | null>(null);
+  const subagentRequestSeq = useRef(0);
   const bridge = getShellNotificationBridge();
   const shellMode = bridge !== undefined;
   const openSystemSettings = bridge?.openSystemSettings;
@@ -39,9 +40,12 @@ export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
       void notificationState().then(setState, () => {
         setState("unsupported");
       });
+      const seq = ++subagentRequestSeq.current;
       void pushApi.preferences().then(
         (prefs) => {
-          setSuppressSubagent(prefs.suppressSubagentNotifications === true);
+          if (subagentRequestSeq.current === seq) {
+            setSuppressSubagent(prefs.suppressSubagentNotifications === true);
+          }
         },
         () => {
           // Older servers without codexhost/pushPreferences omit the subagent filter row.
@@ -110,16 +114,21 @@ export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
   const toggleSuppressSubagent = (): void => {
     if (suppressSubagent === null) return;
     const next = !suppressSubagent;
+    const seq = ++subagentRequestSeq.current;
     setSubagentBusy(true);
     setSubagentError(null);
     void pushApi
       .setPreferences({ suppressSubagentNotifications: next })
       .then(
         (prefs) => {
-          setSuppressSubagent(prefs.suppressSubagentNotifications === true);
+          if (subagentRequestSeq.current === seq) {
+            setSuppressSubagent(prefs.suppressSubagentNotifications === true);
+          }
         },
         () => {
-          setSubagentError(t("notifications.subagent.failed"));
+          if (subagentRequestSeq.current === seq) {
+            setSubagentError(t("notifications.subagent.failed"));
+          }
         },
       )
       .finally(() => setSubagentBusy(false));

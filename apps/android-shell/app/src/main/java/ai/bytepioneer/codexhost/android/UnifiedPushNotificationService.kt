@@ -12,6 +12,7 @@ internal class UnifiedPushNotificationService : PushService() {
     }
 
     override fun onMessage(message: PushMessage, instance: String) {
+        if (!message.decrypted) return
         if (!NotificationPreferences.isEnabled(this)) return
         if (NotificationPreferences.transportMode(this) != NotificationTransportMode.UNIFIED_PUSH) return
         val raw = message.content.decodeToString()

@@ -122,7 +122,8 @@
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/notificationsMasterSwitch"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content" />
+                        android:layout_height="wrap_content"
+                        android:contentDescription="@string/notifications_enable_title" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 

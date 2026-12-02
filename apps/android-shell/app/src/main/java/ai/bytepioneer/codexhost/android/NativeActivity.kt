@@ -20,23 +20,30 @@ import androidx.core.view.updatePadding
 internal abstract class NativeActivity : AppCompatActivity() {
     protected val store by lazy { HostStore(this) }
     protected val uiExecutor by lazy { ContextCompat.getMainExecutor(this) }
-    private var pendingNotificationPermissionCallback: ((String) -> Unit)? = null
+    private val pendingNotificationPermissionCallbacks = mutableListOf<(String) -> Unit>()
+    private var notificationPermissionRequestInFlight = false
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) {
         val state = NotificationCenter.permissionState(this)
-        val callback = pendingNotificationPermissionCallback
-        pendingNotificationPermissionCallback = null
-        callback?.invoke(state)
+        notificationPermissionRequestInFlight = false
+        val callbacks = pendingNotificationPermissionCallbacks.toList()
+        pendingNotificationPermissionCallbacks.clear()
+        callbacks.forEach { it(state) }
     }
 
     protected fun requestNotificationPermission(callback: (String) -> Unit) {
+        if (notificationPermissionRequestInFlight) {
+            pendingNotificationPermissionCallbacks.add(callback)
+            return
+        }
         val current = NotificationCenter.permissionState(this)
         if (current != "prompt" || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             callback(current)
             return
         }
-        pendingNotificationPermissionCallback = callback
+        notificationPermissionRequestInFlight = true
+        pendingNotificationPermissionCallbacks.add(callback)
         NotificationPreferences.markPermissionRequested(this)
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }

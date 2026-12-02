@@ -67,9 +67,11 @@ internal class NotificationSettingsSheet(
                 }
             }
             UnifiedPushCoordinator.addStatusListener(statusListener)
+            NotificationForegroundService.addStatusListener(statusListener)
         }
         setOnDismissListener {
             UnifiedPushCoordinator.removeStatusListener(statusListener)
+            NotificationForegroundService.removeStatusListener(statusListener)
         }
     }
 
@@ -320,6 +322,7 @@ internal class NotificationSettingsSheet(
 
     fun dismiss() {
         UnifiedPushCoordinator.removeStatusListener(statusListener)
+        NotificationForegroundService.removeStatusListener(statusListener)
         if (dialog.isShowing) dialog.dismiss()
     }
 }

@@ -752,46 +752,57 @@ export function apply(ctx: ClientContext): void {
   // Deep links (`?session=<id>`, used by notification clicks) and service-worker messages.
   ensureServiceWorker();
   resubmitNotifications();
-  const shellNotifications = getShellNotificationBridge();
-  if (shellNotifications !== undefined) {
-    ctx.effect(
-      () =>
-        ctx.remote.$on("codexhost/notification", (message) => {
-          void (async () => {
-            const state = await shellNotifications.getState().catch(() => undefined);
-            if (state === undefined) return;
-            const deliver = shouldDeliverShellNotification({
-              enabled: state.enabled,
-              permission: state.permission,
-              visibilityState: document.visibilityState,
-              hasFocus: document.hasFocus(),
+  ctx.effect(() => {
+    let stopDelivery: (() => void) | undefined;
+    let stopClick: (() => void) | undefined;
+    const attach = (): boolean => {
+      if (stopDelivery !== undefined) return true;
+      const shellNotifications = getShellNotificationBridge();
+      if (shellNotifications === undefined) return false;
+      stopDelivery = ctx.remote.$on("codexhost/notification", (message) => {
+        void (async () => {
+          const state = await shellNotifications.getState().catch(() => undefined);
+          if (state === undefined) return;
+          const deliver = shouldDeliverShellNotification({
+            enabled: state.enabled,
+            permission: state.permission,
+            visibilityState: document.visibilityState,
+            hasFocus: document.hasFocus(),
+            ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
+            isSessionInMainView: (sessionId) =>
+              (ctx.sessions.list.getSnapshot().byId[sessionId as SessionId]?.retainedBy.mainView ??
+                0) > 0,
+          });
+          if (!deliver) return;
+          await shellNotifications
+            .send({
+              kind: message.kind,
+              title: message.title,
+              body: message.body,
+              ...(message.tag === undefined ? {} : { tag: message.tag }),
               ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
-              isSessionInMainView: (sessionId) =>
-                (ctx.sessions.list.getSnapshot().byId[sessionId as SessionId]?.retainedBy
-                  .mainView ?? 0) > 0,
-            });
-            if (!deliver) return;
-            await shellNotifications
-              .send({
-                kind: message.kind,
-                title: message.title,
-                body: message.body,
-                ...(message.tag === undefined ? {} : { tag: message.tag }),
-                ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
-              })
-              .catch(() => undefined);
-          })();
-        }),
-      "ui-codexhost: shell notifications delivery",
-    );
-    ctx.effect(
-      () =>
-        shellNotifications.onClick(({ sessionId }) => {
-          if (typeof sessionId === "string" && sessionId.length > 0) face.openSession(sessionId);
-        }),
-      "ui-codexhost: shell notification clicks",
-    );
-  }
+            })
+            .catch(() => undefined);
+        })();
+      });
+      stopClick = shellNotifications.onClick(({ sessionId }) => {
+        if (typeof sessionId === "string" && sessionId.length > 0) face.openSession(sessionId);
+      });
+      return true;
+    };
+    const onBridgeReady = (): void => {
+      if (attach())
+        window.removeEventListener("codexhost://notifications-bridge-ready", onBridgeReady);
+    };
+    if (!attach()) {
+      window.addEventListener("codexhost://notifications-bridge-ready", onBridgeReady);
+    }
+    return () => {
+      window.removeEventListener("codexhost://notifications-bridge-ready", onBridgeReady);
+      stopDelivery?.();
+      stopClick?.();
+    };
+  }, "ui-codexhost: shell notifications bridge");
   ctx.effect(
     () => watchAuthentication((ctx.get("connection") as ConnectionHandle).state),
     "ui-codexhost: enter sign-in when the token is revoked",

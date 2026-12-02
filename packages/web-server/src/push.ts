@@ -75,8 +75,9 @@ export class PushNotifier {
   setSuppressSubagentNotifications(value: boolean): PushPreferences {
     const next = Boolean(value);
     if (this.preferences.suppressSubagentNotifications !== next) {
-      this.preferences = { suppressSubagentNotifications: next };
-      this.data.writeJson(SETTINGS_FILE, this.preferences);
+      const nextPreferences: PushPreferences = { suppressSubagentNotifications: next };
+      this.data.writeJson(SETTINGS_FILE, nextPreferences);
+      this.preferences = nextPreferences;
     }
     return { ...this.preferences };
   }

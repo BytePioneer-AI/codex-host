@@ -4,9 +4,11 @@ import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ProfileStore
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import ai.bytepioneer.codexhost.android.core.Origin
@@ -38,15 +40,34 @@ internal object BrowserBoundary {
         WebViewCompat.addDocumentStartJavaScript(view, WEBVIEW_COMPAT_POLYFILL_JS, setOf(origin.address))
     }
 
-    fun installNotificationsBridge(view: WebView, origin: Origin): Boolean {
+    fun installNotificationsBridge(
+        view: WebView,
+        origin: Origin,
+        onMessage: (String, (String) -> Unit) -> Unit,
+    ): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
+        WebViewCompat.addWebMessageListener(
+            view,
+            NOTIFICATION_CHANNEL_NAME,
+            setOf(origin.address),
+        ) { _, message: WebMessageCompat, sourceOrigin, isMainFrame, replyProxy: JavaScriptReplyProxy ->
+            if (!isMainFrame || Origin.parse(sourceOrigin.toString()) != origin) return@addWebMessageListener
+            val payload = message.data ?: return@addWebMessageListener
+            onMessage(payload) { reply ->
+                replyProxy.postMessage(reply)
+            }
+        }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
         WebViewCompat.addDocumentStartJavaScript(view, WEBVIEW_NOTIFICATIONS_BRIDGE_JS, setOf(origin.address))
         return true
     }
 
     fun injectNotificationsBridgeFallback(view: WebView) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         view.evaluateJavascript(WEBVIEW_NOTIFICATIONS_BRIDGE_JS, null)
     }
+
+    private const val NOTIFICATION_CHANNEL_NAME = "__codexhostAndroidNotificationsChannel"
 
     fun cookiesFor(id: String): CookieManager =
         if (supportsMultiProfile()) {
@@ -291,17 +312,18 @@ internal object BrowserBoundary {
     """.trimIndent()
 
     // Exposes the standard native-shell notification bridge (`window.__codexhostNotifications`)
-    // backed by the zero-credential Android JavaScriptInterface (`__codexhostAndroidNotifications`).
+    // backed by an origin- and main-frame-scoped AndroidX WebMessageListener channel.
     private val WEBVIEW_NOTIFICATIONS_BRIDGE_JS = """
         (function () {
+          if (window !== window.top) return;
           if (window.__codexhostNotifications) return;
-          var nativeBridge = window.__codexhostAndroidNotifications;
-          if (!nativeBridge) return;
+          var channel = window.__codexhostAndroidNotificationsChannel;
+          if (!channel || typeof channel.postMessage !== "function") return;
 
           var clickListeners = new Set();
           var pendingClick = null;
           var nextRequestId = 1;
-          var pendingPermissions = Object.create(null);
+          var pending = Object.create(null);
 
           function normalizePermission(value) {
             return value === "granted" || value === "denied" || value === "prompt" || value === "unsupported"
@@ -309,12 +331,30 @@ internal object BrowserBoundary {
               : "unsupported";
           }
 
-          window.__codexhostResolveNotificationPermission = function (requestId, permission) {
-            var resolver = pendingPermissions[requestId];
-            if (!resolver) return;
-            delete pendingPermissions[requestId];
-            resolver(normalizePermission(permission));
+          channel.onmessage = function (event) {
+            try {
+              var msg = JSON.parse(String(event && event.data ? event.data : "{}"));
+              var id = msg.id;
+              if (id !== undefined && pending[id]) {
+                var resolver = pending[id];
+                delete pending[id];
+                resolver(msg.result);
+              }
+            } catch (_e) {}
           };
+
+          function callNative(method, params, fallback) {
+            return new Promise(function (resolve) {
+              var id = nextRequestId++;
+              pending[id] = resolve;
+              try {
+                channel.postMessage(JSON.stringify({ id: id, method: method, params: params || {} }));
+              } catch (_e) {
+                delete pending[id];
+                resolve(fallback);
+              }
+            });
+          }
 
           window.__codexhostDispatchNotificationClick = function (payload) {
             var normalized =
@@ -338,46 +378,28 @@ internal object BrowserBoundary {
           window.__CODEXHOST_NATIVE_SHELL__ = true;
           window.__codexhostNotifications = Object.freeze({
             getState: function () {
-              try {
-                var parsed = JSON.parse(String(nativeBridge.getStateJson() || "{}"));
-                return Promise.resolve({
-                  enabled: Boolean(parsed.enabled),
-                  permission: normalizePermission(parsed.permission)
-                });
-              } catch (_e) {
-                return Promise.resolve({ enabled: false, permission: "unsupported" });
-              }
-            },
-            requestPermission: function () {
-              return new Promise(function (resolve) {
-                var id = nextRequestId++;
-                pendingPermissions[id] = resolve;
-                try {
-                  nativeBridge.requestPermission(id);
-                } catch (_e) {
-                  delete pendingPermissions[id];
-                  resolve("unsupported");
-                }
+              return callNative("getState", {}, { enabled: false, permission: "unsupported" }).then(function (raw) {
+                return {
+                  enabled: Boolean(raw && raw.enabled),
+                  permission: normalizePermission(raw && raw.permission)
+                };
               });
             },
+            requestPermission: function () {
+              return callNative("requestPermission", {}, "unsupported").then(normalizePermission);
+            },
             setEnabled: function (enabled) {
-              try {
-                return Promise.resolve(Boolean(nativeBridge.setEnabled(Boolean(enabled))));
-              } catch (_e) {
-                return Promise.resolve(false);
-              }
+              return callNative("setEnabled", { enabled: Boolean(enabled) }, false).then(Boolean);
             },
             send: function (payload) {
-              try {
-                var kind = payload && typeof payload.kind === "string" ? payload.kind : "turn";
-                var title = payload && typeof payload.title === "string" ? payload.title : "";
-                var body = payload && typeof payload.body === "string" ? payload.body : "";
-                var tag = payload && typeof payload.tag === "string" ? payload.tag : "";
-                var sessionId = payload && typeof payload.sessionId === "string" ? payload.sessionId : "";
-                return Promise.resolve(Boolean(nativeBridge.send(kind, title, body, tag, sessionId)));
-              } catch (_e) {
-                return Promise.resolve(false);
-              }
+              var params = {
+                kind: payload && typeof payload.kind === "string" ? payload.kind : "turn",
+                title: payload && typeof payload.title === "string" ? payload.title : "",
+                body: payload && typeof payload.body === "string" ? payload.body : "",
+                tag: payload && typeof payload.tag === "string" ? payload.tag : "",
+                sessionId: payload && typeof payload.sessionId === "string" ? payload.sessionId : ""
+              };
+              return callNative("send", params, false).then(Boolean);
             },
             onClick: function (listener) {
               if (typeof listener !== "function") return function () {};
@@ -394,12 +416,12 @@ internal object BrowserBoundary {
               };
             },
             openSystemSettings: function () {
-              try {
-                nativeBridge.openSettings();
-              } catch (_e) {}
-              return Promise.resolve();
+              return callNative("openSettings", {}, true).then(function () {});
             }
           });
+          try {
+            window.dispatchEvent(new CustomEvent("codexhost://notifications-bridge-ready"));
+          } catch (_e) {}
         })();
     """.trimIndent()
 }

@@ -12,7 +12,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import ai.bytepioneer.codexhost.android.core.Origin
 import ai.bytepioneer.codexhost.android.core.RemoteNotificationProtocol
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +42,7 @@ internal class NotificationForegroundService : Service() {
         val token: String,
     )
 
+    private val stateLock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client by lazy {
         OkHttpClient.Builder()
@@ -53,12 +54,16 @@ internal class NotificationForegroundService : Service() {
     }
     private val store by lazy { HostStore(this) }
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
-    private val watchers = ConcurrentHashMap<String, HostWatcher>()
+    private val watchers = LinkedHashMap<String, HostWatcher>()
+    private var destroyed = false
     private var observingNetwork = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            watchers.values.forEach { it.nudgeReconnect() }
+            val activeWatchers = synchronized(stateLock) {
+                if (destroyed) emptyList() else watchers.values.toList()
+            }
+            activeWatchers.forEach { it.nudgeReconnect() }
         }
     }
 
@@ -88,16 +93,25 @@ internal class NotificationForegroundService : Service() {
             runCatching { connectivity?.unregisterNetworkCallback(networkCallback) }
             observingNetwork = false
         }
-        watchers.values.forEach { it.close() }
-        watchers.clear()
-        currentStatus = Status(running = false, connectedHosts = 0, totalHosts = 0)
+        val toClose = synchronized(stateLock) {
+            destroyed = true
+            val list = watchers.values.toList()
+            watchers.clear()
+            list.forEach { it.markClosedLocked() }
+            currentStatus = Status(running = false, connectedHosts = 0, totalHosts = 0)
+            list
+        }
+        toClose.forEach { it.closeSocketOutsideLock() }
+        notifyStatusListeners()
         scope.cancel()
         super.onDestroy()
     }
 
     private fun promoteForeground() {
-        val snapshot = computeStatus(running = true)
-        currentStatus = snapshot
+        val snapshot = synchronized(stateLock) {
+            if (destroyed) return
+            computeStatusLocked(running = true).also { currentStatus = it }
+        }
         val notification = NotificationCenter.buildForegroundServiceNotification(
             context = this,
             connectedCount = snapshot.connectedHosts,
@@ -114,11 +128,14 @@ internal class NotificationForegroundService : Service() {
             notification,
             serviceType,
         )
+        notifyStatusListeners()
     }
 
-    private fun updateForegroundNotification() {
-        val snapshot = computeStatus(running = true)
-        currentStatus = snapshot
+    private fun publishStatusIfAlive() {
+        val snapshot = synchronized(stateLock) {
+            if (destroyed) return
+            computeStatusLocked(running = true).also { currentStatus = it }
+        }
         val notification = NotificationCenter.buildForegroundServiceNotification(
             context = this,
             connectedCount = snapshot.connectedHosts,
@@ -126,11 +143,12 @@ internal class NotificationForegroundService : Service() {
         )
         val manager = getSystemService(android.app.NotificationManager::class.java)
         manager?.notify(NotificationCenter.FOREGROUND_NOTIFICATION_ID, notification)
+        notifyStatusListeners()
     }
 
-    private fun computeStatus(running: Boolean): Status {
+    private fun computeStatusLocked(running: Boolean): Status {
         val total = watchers.size
-        val connected = watchers.values.count { it.isConnected }
+        val connected = watchers.values.count { it.isConnectedLocked }
         return Status(running = running, connectedHosts = connected, totalHosts = total)
     }
 
@@ -149,20 +167,31 @@ internal class NotificationForegroundService : Service() {
             return
         }
         val targetMap = targets.associateBy { it.hostId }
-        for ((hostId, watcher) in watchers.entries.toList()) {
-            val next = targetMap[hostId]
-            if (next == null || watcher.target != next) {
-                watchers.remove(hostId)?.close()
+        val removed = mutableListOf<HostWatcher>()
+        val added = mutableListOf<HostWatcher>()
+        synchronized(stateLock) {
+            if (destroyed) return
+            val iterator = watchers.entries.iterator()
+            while (iterator.hasNext()) {
+                val (hostId, watcher) = iterator.next()
+                val next = targetMap[hostId]
+                if (next == null || watcher.target != next) {
+                    watcher.markClosedLocked()
+                    removed.add(watcher)
+                    iterator.remove()
+                }
+            }
+            for (target in targets) {
+                if (!watchers.containsKey(target.hostId)) {
+                    val watcher = HostWatcher(target)
+                    watchers[target.hostId] = watcher
+                    added.add(watcher)
+                }
             }
         }
-        for (target in targets) {
-            if (!watchers.containsKey(target.hostId)) {
-                val watcher = HostWatcher(target)
-                watchers[target.hostId] = watcher
-                watcher.start()
-            }
-        }
-        updateForegroundNotification()
+        removed.forEach { it.closeSocketOutsideLock() }
+        added.forEach { it.start() }
+        publishStatusIfAlive()
     }
 
     private fun loadTargets(): List<HostConnectionTarget> = runCatching {
@@ -181,121 +210,148 @@ internal class NotificationForegroundService : Service() {
 
     private inner class HostWatcher(val target: HostConnectionTarget) {
         private val streamId = "android-bg-events"
-        @Volatile
-        var isConnected: Boolean = false
+        var isConnectedLocked: Boolean = false
             private set
-        @Volatile
         private var closed = false
-        @Volatile
         private var authFailed = false
-        @Volatile
         private var socket: WebSocket? = null
+        private var pendingCloseSocket: WebSocket? = null
         private var reconnectJob: Job? = null
         private var heartbeatJob: Job? = null
         private var attempts = 0
 
         fun start() {
-            if (closed || authFailed) return
             connect()
         }
 
         fun nudgeReconnect() {
-            if (closed || authFailed || isConnected) return
-            reconnectJob?.cancel()
-            reconnectJob = null
-            attempts = 0
-            connect()
+            val shouldConnect = synchronized(stateLock) {
+                if (destroyed || closed || authFailed || isConnectedLocked) return
+                reconnectJob?.cancel()
+                reconnectJob = null
+                attempts = 0
+                true
+            }
+            if (shouldConnect) connect()
         }
 
-        fun close() {
+        fun markClosedLocked() {
             closed = true
-            isConnected = false
+            isConnectedLocked = false
             reconnectJob?.cancel()
+            reconnectJob = null
             heartbeatJob?.cancel()
-            socket?.close(1000, "stopped")
+            heartbeatJob = null
+            pendingCloseSocket = socket
             socket = null
+        }
+
+        fun closeSocketOutsideLock() {
+            pendingCloseSocket?.close(1000, "stopped")
+            pendingCloseSocket = null
         }
 
         private fun connect() {
-            if (closed || authFailed) return
-            socket?.cancel()
-            val request = Request.Builder()
-                .url(RemoteNotificationProtocol.buildMuxWebSocketUrl(target.origin))
-                .header("Authorization", "Bearer ${target.token}")
-                .build()
-            socket = client.newWebSocket(request, object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (closed || socket !== webSocket) {
-                        webSocket.close(1000, "stale")
-                        return
+            val previousSocket: WebSocket?
+            val newSocket: WebSocket
+            synchronized(stateLock) {
+                if (destroyed || closed || authFailed) return
+                previousSocket = socket
+                isConnectedLocked = false
+                heartbeatJob?.cancel()
+                heartbeatJob = null
+                val request = Request.Builder()
+                    .url(RemoteNotificationProtocol.buildMuxWebSocketUrl(target.origin))
+                    .header("Authorization", "Bearer ${target.token}")
+                    .build()
+                newSocket = client.newWebSocket(request, object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        val active = synchronized(stateLock) {
+                            if (destroyed || closed || socket !== webSocket) {
+                                false
+                            } else {
+                                attempts = 0
+                                isConnectedLocked = true
+                                startHeartbeatLocked(webSocket)
+                                true
+                            }
+                        }
+                        if (!active) {
+                            webSocket.close(1000, "stale")
+                            return
+                        }
+                        webSocket.send(RemoteNotificationProtocol.openEventsFrame(streamId))
+                        publishStatusIfAlive()
                     }
-                    attempts = 0
-                    isConnected = true
-                    webSocket.send(RemoteNotificationProtocol.openEventsFrame(streamId))
-                    startHeartbeat(webSocket)
-                    updateForegroundNotification()
-                }
 
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (closed || socket !== webSocket) return
-                    val message = RemoteNotificationProtocol.parseNotificationFrame(text, streamId) ?: return
-                    // When the user is actively viewing this exact host in SessionWebActivity,
-                    // let the live Web UI bridge decide whether to notify (suppresses duplicate alerts).
-                    if (foregroundHostId == target.hostId) return
-                    NotificationCenter.postAlert(
-                        context = this@NotificationForegroundService,
-                        hostId = target.hostId,
-                        hostName = target.hostName,
-                        message = message,
-                    )
-                }
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val isCurrent = synchronized(stateLock) {
+                            !destroyed && !closed && socket === webSocket
+                        }
+                        if (!isCurrent) return
+                        val message = RemoteNotificationProtocol.parseNotificationFrame(text, streamId) ?: return
+                        if (foregroundHostId == target.hostId) return
+                        NotificationCenter.postAlert(
+                            context = this@NotificationForegroundService,
+                            hostId = target.hostId,
+                            hostName = target.hostName,
+                            message = message,
+                        )
+                    }
 
-                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    webSocket.close(1000, null)
-                }
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        webSocket.close(1000, null)
+                    }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (socket !== webSocket) return
-                    handleDisconnect(httpStatus = null)
-                }
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        handleDisconnect(webSocket, httpStatus = null)
+                    }
 
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (socket !== webSocket) return
-                    handleDisconnect(httpStatus = response?.code)
-                }
-            })
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        handleDisconnect(webSocket, httpStatus = response?.code)
+                    }
+                })
+                socket = newSocket
+            }
+            previousSocket?.cancel()
         }
 
-        private fun startHeartbeat(webSocket: WebSocket) {
+        private fun startHeartbeatLocked(webSocket: WebSocket) {
             heartbeatJob?.cancel()
             heartbeatJob = scope.launch {
-                while (isActive && !closed && socket === webSocket) {
+                while (isActive) {
                     delay(HEARTBEAT_INTERVAL_MS)
-                    if (!closed && socket === webSocket) {
-                        webSocket.send(RemoteNotificationProtocol.pingFrame("hb"))
+                    val stillCurrent = synchronized(stateLock) {
+                        !destroyed && !closed && socket === webSocket
                     }
+                    if (!stillCurrent) break
+                    webSocket.send(RemoteNotificationProtocol.pingFrame("hb"))
                 }
             }
         }
 
-        private fun handleDisconnect(httpStatus: Int?) {
-            isConnected = false
-            heartbeatJob?.cancel()
-            heartbeatJob = null
-            socket = null
-            updateForegroundNotification()
-            if (closed) return
-            if (RemoteNotificationProtocol.shouldStopRetryingForHttpStatus(httpStatus)) {
-                authFailed = true
-                return
+        private fun handleDisconnect(failedSocket: WebSocket, httpStatus: Int?) {
+            val shouldPublish = synchronized(stateLock) {
+                if (socket !== failedSocket) return
+                isConnectedLocked = false
+                heartbeatJob?.cancel()
+                heartbeatJob = null
+                socket = null
+                if (destroyed || closed) return
+                if (RemoteNotificationProtocol.shouldStopRetryingForHttpStatus(httpStatus)) {
+                    authFailed = true
+                } else {
+                    val delayMs = RemoteNotificationProtocol.computeReconnectDelayMillis(attempts)
+                    attempts += 1
+                    reconnectJob?.cancel()
+                    reconnectJob = scope.launch {
+                        delay(delayMs)
+                        connect()
+                    }
+                }
+                true
             }
-            val delayMs = RemoteNotificationProtocol.computeReconnectDelayMillis(attempts)
-            attempts += 1
-            reconnectJob?.cancel()
-            reconnectJob = scope.launch {
-                delay(delayMs)
-                if (!closed && !authFailed) connect()
-            }
+            if (shouldPublish) publishStatusIfAlive()
         }
     }
 
@@ -309,6 +365,20 @@ internal class NotificationForegroundService : Service() {
 
         @Volatile
         private var currentStatus: Status = Status(running = false, connectedHosts = 0, totalHosts = 0)
+
+        private val statusListeners = CopyOnWriteArraySet<() -> Unit>()
+
+        fun addStatusListener(listener: () -> Unit) {
+            statusListeners.add(listener)
+        }
+
+        fun removeStatusListener(listener: () -> Unit) {
+            statusListeners.remove(listener)
+        }
+
+        private fun notifyStatusListeners() {
+            statusListeners.forEach { runCatching { it() } }
+        }
 
         fun setForegroundHostId(hostId: String?) {
             foregroundHostId = hostId

@@ -191,7 +191,6 @@ describe("release Host and independent plugin Bundles", () => {
         "shebang-command",
         "shebang-regex",
         "signal-exit",
-        "undici",
         "which",
         "ws",
         "yaml",

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { lookup as dnsLookup } from "node:dns/promises";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -23,7 +22,6 @@ import {
   type HostExtensionManifestV2,
 } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type * as Undici from "undici";
 import { makeZip } from "../../../tests/fixtures/desktop-extension-zip.js";
 import { AppServerHost } from "../src/app-server-host.js";
 import { startClientChannelServer } from "../src/client-channel-server.js";
@@ -34,12 +32,6 @@ import {
 import { handleHostExtensionRequest } from "../src/host-extension-requests.js";
 import { JsonLineCollector, writeRequest } from "./app-server-host-fixture.js";
 
-vi.mock("node:dns/promises", { spy: true });
-vi.mock("undici", async (importOriginal) => ({
-  ...(await importOriginal<typeof Undici>()),
-  fetch: (url: URL, init: RequestInit) => globalThis.fetch(url.href, init),
-}));
-
 let root: string;
 let dataDir: string;
 const cleanup: (() => unknown)[] = [];
@@ -48,7 +40,6 @@ beforeEach(async () => {
   dataDir = path.join(root, "host");
 });
 afterEach(async () => {
-  vi.mocked(dnsLookup).mockReset();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   for (const dispose of cleanup.splice(0).reverse()) await dispose();
@@ -1240,8 +1231,6 @@ it("serves catalog screenshots by registered id and index, caches hits, and reje
   };
 
   let shotFetches = 0;
-  vi.mocked(dnsLookup).mockResolvedValueOnce([{ address: "93.184.216.34", family: 4 }]);
-  vi.stubEnv("NODE_USE_ENV_PROXY", "0");
   vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "off");
   vi.stubGlobal("fetch", async (input: string | URL) => {
     const href = String(input);

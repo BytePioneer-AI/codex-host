@@ -1,4 +1,3 @@
-import { lookup as dnsLookupDefault } from "node:dns/promises";
 import { lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import path from "node:path";
@@ -25,8 +24,6 @@ import {
   downloadExtensionBytes,
   ExtensionDownloadError,
   ExtensionHttpError,
-  raceWithSignal,
-  type PinnedLookupAddress,
 } from "./desktop-extension-download.js";
 import { readExtensionZip } from "./extension-zip.js";
 import { stageHostExtension, type HostExtensionCommitExpectation } from "./host-extension-files.js";
@@ -60,12 +57,10 @@ function isPrivateOrLoopbackIPv4(a: number, b: number): boolean {
   return (
     a === 0 ||
     a === 10 ||
-    (a === 100 && b >= 64 && b <= 127) || // CGNAT 100.64.0.0/10
     a === 127 ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    a >= 224 // multicast & reserved 224.0.0.0/4..240.0.0.0/4
+    (a === 192 && b === 168)
   );
 }
 
@@ -96,21 +91,13 @@ function parseIPv6Groups(host: string): number[] | null {
   return [...left, ...Array<number>(missing).fill(0), ...right];
 }
 
-function normalizeHostname(rawHostname: string): string {
+function isPrivateOrLoopbackHostname(rawHostname: string): boolean {
   const unbracketed =
     rawHostname.startsWith("[") && rawHostname.endsWith("]")
       ? rawHostname.slice(1, -1)
       : rawHostname;
-  return unbracketed.toLowerCase().replace(/\.+$/u, "");
-}
-
-function stripIpv6Zone(host: string): string {
-  const zoneIndex = host.indexOf("%");
-  return zoneIndex === -1 ? host : host.slice(0, zoneIndex);
-}
-
-function isPrivateOrLoopbackIp(rawAddress: string): boolean {
-  const host = stripIpv6Zone(normalizeHostname(rawAddress));
+  const host = unbracketed.toLowerCase().replace(/\.+$/u, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost")) return true;
   const ipVersion = isIP(host);
   if (ipVersion === 4) {
     const octets = host.split(".").map(Number);
@@ -123,65 +110,15 @@ function isPrivateOrLoopbackIp(rawAddress: string): boolean {
     if (isZeroPrefix7 && (groups[7] === 0 || groups[7] === 1)) return true;
     if ((groups[0]! & 0xfe00) === 0xfc00) return true; // fc00::/7
     if ((groups[0]! & 0xffc0) === 0xfe80) return true; // fe80::/10
-    if ((groups[0]! & 0xff00) === 0xff00) return true; // ff00::/8 multicast
     if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
       return isPrivateOrLoopbackIPv4(groups[6]! >> 8, groups[6]! & 0xff);
     }
-    // NAT64 well-known prefix 64:ff9b::/96 embeds an IPv4 address in the low 32 bits.
-    if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) {
-      return isPrivateOrLoopbackIPv4(groups[6]! >> 8, groups[6]! & 0xff);
-    }
-    // NAT64 local-use prefix 64:ff9b:1::/48 is private.
-    if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) {
-      return true;
-    }
-    return false;
   }
-  return true;
-}
-
-function isPrivateOrLoopbackHostname(rawHostname: string): boolean {
-  const host = normalizeHostname(rawHostname);
-  if (!host || host === "localhost" || host.endsWith(".localhost")) return true;
-  if (isIP(stripIpv6Zone(host))) return isPrivateOrLoopbackIp(host);
   return false;
 }
 
-export type CatalogImageDnsLookup = (
-  hostname: string,
-) => Promise<readonly { readonly address: string }[]>;
-
 const publicHttpsDownload = (url: URL) =>
   httpsDownload(url) && !isPrivateOrLoopbackHostname(url.hostname);
-
-async function resolveCatalogImageAddresses(
-  url: URL,
-  dnsLookup: CatalogImageDnsLookup = (hostname) =>
-    dnsLookupDefault(hostname, { all: true, verbatim: true }),
-): Promise<readonly PinnedLookupAddress[]> {
-  const host = stripIpv6Zone(normalizeHostname(url.hostname));
-  const literalFamily = isIP(host);
-  if (literalFamily === 4 || literalFamily === 6) {
-    // The URL policy has already checked the literal.
-    return [{ address: host, family: literalFamily }];
-  }
-
-  let records: Awaited<ReturnType<CatalogImageDnsLookup>>;
-  try {
-    records = await dnsLookup(host);
-  } catch (error) {
-    throw new ExtensionDownloadError("Failed to resolve catalog image host", { cause: error });
-  }
-  if (records.length === 0)
-    throw new ExtensionDownloadError("Failed to resolve catalog image host");
-  return records.map((record) => {
-    const address = stripIpv6Zone(normalizeHostname(record.address));
-    const family = isIP(address);
-    if ((family !== 4 && family !== 6) || isPrivateOrLoopbackIp(address))
-      throw new ExtensionDownloadError("Unsafe download URL");
-    return { address, family };
-  });
-}
 const githubDownload = (url: URL) =>
   httpsDownload(url) &&
   [
@@ -270,12 +207,10 @@ function createCatalogImageCache({
     dataDir,
     url,
     signal,
-    dnsLookup,
   }: {
     dataDir: string;
     url: string;
     signal?: AbortSignal | undefined;
-    dnsLookup?: CatalogImageDnsLookup | undefined;
   }): Promise<CachedCatalogIcon> {
     const parsedUrl = desktopExtensionHttpUrlSchema.safeParse(url);
     if (!parsedUrl.success) {
@@ -321,7 +256,6 @@ function createCatalogImageCache({
             { accept: "image/webp,image/png,image/jpeg,*/*;q=0.5" },
             {
               allowUrl: publicHttpsDownload,
-              resolveAddresses: (url) => resolveCatalogImageAddresses(url, dnsLookup),
               allowContentType,
               timeoutMs,
               retries,
@@ -415,28 +349,45 @@ export async function fetchCachedCatalogIcon({
   dataDir,
   iconUrl,
   signal,
-  dnsLookup,
 }: {
   dataDir: string;
   iconUrl: string;
   signal?: AbortSignal | undefined;
-  dnsLookup?: CatalogImageDnsLookup | undefined;
 }): Promise<CachedCatalogIcon> {
-  return fetchCatalogIconImage({ dataDir, url: iconUrl, signal, dnsLookup });
+  return fetchCatalogIconImage({ dataDir, url: iconUrl, signal });
 }
 
 export async function fetchCachedCatalogScreenshot({
   dataDir,
   screenshotUrl,
   signal,
-  dnsLookup,
 }: {
   dataDir: string;
   screenshotUrl: string;
   signal?: AbortSignal | undefined;
-  dnsLookup?: CatalogImageDnsLookup | undefined;
 }): Promise<CachedCatalogScreenshot> {
-  return fetchCatalogScreenshotImage({ dataDir, url: screenshotUrl, signal, dnsLookup });
+  return fetchCatalogScreenshotImage({ dataDir, url: screenshotUrl, signal });
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted)
+    return Promise.reject(new ExtensionDownloadError("Download aborted", { cause: signal.reason }));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () =>
+      reject(new ExtensionDownloadError("Download aborted", { cause: signal.reason }));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 function catalogGeneratedAtMs(result: HostExtensionsCatalogResult): number {

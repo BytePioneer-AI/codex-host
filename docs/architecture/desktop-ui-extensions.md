@@ -206,7 +206,6 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 | `threadTree` | 读取只读本地会话树与上下文交接快照（`ThreadTreeSnapshot`，供 Web 扩展 `api.threads.watchTree` 按需获取） |
 
 - **变更广播**：任意安装、更新、启停、恢复、卸载或设置写入都会递增 Host 修订号并发布 `extensions-changed` Client Channel 事件。
-- **市场图片下载**：Host 对图标和预览图的初始 URL 及每次重定向执行 HTTPS 和地址校验。直连使用本次 DNS 校验得到的地址。配置 `HTTPS_PROXY`（或 `HTTP_PROXY`、`ALL_PROXY`）时，HTTP(S) 代理以已校验的 IP 建立 `CONNECT` 隧道，隧道内保留原域名的 `Host`、TLS SNI 和证书校验。匹配 `NO_PROXY` 或设置 `NODE_USE_ENV_PROXY=0` 时仍按已校验的地址直连。Host 本地无法解析域名或代理不接受 IP 隧道时，该图片下载失败。
 - **Web 薄代理（`packages/web-server`）**：不持有任何扩展磁盘目录或子进程，全部在现有 `auth.gate` 鉴权与同源门禁（`--no-auth` / `--safe-mode` 返回 `403`）之后代理至共享 Host：
   - `POST /api/ch/v1/rpc` 与 `GET /api/ch/v1/events`：透传 `codexhost/extensions/*` RPC 与 `extensions-changed` 事件；
   - `POST /api/extensions/upload`（`Content-Type: application/zip`，≤ 64 MiB）：流式读取 ZIP 后转为 `install` / `update` RPC；

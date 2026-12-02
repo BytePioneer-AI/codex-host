@@ -1559,7 +1559,7 @@ describe("Unified Host extensions settings page", () => {
     mounted.dispose();
   });
 
-  it("clears previous screenshots immediately while loading uncached catalog screenshots for a new version", async () => {
+  it("clears previous screenshots and closes the lightbox while loading an uncached catalog version", async () => {
     const v1Base64 = Buffer.from("v1-shot").toString("base64");
     const v2Base64 = Buffer.from("v2-shot").toString("base64");
     let resolveV2Screenshot!: (value: { mimeType: "image/png"; base64: string }) => void;
@@ -1631,6 +1631,15 @@ describe("Unified Host extensions settings page", () => {
       expect(currentThumbSrcs()).toEqual([`data:image/png;base64,${v1Base64}`]),
     );
     expect(screenshotsSection.hidden).toBe(false);
+    must(
+      descendants(screenshotsSection).find(
+        (el) => el.className === "settings-extensions-detail-modal__thumb",
+      ),
+    ).dispatch("click");
+    const lightbox = must(
+      descendants(mounted.content).find((el) => el.className === "settings-extensions-lightbox"),
+    );
+    expect(lightbox.open).toBe(true);
 
     // Refresh the catalog in place to v2.0.0 while the modal stays open.
     const moreButton = must(
@@ -1650,6 +1659,8 @@ describe("Unified Host extensions settings page", () => {
     // While v2 screenshot RPC is still pending, stale v1 screenshots must not remain rendered.
     expect(screenshotsSection.hidden).toBe(true);
     expect(currentThumbSrcs()).toEqual([]);
+    expect(lightbox.open).toBe(false);
+    expect(dialog.open).toBe(true);
 
     resolveV2Screenshot({ mimeType: "image/png", base64: v2Base64 });
     await vi.waitFor(() =>

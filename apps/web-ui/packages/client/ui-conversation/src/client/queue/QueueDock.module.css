@@ -196,7 +196,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 3px;
+  gap: 10px;
 }
 
 .handle {
@@ -271,13 +271,13 @@
   cursor: pointer;
 }
 
-.send {
+.actionWrap {
   display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  width: auto;
-  padding-inline: 6px;
-  font: var(--dsw-font-xs-13);
+  flex: none;
+}
+
+.actionWrap > .action:disabled {
+  pointer-events: none;
 }
 
 .action:hover:not(:disabled) {

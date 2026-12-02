@@ -6,8 +6,6 @@ import type { FileAttachmentRef, ImageAttachmentRef } from "@deepseek-ai/dsh-att
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
-  IconEllipsisOutlineRegular,
-  Menu,
   FileTypeIcon,
   fileSizeText,
   IconEditOutlineRegular,
@@ -307,7 +305,6 @@ export function QueueDock({
   const ids = useMemo(() => (canReorder ? queue.map((item) => item.id) : []), [canReorder, queue]);
   const actionPending = useRef(false);
   const [busy, setBusy] = useState<MessageId | null>(null);
-  const [menuId, setMenuId] = useState<MessageId | null>(null);
   const pausedReason = queueState?.pausedReason ?? null;
   const pausedLabel =
     pausedReason === "interrupted"
@@ -399,29 +396,31 @@ export function QueueDock({
             <QueueRowPreview display={display} t={t} />
             {queueMutable && (
               <div className={css.actions}>
-                {(!previewOnly || !running) && (
+                {!previewOnly && (
                   <Tooltip
                     portal
-                    label={t(running ? "queue.steer" : "queue.resume")}
+                    label={canEdit ? t("queue.edit") : t("queue.edit.unsupported")}
                     side="bottom"
                     delayMs={500}
                   >
-                    <button
-                      type="button"
-                      className={`${css.action} ${css.send}`}
-                      aria-label={t(running ? "queue.steer" : "queue.resume")}
-                      disabled={busy !== null}
-                      onClick={() => {
-                        void applyAction(
-                          row.id,
-                          { kind: "steer" },
-                          t(running ? "queue.steerFailed" : "queue.resumeFailed"),
-                        );
-                      }}
-                    >
-                      <IconSendOutlineRegular size={14} />
-                      {t(running ? "queue.steerShort" : "queue.resumeShort")}
-                    </button>
+                    <span className={css.actionWrap}>
+                      <button
+                        type="button"
+                        className={css.action}
+                        aria-label={t("queue.edit")}
+                        disabled={busy !== null || !canEdit}
+                        onClick={() => {
+                          if (editTarget !== null)
+                            void applyAction(
+                              row.id,
+                              () => editQueue(row.id, editTarget),
+                              t("queue.editFailed"),
+                            );
+                        }}
+                      >
+                        <IconEditOutlineRegular size={14} />
+                      </button>
+                    </span>
                   </Tooltip>
                 )}
                 <Tooltip portal label={t("queue.remove")} side="bottom" delayMs={500}>
@@ -437,46 +436,29 @@ export function QueueDock({
                     <IconTrashOutlineRegular size={14} />
                   </button>
                 </Tooltip>
-                {!previewOnly && (
-                  <Menu
-                    open={menuId === row.id}
-                    align="end"
-                    side="top"
+                {(!previewOnly || !running) && (
+                  <Tooltip
                     portal
-                    compact
-                    autoFocus
-                    onClose={() => setMenuId(null)}
-                    anchor={
-                      <button
-                        type="button"
-                        className={css.action}
-                        aria-label={t("queue.more")}
-                        aria-haspopup="menu"
-                        aria-expanded={menuId === row.id}
-                        disabled={busy !== null}
-                        onClick={() => setMenuId(menuId === row.id ? null : row.id)}
-                      >
-                        <IconEllipsisOutlineRegular size={16} />
-                      </button>
-                    }
-                    items={[
-                      {
-                        id: "edit",
-                        label: t(canEdit ? "queue.edit" : "queue.edit.unsupported"),
-                        icon: <IconEditOutlineRegular size={14} />,
-                        disabled: !canEdit,
-                      },
-                    ]}
-                    onSelect={() => {
-                      setMenuId(null);
-                      if (editTarget)
+                    label={t(running ? "queue.steer" : "queue.resume")}
+                    side="bottom"
+                    delayMs={500}
+                  >
+                    <button
+                      type="button"
+                      className={css.action}
+                      aria-label={t(running ? "queue.steer" : "queue.resume")}
+                      disabled={busy !== null}
+                      onClick={() => {
                         void applyAction(
                           row.id,
-                          () => editQueue(row.id, editTarget),
-                          t("queue.editFailed"),
+                          { kind: "steer" },
+                          t(running ? "queue.steerFailed" : "queue.resumeFailed"),
                         );
-                    }}
-                  />
+                      }}
+                    >
+                      <IconSendOutlineRegular />
+                    </button>
+                  </Tooltip>
                 )}
               </div>
             )}
@@ -536,6 +518,37 @@ export function QueueDock({
             <span className={css.status} role="status">
               {t("queue.sending")}
             </span>
+            {queueMutable && !previewOnly && (
+              <div className={css.actions}>
+                <button
+                  type="button"
+                  className={css.action}
+                  aria-label={t("queue.edit")}
+                  title={t("queue.sending")}
+                  disabled
+                >
+                  <IconEditOutlineRegular size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={css.action}
+                  aria-label={t("queue.remove")}
+                  title={t("queue.sending")}
+                  disabled
+                >
+                  <IconTrashOutlineRegular size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={css.action}
+                  aria-label={t("queue.steer")}
+                  title={t("queue.sending")}
+                  disabled
+                >
+                  <IconSendOutlineRegular />
+                </button>
+              </div>
+            )}
           </li>
         );
       })}

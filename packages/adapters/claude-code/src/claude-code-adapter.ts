@@ -83,6 +83,7 @@ import {
   nativeCheckpointRefSchema,
   nativeSessionRefSchema,
   nativeTurnRefSchema,
+  type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
   type HarnessAccountSnapshot,
   type HarnessId,
@@ -95,6 +96,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { ClaudeBackgroundOccupancy } from "./background-occupancy.js";
+import { fetchClaudeCustomProviderAccounts } from "./custom-provider-quota.js";
 import { ClaudeUltracodeUnavailableError, claudeUltracodeFailure } from "./ultracode.js";
 import { ClaudeSessionImportIndex } from "./claude-session-import.js";
 import { SessionImportScope } from "@codexhost/harness-adapter/session-import";
@@ -3351,6 +3353,8 @@ class ClaudeHarnessSession implements HarnessSession {
   }
 }
 
+const CUSTOM_PROVIDER_REFRESH_INTERVAL_MS = 60_000;
+
 export class ClaudeCodeAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredClaudeModelRef;
   readonly commandCatalog = claudeCommandCatalog;
@@ -3514,13 +3518,19 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   readonly #inspectionTasks = new Set<Promise<HarnessInspection>>();
   readonly #inspectors = new Set<ClaudeModelInspector>();
   readonly #sessions = new Set<ClaudeHarnessSession>();
+  readonly #abortController = new AbortController();
   #closePromise: Promise<void> | null = null;
   #latestPlanLimit: ClaudePlanLimitEvent | null = null;
   // Seeded once on cold start (or by the first passive push / explicit account inspection);
   // runtime usage refreshes rely on passive `rate_limit_event` pushes without spawning probes.
   #creditsSeeded = false;
-  #accountInspection: Promise<HarnessAccountSnapshot | null> | null = null;
+  #accountInspection: Promise<readonly HarnessAccountSnapshot[]> | null = null;
   #accountCreditsSupported = false;
+  #customProviderActive = false;
+  #customProviderCredits: AccountCreditsSnapshot | null = null;
+  #customProviderBalance: AccountBalanceSnapshot | null = null;
+  #customProviderRefreshAt = Number.NEGATIVE_INFINITY;
+  #customProviderRefresh: Promise<void> | null = null;
 
   constructor(options: ClaudeCodeAdapterOptions = {}, dependencies?: ClaudeAdapterDependencies) {
     const environment = options.environment ?? process.env;
@@ -3555,6 +3565,11 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           environment: options.environment ?? process.env,
         });
       },
+      inspectCustomProviderAccounts: (signal) =>
+        fetchClaudeCustomProviderAccounts({
+          environment: options.environment ?? process.env,
+          ...(signal ? { signal } : {}),
+        }),
       createInspector: (input) =>
         new ClaudeSdkModelInspector({
           ...input,
@@ -3639,17 +3654,80 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     return inspection;
   }
 
-  inspectAccount(): Promise<HarnessAccountSnapshot | null> {
-    if (this.#closePromise) return Promise.resolve(null);
+  inspectAccounts(): Promise<readonly HarnessAccountSnapshot[]> {
+    if (this.#closePromise) return Promise.resolve([]);
     if (this.#accountInspection) return this.#accountInspection;
-    this.#accountInspection = this.#readAccount().finally(() => {
+    this.#accountInspection = this.#readAccounts().finally(() => {
       this.#accountInspection = null;
     });
     return this.#accountInspection;
   }
 
-  async #readAccount(): Promise<HarnessAccountSnapshot | null> {
+  async inspectAccount(): Promise<HarnessAccountSnapshot | null> {
+    return (await this.inspectAccounts())[0] ?? null;
+  }
+
+  #applyCustomProviderAccounts(
+    accounts: readonly HarnessAccountSnapshot[],
+    planLimitAtStart: ClaudePlanLimitEvent | null,
+  ): void {
+    if (this.#closePromise || this.#latestPlanLimit !== planLimitAtStart) return;
+    const primary = accounts[0] ?? null;
+    if (primary) this.#latestPlanLimit = null;
+    this.#customProviderCredits = primary?.credits ?? null;
+    this.#customProviderBalance = this.#customProviderCredits ? null : (primary?.balance ?? null);
+    this.#accountCreditsSupported =
+      this.#customProviderCredits !== null || this.#customProviderBalance !== null;
+    const inspected = planLimitFromAccountCredits(this.#customProviderCredits);
+    for (const session of this.#sessions) {
+      session.publishAccountCreditsSupport(this.#accountCreditsSupported);
+      if (inspected) session.publishPlanLimit(inspected);
+    }
+  }
+
+  #refreshCustomProvider(): Promise<void> {
+    if (this.#closePromise) return Promise.resolve();
+    if (this.#accountInspection) return this.#accountInspection.then(() => undefined);
+    if (this.#customProviderRefresh) return this.#customProviderRefresh;
     const planLimitAtStart = this.#latestPlanLimit;
+    this.#customProviderRefresh = (async () => {
+      try {
+        const accounts =
+          (await this.#dependencies.inspectCustomProviderAccounts?.(
+            this.#abortController.signal,
+          )) ?? [];
+        this.#applyCustomProviderAccounts(accounts, planLimitAtStart);
+      } catch {
+        this.#applyCustomProviderAccounts([], planLimitAtStart);
+      } finally {
+        if (!this.#closePromise) this.#customProviderRefreshAt = Date.now();
+      }
+    })().finally(() => {
+      this.#customProviderRefresh = null;
+    });
+    return this.#customProviderRefresh;
+  }
+
+  async #readAccounts(): Promise<readonly HarnessAccountSnapshot[]> {
+    const planLimitAtStart = this.#latestPlanLimit;
+    try {
+      const customAccounts =
+        (await this.#dependencies.inspectCustomProviderAccounts?.(this.#abortController.signal)) ??
+        [];
+      if (this.#closePromise) return [];
+      if (customAccounts.length > 0) {
+        this.#customProviderActive = true;
+        this.#applyCustomProviderAccounts(customAccounts, planLimitAtStart);
+        this.#creditsSeeded = true;
+        this.#customProviderRefreshAt = Date.now();
+        return customAccounts;
+      }
+    } catch {
+      if (this.#closePromise) return [];
+    }
+    this.#customProviderActive = false;
+    this.#customProviderCredits = null;
+    this.#customProviderBalance = null;
     let inspector: ClaudeModelInspector | undefined;
     try {
       this.#dependencies.inspectInstallation();
@@ -3676,9 +3754,9 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           if (this.#latestPlanLimit && inspected) session.publishPlanLimit(this.#latestPlanLimit);
         }
       }
-      return account;
+      return account ? [account] : [];
     } catch {
-      return null;
+      return [];
     } finally {
       if (inspector) {
         await inspector.close().catch(() => undefined);
@@ -4061,18 +4139,45 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   }
 
   credits(): AccountCreditsSnapshot | null {
-    return projectClaudePlanLimitToCredits(this.#latestPlanLimit);
+    return this.#closePromise
+      ? null
+      : (projectClaudePlanLimitToCredits(this.#latestPlanLimit) ?? this.#customProviderCredits);
+  }
+
+  balance(): AccountBalanceSnapshot | null {
+    return this.#closePromise || this.credits() !== null ? null : this.#customProviderBalance;
   }
 
   refreshCredits(): Promise<AccountCreditsSnapshot | null> {
     if (this.#closePromise) return Promise.resolve(null);
-    if (this.#creditsSeeded || this.#latestPlanLimit) return Promise.resolve(this.credits());
-    return this.inspectAccount().then(() => (this.#closePromise ? null : this.credits()));
+    if (this.#latestPlanLimit) return Promise.resolve(this.credits());
+    if (this.#customProviderActive) {
+      if (
+        !this.#customProviderRefresh &&
+        !this.#accountInspection &&
+        Date.now() - this.#customProviderRefreshAt < CUSTOM_PROVIDER_REFRESH_INTERVAL_MS
+      ) {
+        return Promise.resolve(this.credits());
+      }
+      return this.#refreshCustomProvider().then(() => (this.#closePromise ? null : this.credits()));
+    }
+    if (this.#creditsSeeded) return Promise.resolve(this.credits());
+    return this.inspectAccounts().then(() => (this.#closePromise ? null : this.credits()));
+  }
+
+  refreshBalance(): Promise<AccountBalanceSnapshot | null> {
+    if (this.#closePromise || this.credits() !== null) return Promise.resolve(null);
+    return this.refreshCredits().then(() => (this.#closePromise ? null : this.balance()));
   }
 
   close(): Promise<void> {
     if (!this.#closePromise) {
+      this.#abortController.abort();
       this.#creditsSeeded = false;
+      this.#customProviderActive = false;
+      this.#customProviderCredits = null;
+      this.#customProviderBalance = null;
+      this.#customProviderRefreshAt = Number.NEGATIVE_INFINITY;
       this.#inspectionCache.clear();
       this.#closePromise = Promise.all([
         this.#importScope.close(),

@@ -8235,6 +8235,114 @@ describe("Claude Code HarnessAdapter", () => {
     await session.close();
   });
 
+  it("uses custom Provider quota without spawning Claude CLI and throttles composer refreshes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter, dependencies } = fixture({}, { accountCreditsSupported: true });
+      const firstCredits = {
+        usedPercent: 12,
+        periodType: "five_hour" as const,
+        resetsAt: "2026-12-02T05:20:00Z",
+        productUsage: [
+          {
+            product: "7-day window",
+            periodType: "seven_day" as const,
+            usagePercent: 13,
+            resetsAt: "2026-12-05T07:00:00Z",
+          },
+          {
+            product: "Fable · 7-day",
+            periodType: "seven_day" as const,
+            scope: { id: "Fable", label: "Fable" },
+            usagePercent: 0,
+            resetsAt: "2026-12-05T07:00:00Z",
+          },
+        ],
+      };
+      const updatedCredits = { ...firstCredits, usedPercent: 18 };
+      const responses = [
+        [
+          { label: "TEAM · #1", plan: "Max 5x", credits: firstCredits },
+          {
+            label: "TEAM · #2",
+            plan: "Max 20x",
+            credits: { usedPercent: 5, periodType: "five_hour" as const },
+          },
+        ],
+        [{ label: "TEAM · #1", plan: "Max 5x", credits: updatedCredits }],
+        [],
+        [
+          {
+            label: "TEAM · #1",
+            plan: "Max 5x",
+            credits: { usedPercent: 22, periodType: "five_hour" as const },
+          },
+        ],
+      ];
+      let calls = 0;
+      dependencies.inspectCustomProviderAccounts = vi.fn(async () => responses[calls++] ?? []);
+
+      await expect(adapter.inspectAccounts()).resolves.toEqual(responses[0]);
+      expect(dependencies.createInspector).not.toHaveBeenCalled();
+      expect(adapter.credits()).toEqual(firstCredits);
+      expect(adapter.balance()).toBeNull();
+
+      // Within the 60s cooldown window, refreshCredits reuses the cached snapshot.
+      await expect(adapter.refreshCredits()).resolves.toEqual(firstCredits);
+      expect(calls).toBe(1);
+
+      // After the cooldown expires, refreshCredits fetches updated custom Provider quota via HTTP.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(adapter.refreshCredits()).resolves.toEqual(updatedCredits);
+      expect(calls).toBe(2);
+      expect(dependencies.createInspector).not.toHaveBeenCalled();
+
+      // A failed or empty refresh clears stale credits without spawning Claude CLI, and recovers later.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(adapter.refreshCredits()).resolves.toBeNull();
+      expect(adapter.credits()).toBeNull();
+      expect(dependencies.createInspector).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(adapter.refreshCredits()).resolves.toEqual({
+        usedPercent: 22,
+        periodType: "five_hour",
+      });
+      await adapter.close();
+      expect(adapter.credits()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("exposes custom Provider prepaid balance and falls back to native SDK when custom Provider returns none", async () => {
+    const { adapter, dependencies } = fixture({}, { accountCreditsSupported: true });
+    dependencies.inspectCustomProviderAccounts = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { label: "WALLET", balance: { amount: 42.5, currency: "USD", label: "WALLET" } },
+      ])
+      .mockResolvedValueOnce([]);
+
+    await expect(adapter.refreshBalance()).resolves.toEqual({
+      amount: 42.5,
+      currency: "USD",
+      label: "WALLET",
+    });
+    expect(adapter.credits()).toBeNull();
+    expect(adapter.balance()).toEqual({ amount: 42.5, currency: "USD", label: "WALLET" });
+    expect(dependencies.createInspector).not.toHaveBeenCalled();
+
+    // When custom Provider stops returning accounts, explicit inspection falls back to native SDK.
+    await expect(adapter.inspectAccount()).resolves.toEqual({
+      credits: { usedPercent: 10, periodType: "five_hour" },
+    });
+    expect(dependencies.createInspector).toHaveBeenCalledOnce();
+    expect(adapter.balance()).toBeNull();
+    expect(adapter.credits()).toEqual({ usedPercent: 10, periodType: "five_hour" });
+    await adapter.close();
+  });
+
   it("projects the five-hour window as the primary credits pill, with the seven-day window riding along", async () => {
     const { adapter, transports } = fixture();
     const session = await openSession(adapter);

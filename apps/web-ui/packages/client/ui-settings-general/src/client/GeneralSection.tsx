@@ -13,7 +13,7 @@ import css from "./GeneralSection.module.css";
 const GROUPS: readonly { title: SettingsKey; items: readonly string[] }[] = [
   {
     title: "general.appAndNotifications",
-    items: ["codexhost.notifications", "codexhost.pwa-install"],
+    items: ["codexhost.notifications", "codexhost.pwa-install", "codexhost.codex-desktop"],
   },
   {
     title: "general.display",

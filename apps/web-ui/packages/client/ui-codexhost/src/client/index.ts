@@ -116,7 +116,11 @@ import { ImportPage, type ImportPageFace } from "./ImportPage.tsx";
 import { HostSettingsSection, type HostSettingsSectionFace } from "./HostSettingsSection.tsx";
 import { SettingsLauncher, type SettingsLauncherFace } from "./SettingsLauncher.tsx";
 import { AndroidHostSwitcherAction } from "./AndroidHostSwitcherAction.tsx";
-import { CodexDesktopAction } from "./CodexDesktopAction.tsx";
+import {
+  CodexDesktopRow,
+  getCodexDesktopBridge,
+  type CodexDesktopRowFace,
+} from "./CodexDesktopRow.tsx";
 import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import type {} from "@deepseek-ai/dsh-client-shortcuts/client";
 import { en, zh, type ImportLocaleKey } from "./locales.ts";
@@ -686,6 +690,35 @@ export function apply(ctx: ClientContext): void {
       NotificationsRow,
     ),
   );
+  const codexDesktopBridge = getCodexDesktopBridge();
+  if (codexDesktopBridge !== undefined) {
+    ctx.effect(() => {
+      let active = true;
+      let dispose: (() => void) | undefined;
+      void codexDesktopBridge.isInstalled().then(
+        (installed) => {
+          if (!active || !installed) return;
+          dispose = ctx.slots.inject("settings.general.item", () =>
+            ctx.slots.register(
+              {
+                name: "settings.general.item",
+                id: "codexhost.codex-desktop",
+                order: 95,
+                locale: NS,
+                inject: (): CodexDesktopRowFace => ({ bridge: codexDesktopBridge }),
+              },
+              CodexDesktopRow,
+            ),
+          );
+        },
+        () => {},
+      );
+      return () => {
+        active = false;
+        dispose?.();
+      };
+    }, "ui-codexhost: codex desktop setting");
+  }
   ctx.slots.inject("sidebar.footer.action", () =>
     ctx.slots.register(
       {
@@ -695,17 +728,6 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
       },
       AndroidHostSwitcherAction,
-    ),
-  );
-  ctx.slots.inject("sidebar.footer.action", () =>
-    ctx.slots.register(
-      {
-        name: "sidebar.footer.action",
-        id: "codexhost-codex-desktop",
-        order: 20,
-        locale: NS,
-      },
-      CodexDesktopAction,
     ),
   );
 

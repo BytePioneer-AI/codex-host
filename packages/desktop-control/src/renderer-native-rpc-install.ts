@@ -34,17 +34,23 @@ export async function installNativeRpcRemoteControlDirect(
     const key = JSON.stringify([catalog.owner, hasPair ? named : urls]);
     const previous = window.__codexhostNativeRpcDiscoveryV1;
     const sameOwner = previous?.owner === owner && previous?.ownerId === catalog.owner;
+    const probes = window.__codexhostNativeRpcProbeCacheV1;
+    const totalAttempts = sameOwner ? (previous.totalAttempts || 0) : 0;
     let budget = false;
     if (sameOwner) {
+      // Reopen the per-owner budget only when the catalog gains a URL that has
+      // never been probed (a lazy-loaded chunk may complete the picture) or
+      // when the cheap named pair first becomes available. Chunks already
+      // classified by the probe cache, and plain key churn, never reopen
+      // anything: cooldown and budget survive them, so unrelated lazy loads
+      // cannot bypass backoff, restart the retry budget, or re-pull sources.
+      // totalAttempts is a hard ceiling per owner regardless of catalog churn.
       const grew = previous.state === 'unavailable' && Array.isArray(previous.urls)
-        && urls.length > previous.urls.length && previous.urls.every(url => urls.includes(url));
-      // Reopen the per-owner budget only when the catalog gains URLs (a
-      // lazy-loaded chunk may complete the picture) or when the cheap named
-      // pair first becomes available. Plain key churn never reopens anything:
-      // cooldown and budget survive it, so unrelated chunk loads cannot bypass
-      // backoff or restart the retry budget and re-pull every bundle source.
+        && urls.length > previous.urls.length && previous.urls.every(url => urls.includes(url))
+        && urls.some(url => !previous.urls.includes(url) && !probes?.has(url));
       budget = Boolean(grew) || (hasPair && previous.hasPair === false);
       if (previous.state !== 'unavailable') return null;
+      if (totalAttempts >= 6) return null;
       if (Date.now() < (previous.nextRetryAt || 0)) return null;
       if (previous.attempts >= 3 && !budget) return null;
     }
@@ -52,6 +58,7 @@ export async function installNativeRpcRemoteControlDirect(
     window.__codexhostNativeRpcDiscoveryV1 = {
       key, owner, ownerId: catalog.owner, token, state: 'discovering', urls, hasPair,
       attempts: budget ? 1 : sameOwner ? previous.attempts + 1 : 1,
+      totalAttempts: totalAttempts + 1,
     };
     return token;
     })()`);

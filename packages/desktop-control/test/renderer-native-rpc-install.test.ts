@@ -127,6 +127,48 @@ it("does not let lazy-loaded unrelated chunks bypass cooldown or restart the bud
   expect(f.discovery).toHaveBeenCalledTimes(2);
 });
 
+it("does not reopen the budget for growth the probe cache already classified", async () => {
+  const f = retryFixture();
+  const catalog = (urls: string[]) => ({ complete: true, owner: "controller-1", urls });
+  const manager = "app://-/assets/883398.12d9a6e686.js";
+  const other = "app://-/assets/111111.aaaaaa.js";
+  const shared = "app://-/assets/7f1a0c.9ab3c2d1ee.js";
+  f.target.__codexhostLoadedModulesV1 = catalog([manager, other]);
+  f.target.__codexhostNativeRpcProbeCacheV1 = new Map([
+    [manager, "manager"],
+    [other, "none"],
+  ]);
+  f.discovery.mockResolvedValue(false);
+  for (let i = 0; i < 3; i++) {
+    await installNativeRpcRemoteControlDirect(f.renderer);
+    f.advance(60000);
+  }
+  expect(f.discovery).toHaveBeenCalledTimes(3);
+  f.target.__codexhostNativeRpcProbeCacheV1.set(shared, "none");
+  f.target.__codexhostLoadedModulesV1 = catalog([manager, other, shared]);
+  expect(await installNativeRpcRemoteControlDirect(f.renderer)).toBe(false);
+  expect(f.discovery).toHaveBeenCalledTimes(3);
+});
+
+it("caps total probe attempts per owner across repeated chunk growth", async () => {
+  const f = retryFixture();
+  const urls = ["app://-/assets/883398.12d9a6e686.js"];
+  const catalog = () => ({ complete: true, owner: "controller-1", urls: [...urls] });
+  f.target.__codexhostLoadedModulesV1 = catalog();
+  f.discovery.mockResolvedValue(false);
+  for (let i = 0; i < 10; i++) {
+    await installNativeRpcRemoteControlDirect(f.renderer);
+    f.advance(60000);
+    urls.push(`app://-/assets/${i + 1}11111.aaaaaa.js`);
+    f.target.__codexhostLoadedModulesV1 = catalog();
+  }
+  expect(f.discovery).toHaveBeenCalledTimes(6);
+  expect(f.target.__codexhostNativeRpcDiscoveryV1).toMatchObject({
+    state: "unavailable",
+    totalAttempts: 6,
+  });
+});
+
 it("reopens the exhausted budget when the cheap named pair becomes available", async () => {
   const f = retryFixture();
   const catalog = (urls: string[]) => ({ complete: true, owner: "controller-1", urls });

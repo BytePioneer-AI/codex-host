@@ -168,19 +168,47 @@ describe("native RPC bundle URL resolution", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("caches fetched sources so retries do not refetch unchanged chunks", async () => {
+  it("caches only the compact probe result so retries do not refetch unchanged chunks", async () => {
     const readSource = vi.fn(async (url: string) =>
       url === HASH_MANAGER_URL ? MANAGER_SOURCE : SHARED_SOURCE,
     );
-    const cache = new Map<string, string>();
+    const cache = new Map<string, "manager" | "shared" | "combined" | "none">();
     await expect(
       resolveNativeRpcBundleUrls([HASH_MANAGER_URL, HASH_SHARED_URL], readSource, cache),
     ).resolves.toEqual({ managerUrl: HASH_MANAGER_URL, sharedUrl: HASH_SHARED_URL });
     expect(readSource).toHaveBeenCalledTimes(2);
+    expect([...cache.entries()]).toEqual([
+      [HASH_MANAGER_URL, "manager"],
+      [HASH_SHARED_URL, "shared"],
+    ]);
     await expect(
       resolveNativeRpcBundleUrls([HASH_MANAGER_URL, HASH_SHARED_URL], readSource, cache),
     ).resolves.toEqual({ managerUrl: HASH_MANAGER_URL, sharedUrl: HASH_SHARED_URL });
     expect(readSource).toHaveBeenCalledTimes(2);
+  });
+
+  it("caches unclassified and failed reads without retaining any source text", async () => {
+    let attempts = 0;
+    const readSource = vi.fn(async (url: string) => {
+      attempts += 1;
+      if (url === HASH_MANAGER_URL) throw new Error("network");
+      return url === HASH_SHARED_URL ? SHARED_SOURCE : "unrelated getStats drain";
+    });
+    const cache = new Map<string, "manager" | "shared" | "combined" | "none">();
+    await expect(
+      resolveNativeRpcBundleUrls([HASH_OTHER_URL, HASH_MANAGER_URL, HASH_SHARED_URL], readSource, cache),
+    ).resolves.toBeUndefined();
+    // Failed reads are retried within the attempt budget; classified URLs are
+    // never probed again, and the cache never retains bundle source text.
+    expect(cache.get(HASH_SHARED_URL)).toBe("shared");
+    expect(cache.get(HASH_OTHER_URL)).toBe("none");
+    expect(cache.get(HASH_MANAGER_URL)).toBeUndefined();
+    expect(cache.size).toBe(2);
+    expect(attempts).toBe(3);
+    await expect(
+      resolveNativeRpcBundleUrls([HASH_OTHER_URL, HASH_MANAGER_URL, HASH_SHARED_URL], readSource, cache),
+    ).resolves.toBeUndefined();
+    expect(attempts).toBe(4);
   });
 
   it("caps concurrent source reads at four", async () => {

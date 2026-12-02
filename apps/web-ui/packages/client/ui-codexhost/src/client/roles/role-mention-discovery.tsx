@@ -32,6 +32,7 @@ function roleMentionIcon(role: Pick<AgentRole, "avatar" | "accentColor">): RoleI
 export function registerRoleMentionDiscovery(ctx: Context): void {
   const tRoles = ctx.locale.bind("codexhostRoles");
   const tImport = ctx.locale.bind("codexhostImport");
+  let retriedErrorEpoch: object | undefined;
 
   const isLocal = (id: SessionId) =>
     (ctx.sessions.list.getSnapshot().byId[id]?.projectionValues?.threadReference?.hostId ??
@@ -95,6 +96,15 @@ export function registerRoleMentionDiscovery(ctx: Context): void {
           let roles = snapshot.roles;
           if (snapshot.status === "idle") {
             roles = await ctx.modelDirectories.roles.load().catch(() => []);
+            req.signal.throwIfAborted();
+            if (!supportsRoleMentions(sessionId)) return [];
+          } else if (
+            snapshot.status === "error" &&
+            req.menuEpoch !== undefined &&
+            retriedErrorEpoch !== req.menuEpoch
+          ) {
+            retriedErrorEpoch = req.menuEpoch;
+            roles = await ctx.modelDirectories.roles.refresh().catch(() => []);
             req.signal.throwIfAborted();
             if (!supportsRoleMentions(sessionId)) return [];
           }

@@ -183,8 +183,13 @@ export function roleModelSelection(
     models[0];
   if (model === undefined) return undefined;
   const efforts = model.reasoning?.efforts ?? [];
+  const roleThinking =
+    role.thinkingOptionId !== undefined &&
+    (efforts.length === 0 || efforts.some((option) => option.id === role.thinkingOptionId))
+      ? role.thinkingOptionId
+      : undefined;
   const reasoningEffort =
-    role.thinkingOptionId ??
+    roleThinking ??
     (efforts.some((option) => option.id === remembered?.reasoningEffort)
       ? remembered?.reasoningEffort
       : undefined) ??

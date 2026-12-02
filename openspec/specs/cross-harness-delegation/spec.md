@@ -39,10 +39,10 @@ codexhost SHALL 从同一权威模板向 `~/.agents/skills/codexhost-delegation/
 - **AND** MUST NOT 复制完整 CLI 命令文档、动态 Thread 标识或结果回流规则
 
 #### Scenario: 任意 Harness 的用户 Turn 被提交
-- **WHEN** 用户向外部 Harness 或原生 Codex Thread 提交 Turn
+- **WHEN** 用户向外部 Harness 或原生 Codex Thread 提交不含有效委派/Role carrier 的普通 Turn
 - **THEN** Host SHALL 将用户输入按该 Harness 的既有语义处理
 - **AND** MUST NOT 为委派发现追加隐藏或可见提示
-- **AND** 原生 Codex 请求的字段与转发语义 SHALL 保持不变
+- **AND** 原生 Codex 请求的字段与转发语义 SHALL 保持不变（含有效委派或 Role carrier 的 Turn 按对应改写规则处理）
 
 #### Scenario: Host 向被委派方投递任务
 - **WHEN** Host 为目标 Harness 创建 Session/Thread 并投递任务 Turn

@@ -37,9 +37,17 @@ export function roleThreadParams(
 ): JsonObject {
   const route = decodeCreateRoute(request);
   const externalRoute = route && route.harnessId !== "codex" ? route : undefined;
+  const hasExplicitModel =
+    params.model !== undefined &&
+    params.model !== null &&
+    (typeof params.model !== "string" || params.model.trim().length > 0);
   const harnessId =
     externalRoute?.harnessId ??
-    (typeof params.harnessId === "string" ? params.harnessId : role.harnessId);
+    (typeof params.harnessId === "string"
+      ? params.harnessId
+      : hasExplicitModel
+        ? "codex"
+        : role.harnessId);
   const sameHarness = harnessId === role.harnessId;
   const model =
     (externalRoute ? undefined : params.model) ?? (sameHarness ? role.model : undefined);

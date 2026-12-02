@@ -32,6 +32,21 @@ export interface RoleAvatarIdentity {
 }
 
 const known = new Map<string, RoleAvatarIdentity>();
+let version = 0;
+const listeners = new Set<() => void>();
+
+/** Subscribe to updates of the page-wide slug-to-avatar lookup. */
+export function subscribeRoleAvatars(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** Monotonic version incremented on every `publishRoleAvatars` update. */
+export function roleAvatarsVersion(): number {
+  return version;
+}
 
 /**
  * Replace the slug-to-avatar lookup used by inline `@role` chips.
@@ -43,6 +58,8 @@ export function publishRoleAvatars(
   known.clear();
   for (const role of roles)
     known.set(role.slug, { avatar: role.avatar, accentColor: role.accentColor, name: role.name });
+  version += 1;
+  for (const listener of listeners) listener();
 }
 
 /**

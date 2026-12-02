@@ -1,7 +1,11 @@
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { harnessIdSchema, type SaveAgentRoleInput } from "@codexhost/shared-contracts";
+import {
+  harnessIdSchema,
+  harnessThinkingOptionIdSchema,
+  type SaveAgentRoleInput,
+} from "@codexhost/shared-contracts";
 import { afterEach, expect, it } from "vitest";
 import { RoleStore } from "../src/role-store.js";
 
@@ -44,7 +48,7 @@ it("atomically replaces YAML and preserves the full Markdown body and Unicode me
     description: 'Responsibility: "write"\n下一行\n',
     harnessId: harnessIdSchema.parse("pi"),
     model: "provider:model",
-    thinkingOptionId: "medium",
+    thinkingOptionId: harnessThinkingOptionIdSchema.parse("medium"),
     avatar: "custom:my-otter.webp",
     accentColor: "rose",
     instructions:

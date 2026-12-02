@@ -6,14 +6,20 @@ import {
   harnessPermissionModeIdSchema,
 } from "./harness-permission-modes.js";
 import { HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH } from "./harness-route-limit.js";
-import { harnessIdSchema, hostThreadIdSchema, hostTurnIdSchema } from "./ids.js";
+import {
+  HARNESS_THINKING_OPTION_ID_MAX_LENGTH,
+  harnessIdSchema,
+  harnessThinkingOptionIdSchema,
+  hostThreadIdSchema,
+  hostTurnIdSchema,
+} from "./ids.js";
 import { threadHandoffMetadataSchema } from "./thread-handoff.js";
 import { roleModelSchema, threadRoleSnapshotSchema } from "./agent-role.js";
 import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
+export { HARNESS_THINKING_OPTION_ID_MAX_LENGTH, harnessThinkingOptionIdSchema };
 export const HARNESS_MODEL_REF_MAX_LENGTH = 512;
 export const HARNESS_MODEL_LABEL_MAX_LENGTH = 256;
-export const HARNESS_THINKING_OPTION_ID_MAX_LENGTH = 128;
 export const THREAD_OWNERSHIP_LIST_MAX_LENGTH = 100;
 
 const nonBlankTextSchema = z.string().refine((value) => value.trim().length > 0, {
@@ -92,11 +98,6 @@ export function roleModelToSelectionKey(model: string): string {
 export function selectionKeyToRoleModel(key: string): string {
   return formatRoleModel(harnessModelRefFromKey(key));
 }
-
-export const harnessThinkingOptionIdSchema = nonBlankTextSchema
-  .max(HARNESS_THINKING_OPTION_ID_MAX_LENGTH)
-  .regex(/^[A-Za-z0-9._~-]+$/u, "Thinking option ID must use transport-safe characters")
-  .brand<"HarnessThinkingOptionId">();
 
 export type HarnessThinkingOptionId = z.infer<typeof harnessThinkingOptionIdSchema>;
 

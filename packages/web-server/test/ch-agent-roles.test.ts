@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
+  HARNESS_PREFERENCES_PATCH_METHOD,
   ROLES_GET_METHOD,
   ROLES_SAVE_METHOD,
   decodeHarnessPluginRoute,
@@ -12,6 +13,7 @@ import {
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { WebHarnessPreferences } from "../src/harness-preferences.ts";
 import { WebRoles } from "../src/roles.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
@@ -60,13 +62,23 @@ function fixture(t: TestContext) {
     return result;
   };
   const events = new EventHub(root);
-  const sessions = new ChSessions(host, new Workspaces(new DataDir(root), root), events);
+  const preferences = new WebHarnessPreferences(host, events);
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    events,
+    undefined,
+    undefined,
+    undefined,
+    preferences,
+  );
   t.after(async () => {
     await sessions.close();
     rmSync(root, { recursive: true, force: true });
   });
   const rpc = new RpcRegistry();
   sessions.register(rpc, new StreamRegistry());
+  sessions.registerCommands(rpc);
   const call = async <T>(method: string, args: object): Promise<T> => {
     const result = await rpc.dispatch(method, { args });
     assert.ok(result.ok, result.ok ? undefined : `${result.error.code}: ${result.error.message}`);
@@ -174,6 +186,38 @@ it("sets, keeps, and clears a draft Role through selectModel, and rejects unknow
     args: { cwd: f.root, roleSlug: "Not A Slug" },
   });
   assert.equal(invalid.ok ? undefined : invalid.error.code, "session/role-invalid");
+});
+
+it("keeps /permission updates on Role drafts isolated from global Harness defaults", async (t) => {
+  const f = fixture(t);
+  const roleDraft = await f.call<{ sessionId: string }>("session/create", {
+    cwd: f.root,
+    roleSlug: ROLE.slug,
+  });
+  await f.call("commands/execute", {
+    agentId: roleDraft.sessionId,
+    line: "/permission auto",
+  });
+  assert.deepEqual((await f.projections(roleDraft.sessionId)).permissions, {
+    currentValue: "auto",
+  });
+  assert.equal(
+    f.host.requests.some(({ method }) => method === HARNESS_PREFERENCES_PATCH_METHOD),
+    false,
+  );
+
+  // Normal drafts still persist new-session defaults through /permission.
+  const plainDraft = await f.call<{ sessionId: string }>("session/create", {
+    cwd: f.root,
+  });
+  await f.call("commands/execute", {
+    agentId: plainDraft.sessionId,
+    line: "/permission auto",
+  });
+  assert.equal(
+    f.host.requests.some(({ method }) => method === HARNESS_PREFERENCES_PATCH_METHOD),
+    true,
+  );
 });
 
 it("projects valid Thread Role snapshots into session summaries", async (t) => {

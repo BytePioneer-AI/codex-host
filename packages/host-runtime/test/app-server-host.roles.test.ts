@@ -6,6 +6,8 @@ import {
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
   decodeHarnessPluginRoute,
+  harnessIdSchema,
+  harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
   rolesSaveResultSchema,
   type JsonObject,
@@ -202,12 +204,109 @@ it("creates a native Codex Role Thread with hidden instructions and rewrites a p
       result: { turn: { id: "parent-turn" } },
     });
     await steering;
+
+    // #9: Official queue writes rewrite @role mentions while preserving presentationInput.
+    const presentation = [
+      { type: "text", text: "Queued [@审查官](subagent://codexhost-role/reviewer)" },
+    ];
+    for (const [method, extra] of [
+      ["thread/queue/add", {}],
+      ["thread/queue/update", { queuedSubmissionId: "q-1" }],
+    ] as const) {
+      const queued = call(method, {
+        threadId: "another-codex-thread",
+        ...extra,
+        input: presentation,
+        presentationInput: presentation,
+      });
+      const forwarded = await readJsonLine(fixture.official.stdin);
+      expect(forwarded).toMatchObject({
+        method,
+        params: {
+          presentationInput: presentation,
+          input: expect.arrayContaining([
+            expect.objectContaining({
+              type: "text",
+              text: expect.stringContaining("Queued @审查官"),
+            }),
+          ]),
+        },
+      });
+      expect(JSON.stringify(forwarded.params)).toContain("delegate start --role reviewer");
+      expect(JSON.stringify(forwarded.params)).toContain(input.description);
+      expect(JSON.stringify(forwarded.params)).not.toContain("Private child context");
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(forwarded),
+        result: { queuedSubmission: { id: "q-1" } },
+      });
+      await queued;
+    }
+
     await call(ROLES_DELETE_METHOD, { slug: "reviewer" });
     expect(await call("codexhost/thread/inspect", { threadId: "codex-role-thread" })).toMatchObject(
       {
         result: { owner: "codex", roleSnapshot: { ...snapshot, slug: "reviewer" } },
       },
     );
+
+    // #10: Official roleSnapshot is attached to catalog/read and sections/list rows as well.
+    const catalogRead = call("codexhost/thread/catalog/read", {});
+    const catalogList = await readJsonLine(fixture.official.stdin);
+    expect(catalogList).toMatchObject({ method: "thread/list" });
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(catalogList),
+      result: {
+        data: [{ id: "codex-role-thread", cwd: "/synthetic", createdAt: 1, updatedAt: 1 }],
+        nextCursor: null,
+        backwardsCursor: null,
+      },
+    });
+    expect(await catalogRead).toMatchObject({
+      result: {
+        threads: expect.arrayContaining([
+          expect.objectContaining({
+            id: "codex-role-thread",
+            roleSnapshot: { ...snapshot, slug: "reviewer" },
+          }),
+        ]),
+      },
+    });
+
+    const sectionsRead = call("codexhost/thread/sections/list", {});
+    const sectionListReq = await readJsonLine(fixture.official.stdin);
+    expect(sectionListReq).toMatchObject({ method: "threadSection/list" });
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(sectionListReq),
+      result: { data: [{ id: "sec-1", name: "Roles" }], nextCursor: null },
+    });
+    const sectionThreadsReq = await readJsonLine(fixture.official.stdin);
+    expect(sectionThreadsReq).toMatchObject({
+      method: "thread/list",
+      params: { sectionId: "sec-1" },
+    });
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(sectionThreadsReq),
+      result: {
+        data: [{ id: "codex-role-thread", cwd: "/synthetic" }],
+        nextCursor: null,
+        backwardsCursor: null,
+      },
+    });
+    expect(await sectionsRead).toMatchObject({
+      result: {
+        sections: [
+          expect.objectContaining({
+            id: "sec-1",
+            threads: [
+              expect.objectContaining({
+                id: "codex-role-thread",
+                roleSnapshot: { ...snapshot, slug: "reviewer" },
+              }),
+            ],
+          }),
+        ],
+      },
+    });
   } finally {
     await stopFixture(fixture);
   }
@@ -342,9 +441,9 @@ it("resolves ~fast/~ultrafast Role models and drops Role model/thinking when ove
     description: "Fast",
     avatar: "builtin:reviewer-otter" as const,
     accentColor: "sage" as const,
-    harnessId: "pi",
+    harnessId: harnessIdSchema.parse("pi"),
     model: "gpt-5.4~fast",
-    thinkingOptionId: "high",
+    thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
     instructions: "Review",
     updatedAt: "2026-12-02T00:00:00.000Z",
   };
@@ -362,7 +461,7 @@ it("resolves ~fast/~ultrafast Role models and drops Role model/thinking when ove
   const codex = roleThreadParams(
     { id: 2, method: "thread/start", params: { roleSlug: baseRole.slug } },
     { roleSlug: baseRole.slug },
-    { ...baseRole, harnessId: "codex", model: "gpt-5.4~ultrafast" },
+    { ...baseRole, harnessId: harnessIdSchema.parse("codex"), model: "gpt-5.4~ultrafast" },
   );
   expect(codex).toMatchObject({
     model: "gpt-5.4",
@@ -385,4 +484,25 @@ it("resolves ~fast/~ultrafast Role models and drops Role model/thinking when ove
   expect(overriddenToCodex).not.toHaveProperty("model");
   expect(overriddenToCodex).not.toHaveProperty("serviceTier");
   expect(overriddenToCodex).not.toHaveProperty("config");
+
+  // #13: Plain native Codex model (string or HarnessModelRef) without harnessId stays on Codex.
+  const nativeModelString = roleThreadParams(
+    { id: 5, method: "thread/start", params: { roleSlug: baseRole.slug, model: "gpt-5.4" } },
+    { roleSlug: baseRole.slug, model: "gpt-5.4" },
+    baseRole,
+  );
+  expect(nativeModelString).toMatchObject({ model: "gpt-5.4" });
+  expect(nativeModelString).not.toHaveProperty("config");
+
+  const nativeModelRef = roleThreadParams(
+    {
+      id: 6,
+      method: "thread/start",
+      params: { roleSlug: baseRole.slug, model: { id: "gpt-5.4", serviceTier: "priority" } },
+    },
+    { roleSlug: baseRole.slug, model: { id: "gpt-5.4", serviceTier: "priority" } },
+    baseRole,
+  );
+  expect(nativeModelRef).toMatchObject({ model: { id: "gpt-5.4", serviceTier: "priority" } });
+  expect(nativeModelRef).not.toHaveProperty("config");
 });

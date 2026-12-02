@@ -60,6 +60,14 @@ describe("Role contracts", () => {
     expect(saveAgentRoleInputSchema.safeParse({ ...input, model: "gpt-5.4~fast" }).success).toBe(
       true,
     );
+    expect(saveAgentRoleInputSchema.safeParse({ ...input, thinkingOptionId: "high" }).success).toBe(
+      true,
+    );
+    for (const invalidThinking of ["high effort", "a/b", " ", "a".repeat(129)]) {
+      expect(
+        saveAgentRoleInputSchema.safeParse({ ...input, thinkingOptionId: invalidThinking }).success,
+      ).toBe(false);
+    }
     expect(selectionKeyToRoleModel(fastKey)).toBe("gpt-5.4~fast");
     expect(selectionKeyToRoleModel(ultrafastKey)).toBe("gpt-5.4~ultrafast");
     expect(roleModelToSelectionKey("gpt-5.4~fast")).toBe(fastKey);

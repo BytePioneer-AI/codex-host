@@ -35,5 +35,5 @@ Users running multi-Harness workflows in `codexhost` repeatedly re-enter the sam
 - `packages/shared-contracts/`: Role schemas, avatar asset references, `roleSnapshot` schema, and `subagent://codexhost-role/<slug>` mention carrier.
 - `packages/mapping-store/`: Optional immutable `roleSnapshot` on `StoredThreadRecordV1`.
 - `packages/host-runtime/`: Global `RoleStore` (`~/.codexhost/roles/*.md` + built-in seeding), Host RPCs (`codexhost/roles/*`), `HarnessDelegationCoordinator` `--role` resolution, `delegation-cli` `--role` option, `delegation-mention-rewrite` role target support, and Thread creation Role prompt injection.
-- `packages/web-server/`: Role BFF endpoints, 16 built-in wool otter WebP assets + custom avatar upload, session creation with `roleId`, and `roleSnapshot` thread projection.
+- `packages/web-server/`: Role BFF endpoints, 16 built-in wool otter WebP assets + custom avatar upload, session creation with `roleSlug`, and `roleSnapshot` thread projection.
 - `apps/web-ui/`: Sidebar `Roles` badge-gallery page & live-preview editor drawer, Roles group in `HarnessSelect`, `@role` source in `ui-input-trigger`, and otter avatar rendering in session rows and headers.

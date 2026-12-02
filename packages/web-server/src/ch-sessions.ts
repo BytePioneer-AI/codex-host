@@ -3248,18 +3248,19 @@ export class ChSessions {
         if (draft.creating || draft.started || draft.selection.provider !== harnessId)
           throw new RpcError("session/busy", "Draft selection changed.");
         draft.permissionModeId = modeId;
-        await this.preferences
-          ?.remember(harnessId, {
-            model: harnessModelRefFromKey(draft.selection.model),
-            thinkingOptionId: draft.selection.reasoningEffort,
-            permissionModeId: modeId,
-          })
-          .catch(() =>
-            this.events.emit(
-              "codexhost/preferences-error",
-              "New session defaults could not be saved.",
-            ),
-          );
+        if (!draft.roleSlug)
+          await this.preferences
+            ?.remember(harnessId, {
+              model: harnessModelRefFromKey(draft.selection.model),
+              thinkingOptionId: draft.selection.reasoningEffort,
+              permissionModeId: modeId,
+            })
+            .catch(() =>
+              this.events.emit(
+                "codexhost/preferences-error",
+                "New session defaults could not be saved.",
+              ),
+            );
         for (const sink of this.controls)
           sink.push({
             type: "projection",

@@ -247,7 +247,7 @@ export function HarnessSelect({
   const chooseDraft = async (id: string): Promise<void> => {
     if (locked || busy || (boundHarnessId !== null && id !== boundHarnessId)) return;
     // A plain Harness row always unbinds a draft Role, even on the same Harness.
-    if (id === currentId && draftRole === undefined) {
+    if (id === currentId && draftRoleSlug === null) {
       close();
       return;
     }
@@ -302,7 +302,7 @@ export function HarnessSelect({
     labelOverride?: string,
   ) => {
     const isCurrent =
-      mode === "current" || (mode === "draft" && entry.id === currentId && draftRole === undefined);
+      mode === "current" || (mode === "draft" && entry.id === currentId && draftRoleSlug === null);
     const rowDisabled =
       locked ||
       busy ||

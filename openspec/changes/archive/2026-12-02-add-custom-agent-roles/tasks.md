@@ -11,7 +11,7 @@
 
 ## 2. Slice 2 — Web Server BFF, 16 Wool Otter Avatars & CH Web UI (PR 2)
 
-- [x] 2.1 Optimize and bundle the 16 unified needle-felted wool otter avatars (`256x256` WebP) into `packages/web-server/`, expose Role BFF routes + `/role-avatars/*` static & validated custom upload endpoints, accept optional `roleId` on Web session creation, and project `roleSnapshot` onto session list/thread snapshots.
+- [x] 2.1 Optimize and bundle the 16 unified needle-felted wool otter avatars (`256x256` WebP) into `packages/web-server/`, expose Role BFF routes + `/role-avatars/*` static & validated custom upload endpoints, accept optional `roleSlug` on Web session creation, and project `roleSnapshot` onto session list/thread snapshots.
   - **Verify**: `npx tsc -b packages/web-server` and focused Vitest tests in `packages/web-server/test/` covering Role BFF CRUD, avatar upload validation (size/type/path safety), and `roleSnapshot` projection.
 - [x] 2.2 Implement the CH Web **Roles (`角色`)** sidebar entry, refined light/dark badge-gallery view (top ribbon slot, 4-element clean card, hover `Start chat →` + `⋯`), and two-pane live-preview Role inspector drawer (left live badge preview + 4×4 16-otter grid + custom upload + 6 Morandi colors; right Identity / Engine / expandable full Markdown Instructions editor).
   - **Verify**: `npm run build:web:ui` passes cleanly; isolated Web CDP screenshot verification across desktop & mobile viewports, light & dark modes, and zh-CN/en locales.

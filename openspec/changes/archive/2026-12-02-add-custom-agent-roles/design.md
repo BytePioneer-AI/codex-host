@@ -19,7 +19,7 @@ Custom Roles sit as a thin, declarative configuration & presentation layer above
         ▼
   Web Server BFF (packages/web-server)
         ├── /api/roles/* + /role-avatars/* (16 built-in wool otters + user uploads)
-        └── session/create (accepts optional roleId) + thread projection (roleSnapshot)
+        └── session/create (accepts optional roleSlug) + thread projection (roleSnapshot)
         │
         ▼
   CH Web UI (apps/web-ui)

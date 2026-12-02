@@ -65,6 +65,7 @@ import {
   ROLE_DELEGATION_MENTION_PATH_PREFIX,
   roleSlugSchema,
   type AgentRole,
+  type ThreadRoleSnapshot,
   IDLE_RELEASE_SETTINGS_METHOD,
   restoreHarnessCommandMentions,
   LOADED_SESSIONS_METHOD,
@@ -2839,10 +2840,15 @@ export class AppServerHost {
             params: { archived: false, sortKey: "updated_at", sortDirection: "desc" },
           });
           if (!query) throw new Error("Section Thread list query could not be decoded");
-          const { placements, externalRows, complete } = await this.#sectionThreadCatalog(
-            query,
-            requireComplete ? "complete" : "native-fallback",
-            definitions,
+          const [{ placements, externalRows, complete }, officialRoleSnapshots] = await Promise.all(
+            [
+              this.#sectionThreadCatalog(
+                query,
+                requireComplete ? "complete" : "native-fallback",
+                definitions,
+              ),
+              this.#repository.listOfficialRoleSnapshots(),
+            ],
           );
           const placementsBySection = new Map<string, StoredSectionPlacementV1[]>();
           for (const placement of placements) {
@@ -2852,16 +2858,19 @@ export class AppServerHost {
           }
           const sectionRows = await Promise.all(
             sections.map(async (section) => {
-              const officialRows = await listAllOfficialRows(
-                requestOfficial,
-                {
-                  sectionId: section.id,
-                  sortDirection: "asc",
-                  sortKey: "section_position",
-                  modelProviders: [],
-                  useStateDbOnly: true,
-                },
-                true,
+              const officialRows = this.#attachOfficialRoleSnapshots(
+                await listAllOfficialRows(
+                  requestOfficial,
+                  {
+                    sectionId: section.id,
+                    sortDirection: "asc",
+                    sortKey: "section_position",
+                    modelProviders: [],
+                    useStateDbOnly: true,
+                  },
+                  true,
+                ),
+                officialRoleSnapshots,
               );
               const inSection = placementsBySection.get(section.id);
               if (!inSection) return { ...section, threads: officialRows };
@@ -2928,7 +2937,13 @@ export class AppServerHost {
     method: string,
     params: JsonObject,
   ): Promise<JsonObject | null> {
-    if (method !== "turn/start" && method !== "turn/steer") return null;
+    if (
+      method !== "turn/start" &&
+      method !== "turn/steer" &&
+      method !== "thread/queue/add" &&
+      method !== "thread/queue/update"
+    )
+      return null;
     if (!Array.isArray(params.input)) return null;
     const input = params.input;
     const texts = input.flatMap((item) =>
@@ -2977,7 +2992,7 @@ export class AppServerHost {
   }
 
   async #referencesKnownExternalThread(
-    method: "turn/start" | "turn/steer",
+    method: "turn/start" | "turn/steer" | "thread/queue/add" | "thread/queue/update",
     params: Record<string, unknown>,
     references: readonly ThreadReferenceTarget[],
   ): Promise<boolean> {
@@ -4317,6 +4332,7 @@ export class AppServerHost {
       return;
     }
     try {
+      const officialRoleSnapshots = await this.#repository.listOfficialRoleSnapshots();
       const result = await readThreadCatalog({
         includeArchived: parsed.data.includeArchived ?? false,
         ...(parsed.data.officialCursor ? { officialCursor: parsed.data.officialCursor } : {}),
@@ -4332,10 +4348,15 @@ export class AppServerHost {
         ...(this.#options.externalOnly
           ? { initializeOfficial: () => this.#initializeSharedOfficial() }
           : {}),
-        requestOfficialPage: async (params: JsonObject) =>
-          officialThreadListPageFromResponse(
+        requestOfficialPage: async (params: JsonObject) => {
+          const page = officialThreadListPageFromResponse(
             await this.#officialRuntime.request("thread/list", params),
-          ),
+          );
+          return {
+            ...page,
+            data: this.#attachOfficialRoleSnapshots(page.data, officialRoleSnapshots),
+          };
+        },
         diagnose: (line) => this.#diagnose(line),
       });
       await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
@@ -4410,14 +4431,9 @@ export class AppServerHost {
               }
               throw error;
             }
-            if (officialRoleSnapshots.size === 0) return official;
             return {
               ...official,
-              data: official.data.map((row) => {
-                if (typeof row.id !== "string") return row;
-                const snapshot = officialRoleSnapshots.get(row.id);
-                return snapshot ? { ...row, roleSnapshot: snapshot } : row;
-              }),
+              data: this.#attachOfficialRoleSnapshots(official.data, officialRoleSnapshots),
             };
           },
         }),
@@ -4438,6 +4454,18 @@ export class AppServerHost {
       if (origin === "client")
         timing.report(request.id, listRequest, ok, (line) => this.#diagnose(line));
     }
+  }
+
+  #attachOfficialRoleSnapshots(
+    rows: readonly JsonObject[],
+    snapshots: ReadonlyMap<string, ThreadRoleSnapshot>,
+  ): JsonObject[] {
+    if (snapshots.size === 0) return [...rows];
+    return rows.map((row) => {
+      if (typeof row.id !== "string") return row;
+      const snapshot = snapshots.get(row.id);
+      return snapshot ? { ...row, roleSnapshot: snapshot } : row;
+    });
   }
 
   async #localThreadCatalog(requireComplete = false): Promise<LocalThreadCatalog> {

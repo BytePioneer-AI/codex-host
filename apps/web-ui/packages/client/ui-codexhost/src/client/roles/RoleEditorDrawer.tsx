@@ -13,6 +13,7 @@ import clsx from "clsx";
 import {
   BUILTIN_ROLE_AVATAR_IDS,
   harnessIdSchema,
+  harnessThinkingOptionIdSchema,
   roleAccentColorSchema,
   roleModelToSelectionKey,
   selectionKeyToRoleModel,
@@ -115,6 +116,9 @@ export function RoleEditorDrawer({
   const open = target !== null;
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const defaultHarnessIdRef = useRef(defaultHarnessId);
+  defaultHarnessIdRef.current = defaultHarnessId;
+  const editSessionRef = useRef(0);
   const nameInputId = useId();
   const descInputId = useId();
   const harnessSelectId = useId();
@@ -142,6 +146,7 @@ export function RoleEditorDrawer({
   const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
+    editSessionRef.current += 1;
     if (target === null) return;
     setExpandedInstructions(false);
     setUploading(false);
@@ -168,14 +173,14 @@ export function RoleEditorDrawer({
     const seededAvatar = seed?.avatar ?? defaultAvatar();
     setName(seed?.name ?? "");
     setDescription(seed?.description ?? "");
-    setHarnessId(seed?.harnessId ?? defaultHarnessId);
+    setHarnessId(seed?.harnessId ?? defaultHarnessIdRef.current);
     setModel(toEditorModelKey(seed?.model));
     setThinkingOptionId(seed?.thinkingOptionId ?? "");
     setAvatar(seededAvatar);
     setCustomAvatar(seededAvatar.startsWith("custom:") ? seededAvatar : null);
     setAccentColor(seed?.accentColor ?? "stone");
     setInstructions(seed?.instructions ?? "");
-  }, [target, defaultHarnessId]);
+  }, [target]);
 
   const handleRequestClose = () => {
     if (saving) return;
@@ -246,6 +251,10 @@ export function RoleEditorDrawer({
 
   const handleModelChange = (nextModelId: string) => {
     setModel(nextModelId);
+    if (nextModelId.length === 0) {
+      if (thinkingOptionId.length > 0) setThinkingOptionId("");
+      return;
+    }
     const nextModel = availableModels.find((candidate) => candidate.id === nextModelId);
     if (
       thinkingOptionId.length > 0 &&
@@ -260,13 +269,16 @@ export function RoleEditorDrawer({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    const session = editSessionRef.current;
     setUploadError(null);
     setUploading(true);
     try {
       const uploaded = await uploadRoleAvatar(file);
+      if (editSessionRef.current !== session) return;
       setCustomAvatar(uploaded.avatar);
       setAvatar(uploaded.avatar);
     } catch (error: unknown) {
+      if (editSessionRef.current !== session) return;
       if (error instanceof RoleAvatarUploadError) {
         if (error.code === "too-large") setUploadError(t("editor.uploadTooLarge"));
         else if (error.code === "invalid-type") setUploadError(t("editor.uploadType"));
@@ -279,7 +291,7 @@ export function RoleEditorDrawer({
         );
       }
     } finally {
-      setUploading(false);
+      if (editSessionRef.current === session) setUploading(false);
     }
   };
 
@@ -300,15 +312,18 @@ export function RoleEditorDrawer({
     setSaving(true);
     try {
       const trimmedModel = model.trim();
+      const trimmedThinking = thinkingOptionId.trim();
+      const parsedThinking =
+        trimmedThinking.length > 0
+          ? harnessThinkingOptionIdSchema.parse(trimmedThinking)
+          : undefined;
       const payload: SaveAgentRoleInput = {
         ...(isEdit ? { slug: target.role.slug } : {}),
         name: trimmedName,
         description: description.trim(),
         harnessId: parsedHarness.data,
         ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
-        ...(thinkingOptionId.trim().length > 0
-          ? { thinkingOptionId: thinkingOptionId.trim() }
-          : {}),
+        ...(parsedThinking !== undefined ? { thinkingOptionId: parsedThinking } : {}),
         avatar,
         accentColor,
         instructions,

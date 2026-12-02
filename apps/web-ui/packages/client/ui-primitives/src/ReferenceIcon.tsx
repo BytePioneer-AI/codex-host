@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { stripDelegationMentions } from "@codexhost/shared-contracts";
 import {
   ICON_MEDIUM_STROKE,
@@ -10,7 +10,7 @@ import {
 import { harnessIconSources } from "./harness-icon-sources.ts";
 import { RemotePluginIcon } from "./RemotePluginIcon.tsx";
 import { RoleAvatar } from "./RoleAvatar.tsx";
-import { knownRoleAvatar } from "./role-avatars.ts";
+import { knownRoleAvatar, roleAvatarsVersion, subscribeRoleAvatars } from "./role-avatars.ts";
 import type { IconProps } from "./icons/props.ts";
 import {
   BrowseOutlineArtwork,
@@ -67,6 +67,7 @@ function ReferenceIconArtwork({
   strokeWidth,
   reference,
 }: WeightedReferenceIconProps): ReactNode {
+  useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
   if (kind === "session" && reference !== undefined) {
     const { text, mentions } = stripDelegationMentions(reference);
     const mention = mentions[0];

@@ -777,7 +777,15 @@
     0 2px 10px -4px color-mix(in srgb, var(--stage-accent, #8e8a84) 40%, transparent);
 }
 
-.selectWrapError {
+:global(body[data-ds-dark-theme]) .selectWrap:focus-within {
+  border-color: color-mix(in srgb, var(--stage-accent, #8e8a84) 84%, #ffffff);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--stage-accent, #8e8a84) 28%, transparent),
+    0 0 18px -4px color-mix(in srgb, var(--stage-accent, #8e8a84) 38%, transparent);
+}
+
+.selectWrapError,
+:global(body[data-ds-dark-theme]) .selectWrapError {
   border-color: var(--dsw-alias-state-error-primary);
 }
 
@@ -839,7 +847,8 @@
   pointer-events: none;
 }
 
-.inputError {
+.inputError,
+:global(body[data-ds-dark-theme]) .inputError {
   border-color: var(--dsw-alias-state-error-primary);
 }
 

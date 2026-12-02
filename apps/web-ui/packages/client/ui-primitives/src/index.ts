@@ -14,6 +14,8 @@ export {
   knownRoleAvatar,
   publishRoleAvatars,
   roleAvatarUrl,
+  roleAvatarsVersion,
+  subscribeRoleAvatars,
 } from "./role-avatars.ts";
 export type { RoleAvatarIdentity } from "./role-avatars.ts";
 export type { HarnessIconSources } from "./harness-icon-sources.ts";

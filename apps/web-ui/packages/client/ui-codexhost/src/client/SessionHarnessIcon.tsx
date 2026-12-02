@@ -10,7 +10,9 @@ import {
   knownRoleAvatar,
   RemotePluginIcon,
   RoleAvatar,
+  roleAvatarsVersion,
   RoleBadgeGlyph,
+  subscribeRoleAvatars,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 
 const SIDEBAR_ICON_SIZE = 14;
@@ -52,6 +54,7 @@ export function SessionHarnessIcon({
     (fn) => list.subscribe(fn),
     () => list.getSnapshot().byId[sessionId]?.projectionValues?.draftRoleSlug ?? null,
   );
+  useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
 
   const icon = identity ? harnessIconSources(identity.id, hostId) : undefined;
   const harnessFallback =

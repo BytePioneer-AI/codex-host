@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { harnessIdSchema } from "./ids.js";
+import { harnessIdSchema, harnessThinkingOptionIdSchema } from "./ids.js";
 
 export const roleSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
 export const roleModelSchema = z
@@ -42,7 +42,7 @@ export const agentRoleSchema = roleIdentitySchema.extend({
   description: z.string(),
   harnessId: harnessIdSchema,
   model: roleModelSchema.optional(),
-  thinkingOptionId: z.string().min(1).optional(),
+  thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
   instructions: z.string(),
   updatedAt: z.iso.datetime(),
 });

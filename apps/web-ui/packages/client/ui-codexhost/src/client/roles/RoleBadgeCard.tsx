@@ -83,6 +83,8 @@ export function RoleBadgeCard({
   onStartChat,
 }: RoleBadgeCardProps): ReactNode {
   const sceneRef = useRef<HTMLElement>(null);
+  const frontFlipRef = useRef<HTMLButtonElement>(null);
+  const backFlipRef = useRef<HTMLButtonElement>(null);
   const rafRef = useRef<number | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [flipped, setFlipped] = useState(false);
@@ -233,6 +235,7 @@ export function RoleBadgeCard({
 
               <div className={css.hudActions} onClick={(event) => event.stopPropagation()}>
                 <button
+                  ref={frontFlipRef}
                   type="button"
                   className={css.hudIconButton}
                   aria-label={t("card.flipToBack")}
@@ -242,6 +245,7 @@ export function RoleBadgeCard({
                     event.stopPropagation();
                     setMenuOpen(false);
                     setFlipped(true);
+                    requestAnimationFrame(() => backFlipRef.current?.focus());
                   }}
                 >
                   <FlipIcon size={13} />
@@ -387,6 +391,7 @@ export function RoleBadgeCard({
                   </div>
                 </div>
                 <button
+                  ref={backFlipRef}
                   type="button"
                   className={css.flipBackButton}
                   aria-label={t("card.flipToFront")}
@@ -395,6 +400,7 @@ export function RoleBadgeCard({
                   onClick={(event) => {
                     event.stopPropagation();
                     setFlipped(false);
+                    requestAnimationFrame(() => frontFlipRef.current?.focus());
                   }}
                 >
                   <FlipIcon size={12} />

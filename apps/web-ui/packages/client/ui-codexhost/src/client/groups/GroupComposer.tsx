@@ -58,6 +58,20 @@ function detectActiveMention(value: string, cursor: number): MentionMatch | null
   return { start, end: cursor, query: query.toLowerCase() };
 }
 
+function AtSignIcon({ size = 11 }: { readonly size?: number }): ReactNode {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M10.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm0 0v.75a1.75 1.75 0 0 0 3.5 0V8a6 6 0 1 0-2.46 4.84"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function GroupComposer({
   room,
   replyTarget,
@@ -83,6 +97,7 @@ export function GroupComposer({
     [room.members],
   );
   const allToken = t("composer.all");
+  const allLabel = allToken.replace(/^@/u, "");
 
   // Auto-prepend `@displayName ` when user clicks Reply on an agent message.
   useEffect(() => {
@@ -121,25 +136,25 @@ export function GroupComposer({
     if (!mentionMatch) return [];
     const q = mentionMatch.query;
     const items: Array<
-      | { readonly kind: "member"; readonly member: GroupMember; readonly insert: string }
       | { readonly kind: "all"; readonly insert: string }
+      | { readonly kind: "member"; readonly member: GroupMember; readonly insert: string }
     > = [];
-    for (const member of activeMembers) {
-      if (q === "" || member.displayName.toLowerCase().includes(q)) {
-        items.push({ kind: "member", member, insert: `@${member.displayName} ` });
-      }
-    }
     if (
       activeMembers.length > 0 &&
       (q === "" ||
         "all".startsWith(q) ||
         "所有人".includes(q) ||
-        allToken.replace(/^@/u, "").toLowerCase().includes(q))
+        allLabel.toLowerCase().includes(q))
     ) {
       items.push({ kind: "all", insert: `${allToken} ` });
     }
+    for (const member of activeMembers) {
+      if (q === "" || member.displayName.toLowerCase().includes(q)) {
+        items.push({ kind: "member", member, insert: `@${member.displayName} ` });
+      }
+    }
     return items;
-  }, [activeMembers, mentionMatch, allToken]);
+  }, [activeMembers, mentionMatch, allToken, allLabel]);
 
   useEffect(() => {
     setMentionIndex(0);
@@ -269,41 +284,53 @@ export function GroupComposer({
               </div>
             ) : (
               mentionCandidates.map((item, idx) => (
-                <button
+                <div
                   key={item.kind === "all" ? "__all__" : item.member.memberId}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === mentionIndex}
-                  style={
-                    item.kind === "member"
-                      ? ({
-                          ["--member-accent" as string]: resolveMemberAccent(item.member),
-                        } as CSSProperties)
+                  className={
+                    item.kind === "all" && mentionCandidates.length > 1
+                      ? css.mentionAllGroup
                       : undefined
                   }
-                  className={clsx(
-                    css.mentionOption,
-                    idx === mentionIndex && css.mentionOptionActive,
-                  )}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    applyMentionChoice(item.insert);
-                  }}
                 >
-                  {item.kind === "member" ? (
-                    <>
-                      <MemberAvatar member={item.member} size={18} />
-                      <span className={css.mentionName}>{item.member.displayName}</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className={css.mentionAllBadge} aria-hidden="true">
-                        @
-                      </span>
-                      <span className={css.mentionName}>{allToken}</span>
-                    </>
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={idx === mentionIndex}
+                    style={
+                      item.kind === "member"
+                        ? ({
+                            ["--member-accent" as string]: resolveMemberAccent(item.member),
+                          } as CSSProperties)
+                        : undefined
+                    }
+                    className={clsx(
+                      css.mentionOption,
+                      item.kind === "all" && css.mentionOptionAll,
+                      idx === mentionIndex && css.mentionOptionActive,
+                    )}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyMentionChoice(item.insert);
+                    }}
+                  >
+                    {item.kind === "member" ? (
+                      <>
+                        <MemberAvatar member={item.member} size={18} />
+                        <span className={css.mentionName}>{item.member.displayName}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className={css.mentionAllBadge} aria-hidden="true">
+                          <AtSignIcon size={11} />
+                        </span>
+                        <span className={css.mentionName}>{allLabel}</span>
+                        <span className={css.mentionAllCount}>
+                          {t("row.members", { count: String(activeMembers.length) })}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
               ))
             )}
           </div>
@@ -313,6 +340,18 @@ export function GroupComposer({
         {activeMembers.length > 0 && (
           <div className={css.quickBar}>
             <div className={css.quickChips}>
+              <button
+                type="button"
+                className={clsx(css.quickChip, css.quickChipAll)}
+                disabled={sending}
+                onClick={() => insertToken(allToken)}
+              >
+                <span className={css.quickChipAllBadge} aria-hidden="true">
+                  <AtSignIcon size={10} />
+                </span>
+                <span>{allLabel}</span>
+              </button>
+              <span className={css.quickDivider} aria-hidden="true" />
               {activeMembers.map((member) => (
                 <button
                   key={member.memberId}
@@ -325,14 +364,6 @@ export function GroupComposer({
                   <span>{member.displayName}</span>
                 </button>
               ))}
-              <button
-                type="button"
-                className={clsx(css.quickChip, css.quickChipAll)}
-                disabled={sending}
-                onClick={() => insertToken(allToken)}
-              >
-                {allToken}
-              </button>
             </div>
           </div>
         )}

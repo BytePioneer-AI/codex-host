@@ -737,6 +737,12 @@
   gap: 2px;
 }
 
+.mentionAllGroup {
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+}
+
 .mentionOption {
   display: flex;
   align-items: center;
@@ -750,6 +756,10 @@
   font-size: 13px;
   text-align: left;
   cursor: pointer;
+}
+
+.mentionOptionAll {
+  font-weight: 550;
 }
 
 .mentionOption:hover,
@@ -768,13 +778,21 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 6px;
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
-  font-weight: 600;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 12%, transparent);
+  color: var(--dsw-alias-button-info-fill, #4d6bfe);
+}
+
+.mentionAllCount {
+  margin-left: auto;
+  padding-left: 8px;
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--dsw-alias-label-tertiary);
+  flex: none;
 }
 
 /* Quiet Quick-Pick @ Row */
@@ -826,7 +844,51 @@
 }
 
 .quickChipAll {
-  padding-left: 9px;
+  padding: 0 9px 0 5px;
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-button-info-fill, #4d6bfe) 24%,
+    var(--dsw-alias-border-l1)
+  );
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-button-info-fill, #4d6bfe) 7%,
+    var(--dsw-alias-bg-layer-2)
+  );
+  color: var(--dsw-alias-label-primary);
+}
+
+.quickChipAll:hover {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-button-info-fill, #4d6bfe) 40%,
+    var(--dsw-alias-border-l2)
+  );
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-button-info-fill, #4d6bfe) 13%,
+    var(--dsw-alias-bg-layer-2)
+  );
+}
+
+.quickChipAllBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 15%, transparent);
+  color: var(--dsw-alias-button-info-fill, #4d6bfe);
+}
+
+.quickDivider {
+  width: 1px;
+  height: 14px;
+  margin-inline: 1px;
+  background: var(--dsw-alias-border-l1);
+  flex: none;
 }
 
 /* Native Rounded Composer Card (matches InputBar.module.css .card) */

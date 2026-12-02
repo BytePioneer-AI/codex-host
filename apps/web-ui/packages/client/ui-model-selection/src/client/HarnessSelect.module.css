@@ -66,9 +66,9 @@
 
 /* Compact two-column Role + Harness popover reusing the native Menu frosted glass surface. */
 .menu.menuTwoCol[role="menu"] {
-  width: 448px;
-  min-width: min(448px, calc(100vw - 24px));
-  max-width: min(464px, calc(100vw - 24px));
+  width: 520px;
+  min-width: min(520px, calc(100vw - 24px));
+  max-width: min(536px, calc(100vw - 24px));
   max-height: min(420px, calc(100dvh - 48px));
   padding: 0;
   overflow: hidden;
@@ -86,7 +86,7 @@
 
 .columns {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   flex: 0 1 auto;
   min-height: 0;
@@ -155,12 +155,23 @@
   padding-right: 30px;
 }
 
-.roleHarness {
-  flex: 0 1 auto;
-  max-width: 48%;
+.roleName {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.roleHarness {
+  flex: 0 2 auto;
+  min-width: 0;
+  max-width: 44%;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
   font-size: 11px;
   line-height: 16px;
   font-weight: 400;
@@ -434,10 +445,10 @@
   outline: none;
 }
 
-@media (max-width: 520px) {
+@media (max-width: 560px) {
   .menu.menuTwoCol[role="menu"] {
-    width: 280px;
-    min-width: min(280px, calc(100vw - 24px));
+    width: 328px;
+    min-width: min(328px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
     max-height: min(420px, calc(100dvh - 48px));
   }

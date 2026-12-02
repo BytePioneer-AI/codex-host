@@ -466,6 +466,23 @@ describe("WorkBuddy release product configuration", () => {
     expect(invocation.environment.ACC_PRODUCT_CONFIG_PATH).toBe(absolute);
   });
 
+  it("canonicalizes a lowercase relative Windows ACC_PRODUCT_CONFIG_PATH", () => {
+    const relative = "relative-product.json";
+    const absolute = path.win32.resolve(relative);
+    const own = JSON.stringify({ dataFolderName: ".workbuddy-ai" });
+    const invocation = workBuddyInvocation(
+      {
+        ...windowsEnvironment,
+        CODEXHOST_WORKBUDDY_COMMAND: "C:\\CLI\\codebuddy",
+        acc_product_config_path: relative,
+      },
+      false,
+      windowsCliDependencies("global", { [absolute]: own }),
+    );
+    expect(invocation.environment.ACC_PRODUCT_CONFIG_PATH).toBe(absolute);
+    expect(invocation.environment).not.toHaveProperty("acc_product_config_path");
+  });
+
   it("reads Windows product configuration overrides case-insensitively", () => {
     const productFile = "C:\\Config\\product.json";
     expect(() =>

@@ -75,6 +75,21 @@ function platformEnvironmentValue(
   return platform === "win32" ? environmentValue(environment, name) : environment[name];
 }
 
+function setPlatformEnvironmentValue(
+  environment: NodeJS.ProcessEnv,
+  name: string,
+  value: string,
+  platform: NodeJS.Platform,
+): void {
+  if (platform === "win32") {
+    const lowered = name.toLowerCase();
+    for (const key of Object.keys(environment)) {
+      if (key !== name && key.toLowerCase() === lowered) Reflect.deleteProperty(environment, key);
+    }
+  }
+  environment[name] = value;
+}
+
 function hasExplicitProductConfiguration(
   environment: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
@@ -177,8 +192,11 @@ export function workBuddyEnvironment(
           dataFolderName,
         ),
   );
+  const rootedEnvironment = { ...environment };
+  setPlatformEnvironmentValue(rootedEnvironment, "CODEBUDDY_CONFIG_DIR", root, platform);
+  setPlatformEnvironmentValue(rootedEnvironment, "WORKBUDDY_CONFIG_DIR", root, platform);
   return {
-    ...environment,
+    ...rootedEnvironment,
     // The native CLI runs one product and reads WORKBUDDY_CONFIG_DIR/CODEBUDDY_CONFIG_DIR.
     // Force both to this release's root so neither a global CodeBuddy nor the other
     // release's Host override can leak history, authentication or settings.
@@ -345,8 +363,12 @@ export function workBuddyInvocation(
     platform,
   )?.trim();
   if (explicitProductConfigPath)
-    configuredEnvironment[WORKBUDDY_PRODUCT_CONFIG_PATH_ENV] =
-      paths.resolve(explicitProductConfigPath);
+    setPlatformEnvironmentValue(
+      configuredEnvironment,
+      WORKBUDDY_PRODUCT_CONFIG_PATH_ENV,
+      paths.resolve(explicitProductConfigPath),
+      platform,
+    );
   const readText = dependencies.readText ?? readWorkBuddyProductConfiguration;
   verifyExplicitProductConfiguration(configuredEnvironment, distribution, platform, readText);
   // Every launch checks the selected root, including standalone CLIs and readable snapshots

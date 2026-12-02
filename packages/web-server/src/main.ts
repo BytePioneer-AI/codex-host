@@ -26,7 +26,7 @@ import { RemotePeerAttachments } from "./remote-peer-attachments.ts";
 import { RemotePeerWorkspaceFiles } from "./remote-peer-workspace-files.ts";
 import { WorkspaceFileSearchCache } from "./workspace-file-search.ts";
 import { resolvePeerHarnessIcon } from "./peer-thread-source.ts";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -74,7 +74,13 @@ import { RequestTrust } from "./request-trust.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
-import { printWebPair } from "./web-pair.ts";
+import {
+  PairingCancelledError,
+  detectPairLocale,
+  parsePairLocale,
+  runWebPair,
+} from "./web-pair.ts";
+import { pairMessages } from "./web-pair-i18n.ts";
 import {
   DESKTOP_SCREENSHOT_DISPLAYS_PATH,
   DESKTOP_SCREENSHOT_PATH,
@@ -174,6 +180,11 @@ const { values } = parseArgs({
     "ch-plugins": { type: "string" },
     background: { type: "boolean", default: false },
     pair: { type: "boolean", default: false },
+    "login-url-file": { type: "string" },
+    lang: { type: "string" },
+    lan: { type: "boolean", default: false },
+    yes: { type: "boolean", default: false },
+    "non-interactive": { type: "boolean", default: false },
     json: { type: "boolean", default: false },
     "save-service-options": { type: "boolean", default: false },
     "ready-file": { type: "string" },
@@ -202,9 +213,50 @@ const { values } = parseArgs({
 if (values["session-source"] !== "codexhost") throw new Error("Unknown --session-source");
 
 if (values.pair) {
+  let loginUrl = "";
+  const loginUrlFile = values["login-url-file"];
   try {
-    await printWebPair(readFileSync(0, "utf8"), values.relay, values.json);
+    if (loginUrlFile !== undefined) {
+      try {
+        loginUrl = readFileSync(loginUrlFile, "utf8");
+      } finally {
+        rmSync(loginUrlFile, { force: true });
+      }
+    } else if (!process.stdin.isTTY) {
+      loginUrl = readFileSync(0, "utf8");
+    } else {
+      throw new Error("Web pairing requires --login-url-file or a piped login URL on stdin.");
+    }
+    await runWebPair(loginUrl, {
+      ...(values.relay === undefined ? {} : { relay: values.relay }),
+      lan: values.lan,
+      ...(values["public-url"] === undefined ? {} : { publicUrl: values["public-url"] }),
+      ...(values["trusted-proxy"] === undefined ? {} : { trustedProxy: values["trusted-proxy"] }),
+      ...(values.lang === undefined ? {} : { lang: values.lang }),
+      json: values.json,
+      yes: values.yes,
+      nonInteractive: values["non-interactive"],
+    });
   } catch (error) {
+    if (error instanceof PairingCancelledError) {
+      if (!values.json) {
+        const locale =
+          error.locale ??
+          (values.lang !== undefined
+            ? (() => {
+                try {
+                  return parsePairLocale(values.lang);
+                } catch {
+                  return detectPairLocale();
+                }
+              })()
+            : detectPairLocale());
+        await new Promise<void>((resolve) => {
+          process.stdout.write(`${pairMessages(locale).cancelled}\n`, () => resolve());
+        });
+      }
+      process.exit(0);
+    }
     process.exitCode = 1;
     const message = error instanceof Error ? error.message : "Web pairing failed";
     await new Promise<void>((resolve) => {

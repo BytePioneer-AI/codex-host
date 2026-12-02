@@ -1,101 +1,395 @@
-import { lookup } from "node:dns/promises";
-import { request } from "node:http";
+/** Interactive wizard and scriptable CLI entry point for `codexhost web pair`. */
 import qrcode from "qrcode-terminal";
-import { z } from "zod";
-import { publicAccessUrl } from "./background-service.ts";
-import { RELAY_PAIR_METHOD, RELAY_PAIR_TIMEOUT_MS } from "./remote-relay/rpc.ts";
+import type { WebAccessState } from "@codexhost/shared-contracts";
+import { OFFICIAL_RELAY_HOST } from "./remote-relay/settings.ts";
+import {
+  PairingCancelledError,
+  createStyle,
+  selectMenu,
+  supportsColor,
+  type SelectOption,
+  type TerminalIO,
+} from "./terminal-ui.ts";
+import {
+  detectPairLocale,
+  pairMessages,
+  parsePairLocale,
+  type PairLocale,
+  type PairMessages,
+} from "./web-pair-i18n.ts";
+import {
+  callRelayPair,
+  fetchAccessState,
+  fetchPublicUrlConfig,
+  resolveLocalWebTarget,
+  type LocalWebTarget,
+  type PublicUrlConfig,
+} from "./web-pair-client.ts";
+import {
+  pairExplicitRelayInteractive,
+  pairLan,
+  pairOfficialRelayInteractive,
+  pairPublicUrl,
+  pairSelfHostedRelayInteractive,
+  selectLanCandidates,
+  type PairMode,
+  type PairResult,
+} from "./web-pair-flows.ts";
 
-const replySchema = z.object({
-  result: z.discriminatedUnion("ok", [
-    z.object({
-      ok: z.literal(true),
-      value: z.object({ url: z.string(), token: z.string().min(1) }),
-    }),
-    z.object({ ok: z.literal(false), error: z.object({ code: z.string(), message: z.string() }) }),
-  ]),
-});
+export { PairingCancelledError } from "./terminal-ui.ts";
+export { detectPairLocale, parsePairLocale, type PairLocale } from "./web-pair-i18n.ts";
+export { selectLanCandidates, type PairMode, type PairResult } from "./web-pair-flows.ts";
 
+export interface WebPairCliOptions {
+  readonly relay?: string;
+  readonly lan?: boolean;
+  readonly publicUrl?: string;
+  readonly trustedProxy?: string;
+  readonly lang?: string;
+  readonly json?: boolean;
+  readonly yes?: boolean;
+  readonly nonInteractive?: boolean;
+  readonly io?: TerminalIO;
+  readonly restartTimeoutMs?: number;
+  readonly restartPollMs?: number;
+}
+
+export function isInteractivePairing(options: WebPairCliOptions, io: TerminalIO): boolean {
+  const env = io.env ?? process.env;
+  return Boolean(
+    io.input.isTTY &&
+    io.output.isTTY &&
+    !options.json &&
+    !options.nonInteractive &&
+    !options.yes &&
+    env.CI !== "true",
+  );
+}
+
+/** Direct non-interactive relay pairing helper (preserved for API and test compatibility). */
 export async function pairWeb(
   loginUrl: string,
   controlHost?: string,
 ): Promise<{ url: string; token: string }> {
-  const local = URL.parse(loginUrl);
-  const token = local?.searchParams.get("token");
-  if (
-    local?.protocol !== "http:" ||
-    !["127.0.0.1", "[::1]", "localhost"].includes(local.hostname) ||
-    local.username ||
-    local.password ||
-    !token
-  )
-    throw new Error(
-      "Web pairing requires a loopback or wildcard Web listener with authentication.",
-    );
+  const target = await resolveLocalWebTarget(loginUrl);
+  return callRelayPair(target, controlHost);
+}
 
-  const hostname =
-    local.hostname === "localhost" ? (await lookup("localhost")).address : local.hostname;
-  if (local.hostname === "localhost" && hostname !== "127.0.0.1" && hostname !== "::1")
-    throw new Error("Web pairing requires localhost to resolve to a loopback address.");
-
-  const body = JSON.stringify({
-    type: "client-request",
-    rpcId: "web-pair",
-    method: RELAY_PAIR_METHOD,
-    payload: { args: { host: controlHost } },
+async function writeStdout(output: TerminalIO["output"], text: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    output.write(text, (error) => (error ? reject(error) : resolve()));
   });
-  // A one-shot direct connection ignores proxy settings and does not follow redirects.
-  const response = await new Promise<string>((resolve, reject) => {
-    const req = request(
-      new URL(`/api/${RELAY_PAIR_METHOD}`, local),
-      {
-        method: "POST",
-        agent: false,
-        signal: AbortSignal.timeout(RELAY_PAIR_TIMEOUT_MS + 5_000),
-        ...(local.hostname === "localhost" ? { hostname } : {}),
-        headers: {
-          host: local.host,
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-      },
-      (res) => {
-        res.on("error", reject);
-        if (res.statusCode !== 200) {
-          res.resume();
-          reject(new Error(`Local Web rejected pairing (HTTP ${String(res.statusCode)}).`));
-          return;
+}
+
+function renderQrCode(value: string): Promise<string> {
+  return new Promise<string>((resolve) => {
+    qrcode.generate(value, { small: true }, (code) => resolve(code));
+  });
+}
+
+export async function formatPairingOutput(
+  pair: PairResult,
+  options: { json: boolean; locale: PairLocale; io: TerminalIO },
+): Promise<string> {
+  if (options.json) {
+    return JSON.stringify({ url: pair.url, token: pair.token });
+  }
+  const msg = pairMessages(options.locale);
+  const style = createStyle(supportsColor(options.io));
+  const mobile = new URL(pair.url);
+  mobile.hash = new URLSearchParams({ token: pair.token }).toString();
+  const lines = [
+    style.bold(msg.outputHeader),
+    `${msg.outputUrlLabel}${style.cyan(pair.url)}`,
+    `${msg.outputTokenLabel}${style.green(pair.token)}`,
+    `${msg.outputPhoneLabel}${mobile.href}`,
+  ];
+  if (options.io.output.isTTY) {
+    const qr = await renderQrCode(mobile.href);
+    lines.push("", style.dim(msg.outputQrHint), qr.trimEnd());
+  }
+  if (pair.mode === "lan") {
+    lines.push("", style.yellow(msg.outputLanHttpNote));
+  } else if (pair.mode === "public-url" && pair.url.startsWith("http://")) {
+    lines.push("", style.yellow(msg.outputPublicHttpNote));
+  }
+  return lines.join("\n");
+}
+
+function buildModeOptions(
+  access: WebAccessState,
+  publicConfig: PublicUrlConfig | undefined,
+  msg: PairMessages,
+  io: TerminalIO,
+): SelectOption<PairMode>[] {
+  const style = createStyle(supportsColor(io));
+  const relay = access.relay;
+  const lanUrls = selectLanCandidates(
+    access.background?.lan ? access.networkUrls : (access.directCandidates ?? access.networkUrls),
+  );
+  const savedPublicUrl =
+    publicConfig?.publicUrl ?? access.networkUrls.find((entry) => entry.kind === "public")?.url;
+  const savedProxies = publicConfig?.trustedProxies;
+
+  const officialActive = Boolean(relay?.enabled && relay.kind === "official");
+  const selfHostedActive = Boolean(relay?.enabled && relay.kind === "self-hosted");
+
+  return [
+    {
+      value: "official-relay",
+      label: msg.modeOfficialLabel,
+      ...(officialActive ? { badge: msg.currentBadge } : {}),
+      preview: () => {
+        const lines: string[] = [
+          style.dim(msg.previewControlHost(relay?.officialHost ?? OFFICIAL_RELAY_HOST)),
+        ];
+        if (relay?.officialHostname) {
+          lines.push(msg.previewCurrentAddress(`https://${relay.officialHostname}/`));
         }
-        let body = "";
-        res.setEncoding("utf8");
-        res.on("data", (chunk: string) => {
-          body += chunk;
-        });
-        res.once("end", () => resolve(body));
+        if (officialActive) {
+          lines.push(
+            relay?.state.status === "connected"
+              ? style.green(msg.previewStatusConnected)
+              : style.cyan(msg.previewStatusConnecting),
+          );
+        } else if (selfHostedActive) {
+          lines.push(style.yellow(msg.previewOfficialSwitchNote(relay?.customHost ?? "")));
+        } else {
+          lines.push(style.dim(msg.previewStatusOff));
+        }
+        lines.push(style.dim(msg.previewOfficialNote));
+        return lines;
       },
-    );
-    req.on("error", reject);
-    req.end(body);
-  });
-  let value: unknown;
+    },
+    {
+      value: "self-hosted-relay",
+      label: msg.modeSelfHostedLabel,
+      ...(selfHostedActive ? { badge: msg.currentBadge } : {}),
+      preview: () => {
+        const lines: string[] = [];
+        if (relay?.customHost) {
+          lines.push(msg.previewSelfHostedSaved(relay.customHost));
+        } else {
+          lines.push(style.dim(msg.previewSelfHostedUnset));
+        }
+        if (relay?.customHostname) {
+          lines.push(msg.previewCurrentAddress(`https://${relay.customHostname}/`));
+        }
+        if (selfHostedActive) {
+          lines.push(
+            relay?.state.status === "connected"
+              ? style.green(msg.previewStatusConnected)
+              : style.cyan(msg.previewStatusConnecting),
+          );
+        }
+        lines.push(style.dim(msg.previewSelfHostedNote));
+        return lines;
+      },
+    },
+    {
+      value: "lan",
+      label: msg.modeLanLabel,
+      preview: () => {
+        const lines: string[] = [
+          access.background?.lan
+            ? style.green(msg.previewLanEnabled)
+            : style.yellow(msg.previewLanLoopbackOnly),
+        ];
+        if (lanUrls.length > 0) {
+          lines.push(msg.previewLanCandidates(lanUrls.map((entry) => entry.url)));
+        } else {
+          lines.push(style.dim(msg.previewLanNoCandidates));
+        }
+        lines.push(style.dim(msg.previewLanHttpWarning));
+        return lines;
+      },
+    },
+    {
+      value: "public-url",
+      label: msg.modePublicUrlLabel,
+      ...(savedPublicUrl ? { badge: msg.currentBadge } : {}),
+      preview: () => {
+        const lines: string[] = [];
+        if (savedPublicUrl) {
+          lines.push(msg.previewPublicUrlSaved(savedPublicUrl));
+        } else {
+          lines.push(style.dim(msg.previewPublicUrlUnset));
+        }
+        if (savedProxies) {
+          lines.push(msg.previewTrustedProxiesSaved(savedProxies));
+        }
+        lines.push(style.dim(msg.previewPublicUrlNote));
+        return lines;
+      },
+    },
+  ];
+}
+
+async function runInteractiveWizard(
+  target: LocalWebTarget,
+  options: WebPairCliOptions,
+  io: TerminalIO,
+): Promise<{ pair: PairResult; locale: PairLocale }> {
+  const defaultLocale = detectPairLocale(io.env);
+  let locale: PairLocale;
+  if (options.lang !== undefined) {
+    locale = parsePairLocale(options.lang);
+  } else {
+    const langOptions: SelectOption<PairLocale>[] = [
+      {
+        value: "zh",
+        label: "简体中文",
+        ...(defaultLocale === "zh" ? { badge: "[默认]" } : {}),
+      },
+      {
+        value: "en",
+        label: "English",
+        ...(defaultLocale === "en" ? { badge: "[Default]" } : {}),
+      },
+    ];
+    locale = await selectMenu<PairLocale>({
+      header: "codexhost web pair · 远程配对向导 / Remote Pairing Wizard",
+      prompt: pairMessages(defaultLocale).languagePrompt,
+      options: langOptions,
+      initialIndex: defaultLocale === "zh" ? 0 : 1,
+      formatSummary: (selected) =>
+        `${pairMessages(selected.value).languageSummary}: ${selected.label}`,
+      io,
+    });
+  }
+
   try {
-    value = JSON.parse(response);
-  } catch {
-    throw new Error("Invalid pairing response from local Web.");
+    const msg = pairMessages(locale);
+    const [access, publicConfig] = await Promise.all([
+      fetchAccessState(target),
+      fetchPublicUrlConfig(target),
+    ]);
+    const modeOptions = buildModeOptions(access, publicConfig, msg, io);
+    const mode = await selectMenu<PairMode>({
+      ...(options.lang !== undefined ? { header: msg.wizardBanner } : {}),
+      prompt: msg.modePrompt,
+      options: modeOptions,
+      initialIndex: 0,
+      formatSummary: (selected) => `${msg.modeSummary}: ${selected.label}`,
+      io,
+    });
+
+    if (mode === "official-relay") {
+      return { pair: await pairOfficialRelayInteractive(target, access, msg, io), locale };
+    }
+    if (mode === "self-hosted-relay") {
+      return {
+        pair: await pairSelfHostedRelayInteractive(target, access, locale, msg, io),
+        locale,
+      };
+    }
+    if (mode === "lan") {
+      return {
+        pair: await pairLan(target, {
+          interactive: true,
+          msg,
+          io,
+          initialAccess: access,
+          ...(options.restartTimeoutMs === undefined
+            ? {}
+            : { restartTimeoutMs: options.restartTimeoutMs }),
+          ...(options.restartPollMs === undefined ? {} : { restartPollMs: options.restartPollMs }),
+        }),
+        locale,
+      };
+    }
+    return {
+      pair: await pairPublicUrl(target, {
+        interactive: true,
+        msg,
+        io,
+        initialAccess: access,
+        ...(publicConfig === undefined ? {} : { initialConfig: publicConfig }),
+        ...(options.restartTimeoutMs === undefined
+          ? {}
+          : { restartTimeoutMs: options.restartTimeoutMs }),
+        ...(options.restartPollMs === undefined ? {} : { restartPollMs: options.restartPollMs }),
+      }),
+      locale,
+    };
+  } catch (error) {
+    if (error instanceof PairingCancelledError) {
+      throw new PairingCancelledError(error.message, locale);
+    }
+    throw error;
   }
-  const reply = replySchema.safeParse(value);
-  if (!reply.success) throw new Error("Invalid pairing response from local Web.");
-  const result = reply.data.result;
-  if (!result.ok) {
-    if (result.error.code === "gateway/not-found")
-      throw new Error(
-        "The running Web service does not support pairing. Use Connect Devices, or run `codexhost web --background` from the current installation before retrying.",
-      );
-    throw new Error(result.error.message);
+}
+
+function validateCliOptions(options: WebPairCliOptions): void {
+  const modeCount =
+    Number(options.relay !== undefined) +
+    Number(Boolean(options.lan)) +
+    Number(options.publicUrl !== undefined);
+  if (modeCount > 1) {
+    throw new Error("--relay, --lan, and --public-url cannot be combined");
   }
-  const url = publicAccessUrl(result.value.url);
-  if (!url.startsWith("https://") || result.value.token === token)
-    throw new Error("Local Web did not return a remote URL and access token.");
-  return { url, token: result.value.token };
+  if (options.trustedProxy !== undefined && options.publicUrl === undefined) {
+    throw new Error("--trusted-proxy requires --public-url");
+  }
+  if (options.lang !== undefined) {
+    parsePairLocale(options.lang);
+  }
+}
+
+export async function runWebPair(loginUrl: string, options: WebPairCliOptions = {}): Promise<void> {
+  validateCliOptions(options);
+  const io: TerminalIO = options.io ?? {
+    input: process.stdin,
+    output: process.stdout,
+    env: process.env,
+  };
+  const interactive = isInteractivePairing(options, io);
+  let locale: PairLocale =
+    options.lang !== undefined ? parsePairLocale(options.lang) : detectPairLocale(io.env);
+  const msg = pairMessages(locale);
+  const target = await resolveLocalWebTarget(loginUrl);
+
+  let pair: PairResult;
+  if (options.lan) {
+    pair = await pairLan(target, {
+      interactive,
+      msg,
+      io,
+      ...(options.restartTimeoutMs === undefined
+        ? {}
+        : { restartTimeoutMs: options.restartTimeoutMs }),
+      ...(options.restartPollMs === undefined ? {} : { restartPollMs: options.restartPollMs }),
+    });
+  } else if (options.publicUrl !== undefined) {
+    pair = await pairPublicUrl(target, {
+      interactive,
+      explicitUrl: options.publicUrl,
+      ...(options.trustedProxy === undefined ? {} : { explicitTrustedProxy: options.trustedProxy }),
+      msg,
+      io,
+      ...(options.restartTimeoutMs === undefined
+        ? {}
+        : { restartTimeoutMs: options.restartTimeoutMs }),
+      ...(options.restartPollMs === undefined ? {} : { restartPollMs: options.restartPollMs }),
+    });
+  } else if (options.relay !== undefined) {
+    pair = interactive
+      ? await pairExplicitRelayInteractive(target, options.relay, locale, msg, io)
+      : { ...(await callRelayPair(target, options.relay)), mode: "self-hosted-relay" };
+  } else if (interactive) {
+    const outcome = await runInteractiveWizard(target, options, io);
+    pair = outcome.pair;
+    locale = outcome.locale;
+  } else {
+    pair = await callRelayPair(target, undefined);
+  }
+
+  const output = await formatPairingOutput(pair, {
+    json: Boolean(options.json),
+    locale,
+    io,
+  });
+  await writeStdout(io.output, `${output}\n`);
 }
 
 export async function printWebPair(
@@ -103,21 +397,8 @@ export async function printWebPair(
   controlHost: string | undefined,
   json: boolean,
 ): Promise<void> {
-  const pair = await pairWeb(loginUrl, controlHost);
-  let output = JSON.stringify(pair);
-  if (!json) {
-    const mobile = new URL(pair.url);
-    mobile.hash = new URLSearchParams({ token: pair.token }).toString();
-    output = [
-      "Enter these values in Add Remote Host:",
-      `  URL:   ${pair.url}`,
-      `  Token: ${pair.token}`,
-      `  Phone: ${mobile.href}`,
-    ].join("\n");
-    if (process.stdout.isTTY)
-      qrcode.generate(mobile.href, { small: true }, (code) => (output += `\n${code}`));
-  }
-  await new Promise<void>((resolve, reject) => {
-    process.stdout.write(`${output}\n`, (error) => (error ? reject(error) : resolve()));
+  await runWebPair(loginUrl, {
+    ...(controlHost === undefined ? {} : { relay: controlHost }),
+    json,
   });
 }

@@ -1,17 +1,32 @@
 /** Public Group Chat timeline: human bubbles, Morandi ambient Agent cards, system dividers, and live running strip. */
-import { useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   splitGroupMentionSegments,
   stripGroupMentionLinks,
+  type GroupAttachment,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { MarkdownText, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  IconCloseOutlineRegular,
+  MarkdownText,
+  StateDot,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
+import { formatAttachmentBytes, groupAttachmentImageUrl } from "./api.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { formatMessageClock } from "./derive.ts";
 import { groupMarkdownLabels } from "./locales.ts";
@@ -34,6 +49,20 @@ export interface GroupTimelineProps {
 
 const FOLLOW_TAIL_THRESHOLD_PX = 48;
 
+function TimelineFileIcon(): ReactNode {
+  return (
+    <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M4 2.25h5l3.25 3.25v8.25a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.25a1 1 0 0 1 1-1Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+      <path d="M9 2.25v3.25h3.25" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export function GroupTimeline({
   room,
   messages,
@@ -48,7 +77,20 @@ export function GroupTimeline({
   t,
 }: GroupTimelineProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [previewImage, setPreviewImage] = useState<{
+    readonly url: string;
+    readonly name: string;
+  } | null>(null);
   const stickToBottomRef = useRef(true);
+
+  useEffect(() => {
+    if (!previewImage) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setPreviewImage(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [previewImage]);
   const hydratedRoomRef = useRef<string | null>(null);
   const lastFirstSeqRef = useRef<number>(messages[0]?.seq ?? 0);
   const lastSeqRef = useRef<number>(messages[messages.length - 1]?.seq ?? 0);
@@ -143,9 +185,17 @@ export function GroupTimeline({
         : target.senderType === "user"
           ? t("timeline.you")
           : (targetMember?.displayName ?? target.senderName ?? `#${String(replyToSeq)}`);
-    const excerpt = target
-      ? stripGroupMentionLinks(target.content).replace(/\s+/gu, " ").slice(0, 72)
+    const textExcerpt = target
+      ? stripGroupMentionLinks(target.content).replace(/\s+/gu, " ").trim().slice(0, 72)
       : "";
+    const firstAttachment = target?.attachments?.[0];
+    const excerpt =
+      textExcerpt ||
+      (firstAttachment
+        ? firstAttachment.kind === "image"
+          ? t("timeline.attachmentImage")
+          : `${t("timeline.attachmentFile")} ${firstAttachment.name}`
+        : "");
     return (
       <div className={css.replyQuote}>
         <span>{t("timeline.replyingTo", { seq: String(replyToSeq), sender })}</span>
@@ -191,30 +241,77 @@ export function GroupTimeline({
 
           if (msg.senderType === "user") {
             const segments = splitGroupMentionSegments(msg.content);
+            const msgAttachments = msg.attachments ?? [];
+            const imageAttachments = msgAttachments.filter(
+              (item): item is GroupAttachment => item.kind === "image",
+            );
+            const fileAttachments = msgAttachments.filter(
+              (item): item is GroupAttachment => item.kind === "file",
+            );
+            const hasText = msg.content.trim().length > 0;
             return (
               <div key={msg.messageId} className={css.userRow} data-group-msg-seq={msg.seq}>
-                <div className={css.userBubble}>
-                  {renderReplyQuote(msg.replyToSeq)}
-                  <div>
-                    {segments.map((segment, index) =>
-                      segment.kind === "mention" ? (
-                        <span
-                          key={index}
-                          className={clsx(
-                            css.mentionChip,
-                            segment.target.toLowerCase() === GROUP_MEMBER_MENTION_ALL_TARGET &&
-                              css.mentionChipAll,
-                          )}
-                          data-group-mention={segment.target}
+                {imageAttachments.length > 0 && (
+                  <div className={css.msgImageGrid}>
+                    {imageAttachments.map((item) => {
+                      const url = groupAttachmentImageUrl(item.attachmentId);
+                      return (
+                        <button
+                          key={item.attachmentId}
+                          type="button"
+                          className={css.msgImageBtn}
+                          title={item.name}
+                          onClick={() => setPreviewImage({ url, name: item.name })}
                         >
-                          @{segment.label}
+                          <img src={url} alt={item.name} className={css.msgImage} loading="lazy" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {fileAttachments.length > 0 && (
+                  <div className={css.msgFileList}>
+                    {fileAttachments.map((item) => (
+                      <div key={item.attachmentId} className={css.msgFileCard} title={item.path}>
+                        <span className={css.msgFileIcon}>
+                          <TimelineFileIcon />
                         </span>
-                      ) : (
-                        <span key={index}>{segment.text}</span>
-                      ),
+                        <span className={css.msgFileMeta}>
+                          <span className={css.msgFileName}>{item.name}</span>
+                          <span className={css.msgFileSize}>
+                            {formatAttachmentBytes(item.bytes)}
+                          </span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {(hasText || msg.replyToSeq !== undefined) && (
+                  <div className={css.userBubble}>
+                    {renderReplyQuote(msg.replyToSeq)}
+                    {hasText && (
+                      <div>
+                        {segments.map((segment, index) =>
+                          segment.kind === "mention" ? (
+                            <span
+                              key={index}
+                              className={clsx(
+                                css.mentionChip,
+                                segment.target.toLowerCase() === GROUP_MEMBER_MENTION_ALL_TARGET &&
+                                  css.mentionChipAll,
+                              )}
+                              data-group-mention={segment.target}
+                            >
+                              @{segment.label}
+                            </span>
+                          ) : (
+                            <span key={index}>{segment.text}</span>
+                          ),
+                        )}
+                      </div>
                     )}
                   </div>
-                </div>
+                )}
                 {clock && <div className={css.userMeta}>{clock}</div>}
               </div>
             );
@@ -305,6 +402,33 @@ export function GroupTimeline({
           </div>
         )}
       </div>
+      {previewImage !== null &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className={css.imageLightbox}
+            role="dialog"
+            aria-modal="true"
+            aria-label={previewImage.name}
+            onClick={() => setPreviewImage(null)}
+          >
+            <button
+              type="button"
+              className={css.imageLightboxClose}
+              aria-label={t("close")}
+              onClick={() => setPreviewImage(null)}
+            >
+              <IconCloseOutlineRegular size={16} />
+            </button>
+            <img
+              src={previewImage.url}
+              alt={previewImage.name}
+              className={css.imageLightboxImg}
+              onClick={(event) => event.stopPropagation()}
+            />
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

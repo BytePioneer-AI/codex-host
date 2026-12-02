@@ -1554,8 +1554,8 @@ export class AppServerHost {
       getRole: (slug) => this.#roles.get(slug),
       getThread: (id) => this.#getGroupThread(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
-      startTurn: (id, context, claimWake) =>
-        maintenanceOperation(() => this.#startGroupTurn(id, context, claimWake)),
+      startTurn: (id, context, claimWake, imagePaths) =>
+        maintenanceOperation(() => this.#startGroupTurn(id, context, claimWake, imagePaths)),
       activeTurn: (id) =>
         this.#externalRuntime.get(id)?.activeTurnId ?? this.#liveActiveOfficialTurnId(id),
       changed: (roomId) => this.clientEvents.groupsChanged(roomId),
@@ -3778,6 +3778,7 @@ export class AppServerHost {
     threadId: string,
     context: string,
     claimWake: () => boolean,
+    imagePaths?: readonly string[],
   ): Promise<string | null> {
     const beforeSend = () => {
       if (!claimWake()) throw new GroupWakeSuperseded();
@@ -3789,6 +3790,7 @@ export class AppServerHost {
         return await startOfficialGroupTurn({
           threadId,
           context,
+          imagePaths,
           beforeSend,
           request: (method, params, beforeSend) =>
             this.#requestOfficial(method, params, true, beforeSend),

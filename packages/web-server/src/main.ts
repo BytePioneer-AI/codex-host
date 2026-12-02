@@ -109,6 +109,12 @@ import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
 import { WebRoles } from "./roles.ts";
 import { WebGroups } from "./groups.ts";
+import {
+  GROUP_ATTACHMENT_IMAGE_PATH,
+  GROUP_ATTACHMENT_UPLOAD_PATH,
+  serveGroupAttachmentImage,
+  serveGroupAttachmentUpload,
+} from "./group-attachments-http.ts";
 import { serveCustomRoleAvatar, serveRoleAvatarUpload } from "./role-avatars-http.ts";
 import { registerVoiceStatus, serveVoiceTranscription } from "./voice-http.ts";
 import { defaultWebDataDirectory } from "./data-paths.ts";
@@ -934,6 +940,10 @@ const server = createWebServer((request, response) => {
         await serveRoleAvatarUpload(request, response, displayDirectory);
         return;
       }
+      if (pathname === GROUP_ATTACHMENT_UPLOAD_PATH) {
+        await serveGroupAttachmentUpload(files, request, response);
+        return;
+      }
       if (pathname === "/api/workspace-file/download-ticket") {
         const body = await readBody(request, response);
         if (body === undefined) return;
@@ -1036,6 +1046,10 @@ const server = createWebServer((request, response) => {
         assets.plugin(url) ?? cachedRecoveryAssets?.plugin(url),
         url.includes("rev=") ? IMMUTABLE_CACHE : undefined,
       );
+      return;
+    }
+    if (request.method === "GET" && pathname === GROUP_ATTACHMENT_IMAGE_PATH) {
+      serveGroupAttachmentImage(images, request, response);
       return;
     }
     if (pathname.startsWith("/role-avatars/")) {

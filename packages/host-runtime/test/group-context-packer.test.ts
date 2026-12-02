@@ -1,6 +1,10 @@
 import { GROUP_CONTEXT_MAX_BYTES, parseGroupContextMessage } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
-import { groupRosterFits, packGroupContext } from "../src/group-context-packer.js";
+import {
+  groupRosterFits,
+  packGroupContext,
+  packGroupContextWithImages,
+} from "../src/group-context-packer.js";
 import { groupMember, groupMessage, groupRoom } from "./group-chat-fixture.js";
 
 it("packs only unread public messages from other Threads and includes rules and roster only when needed", () => {
@@ -123,4 +127,36 @@ it("checks escaped header byte length across every member in groupRosterFits", (
   const ampHeavy = groupMember("amp", { displayName: "&".repeat(1_800) });
   const room = groupRoom([plain, ampHeavy]);
   expect(groupRosterFits(room)).toBe(false);
+});
+
+it("includes attachment references in packed XML and extracts deduplicated image paths", () => {
+  const self = groupMember("pi", { lastRosterVersion: 1 });
+  const room = groupRoom([self]);
+  const msg = groupMessage(room.roomId, 1, "请看截图和日志", {
+    attachments: [
+      {
+        kind: "image",
+        attachmentId: "web-image:abc.png",
+        name: "shot.png",
+        path: "/tmp/shot.png",
+        bytes: 1234,
+        mediaType: "image/png",
+        width: 800,
+        height: 600,
+      },
+      {
+        kind: "file",
+        attachmentId: "web-file:def/app.log",
+        name: "app.log",
+        path: "/tmp/app.log",
+        bytes: 5678,
+      },
+    ],
+  });
+  const packed = packGroupContextWithImages(room, self, [msg]);
+  expect(packed.imagePaths).toEqual(["/tmp/shot.png"]);
+  expect(packed.context).toContain("[image: shot.png path=&quot;/tmp/shot.png&quot;]");
+  expect(packed.context).toContain(
+    "[file: app.log path=&quot;/tmp/app.log&quot; bytes=&quot;5678&quot;]",
+  );
 });

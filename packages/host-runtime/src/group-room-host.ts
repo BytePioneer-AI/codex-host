@@ -15,7 +15,7 @@ import {
   type GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
-import { packGroupContext } from "./group-context-packer.js";
+import { packGroupContextWithImages } from "./group-context-packer.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import {
   planGroupMember,
@@ -35,7 +35,12 @@ export type GroupRoomStore = Pick<
 
 interface GroupRoomHostOptions extends GroupMemberThreads {
   store: GroupRoomStore;
-  startTurn(threadId: string, context: string, claimWake: () => boolean): Promise<string | null>;
+  startTurn(
+    threadId: string,
+    context: string,
+    claimWake: () => boolean,
+    imagePaths?: readonly string[],
+  ): Promise<string | null>;
   activeTurn(threadId: string): string | null | undefined;
   changed(roomId: string): void;
   diagnose(error: unknown): void;
@@ -378,6 +383,7 @@ export class GroupRoomHost {
     const message = await this.#append(room, {
       senderType,
       content,
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       mentionedMemberIds: mentioned.map((m) => m.memberId),
       hopCount: hop,
       ...(mentionAll ? { mentionAll: true } : {}),
@@ -511,7 +517,8 @@ export class GroupRoomHost {
         const { messages } = await this.options.store.readGroupMessages(wake.roomId, {
           fromSeq: member.lastDeliveredSeq + 1,
         });
-        return { room, member, context: packGroupContext(room, member, messages) };
+        const { context, imagePaths } = packGroupContextWithImages(room, member, messages);
+        return { room, member, context, imagePaths };
       });
       if (!prepared) {
         if (!wakes.size && this.#pending.get(threadId) === wakes) this.#pending.delete(threadId);
@@ -532,7 +539,12 @@ export class GroupRoomHost {
         return true;
       };
       try {
-        const turnId = await this.options.startTurn(threadId, prepared.context, claimWake);
+        const turnId = await this.options.startTurn(
+          threadId,
+          prepared.context,
+          claimWake,
+          prepared.imagePaths,
+        );
         if (!turnId) continue;
         flight.turnId = turnId;
         await this.#lock(wake.roomId, async () => {

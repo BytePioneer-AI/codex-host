@@ -4,7 +4,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
+  type ClipboardEvent,
   type CSSProperties,
+  type DragEvent,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -12,6 +15,7 @@ import clsx from "clsx";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   formatGroupMemberMentionLink,
+  type GroupAttachment,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
@@ -24,12 +28,28 @@ import {
   IconWarningOutlineRegular,
   Menu,
   MenuItemButton,
+  Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { formatAttachmentBytes, uploadGroupAttachment } from "./api.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import css from "./GroupChatPage.module.css";
 
+const MAX_ATTACHMENTS = 12;
+
+interface PendingAttachment {
+  readonly id: string;
+  readonly name: string;
+  readonly bytes: number;
+  readonly isImage: boolean;
+  readonly previewUrl?: string;
+  readonly status: "uploading" | "ready" | "error";
+  readonly uploaded?: GroupAttachment;
+  readonly error?: string;
+}
+
 export interface GroupComposerSendPayload {
   readonly content: string;
+  readonly attachments?: readonly GroupAttachment[];
   readonly replyToSeq?: number;
   readonly targetMemberIds?: string[];
   readonly mentionAll?: boolean;
@@ -177,6 +197,34 @@ function AtSignIcon({ size = 11 }: { readonly size?: number }): ReactNode {
   );
 }
 
+function PaperclipIcon({ size = 15 }: { readonly size?: number }): ReactNode {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M11.6 4.6 6.2 10a1.7 1.7 0 1 0 2.4 2.4l5.4-5.4a3.2 3.2 0 0 0-4.5-4.5L3.8 8.2a4.7 4.7 0 0 0 6.6 6.6l4.4-4.4"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function FileChipIcon({ size = 14 }: { readonly size?: number }): ReactNode {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M4 2.25h5l3.25 3.25v8.25a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.25a1 1 0 0 1 1-1Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+      <path d="M9 2.25v3.25h3.25" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export function GroupComposer({
   room,
   replyTarget,
@@ -187,18 +235,35 @@ export function GroupComposer({
 }: GroupComposerProps): ReactNode {
   const [draft, setDraft] = useState<MentionDraft>({ text: "", spans: [] });
   const text = draft.text;
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [policyMenuOpen, setPolicyMenuOpen] = useState(false);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachmentSeqRef = useRef(0);
+  const previewUrlsRef = useRef<Set<string>>(new Set());
+  const activeRoomRef = useRef(room.roomId);
+  activeRoomRef.current = room.roomId;
+
+  const revokeAllPreviews = (): void => {
+    for (const url of previewUrlsRef.current) URL.revokeObjectURL(url);
+    previewUrlsRef.current.clear();
+  };
 
   useEffect(() => {
     setDraft({ text: "", spans: [] });
+    setAttachments([]);
+    revokeAllPreviews();
+    setDragging(false);
     setMentionMatch(null);
     setError(null);
   }, [room.roomId]);
+
+  useEffect(() => () => revokeAllPreviews(), []);
 
   const activeMembers = useMemo<GroupMember[]>(
     () => room.members.filter((m) => m.status === "active"),
@@ -330,17 +395,149 @@ export function GroupComposer({
     });
   };
 
+  const enqueueFiles = (fileList: readonly File[]): void => {
+    if (fileList.length === 0 || sending) return;
+    setError(null);
+    const roomId = room.roomId;
+    const remainingSlots = Math.max(0, MAX_ATTACHMENTS - attachments.length);
+    const chosen = fileList.slice(0, remainingSlots);
+    if (chosen.length < fileList.length) {
+      setError(t("composer.attachmentLimit", { max: String(MAX_ATTACHMENTS) }));
+    }
+    if (chosen.length === 0) return;
+
+    const staged: Array<{
+      readonly id: string;
+      readonly file: File;
+      readonly item: PendingAttachment;
+    }> = chosen.map((file) => {
+      attachmentSeqRef.current += 1;
+      const id = `att-${String(attachmentSeqRef.current)}`;
+      const isImage = file.type.startsWith("image/");
+      const previewUrl = isImage ? URL.createObjectURL(file) : undefined;
+      if (previewUrl) previewUrlsRef.current.add(previewUrl);
+      return {
+        id,
+        file,
+        item: {
+          id,
+          name: file.name || (isImage ? "image.png" : "attachment"),
+          bytes: file.size,
+          isImage,
+          ...(previewUrl ? { previewUrl } : {}),
+          status: "uploading",
+        },
+      };
+    });
+
+    setAttachments((prev) => [...prev, ...staged.map((entry) => entry.item)]);
+
+    for (const entry of staged) {
+      void uploadGroupAttachment(roomId, entry.file).then(
+        (uploaded) => {
+          if (activeRoomRef.current !== roomId) return;
+          setAttachments((prev) =>
+            prev.map((item) =>
+              item.id === entry.id
+                ? {
+                    ...item,
+                    name: uploaded.name,
+                    bytes: uploaded.bytes,
+                    isImage: uploaded.kind === "image",
+                    status: "ready",
+                    uploaded,
+                  }
+                : item,
+            ),
+          );
+        },
+        (err: unknown) => {
+          if (activeRoomRef.current !== roomId) return;
+          const message = err instanceof Error ? err.message : String(err);
+          setAttachments((prev) =>
+            prev.map((item) =>
+              item.id === entry.id ? { ...item, status: "error", error: message } : item,
+            ),
+          );
+          setError(t("composer.uploadFailed", { message }));
+        },
+      );
+    }
+  };
+
+  const removeAttachment = (id: string): void => {
+    setAttachments((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+        previewUrlsRef.current.delete(target.previewUrl);
+      }
+      return prev.filter((item) => item.id !== id);
+    });
+  };
+
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>): void => {
+    const selectedFiles = event.target.files ? Array.from(event.target.files) : [];
+    event.target.value = "";
+    enqueueFiles(selectedFiles);
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+    const pastedFiles: File[] = [];
+    for (const item of Array.from(event.clipboardData.items)) {
+      if (item.kind === "file") {
+        const file = item.getAsFile();
+        if (file) pastedFiles.push(file);
+      }
+    }
+    if (pastedFiles.length === 0) return;
+    event.preventDefault();
+    enqueueFiles(pastedFiles);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    if (!dragging) setDragging(true);
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>): void => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setDragging(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
+    setDragging(false);
+    const dropped = Array.from(event.dataTransfer.files);
+    if (dropped.length === 0) return;
+    event.preventDefault();
+    enqueueFiles(dropped);
+  };
+
+  const uploadingCount = attachments.filter((item) => item.status === "uploading").length;
+  const readyAttachments = attachments
+    .filter(
+      (item): item is PendingAttachment & { readonly uploaded: GroupAttachment } =>
+        item.status === "ready" && item.uploaded !== undefined,
+    )
+    .map((item) => item.uploaded);
+  const canSend =
+    !sending && uploadingCount === 0 && (text.trim().length > 0 || readyAttachments.length > 0);
+
   const handleSend = async (): Promise<void> => {
     const serialized = serializeMentionDraft(draft);
-    if (!serialized || sending) return;
+    if ((!serialized && readyAttachments.length === 0) || sending || uploadingCount > 0) return;
     setSending(true);
     setError(null);
     try {
       await onSend({
         content: serialized,
+        ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         ...(replyTarget ? { replyToSeq: replyTarget.seq } : {}),
       });
       setDraft({ text: "", spans: [] });
+      setAttachments([]);
+      revokeAllPreviews();
       setMentionMatch(null);
       onClearReply();
     } catch (err: unknown) {
@@ -515,7 +712,19 @@ export function GroupComposer({
           </div>
         )}
 
-        <div className={css.composerBox}>
+        <div
+          className={clsx(css.composerBox, dragging && css.composerBoxDragging)}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className={css.hiddenFileInput}
+            onChange={handleFileInputChange}
+          />
           {replyTarget !== null && (
             <div className={css.replyBar}>
               <span className={css.replyBarText}>
@@ -535,6 +744,60 @@ export function GroupComposer({
             </div>
           )}
 
+          {attachments.length > 0 && (
+            <div className={css.attachmentDraftStrip}>
+              {attachments.map((item) =>
+                item.isImage && item.previewUrl ? (
+                  <div
+                    key={item.id}
+                    className={clsx(
+                      css.attachmentThumbWrap,
+                      item.status === "uploading" && css.attachmentPending,
+                      item.status === "error" && css.attachmentError,
+                    )}
+                    title={item.error ?? item.name}
+                  >
+                    <img src={item.previewUrl} alt={item.name} className={css.attachmentThumb} />
+                    <button
+                      type="button"
+                      className={css.attachmentRemoveBtn}
+                      aria-label={t("composer.removeAttachment", { name: item.name })}
+                      onClick={() => removeAttachment(item.id)}
+                    >
+                      <IconCloseOutlineRegular size={10} />
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    key={item.id}
+                    className={clsx(
+                      css.attachmentFileChip,
+                      item.status === "uploading" && css.attachmentPending,
+                      item.status === "error" && css.attachmentError,
+                    )}
+                    title={item.error ?? item.name}
+                  >
+                    <FileChipIcon size={13} />
+                    <span className={css.attachmentFileName}>{item.name}</span>
+                    <span className={css.attachmentFileSize}>
+                      {item.status === "uploading"
+                        ? t("composer.uploading")
+                        : formatAttachmentBytes(item.bytes)}
+                    </span>
+                    <button
+                      type="button"
+                      className={css.attachmentFileRemove}
+                      aria-label={t("composer.removeAttachment", { name: item.name })}
+                      onClick={() => removeAttachment(item.id)}
+                    >
+                      <IconCloseOutlineRegular size={11} />
+                    </button>
+                  </div>
+                ),
+              )}
+            </div>
+          )}
+
           <textarea
             ref={textareaRef}
             rows={1}
@@ -542,6 +805,7 @@ export function GroupComposer({
             placeholder={t("composer.placeholder")}
             value={text}
             disabled={sending}
+            onPaste={handlePaste}
             onChange={(e) => {
               const nextVal = e.target.value;
               const nextSpans = reconcileMentionSpans(draft.text, nextVal, draft.spans);
@@ -565,48 +829,62 @@ export function GroupComposer({
           />
 
           <div className={css.composerToolbar}>
-            <Menu
-              open={policyMenuOpen}
-              onClose={() => setPolicyMenuOpen(false)}
-              align="start"
-              dense
-              portal
-              anchor={
+            <div className={css.composerToolbarLeft}>
+              <Tooltip label={t("composer.attach")} side="top">
                 <button
                   type="button"
-                  className={css.policyTrigger}
-                  aria-expanded={policyMenuOpen}
-                  onClick={() => setPolicyMenuOpen((v) => !v)}
+                  className={css.attachBtn}
+                  aria-label={t("composer.attach")}
+                  disabled={sending || attachments.length >= MAX_ATTACHMENTS}
+                  onClick={() => fileInputRef.current?.click()}
                 >
-                  <span>{t("composer.unmentionedPrefix")}</span>
-                  <span className={css.policyTriggerValue}>
-                    {t(`settings.unmentioned.${room.unmentionedPolicy}`)}
-                  </span>
-                  <IconChevronDownOutlineRegular size={11} />
+                  <PaperclipIcon size={15} />
                 </button>
-              }
-            >
-              {(["none", "last_speaker", "all"] as const).map((policy) => (
-                <MenuItemButton
-                  key={policy}
-                  onSelect={() => {
-                    setPolicyMenuOpen(false);
-                    if (policy !== room.unmentionedPolicy) {
-                      void onChangePolicy(policy).catch(() => undefined);
-                    }
-                  }}
-                >
-                  {t(`settings.unmentioned.${policy}`)}
-                </MenuItemButton>
-              ))}
-            </Menu>
+              </Tooltip>
+
+              <Menu
+                open={policyMenuOpen}
+                onClose={() => setPolicyMenuOpen(false)}
+                align="start"
+                dense
+                portal
+                anchor={
+                  <button
+                    type="button"
+                    className={css.policyTrigger}
+                    aria-expanded={policyMenuOpen}
+                    onClick={() => setPolicyMenuOpen((v) => !v)}
+                  >
+                    <span>{t("composer.unmentionedPrefix")}</span>
+                    <span className={css.policyTriggerValue}>
+                      {t(`settings.unmentioned.${room.unmentionedPolicy}`)}
+                    </span>
+                    <IconChevronDownOutlineRegular size={11} />
+                  </button>
+                }
+              >
+                {(["none", "last_speaker", "all"] as const).map((policy) => (
+                  <MenuItemButton
+                    key={policy}
+                    onSelect={() => {
+                      setPolicyMenuOpen(false);
+                      if (policy !== room.unmentionedPolicy) {
+                        void onChangePolicy(policy).catch(() => undefined);
+                      }
+                    }}
+                  >
+                    {t(`settings.unmentioned.${policy}`)}
+                  </MenuItemButton>
+                ))}
+              </Menu>
+            </div>
 
             <button
               type="button"
               className={css.sendBtn}
               aria-label={sending ? t("composer.sending") : t("composer.send")}
               title={sending ? t("composer.sending") : t("composer.send")}
-              disabled={sending || text.trim().length === 0}
+              disabled={!canSend}
               onClick={() => void handleSend()}
             >
               <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">

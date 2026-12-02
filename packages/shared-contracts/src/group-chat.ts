@@ -74,6 +74,17 @@ export const groupRoomSchema = z
 
 export const groupRoomSummarySchema = groupRoomSchema;
 
+export const groupAttachmentSchema = z.object({
+  kind: z.enum(["image", "file"]),
+  attachmentId: nonblankString.max(256),
+  name: nonblankString.max(256),
+  path: nonblankString.max(4096),
+  bytes: nonnegativeInteger,
+  mediaType: nonblankString.max(128).optional(),
+  width: positiveInteger.optional(),
+  height: positiveInteger.optional(),
+});
+
 export const groupMessageSchema = z.object({
   roomId: groupRoomIdSchema,
   seq: positiveInteger,
@@ -86,6 +97,7 @@ export const groupMessageSchema = z.object({
   sourceTurnId: nonblankString.optional(),
   replyToSeq: positiveInteger.optional(),
   content: z.string(),
+  attachments: z.array(groupAttachmentSchema).max(12).optional(),
   mentionedMemberIds: z.array(groupMemberIdSchema),
   mentionAll: z.boolean().optional(),
   hopCount: nonnegativeInteger,
@@ -174,13 +186,19 @@ export const groupsUpdateMemberParamsSchema = z.strictObject({
 export const groupsUpdateMemberResultSchema = groupsAddMemberResultSchema;
 export const groupsRemoveMemberParamsSchema = z.strictObject(memberIdentity);
 export const groupsRemoveMemberResultSchema = groupsCreateResultSchema;
-export const groupsPostMessageParamsSchema = z.strictObject({
-  ...roomIdentity,
-  content: nonblankString,
-  replyToSeq: positiveInteger.optional(),
-  targetMemberIds: z.array(groupMemberIdSchema).optional(),
-  mentionAll: z.boolean().optional(),
-});
+export const groupsPostMessageParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    content: z.string().max(64_000),
+    attachments: z.array(groupAttachmentSchema).max(12).optional(),
+    replyToSeq: positiveInteger.optional(),
+    targetMemberIds: z.array(groupMemberIdSchema).optional(),
+    mentionAll: z.boolean().optional(),
+  })
+  .refine(
+    (value) => value.content.trim().length > 0 || (value.attachments?.length ?? 0) > 0,
+    "Message content or at least one attachment is required",
+  );
 export const groupsPostMessageResultSchema = z.object({
   room: groupRoomSchema,
   message: groupMessageSchema,
@@ -206,6 +224,7 @@ export type GroupMemberStatus = z.infer<typeof groupMemberStatusSchema>;
 export type GroupMember = z.infer<typeof groupMemberSchema>;
 export type GroupRoom = z.infer<typeof groupRoomSchema>;
 export type GroupRoomSummary = z.infer<typeof groupRoomSummarySchema>;
+export type GroupAttachment = z.infer<typeof groupAttachmentSchema>;
 export type GroupMessage = z.infer<typeof groupMessageSchema>;
 export type GroupCreateMemberInput = z.infer<typeof groupCreateMemberInputSchema>;
 export type GroupsListParams = z.infer<typeof groupsListParamsSchema>;

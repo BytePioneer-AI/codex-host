@@ -75,11 +75,26 @@ function messageParts(message: GroupMessage) {
   ] as const;
 }
 
-export function packGroupContext(
+const MAX_GROUP_TURN_IMAGES = 8;
+
+function formatMessageBody(message: GroupMessage): string {
+  const parts: string[] = [];
+  if (message.content) parts.push(message.content);
+  for (const attachment of message.attachments ?? []) {
+    parts.push(
+      attachment.kind === "image"
+        ? `[image: ${attachment.name} path="${attachment.path}"]`
+        : `[file: ${attachment.name} path="${attachment.path}" bytes="${attachment.bytes}"]`,
+    );
+  }
+  return parts.join("\n");
+}
+
+export function packGroupContextWithImages(
   room: GroupRoom,
   member: GroupMember,
   messages: readonly GroupMessage[],
-): string {
+): { context: string; imagePaths: string[] } {
   const isFirstWake = member.lastRosterVersion === 0;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
   const prefix = header(room, member, isFirstWake, rosterChanged);
@@ -91,16 +106,19 @@ export function packGroupContext(
       msg.senderType !== "system",
   );
   const packed: string[] = [];
+  const packedMessages: GroupMessage[] = [];
   let remaining = available;
   let omittedThrough = 0;
   for (let index = unread.length - 1; index >= 0; index--) {
     const msg = unread[index]!;
+    const body = formatMessageBody(msg);
     const [open, close] = messageParts(msg);
-    const serialized = `${open}${escape(msg.content)}${close}`;
+    const serialized = `${open}${escape(body)}${close}`;
     const needed =
       bytes(serialized) + (index > 0 ? bytes(omission(room, unread[index - 1]!.seq)) : 0);
     if (needed <= remaining) {
       packed.push(serialized);
+      packedMessages.push(msg);
       remaining -= bytes(serialized);
       continue;
     }
@@ -110,13 +128,14 @@ export function packGroupContext(
       let budget = remaining - bytes(omission(room, msg.seq)) - bytes(open + close + truncation);
       if (budget >= 0) {
         let excerpt = "";
-        for (const point of msg.content) {
+        for (const point of body) {
           const escaped = escape(point);
           budget -= bytes(escaped);
           if (budget < 0) break;
           excerpt += escaped;
         }
         packed.push(`${open}${excerpt}${truncation}${close}`);
+        packedMessages.push(msg);
       }
     }
     break;
@@ -124,5 +143,25 @@ export function packGroupContext(
   const context = `${prefix}${omittedThrough ? omission(room, omittedThrough) : ""}<messages>\n${packed.reverse().join("")}${suffix}`;
   if (bytes(context) > GROUP_CONTEXT_MAX_BYTES)
     throw new Error("Group roster exceeds the context budget");
-  return context;
+
+  const imageSet = new Set<string>();
+  const imagePaths: string[] = [];
+  for (const msg of packedMessages) {
+    for (const attachment of msg.attachments ?? []) {
+      if (attachment.kind !== "image" || imageSet.has(attachment.path)) continue;
+      imageSet.add(attachment.path);
+      imagePaths.push(attachment.path);
+      if (imagePaths.length >= MAX_GROUP_TURN_IMAGES) break;
+    }
+    if (imagePaths.length >= MAX_GROUP_TURN_IMAGES) break;
+  }
+  return { context, imagePaths: imagePaths.reverse() };
+}
+
+export function packGroupContext(
+  room: GroupRoom,
+  member: GroupMember,
+  messages: readonly GroupMessage[],
+): string {
+  return packGroupContextWithImages(room, member, messages).context;
 }

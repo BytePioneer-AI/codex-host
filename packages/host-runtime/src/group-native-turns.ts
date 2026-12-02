@@ -42,11 +42,12 @@ export async function startOfficialGroupTurn(input: {
   request: Request;
   threadId: string;
   context: string;
+  imagePaths?: readonly string[] | undefined;
   knowsThread: boolean;
   isBusy: () => boolean;
   beforeSend: () => void;
 }): Promise<string> {
-  const { request, threadId, context, isBusy, beforeSend } = input;
+  const { request, threadId, context, imagePaths, isBusy, beforeSend } = input;
   if (isBusy()) throw busy();
   if (!input.knowsThread) {
     const { thread } = result(await request("thread/resume", { threadId, excludeTurns: true }));
@@ -59,7 +60,10 @@ export async function startOfficialGroupTurn(input: {
       "turn/start",
       {
         threadId,
-        input: [{ type: "text", text: context }],
+        input: [
+          { type: "text", text: context },
+          ...(imagePaths ?? []).map((path) => ({ type: "localImage", path })),
+        ],
       },
       () => {
         // Native turn/start can steer an active Turn. Check all Host connections immediately before send.

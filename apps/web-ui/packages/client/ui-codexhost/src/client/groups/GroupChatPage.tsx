@@ -146,6 +146,7 @@ export function GroupChatPage({
     await groupStore.postMessage({
       roomId: room.roomId,
       content: payload.content,
+      ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
       ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
       ...(payload.targetMemberIds === undefined
         ? {}

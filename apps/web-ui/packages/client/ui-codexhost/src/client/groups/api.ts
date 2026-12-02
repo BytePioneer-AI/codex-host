@@ -14,6 +14,7 @@ import {
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_METHOD,
+  type GroupAttachment,
   type GroupsAddMemberParams,
   type GroupsAddMemberResult,
   type GroupsCreateParams,
@@ -72,6 +73,46 @@ async function groupCall<TResult>(method: string, args: Record<string, unknown>)
     throw new GroupRequestError(envelope.result.error.message, envelope.result.error.code);
   }
   return envelope.result.value;
+}
+
+const UPLOAD_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+export function groupAttachmentImageUrl(attachmentId: string): string {
+  return `api/codexhost/groups/image?id=${encodeURIComponent(attachmentId)}`;
+}
+
+export function formatAttachmentBytes(bytes: number): string {
+  if (bytes < 1024) return `${String(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export async function uploadGroupAttachment(roomId: string, file: File): Promise<GroupAttachment> {
+  const mime = file.type.trim().toLowerCase();
+  const params = new URLSearchParams({
+    roomId,
+    ...(file.name ? { name: file.name } : {}),
+    ...(UPLOAD_IMAGE_MIMES.has(mime) ? { imageMediaType: mime } : {}),
+  });
+  const response = await fetch(`api/codexhost/groups/upload?${params.toString()}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/octet-stream" },
+    body: file,
+  });
+  const body = (await response.json().catch(() => null)) as
+    | { ok: true; value: GroupAttachment }
+    | { ok: false; error?: { message?: string; code?: string } }
+    | null;
+  if (!response.ok || !body || !body.ok) {
+    throw new GroupRequestError(
+      body && !body.ok && body.error?.message
+        ? body.error.message
+        : `HTTP ${String(response.status)}`,
+      body && !body.ok && body.error?.code ? body.error.code : "upload",
+    );
+  }
+  return body.value;
 }
 
 export const groupsApi = {

@@ -2,6 +2,11 @@ import { z } from "zod";
 import { harnessIdSchema } from "./ids.js";
 
 export const roleSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
+export const roleModelSchema = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine((value) => !/\p{Cc}/u.test(value), "Role model must not contain control characters");
 export const roleAccentColorSchema = z.enum(["stone", "rose", "mist", "sage", "amber", "aqua"]);
 export const BUILTIN_ROLE_AVATAR_IDS = [
   "pm-otter",
@@ -36,7 +41,7 @@ export const threadRoleSnapshotSchema = roleIdentitySchema.readonly();
 export const agentRoleSchema = roleIdentitySchema.extend({
   description: z.string(),
   harnessId: harnessIdSchema,
-  model: z.string().min(1).optional(),
+  model: roleModelSchema.optional(),
   thinkingOptionId: z.string().min(1).optional(),
   instructions: z.string(),
   updatedAt: z.iso.datetime(),

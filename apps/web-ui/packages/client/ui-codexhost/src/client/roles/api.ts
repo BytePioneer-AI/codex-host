@@ -1,17 +1,6 @@
-/** Typed browser helpers for Custom Agent Role RPCs, change events, and avatar uploads. */
-import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
-import {
-  ROLES_DELETE_METHOD,
-  ROLES_GET_METHOD,
-  ROLES_LIST_METHOD,
-  ROLES_SAVE_METHOD,
-  roleSlugSchema,
-  type AgentRole,
-  type RoleAvatar,
-  type SaveAgentRoleInput,
-} from "@codexhost/shared-contracts";
+/** Browser helpers for Custom Agent Role avatar uploads and slug previews. */
+import { roleSlugSchema, type RoleAvatar } from "@codexhost/shared-contracts";
 
-export const ROLES_CHANGED_EVENT = "codexhost/roles/changed";
 export const ROLE_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
 export const ROLE_AVATAR_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
@@ -30,54 +19,6 @@ export interface RoleAvatarUploadResult {
   readonly avatar: RoleAvatar;
   readonly url: string;
 }
-
-export interface RoleRemoteChannel {
-  request?: (method: string, args?: Record<string, unknown>) => Promise<unknown>;
-  $on?: (event: string, listener: (...args: unknown[]) => void) => () => void;
-}
-
-async function roleRpcCall<T>(method: string, args: Record<string, unknown>): Promise<T> {
-  const response = await fetch(`api/${method}`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      type: "client-request",
-      rpcId: randomUUID(),
-      method,
-      payload: { args },
-    }),
-  });
-  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
-  const envelope = (await response.json()) as {
-    result: { ok: true; value: T } | { ok: false; error: { message: string; code: string } };
-  };
-  if (!envelope.result.ok) throw new Error(envelope.result.error.message);
-  return envelope.result.value;
-}
-
-export const rolesApi = {
-  list: async (): Promise<readonly AgentRole[]> => {
-    const { roles } = await roleRpcCall<{ roles: AgentRole[] }>(ROLES_LIST_METHOD, {});
-    return roles;
-  },
-  get: async (slug: string): Promise<AgentRole | null> => {
-    const { role } = await roleRpcCall<{ role: AgentRole | null }>(ROLES_GET_METHOD, { slug });
-    return role;
-  },
-  save: async (input: SaveAgentRoleInput): Promise<AgentRole> => {
-    const { role } = await roleRpcCall<{ role: AgentRole }>(ROLES_SAVE_METHOD, { ...input });
-    return role;
-  },
-  delete: async (slug: string): Promise<boolean> => {
-    const { deleted } = await roleRpcCall<{ deleted: boolean }>(ROLES_DELETE_METHOD, { slug });
-    return deleted;
-  },
-  subscribeChanged: (remote: RoleRemoteChannel, listener: () => void): (() => void) => {
-    if (typeof remote.$on !== "function") return () => {};
-    return remote.$on(ROLES_CHANGED_EVENT, () => listener());
-  },
-};
 
 /**
  * Validate and upload a custom Role portrait via raw binary POST.

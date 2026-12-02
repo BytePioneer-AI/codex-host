@@ -7,6 +7,7 @@ import {
   ROLES_GET_METHOD,
   ROLES_SAVE_METHOD,
   decodeHarnessPluginRoute,
+  harnessModelRefKey,
   type AgentRole,
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
@@ -39,7 +40,10 @@ const SNAPSHOT: ThreadRoleSnapshot = {
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "ch-agent-roles-"));
   const host = new FakeChHost();
-  const roles = new Map([[ROLE.slug, ROLE]]);
+  const roles = new Map([
+    [ROLE.slug, ROLE],
+    ["fast-reviewer", { ...ROLE, slug: "fast-reviewer", model: "role-model~fast" }],
+  ]);
   const request = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === ROLES_GET_METHOD) {
@@ -105,6 +109,33 @@ it("starts a Role draft from the Role's Harness and Model and sends roleSlug wit
   }>("session/list", {});
   const created = list.items.find((item) => item.sessionId.startsWith("canonical-"));
   assert.deepEqual(created?.projections.values.roleSnapshot, SNAPSHOT);
+});
+
+it("converts ~fast Role models into selection keys and serviceTier routes", async (t) => {
+  const f = fixture(t);
+  const { sessionId } = await f.call<{ sessionId: string }>("session/create", {
+    cwd: f.root,
+    roleSlug: "fast-reviewer",
+  });
+  const draft = await f.projections(sessionId);
+  assert.deepEqual((draft.modelSelection as { next: unknown }).next, {
+    provider: "fake",
+    model: harnessModelRefKey({ id: "role-model", serviceTier: "priority" }),
+    reasoningEffort: "high",
+  });
+  await f.call("session/prompt", {
+    sessionId,
+    requestId: "send-fast",
+    content: [{ type: "text", text: "review fast" }],
+    mode: "queue",
+  });
+  const start = f.host.requests.find(({ method }) => method === "thread/start");
+  assert.deepEqual(decodeHarnessPluginRoute(start?.params.model), {
+    harnessId: "fake",
+    model: { id: "role-model", serviceTier: "priority" },
+    thinkingOptionId: "high",
+    permissionModeId: "ask",
+  });
 });
 
 it("sets, keeps, and clears a draft Role through selectModel, and rejects unknown or invalid Roles", async (t) => {

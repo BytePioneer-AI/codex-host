@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -26,8 +26,11 @@ afterEach(async () => {
   }
 });
 
-async function open(directory: string): Promise<MappingStore> {
-  const store = new MappingStore({ directory });
+async function open(
+  directory: string,
+  diagnose?: (message: string) => void,
+): Promise<MappingStore> {
+  const store = new MappingStore({ directory, ...(diagnose ? { diagnose } : {}) });
   stores.push(store);
   await store.initialize();
   return store;
@@ -118,6 +121,47 @@ describe("Injected text held for the next Turn", () => {
     });
     expect((await reopened.getThread(hostThreadId))?.pendingInjectedText).toBeUndefined();
     expect(await reopened.getOfficialRoleSnapshot("native:1")).toEqual(snapshot);
+  });
+
+  it("degrades unknown future or corrupt Role snapshots without quarantining Threads or throwing", async () => {
+    const { directory, store } = await setup();
+    await store.close();
+    stores.splice(stores.indexOf(store), 1);
+
+    const threadFile = path.join(directory, "threads", `${hostThreadId}.json`);
+    const raw = JSON.parse(await readFile(threadFile, "utf8")) as Record<string, unknown>;
+    raw.roleSnapshot = {
+      slug: "future-role",
+      name: "Future Otter",
+      avatar: "builtin:future-17th-otter",
+      accentColor: "cobalt",
+    };
+    await writeFile(threadFile, `${JSON.stringify(raw)}\n`, "utf8");
+
+    const officialDir = path.join(directory, "official-role-snapshots");
+    await mkdir(officialDir, { recursive: true });
+    await writeFile(path.join(officialDir, "native-corrupt.json"), "{not-json", "utf8");
+    await writeFile(
+      path.join(officialDir, "native-future.json"),
+      JSON.stringify({
+        slug: "future-role",
+        name: "Future Otter",
+        avatar: "builtin:future-17th-otter",
+        accentColor: "stone",
+      }),
+      "utf8",
+    );
+
+    const warnings: string[] = [];
+    const reopened = await open(directory, (message) => warnings.push(message));
+    const thread = await reopened.getThread(hostThreadId);
+    expect(thread).not.toBeNull();
+    expect(thread?.roleSnapshot).toBeUndefined();
+    expect(await reopened.getOfficialRoleSnapshot("native-corrupt")).toBeNull();
+    expect(await reopened.getOfficialRoleSnapshot("native-future")).toBeNull();
+    expect((await reopened.listOfficialRoleSnapshots()).size).toBe(0);
+    expect(warnings.some((entry) => entry.includes("native-corrupt.json"))).toBe(true);
+    expect(warnings.some((entry) => entry.includes("native-future.json"))).toBe(true);
   });
 
   it("keeps the prefix of every Turn that delivered injected text", async () => {

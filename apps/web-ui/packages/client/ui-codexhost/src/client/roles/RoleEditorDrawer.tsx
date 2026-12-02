@@ -14,6 +14,8 @@ import {
   BUILTIN_ROLE_AVATAR_IDS,
   harnessIdSchema,
   roleAccentColorSchema,
+  roleModelToSelectionKey,
+  selectionKeyToRoleModel,
   type AgentRole,
   type RoleAccentColor,
   type RoleAvatar as RoleAvatarRef,
@@ -89,6 +91,15 @@ function defaultAvatar(): RoleAvatarRef {
   return `builtin:${BUILTIN_ROLE_AVATAR_IDS[0]}`;
 }
 
+function toEditorModelKey(model: string | undefined): string {
+  if (model === undefined || model.length === 0) return "";
+  try {
+    return roleModelToSelectionKey(model);
+  } catch {
+    return model;
+  }
+}
+
 function randomSlugSuffix(): string {
   return Math.random().toString(36).slice(2, 10);
 }
@@ -145,7 +156,7 @@ export function RoleEditorDrawer({
       setName(role.name);
       setDescription(role.description);
       setHarnessId(role.harnessId);
-      setModel(role.model ?? "");
+      setModel(toEditorModelKey(role.model));
       setThinkingOptionId(role.thinkingOptionId ?? "");
       setAvatar(role.avatar);
       setCustomAvatar(role.avatar.startsWith("custom:") ? role.avatar : null);
@@ -158,7 +169,7 @@ export function RoleEditorDrawer({
     setName(seed?.name ?? "");
     setDescription(seed?.description ?? "");
     setHarnessId(seed?.harnessId ?? defaultHarnessId);
-    setModel(seed?.model ?? "");
+    setModel(toEditorModelKey(seed?.model));
     setThinkingOptionId(seed?.thinkingOptionId ?? "");
     setAvatar(seededAvatar);
     setCustomAvatar(seededAvatar.startsWith("custom:") ? seededAvatar : null);
@@ -210,9 +221,19 @@ export function RoleEditorDrawer({
   const isEdit = target.mode === "edit";
   const displaySlug = isEdit ? target.role.slug : deriveRoleSlugPreview(name, fallbackSuffix);
   const harnessDisplayName = selectedHarness?.name ?? harnessId;
+  const fallbackModelLabel =
+    model.length > 0
+      ? (() => {
+          try {
+            return selectionKeyToRoleModel(model);
+          } catch {
+            return model;
+          }
+        })()
+      : undefined;
   const modelDisplayName =
     model.length > 0
-      ? (availableModels.find((candidate) => candidate.id === model)?.name ?? model)
+      ? (availableModels.find((candidate) => candidate.id === model)?.name ?? fallbackModelLabel)
       : undefined;
   const stageAccent = ROLE_ACCENT_SWATCHES[accentColor];
 
@@ -278,12 +299,13 @@ export function RoleEditorDrawer({
     setSaveError(null);
     setSaving(true);
     try {
+      const trimmedModel = model.trim();
       const payload: SaveAgentRoleInput = {
         ...(isEdit ? { slug: target.role.slug } : {}),
         name: trimmedName,
         description: description.trim(),
         harnessId: parsedHarness.data,
-        ...(model.trim().length > 0 ? { model: model.trim() } : {}),
+        ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
         ...(thinkingOptionId.trim().length > 0
           ? { thinkingOptionId: thinkingOptionId.trim() }
           : {}),
@@ -612,7 +634,9 @@ export function RoleEditorDrawer({
                         onChange={(event) => handleModelChange(event.target.value)}
                       >
                         <option value="">{t("editor.default")}</option>
-                        {modelUnavailable && <option value={model}>{model}</option>}
+                        {modelUnavailable && (
+                          <option value={model}>{fallbackModelLabel ?? model}</option>
+                        )}
                         {availableModels.map((candidate) => (
                           <option key={candidate.id} value={candidate.id}>
                             {candidate.name}

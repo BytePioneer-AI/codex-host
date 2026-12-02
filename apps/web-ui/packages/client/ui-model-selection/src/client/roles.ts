@@ -7,7 +7,12 @@ import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { publishRoleAvatars } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ModelProviderGroup, ModelSelection } from "@deepseek-ai/dsh-api-remotes/client";
-import type { AgentRole, RoleAvatar, SaveAgentRoleInput } from "@codexhost/shared-contracts";
+import {
+  roleModelToSelectionKey,
+  type AgentRole,
+  type RoleAvatar,
+  type SaveAgentRoleInput,
+} from "@codexhost/shared-contracts";
 
 export type { AgentRole, SaveAgentRoleInput } from "@codexhost/shared-contracts";
 
@@ -170,9 +175,10 @@ export function roleModelSelection(
   remembered?: ModelSelection,
 ): ModelSelection | undefined {
   const models = group?.models ?? [];
+  const roleModelKey = role.model === undefined ? undefined : roleModelToSelectionKey(role.model);
   const model =
-    (role.model === undefined ? undefined : models.find((m) => m.id === role.model)) ??
-    (role.model === undefined ? undefined : { id: role.model, reasoning: undefined }) ??
+    (roleModelKey === undefined ? undefined : models.find((m) => m.id === roleModelKey)) ??
+    (roleModelKey === undefined ? undefined : { id: roleModelKey, reasoning: undefined }) ??
     models.find((m) => m.id === remembered?.model) ??
     models[0];
   if (model === undefined) return undefined;

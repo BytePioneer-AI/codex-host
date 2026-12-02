@@ -38,6 +38,7 @@ import {
   threadArchiveConfirmResultSchema,
   threadUsageInspectionSchema,
   ROLES_GET_METHOD,
+  roleModelToSelectionKey,
   roleSlugSchema,
   rolesGetResultSchema,
   threadRoleSnapshotSchema,
@@ -1372,7 +1373,7 @@ export class ChSessions {
       this.realtime?.invalidate(id);
     }
   }
-  private async draftSummary(draft: Draft, includeControls = true) {
+  private async draftSummary(draft: Draft, includeControls = true, includeClearedRole = false) {
     // Finish asynchronous reads before constructing a coherent draft snapshot.
     let controls;
     do {
@@ -1410,13 +1411,15 @@ export class ChSessions {
                   draft.selection.provider === "codex" && supportsPlan
                     ? draft.codexPlanMode === true
                     : null,
+                draftRoleSlug: draft.roleSlug ?? null,
               }
-            : {}),
+            : draft.roleSlug !== undefined || includeClearedRole
+              ? { draftRoleSlug: draft.roleSlug ?? null }
+              : {}),
           harnessIdentity: {
             id: draft.selection.provider,
             name,
           },
-          draftRoleSlug: draft.roleSlug ?? null,
           ...(inspection
             ? {
                 nativePermissions: nativePermissionView(
@@ -1580,7 +1583,7 @@ export class ChSessions {
         "The Agent Role's Harness has no available models. Re-detect it in Connections.",
         { harnessId: role.harnessId },
       );
-    const model = role.model ?? fallback.model;
+    const model = role.model ? roleModelToSelectionKey(role.model) : fallback.model;
     const reasoningEffort =
       role.thinkingOptionId ?? (model === fallback.model ? fallback.reasoningEffort : undefined);
     return { provider: role.harnessId, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
@@ -2346,6 +2349,7 @@ export class ChSessions {
           delete draft.permissionModeId;
           if (permissionModeId) draft.permissionModeId = permissionModeId;
         }
+        const hadRole = draft.roleSlug !== undefined;
         draft.selection = request;
         if (typeof roleSlug === "string") draft.roleSlug = roleSlug;
         else if (roleSlug === null || before.provider !== request.provider) delete draft.roleSlug;
@@ -2364,7 +2368,10 @@ export class ChSessions {
                 "New session defaults could not be saved.",
               ),
             );
-        this.events.emit("api-session/added", await this.draftSummary(draft, false));
+        this.events.emit(
+          "api-session/added",
+          await this.draftSummary(draft, false, hadRole && draft.roleSlug === undefined),
+        );
         for (const sink of this.controls) {
           const s = await this.draftSummary(draft);
           for (const [key, value] of Object.entries(s.projections.values))

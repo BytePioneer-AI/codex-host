@@ -158,8 +158,12 @@ export function defaultMappingStoreDirectory(environment: NodeJS.ProcessEnv): st
 
 export function createProductionExternalThreadStore(
   environment: NodeJS.ProcessEnv,
+  options: { diagnose?: (message: string) => void } = {},
 ): ExternalThreadStore {
-  return new MappingStore({ directory: defaultMappingStoreDirectory(environment) });
+  return new MappingStore({
+    directory: defaultMappingStoreDirectory(environment),
+    ...(options.diagnose ? { diagnose: options.diagnose } : {}),
+  });
 }
 
 export class ExternalThreadRepository {

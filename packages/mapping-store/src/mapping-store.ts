@@ -108,6 +108,7 @@ export interface MappingStoreOptions {
   instanceId?: string;
   now?: () => Date;
   beforeReplace?: (record: StoredThreadRecordV1) => Promise<void> | void;
+  diagnose?: (message: string) => void;
 }
 
 const MAX_CACHED_TURN_MAPPING_THREADS = 128;
@@ -313,6 +314,7 @@ export class MappingStore {
   readonly #handoffsDirectory: string;
   readonly #beforeReplace: MappingStoreOptions["beforeReplace"];
   readonly #directory: string;
+  readonly #diagnose: ((message: string) => void) | undefined;
   readonly #instanceId: string;
   readonly #lockPath: string;
   readonly #metadataDirectory: string;
@@ -351,6 +353,7 @@ export class MappingStore {
     this.#instanceId = options.instanceId ?? randomUUID();
     this.#now = options.now ?? (() => new Date());
     this.#beforeReplace = options.beforeReplace;
+    this.#diagnose = options.diagnose;
   }
 
   async initialize(): Promise<void> {
@@ -1233,13 +1236,18 @@ export class MappingStore {
 
   async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
     this.#requireInitialized();
-    const text = await readFile(this.#officialRoleSnapshotPath(threadId), "utf8").catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return null;
-        throw error;
-      },
-    );
-    return text === null ? null : threadRoleSnapshotSchema.parse(JSON.parse(text));
+    const file = this.#officialRoleSnapshotPath(threadId);
+    const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (text === null) return null;
+    try {
+      return threadRoleSnapshotSchema.parse(JSON.parse(text));
+    } catch (error) {
+      this.#diagnose?.(`${file}: ${String(error)}`);
+      return null;
+    }
   }
 
   async saveOfficialRoleSnapshot(threadId: string, snapshot: ThreadRoleSnapshot): Promise<void> {
@@ -1273,12 +1281,13 @@ export class MappingStore {
           } catch {
             return;
           }
-          const text = await readFile(path.join(directory, entry), "utf8").catch(() => null);
+          const file = path.join(directory, entry);
+          const text = await readFile(file, "utf8").catch(() => null);
           if (text === null) return;
           try {
             snapshots.set(threadId, threadRoleSnapshotSchema.parse(JSON.parse(text)));
-          } catch {
-            // Skip unreadable snapshot files so one corrupt entry cannot break thread listing.
+          } catch (error) {
+            this.#diagnose?.(`${file}: ${String(error)}`);
           }
         }),
     );

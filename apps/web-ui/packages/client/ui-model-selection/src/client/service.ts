@@ -52,12 +52,11 @@ export class ModelDirectoryResolver extends Service {
   readonly roles = new AgentRoleStore();
 
   /**
-   * Bind a local blank draft to a Role, pre-filling its Harness, Model, and Thinking.
-   * @param sessionId - the draft to bind.
+   * Resolve the ready model selection for a Role before creating a blank draft.
    * @param role - the Role to start from.
-   * @returns the Host outcome.
+   * @returns the resolved selection, or throws when the Role's Harness has no available models.
    */
-  async startWithRole(sessionId: SessionId, role: AgentRole): Promise<void> {
+  async resolveRoleSelection(role: AgentRole) {
     const catalog = await this.catalog.load();
     const group = catalog.groups.find((candidate) => candidate.id === role.harnessId);
     const selection = roleModelSelection(
@@ -65,7 +64,19 @@ export class ModelDirectoryResolver extends Service {
       group,
       catalog.rememberedSelections?.[role.harnessId],
     );
-    if (selection === undefined) throw new Error(`No models are available for ${role.harnessId}.`);
+    if (group === undefined || selection === undefined)
+      throw new Error(`No models are available for ${role.harnessId}.`);
+    return selection;
+  }
+
+  /**
+   * Bind a local blank draft to a Role, pre-filling its Harness, Model, and Thinking.
+   * @param sessionId - the draft to bind.
+   * @param role - the Role to start from.
+   * @returns the Host outcome.
+   */
+  async startWithRole(sessionId: SessionId, role: AgentRole): Promise<void> {
+    const selection = await this.resolveRoleSelection(role);
     const result = await this.ctx.remote.session.selectModel({
       sessionId,
       ...selection,

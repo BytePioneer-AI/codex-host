@@ -5,6 +5,7 @@ import {
   ROLES_GET_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
+  decodeHarnessPluginRoute,
   hostThreadIdSchema,
   rolesSaveResultSchema,
   type JsonObject,
@@ -13,6 +14,7 @@ import { expect, it } from "vitest";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import type { DelegationControlRegistration } from "../src/delegation-types.js";
+import { roleThreadParams } from "../src/role-threads.js";
 import {
   createFixture,
   readJsonLine,
@@ -265,7 +267,13 @@ it("dispatches --role through the CLI and Host with explicit, Role, and Harness 
       }),
     ).not.toHaveProperty("error");
     await call(ROLES_SAVE_METHOD, { ...input, slug: "reviewer" });
-    await call(ROLES_SAVE_METHOD, { ...input, slug: "override", harnessId: "codex" });
+    await call(ROLES_SAVE_METHOD, {
+      ...input,
+      slug: "override",
+      harnessId: "codex",
+      model: "codex-only-model",
+      thinkingOptionId: "xhigh",
+    });
     const { model: _model, thinkingOptionId: _thinking, ...inherit } = input;
     await call(ROLES_SAVE_METHOD, { ...inherit, slug: "inheriting" });
     const missing = await run(parentId, "should not start", "missing", [
@@ -279,6 +287,12 @@ it("dispatches --role through the CLI and Host with explicit, Role, and Harness 
     ).toEqual([parentId]);
     for (const choice of [
       { slug: "reviewer", flags: [], model: input.model, thinking: "high" },
+      {
+        slug: "override",
+        flags: ["--harness", "pi"],
+        model: "fake-model-v1.secondary",
+        thinking: "low",
+      },
       {
         slug: "override",
         flags: ["--harness", "pi", "--model", "fake-model-v1.secondary", "--thinking", "off"],
@@ -319,4 +333,56 @@ it("dispatches --role through the CLI and Host with explicit, Role, and Harness 
     await server.close();
     await stopFixture(fixture);
   }
+});
+
+it("resolves ~fast/~ultrafast Role models and drops Role model/thinking when overriding Harness", () => {
+  const baseRole = {
+    slug: "fast-reviewer",
+    name: "Fast Reviewer",
+    description: "Fast",
+    avatar: "builtin:reviewer-otter" as const,
+    accentColor: "sage" as const,
+    harnessId: "pi",
+    model: "gpt-5.4~fast",
+    thinkingOptionId: "high",
+    instructions: "Review",
+    updatedAt: "2026-12-02T00:00:00.000Z",
+  };
+  const external = roleThreadParams(
+    { id: 1, method: "thread/start", params: { roleSlug: baseRole.slug } },
+    { roleSlug: baseRole.slug },
+    baseRole,
+  );
+  expect(decodeHarnessPluginRoute(external.model)).toEqual({
+    harnessId: "pi",
+    model: { id: "gpt-5.4", serviceTier: "priority" },
+    thinkingOptionId: "high",
+  });
+
+  const codex = roleThreadParams(
+    { id: 2, method: "thread/start", params: { roleSlug: baseRole.slug } },
+    { roleSlug: baseRole.slug },
+    { ...baseRole, harnessId: "codex", model: "gpt-5.4~ultrafast" },
+  );
+  expect(codex).toMatchObject({
+    model: "gpt-5.4",
+    serviceTier: "ultrafast",
+    config: { model_reasoning_effort: "high" },
+  });
+
+  const overridden = roleThreadParams(
+    { id: 3, method: "thread/start", params: { roleSlug: baseRole.slug, harnessId: "claude" } },
+    { roleSlug: baseRole.slug, harnessId: "claude" },
+    baseRole,
+  );
+  expect(decodeHarnessPluginRoute(overridden.model)).toEqual({ harnessId: "claude" });
+
+  const overriddenToCodex = roleThreadParams(
+    { id: 4, method: "thread/start", params: { roleSlug: baseRole.slug, harnessId: "codex" } },
+    { roleSlug: baseRole.slug, harnessId: "codex" },
+    baseRole,
+  );
+  expect(overriddenToCodex).not.toHaveProperty("model");
+  expect(overriddenToCodex).not.toHaveProperty("serviceTier");
+  expect(overriddenToCodex).not.toHaveProperty("config");
 });

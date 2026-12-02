@@ -1368,7 +1368,9 @@ export class AppServerHost {
     });
     this.#repository = new ExternalThreadRepository(
       options.mappingStore ??
-        createProductionExternalThreadStore(this.#options.environment ?? process.env),
+        createProductionExternalThreadStore(this.#options.environment ?? process.env, {
+          diagnose: (message) => this.#diagnose(message),
+        }),
     );
     this.#threadPins = new ThreadPins(
       this.#repository,
@@ -3684,9 +3686,11 @@ export class AppServerHost {
     try {
       await this.#repository.saveOfficialRoleSnapshot(thread.id, snapshot);
     } catch (error) {
-      await this.#requestOfficial("thread/delete", { threadId: thread.id }).catch(
-        (cleanup: unknown) => this.#diagnose(cleanup),
-      );
+      const cleanupRequest =
+        origin === "client"
+          ? this.#client.nativeChannel().request("thread/delete", { threadId: thread.id })
+          : this.#requestOfficial("thread/delete", { threadId: thread.id });
+      await cleanupRequest.catch((cleanup: unknown) => this.#diagnose(cleanup));
       throw error;
     }
     const reply = rpcEnvelope(request, {

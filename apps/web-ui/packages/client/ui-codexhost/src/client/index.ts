@@ -394,6 +394,8 @@ export function apply(ctx: ClientContext): void {
       /* surfaced on the Roles page / Harness picker */
     });
     const startChatWithRole = async (role: AgentRole): Promise<void> => {
+      // Verify the Role's Harness has an available model before creating a blank draft.
+      await scope.modelDirectories.resolveRoleSelection(role);
       const workspaces = scope.workspaces.list.getSnapshot();
       const sessions = scope.sessions.list.getSnapshot();
       let workspaceId: WorkspaceId | undefined;

@@ -86,7 +86,7 @@ const storedThreadCoreV1Shape = {
   /** Leading Turns an attached Side Chat inherited from its source; they are not listed. */
   inheritedTurnCount: z.number().int().nonnegative().optional().catch(undefined),
   /** Role identity captured at Thread creation, independent of future Role edits. */
-  roleSnapshot: threadRoleSnapshotSchema.optional(),
+  roleSnapshot: threadRoleSnapshotSchema.optional().catch(undefined),
   /** Text not yet delivered; the next Turn carries it. */
   pendingInjectedText: z
     .array(z.string())

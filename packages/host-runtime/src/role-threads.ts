@@ -1,6 +1,7 @@
 import {
   harnessModelRefSchema,
   harnessThinkingOptionIdSchema,
+  parseRoleModelRef,
   threadRoleSnapshotSchema,
   type AgentRole,
 } from "@codexhost/shared-contracts";
@@ -39,18 +40,30 @@ export function roleThreadParams(
   const harnessId =
     externalRoute?.harnessId ??
     (typeof params.harnessId === "string" ? params.harnessId : role.harnessId);
-  const model = (externalRoute ? undefined : params.model) ?? role.model;
+  const sameHarness = harnessId === role.harnessId;
+  const model =
+    (externalRoute ? undefined : params.model) ?? (sameHarness ? role.model : undefined);
   const config =
     params.config && typeof params.config === "object" && !Array.isArray(params.config)
       ? params.config
       : {};
   const explicitThinking = params.thinkingOptionId ?? config.model_reasoning_effort;
-  const thinking = explicitThinking ?? role.thinkingOptionId;
+  const thinking = explicitThinking ?? (sameHarness ? role.thinkingOptionId : undefined);
   const { harnessId: _harness, thinkingOptionId: _thinking, ...nativeParams } = params;
   if (harnessId === "codex") {
+    let codexModelFields: JsonObject = {};
+    if (typeof model === "string") {
+      const ref = parseRoleModelRef(model);
+      codexModelFields = {
+        model: ref.id,
+        ...(ref.serviceTier === undefined ? {} : { serviceTier: ref.serviceTier }),
+      };
+    } else if (model !== undefined) {
+      codexModelFields = { model };
+    }
     return {
       ...nativeParams,
-      ...(model === undefined ? {} : { model }),
+      ...codexModelFields,
       ...(thinking === undefined
         ? {}
         : { config: { ...config, model_reasoning_effort: thinking } }),
@@ -60,7 +73,9 @@ export function roleThreadParams(
     externalRoute?.model ??
     (model === undefined
       ? undefined
-      : harnessModelRefSchema.parse(typeof model === "string" ? { id: model } : model));
+      : typeof model === "string"
+        ? parseRoleModelRef(model)
+        : harnessModelRefSchema.parse(model));
   const selectedThinking =
     externalRoute?.thinkingOptionId ??
     (thinking === undefined ? undefined : harnessThinkingOptionIdSchema.parse(thinking));

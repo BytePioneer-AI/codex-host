@@ -336,12 +336,13 @@ export class HarnessDelegationCoordinator {
     if (typeof harnessId !== "string" || !harnessId.trim()) {
       throw new DelegationControlError("INVALID_ARGUMENT", "A Harness or Role is required");
     }
-    const model = input.model ?? role?.model;
+    const roleForHarness = role !== undefined && harnessId === role.harnessId ? role : undefined;
+    const model = input.model ?? roleForHarness?.model;
     const thinkingOptionId =
       input.thinkingOptionId ??
-      (role?.thinkingOptionId === undefined
-        ? undefined
-        : harnessThinkingOptionIdSchema.parse(role.thinkingOptionId));
+      (roleForHarness?.thinkingOptionId !== undefined
+        ? harnessThinkingOptionIdSchema.parse(roleForHarness.thinkingOptionId)
+        : undefined);
     const resolved: ResolvedStart = {
       ...input,
       harnessId,

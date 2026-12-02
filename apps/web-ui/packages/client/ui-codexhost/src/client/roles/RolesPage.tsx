@@ -1,6 +1,10 @@
 /** Main-column Roles badge gallery page with create/edit drawer, delete confirmation, and Start chat. */
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { AgentRole, SaveAgentRoleInput } from "@codexhost/shared-contracts";
+import {
+  roleModelToSelectionKey,
+  type AgentRole,
+  type SaveAgentRoleInput,
+} from "@codexhost/shared-contracts";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -89,7 +93,13 @@ export function RolesPage({
   const modelLabelOf = (harnessId: string, modelId: string | undefined): string | undefined => {
     if (modelId === undefined) return undefined;
     const group = harnesses.find((item) => item.id === harnessId);
-    return group?.models.find((item) => item.id === modelId)?.name ?? modelId;
+    let key = modelId;
+    try {
+      key = roleModelToSelectionKey(modelId);
+    } catch {
+      /* display raw modelId when unparseable */
+    }
+    return group?.models.find((item) => item.id === key)?.name ?? modelId;
   };
 
   const handleStartChat = async (role: AgentRole) => {

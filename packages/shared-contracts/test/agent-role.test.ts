@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   BUILTIN_ROLE_AVATAR_IDS,
+  formatRoleModel,
+  harnessModelRefKey,
+  parseRoleModelRef,
   roleAvatarSchema,
+  roleModelToSelectionKey,
   rolesGetParamsSchema,
   saveAgentRoleInputSchema,
+  selectionKeyToRoleModel,
+  threadInspectionSchema,
   threadRoleSnapshotSchema,
 } from "../src/index.js";
 
@@ -45,5 +51,41 @@ describe("Role contracts", () => {
       accentColor: input.accentColor,
     });
     expect(Object.isFrozen(snapshot)).toBe(true);
+  });
+
+  it("rejects control characters in Role models and round-trips Fast/Ultrafast tier keys", () => {
+    const fastKey = harnessModelRefKey({ id: "gpt-5.4", serviceTier: "priority" });
+    const ultrafastKey = harnessModelRefKey({ id: "gpt-5.4", serviceTier: "ultrafast" });
+    expect(saveAgentRoleInputSchema.safeParse({ ...input, model: fastKey }).success).toBe(false);
+    expect(saveAgentRoleInputSchema.safeParse({ ...input, model: "gpt-5.4~fast" }).success).toBe(
+      true,
+    );
+    expect(selectionKeyToRoleModel(fastKey)).toBe("gpt-5.4~fast");
+    expect(selectionKeyToRoleModel(ultrafastKey)).toBe("gpt-5.4~ultrafast");
+    expect(roleModelToSelectionKey("gpt-5.4~fast")).toBe(fastKey);
+    expect(roleModelToSelectionKey("gpt-5.4~ultrafast")).toBe(ultrafastKey);
+    expect(parseRoleModelRef("gpt-5.4~fast")).toEqual({ id: "gpt-5.4", serviceTier: "priority" });
+    expect(formatRoleModel({ id: "gpt-5.4", serviceTier: "ultrafast" })).toBe("gpt-5.4~ultrafast");
+    expect(parseRoleModelRef("gpt-5.4")).toEqual({ id: "gpt-5.4" });
+  });
+
+  it("parses threadInspectionSchema forward-compatibly with unknown future fields", () => {
+    expect(
+      threadInspectionSchema.parse({
+        owner: "codex",
+        locked: true,
+        futureField: "ignored",
+      }),
+    ).toMatchObject({ owner: "codex", locked: true });
+    expect(
+      threadInspectionSchema.parse({
+        owner: "external",
+        harnessId: "pi",
+        transportModelId: "codexhost/pi-native",
+        history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+        locked: true,
+        futureField: { nested: true },
+      }),
+    ).toMatchObject({ owner: "external", harnessId: "pi", locked: true });
   });
 });

@@ -41,9 +41,8 @@ function useSessionActiveRole(sessionId: SessionId, list: HostObservable<Session
     () => list.getSnapshot().byId[sessionId]?.projectionValues?.draftRoleSlug ?? null,
   );
   useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
-  const draftRole =
-    roleSnapshot === null && draftRoleSlug !== null ? knownRoleAvatar(draftRoleSlug) : undefined;
-  return roleSnapshot ?? draftRole;
+  if (roleSnapshot !== null) return knownRoleAvatar(roleSnapshot.slug) ?? roleSnapshot;
+  return draftRoleSlug !== null ? knownRoleAvatar(draftRoleSlug) : undefined;
 }
 
 export function SessionRoleBadge({

@@ -19,6 +19,7 @@ import {
 const SEAT_QUOTA_PATH = "/quota-api/seats";
 const KEY_QUOTA_PATH = "/v1/me/quota";
 const REQUEST_TIMEOUT_MS = 10_000;
+const SEAT_QUOTA_TIMEOUT_MS = 5_000;
 const MAX_CUSTOM_PROVIDER_ACCOUNTS = 8;
 
 export interface ClaudeCustomProviderConfig {
@@ -339,6 +340,28 @@ async function fetchJson(
   return await response.json();
 }
 
+async function withTimeout<T>(
+  callerSignal: AbortSignal | undefined,
+  timeoutMs: number,
+  task: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  callerSignal?.throwIfAborted();
+  const controller = new AbortController();
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+  const timer = setTimeout(
+    () => controller.abort(new Error("Custom Provider quota request timed out")),
+    timeoutMs,
+  );
+  timer.unref();
+  try {
+    return await task(controller.signal);
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener("abort", onCallerAbort);
+  }
+}
+
 /**
  * Fetch read-only account quota from a configured non-official Claude Provider's
  * own origin. Never sends credentials to official Anthropic endpoints or across
@@ -353,33 +376,37 @@ export async function fetchClaudeCustomProviderAccounts(
   } = {},
 ): Promise<HarnessAccountSnapshot[]> {
   try {
-    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-    const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
-    signal.throwIfAborted();
+    const callerSignal = input.signal;
+    callerSignal?.throwIfAborted();
+    const deadline = Date.now() + REQUEST_TIMEOUT_MS;
+    const remainingMs = () => Math.max(0, deadline - Date.now());
     const environment = input.environment ?? process.env;
-    const config = await (input.readConfig
-      ? input.readConfig(signal)
-      : readClaudeCustomProviderConfig(environment, signal));
-    if (!config) return [];
-    signal.throwIfAborted();
+    const config = await withTimeout(callerSignal, remainingMs(), (signal) =>
+      input.readConfig
+        ? input.readConfig(signal)
+        : readClaudeCustomProviderConfig(environment, signal),
+    );
+    if (!config || callerSignal?.aborted) return [];
 
     const fetchImpl = input.fetch ?? fetch;
     const seatsUrl = customProviderEndpoint(config.baseUrl, SEAT_QUOTA_PATH);
-    if (seatsUrl) {
-      const seatsPayload = await fetchJson(seatsUrl, config.apiKey, fetchImpl, signal).catch(
-        () => null,
-      );
-      signal.throwIfAborted();
+    const seatsBudget = Math.min(SEAT_QUOTA_TIMEOUT_MS, remainingMs());
+    if (seatsUrl && seatsBudget > 0) {
+      const seatsPayload = await withTimeout(callerSignal, seatsBudget, (signal) =>
+        fetchJson(seatsUrl, config.apiKey, fetchImpl, signal),
+      ).catch(() => null);
+      if (callerSignal?.aborted) return [];
       const seats = projectCustomProviderSeatQuota(seatsPayload, config.hostLabel);
       if (seats.length > 0) return seats;
     }
 
     const quotaUrl = customProviderEndpoint(config.baseUrl, KEY_QUOTA_PATH);
-    if (!quotaUrl) return [];
-    const quotaPayload = await fetchJson(quotaUrl, config.apiKey, fetchImpl, signal).catch(
-      () => null,
-    );
-    signal.throwIfAborted();
+    const quotaBudget = remainingMs();
+    if (!quotaUrl || quotaBudget <= 0 || callerSignal?.aborted) return [];
+    const quotaPayload = await withTimeout(callerSignal, quotaBudget, (signal) =>
+      fetchJson(quotaUrl, config.apiKey, fetchImpl, signal),
+    ).catch(() => null);
+    if (callerSignal?.aborted) return [];
     const account = projectCustomProviderKeyQuota(quotaPayload, config.hostLabel);
     return account ? [account] : [];
   } catch {

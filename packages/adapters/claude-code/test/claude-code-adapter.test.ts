@@ -8343,6 +8343,135 @@ describe("Claude Code HarnessAdapter", () => {
     await adapter.close();
   });
 
+  it("does not let an older concurrent custom Provider refresh overwrite a newer inspection", async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter, dependencies } = fixture({}, { accountCreditsSupported: true });
+      const olderRefresh =
+        deferred<
+          readonly { label: string; credits: { usedPercent: number; periodType: "five_hour" } }[]
+        >();
+      const newerInspection =
+        deferred<
+          readonly { label: string; credits: { usedPercent: number; periodType: "five_hour" } }[]
+        >();
+      let call = 0;
+      dependencies.inspectCustomProviderAccounts = vi.fn(() => {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve([
+            { label: "TEAM", credits: { usedPercent: 12, periodType: "five_hour" as const } },
+          ]);
+        }
+        return call === 2 ? olderRefresh.promise : newerInspection.promise;
+      });
+
+      await adapter.inspectAccounts();
+      expect(adapter.credits()).toEqual({ usedPercent: 12, periodType: "five_hour" });
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      const refreshTask = adapter.refreshCredits();
+      const inspectTask = adapter.inspectAccounts();
+
+      newerInspection.resolve([
+        { label: "TEAM", credits: { usedPercent: 22, periodType: "five_hour" } },
+      ]);
+      await inspectTask;
+      expect(adapter.credits()).toEqual({ usedPercent: 22, periodType: "five_hour" });
+
+      olderRefresh.resolve([
+        { label: "TEAM", credits: { usedPercent: 18, periodType: "five_hour" } },
+      ]);
+      await refreshTask;
+      expect(adapter.credits()).toEqual({ usedPercent: 22, periodType: "five_hour" });
+      await adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears published custom plan windows on open sessions when custom Provider quota disappears", async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter, dependencies, transports } = fixture({}, { accountCreditsSupported: true });
+      dependencies.inspectCustomProviderAccounts = vi
+        .fn()
+        .mockResolvedValueOnce([
+          {
+            label: "TEAM",
+            credits: {
+              usedPercent: 12,
+              periodType: "five_hour" as const,
+              productUsage: [
+                { product: "7-day window", periodType: "seven_day" as const, usagePercent: 13 },
+              ],
+            },
+          },
+        ])
+        .mockResolvedValueOnce([]);
+
+      const session = await openSession(adapter);
+      const iterator = session.outputs[Symbol.asyncIterator]();
+      await session.execute(textTurn("clear-custom-plan"));
+      await nextEvent(iterator);
+      await nextEvent(iterator);
+      await nextEvent(iterator);
+      const transport = transports[0];
+      if (!transport) throw new Error("Fake Claude transport was not created");
+
+      transport.event({
+        type: "usage.result",
+        modelUsage: [{ model: "claude-opus-5-5", inputTokens: 100, outputTokens: 20 }],
+      });
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "session.usage.changed",
+        usage: { inputTokens: 100, outputTokens: 20 },
+      });
+
+      await adapter.inspectAccounts();
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "session.usage.changed",
+        usage: {
+          inputTokens: 100,
+          outputTokens: 20,
+          planFiveHourUsedPercent: 12,
+          planSevenDayUsedPercent: 13,
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(adapter.refreshCredits()).resolves.toBeNull();
+      const cleared = await nextEvent(iterator);
+      expect(cleared).toMatchObject({
+        type: "session.usage.changed",
+        usage: { inputTokens: 100, outputTokens: 20 },
+      });
+      if (cleared.type !== "session.usage.changed") throw new Error("Expected usage event");
+      expect(cleared.usage.planFiveHourUsedPercent).toBeUndefined();
+      expect(cleared.usage.planSevenDayUsedPercent).toBeUndefined();
+
+      // Subsequent usage updates do not re-emit cleared custom plan windows.
+      transport.event({
+        type: "usage.result",
+        modelUsage: [{ model: "claude-opus-5-5", inputTokens: 150, outputTokens: 30 }],
+      });
+      const subsequent = await nextEvent(iterator);
+      expect(subsequent).toMatchObject({
+        type: "session.usage.changed",
+        usage: { inputTokens: 150, outputTokens: 30 },
+      });
+      if (subsequent.type !== "session.usage.changed") throw new Error("Expected usage event");
+      expect(subsequent.usage.planFiveHourUsedPercent).toBeUndefined();
+      expect(subsequent.usage.planSevenDayUsedPercent).toBeUndefined();
+
+      transport.finish({ status: "succeeded" });
+      await session.close();
+      await adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("projects the five-hour window as the primary credits pill, with the seven-day window riding along", async () => {
     const { adapter, transports } = fixture();
     const session = await openSession(adapter);

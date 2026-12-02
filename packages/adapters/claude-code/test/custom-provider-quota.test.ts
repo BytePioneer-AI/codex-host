@@ -85,12 +85,12 @@ describe("Claude Code custom Provider quota", () => {
         }),
       ).resolves.toBeNull();
     }
-    expect(
-      customProviderEndpoint(
-        "https://user:pass@gateway.example.test/v1/messages?foo=bar#frag",
-        "/quota-api/seats",
-      ),
-    ).toBe("https://gateway.example.test/quota-api/seats");
+    const credentialed = new URL("https://gateway.example.test/v1/messages?foo=bar#frag");
+    credentialed.username = "demo";
+    credentialed.password = "placeholder";
+    expect(customProviderEndpoint(credentialed.toString(), "/quota-api/seats")).toBe(
+      "https://gateway.example.test/quota-api/seats",
+    );
   });
 
   it("projects single-seat and multi-seat key_seats payloads and preserves real zero utilization", () => {
@@ -308,5 +308,89 @@ describe("Claude Code custom Provider quota", () => {
       "https://gateway.example.test/quota-api/seats",
       "https://gateway.example.test/v1/me/quota",
     ]);
+  });
+
+  it("falls back to key quota when the seats endpoint times out, but stops on caller abort", async () => {
+    vi.useFakeTimers();
+    try {
+      const seenUrls: string[] = [];
+      const timeoutFetch = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const href = String(url);
+        seenUrls.push(href);
+        if (href.endsWith("/quota-api/seats")) {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason ?? new Error("aborted")),
+              { once: true },
+            );
+          });
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              object: "api_key_quota",
+              key: { name: "FALLBACK", status: "active", expired: false },
+              usd: { limit: 100, used: 25, remaining: 75 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+      });
+
+      const pending = fetchClaudeCustomProviderAccounts({
+        fetch: timeoutFetch,
+        readConfig: async () => ({
+          baseUrl: "https://gateway.example.test",
+          apiKey: "sk-test",
+          hostLabel: "gateway.example.test",
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(pending).resolves.toEqual([
+        {
+          label: "FALLBACK",
+          balance: { amount: 75, currency: "USD", label: "FALLBACK" },
+        },
+      ]);
+      expect(seenUrls).toEqual([
+        "https://gateway.example.test/quota-api/seats",
+        "https://gateway.example.test/v1/me/quota",
+      ]);
+
+      // Caller cancellation aborts immediately without trying /v1/me/quota.
+      const caller = new AbortController();
+      const abortedUrls: string[] = [];
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      const abortFetch = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        abortedUrls.push(String(url));
+        markStarted();
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(init.signal?.reason ?? new Error("aborted")),
+            { once: true },
+          );
+        });
+      });
+      const aborted = fetchClaudeCustomProviderAccounts({
+        signal: caller.signal,
+        fetch: abortFetch,
+        readConfig: async () => ({
+          baseUrl: "https://gateway.example.test",
+          apiKey: "sk-test",
+          hostLabel: "gateway.example.test",
+        }),
+      });
+      await started;
+      caller.abort();
+      await expect(aborted).resolves.toEqual([]);
+      expect(abortedUrls).toEqual(["https://gateway.example.test/quota-api/seats"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

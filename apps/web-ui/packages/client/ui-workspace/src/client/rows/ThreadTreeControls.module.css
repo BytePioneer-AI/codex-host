@@ -18,7 +18,7 @@
 }
 
 .branch:has(> :first-child [data-role-avatar]) > .children {
-  --dsh-thread-guide-parent-gap: 17px;
+  --dsh-thread-guide-parent-gap: 15px;
 }
 
 .children {

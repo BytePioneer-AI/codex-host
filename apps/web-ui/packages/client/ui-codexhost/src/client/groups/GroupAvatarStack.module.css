@@ -30,7 +30,7 @@
 }
 
 .xs .item + .item {
-  margin-left: -6px;
+  margin-left: -9px;
 }
 
 .sm .item + .item {
@@ -146,8 +146,8 @@
 }
 
 .emptyStack.xs {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
 }
 
 .emptyStack.sm {

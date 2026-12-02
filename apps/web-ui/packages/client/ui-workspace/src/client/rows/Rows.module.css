@@ -543,7 +543,7 @@
 
 .sessionRow:has([data-role-avatar]) .title,
 .searchResultHeading:has([data-role-avatar]) .searchResultTitle {
-  margin-left: 12px;
+  margin-left: 10px;
 }
 
 .sessionRow:has([data-role-badge]) .title {
@@ -566,8 +566,8 @@
 }
 
 .slot:has([data-role-avatar]) .statusOverlay {
-  right: -7px;
-  bottom: -5px;
+  right: -5px;
+  bottom: -3px;
 }
 
 .visuallyHidden {

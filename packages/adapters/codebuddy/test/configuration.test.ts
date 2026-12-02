@@ -25,6 +25,71 @@ const window = (currentValue: unknown, options: unknown) => ({
 });
 const available = [{ value: "300000", name: "300K" }];
 
+it.each(["accepted", "unavailable", "rejected", "rollback-failed"])(
+  "selects a Model and context together and restores a rejected selection (%s)",
+  async (scenario) => {
+    const native = fixture();
+    let model = "native/model";
+    let context = "300000";
+    const options = () => [
+      ...configOptions(model),
+      window(context, [...available, { value: "600000", name: "600K" }]),
+    ];
+    const session = new CodeBuddySession(
+      { kind: "create", cwd: process.cwd() },
+      {},
+      (input) => {
+        const client = native.clientFactory(input);
+        client.open = async () => ({ sessionId: "native-session", configOptions: options() });
+        client.configure = async (_sessionId, id, value) => {
+          if (id === "model") {
+            if (scenario === "rollback-failed" && value === "native/model") {
+              throw new Error("Native Model restore failed");
+            }
+            model = value;
+            context = "300000";
+          } else if (id === "context_window" && scenario === "accepted") {
+            context = value;
+          }
+          return { configOptions: options() };
+        };
+        return client;
+      },
+      async () => "",
+      () => {},
+      profile,
+    );
+    try {
+      await session.initialize();
+      const selected = await session.execute({
+        type: "model.select",
+        model: modelRef("other"),
+        contextWindowTokens: scenario === "unavailable" ? 1000000 : 600000,
+      });
+      expect(selected.ok).toBe(scenario === "accepted");
+      const snapshot = await session.readSnapshot();
+      if (scenario === "rollback-failed") {
+        expect(snapshot).toMatchObject({ ok: false, error: { code: "invalidState" } });
+      } else {
+        const accepted = scenario === "accepted";
+        expect(model).toBe(accepted ? "other" : "native/model");
+        expect(context).toBe(accepted ? "600000" : "300000");
+        expect(snapshot).toMatchObject({
+          ok: true,
+          value: {
+            state: {
+              effectiveModel: { id: model },
+              contextWindow: { currentValue: Number(context) },
+            },
+          },
+        });
+      }
+    } finally {
+      await session.close();
+    }
+  },
+);
+
 it.each([
   window("300000", []),
   window("600000", available),

@@ -4,10 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
+  HARNESS_PREFERENCES_PATCH_METHOD,
   clientThreadSnapshotSchema,
   harnessModelSelectionStateSchema,
 } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { WebHarnessPreferences } from "../src/harness-preferences.ts";
 import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import {
@@ -29,7 +31,7 @@ class Streams extends StreamRegistry {
   }
 }
 
-async function fixture(t: TestContext, native = false) {
+async function fixture(t: TestContext, native = false, withPreferences = false) {
   const root = mkdtempSync(join(tmpdir(), "ch-model-selection-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const host = native ? nativeCodex(new FakeChChannel()) : new FakeChChannel();
@@ -43,6 +45,7 @@ async function fixture(t: TestContext, native = false) {
     rejectThinking: false,
     modelId: "confirmed-model",
     context: false,
+    withdrawContextOnThinking: false,
   };
   const request = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
@@ -75,6 +78,9 @@ async function fixture(t: TestContext, native = false) {
         ...configuration,
         effectiveThinkingOptionId: "high",
       });
+      if (behavior.withdrawContextOnThinking) {
+        delete configuration.contextWindow;
+      }
       return structuredClone(configuration) as T;
     }
     const result = await request<T>(method, params);
@@ -90,10 +96,17 @@ async function fixture(t: TestContext, native = false) {
       configuration: captured,
     });
   };
+  const events = new EventHub(root);
+  const preferences = withPreferences ? new WebHarnessPreferences(host, events) : undefined;
+  t.after(() => preferences?.close());
   const sessions = new ChSessions(
     host,
     new Workspaces(new DataDir(root), root),
-    new EventHub(root),
+    events,
+    undefined,
+    undefined,
+    undefined,
+    preferences,
   );
   t.after(() => sessions.close());
   const rpc = new RpcRegistry();
@@ -137,7 +150,75 @@ async function fixture(t: TestContext, native = false) {
     });
   const selections = () =>
     frames.filter((frame) => frame.type === "projection" && frame.key === "modelSelection");
-  return { host, sessions, read, select, selections, behavior, rpc, root };
+  return { host, sessions, read, select, selections, behavior, rpc, root, events, frames, sink };
+}
+
+it("clears withdrawn context after the native Thinking confirmation", async (t) => {
+  const f = await fixture(t);
+  f.behavior.context = true;
+  f.behavior.withdrawContextOnThinking = true;
+  assert.ok((await f.select("high", "requested-model", 600000)).ok);
+  assert.deepEqual(f.selections().at(-1)?.value, expectedSelection("confirmed-model", "high"));
+});
+
+for (const phase of ["probe", "preferences", "publication"]) {
+  it(`does not republish a draft deleted during ${phase}`, async (t) => {
+    const f = await fixture(t, false, true);
+    f.host.inspection.capabilities.configuration.selectContextWindow = true;
+    await f.sessions.catalog.inspect("fake", f.root, true);
+    const created = await f.rpc.dispatch("session/create", { args: { cwd: f.root } });
+    assert.ok(created.ok);
+    const { sessionId } = created.value as { sessionId: string };
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const request = f.host.request.bind(f.host);
+    f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (
+        (phase === "probe" && method === "codexhost/harness/inspect" && params.model) ||
+        (phase === "preferences" && method === HARNESS_PREFERENCES_PATCH_METHOD)
+      ) {
+        entered.resolve();
+        await gate.promise;
+      }
+      return request<T>(method, params);
+    };
+    const emitted: Array<Record<string, unknown>> = [];
+    const sink: StreamSink = {
+      ...f.sink,
+      id: "draft-lifecycle",
+      push(value) {
+        const frame = value as Record<string, unknown>;
+        emitted.push(frame);
+        if (phase === "publication" && frame.event === "api-session/added") {
+          void f.rpc.dispatch("session/delete", { args: { sessionId } });
+        }
+      },
+    };
+    f.events.handler({}, sink);
+    const offset = f.frames.length;
+    const selecting = f.rpc.dispatch("session/selectModel", {
+      args: { sessionId, provider: "fake", model: "native" },
+    });
+    try {
+      if (phase !== "publication") {
+        await entered.promise;
+        assert.ok((await f.rpc.dispatch("session/delete", { args: { sessionId } })).ok);
+        gate.resolve();
+      }
+      const result = await selecting;
+      assert.equal(result.ok ? undefined : result.error.code, "session/busy");
+      const removed = emitted.findIndex((frame) => frame.event === "api-session/removed");
+      assert.ok(removed >= 0);
+      assert.ok(!emitted.slice(removed + 1).some((frame) => frame.event === "api-session/added"));
+      assert.ok(
+        !f.frames
+          .slice(offset)
+          .some((frame) => frame.type === "projection" && frame.sessionId === sessionId),
+      );
+    } finally {
+      gate.resolve();
+    }
+  });
 }
 
 it("publishes only confirmed context options and retains the confirmed window on rejection", async (t) => {

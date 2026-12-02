@@ -2375,14 +2375,25 @@ export class ChSessions {
         if (draft.creating || draft.started)
           throw new RpcError("session/busy", "Draft creation is in progress.");
         const before = draft.selection;
+        const assertCurrent = (selection: ModelSelection) => {
+          if (
+            this.closed ||
+            this.drafts.get(request.sessionId) !== draft ||
+            draft.canonicalId ||
+            draft.creating ||
+            draft.started ||
+            draft.selection !== selection
+          ) {
+            throw new RpcError("session/busy", "Draft selection changed.");
+          }
+        };
         let permissionModeId = draft.permissionModeId;
         if (before.provider !== request.provider) {
           const config = await this.preferences
             ?.configuration(request.provider)
             .catch(() => undefined);
           const inspection = await this.catalog.inspect(request.provider, draft.cwd);
-          if (draft.creating || draft.started || draft.selection !== before)
-            throw new RpcError("session/busy", "Draft selection changed.");
+          assertCurrent(before);
           permissionModeId = draftPermissionMode(
             request.provider,
             inspection,
@@ -2412,9 +2423,7 @@ export class ChSessions {
             "Context window selection is unavailable.",
           );
         }
-        if (draft.creating || draft.started || draft.selection !== before) {
-          throw new RpcError("session/busy", "Draft selection changed.");
-        }
+        assertCurrent(before);
         const hadRole = draft.roleSlug !== undefined;
         draft.selection = request;
         if (before.provider !== request.provider) {
@@ -2431,7 +2440,7 @@ export class ChSessions {
         }
         if (before.provider !== request.provider) this.events.emit("commands/change");
         // A Role's Model choices must not overwrite the user's per-Harness new-thread defaults.
-        if (!draft.roleSlug)
+        if (!draft.roleSlug) {
           await this.preferences
             ?.remember(request.provider, {
               model,
@@ -2444,14 +2453,21 @@ export class ChSessions {
                 "New session defaults could not be saved.",
               ),
             );
-        this.events.emit(
-          "api-session/added",
-          await this.draftSummary(draft, false, hadRole && draft.roleSlug === undefined),
+        }
+        assertCurrent(request);
+        const summary = await this.draftSummary(
+          draft,
+          false,
+          hadRole && draft.roleSlug === undefined,
         );
+        assertCurrent(request);
+        this.events.emit("api-session/added", summary);
         for (const sink of this.controls) {
           const s = await this.draftSummary(draft);
-          for (const [key, value] of Object.entries(s.projections.values))
+          for (const [key, value] of Object.entries(s.projections.values)) {
+            assertCurrent(request);
             sink.push({ type: "projection", sessionId: draft.id, key, value, seq: 0 });
+          }
         }
         return {};
       }
@@ -2506,16 +2522,19 @@ export class ChSessions {
       if (
         request.reasoningEffort &&
         request.reasoningEffort !== configuration.effectiveThinkingOptionId
-      )
+      ) {
+        const thinking = harnessModelSelectionStateSchema.parse(
+          await this.host.request("codexhost/thread/thinking/select", {
+            threadId: id,
+            thinkingOptionId: request.reasoningEffort,
+          }),
+        );
         publish({
           ...configuration,
-          ...harnessModelSelectionStateSchema.parse(
-            await this.host.request("codexhost/thread/thinking/select", {
-              threadId: id,
-              thinkingOptionId: request.reasoningEffort,
-            }),
-          ),
+          ...thinking,
+          contextWindow: thinking.contextWindow,
         });
+      }
       return {};
     });
     rpc.register("session/prompt", async (args) => {

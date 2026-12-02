@@ -6680,6 +6680,7 @@ export class AppServerHost {
             ...(previousSelection ?? {}),
             model: effectiveModel,
             thinkingOptionId: projected.effectiveThinkingOptionId,
+            contextWindowTokens: projected.contextWindow?.currentValue,
             ...(projected.effectivePermissionModeId
               ? { permissionModeId: projected.effectivePermissionModeId }
               : {}),
@@ -6796,6 +6797,7 @@ export class AppServerHost {
             ...(previousSelection ?? {}),
             model: effectiveModel,
             permissionModeId: projected.effectivePermissionModeId,
+            contextWindowTokens: projected.contextWindow?.currentValue,
           });
           thread.transportModelId = transportModelId;
           thread.requestedModel = effectiveModel;

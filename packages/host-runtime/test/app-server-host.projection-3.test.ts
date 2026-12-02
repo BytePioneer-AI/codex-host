@@ -43,6 +43,62 @@ import {
 } from "./app-server-host-fixture.js";
 
 describe("AppServerHost HarnessAdapter projection", () => {
+  it.each([
+    { kind: "thinking", contextWindowTokens: 600000 },
+    { kind: "thinking", contextWindowTokens: undefined },
+    { kind: "permission-mode", contextWindowTokens: 600000 },
+    { kind: "permission-mode", contextWindowTokens: undefined },
+  ])(
+    "persists the confirmed context after $kind changes ($contextWindowTokens)",
+    async ({ kind, contextWindowTokens }) => {
+      const permissions = harnessPermissionModeCatalogSchema.parse({
+        modes: [{ id: "default", label: "Default" }],
+        defaultModeId: "default",
+      });
+      const adapter = new FakeHarnessAdapter(
+        harnessIdSchema.parse("pi"),
+        undefined,
+        false,
+        false,
+        null,
+        permissions,
+      );
+      const fixture = createFixture({ externalAdapters: new Map([["pi", adapter]]) });
+      try {
+        const threadId = await startExternalThread(
+          fixture,
+          encodeHarnessPluginRoute({
+            harnessId: adapter.harnessId,
+            model: adapter.catalog.defaultModel,
+            contextWindowTokens: 300000,
+          }),
+        );
+        const session = adapter.sessions[0]!;
+        const state = { ...session.state };
+        if (contextWindowTokens !== undefined) {
+          state.contextWindow = {
+            currentValue: contextWindowTokens,
+            options: [{ value: contextWindowTokens, label: "600K" }],
+          };
+        } else {
+          delete state.contextWindow;
+        }
+        session.setStateForSnapshot(state);
+        const result = await fixture.host.handleClientRequest(`codexhost/thread/${kind}/select`, {
+          threadId,
+          ...(kind === "thinking" ? { thinkingOptionId: "off" } : { permissionModeId: "default" }),
+        });
+        expect(result).toHaveProperty("result");
+        const record = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId));
+        expect(
+          decodeExternalTransportSelection("pi", record?.transportModelId)?.contextWindowTokens,
+        ).toBe(contextWindowTokens);
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
+
   it("selects a registered non-Pi Thread Model through its owning Session", async () => {
     const pi = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
     const claude = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));

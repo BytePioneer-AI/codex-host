@@ -871,14 +871,29 @@ export class CodeBuddySession implements HarnessSession {
         if (!this.profile.contextWindowSelection) {
           return failure("unsupported", "Context window selection is unavailable", this.profile);
         }
-        if (this.#state.effectiveModel?.id !== command.model.id) {
-          return failure(
-            "invalidRequest",
-            "Context window belongs to the selected Model",
-            this.profile,
-          );
+        const saved = this.#state;
+        const changedModel = saved.effectiveModel?.id !== command.model.id;
+        if (changedModel) {
+          await this.#configure("model", command.model.id);
         }
-        await this.#configure("context_window", String(command.contextWindowTokens));
+        try {
+          await this.#configure("context_window", String(command.contextWindowTokens));
+        } catch (error) {
+          if (changedModel) {
+            try {
+              const restored = await restoreConfiguration(
+                this.#config!,
+                saved,
+                this.profile,
+                this.#configurationRequest(),
+              );
+              this.#apply(restored);
+            } catch (restoreError) {
+              this.#onFault(restoreError);
+            }
+          }
+          throw error;
+        }
         return { ok: true, value: { completed: true } };
       }
       await this.#configure(

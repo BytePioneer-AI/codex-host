@@ -48,6 +48,12 @@ Pi Adapter 接入 `pi-subagents`（nicobailon）的异步 Host 状态与检查�
 
 Pi 当前 Model 同时具备 Codex OAuth、Codex API 和本地 `priority` 元数据时，Composer 显示默认关闭的闪电开关。Host 自动加载随插件交付的小型 Pi 扩展，通过原生 Provider 参数设置 priority，不依赖 Provider 名称，也不改变 Thinking 或 Pi 全局配置。缺少能力事实时不显示；真实服务端速度和额度效果未作承诺。详见 [Pi Codex Fast](pi/pi-fast.md)。
 
+## OMP 的 ChatGPT Fast 开关
+
+使用 OMP 时，只有 `openai-codex` 提供的 GPT 模型、使用 ChatGPT Responses 协议且支持普通 `priority` 时，输入框旁才有 Fast 闪电。`openai` 的 API Key 模型和其他 Harness 不受这个开关影响。
+
+亮灯表示 CH 已为当前会话的这个模型开启 Fast；点击关闭后，CH 不再给请求添加 `priority`。它不改推理强度、OMP 原生速度配置或其他模型的请求。原生 OMP 自行选择的速度不等于 CH 闪电已开启；服务端实际速度和额度按账号政策结算。
+
 ## Pi 权限模式
 
 已核对本机 Pi `0.85.1` 的 RPC、get_state 和类型定义，没有原生会话权限模式目录或权限切换入口；其默认工具执行方式不等同于一个可选择的 Permission Mode。`--tools` / `--exclude-tools` 是工具装载过滤，`--approve` 是项目文件信任，均不能冒充统一的只读/询问/完全访问权限策略。

@@ -72,6 +72,7 @@ export function GroupChatHeader({
   const [savingMember, setSavingMember] = useState(false);
   const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
 
   useEffect(() => {
     setNameDraft(room.title);
@@ -133,9 +134,12 @@ export function GroupChatHeader({
   const confirmRemoveMember = async (): Promise<void> => {
     if (!removingMember || removingBusy) return;
     setRemovingBusy(true);
+    setRemoveError(null);
     try {
       await groupStore.removeMember(room.roomId, removingMember.memberId);
       setRemovingMember(null);
+    } catch (err: unknown) {
+      setRemoveError(err instanceof Error ? err.message : String(err));
     } finally {
       setRemovingBusy(false);
     }
@@ -430,6 +434,7 @@ export function GroupChatHeader({
                   icon={<IconTrashOutlineRegular size={13} />}
                   onSelect={() => {
                     setOpenMemberMenuId(null);
+                    setRemoveError(null);
                     setRemovingMember(member);
                   }}
                 >
@@ -516,7 +521,10 @@ export function GroupChatHeader({
       <Modal
         open={removingMember !== null}
         onClose={() => {
-          if (!removingBusy) setRemovingMember(null);
+          if (!removingBusy) {
+            setRemoveError(null);
+            setRemovingMember(null);
+          }
         }}
         title={removingMember ? t("member.removeTitle", { name: removingMember.displayName }) : ""}
         description={
@@ -529,7 +537,10 @@ export function GroupChatHeader({
               variant="outline"
               size="sm"
               disabled={removingBusy}
-              onClick={() => setRemovingMember(null)}
+              onClick={() => {
+                setRemoveError(null);
+                setRemovingMember(null);
+              }}
             >
               {t("cancel")}
             </Button>
@@ -544,7 +555,13 @@ export function GroupChatHeader({
             </Button>
           </>
         }
-      />
+      >
+        {removeError !== null && (
+          <div className={css.modalError} role="alert">
+            {removeError}
+          </div>
+        )}
+      </Modal>
     </header>
   );
 }

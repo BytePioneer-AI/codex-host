@@ -87,6 +87,7 @@ export class GroupStore {
   private listStale = false;
   private roomInflight = new Map<string, Promise<void>>();
   private roomStale = new Set<string>();
+  private messageWindowGen = new Map<string, number>();
 
   constructor(private readonly callbacks: GroupStoreCallbacks) {}
 
@@ -164,6 +165,9 @@ export class GroupStore {
             prevLastSeq !== undefined &&
             nextFirstSeq !== undefined &&
             nextFirstSeq > prevLastSeq + 1;
+          if (disconnected) {
+            this.messageWindowGen.set(roomId, (this.messageWindowGen.get(roomId) ?? 0) + 1);
+          }
           draft.messagesByRoom = {
             ...draft.messagesByRoom,
             [roomId]: disconnected ? [...messages] : mergeMessages(prev, messages),
@@ -210,6 +214,7 @@ export class GroupStore {
       });
       return;
     }
+    const windowGen = this.messageWindowGen.get(roomId) ?? 0;
     this.store.update((draft) => {
       draft.loadingOlderRoomId = roomId;
     });
@@ -220,6 +225,7 @@ export class GroupStore {
         beforeSeq: earliestSeq,
       });
       if (room !== null) this.upsertRoom(room);
+      if ((this.messageWindowGen.get(roomId) ?? 0) !== windowGen) return;
       this.store.update((draft) => {
         draft.messagesByRoom = {
           ...draft.messagesByRoom,

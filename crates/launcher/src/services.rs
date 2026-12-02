@@ -1,12 +1,14 @@
 //! User-facing startup and shutdown of the independent local services.
 use std::env;
 use std::error::Error;
-use std::fs;
-use std::io::Write;
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 static WEB_STARTUP: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static WEB_ANNOUNCED: Mutex<bool> = Mutex::new(false);
@@ -191,8 +193,17 @@ fn open_web_with(
             &ready.access.login_url,
             connect_devices,
         ))?;
-    } else if cfg!(target_os = "linux") {
+    } else {
         println!("Use `codexhost web pair` to get a remote URL and access token.");
+        if !update_recovery && is_interactive_tty() {
+            let zh = locale_is_zh(None);
+            let mut stdin = io::stdin().lock();
+            let mut stdout = io::stdout();
+            if prompt_headless_pair_wizard(&mut stdin, &mut stdout, zh)? {
+                drop(stdin);
+                return pair_web(options, &[]);
+            }
+        }
     }
     Ok(())
 }
@@ -522,11 +533,20 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let mut connect_devices = false;
     let mut update_recovery = false;
     let mut pairing_options = Vec::new();
+    let mut pair_has_relay = false;
+    let mut pair_has_lan = false;
+    let mut pair_has_public_url = false;
+    let mut pair_has_trusted_proxy = false;
     let mut arguments = arguments.iter();
     while let Some(option) = arguments.next() {
         if pairing {
             match option.as_str() {
-                "--json" => {
+                "--json" | "--yes" | "--non-interactive" => {
+                    pairing_options.push(option.clone());
+                    continue;
+                }
+                "--lan" => {
+                    pair_has_lan = true;
                     pairing_options.push(option.clone());
                     continue;
                 }
@@ -535,7 +555,38 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
                         .next()
                         .filter(|value| !value.starts_with("--"))
                         .ok_or("--relay requires a control hostname")?;
+                    pair_has_relay = true;
                     pairing_options.extend([option.clone(), host.clone()]);
+                    continue;
+                }
+                "--public-url" => {
+                    let url = arguments
+                        .next()
+                        .filter(|value| !value.starts_with("--"))
+                        .ok_or("--public-url requires a URL")?;
+                    pair_has_public_url = true;
+                    pairing_options.extend([option.clone(), url.clone()]);
+                    continue;
+                }
+                "--trusted-proxy" => {
+                    let proxy = arguments
+                        .next()
+                        .filter(|value| !value.starts_with("--"))
+                        .ok_or("--trusted-proxy requires an IP address list")?;
+                    pair_has_trusted_proxy = true;
+                    pairing_options.extend([option.clone(), proxy.clone()]);
+                    continue;
+                }
+                "--lang" => {
+                    let lang = arguments
+                        .next()
+                        .filter(|value| !value.starts_with("--"))
+                        .ok_or("--lang requires zh or en")?;
+                    let normalized = lang.to_ascii_lowercase();
+                    if !matches!(normalized.as_str(), "zh" | "en") {
+                        return Err("--lang must be zh or en".into());
+                    }
+                    pairing_options.extend([option.clone(), normalized]);
                     continue;
                 }
                 "--node" | "--host-runtime" | "--web-runtime" | "--data" => {}
@@ -595,6 +646,15 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
         options.data = data;
     }
     if pairing {
+        let mode_count = usize::from(pair_has_relay)
+            + usize::from(pair_has_lan)
+            + usize::from(pair_has_public_url);
+        if mode_count > 1 {
+            return Err("--relay, --lan, and --public-url cannot be combined".into());
+        }
+        if pair_has_trusted_proxy && !pair_has_public_url {
+            return Err("--trusted-proxy requires --public-url".into());
+        }
         return pair_web(&options, &pairing_options);
     }
     if action == "web" {
@@ -615,39 +675,342 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
+static LOGIN_URL_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct LoginUrlFileGuard {
+    path: PathBuf,
+}
+
+impl Drop for LoginUrlFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn write_login_url_file(data: &Path, login_url: &str) -> Result<LoginUrlFileGuard, Box<dyn Error>> {
+    let launches = data.join("service-launches");
+    fs::create_dir_all(&launches)?;
+    let pid = std::process::id();
+    for _ in 0..16 {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let seq = LOGIN_URL_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = launches.join(format!("pair-login-{pid}-{nonce}-{seq}.url"));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                let guard = LoginUrlFileGuard { path };
+                file.write_all(login_url.as_bytes())?;
+                file.flush()?;
+                return Ok(guard);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err("Failed to create a unique pairing credential file".into())
+}
+
+fn locale_is_zh_from(explicit_lang: Option<&str>, candidates: &[Option<String>]) -> bool {
+    if let Some(lang) = explicit_lang {
+        return lang.eq_ignore_ascii_case("zh");
+    }
+    for candidate in candidates.iter().flatten() {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        return lower == "zh"
+            || lower.starts_with("zh-")
+            || lower.starts_with("zh_")
+            || lower.starts_with("zh.");
+    }
+    false
+}
+
+fn locale_is_zh(explicit_lang: Option<&str>) -> bool {
+    let candidates = [
+        env::var("CODEXHOST_UI_LOCALE").ok(),
+        env::var("LC_ALL").ok(),
+        env::var("LC_MESSAGES").ok(),
+        env::var("LANG").ok(),
+    ];
+    locale_is_zh_from(explicit_lang, &candidates)
+}
+
+fn explicit_pair_lang(arguments: &[String]) -> Option<&str> {
+    let mut iter = arguments.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--lang" {
+            return iter.next().map(String::as_str);
+        }
+    }
+    None
+}
+
+fn is_interactive_tty() -> bool {
+    io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && env::var("CI").ok().as_deref() != Some("true")
+}
+
+fn has_non_interactive_pair_flag(arguments: &[String]) -> bool {
+    arguments
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--json" | "--non-interactive" | "--yes"))
+}
+
+fn prompt_headless_pair_wizard(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    zh: bool,
+) -> io::Result<bool> {
+    if zh {
+        write!(output, "是否立即进入远程配对向导？[Y/n] ")?;
+    } else {
+        write!(output, "Launch the remote pairing wizard now? [Y/n] ")?;
+    }
+    output.flush()?;
+    let mut line = String::new();
+    let bytes = input.read_line(&mut line)?;
+    if bytes == 0 {
+        return Ok(false);
+    }
+    let answer = line.trim().to_ascii_lowercase();
+    Ok(answer.is_empty() || answer == "y" || answer == "yes")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum VersionMismatchAction {
+    RestartWebOnly,
+    RestartWebAndHost,
+    ContinueRunning,
+    Cancel,
+}
+
+fn prompt_version_mismatch_choice(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    zh: bool,
+    running_web_version: &str,
+    host_mismatched: bool,
+) -> io::Result<VersionMismatchAction> {
+    let current = env!("CARGO_PKG_VERSION");
+    if !host_mismatched {
+        if zh {
+            writeln!(
+                output,
+                "\n检测到运行中的后台 Web（v{running_web_version}）与当前安装（v{current}）不一致，但共享 Host 版本一致。"
+            )?;
+            writeln!(
+                output,
+                "仅重启 Web 至当前版本不会中断 Host 正在运行的任务。"
+            )?;
+            writeln!(output, "  [1] 重启 Web 至当前版本并配对（默认）")?;
+            writeln!(output, "  [2] 使用当前运行中的 Web 继续配对")?;
+            writeln!(output, "  [3] 取消")?;
+            write!(output, "请选择 [1-3]（默认 1）: ")?;
+        } else {
+            writeln!(
+                output,
+                "\nThe running background Web (v{running_web_version}) differs from this installation (v{current}), while Shared Host matches."
+            )?;
+            writeln!(
+                output,
+                "Restarting Web to the current version will NOT interrupt running Host tasks."
+            )?;
+            writeln!(
+                output,
+                "  [1] Restart Web to current version and pair (default)"
+            )?;
+            writeln!(
+                output,
+                "  [2] Continue pairing with the currently running Web"
+            )?;
+            writeln!(output, "  [3] Cancel")?;
+            write!(output, "Choose [1-3] (default 1): ")?;
+        }
+        output.flush()?;
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(VersionMismatchAction::Cancel);
+        }
+        return Ok(match line.trim() {
+            "" | "1" => VersionMismatchAction::RestartWebOnly,
+            "2" => VersionMismatchAction::ContinueRunning,
+            _ => VersionMismatchAction::Cancel,
+        });
+    }
+
+    if zh {
+        writeln!(
+            output,
+            "\n警告：运行中的后台 Web（v{running_web_version}）和共享 Host 均与当前安装（v{current}）不一致。"
+        )?;
+        writeln!(
+            output,
+            "切换到当前版本需要重启共享 Host，将会中断当前正在运行的任务！"
+        )?;
+        writeln!(output, "  [1] 取消（默认）")?;
+        writeln!(output, "  [2] 使用当前运行中的 Web 继续配对")?;
+        writeln!(
+            output,
+            "  [3] 重启 Web 与共享 Host 至当前版本（将中断正在运行的任务）"
+        )?;
+        write!(output, "请选择 [1-3]（默认 1）: ")?;
+    } else {
+        writeln!(
+            output,
+            "\nWarning: Both the running Web (v{running_web_version}) and Shared Host differ from this installation (v{current})."
+        )?;
+        writeln!(
+            output,
+            "Switching to this version restarts Shared Host and WILL INTERRUPT currently running tasks."
+        )?;
+        writeln!(output, "  [1] Cancel (default)")?;
+        writeln!(
+            output,
+            "  [2] Continue pairing with the currently running Web"
+        )?;
+        writeln!(
+            output,
+            "  [3] Restart Web and Shared Host to current version (interrupts running tasks)"
+        )?;
+        write!(output, "Choose [1-3] (default 1): ")?;
+    }
+    output.flush()?;
+    let mut line = String::new();
+    if input.read_line(&mut line)? == 0 {
+        return Ok(VersionMismatchAction::Cancel);
+    }
+    match line.trim() {
+        "2" => Ok(VersionMismatchAction::ContinueRunning),
+        "3" => {
+            if zh {
+                write!(
+                    output,
+                    "二次确认：重启共享 Host 将中断所有正在运行的任务。输入 yes 确认切换，直接回车取消: "
+                )?;
+            } else {
+                write!(
+                    output,
+                    "Confirm again: restarting Shared Host will interrupt all running tasks. Type 'yes' to continue, or press Enter to cancel: "
+                )?;
+            }
+            output.flush()?;
+            let mut confirm = String::new();
+            if input.read_line(&mut confirm)? == 0 {
+                return Ok(VersionMismatchAction::Cancel);
+            }
+            if confirm.trim().eq_ignore_ascii_case("yes") {
+                Ok(VersionMismatchAction::RestartWebAndHost)
+            } else {
+                Ok(VersionMismatchAction::Cancel)
+            }
+        }
+        _ => Ok(VersionMismatchAction::Cancel),
+    }
+}
+
+fn is_host_mismatched(options: &Options) -> bool {
+    host_service::current_runtime(&options.data).is_some_and(|(runtime, version)| {
+        runtime != options.host_runtime || version.as_deref() != Some(env!("CARGO_PKG_VERSION"))
+    })
+}
+
 fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let login_url = {
+    // Always release web-service-lifecycle.lock before waiting for user input.
+    let (mut login_url, running_web_version, web_mismatched, host_mismatched) = {
         let _guard = host_service::lifecycle_lock(&options.data, "web-service-lifecycle.lock")?;
         web_service::ensure(options, None)?;
         let owner = web_service::owner(&options.data)?
             .ok_or("Web exited before its address could be read")?;
-        if !owner.matches_installation(&options.runtime) {
+        let web_mismatched = !owner.matches_installation(&options.runtime);
+        let host_mismatched = is_host_mismatched(options);
+        (
+            owner.access.login_url,
+            owner.version,
+            web_mismatched,
+            host_mismatched,
+        )
+    };
+    if web_mismatched {
+        if !is_interactive_tty() || has_non_interactive_pair_flag(arguments) {
             return Err(
                 "The running Web service uses a different version or installation. When it is safe to switch services, run `codexhost web --background` from this installation, then retry pairing."
                     .into(),
             );
         }
-        owner.access.login_url
-    };
+        let zh = locale_is_zh(explicit_pair_lang(arguments));
+        let action = {
+            let mut stdin = io::stdin().lock();
+            let mut stdout = io::stdout();
+            prompt_version_mismatch_choice(
+                &mut stdin,
+                &mut stdout,
+                zh,
+                &running_web_version,
+                host_mismatched,
+            )?
+        };
+        match action {
+            VersionMismatchAction::Cancel => return Ok(()),
+            VersionMismatchAction::ContinueRunning => {}
+            VersionMismatchAction::RestartWebOnly => {
+                let _guard =
+                    host_service::lifecycle_lock(&options.data, "web-service-lifecycle.lock")?;
+                crate::service_update::ensure_start_allowed(&options.data)?;
+                if is_host_mismatched(options) {
+                    return Err(
+                        "Shared Host changed while waiting for confirmation; retry pairing when ready."
+                            .into(),
+                    );
+                }
+                web_service::stop(options, None)?;
+                web_service::ensure(options, None)?;
+                let owner = web_service::owner(&options.data)?
+                    .ok_or("Web exited before its address could be read")?;
+                login_url = owner.access.login_url;
+            }
+            VersionMismatchAction::RestartWebAndHost => {
+                let _guard =
+                    host_service::lifecycle_lock(&options.data, "web-service-lifecycle.lock")?;
+                crate::service_update::ensure_start_allowed(&options.data)?;
+                replace_outdated(options, false, None)?;
+                web_service::ensure(options, None)?;
+                let owner = web_service::owner(&options.data)?
+                    .ok_or("Web exited before its address could be read")?;
+                login_url = owner.access.login_url;
+            }
+        }
+    }
+    let login_url_file = write_login_url_file(&options.data, &login_url)?;
     let mut command = Command::new(&options.node);
     host_service::clean(&mut command);
-    let mut child = command
+    if let Some(locale) = env::var_os("CODEXHOST_UI_LOCALE") {
+        command.env("CODEXHOST_UI_LOCALE", locale);
+    }
+    let status = command
+        .arg("--disable-warning=UNDICI-EHPA")
         .arg(node_entrypoint_path(&options.runtime))
         .arg("--pair")
+        .arg("--login-url-file")
+        .arg(&login_url_file.path)
         .args(arguments)
-        .stdin(Stdio::piped())
+        .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .spawn()?;
-    let sent = child
-        .stdin
-        .take()
-        .expect("piped Web pairing stdin")
-        .write_all(login_url.as_bytes());
-    if !child.wait()?.success() {
+        .status()?;
+    drop(login_url_file);
+    if !status.success() {
         return Err("Web pairing failed".into());
     }
-    sent?;
     Ok(())
 }
 
@@ -865,5 +1228,139 @@ mod tests {
             resolve_options(Some(web_node.clone()), None, None, None, None).unwrap();
         assert_eq!(without_desktop.host_node, web_node);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn login_url_file_is_private_and_removed_on_drop() {
+        let root = env::temp_dir().join(format!("codexhost-login-url-file-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = {
+            let guard =
+                write_login_url_file(&root, "http://127.0.0.1:4501/?token=secret-value").unwrap();
+            assert_eq!(
+                fs::read_to_string(&guard.path).unwrap(),
+                "http://127.0.0.1:4501/?token=secret-value"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&guard.path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+            guard.path.clone()
+        };
+        assert!(!path.exists(), "credential file must be removed on drop");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn locale_detection_prefers_explicit_and_ui_locale() {
+        assert!(locale_is_zh_from(Some("zh"), &[Some("en_US.UTF-8".into())]));
+        assert!(!locale_is_zh_from(
+            Some("en"),
+            &[Some("zh_CN.UTF-8".into())]
+        ));
+        assert!(locale_is_zh_from(
+            None,
+            &[Some("zh-CN".into()), Some("en_US.UTF-8".into())]
+        ));
+        assert!(locale_is_zh_from(
+            None,
+            &[None, Some("".into()), Some("zh_TW.UTF-8".into())]
+        ));
+        assert!(!locale_is_zh_from(
+            None,
+            &[None, Some("en_US.UTF-8".into()), Some("zh_CN.UTF-8".into())]
+        ));
+        assert!(!locale_is_zh_from(None, &[None, None, None, None]));
+    }
+
+    #[test]
+    fn headless_pair_prompt_defaults_to_yes_and_handles_no_or_eof() {
+        let mut out = Vec::new();
+        assert!(prompt_headless_pair_wizard(&mut io::Cursor::new(b"\n"), &mut out, true).unwrap());
+        assert!(String::from_utf8(out).unwrap().contains("[Y/n]"));
+
+        let mut out = Vec::new();
+        assert!(
+            !prompt_headless_pair_wizard(&mut io::Cursor::new(b"n\n"), &mut out, false).unwrap()
+        );
+        assert!(String::from_utf8(out).unwrap().contains("[Y/n]"));
+
+        let mut out = Vec::new();
+        assert!(!prompt_headless_pair_wizard(&mut io::Cursor::new(b""), &mut out, false).unwrap());
+    }
+
+    #[test]
+    fn version_mismatch_prompt_distinguishes_web_only_and_host_mismatch() {
+        // Web-only mismatch defaults to restarting Web only (without interrupting Host).
+        let mut out = Vec::new();
+        assert_eq!(
+            prompt_version_mismatch_choice(
+                &mut io::Cursor::new(b"\n"),
+                &mut out,
+                true,
+                "0.1.0",
+                false
+            )
+            .unwrap(),
+            VersionMismatchAction::RestartWebOnly
+        );
+        assert!(String::from_utf8(out).unwrap().contains("不会中断"));
+
+        let mut out = Vec::new();
+        assert_eq!(
+            prompt_version_mismatch_choice(
+                &mut io::Cursor::new(b"2\n"),
+                &mut out,
+                false,
+                "0.1.0",
+                false
+            )
+            .unwrap(),
+            VersionMismatchAction::ContinueRunning
+        );
+
+        // Host mismatch defaults to Cancel and requires explicit 'yes' second confirmation for [3].
+        let mut out = Vec::new();
+        assert_eq!(
+            prompt_version_mismatch_choice(
+                &mut io::Cursor::new(b"\n"),
+                &mut out,
+                true,
+                "0.1.0",
+                true
+            )
+            .unwrap(),
+            VersionMismatchAction::Cancel
+        );
+        assert!(String::from_utf8(out).unwrap().contains("中断"));
+
+        let mut out = Vec::new();
+        assert_eq!(
+            prompt_version_mismatch_choice(
+                &mut io::Cursor::new(b"3\n\n"),
+                &mut out,
+                false,
+                "0.1.0",
+                true
+            )
+            .unwrap(),
+            VersionMismatchAction::Cancel
+        );
+
+        let mut out = Vec::new();
+        assert_eq!(
+            prompt_version_mismatch_choice(
+                &mut io::Cursor::new(b"3\nyes\n"),
+                &mut out,
+                false,
+                "0.1.0",
+                true
+            )
+            .unwrap(),
+            VersionMismatchAction::RestartWebAndHost
+        );
     }
 }

@@ -13,6 +13,22 @@ import {
 const isRecord = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+export function canInheritOfficialForkModel(
+  params: JsonObject,
+): params is JsonObject & { threadId: string } {
+  return (
+    typeof params.threadId === "string" &&
+    params.path == null &&
+    params.history == null &&
+    params.model == null &&
+    params.modelProvider == null &&
+    (params.config == null ||
+      (isRecord(params.config) &&
+        params.config.model == null &&
+        params.config.model_provider == null))
+  );
+}
+
 export function nativeCollaborationMode(settings: JsonObject): "plan" | "default" | undefined {
   const mode = isRecord(settings.collaborationMode) ? settings.collaborationMode.mode : undefined;
   return mode === "plan" || mode === "default" ? mode : undefined;

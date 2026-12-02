@@ -941,6 +941,14 @@ export class ChSessions {
       roleSnapshot: this.roleSnapshotOf(row),
     };
   }
+  private publishDroppedCatalog(row: ChThread): number | undefined {
+    const seq = this.threads.reserveDroppedProjectionSeq(row.id);
+    if (seq === undefined) return;
+    for (const [key, value] of Object.entries(this.catalogProjections(row)))
+      for (const sink of this.controls)
+        sink.push({ type: "projection", sessionId: row.id, key, value, seq });
+    return seq;
+  }
   private async publishCatalogChanges(
     timing: SessionListTiming,
     headIds: ReadonlySet<string> | null,
@@ -998,11 +1006,7 @@ export class ChSessions {
       for (const { sessionId } of summaries) {
         if (!next.has(sessionId)) continue;
         const row = this.rows.get(sessionId);
-        const seq = row ? this.threads.reserveDroppedProjectionSeq(sessionId) : undefined;
-        if (!row || seq === undefined) continue;
-        for (const [key, value] of Object.entries(this.catalogProjections(row)))
-          for (const sink of this.controls)
-            sink.push({ type: "projection", sessionId, key, value, seq });
+        if (row) this.publishDroppedCatalog(row);
       }
     }
     for (const row of summaries)
@@ -2833,7 +2837,7 @@ export class ChSessions {
       const revision = request.revision;
       return this.runQueuedOperation(threadId, async () => {
         if (this.closed) throw new RpcError("host/offline", "The Web connection is closed.");
-        await this.readOwnership(threadId);
+        const ownership = await this.readOwnership(threadId);
         if (!this.rows.has(threadId) && !this.threads.view(threadId)) await this.refresh();
         const row = this.rows.get(threadId) ?? this.threads.view(threadId)?.thread;
         if (!row)
@@ -2846,6 +2850,8 @@ export class ChSessions {
         const allowsAttachments = Boolean(
           this.fileInputs && !row.parentThreadId && !this.attachmentThreadError(threadId),
         );
+        if (ownership.owner === "codex")
+          await this.host.request("thread/resume", { threadId, excludeTurns: true });
         return takeQueuedItemForEdit({
           host: this.host,
           threadId,
@@ -2900,8 +2906,10 @@ export class ChSessions {
       if (cachedRow) {
         const updated = { ...cachedRow, name: request.title };
         this.rows.set(id, updated);
+        const seq = this.publishDroppedCatalog(updated) ?? 0;
         this.publishedCatalog?.set(id, this.catalogKey(updated));
         this.events.emit("api-session/added", await this.summary(updated));
+        return { title: request.title, seq };
       }
       return { title: request.title, seq: 0 };
     });

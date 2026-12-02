@@ -21,6 +21,7 @@ import {
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
 import {
+  canInheritOfficialForkModel,
   nativeCollaborationMode,
   nativeCollaborationSettingsMatch,
   nativeThreadConfiguration,
@@ -802,11 +803,20 @@ export class NativeClientChannel {
         }),
       };
     }
-    if (threadId && RESUME_BEFORE.has(method) && !this.#resumedThreads.has(threadId)) {
+    const inheritForkModel =
+      method === "thread/fork" &&
+      canInheritOfficialForkModel(params) &&
+      this.#knownThreads.has(params.threadId);
+    if (
+      threadId &&
+      (RESUME_BEFORE.has(method) || inheritForkModel) &&
+      !this.#resumedThreads.has(threadId)
+    ) {
       const resumed = await this.#host.request("thread/resume", { threadId, excludeTurns: true });
       if (generation !== this.#generationToken) return stale();
       this.observeResponse("thread/resume", { threadId }, resumed);
-      if ("error" in resumed) return resumed;
+      // A native Fork can still read history if it cannot restore the source subscription.
+      if ("error" in resumed && !inheritForkModel) return resumed;
     }
     if (method === "codexhost/thread/queue/send-now" && threadId && queueItemId) {
       return sendNativeQueuedMessage(

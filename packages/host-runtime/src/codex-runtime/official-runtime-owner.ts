@@ -13,6 +13,7 @@ import type {
   OfficialAppServerExit,
 } from "../official-app-server-connection.js";
 import { CodexRuntime, type CodexRuntimeOutput } from "./codex-runtime.js";
+import { canInheritOfficialForkModel } from "./native-thread-controls.js";
 import { OfficialAdmissionError, type OfficialWorkGate } from "./official-work-gate.js";
 
 /** Created synchronously so a failed start never hides an owned, possibly live process. */
@@ -952,25 +953,11 @@ export class OfficialRuntimeOwner {
     this.#threadModelSettings.set(threadId, confirmed);
   }
 
-  #canInheritForkModel(params: JsonObject): boolean {
-    return (
-      typeof params.threadId === "string" &&
-      params.path == null &&
-      params.history == null &&
-      params.model == null &&
-      params.modelProvider == null &&
-      (params.config == null ||
-        (object(params.config) &&
-          params.config.model == null &&
-          params.config.model_provider == null))
-    );
-  }
-
   #forkParams(params: JsonObject): JsonObject {
     // Desktop can omit its source Model from Fork, making native Codex use the
     // global default. Only fill omitted settings from this generation's native
     // confirmations; explicit selections and path/history forks remain native.
-    if (!this.#canInheritForkModel(params) || typeof params.threadId !== "string") return params;
+    if (!canInheritOfficialForkModel(params)) return params;
     const config = object(params.config) ? params.config : {};
     const source = this.#threadModelSettings.get(params.threadId);
     if (!source) return params;
@@ -998,7 +985,7 @@ export class OfficialRuntimeOwner {
     } catch (error) {
       if (
         method !== "thread/fork" ||
-        !this.#canInheritForkModel(params) ||
+        !canInheritOfficialForkModel(params) ||
         !(error instanceof OfficialThreadRestorationError)
       )
         throw error;
@@ -1020,7 +1007,7 @@ export class OfficialRuntimeOwner {
         method === "thread/queue/start" ||
         method === "thread/shellCommand" ||
         method === "thread/settings/update" ||
-        (method === "thread/fork" && this.#canInheritForkModel(params)) ||
+        (method === "thread/fork" && canInheritOfficialForkModel(params)) ||
         method === "thread/rollback" ||
         method === "thread/revert" ||
         method.startsWith("thread/backgroundTerminals/")

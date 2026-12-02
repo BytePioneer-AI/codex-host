@@ -92,7 +92,18 @@ export class ChRealtime {
   waitForFollow(id: string): Promise<void> | undefined {
     const watched = this.watched.get(id);
     if (this.online && watched && this.host.followThread) {
-      return (watched.ready ??= this.host.followThread(id, watched.controller.signal));
+      if (watched.ready) return watched.ready;
+      const invalidate = () => {
+        if (this.watched.get(id) === watched && watched.ready === ready) delete watched.ready;
+      };
+      const ready = this.host
+        .followThread(id, watched.controller.signal, invalidate)
+        .catch((error: unknown) => {
+          invalidate();
+          throw error;
+        });
+      watched.ready = ready;
+      return ready;
     }
   }
   private receive(event: HostClientUpdate): void {

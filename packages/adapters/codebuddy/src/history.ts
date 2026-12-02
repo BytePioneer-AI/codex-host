@@ -480,16 +480,16 @@ function collectNativeHistoryRows(
 ) {
   const { followCompactionParent = false, tolerateMissingParent = false } = options;
   const ordered: { id: string; row: Record<string, unknown>; segment: number }[] = [];
+  const forkAnchors = new Map<number, string>();
   let leaf = "";
-  let forkAnchor = "";
   let segment = 0;
   for (const row of parseRows(contents)) {
     if (row.type === "resend-fork-notice") {
       // The notice records the desired branch, but native load may ignore it.
       // Session opening restores this cursor before allowing a new prompt.
       leaf = text(row.parentId);
-      forkAnchor = leaf;
       segment++;
+      forkAnchors.set(segment, leaf);
       continue;
     }
     if (!NATIVE_MESSAGE_TYPES.has(text(row.type))) continue;
@@ -511,7 +511,8 @@ function collectNativeHistoryRows(
     // the last physical message, so a rolled-back branch behind that notice is
     // not treated as the active segment.
     const childIndex = chain.length ? rowIndex.get(chain.at(-1)!) : undefined;
-    const childSegment = childIndex !== undefined ? ordered[childIndex]?.segment : segment;
+    const childSegment = childIndex !== undefined ? ordered[childIndex]!.segment : segment;
+    const segmentAnchor = forkAnchors.get(childSegment) ?? "";
     const start = childIndex ?? ordered.length - 1;
     const segmentOf = new Map(ordered.map((entry) => [entry.id, entry.segment]));
     for (let i = start; i >= 0; i--) {
@@ -531,9 +532,9 @@ function collectNativeHistoryRows(
         if (!parentId && followCompactionParent && isNativeCompactionSummary(parentRow))
           parentId = text(parentRow.logicalParentId);
         if (parentId) {
-          // A rewind branch legitimately roots at the fork anchor in an earlier segment;
-          // reaching it means the candidate chain is legal, not cross-segment pollution.
-          if (parentId === forkAnchor) break;
+          // A rewind branch legitimately roots at this segment's fork anchor in an earlier
+          // segment; reaching it means the candidate chain is legal, not cross-segment pollution.
+          if (parentId === segmentAnchor) break;
           if (segmentOf.get(parentId) !== candidate.segment) {
             probe = undefined;
             break;
@@ -545,8 +546,13 @@ function collectNativeHistoryRows(
     }
     // Nothing roots cleanly inside the current segment: the fork notice re-anchored the
     // active branch, so resuming from its parent is the one boundary crossing that is safe.
-    if (forkAnchor && entries.has(forkAnchor) && forkAnchor !== cursor && !seen.has(forkAnchor))
-      return forkAnchor;
+    if (
+      segmentAnchor &&
+      entries.has(segmentAnchor) &&
+      segmentAnchor !== cursor &&
+      !seen.has(segmentAnchor)
+    )
+      return segmentAnchor;
     return "";
   };
   let cursor = leaf;

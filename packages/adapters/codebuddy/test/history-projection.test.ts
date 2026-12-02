@@ -221,6 +221,41 @@ describe("CodeBuddy native history and output projection", () => {
     expect(rendered).toContain("answer");
   });
 
+  it("keeps earlier segments readable across two consecutive rewinds with a mid-chain gap", () => {
+    const rows = lines([
+      { ...user, id: "u0", content: "first-turn" },
+      {
+        ...assistant,
+        id: "a0",
+        parentId: "u0",
+        content: [{ type: "output_text", text: "first-reply" }],
+      },
+      { type: "resend-fork-notice", id: "rewind-1", parentId: "a0" },
+      { ...user, id: "u1", parentId: "a0", content: "second-turn" },
+      {
+        ...assistant,
+        id: "a1",
+        parentId: "u1",
+        content: [{ type: "output_text", text: "second-reply" }],
+      },
+      { ...user, id: "orphan", parentId: "ghost", content: "orphan-turn" },
+      {
+        ...assistant,
+        id: "orphan-answer",
+        parentId: "orphan",
+        content: [{ type: "output_text", text: "orphan-reply" }],
+      },
+      { type: "resend-fork-notice", id: "rewind-2", parentId: "orphan-answer" },
+      { ...user, id: "u2", parentId: "orphan-answer", content: "latest-turn" },
+    ]);
+    const snapshot = snapshotFromHistory(rows, ref, process.cwd());
+    const rendered = JSON.stringify(snapshot.turns);
+    expect(rendered).toContain("first-turn");
+    expect(rendered).toContain("second-turn");
+    expect(rendered).toContain("orphan-turn");
+    expect(rendered).toContain("latest-turn");
+  });
+
   it("does not revive a rolled-back branch when a trailing fork notice has a missing parent", () => {
     const rows = lines([
       user,

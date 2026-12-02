@@ -3962,8 +3962,9 @@ export class AppServerHost {
   }
 
   async #readOfficialDelegationThread(input: ThreadReadInput): Promise<DelegationThreadSnapshot> {
+    const applyHistory = this.#asyncQuestions.captureHistory(input.threadId);
     const source = await this.#readFullOfficialDelegationThread(input.threadId);
-    this.#asyncQuestions.observeTurns(input.threadId, source.turns.slice(-5));
+    applyHistory(source.turns.slice(-5));
     const snapshot = projectDelegationThreadSnapshot({
       ...source,
       view: input.view,
@@ -5370,7 +5371,7 @@ export class AppServerHost {
                 ...inspection.capabilities.configuration,
                 selectPermissionMode: modes.length > 0,
               },
-              history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
+              history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
             },
             ...(modes.length ? { permissionModes: { modes, defaultModeId: modes[0]?.id } } : {}),
           });

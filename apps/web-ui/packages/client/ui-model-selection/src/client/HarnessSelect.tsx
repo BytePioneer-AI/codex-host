@@ -5,7 +5,6 @@ import {
   IconCheckOutlineRegular,
   IconDataOutlineRegular,
   RemotePluginIcon,
-  ROLE_ACCENT_SWATCHES,
   RoleAvatar,
   IconWarningOutlineRegular,
   Menu,
@@ -14,7 +13,7 @@ import {
   Toast,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { roleModelToSelectionKey, type ThreadRoleSnapshot } from "@codexhost/shared-contracts";
+import type { ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 import { buildHarnessMenuLayout, type HarnessMenuEntry } from "./harness-menu.ts";
 import { roleModelSelection, type AgentRole, type AgentRoleState } from "./roles.ts";
 import type { HarnessHandoffStatus, ModelSelectInjected } from "./slots.ts";
@@ -135,13 +134,17 @@ export function HarnessSelect({
     draftMode && draftRoleSlug !== null
       ? roleState.roles.find((role) => role.slug === draftRoleSlug)
       : undefined;
+  const liveSnapshotRole: AgentRole | undefined =
+    !draftMode && roleSnapshot !== null
+      ? roleState.roles.find((role) => role.slug === roleSnapshot.slug)
+      : undefined;
   const shownRole: Pick<ThreadRoleSnapshot, "name" | "avatar" | "accentColor"> | undefined =
-    draftMode ? draftRole : (roleSnapshot ?? undefined);
+    draftMode ? draftRole : (liveSnapshotRole ?? roleSnapshot ?? undefined);
   const roleRows = draftMode && roles !== undefined ? roleState.roles : [];
 
   useEffect(() => {
-    if (draftMode) roles?.load();
-  }, [draftMode, roles]);
+    if (draftMode || roleSnapshot !== null) roles?.load();
+  }, [draftMode, roleSnapshot, roles]);
 
   const layout = useMemo(
     () =>
@@ -462,20 +465,8 @@ export function HarnessSelect({
     const harness = harnessName(role.harnessId) ?? role.harnessId;
     const harnessGroup = state.harnesses.find((group) => group.id === role.harnessId);
     const ready = harnessGroup !== undefined && harnessGroup.models.length > 0;
-    const roleModelKey = role.model === undefined ? undefined : roleModelToSelectionKey(role.model);
-    const roleModelLabel =
-      roleModelKey === undefined
-        ? undefined
-        : (harnessGroup?.models.find((candidate) => candidate.id === roleModelKey)?.name ??
-          roleModelKey);
-    const roleSubtitle = roleModelLabel === undefined ? harness : `${harness} · ${roleModelLabel}`;
-    const accent = ROLE_ACCENT_SWATCHES[role.accentColor];
     return (
-      <div
-        key={`role:${role.slug}`}
-        className={`${css.row} ${css.roleRow}`}
-        style={{ ["--row-accent" as string]: accent }}
-      >
+      <div key={`role:${role.slug}`} className={css.row}>
         <button
           type="button"
           role="menuitem"
@@ -484,7 +475,7 @@ export function HarnessSelect({
           disabled={locked || busy || (!ready && !isCurrent)}
           title={
             ready
-              ? t("roles.title", { name: role.name, harness: roleSubtitle })
+              ? t("roles.title", { name: role.name, harness })
               : t("roles.harnessUnavailable", { harness })
           }
           onClick={() => {
@@ -495,28 +486,23 @@ export function HarnessSelect({
             <RoleAvatar
               avatar={role.avatar}
               accentColor={role.accentColor}
-              size={28}
-              shape="squircle"
-              fallback={<HarnessIcon id={role.harnessId} size={18} />}
+              size={22}
+              fallback={<HarnessIcon id={role.harnessId} size={16} />}
             />
           </span>
-          <span className={css.roleMeta}>
-            <span className={css.roleName}>{role.name}</span>
-            <span className={css.roleHarness}>{roleSubtitle}</span>
-          </span>
+          <span className={css.harnessName}>{role.name}</span>
+          {!isCurrent && <span className={css.roleHarness}>{harness}</span>}
         </button>
         <span className={css.actionSlot}>
           {isCurrent ? (
-            <span className={`${css.checkBadge} ${css.roleCheckBadge}`} aria-hidden="true">
-              <IconCheckOutlineRegular className={`${css.checkIcon} ${css.roleCheckIcon}`} />
+            <span className={css.checkBadge} aria-hidden="true">
+              <IconCheckOutlineRegular className={css.checkIcon} />
             </span>
           ) : null}
         </span>
       </div>
     );
   };
-
-  const harnessColumnCount = layout.main.length + layout.more.length;
 
   const triggerTitle =
     shownRole === undefined
@@ -597,12 +583,9 @@ export function HarnessSelect({
       >
         {twoColumn ? (
           <div className={css.columns}>
-            <div className={`${css.column} ${css.roleColumn}`}>
+            <div className={css.column}>
               <div className={`${css.sectionLabel} ${css.columnTitle}`} role="presentation">
-                <span className={css.columnTitleText}>{t("roles.section")}</span>
-                <span className={css.columnCount} aria-hidden="true">
-                  {roleRows.length}
-                </span>
+                {t("roles.section")}
               </div>
               <div className={css.columnScroll}>
                 <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
@@ -610,12 +593,7 @@ export function HarnessSelect({
             </div>
             <div className={`${css.column} ${css.harnessColumn}`}>
               <div className={`${css.sectionLabel} ${css.columnTitle}`} role="presentation">
-                <span className={css.columnTitleText}>{t("roles.harnessSection")}</span>
-                {harnessColumnCount > 0 && (
-                  <span className={css.columnCount} aria-hidden="true">
-                    {harnessColumnCount}
-                  </span>
-                )}
+                {t("roles.harnessSection")}
               </div>
               <div className={css.columnScroll}>{harnessListContent}</div>
             </div>

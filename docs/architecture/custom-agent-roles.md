@@ -21,7 +21,7 @@
   ...
   ```
 - **原子写入与容错**：`packages/host-runtime/src/role-store.ts` 以临时文件加 `rename` 原子写入，跳过格式损坏的单个文件并在诊断日志记录原因，不阻塞其余角色读取。
-- **一次性内置播种**：目录首次初始化时写入 `.initialized.json` 并播种 3 个可自由编辑和删除的内置角色（`lead` 指挥者、`reviewer` 审查官、`researcher` 调研员）；后续删除或修改不会重新复活。
+- **一次性内置播种**：目录首次初始化时写入 `.initialized.json` 并播种 3 个可自由编辑和删除的内置角色（`lead` 指挥者、`reviewer` 审查官、`frontend-designer` 前端设计师）；后续删除或修改不会重新复活。
 
 ## 共享契约与 Host RPC
 

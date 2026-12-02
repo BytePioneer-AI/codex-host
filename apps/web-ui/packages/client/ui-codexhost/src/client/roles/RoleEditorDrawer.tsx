@@ -1,4 +1,4 @@
-/** Two-pane live-preview Role inspector drawer (left: badge + portrait + accent; right: identity + engine + markdown instructions). */
+/** Two-pane Collectible Studio Role editor drawer (left: interactive 3D spotlight showcase + portrait grid + glossy accent orbs; right: elevated section cards). */
 import {
   useEffect,
   useId,
@@ -22,6 +22,7 @@ import {
 import type { ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import {
   Button,
+  IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
   IconPlusOutlineRegular,
   IconWarningOutlineRegular,
@@ -33,6 +34,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
+import { RoleHarnessIcon } from "./RoleHarnessIcon.tsx";
 import { deriveRoleSlugPreview, RoleAvatarUploadError, uploadRoleAvatar } from "./api.ts";
 import css from "./RoleEditorDrawer.module.css";
 
@@ -212,6 +214,7 @@ export function RoleEditorDrawer({
     model.length > 0
       ? (availableModels.find((candidate) => candidate.id === model)?.name ?? model)
       : undefined;
+  const stageAccent = ROLE_ACCENT_SWATCHES[accentColor];
 
   const handleHarnessChange = (nextHarnessId: string) => {
     setHarnessId(nextHarnessId);
@@ -308,13 +311,19 @@ export function RoleEditorDrawer({
         ref={dialogRef}
         tabIndex={-1}
         className={clsx(css.drawer, expandedInstructions && css.drawerExpanded)}
+        style={{ ["--stage-accent" as string]: stageAccent }}
         role="dialog"
         aria-modal="true"
         aria-label={isEdit ? t("editor.editTitle") : t("editor.createTitle")}
         data-role-editor=""
       >
         <header className={css.header}>
-          <h2 className={css.title}>{isEdit ? t("editor.editTitle") : t("editor.createTitle")}</h2>
+          <div className={css.headerTitleGroup}>
+            <span className={css.headerOrb} aria-hidden="true" />
+            <h2 className={css.title}>
+              {isEdit ? t("editor.editTitle") : t("editor.createTitle")}
+            </h2>
+          </div>
           <button
             type="button"
             className={css.closeButton}
@@ -330,9 +339,12 @@ export function RoleEditorDrawer({
           <div className={css.expandedBody}>
             <div className={css.expandedToolbar}>
               <div className={css.sectionHeading}>
-                <label htmlFor={instructionsInputId} className={css.sectionTitle}>
-                  {t("editor.instructions")}
-                </label>
+                <div className={css.titleWithPill}>
+                  <label htmlFor={instructionsInputId} className={css.sectionTitle}>
+                    {t("editor.instructions")}
+                  </label>
+                  <span className={css.markdownPill}>{t("card.markdownBadge")}</span>
+                </div>
                 <span className={css.hint}>{t("editor.instructionsHint")}</span>
               </div>
               <button
@@ -356,20 +368,29 @@ export function RoleEditorDrawer({
           </div>
         ) : (
           <div className={css.panes}>
-            {/* Left Pane: live physical badge preview + 4x4 wool otter grid + upload + 6 Morandi colors */}
+            {/* Left Showcase Stage: animated aura + live interactive 3D card + 4x4 portraits + 6 glossy orbs */}
             <aside className={css.leftPane}>
-              <RoleBadgeCard
-                preview
-                t={t}
-                role={{
-                  name,
-                  description,
-                  avatar,
-                  accentColor,
-                  harnessLabel: harnessDisplayName || t("editor.harness"),
-                  modelLabel: modelDisplayName,
-                }}
-              />
+              <div className={css.showcaseStage}>
+                <div className={css.stageGlow} aria-hidden="true" />
+                <div className={css.previewCardSlot}>
+                  <RoleBadgeCard
+                    preview
+                    t={t}
+                    role={{
+                      slug: displaySlug,
+                      name,
+                      description,
+                      avatar,
+                      accentColor,
+                      harnessId,
+                      harnessLabel: harnessDisplayName || t("editor.harness"),
+                      modelLabel: modelDisplayName,
+                      instructions,
+                    }}
+                  />
+                </div>
+                <span className={css.stageHint}>{t("card.interactiveHint")}</span>
+              </div>
 
               <section className={css.pickerBlock}>
                 <div className={css.pickerHeader}>
@@ -443,7 +464,7 @@ export function RoleEditorDrawer({
                         <RoleAvatar
                           avatar={ref}
                           accentColor={selected ? accentColor : undefined}
-                          size={40}
+                          size={38}
                           shape="squircle"
                         />
                       </button>
@@ -472,7 +493,7 @@ export function RoleEditorDrawer({
                         aria-checked={selected}
                         aria-label={t(labelKey)}
                         title={t(labelKey)}
-                        className={clsx(css.accentDot, selected && css.accentSelected)}
+                        className={clsx(css.accentOrb, selected && css.accentSelected)}
                         style={{ ["--swatch" as string]: ROLE_ACCENT_SWATCHES[color] }}
                         disabled={saving}
                         onClick={() => setAccentColor(color)}
@@ -483,9 +504,9 @@ export function RoleEditorDrawer({
               </section>
             </aside>
 
-            {/* Right Pane: Identity / Engine / Instructions */}
+            {/* Right Studio Panel: Translucent elevated cards for Identity / Engine / Instructions */}
             <div className={css.rightPane}>
-              <section className={css.section}>
+              <section className={css.sectionCard}>
                 <h3 className={css.sectionTitle}>{t("editor.identity")}</h3>
                 <div className={css.field}>
                   <div className={css.labelRow}>
@@ -493,7 +514,7 @@ export function RoleEditorDrawer({
                       {t("editor.name")}
                     </label>
                     <span className={css.slugBadge} title={t("editor.slug")}>
-                      {t("editor.slug")}: <code>{displaySlug}</code>
+                      {t("editor.slug")}: <code>@{displaySlug}</code>
                     </span>
                   </div>
                   <input
@@ -532,31 +553,45 @@ export function RoleEditorDrawer({
                 </div>
               </section>
 
-              <section className={css.section}>
+              <section className={css.sectionCard}>
                 <h3 className={css.sectionTitle}>{t("editor.engine")}</h3>
                 <div className={css.engineGrid}>
                   <div className={css.field}>
                     <label htmlFor={harnessSelectId} className={css.label}>
                       {t("editor.harness")}
                     </label>
-                    <select
-                      id={harnessSelectId}
-                      className={clsx(css.select, harnessError !== null && css.inputError)}
-                      value={harnessId}
-                      disabled={saving}
-                      onChange={(event) => handleHarnessChange(event.target.value)}
-                    >
-                      {harnessUnavailable && (
-                        <option value={harnessId}>
-                          {t("editor.harnessUnavailable", { harness: harnessId })}
-                        </option>
+                    <div
+                      className={clsx(
+                        css.selectWrap,
+                        css.selectWithIcon,
+                        harnessError !== null && css.selectWrapError,
                       )}
-                      {harnesses.map((group) => (
-                        <option key={group.id} value={group.id}>
-                          {group.name}
-                        </option>
-                      ))}
-                    </select>
+                    >
+                      <span className={css.selectLeadingIcon} aria-hidden="true">
+                        <RoleHarnessIcon harnessId={harnessId} size={14} />
+                      </span>
+                      <select
+                        id={harnessSelectId}
+                        className={css.select}
+                        value={harnessId}
+                        disabled={saving}
+                        onChange={(event) => handleHarnessChange(event.target.value)}
+                      >
+                        {harnessUnavailable && (
+                          <option value={harnessId}>
+                            {t("editor.harnessUnavailable", { harness: harnessId })}
+                          </option>
+                        )}
+                        {harnesses.map((group) => (
+                          <option key={group.id} value={group.id}>
+                            {group.name}
+                          </option>
+                        ))}
+                      </select>
+                      <span className={css.selectChevron} aria-hidden="true">
+                        <IconChevronDownOutlineRegular size={13} />
+                      </span>
+                    </div>
                     {harnessError !== null && (
                       <p role="alert" className={css.fieldError}>
                         {harnessError}
@@ -568,21 +603,26 @@ export function RoleEditorDrawer({
                     <label htmlFor={modelSelectId} className={css.label}>
                       {t("editor.model")}
                     </label>
-                    <select
-                      id={modelSelectId}
-                      className={css.select}
-                      value={model}
-                      disabled={saving}
-                      onChange={(event) => handleModelChange(event.target.value)}
-                    >
-                      <option value="">{t("editor.default")}</option>
-                      {modelUnavailable && <option value={model}>{model}</option>}
-                      {availableModels.map((candidate) => (
-                        <option key={candidate.id} value={candidate.id}>
-                          {candidate.name}
-                        </option>
-                      ))}
-                    </select>
+                    <div className={css.selectWrap}>
+                      <select
+                        id={modelSelectId}
+                        className={css.select}
+                        value={model}
+                        disabled={saving}
+                        onChange={(event) => handleModelChange(event.target.value)}
+                      >
+                        <option value="">{t("editor.default")}</option>
+                        {modelUnavailable && <option value={model}>{model}</option>}
+                        {availableModels.map((candidate) => (
+                          <option key={candidate.id} value={candidate.id}>
+                            {candidate.name}
+                          </option>
+                        ))}
+                      </select>
+                      <span className={css.selectChevron} aria-hidden="true">
+                        <IconChevronDownOutlineRegular size={13} />
+                      </span>
+                    </div>
                   </div>
 
                   {showThinking && (
@@ -590,35 +630,43 @@ export function RoleEditorDrawer({
                       <label htmlFor={thinkingSelectId} className={css.label}>
                         {t("editor.thinking")}
                       </label>
-                      <select
-                        id={thinkingSelectId}
-                        className={css.select}
-                        value={thinkingOptionId}
-                        disabled={saving}
-                        onChange={(event) => setThinkingOptionId(event.target.value)}
-                      >
-                        <option value="">{t("editor.default")}</option>
-                        {thinkingOptionId.length > 0 &&
-                          !thinkingEfforts.some((effort) => effort.id === thinkingOptionId) && (
-                            <option value={thinkingOptionId}>{thinkingOptionId}</option>
-                          )}
-                        {thinkingEfforts.map((effort) => (
-                          <option key={effort.id} value={effort.id}>
-                            {effort.name}
-                          </option>
-                        ))}
-                      </select>
+                      <div className={css.selectWrap}>
+                        <select
+                          id={thinkingSelectId}
+                          className={css.select}
+                          value={thinkingOptionId}
+                          disabled={saving}
+                          onChange={(event) => setThinkingOptionId(event.target.value)}
+                        >
+                          <option value="">{t("editor.default")}</option>
+                          {thinkingOptionId.length > 0 &&
+                            !thinkingEfforts.some((effort) => effort.id === thinkingOptionId) && (
+                              <option value={thinkingOptionId}>{thinkingOptionId}</option>
+                            )}
+                          {thinkingEfforts.map((effort) => (
+                            <option key={effort.id} value={effort.id}>
+                              {effort.name}
+                            </option>
+                          ))}
+                        </select>
+                        <span className={css.selectChevron} aria-hidden="true">
+                          <IconChevronDownOutlineRegular size={13} />
+                        </span>
+                      </div>
                     </div>
                   )}
                 </div>
               </section>
 
-              <section className={clsx(css.section, css.instructionsSection)}>
+              <section className={clsx(css.sectionCard, css.instructionsSection)}>
                 <div className={css.labelRow}>
                   <div className={css.sectionHeading}>
-                    <label htmlFor={instructionsInputId} className={css.sectionTitle}>
-                      {t("editor.instructions")}
-                    </label>
+                    <div className={css.titleWithPill}>
+                      <label htmlFor={instructionsInputId} className={css.sectionTitle}>
+                        {t("editor.instructions")}
+                      </label>
+                      <span className={css.markdownPill}>{t("card.markdownBadge")}</span>
+                    </div>
                     <span className={css.hint}>{t("editor.instructionsHint")}</span>
                   </div>
                   <button
@@ -661,6 +709,7 @@ export function RoleEditorDrawer({
             <Button
               variant="primary"
               size="sm"
+              className={css.saveButton}
               disabled={saving || uploading}
               onClick={() => void handleSubmit()}
             >

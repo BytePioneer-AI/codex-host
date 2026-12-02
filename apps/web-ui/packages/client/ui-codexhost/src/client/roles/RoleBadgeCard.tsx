@@ -1,5 +1,5 @@
-/** Physical employee-badge card shared by the Roles gallery and live editor preview. */
-import { useState, type ReactNode } from "react";
+/** Holographic collectible 3D flip Role card shared by the Roles gallery and live editor preview. */
+import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import type { RoleAccentColor, RoleAvatar as RoleAvatarRef } from "@codexhost/shared-contracts";
 import {
@@ -14,6 +14,7 @@ import {
   RoleBadgeGlyph,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import { RoleHarnessIcon } from "./RoleHarnessIcon.tsx";
 import css from "./RoleBadgeCard.module.css";
 
 export interface RoleBadgeCardData {
@@ -23,12 +24,15 @@ export interface RoleBadgeCardData {
   readonly accentColor: RoleAccentColor;
   readonly harnessLabel: string;
   readonly modelLabel?: string | undefined;
+  readonly slug?: string | undefined;
+  readonly harnessId?: string | undefined;
+  readonly instructions?: string | undefined;
 }
 
 export interface RoleBadgeCardProps {
   readonly role: RoleBadgeCardData;
   readonly t: TranslateNS<"codexhostRoles">;
-  /** Static non-interactive mode used inside the live editor preview pane. */
+  /** Live studio preview mode (still supports interactive 3D tilt & flip, omits gallery edit/menu/chat triggers). */
   readonly preview?: boolean;
   readonly busy?: boolean;
   readonly onEdit?: () => void;
@@ -36,6 +40,37 @@ export interface RoleBadgeCardProps {
   readonly onDelete?: () => void;
   readonly onStartChat?: () => void;
 }
+
+function FlipIcon({ size = 14 }: { size?: number }): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.4}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M13 6.25A5.25 5.25 0 0 0 3.4 4.4" />
+      <path d="M3 2.5v2.75h2.75" />
+      <path d="M3 9.75A5.25 5.25 0 0 0 12.6 11.6" />
+      <path d="M13 13.5v-2.75h-2.75" />
+    </svg>
+  );
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+const MAX_TILT_DEG = 6;
 
 export function RoleBadgeCard({
   role,
@@ -47,158 +82,393 @@ export function RoleBadgeCard({
   onDelete,
   onStartChat,
 }: RoleBadgeCardProps): ReactNode {
+  const sceneRef = useRef<HTMLElement>(null);
+  const rafRef = useRef<number | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [flipped, setFlipped] = useState(false);
+  const [tracking, setTracking] = useState(false);
+
   const accent = ROLE_ACCENT_SWATCHES[role.accentColor];
   const displayName = role.name.trim() || t("preview.untitled");
   const isPlaceholderName = role.name.trim().length === 0;
   const displayDescription = role.description.trim() || (preview ? t("preview.description") : "");
   const isPlaceholderDesc = role.description.trim().length === 0;
+  const trimmedInstructions = (role.instructions ?? "").trim();
   const engineLine = role.modelLabel
     ? `${role.modelLabel} · ${role.harnessLabel}`
     : role.harnessLabel;
+  const hudTag = role.slug ? `@${role.slug}` : role.harnessLabel;
+
+  const resetTilt = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    const el = sceneRef.current;
+    if (el) {
+      el.style.setProperty("--rx", "0deg");
+      el.style.setProperty("--ry", "0deg");
+      el.style.setProperty("--glare-opacity", "0");
+      el.style.setProperty("--mx", "50%");
+      el.style.setProperty("--my", "28%");
+      el.style.setProperty("--holo-x", "50%");
+      el.style.setProperty("--holo-y", "50%");
+    }
+    setTracking(false);
+  }, []);
+
+  useEffect(() => {
+    if (menuOpen) resetTilt();
+  }, [menuOpen, resetTilt]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
+
+  const handlePointerMove = useCallback(
+    (event: PointerEvent<HTMLElement>) => {
+      if (event.pointerType === "touch" || menuOpen || prefersReducedMotion()) return;
+      const el = sceneRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const nx = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+      const ny = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
+
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        const tiltFactor = flipped ? 0.55 : 1;
+        const rx = (0.5 - ny) * (MAX_TILT_DEG * 2) * tiltFactor;
+        const ry = (nx - 0.5) * (MAX_TILT_DEG * 2) * tiltFactor;
+        const mx = flipped ? (1 - nx) * 100 : nx * 100;
+        const my = ny * 100;
+        const holoX = 50 + (nx - 0.5) * 70;
+        const holoY = 50 + (ny - 0.5) * 70;
+
+        el.style.setProperty("--rx", `${rx.toFixed(2)}deg`);
+        el.style.setProperty("--ry", `${ry.toFixed(2)}deg`);
+        el.style.setProperty("--mx", `${mx.toFixed(2)}%`);
+        el.style.setProperty("--my", `${my.toFixed(2)}%`);
+        el.style.setProperty("--holo-x", `${holoX.toFixed(2)}%`);
+        el.style.setProperty("--holo-y", `${holoY.toFixed(2)}%`);
+        el.style.setProperty("--glare-opacity", "1");
+      });
+      if (!tracking) setTracking(true);
+    },
+    [flipped, menuOpen, tracking],
+  );
+
+  const handlePointerLeave = useCallback(() => {
+    resetTilt();
+  }, [resetTilt]);
+
+  const portraitSize = preview ? 76 : 84;
+
+  const portraitAndCopy = (
+    <>
+      <div className={css.portraitStage}>
+        <span className={css.portraitAura} aria-hidden="true" />
+        <div className={css.medallion}>
+          <div className={css.medallionInner}>
+            <RoleAvatar
+              avatar={role.avatar}
+              accentColor={role.accentColor}
+              size={portraitSize}
+              shape="squircle"
+              fallback={<RoleBadgeGlyph size={32} />}
+            />
+          </div>
+        </div>
+      </div>
+      <div className={css.copy}>
+        <h3 className={clsx(css.name, isPlaceholderName && css.placeholderText)}>{displayName}</h3>
+        <p className={clsx(css.description, isPlaceholderDesc && css.placeholderText)}>
+          {displayDescription}
+        </p>
+      </div>
+    </>
+  );
 
   return (
     <article
-      className={clsx(css.card, preview && css.preview, menuOpen && css.menuActive)}
+      ref={sceneRef}
+      className={clsx(
+        css.scene,
+        preview && css.preview,
+        menuOpen && css.menuActive,
+        tracking && css.tracking,
+        flipped && css.isFlipped,
+      )}
       style={{ ["--role-accent" as string]: accent }}
       data-role-card=""
+      data-flipped={flipped ? "true" : undefined}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
+      onPointerCancel={handlePointerLeave}
     >
-      {/* Subtle top lanyard ribbon stub + recessed physical badge slot */}
-      <div className={css.lanyard} aria-hidden="true">
-        <span className={css.ribbon} />
-        <span className={css.slot} />
-      </div>
+      <div className={css.tiltLayer}>
+        <div className={clsx(css.flipper, flipped && css.flipped)}>
+          {/* ===================== FRONT FACE ===================== */}
+          <div className={clsx(css.face, css.front)} aria-hidden={flipped}>
+            {/* Clipped atmospheric & holographic layers (separated to preserve 3D parallax on siblings) */}
+            <div className={css.chromeClip} aria-hidden="true">
+              <div className={css.baseGradient} />
+              <div className={css.auraWash} />
+              <div className={css.dotGrid} />
+              <div className={css.holoSheen} />
+              <div className={css.glareSpot} />
+              <div className={css.innerRim} />
+            </div>
 
-      {/* Main clickable body (edit on click in gallery mode) */}
-      {preview ? (
-        <div className={css.body}>
-          <div className={css.portraitHalo}>
-            <RoleAvatar
-              avatar={role.avatar}
-              accentColor={role.accentColor}
-              size={64}
-              shape="squircle"
-              fallback={<RoleBadgeGlyph size={28} />}
-            />
-          </div>
-          <div className={css.copy}>
-            <h3 className={clsx(css.name, isPlaceholderName && css.placeholderText)}>
-              {displayName}
-            </h3>
-            <p className={clsx(css.description, isPlaceholderDesc && css.placeholderText)}>
-              {displayDescription}
-            </p>
-          </div>
-        </div>
-      ) : (
-        <button
-          type="button"
-          className={css.cardTrigger}
-          aria-label={t("card.open", { name: displayName })}
-          disabled={busy}
-          onClick={onEdit}
-        >
-          <div className={css.portraitHalo}>
-            <RoleAvatar
-              avatar={role.avatar}
-              accentColor={role.accentColor}
-              size={64}
-              shape="squircle"
-              fallback={<RoleBadgeGlyph size={28} />}
-            />
-          </div>
-          <div className={css.copy}>
-            <h3 className={css.name}>{displayName}</h3>
-            <p className={css.description}>{displayDescription}</p>
-          </div>
-        </button>
-      )}
+            {/* Top HUD Strip: @slug / Harness pill + Flip & Overflow Menu */}
+            <div className={css.topHud}>
+              <span className={css.slugPill} title={hudTag}>
+                <span className={css.accentDot} aria-hidden="true" />
+                <span className={css.slugText}>{hudTag}</span>
+              </span>
 
-      {/* Overflow menu (Edit / Duplicate / Delete) */}
-      {!preview && (
-        <div className={css.moreAnchor} onClick={(event) => event.stopPropagation()}>
-          <Menu
-            open={menuOpen}
-            portal
-            side="bottom"
-            align="end"
-            onClose={() => setMenuOpen(false)}
-            anchor={
+              <div className={css.hudActions} onClick={(event) => event.stopPropagation()}>
+                <button
+                  type="button"
+                  className={css.hudIconButton}
+                  aria-label={t("card.flipToBack")}
+                  title={t("card.flipToBack")}
+                  tabIndex={flipped ? -1 : 0}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setMenuOpen(false);
+                    setFlipped(true);
+                  }}
+                >
+                  <FlipIcon size={13} />
+                </button>
+
+                {!preview && (
+                  <Menu
+                    open={menuOpen}
+                    portal
+                    side="bottom"
+                    align="end"
+                    onClose={() => setMenuOpen(false)}
+                    anchor={
+                      <button
+                        type="button"
+                        className={css.hudIconButton}
+                        aria-label={t("card.more", { name: displayName })}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        disabled={busy}
+                        tabIndex={flipped ? -1 : 0}
+                        onClick={() => setMenuOpen((prev) => !prev)}
+                      >
+                        <IconEllipsisOutlineRegular size={14} />
+                      </button>
+                    }
+                  >
+                    {onEdit && (
+                      <MenuItemButton
+                        icon={<IconEditOutlineRegular size={14} />}
+                        onSelect={() => {
+                          setMenuOpen(false);
+                          onEdit();
+                        }}
+                      >
+                        {t("card.edit")}
+                      </MenuItemButton>
+                    )}
+                    {onDuplicate && (
+                      <MenuItemButton
+                        icon={<IconCopyOutlineRegular size={14} />}
+                        onSelect={() => {
+                          setMenuOpen(false);
+                          onDuplicate();
+                        }}
+                      >
+                        {t("card.duplicate")}
+                      </MenuItemButton>
+                    )}
+                    {onDelete && (
+                      <MenuItemButton
+                        icon={<IconTrashOutlineRegular size={14} />}
+                        danger
+                        separatorBefore
+                        onSelect={() => {
+                          setMenuOpen(false);
+                          onDelete();
+                        }}
+                      >
+                        {t("card.delete")}
+                      </MenuItemButton>
+                    )}
+                  </Menu>
+                )}
+              </div>
+            </div>
+
+            {/* Center 3D Parallax Portrait & Identity */}
+            {preview ? (
+              <div className={css.body}>{portraitAndCopy}</div>
+            ) : (
               <button
                 type="button"
-                className={css.moreButton}
-                aria-label={t("card.more", { name: displayName })}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
+                className={css.cardTrigger}
+                aria-label={t("card.open", { name: displayName })}
                 disabled={busy}
-                onClick={() => setMenuOpen((prev) => !prev)}
+                tabIndex={flipped ? -1 : 0}
+                onClick={onEdit}
               >
-                <IconEllipsisOutlineRegular size={15} />
+                {portraitAndCopy}
               </button>
-            }
-          >
-            {onEdit && (
-              <MenuItemButton
-                icon={<IconEditOutlineRegular size={14} />}
-                onSelect={() => {
-                  setMenuOpen(false);
-                  onEdit();
-                }}
-              >
-                {t("card.edit")}
-              </MenuItemButton>
             )}
-            {onDuplicate && (
-              <MenuItemButton
-                icon={<IconCopyOutlineRegular size={14} />}
-                onSelect={() => {
-                  setMenuOpen(false);
-                  onDuplicate();
-                }}
-              >
-                {t("card.duplicate")}
-              </MenuItemButton>
-            )}
-            {onDelete && (
-              <MenuItemButton
-                icon={<IconTrashOutlineRegular size={14} />}
-                danger
-                separatorBefore
-                onSelect={() => {
-                  setMenuOpen(false);
-                  onDelete();
-                }}
-              >
-                {t("card.delete")}
-              </MenuItemButton>
-            )}
-          </Menu>
-        </div>
-      )}
 
-      {/* Quiet bottom footer: Model · Harness + subtle hover/touch Start chat */}
-      <footer className={css.footer}>
-        <span className={css.engine} title={engineLine}>
-          {engineLine}
-        </span>
-        {!preview && onStartChat && (
-          <button
-            type="button"
-            className={css.startButton}
-            aria-label={t("card.startAria", { name: displayName })}
-            disabled={busy}
-            onClick={(event) => {
-              event.stopPropagation();
-              onStartChat();
-            }}
-          >
-            <span>{t("card.start")}</span>
-            <span className={css.startArrow} aria-hidden="true">
-              →
-            </span>
-          </button>
-        )}
-      </footer>
+            {/* Frosted Glass Bottom HUD Dock */}
+            <footer className={css.dock}>
+              <div className={css.engineWrap} title={engineLine}>
+                <span className={css.harnessChip} aria-hidden="true">
+                  <RoleHarnessIcon harnessId={role.harnessId} size={13} />
+                </span>
+                <span className={css.engine}>{engineLine}</span>
+              </div>
+
+              {!preview && onStartChat ? (
+                <button
+                  type="button"
+                  className={css.startButton}
+                  aria-label={t("card.startAria", { name: displayName })}
+                  disabled={busy}
+                  tabIndex={flipped ? -1 : 0}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onStartChat();
+                  }}
+                >
+                  <span>{t("card.start")}</span>
+                  <span className={css.startArrow} aria-hidden="true">
+                    →
+                  </span>
+                </button>
+              ) : (
+                <span className={clsx(css.startButton, css.startButtonPreview)} aria-hidden="true">
+                  <span>{t("card.start")}</span>
+                  <span className={css.startArrow}>→</span>
+                </span>
+              )}
+            </footer>
+          </div>
+
+          {/* ===================== BACK FACE (DOSSIER) ===================== */}
+          <div className={clsx(css.face, css.back)} aria-hidden={!flipped}>
+            <div className={css.chromeClip} aria-hidden="true">
+              <div className={css.backBaseGradient} />
+              <div className={css.backAuraWash} />
+              <div className={css.dotGrid} />
+              <div className={css.holoSheen} />
+              <div className={css.glareSpot} />
+              <div className={css.innerRim} />
+            </div>
+
+            <div className={css.backContent}>
+              <header className={css.backHeader}>
+                <div className={css.backIdentity}>
+                  <RoleAvatar
+                    avatar={role.avatar}
+                    accentColor={role.accentColor}
+                    size={28}
+                    shape="squircle"
+                    fallback={<RoleBadgeGlyph size={14} />}
+                  />
+                  <div className={css.backTitleGroup}>
+                    <span className={css.backName}>{displayName}</span>
+                    {role.slug && <span className={css.backSlug}>@{role.slug}</span>}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className={css.flipBackButton}
+                  aria-label={t("card.flipToFront")}
+                  title={t("card.flipToFront")}
+                  tabIndex={flipped ? 0 : -1}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setFlipped(false);
+                  }}
+                >
+                  <FlipIcon size={12} />
+                  <span>{t("card.flipToFront")}</span>
+                </button>
+              </header>
+
+              <div className={css.backSpecs}>
+                <span className={css.specChip} title={role.harnessLabel}>
+                  <RoleHarnessIcon harnessId={role.harnessId} size={12} />
+                  <span>{role.harnessLabel}</span>
+                </span>
+                {role.modelLabel && (
+                  <span className={css.specChip} title={role.modelLabel}>
+                    <span>{role.modelLabel}</span>
+                  </span>
+                )}
+              </div>
+
+              <div className={css.dossierBox} onClick={(event) => event.stopPropagation()}>
+                <div className={css.dossierHeader}>
+                  <span className={css.dossierLabel}>{t("card.instructionsLabel")}</span>
+                  <span className={css.markdownPill}>{t("card.markdownBadge")}</span>
+                </div>
+                <div className={css.dossierScroll}>
+                  {trimmedInstructions.length > 0 ? (
+                    <p className={css.dossierText}>{trimmedInstructions}</p>
+                  ) : (
+                    <p className={css.dossierEmpty}>{t("card.noInstructions")}</p>
+                  )}
+                </div>
+              </div>
+
+              {!preview && (
+                <footer className={css.backFooter}>
+                  {onEdit && (
+                    <button
+                      type="button"
+                      className={css.backEditButton}
+                      disabled={busy}
+                      tabIndex={flipped ? 0 : -1}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onEdit();
+                      }}
+                    >
+                      <IconEditOutlineRegular size={13} />
+                      <span>{t("card.editRole")}</span>
+                    </button>
+                  )}
+                  {onStartChat && (
+                    <button
+                      type="button"
+                      className={css.backStartButton}
+                      aria-label={t("card.startAria", { name: displayName })}
+                      disabled={busy}
+                      tabIndex={flipped ? 0 : -1}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onStartChat();
+                      }}
+                    >
+                      <span>{t("card.start")}</span>
+                      <span className={css.startArrow} aria-hidden="true">
+                        →
+                      </span>
+                    </button>
+                  )}
+                </footer>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
     </article>
   );
 }

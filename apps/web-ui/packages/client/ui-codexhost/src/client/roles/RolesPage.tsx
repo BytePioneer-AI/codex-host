@@ -232,12 +232,15 @@ export function RolesPage({
                 t={t}
                 busy={startingSlug === role.slug}
                 role={{
+                  slug: role.slug,
                   name: role.name,
                   description: role.description,
                   avatar: role.avatar,
                   accentColor: role.accentColor,
+                  harnessId: role.harnessId,
                   harnessLabel: harnessLabelOf(role.harnessId),
                   modelLabel: modelLabelOf(role.harnessId, role.model),
+                  instructions: role.instructions,
                 }}
                 onEdit={() => {
                   setActionError(null);

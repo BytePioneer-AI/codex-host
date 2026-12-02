@@ -6614,6 +6614,14 @@ export class AppServerHost {
         });
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
       } catch (error) {
+        let revision = beforeRevision;
+        while (
+          this.#externalRuntime.get(thread.id) === thread &&
+          revision < thread.stateObserver.revision
+        ) {
+          revision = thread.stateObserver.revision;
+          await this.#persistObservedConfiguration(thread, thread.stateObserver.state);
+        }
         await this.#writer.json(
           rpcError(request, -32078, `Model state was not confirmed: ${errorMessage(error)}`),
         );

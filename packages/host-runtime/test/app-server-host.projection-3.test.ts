@@ -48,47 +48,61 @@ import {
 } from "./app-server-host-fixture.js";
 
 describe("AppServerHost HarnessAdapter projection", () => {
-  it("waits for the requested context instead of confirming an intermediate Model state", async () => {
-    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
-    const fixture = createFixture({ externalAdapters: new Map([["pi", adapter]]) });
-    let notification: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const threadId = await startPiThread(fixture);
-      const session = adapter.sessions[0]!;
-      session.capabilities.configuration.selectContextWindow = true;
-      const execute = session.execute.bind(session);
-      session.execute = (async (command: ModelSelectCommand) => {
-        const result = await execute(command);
+  it.each([true, false])(
+    "persists the confirmed Model when its context confirmation arrives (%s)",
+    async (confirmed) => {
+      const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+      const fixture = createFixture({ externalAdapters: new Map([["pi", adapter]]) });
+      let notification: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const threadId = await startPiThread(fixture);
+        const session = adapter.sessions[0]!;
+        session.capabilities.configuration.selectContextWindow = true;
         session.setStateForSnapshot({
           ...session.state,
-          contextWindow: {
-            currentValue: command.contextWindowTokens!,
-            options: [{ value: command.contextWindowTokens!, label: "600K" }],
-          },
+          contextWindow: { currentValue: 300000, options: [{ value: 300000, label: "300K" }] },
         });
-        notification = setTimeout(() => {
-          void execute({ type: "thinking.select", thinkingOptionId: "off" });
-        }, 25);
-        return result;
-      }) as typeof session.execute;
-      const model = adapter.catalog.models[1]!.ref;
-      const result = await fixture.host.handleClientRequest("codexhost/thread/model/select", {
-        threadId,
-        model,
-        contextWindowTokens: 600000,
-      });
-      expect(result).toMatchObject({
-        result: { effectiveModel: model, contextWindow: { currentValue: 600000 } },
-      });
-      const record = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId));
-      expect(
-        decodeExternalTransportSelection("pi", record?.transportModelId)?.contextWindowTokens,
-      ).toBe(600000);
-    } finally {
-      clearTimeout(notification);
-      await stopFixture(fixture);
-    }
-  });
+        const execute = session.execute.bind(session);
+        session.execute = (async (command: ModelSelectCommand) => {
+          const result = await execute(command);
+          if (confirmed) {
+            session.setStateForSnapshot({
+              ...session.state,
+              contextWindow: {
+                currentValue: command.contextWindowTokens!,
+                options: [{ value: command.contextWindowTokens!, label: "600K" }],
+              },
+            });
+            notification = setTimeout(() => {
+              void execute({ type: "thinking.select", thinkingOptionId: "off" });
+            }, 25);
+          }
+          return result;
+        }) as typeof session.execute;
+        const model = adapter.catalog.models[1]!.ref;
+        const result = await fixture.host.handleClientRequest("codexhost/thread/model/select", {
+          threadId,
+          model,
+          contextWindowTokens: 600000,
+        });
+        if (confirmed) {
+          expect(result).toMatchObject({
+            result: { effectiveModel: model, contextWindow: { currentValue: 600000 } },
+          });
+        } else {
+          expect(result).toMatchObject({ error: { code: -32078 } });
+        }
+        const record = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId));
+        expect(decodeExternalTransportSelection("pi", record?.transportModelId)).toMatchObject({
+          model,
+          contextWindowTokens: confirmed ? 600000 : 300000,
+        });
+      } finally {
+        clearTimeout(notification);
+        await stopFixture(fixture);
+      }
+    },
+  );
 
   it.each([
     { kind: "thinking", contextWindowTokens: 600000 },

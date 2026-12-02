@@ -65,6 +65,8 @@ export interface GroupStoreState {
   /** Lightweight navigation memory: set when jumping from a group to a member's native Thread. */
   readonly returnToGroupRoomId: string | null;
   readonly returnToGroupThreadId: string | null;
+  /** Session-scoped dismissed return banners (`${roomId}:${threadId}`). */
+  readonly dismissedReturnKeys: readonly string[];
   /** Overlay modals driven from sidebar rows or group page header. */
   readonly createModalOpen: boolean;
   readonly renameRoomId: string | null;
@@ -116,6 +118,7 @@ export class GroupStore {
     roomError: null,
     returnToGroupRoomId: null,
     returnToGroupThreadId: null,
+    dismissedReturnKeys: [],
     createModalOpen: false,
     renameRoomId: null,
     deleteRoomId: null,
@@ -437,9 +440,13 @@ export class GroupStore {
 
   /** Jump from a Group Chat straight to a member's native Thread, remembering return context. */
   jumpToMemberThread(roomId: string, threadId: string): void {
+    const key = `${roomId}:${threadId}`;
     this.store.update((draft) => {
       draft.returnToGroupRoomId = roomId;
       draft.returnToGroupThreadId = threadId;
+      if (draft.dismissedReturnKeys.includes(key)) {
+        draft.dismissedReturnKeys = draft.dismissedReturnKeys.filter((item) => item !== key);
+      }
     });
     this.callbacks.openNativeThread(threadId);
   }
@@ -451,6 +458,19 @@ export class GroupStore {
     this.openRoom(roomId);
   }
 
+  dismissReturnBanner(roomId: string, threadId: string): void {
+    const key = `${roomId}:${threadId}`;
+    this.store.update((draft) => {
+      if (!draft.dismissedReturnKeys.includes(key)) {
+        draft.dismissedReturnKeys = [...draft.dismissedReturnKeys, key];
+      }
+      if (draft.returnToGroupRoomId === roomId && draft.returnToGroupThreadId === threadId) {
+        draft.returnToGroupRoomId = null;
+        draft.returnToGroupThreadId = null;
+      }
+    });
+  }
+
   clearReturnToGroup(): void {
     const state = this.store.getSnapshot();
     if (state.returnToGroupRoomId === null && state.returnToGroupThreadId === null) return;
@@ -460,17 +480,11 @@ export class GroupStore {
     });
   }
 
-  /** Called when the user navigates to another native session outside the return target. */
+  /** Called when the user navigates to another native session. */
   reconcileActiveSession(sessionId: string | undefined): void {
     if (sessionId !== undefined && !this.callbacks.isGroupPanelActive()) {
       // Opening a Thread directly in 1:1 releases any prior group suppression so private turns stay normal.
       this.suppressedMemberThreads.delete(sessionId);
-    }
-    const state = this.store.getSnapshot();
-    if (state.returnToGroupRoomId === null) return;
-    if (sessionId === undefined) return;
-    if (state.returnToGroupThreadId !== null && sessionId !== state.returnToGroupThreadId) {
-      this.clearReturnToGroup();
     }
   }
 

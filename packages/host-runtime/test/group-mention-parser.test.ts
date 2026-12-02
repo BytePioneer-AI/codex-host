@@ -66,3 +66,20 @@ it("matches Unicode/Chinese @displayName and spaced names (longest-first) while 
     addressed: true,
   });
 });
+
+it("does not split @All prefix of a full displayName into broadcast and prioritizes displayName over handle", () => {
+  const allHands = groupMember("all-hands", { displayName: "All Hands" });
+  const aliceByName = groupMember("worker", { displayName: "Alice" });
+  const bobByHandle = groupMember("alice", { displayName: "Bob" });
+  expect(
+    parseGroupMentions({
+      content: "Hey @All Hands and @Alice please check",
+      senderType: "user",
+      members: [allHands, aliceByName, bobByHandle],
+    }),
+  ).toEqual({
+    memberIds: [allHands.memberId, aliceByName.memberId],
+    mentionAll: false,
+    addressed: true,
+  });
+});

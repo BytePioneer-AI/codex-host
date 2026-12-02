@@ -146,13 +146,13 @@ export function GroupSidebarRowView({
             icon={
               room.pinned ? <IconPinFillRegular size={14} /> : <IconPinOutlineRegular size={14} />
             }
-            onClick={togglePin}
+            onSelect={togglePin}
           >
             {room.pinned ? t("row.unpin") : t("row.pin")}
           </MenuItemButton>
           <MenuItemButton
             icon={<IconEditOutlineRegular size={14} />}
-            onClick={() => {
+            onSelect={() => {
               setMenuOpen(false);
               groupStore.openRenameModal(room.roomId);
             }}
@@ -161,9 +161,9 @@ export function GroupSidebarRowView({
           </MenuItemButton>
           <MenuItemButton
             separatorBefore
-            className={css.dangerItem}
+            danger
             icon={<IconTrashOutlineRegular size={14} />}
-            onClick={() => {
+            onSelect={() => {
               setMenuOpen(false);
               groupStore.openDeleteModal(room.roomId);
             }}

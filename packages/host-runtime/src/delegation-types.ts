@@ -1,5 +1,6 @@
 import type { ThreadExportInput, ThreadExportResult } from "./delegation-thread-export.js";
 import type { DelegationWorktree } from "./delegation-worktree.js";
+import type { GroupCliApi } from "./group-cli.js";
 import type { JsonObject, JsonValue, RoutedHarnessId } from "@codexhost/protocol-core";
 import type { PeerDelegationHostsResult } from "@codexhost/shared-contracts";
 import type {
@@ -406,7 +407,7 @@ export interface DelegationWatchApi {
 }
 
 export interface DelegationControlApi {
-  groups?: import("./group-cli.js").GroupCliApi | undefined;
+  groups?: GroupCliApi | undefined;
   listHosts?(): Promise<PeerDelegationHostsResult>;
   listHarnesses(input?: HarnessListInput): Promise<HarnessListResult>;
   inspect(input: HarnessInspectInput): Promise<HarnessInspectResult>;

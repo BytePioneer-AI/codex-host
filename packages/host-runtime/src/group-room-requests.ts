@@ -94,6 +94,16 @@ export async function handleGroupRoomRequest(request: JsonRpcRequest, groups: Gr
     });
   } catch (error) {
     if (!(error instanceof DelegationControlError)) throw error;
-    return rpcError(request, error.code === "INVALID_ARGUMENT" ? -32602 : -32000, error.message);
+    const code = error.code === "INVALID_ARGUMENT" ? -32602 : -32000;
+    if (error.details !== undefined) {
+      return rpcEnvelope(request, {
+        error: {
+          code,
+          message: error.message,
+          data: jsonValueSchema.parse(error.details),
+        },
+      });
+    }
+    return rpcError(request, code, error.message);
   }
 }

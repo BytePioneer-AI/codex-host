@@ -397,7 +397,7 @@ export function GroupChatHeader({
                 }
               >
                 <MenuItemButton
-                  onClick={() => {
+                  onSelect={() => {
                     setOpenMemberMenuId(null);
                     groupStore.jumpToMemberThread(room.roomId, member.threadId);
                   }}
@@ -405,7 +405,7 @@ export function GroupChatHeader({
                   {t("member.openThread")}
                 </MenuItemButton>
                 <MenuItemButton
-                  onClick={() => {
+                  onSelect={() => {
                     setOpenMemberMenuId(null);
                     void groupStore
                       .updateMember({
@@ -420,15 +420,15 @@ export function GroupChatHeader({
                 </MenuItemButton>
                 <MenuItemButton
                   icon={<IconEditOutlineRegular size={13} />}
-                  onClick={() => startEditMember(member)}
+                  onSelect={() => startEditMember(member)}
                 >
                   {t("member.edit")}
                 </MenuItemButton>
                 <MenuItemButton
                   separatorBefore
-                  className={css.dangerTextBtn}
+                  danger
                   icon={<IconTrashOutlineRegular size={13} />}
-                  onClick={() => {
+                  onSelect={() => {
                     setOpenMemberMenuId(null);
                     setRemovingMember(member);
                   }}

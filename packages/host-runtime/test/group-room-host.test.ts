@@ -366,3 +366,43 @@ it("drops a queued relay and rejects stale replies as relay sources after new hu
   expect(snapshot.value.turns).toHaveLength(2);
   expect(snapshot.value.turns[1]?.input[0]?.text).toContain("resume only now");
 });
+
+it("rejects duplicate display names on rename and isolates private pendingInjectedText from group wakes", async () => {
+  const { fixture, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [a, b],
+  } = await create([
+    { kind: "harness", harnessId: "pi", displayName: "Alice" },
+    { kind: "harness", harnessId: "pi", displayName: "Bob" },
+  ]);
+
+  const renameConflict = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: b!.memberId,
+    displayName: " alice ",
+  });
+  expect("error" in renameConflict).toBe(true);
+
+  await fixture.mappingStore.appendPendingInjectedText(a!.threadId, ["TOP SECRET 1:1 NOTE"]);
+
+  await post(roomId, "@Alice please respond");
+  const firstTurn = await started(a!.threadId);
+  await answer(firstTurn, 0, "public group reply");
+
+  await vi.waitFor(async () => {
+    expect((await read(roomId)).at(-1)).toMatchObject({
+      senderType: "agent",
+      content: "public group reply",
+    });
+  });
+
+  const finalSnapshot = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!finalSnapshot.ok) throw new Error(finalSnapshot.error.message);
+  expect(
+    finalSnapshot.value.turns.every((t) => !(t.input[0]?.text ?? "").includes("TOP SECRET")),
+  ).toBe(true);
+  expect((await fixture.mappingStore.getThread(a!.threadId))?.pendingInjectedText).toEqual([
+    "TOP SECRET 1:1 NOTE",
+  ]);
+});

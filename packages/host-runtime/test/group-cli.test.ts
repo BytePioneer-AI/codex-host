@@ -11,6 +11,7 @@ import { boundDelegationToken } from "../src/bearer-token.js";
 import { cliCredentialsPath } from "../src/cli-credentials.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
+import { GROUP_CLI_POST, routeGroupCliRequest } from "../src/group-cli.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { externalClientRouter } from "../src/external-client-routes.js";
 import {
@@ -169,4 +170,25 @@ it("explains commands without a Host and rejects conflicting post input before c
   ]);
   expect(invalid.code).not.toBe(0);
   expect(invalid.error).toContain("mutually exclusive");
+});
+
+it("rejects unbound shared runtime token posting when multiple native Codex Threads are active", () => {
+  const api = {
+    read: vi.fn(),
+    postFromCli: vi.fn(),
+    activeNativeThreadIds: () => ["native-1", "native-2"],
+  };
+  expect(() =>
+    routeGroupCliRequest(
+      api,
+      GROUP_CLI_POST,
+      {
+        roomId: "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+        content: "spoofed",
+        callerThreadId: "native-1",
+      },
+      { kind: "agent" },
+    ),
+  ).toThrow(/Multiple native Codex Threads are active/u);
+  expect(api.postFromCli).not.toHaveBeenCalled();
 });

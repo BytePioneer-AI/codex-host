@@ -225,6 +225,7 @@ import {
   ownTurns,
   releaseInjectedText,
   withInjectedText,
+  withRoleOnlyInjectedText,
   type InjectedTurnText,
 } from "./external-thread-side-chat.js";
 import { settleExternalOutputFailure } from "./external-output-failure.js";
@@ -1353,6 +1354,7 @@ export class AppServerHost {
         this.#signalActiveWorkChanged();
         // A retired process can neither answer nor resolve its server requests.
         this.#officialServerRequests.clear();
+        this.#groups?.releaseFlights((threadId) => !this.#externalRuntime.get(threadId));
         void this.#questions.closeWhere((request) => request.harnessId === "codex");
       },
       output: async (output) =>
@@ -1609,7 +1611,10 @@ export class AppServerHost {
                 read: (input) => this.#groups.read(input),
                 postFromCli: (input, handles, threadId) =>
                   this.#groups.postFromCli(input, handles, threadId),
-                isActiveNativeThread: (id) => this.#hasLiveActiveOfficialTurn(id),
+                activeNativeThreadIds: () =>
+                  [...this.#activeOfficialTurns.keys()].filter((id) =>
+                    this.#hasLiveActiveOfficialTurn(id),
+                  ),
               },
             }
           : {}),
@@ -8107,10 +8112,9 @@ export class AppServerHost {
           "External Thread already has an active Turn",
         );
       }
-      const injected = withInjectedText(
-        stored,
-        beforeGroupStart ? text : await this.#rewriteExternalDelegationMentions(text),
-      );
+      const injected = beforeGroupStart
+        ? withRoleOnlyInjectedText(stored, text)
+        : withInjectedText(stored, await this.#rewriteExternalDelegationMentions(text));
       beforeGroupStart?.();
       const result = await thread.session.execute({
         type: "turn.start",

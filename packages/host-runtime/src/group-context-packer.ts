@@ -46,18 +46,16 @@ function header(
 
 // Leave room for an omission index and the XML envelope even with a full roster.
 export function groupRosterFits(room: GroupRoom): boolean {
-  const self = room.members
-    .filter((member) => member.status !== "removed")
-    .reduce<GroupMember | undefined>(
-      (longest, member) =>
-        !longest || member.displayName.length > longest.displayName.length ? member : longest,
-      undefined,
-    );
-  const headerBytes = bytes(
-    header(room, self ?? { handle: "member", displayName: "member" }, true),
-  );
+  const activeMembers = room.members.filter((member) => member.status !== "removed");
+  const candidates: Array<Pick<GroupMember, "handle" | "displayName"> & { memberId?: string }> =
+    activeMembers.length > 0 ? activeMembers : [{ handle: "member", displayName: "member" }];
+  let maxHeaderBytes = 0;
+  for (const self of candidates) {
+    const headerBytes = bytes(header(room, self, true));
+    if (headerBytes > maxHeaderBytes) maxHeaderBytes = headerBytes;
+  }
   return (
-    headerBytes + bytes(omission(room, Number.MAX_SAFE_INTEGER)) + bytes(suffix) + 512 <=
+    maxHeaderBytes + bytes(omission(room, Number.MAX_SAFE_INTEGER)) + bytes(suffix) + 512 <=
     GROUP_CONTEXT_MAX_BYTES
   );
 }

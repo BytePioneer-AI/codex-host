@@ -146,6 +146,7 @@ export function GroupComposer({
   }, [mentionMatch?.query]);
 
   const insertToken = (token: string): void => {
+    if (sending) return;
     const el = textareaRef.current;
     const tokenWithSpace = `${token} `;
     if (!el) {
@@ -173,7 +174,7 @@ export function GroupComposer({
   };
 
   const applyMentionChoice = (insertText: string): void => {
-    if (!mentionMatch) return;
+    if (sending || !mentionMatch) return;
     const next = `${text.slice(0, mentionMatch.start)}${insertText}${text.slice(mentionMatch.end)}`;
     const nextCursor = mentionMatch.start + insertText.length;
     setText(next);
@@ -317,6 +318,7 @@ export function GroupComposer({
                   key={member.memberId}
                   type="button"
                   className={css.quickChip}
+                  disabled={sending}
                   onClick={() => insertToken(`@${member.displayName}`)}
                 >
                   <MemberAvatar member={member} size={16} />
@@ -326,6 +328,7 @@ export function GroupComposer({
               <button
                 type="button"
                 className={clsx(css.quickChip, css.quickChipAll)}
+                disabled={sending}
                 onClick={() => insertToken(allToken)}
               >
                 {allToken}
@@ -403,7 +406,7 @@ export function GroupComposer({
               {(["none", "last_speaker", "all"] as const).map((policy) => (
                 <MenuItemButton
                   key={policy}
-                  onClick={() => {
+                  onSelect={() => {
                     setPolicyMenuOpen(false);
                     if (policy !== room.unmentionedPolicy) {
                       void onChangePolicy(policy).catch(() => undefined);

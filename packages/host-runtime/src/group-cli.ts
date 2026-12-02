@@ -16,7 +16,7 @@ import type { GroupRoomHost } from "./group-room-host.js";
 export const GROUP_CLI_READ = "/v1/group/read";
 export const GROUP_CLI_POST = "/v1/group/post";
 export type GroupCliApi = Pick<GroupRoomHost, "read" | "postFromCli"> & {
-  isActiveNativeThread(threadId: string): boolean;
+  activeNativeThreadIds(): readonly string[];
 };
 
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
@@ -45,8 +45,18 @@ export function routeGroupCliRequest(
   let threadId: string | undefined;
   if (auth?.kind === "agent") {
     threadId = auth.boundThreadId;
-    if (!threadId && typeof callerThreadId === "string" && api.isActiveNativeThread(callerThreadId))
-      threadId = callerThreadId;
+    if (!threadId && typeof callerThreadId === "string") {
+      const activeNative = api.activeNativeThreadIds();
+      if (activeNative.length > 1) {
+        throw new DelegationControlError(
+          "FORBIDDEN",
+          "Multiple native Codex Threads are active; reply normally in your turn instead of calling group post",
+        );
+      }
+      if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
+        threadId = callerThreadId;
+      }
+    }
     if (!threadId)
       throw new DelegationControlError(
         "FORBIDDEN",

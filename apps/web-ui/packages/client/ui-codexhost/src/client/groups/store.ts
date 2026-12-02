@@ -157,14 +157,22 @@ export class GroupStore {
         if (room !== null) this.upsertRoom(room);
         this.store.update((draft) => {
           const prev = draft.messagesByRoom[roomId];
+          const prevLastSeq =
+            prev !== undefined && prev.length > 0 ? prev[prev.length - 1]!.seq : undefined;
+          const nextFirstSeq = messages.length > 0 ? messages[0]!.seq : undefined;
+          const disconnected =
+            prevLastSeq !== undefined &&
+            nextFirstSeq !== undefined &&
+            nextFirstSeq > prevLastSeq + 1;
           draft.messagesByRoom = {
             ...draft.messagesByRoom,
-            [roomId]: mergeMessages(prev, messages),
+            [roomId]: disconnected ? [...messages] : mergeMessages(prev, messages),
           };
           draft.hasMoreByRoom = {
             ...draft.hasMoreByRoom,
-            [roomId]:
-              prev !== undefined && prev.length > messages.length
+            [roomId]: disconnected
+              ? hasMore
+              : prev !== undefined && prev.length > messages.length
                 ? (draft.hasMoreByRoom[roomId] ?? hasMore)
                 : hasMore,
           };

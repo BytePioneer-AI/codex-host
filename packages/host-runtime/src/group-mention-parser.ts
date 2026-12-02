@@ -72,43 +72,49 @@ export function parseGroupMentions(input: {
 }): { memberIds: string[]; mentionAll: boolean; addressed: boolean } {
   const prose = maskCode(input.content);
   let mentionAll = false;
-  if (input.senderType === "user") {
-    for (const _ of prose.matchAll(
-      /(?<![A-Za-z0-9_+./@-])@(?:all|所有人)(?![A-Za-z0-9_/@-]|\.[A-Za-z0-9])/giu,
-    )) {
-      mentionAll = true;
-      break;
-    }
-  }
 
   const nonRemoved = input.members.filter((member) => member.status !== "removed");
   const addressedIds = new Set<string>();
 
-  // Match members by @displayName (Unicode/Chinese/spaces) and @handle (compat), longest token first.
-  const candidates: Array<{ token: string; memberId: string }> = [];
+  // Resolve @displayName (primary), @handle (fallback only when no displayName claims the same
+  // lowercase token), and human @all / @所有人 in a single longest-token-first pass so full
+  // display names like "@All Hands" never split into a broadcast "@All" prefix.
+  const tokenToMember = new Map<string, string>();
+  const tokenList: string[] = [];
+  const registerToken = (token: string, memberId?: string): void => {
+    const key = token.toLowerCase();
+    if (tokenToMember.has(key)) return;
+    if (memberId !== undefined) tokenToMember.set(key, memberId);
+    tokenList.push(token);
+  };
+
   for (const member of nonRemoved) {
     const trimmedName = member.displayName.trim();
     if (trimmedName.length > 0 && trimmedName.toLowerCase() !== "all" && trimmedName !== "所有人") {
-      candidates.push({ token: trimmedName, memberId: member.memberId });
-    }
-    if (member.handle !== trimmedName.toLowerCase()) {
-      candidates.push({ token: member.handle, memberId: member.memberId });
+      registerToken(trimmedName, member.memberId);
     }
   }
-  candidates.sort((a, b) => b.token.length - a.token.length);
+  for (const member of nonRemoved) {
+    const handle = member.handle.trim();
+    if (handle.length > 0 && handle.toLowerCase() !== "all") {
+      registerToken(handle, member.memberId);
+    }
+  }
+  const broadcastTokens = new Set<string>();
+  if (input.senderType === "user") {
+    for (const token of ["all", "所有人"]) {
+      broadcastTokens.add(token);
+      tokenList.push(token);
+    }
+  }
 
-  if (candidates.length > 0) {
+  tokenList.sort((a, b) => b.length - a.length);
+
+  if (tokenList.length > 0) {
     const pattern = new RegExp(
-      `(?<![A-Za-z0-9_+./@-])@(${candidates.map((c) => escapeRegex(c.token)).join("|")})`,
+      `(?<![A-Za-z0-9_+./@-])@(${tokenList.map((token) => escapeRegex(token)).join("|")})`,
       "giu",
     );
-    const byLowerToken = new Map<string, string[]>();
-    for (const candidate of candidates) {
-      const key = candidate.token.toLowerCase();
-      const list = byLowerToken.get(key) ?? [];
-      if (!list.includes(candidate.memberId)) list.push(candidate.memberId);
-      byLowerToken.set(key, list);
-    }
     for (const match of prose.matchAll(pattern)) {
       const matched = match[1];
       if (!matched) continue;
@@ -124,9 +130,13 @@ export function parseGroupMentions(input: {
       ) {
         continue;
       }
-      for (const id of byLowerToken.get(matched.toLowerCase()) ?? []) {
-        addressedIds.add(id);
+      const key = matched.toLowerCase();
+      if (broadcastTokens.has(key)) {
+        mentionAll = true;
+        continue;
       }
+      const id = tokenToMember.get(key);
+      if (id !== undefined) addressedIds.add(id);
     }
   }
 

@@ -153,11 +153,33 @@ export class GroupRoomHost {
       plans.push(plan);
     }
     validateGroupRoster(room);
-    for (const { member, start } of plans) {
-      if (start) member.threadId = (await start()).threadId;
+    const createdThreads: Array<{ memberIndex: number; displayName: string; threadId: string }> =
+      [];
+    try {
+      for (const [memberIndex, { member, start }] of plans.entries()) {
+        if (start) {
+          member.threadId = (await start()).threadId;
+          createdThreads.push({
+            memberIndex,
+            displayName: member.displayName,
+            threadId: member.threadId,
+          });
+        }
+      }
+      validateGroupRoster(room);
+      return { room: await this.#save(room) };
+    } catch (error) {
+      if (createdThreads.length > 0) {
+        const code = error instanceof DelegationControlError ? error.code : "DELEGATION_FAILED";
+        const message = error instanceof Error ? error.message : String(error);
+        const existingDetails = error instanceof DelegationControlError ? error.details : undefined;
+        throw new DelegationControlError(code, message, {
+          ...existingDetails,
+          createdThreads,
+        });
+      }
+      throw error;
     }
-    validateGroupRoster(room);
-    return { room: await this.#save(room) };
   }
 
   update({ roomId, ...patch }: GroupsUpdateParams) {
@@ -212,11 +234,15 @@ export class GroupRoomHost {
       if (!member) throw invalid("Group member not found");
       if (member.status === "removed" && patch.status !== undefined && patch.status !== "removed")
         throw invalid("Add the Thread again to rejoin the group");
-      const changed = Object.entries(patch).some(
+      const normalizedPatch = {
+        ...patch,
+        ...(patch.displayName !== undefined ? { displayName: patch.displayName.trim() } : {}),
+      };
+      const changed = Object.entries(normalizedPatch).some(
         ([key, value]) => value !== member[key as keyof GroupMember],
       );
       if (!changed) return { room, member };
-      Object.assign(member, patch);
+      Object.assign(member, normalizedPatch);
       room.rosterVersion++;
       validateGroupRoster(room);
       if (member.status !== "active")
@@ -329,11 +355,6 @@ export class GroupRoomHost {
           ? wake.roomId === room.roomId && wake.memberId === sender.memberId
           : !flight && Boolean(activeTurn)));
     const breaker = Boolean(sender && relayAllowed && targets.length && hop >= room.maxAgentHops);
-    if (!sender || breaker)
-      this.#clearPending(room.roomId, (queued) => {
-        if (!sender && queued.hop === 0) queued.epoch = epoch;
-        return queued.hop > 0;
-      });
     const message = await this.#append(room, {
       senderType,
       content: input.content,
@@ -366,6 +387,11 @@ export class GroupRoomHost {
       });
     }
     const saved = await this.#save(room);
+    if (!sender || breaker)
+      this.#clearPending(room.roomId, (queued) => {
+        if (!sender && queued.hop === 0) queued.epoch = epoch;
+        return queued.hop > 0;
+      });
     if (!relayAllowed || breaker) targets = [];
     for (const member of targets)
       this.#enqueue(member.threadId, {
@@ -507,6 +533,14 @@ export class GroupRoomHost {
         flight.early.clear();
         if (finalText) this.turnCompleted(threadId, flight.turnId, finalText);
       }
+    }
+  }
+
+  releaseFlights(predicate: (threadId: string) => boolean): void {
+    for (const [threadId, flight] of this.#flights) {
+      if (flight.completing || !predicate(threadId)) continue;
+      this.#flights.delete(threadId);
+      this.threadIdle(threadId);
     }
   }
 

@@ -43,6 +43,7 @@ export const CLIENT_REQUEST_LIMIT_BYTES = 128 * 1024 * 1024;
 /** Permit an external Host to start an input admitted to its empty, idle queue. */
 export const THREAD_QUEUE_START_IF_EMPTY_PARAM = "codexhostQueueStartIfEmpty";
 export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
+export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
 const threadSectionAppearance = z.object({

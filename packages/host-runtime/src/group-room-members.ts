@@ -54,9 +54,28 @@ function newHandle(base: string, taken: ReadonlySet<string>): string {
   }
 }
 
+const RESERVED_MENTION_NAMES = new Set(["all", "所有人"]);
+
 export function validateGroupRoster(room: GroupRoom): void {
-  if (room.members.some((m) => m.handle === "all" && m.status !== "removed"))
+  const active = room.members.filter((m) => m.status !== "removed");
+  if (active.some((m) => m.handle === "all"))
     throw invalid("@all is reserved for human broadcasts");
+  const seenNames = new Map<string, string>();
+  for (const member of active) {
+    const normalizedName = member.displayName.trim().toLowerCase();
+    if (!normalizedName) throw invalid("Group member displayName must not be empty");
+    if (RESERVED_MENTION_NAMES.has(normalizedName))
+      throw invalid(`@${member.displayName.trim()} is reserved for human broadcasts`);
+    if (seenNames.has(normalizedName))
+      throw invalid(`Group member name @${member.displayName.trim()} is already taken`);
+    seenNames.set(normalizedName, member.memberId);
+  }
+  for (const member of active) {
+    const owner = seenNames.get(member.handle.toLowerCase());
+    if (owner && owner !== member.memberId) {
+      throw invalid(`Group handle @${member.handle} conflicts with another member's display name`);
+    }
+  }
   const parsed = groupRoomSchema.safeParse(room);
   if (!parsed.success) throw invalid(parsed.error.issues[0]?.message ?? "Invalid Group Room");
   if (!groupRosterFits(room))
@@ -73,8 +92,12 @@ export async function planGroupMember(
 ): Promise<MemberPlan> {
   const memberId = randomUUID();
   const bound = room.members.filter((member) => member.status !== "removed");
-  const taken = new Set(["all", ...bound.map((member) => member.handle)]);
-  if (input.handle && taken.has(input.handle))
+  const takenHandles = new Set([
+    "all",
+    ...bound.map((member) => member.handle.toLowerCase()),
+    ...bound.map((member) => member.displayName.trim().toLowerCase()),
+  ]);
+  if (input.handle && takenHandles.has(input.handle.toLowerCase()))
     throw invalid(`Group handle @${input.handle} is already taken or reserved`);
 
   let role: AgentRole | undefined;
@@ -116,7 +139,11 @@ export async function planGroupMember(
   }
   const snapshot = role ? roleSnapshot(role) : thread.roleSnapshot;
   const note = input.note ?? (role?.description.trim() ? role.description : undefined);
-  const takenNames = new Set(bound.map((m) => m.displayName.trim().toLowerCase()));
+  const takenNames = new Set([
+    ...RESERVED_MENTION_NAMES,
+    ...bound.map((m) => m.displayName.trim().toLowerCase()),
+    ...bound.map((m) => m.handle.toLowerCase()),
+  ]);
   const displayName = uniqueDisplayName(
     input.displayName ?? snapshot?.name ?? thread.harnessId,
     takenNames,
@@ -125,7 +152,7 @@ export async function planGroupMember(
     memberId,
     threadId: thread.threadId,
     harnessId: thread.harnessId,
-    handle: input.handle ?? newHandle(snapshot?.slug ?? thread.harnessId, taken),
+    handle: input.handle ?? newHandle(snapshot?.slug ?? thread.harnessId, takenHandles),
     displayName,
     ...(note === undefined ? {} : { note }),
     ...(snapshot ? { roleSlug: snapshot.slug, roleSnapshot: snapshot } : {}),

@@ -1,6 +1,6 @@
 import { GROUP_CONTEXT_MAX_BYTES } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
-import { packGroupContext } from "../src/group-context-packer.js";
+import { groupRosterFits, packGroupContext } from "../src/group-context-packer.js";
 import { groupMember, groupMessage, groupRoom } from "./group-chat-fixture.js";
 
 it("packs only unread public messages from other Threads and includes an escaped roster on version change", () => {
@@ -68,4 +68,11 @@ it("truncates a single oversized latest message without splitting a UTF-8 charac
   expect(context).toContain("seq 1..99) omitted");
   expect(context).toMatch(/🌙&lt;&amp;(?:🌙(?:&lt;)?)?… \[truncated\]<\/msg>/u);
   expect(context).not.toContain("�");
+});
+
+it("checks escaped header byte length across every member in groupRosterFits", () => {
+  const plain = groupMember("plain", { displayName: "a".repeat(2_000) });
+  const ampHeavy = groupMember("amp", { displayName: "&".repeat(1_800) });
+  const room = groupRoom([plain, ampHeavy]);
+  expect(groupRosterFits(room)).toBe(false);
 });

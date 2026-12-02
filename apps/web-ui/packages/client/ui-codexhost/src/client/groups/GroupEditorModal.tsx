@@ -77,7 +77,12 @@ export interface GroupEditorModalProps {
         members: GroupCreateMemberInput[];
       }) => Promise<unknown>)
     | undefined;
-  readonly onAddMembers?: ((members: GroupCreateMemberInput[]) => Promise<unknown>) | undefined;
+  readonly onAddMembers?:
+    | ((
+        entries: ReadonlyArray<{ readonly key: string; readonly input: GroupCreateMemberInput }>,
+        onMemberAdded: (key: string) => void,
+      ) => Promise<unknown>)
+    | undefined;
   readonly onClose: () => void;
   readonly t: TranslateNS<"codexhostGroups">;
 }
@@ -427,7 +432,13 @@ export function GroupEditorModal({
           members: memberInputs,
         });
       } else if (mode === "add-member" && onAddMembers) {
-        await onAddMembers(memberInputs);
+        const entries = selected.map((item, idx) => ({
+          key: item.key,
+          input: memberInputs[idx]!,
+        }));
+        await onAddMembers(entries, (addedKey) => {
+          setSelected((prev) => prev.filter((item) => item.key !== addedKey));
+        });
       }
       onClose();
     } catch (err: unknown) {

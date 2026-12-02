@@ -344,9 +344,11 @@ export class ExternalTurnProjection {
       if (!ephemeralTurn) void this.#host.touchThread(thread);
       await this.#host.setThreadStatus(thread, { type: "active", activeFlags: [] });
     }
+    let completedTurnSnapshot: JsonObject | undefined;
     if (event.type === "turn.completed") {
       if (!result.completedTurn) throw new Error("Turn projector returned no completed Turn");
       const turn = projection.projector.snapshotTurn(result.completedTurn);
+      completedTurnSnapshot = turn;
       if (thread.ephemeralTurnIds.delete(event.turnId)) {
         if (thread.clientCommand?.turn.id === event.turnId) {
           // Settle an already visible command card without repeating the reply in it.
@@ -432,7 +434,7 @@ export class ExternalTurnProjection {
       await this.#host.writeJson(message);
     }
     if (event.type === "turn.completed") {
-      const turn = thread.turns.at(-1);
+      const turn = completedTurnSnapshot ?? thread.turns.at(-1);
       if (turn?.id === event.turnId) this.#host.onTurnCompleted?.(thread, turn);
       await this.#host.setThreadStatus(
         thread,

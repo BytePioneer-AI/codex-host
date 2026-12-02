@@ -121,9 +121,13 @@ export function GroupChatPage({
   const needsYouItems = deriveRoomNeedsYou(room, sessionList, sessionStatuses);
   const activity = deriveRoomActivity(room, sessionList, sessionStatuses);
 
-  const handleAddMembers = async (members: GroupCreateMemberInput[]): Promise<void> => {
-    for (const member of members) {
-      await groupStore.addMember({ roomId: room.roomId, member });
+  const handleAddMembers = async (
+    entries: ReadonlyArray<{ readonly key: string; readonly input: GroupCreateMemberInput }>,
+    onMemberAdded: (key: string) => void,
+  ): Promise<void> => {
+    for (const entry of entries) {
+      await groupStore.addMember({ roomId: room.roomId, member: entry.input });
+      onMemberAdded(entry.key);
     }
   };
 
@@ -216,6 +220,7 @@ export function GroupChatPage({
       )}
 
       <GroupComposer
+        key={room.roomId}
         room={room}
         replyTarget={replyTarget}
         onClearReply={() => setReplyTarget(null)}

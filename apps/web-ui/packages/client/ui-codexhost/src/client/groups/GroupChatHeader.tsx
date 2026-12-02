@@ -42,19 +42,6 @@ export interface GroupChatHeaderProps {
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
-function PauseIcon({ paused }: { paused: boolean }): ReactNode {
-  return paused ? (
-    <svg width={13} height={13} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-      <path d="M5 3.5L13 8L5 12.5V3.5Z" />
-    </svg>
-  ) : (
-    <svg width={13} height={13} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-      <rect x="4" y="3.5" width="2.8" height="9" rx="0.9" />
-      <rect x="9.2" y="3.5" width="2.8" height="9" rx="0.9" />
-    </svg>
-  );
-}
-
 export function GroupChatHeader({
   room,
   sessionList,
@@ -195,7 +182,19 @@ export function GroupChatHeader({
               {workspaceName}
             </span>
             {room.relayPaused && (
-              <span className={css.pausedBadge}>{t("header.relayPausedBadge")}</span>
+              <Tooltip label={t("header.resumeRelay")} side="bottom">
+                <button
+                  type="button"
+                  className={css.pausedBadge}
+                  onClick={() => {
+                    void groupStore
+                      .updateRoom({ roomId: room.roomId, relayPaused: false })
+                      .catch(() => undefined);
+                  }}
+                >
+                  {t("header.relayPausedBadge")}
+                </button>
+              </Tooltip>
             )}
           </div>
         </div>
@@ -210,28 +209,6 @@ export function GroupChatHeader({
             >
               <IconPlusOutlineRegular size={13} />
               <span className={css.actionBtnLabel}>{t("header.addMember")}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip
-            label={room.relayPaused ? t("header.resumeRelay") : t("header.pauseRelay")}
-            side="bottom"
-          >
-            <button
-              type="button"
-              className={clsx(css.headerActionBtn, room.relayPaused && css.headerActionBtnActive)}
-              aria-label={room.relayPaused ? t("header.resumeRelay") : t("header.pauseRelay")}
-              aria-pressed={room.relayPaused}
-              onClick={() => {
-                void groupStore
-                  .updateRoom({ roomId: room.roomId, relayPaused: !room.relayPaused })
-                  .catch(() => undefined);
-              }}
-            >
-              <PauseIcon paused={room.relayPaused} />
-              <span className={css.actionBtnLabel}>
-                {room.relayPaused ? t("header.resumeRelay") : t("header.pauseRelay")}
-              </span>
             </button>
           </Tooltip>
 

@@ -508,6 +508,7 @@ export function createDesktopExtensionDetailModal(options: {
       if (fetchedScreenshotsKey !== catalogFetchKey) {
         fetchedScreenshotsKey = catalogFetchKey;
         fetchedLocalScreenshots = [];
+        renderScreenshotList(extensionId, [], displayName);
         const token = ++screenshotsLoadToken;
         void Promise.all(
           catalogShots.map((shot) =>

@@ -59,6 +59,87 @@
   word-break: break-word;
 }
 
+.bubbleCollapsible {
+  padding-bottom: 6px;
+}
+
+.bubbleContent {
+  min-width: 0;
+}
+
+.bubbleContentCollapsed {
+  max-height: 220px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
+}
+
+.bubbleToggleRow {
+  display: flex;
+  justify-content: center;
+  margin-top: 4px;
+}
+
+.bubbleToggleRowExpanded {
+  margin-top: 8px;
+  padding-top: 4px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.16));
+}
+
+.bubbleToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 10px;
+  border: 0;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-weight: 500;
+  line-height: calc(18px + var(--dsh-content-font-delta-secondary, 0px));
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+@media (hover: hover) {
+  .bubbleToggle:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.bubbleToggle:active {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.bubbleToggle:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.bubbleToggleIcon {
+  flex: none;
+  width: calc(13px + var(--dsh-content-font-delta-secondary, 0px));
+  height: calc(13px + var(--dsh-content-font-delta-secondary, 0px));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bubbleToggle {
+    transition: none;
+  }
+}
+
 :global(body[data-codexhost-wallpaper]) .bubble {
   background: color-mix(in srgb, var(--dsw-specific-bubble) 84%, transparent);
   -webkit-backdrop-filter: blur(12px);

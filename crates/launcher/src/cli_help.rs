@@ -65,7 +65,10 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
              [--onboarding-completed true|false]",
             None,
         ),
-        "desktop-screenshot" => ("codexhost desktop-screenshot", None),
+        "desktop-screenshot" => (
+            "codexhost desktop-screenshot [--list-displays | --display <id>]",
+            Some(&["--list-displays"]),
+        ),
         "open-file" => ("codexhost open-file <file>", None),
         "reveal-file" => ("codexhost reveal-file <absolute-path>", None),
         "open-loopback-url" => (
@@ -120,6 +123,7 @@ mod tests {
             ["web", "--host", "--help"],
             ["inspect", "--custom-install", "-h"],
             ["launch", "--pi", "--help"],
+            ["desktop-screenshot", "--display", "--help"],
             ["host", "info", "--help"],
         ] {
             assert!(subcommand_usage(&arguments.map(String::from)).is_none());

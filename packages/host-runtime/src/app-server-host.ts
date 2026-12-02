@@ -56,6 +56,8 @@ import {
   isHostExtensionManagementMethod,
   consoleOpenParamsSchema,
   consoleOpenResultSchema,
+  desktopShellOpenParamsSchema,
+  desktopShellOpenResultSchema,
   webOpenParamsSchema,
   webOpenResultSchema,
 } from "@codexhost/shared-contracts";
@@ -312,6 +314,7 @@ import {
   type HostProductTelemetry,
 } from "./product-telemetry.js";
 import type { HostConsoleOpener } from "./console-opener.js";
+import type { HostDesktopShellOpener } from "./desktop-shell-opener.js";
 import type { HostWebOpener } from "./web-opener.js";
 
 const CONSOLE_REQUEST_TIMEOUT_MS = 120_000;
@@ -507,6 +510,7 @@ export interface AppServerHostOptions {
   /** Present only on the local Host started by the Launcher. */
   consoleOpener?: HostConsoleOpener;
   webOpener?: HostWebOpener;
+  desktopShellOpener?: HostDesktopShellOpener;
   onDelegationApi?: (api: DelegationControlRegistration) => (() => void) | undefined;
   /** Shared by all Hosts of one runtime; defaults to the bundled snapshot only. */
   modelPrices?: ModelPriceCatalog;
@@ -1123,6 +1127,7 @@ export class AppServerHost {
   #pendingExternalCommandRequests = new Set<string>();
   /** External Threads with a pending or successful `thread/started` write. */
   readonly #announcedExternalThreadIds = new Set<string>();
+  readonly #announcedOfficialThreadIds = new Set<string>();
   readonly #activeConfigurationSelects = new Map<string, number>();
   readonly #externalQueue = new ExternalThreadQueue();
   readonly #queuedTurnStarts = new Map<
@@ -1309,6 +1314,7 @@ export class AppServerHost {
         this.#pendingOfficialTurnStarts.clear();
         this.#pendingOfficialDeletes.clear();
         this.#activeOfficialTurns.clear();
+        this.#announcedOfficialThreadIds.clear();
         this.#treeWatch?.resetOfficial();
         this.#client.resetNativeSession();
         for (const listener of this.#nativeSettingsNotifications) listener(null);
@@ -1352,6 +1358,7 @@ export class AppServerHost {
     this.#repository = new ExternalThreadRepository(
       options.mappingStore ??
         createProductionExternalThreadStore(this.#options.environment ?? process.env),
+      (error) => this.#diagnose(error),
     );
     this.#threadPins = new ThreadPins(
       this.#repository,
@@ -1566,8 +1573,8 @@ export class AppServerHost {
       outputFailed: (thread) => this.#externalRuntime.idleRelease.outputFailed(thread),
       submitPrewarm: (thread) => this.#externalRuntime.submitPrewarm(thread),
       notifyExternalThreadStarted: (thread) => this.#notifyExternalThreadStarted(thread),
-      persistTerminalIdentity: (thread, event) =>
-        this.#externalRuntime.persistTerminalIdentity(thread, event),
+      persistTerminalIdentity: (thread, event, timing) =>
+        this.#externalRuntime.persistTerminalIdentity(thread, event, timing),
       retainFailedTurn: (...args) => this.#externalRuntime.retainFailedTurn(...args),
       captureCompletedPreview: (thread, turn) =>
         this.#externalRuntime.captureCompletedPreview(thread, turn),
@@ -1641,6 +1648,7 @@ export class AppServerHost {
       handleUpdateRequest: (request) => this.#handleUpdateRequest(request),
       handleConsoleOpen: (request) => this.#handleConsoleOpen(request),
       handleWebOpen: (request) => this.#handleWebOpen(request),
+      handleDesktopShellOpen: (request) => this.#handleDesktopShellOpen(request),
       handleCodexAccountRequest: (request) => this.#handleCodexAccountRequest(request),
       inspectHarness: (request) => this.#inspectHarness(request),
       openHarnessWebUi: (request) => this.#openHarnessWebUi(request),
@@ -1913,6 +1921,7 @@ export class AppServerHost {
         this.clientEvents.sectionsChanged();
         return;
       }
+      if (!this.#shouldForwardSharedOfficialAnnouncement(message)) return;
       void this.#writer.json(message).catch((error: unknown) => this.#diagnose(error));
     });
     this.#scheduleSectionReconciliation();
@@ -2054,6 +2063,7 @@ export class AppServerHost {
    * read about it. Its delegated children then stand at the top of the tree.
    */
   async #forgetDeletedThread(threadId: string): Promise<void> {
+    this.#announcedOfficialThreadIds.delete(threadId);
     for (const delegation of await this.#repository.listDelegations()) {
       if (delegation.childHostThreadId === threadId || delegation.parentHostThreadId === threadId)
         await this.#repository.removeDelegation(delegation.delegationId);
@@ -3078,7 +3088,7 @@ export class AppServerHost {
         typeof parsed.method === "string" &&
         !("id" in parsed) &&
         !this.#observedSessionUsage.shouldForwardNotification(parsed);
-      if (!privateTelemetry) {
+      if (!privateTelemetry && this.#shouldForwardSharedOfficialAnnouncement(parsed)) {
         if (forwarded === parsed) await this.#writer.frame(input.frame);
         else await this.#writer.json(forwarded);
       }
@@ -3091,6 +3101,25 @@ export class AppServerHost {
     }
     this.#nativeAccountObserver?.observe(parsed);
     await this.#observeDeletedProject(parsed);
+  }
+
+  #shouldForwardSharedOfficialAnnouncement(message: JsonValue): boolean {
+    // A Desktop viewer can hear the same start from official Codex and the Shared Thread bridge.
+    // An external-only relay must forward the bridge event even if it observes the native event.
+    if (this.#options.externalOnly || !this.#options.sharedThreads) return true;
+    if (!isRecord(message) || !isRecord(message.params)) return true;
+    const { method, params } = message;
+    if (method === "thread/closed" || method === "thread/deleted") {
+      if (typeof params.threadId === "string")
+        this.#announcedOfficialThreadIds.delete(params.threadId);
+    } else if (method === "thread/started" && isRecord(params.thread)) {
+      const { id, modelProvider } = params.thread;
+      if (typeof id === "string" && modelProvider !== "codexhost") {
+        if (this.#announcedOfficialThreadIds.has(id)) return false;
+        this.#announcedOfficialThreadIds.add(id);
+      }
+    }
+    return true;
   }
 
   async #observeDeletedProject(value: JsonValue): Promise<void> {
@@ -3639,6 +3668,7 @@ export class AppServerHost {
     const delegationId = hostThreadIdSchema.parse(randomUUID());
     this.#pendingOfficialDelegationThreads.add(threadId);
     let delegationPersisted = false;
+    let renamed = false;
     let turnId: string;
     try {
       // Persist the delegation lineage before turn/start so hop enforcement closes the first-turn window.
@@ -3654,8 +3684,12 @@ export class AppServerHost {
       });
       delegationPersisted = true;
       // The title is presentation only: a failure keeps the default title and still delivers the task.
-      await this.#requestOfficial("thread/name/set", { threadId, name: input.title }).catch(
-        () => undefined,
+      renamed = await this.#requestOfficial("thread/name/set", {
+        threadId,
+        name: input.title,
+      }).then(
+        (reply) => !isRecord(reply.error),
+        () => false,
       );
       const turn = await this.#requestOfficial("turn/start", {
         threadId,
@@ -3685,6 +3719,23 @@ export class AppServerHost {
       const pendingTerminal = this.#pendingOfficialTerminalStatuses.get(threadId);
       await this.#repository.setDelegationStatus(delegationId, pendingTerminal ?? "running");
       this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
+      this.clientEvents.changed(threadId, "thread/start");
+      if (this.#options.externalOnly && thread) {
+        const announcedThread: JsonObject = {
+          ...thread,
+          ...(renamed && input.title ? { name: input.title } : {}),
+          turns: [],
+        };
+        // Announce the official child Thread across SharedThreadOwner -> SharedThreadBridge
+        // so already-connected Desktop / SSH Remote clients add it without restarting.
+        await this.#writer
+          .json({
+            method: "thread/started",
+            emittedAtMs: Date.now(),
+            params: { thread: announcedThread },
+          })
+          .catch((error: unknown) => this.#diagnose(error));
+      }
       return {
         delegationId,
         threadId,
@@ -5179,6 +5230,26 @@ export class AppServerHost {
     }
   }
 
+  async #handleDesktopShellOpen(request: JsonRpcRequest): Promise<void> {
+    if (!desktopShellOpenParamsSchema.safeParse(request.params ?? {}).success) {
+      await this.#writer.json(rpcError(request, -32602, "Desktop shell params must be empty"));
+      return;
+    }
+    const opener = this.#options.desktopShellOpener;
+    if (!opener) {
+      await this.#writer.json(
+        rpcError(request, -32090, "The CodexHost window can be opened on the local Host only"),
+      );
+      return;
+    }
+    try {
+      const result = desktopShellOpenResultSchema.parse(await opener.open());
+      await this.#writer.json(rpcEnvelope(request, { result }));
+    } catch (error) {
+      await this.#writer.json(rpcError(request, -32092, errorMessage(error).slice(0, 500)));
+    }
+  }
+
   async #handleUpdateRequest(request: JsonRpcRequest): Promise<void> {
     const params = updateEmptyParamsSchema.safeParse(
       request.params === undefined ? {} : request.params,
@@ -6053,12 +6124,14 @@ export class AppServerHost {
     const turnId = requestedTurnId ?? hostTurnIdSchema.parse(randomUUID());
     const manualCompaction = descriptor.invocation === "/compact";
     const argumentText = typeof arguments_?.text === "string" ? arguments_.text.trim() : "";
+    const startedAtMs = Date.now();
     const projection: ProjectedTurn = {
+      startedAtMs,
       projector: new CodexTurnProjector({
         threadId: thread.id,
         turnId,
         cwd: thread.cwd,
-        startedAtMs: Date.now(),
+        startedAtMs,
         // An agy prompt-backed command can settle as a persisted conversation Turn.
         ...(thread.harnessId === "antigravity" && !manualCompaction
           ? {
@@ -7559,12 +7632,14 @@ export class AppServerHost {
     }
     this.#options.productTelemetry?.recordHarness(thread.harnessId);
     const turnId = hostTurnIdSchema.parse(requestedTurnId);
+    const startedAtMs = Date.now();
     const projection: ProjectedTurn = {
+      startedAtMs,
       projector: new CodexTurnProjector({
         threadId: thread.id,
         turnId,
         cwd: thread.cwd,
-        startedAtMs: Date.now(),
+        startedAtMs,
         initialInput: [{ type: "text", text }],
       }),
     };
@@ -8421,6 +8496,7 @@ export class AppServerHost {
     const turnId = hostTurnIdSchema.parse(randomUUID());
     const startedAtMs = Date.now();
     const projection: ProjectedTurn = {
+      startedAtMs,
       projector: new CodexTurnProjector({
         threadId: thread.id,
         turnId,

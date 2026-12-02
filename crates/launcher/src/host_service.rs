@@ -134,6 +134,7 @@ pub(super) fn clean(command: &mut Command) {
         if upper == "CODEXHOST_WEB_SERVICE"
             || upper == "CODEXHOST_TRACE_SESSION_LIST"
             || upper == "CODEXHOST_EXTERNAL_CLIENT_PORT"
+            || upper == "CODEXHOST_CLAUDE_CODE_ENTRYPOINT"
         {
             continue;
         }

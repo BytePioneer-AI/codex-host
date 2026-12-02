@@ -5,7 +5,7 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
 ## Core Model
 
 - **Peer-to-peer rooms (no group owner or supervisor Lead)**: Every member in a room is equal; the human remains the sole decision maker. Group Chat complements parent-child `delegate` tasks rather than replacing them.
-- **Independent native Threads**: A room member is a lightweight binding (`roomId ↔ threadId`) with a unique lowercase `@handle`, display name, optional `note` (seeded from a Role's `description` when created from a Role, omitted for plain Harnesses unless edited), optional `roleSnapshot`, status (`active` | `muted` | `removed`), and delivery cursors (`joinedAtSeq`, `lastDeliveredSeq`, `lastRosterVersion`).
+- **Independent native Threads**: A room member is a lightweight binding (`roomId ↔ threadId`) with a unique `displayName` (auto-disambiguated when duplicate names are added), an internal auto-generated `handle` for CLI/wire compatibility, optional `note` (seeded from a Role's `description` when created from a Role, omitted for plain Harnesses unless edited), optional `roleSnapshot`, status (`active` | `muted` | `removed`), and delivery cursors (`joinedAtSeq`, `lastDeliveredSeq`, `lastRosterVersion`).
 - **Non-destructive membership**: Removing a member sets its status to `removed` and cancels pending room deliveries without deleting or archiving its native Thread. Deleting a room removes only the room metadata and public message log.
 - **Per-member workspace isolation**: Newly created members default to sharing the room's `defaultCwd`, with an optional per-member `worktree: true` flag that provisions an isolated git worktree through the existing delegation worktree flow.
 
@@ -20,13 +20,13 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
 
 ## Routing and Hard Host Guardrails
 
-- **Mention parsing (`group-mention-parser.ts`)**: Strips CommonMark fenced code blocks (including quote-nested fences) and inline code spans before matching `@<handle>` and `@all` / `@所有人`, preventing accidental wakeups from package scopes or decorators.
+- **Mention parsing (`group-mention-parser.ts`)**: Strips CommonMark fenced code blocks (including quote-nested fences) and inline code spans before matching `@<displayName>` (longest-first, including CJK prose without leading spaces and spaced names), internal `@<handle>` fallback, and `@all` / `@所有人`, preventing accidental wakeups from emails, package scopes, or decorators.
 - **Configurable unmentioned policy (`unmentionedPolicy`)**:
   - `none` (default): Records the human message as shared room context without waking any member (0 tokens).
   - `last_speaker`: Wakes the most recent active non-muted speaker (records only if none exists).
   - `all`: Wakes all active non-muted members in parallel (human messages only).
 - **Hard loop & safety bounds**:
-  - Agent-to-agent `@handle` relay is controlled by room-level `allowAgentMentions` (default `true`) and halts at `maxAgentHops` (default `5`, max `20`), posting a system notice waiting for human input.
+  - Agent-to-agent `@name` relay is controlled by room-level `allowAgentMentions` (default `true`) and halts at `maxAgentHops` (default `5`, max `20`), posting a system notice waiting for human input.
   - Self-mentions are ignored; `@all` / `@所有人` is honored only for human messages and skips muted members.
   - Any new human message increments `humanEpoch` and cancels queued relays from superseded epochs; `relayPaused` stops automatic relays immediately.
   - Member permission approvals and questions surface back to the human without cross-member bypass.
@@ -45,5 +45,5 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
 
 - **Sidebar integration**: A dedicated collapsible **Group Chats** (`群聊`) section sits between **Pinned** (`置顶`) and **Workspaces** (`工作区`) with a `+` New Group button. Pinned groups also appear in **Pinned**, and active groups appear in **Recent** sorted by `updatedAt` with stacked circular otter/harness avatars (`GroupAvatarStack`). Member native Threads remain untouched in their original sidebar sections and workspace folders.
 - **Direct jump navigation**: Clicking a member status pill in the Group Chat header or **View execution ↗** on a message jumps directly to that member's native Thread and displays a `← Back to Group` return pill in the conversation header.
-- **Composer controls**: Includes a touch-friendly member-avatar quick-pick bar (`@handle` chips + `@all`), inline `unmentionedPolicy` selector, `@` autocomplete, one-click message reply, and a top `Needs You` banner aggregating blocked member approvals/questions.
+- **Composer controls**: Aligns with the restrained native Thread composer visual tokens and includes a name-first member-avatar quick-pick bar (`@name` chips + `@all`, hiding internal handles/IDs), inline `unmentionedPolicy` selector, `@` autocomplete, one-click message reply, and a top `Needs You` banner aggregating blocked member approvals/questions.
 - **Scope**: Codex Desktop native shell UI entry, saved team templates, shared task boards, and multi-worktree auto-merge are not included in v1.

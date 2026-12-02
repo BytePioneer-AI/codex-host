@@ -2076,7 +2076,11 @@ export function installRendererBindingProbe(
         }
         contextWindow = modelInspection.configuration?.contextWindow;
         const tokens = controller.contextWindowForAgent(mounted.composer, agent);
-        if (contextWindow && contextWindow.options.some((option) => option.value === tokens)) {
+        if (
+          sameHarnessModelRef(previousModel, selected) &&
+          contextWindow &&
+          contextWindow.options.some((option) => option.value === tokens)
+        ) {
           contextWindow = { ...contextWindow, currentValue: tokens! };
         }
       }

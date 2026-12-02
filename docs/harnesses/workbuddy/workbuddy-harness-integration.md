@@ -78,15 +78,15 @@ WorkBuddy Profile 声明该目录编码；历史读取、跨目录 Fork 的临�
 
 ACP 模型选项的倍率描述显示为 `0.03x` 等后缀，明确为零时显示 `Free`，缺失倍率时不推断免费。同名但 ID 不同的 ACP 模型分别保留。思考强度来自 `models.availableModels` 的 `_meta.effortOptions`，按模型提供选择，并保留 ACP 的 `enabled` 默认选项；没有每模型元数据时沿用原生 `thought_level` 选项。选择通过原生 `set_config_option` 完成并等待确认。仅返回 `configOptions` 的配置响应和通知沿用已有模型元数据，创建、恢复及派生会话读取各自的 ACP 模型清单。
 
-Desktop 与本机 Web 的上下文窗口选项按当前模型加载，不遍历模型目录。新建聊天只在一次性 ACP Session 中切换到选中的模型，按 cwd 和模型缓存其配置；已有会话直接使用模型切换响应及 `config_option_update` 中的 `context_window`。选项名称、可选预算与默认预算均取自 ACP，缺少该配置项时隐藏入口，不以 `maxInputTokens` 或本地产品文件推断档位。草稿选择随模型路由传入新建会话；已有会话通过原生配置请求切换，等待 `currentValue` 确认后更新显示，并保存预算供会话恢复。思考强度切换保留当前预算；更换模型重新读取该模型的预算和档位。Usage 继续以原生 `usage_update.size` 为准。
+Desktop 与本机 Web 的上下文窗口选项按当前模型加载，不遍历模型目录。新建聊天只在一次性 ACP Session 中切换到选中的模型，按 cwd 和模型缓存其配置；已有会话直接使用模型切换响应及 `config_option_update` 中的 `context_window`。选项名称、可选预算与默认预算均取自 ACP，缺少该配置项时隐藏入口，不以 `maxInputTokens` 或本地产品文件推断档位。草稿选择随模型路由传入新建会话；已有会话通过原生配置请求切换，等待 `currentValue` 确认后更新显示，并保存预算供会话恢复。思考强度和权限切换后保存原生确认的预算，原生撤回窗口时清除已保存值；更换模型重新读取该模型的预算和档位。Usage 继续以原生 `usage_update.size` 为准。
 
-上下文配置是可选能力：ACP 返回空选项、非法预算或不在选项内的当前值时，保留模型和思考目录并隐藏窗口入口。恢复会话时，已保存但不再可选的预算采用原生当前配置；显式更换模型时不继承旧模型的保存预算。显式创建或运行中选择的非法预算仍会拒绝。模型定向检查的临时失败可重试；普通目录检查保持失败缓存，直到显式刷新。原生 `enabled` 默认项通过标准 `defaultThinkingOptionId` 投影，通用菜单无需按 WorkBuddy 身份判断。
+上下文配置是可选能力：ACP 返回空选项、非法预算或不在选项内的当前值时，保留模型和思考目录并隐藏窗口入口；未声明窗口选择能力时，已有窗口信息仅供显示。创建和恢复会话均只应用仍可选的预算，已撤回的预算采用原生当前配置。预算只在同一模型间继承，目录回退、Fork 和修订不将其他模型的预算作为默认值。运行中选择非法预算仍会拒绝；窗口请求失败时重新确认并恢复原生配置，恢复失败则标记会话故障。模型定向检查的临时失败可重试；普通目录检查保持失败缓存，直到显式刷新。原生 `enabled` 默认项通过标准 `defaultThinkingOptionId` 投影，通用菜单无需按 WorkBuddy 身份判断。
 
 WorkBuddy App 会把账号、版本和服务可用性共同解析出的产品快照交给其 Hosted CLI。小快照使用 `ACC_PRODUCT_CONFIG_V3`，较大的快照原子写入 WorkBuddy 配置根下的 `cache/acc-product-config-v3.json`，再通过 `ACC_PRODUCT_CONFIG_PATH` 传给子进程。若没有这份上下文，内置 CLI 会回退到随安装包发布的 `product.json`；WorkBuddy AI 5.5.2 内置的默认 `cli` Agent 在该回退配置中只暴露 Fast、Balanced、Primary 和 Deep。
 
 对于自动发现或显式 Desktop 入口配对的内置 CLI，插件会沿用现有的 WorkBuddy 产品快照文件。调用方没有显式设置路径或任一内联产品配置环境变量时，插件检查 WorkBuddy 根目录及其 `cache` 均为非符号链接目录、快照为非符号链接且非空的普通文件，再传递 `ACC_PRODUCT_CONFIG_PATH`。POSIX 平台还校验当前用户所有权、目录不可由其他用户写入、文件不可由组或其他用户读取；Windows 文件隔离依赖原生目录 ACL，插件不以 POSIX mode/uid 判断 ACL。快照缺失或校验失败时保留内置 CLI 的回退配置；显式指定独立 CLI 时不自动推断 WorkBuddy 私有缓存，但会保留调用方显式提供的产品配置环境。
 
-macOS 保持 ACP 原生目录和选择行为，不从产品文件追加 Model。Windows 独立启动的 CLI 可能因无法继承 WorkBuddy App 进程内快照而得到不完整的 ACP 目录，因此插件在 Windows 上读取传给当前 CLI 的产品配置作为补偿：以 resolved snapshot 中 `agents[name="cli"].models` 为目录，只关联顶层 `models` 中对应项的 `id`、`name` 和非空 `credits`，不会把供内部 Agent 使用的全部顶层 Model 当作 CLI 目录。结果按原生 ID 与规范化显示名称去重并追加到 ACP Session 的 `configOptions`；ACP 已列出的模型保持在前。`credits` 只作为快照中的不透明倍率标签展示，空值不推断为免费。插件不会读取或投影认证、Endpoint、功能配置等其他快照内容。
+macOS 保持 ACP 原生目录和选择行为，不从产品文件追加 Model。Windows 独立启动的 CLI 可能因无法继承 WorkBuddy App 进程内快照而得到不完整的 ACP 目录，因此插件在 Windows 上读取传给当前 CLI 的产品配置作为补偿：以 resolved snapshot 中 `agents[name="cli"].models` 为目录，只关联顶层 `models` 中对应项的 `id`、`name` 和非空 `credits`，不会把供内部 Agent 使用的全部顶层 Model 当作 CLI 目录。结果仅按原生 ID 去重并追加到 ACP Session 的 `configOptions`，显示名称相同但 ID 不同的模型分别保留；ACP 已列出的模型保持在前。`credits` 只作为快照中的不透明倍率标签展示，空值不推断为免费。插件不会读取或投影认证、Endpoint、功能配置等其他快照内容。
 
 WorkBuddy Windows ACP 配置接口允许把上述 CLI 目录中的 Model ID 设为 `currentValue`，即使该 ID 没有重复出现在 ACP option rows 中；因此只有 Windows WorkBuddy Profile 允许这条补偿选择路径。选择仍使用同一个原生 Model ID 并等待 ACP `currentValue` 确认；真正的模型请求、账号授权、服务可用性和计费由后续原生 Turn 决定，Host 不重写路由或模拟响应。`ACC_PRODUCT_CONFIG_PATH` 是 WorkBuddy 第一方 App 到 Hosted CLI 的实际兼容机制，但不是 ACP 标准或已公开承诺稳定的 WorkBuddy API，因此升级 WorkBuddy 后需要通过原生边界测试复核。小于 WorkBuddy 内联阈值的快照只存在于 App 进程环境且旧缓存会被删除，独立启动的 CodexHost 无法自动取得，这种情况下使用内置 `product.json` 作为回退，只能得到安装包内置 CLI 目录，不能复现 App 当前的完整动态目录。
 

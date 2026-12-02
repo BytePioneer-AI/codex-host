@@ -81,6 +81,80 @@ class NativeForkDefaultsAdapter extends FakeHarnessAdapter {
 }
 
 describe("External Fork Model persistence", () => {
+  it.each([false, true])(
+    "inherits an empty Fork budget only from the selected Model (same=%s)",
+    async (sameModel) => {
+      const inputs: OpenSessionInput[] = [];
+      class Adapter extends FakeHarnessAdapter {
+        override async open(input: OpenSessionInput) {
+          inputs.push(input);
+          return super.open(input);
+        }
+      }
+      const adapter = new Adapter(harnessIdSchema.parse("pi"), catalog);
+      const directory = mkdtempSync(path.join(os.tmpdir(), "codexhost-empty-fork-"));
+      const store = new MappingStore({
+        directory,
+        beforeReplace(record) {
+          if (
+            !record.forkSource &&
+            decodeExternalTransportSelection("pi", record.transportModelId)?.contextWindowTokens ===
+              undefined
+          ) {
+            throw new Error("Native selection persistence failed");
+          }
+        },
+      });
+      const fixture = createFixture({
+        mappingStore: store,
+        mappingStoreDirectory: directory,
+        externalAdapters: new Map([["pi", adapter]]),
+      });
+      try {
+        const sourceId = await startExternalThread(
+          fixture,
+          encodeExternalTransportSelection("pi", {
+            model: normal,
+            contextWindowTokens: 600000,
+          }),
+        );
+        const session = adapter.sessions[0]!;
+        session.setStateForSnapshot({
+          ...session.state,
+          effectiveModel: sameModel ? normal : fast,
+        });
+        await session.execute({
+          type: "thinking.select",
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+        });
+        await expect
+          .poll(
+            async () =>
+              (
+                await fixture.host.handleClientRequest("codexhost/thread/inspect", {
+                  threadId: sourceId,
+                })
+              ).result,
+          )
+          .toMatchObject({ effectiveModel: sameModel ? normal : fast });
+        writeRequest(fixture.desktopInput, {
+          id: 3,
+          method: "thread/fork",
+          params: { threadId: sourceId, ephemeral: true },
+        });
+        const response = await fixture.collector.waitFor((message) => requestId(message, 3));
+        expect(response.error).toBeUndefined();
+        expect(inputs.at(-1)).toMatchObject({ kind: "create", model: sameModel ? normal : fast });
+        const input = inputs.at(-1);
+        expect(input?.kind === "create" ? input.contextWindowTokens : undefined).toBe(
+          sameModel ? 600000 : undefined,
+        );
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
+
   it("persists the derived normal Model and does not re-enable Fast after reopening", async () => {
     const adapter = new NativeForkDefaultsAdapter();
     const fixture = createFixture({ externalAdapters: new Map([["pi", adapter]]) });

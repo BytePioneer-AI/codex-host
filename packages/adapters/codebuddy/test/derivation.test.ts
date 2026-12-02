@@ -362,6 +362,22 @@ describe("native CodeBuddy derivation", () => {
     { saved: 600000, live: 1000000, explicit: undefined, expected: 1000000 },
     { saved: 600000, live: 1000000, explicit: 300000, expected: 300000 },
     { saved: undefined, live: undefined, explicit: undefined, expected: 300000 },
+    {
+      saved: undefined,
+      savedModel: "other",
+      live: undefined,
+      explicit: undefined,
+      expected: undefined,
+    },
+    { saved: 600000, savedModel: "other", live: 1000000, explicit: undefined, expected: 1000000 },
+    {
+      saved: 600000,
+      savedModel: "other",
+      liveModel: "native/model",
+      live: undefined,
+      explicit: undefined,
+      expected: undefined,
+    },
     { saved: 600000, live: undefined, explicit: undefined, target: "other", expected: undefined },
     {
       saved: undefined,
@@ -374,7 +390,7 @@ describe("native CodeBuddy derivation", () => {
     { saved: 600000, live: 1000000, explicit: 300000, target: "other", expected: 300000 },
   ])(
     "derives context budget $expected with saved=$saved live=$live explicit=$explicit target=$target",
-    async ({ saved, live, explicit, target, expected }) => {
+    async ({ saved, savedModel, liveModel, live, explicit, target, expected }) => {
       const fixture = await setup({ contextWindowTokens: 300000 });
       const result = await fixture.run({
         input: {
@@ -383,7 +399,9 @@ describe("native CodeBuddy derivation", () => {
           sourceRef: {
             ...ref,
             harnessId: "workbuddy",
-            locator: { configuration: { contextWindowTokens: saved } },
+            locator: {
+              configuration: { model: savedModel ?? "native/model", contextWindowTokens: saved },
+            },
           },
           ...(explicit === undefined ? {} : { contextWindowTokens: explicit }),
           ...(target ? { model: modelRef(target) } : {}),
@@ -393,12 +411,14 @@ describe("native CodeBuddy derivation", () => {
           harnessId: "workbuddy",
           contextWindowSelection: true,
         },
-        ...(live === undefined
+        ...(live === undefined && liveModel === undefined
           ? {}
           : {
               state: {
-                effectiveModel: modelRef("native/model"),
-                contextWindow: { currentValue: live, options: [] },
+                effectiveModel: modelRef(liveModel ?? "native/model"),
+                ...(live === undefined
+                  ? {}
+                  : { contextWindow: { currentValue: live, options: [] } }),
               },
             }),
       });

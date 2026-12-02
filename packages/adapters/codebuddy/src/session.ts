@@ -338,10 +338,7 @@ export class CodeBuddySession implements HarnessSession {
       const availableContext = this.#state.contextWindow?.options.some(
         (option) => option.value === contextWindowTokens,
       );
-      if (
-        typeof contextWindowTokens === "number" &&
-        (this.input.kind === "create" || availableContext)
-      ) {
+      if (typeof contextWindowTokens === "number" && availableContext) {
         await this.#configure("context_window", String(contextWindowTokens));
       }
       this.#assertClient(generation);
@@ -879,22 +876,23 @@ export class CodeBuddySession implements HarnessSession {
           }
           await this.#configure("context_window", String(command.contextWindowTokens));
         } catch (error) {
-          if (changedModel) {
-            try {
-              const request = this.#configurationRequest();
-              // A failed reply may have applied the Model; explicitly restore it.
-              const reset = await selectConfiguration(
-                this.#config,
-                "model",
-                saved.effectiveModel!.id,
-                this.profile,
-                request,
-              );
-              const restored = await restoreConfiguration(reset, saved, this.profile, request);
-              this.#apply(restored);
-            } catch (restoreError) {
-              this.#onFault(restoreError);
+          try {
+            if (!saved.effectiveModel) {
+              throw new CodeBuddyError("invalidState", "Confirmed Model is unavailable");
             }
+            const request = this.#configurationRequest();
+            // A failed reply may have applied either selection; reconfirm the native state.
+            const reset = await selectConfiguration(
+              this.#config,
+              "model",
+              saved.effectiveModel.id,
+              this.profile,
+              request,
+            );
+            const restored = await restoreConfiguration(reset, saved, this.profile, request);
+            this.#apply(restored);
+          } catch (restoreError) {
+            this.#onFault(restoreError);
           }
           throw error;
         }

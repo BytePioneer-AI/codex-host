@@ -851,8 +851,12 @@ export async function deriveCodeBuddySession(
       (input.kind === "rollbackLastTurn" ? input.contextWindowTokens : undefined) ??
       (sameModel
         ? (options.state?.contextWindow?.currentValue ??
-          (typeof saved.contextWindowTokens === "number" ? saved.contextWindowTokens : undefined) ??
-          state.contextWindow?.currentValue)
+          (saved.model === model?.id && typeof saved.contextWindowTokens === "number"
+            ? saved.contextWindowTokens
+            : undefined) ??
+          (nativeState.effectiveModel?.id === model?.id
+            ? state.contextWindow?.currentValue
+            : undefined))
         : undefined);
     const resume: ResumeSessionInput = {
       kind: "resume",

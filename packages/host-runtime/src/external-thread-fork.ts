@@ -323,7 +323,9 @@ async function forkWithoutHistory(input: {
     state.effectivePermissionModeId ??
     source.requestedPermissionModeId ??
     persisted?.permissionModeId;
-  const contextWindowTokens = state.contextWindow?.currentValue ?? persisted?.contextWindowTokens;
+  const contextWindowTokens =
+    state.contextWindow?.currentValue ??
+    (sameHarnessModelRef(model, persisted?.model) ? persisted?.contextWindowTokens : undefined);
   let opened: Awaited<ReturnType<HarnessAdapter["open"]>>;
   try {
     opened = await adapter.open({

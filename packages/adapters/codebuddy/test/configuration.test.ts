@@ -33,6 +33,9 @@ it.each([
   "model-threw",
   "model-unconfirmed",
   "model-rollback-failed",
+  "same-model-threw",
+  "same-model-unconfirmed",
+  "same-model-rollback-failed",
 ])(
   "selects a Model and context together and restores a rejected selection (%s)",
   async (scenario) => {
@@ -64,6 +67,12 @@ it.each([
                 return { configOptions: [] };
               }
             }
+          } else if (id === "context_window" && scenario.startsWith("same-model-")) {
+            context = value;
+            if (scenario === "same-model-unconfirmed") {
+              return { configOptions: [] };
+            }
+            throw new Error("Native window response was lost");
           } else if (id === "context_window" && scenario === "accepted") {
             context = value;
           }
@@ -79,7 +88,7 @@ it.each([
       await session.initialize();
       const selected = await session.execute({
         type: "model.select",
-        model: modelRef("other"),
+        model: modelRef(scenario.startsWith("same-model-") ? "native/model" : "other"),
         contextWindowTokens: scenario === "unavailable" ? 1000000 : 600000,
       });
       expect(selected.ok).toBe(scenario === "accepted");
@@ -170,9 +179,15 @@ it.each([false, true])(
   },
 );
 
-it.each(["removed-window", "removed-option", "different-model"])(
-  "resumes a derived session using native context when the saved budget is stale (%s)",
-  async (scenario) => {
+it.each([
+  { kind: "resume", scenario: "removed-window" },
+  { kind: "resume", scenario: "removed-option" },
+  { kind: "resume", scenario: "different-model" },
+  { kind: "create", scenario: "removed-window" },
+  { kind: "create", scenario: "removed-option" },
+] as const)(
+  "opens a $kind session using native context when the saved budget is stale ($scenario)",
+  async ({ kind, scenario }) => {
     const native = fixture();
     const selections: Array<{ id: string; value: string }> = [];
     let options: unknown[] = [
@@ -198,12 +213,14 @@ it.each(["removed-window", "removed-option", "different-model"])(
       },
     });
     const session = new CodeBuddySession(
-      {
-        kind: "resume",
-        cwd: process.cwd(),
-        nativeRef,
-        ...(scenario === "different-model" ? { model: modelRef("other") } : {}),
-      },
+      kind === "create"
+        ? { kind, cwd: process.cwd(), contextWindowTokens: 600000 }
+        : {
+            kind: "resume",
+            cwd: process.cwd(),
+            nativeRef,
+            ...(scenario === "different-model" ? { model: modelRef("other") } : {}),
+          },
       {},
       (input) => {
         const client = native.clientFactory(input);

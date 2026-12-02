@@ -466,6 +466,7 @@ describe("Renderer binding Harness directory diagnostics", () => {
     "refreshing-draft",
     "replaced-draft",
     "pending-draft-preferences",
+    "removed-model-draft",
   ] as const;
   it.each(workBuddyComposerConfigurationPhases)(
     "preserves WorkBuddy context for a %s Composer",
@@ -508,6 +509,7 @@ describe("Renderer binding Harness directory diagnostics", () => {
       let finishRefresh: (() => void) | undefined;
       const preferences = Promise.withResolvers<unknown>();
       let modelSelected = false;
+      let modelRemoved = false;
       const host = {
         listHarnessPlugins: async () => ({
           plugins: [{ id: "workbuddy", name: "WorkBuddy", version: "1" }],
@@ -519,11 +521,23 @@ describe("Renderer binding Harness directory diagnostics", () => {
             }
             return {
               ...inspection,
+              ...(modelRemoved
+                ? {
+                    catalog: {
+                      ...inspection.catalog,
+                      models: [inspection.catalog.models[1]],
+                      defaultModel: other,
+                    },
+                  }
+                : {}),
               ...(params.model
                 ? {
                     configuration: {
-                      contextWindow:
-                        params.cwd === "/repo/workbuddy-b" ? changedContextWindow : contextWindow,
+                      contextWindow: modelRemoved
+                        ? { ...contextWindow, currentValue: 300000 }
+                        : params.cwd === "/repo/workbuddy-b"
+                          ? changedContextWindow
+                          : contextWindow,
                     },
                   }
                 : {}),
@@ -596,6 +610,20 @@ describe("Renderer binding Harness directory diagnostics", () => {
         }
       }
       await vi.waitFor(() => expect(latest()?.status).toBe("ready"));
+      if (phase === "removed-model-draft") {
+        expect(latest()?.contextWindow?.currentValue).toBe(600000);
+        modelRemoved = true;
+        window.dispatchEvent(
+          new CustomEvent("codexhost:draft-workspace", {
+            detail: { hostId: "local", cwd: "/repo/workbuddy-c", draftId: "draft-a" },
+          }),
+        );
+        await vi.waitFor(() =>
+          expect(latest()).toMatchObject({ status: "ready", selected: other }),
+        );
+        expect(latest()?.contextWindow?.currentValue).toBe(300000);
+        return;
+      }
       if (phase === "pending-draft-preferences") {
         assert(testState.selectContextWindow);
         testState.selectContextWindow(300000);

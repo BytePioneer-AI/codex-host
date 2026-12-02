@@ -1077,7 +1077,7 @@ export function renderRendererModelPicker(
   for (const button of control.menu.querySelectorAll<HTMLButtonElement>(
     "[data-context-window-tokens]",
   )) {
-    button.disabled = pickerDisabled;
+    button.disabled = pickerDisabled || view.contextWindowSelectionSupported !== true;
   }
   // The search input must not mirror the trigger's disabled state: disabling a
   // focused element blurs it, which would drop the cursor out of the box during

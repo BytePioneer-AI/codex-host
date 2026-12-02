@@ -93,7 +93,9 @@ describe("WorkBuddy product Model metadata", () => {
       defaultModel: modelRef("auto"),
       models: [
         { ref: modelRef("auto"), label: "Auto · Free" },
+        { ref: { id: "another-auto" }, label: " auto " },
         { ref: { id: "glm-5.2" }, label: "GLM-5.2 · 0.79x" },
+        { ref: { id: "glm-5.2-alias" }, label: "GLM-5.2" },
         { ref: { id: "hy3" }, label: "Hy3 · 0.00x" },
       ],
     });

@@ -201,6 +201,7 @@ describe("Renderer combined Model and Thinking picker presentation", () => {
         status: "ready",
         catalog: catalog([]),
         selected: model,
+        contextWindowSelectionSupported: true,
         contextWindow: {
           currentValue: 600000,
           options: [
@@ -221,6 +222,20 @@ describe("Renderer combined Model and Thinking picker presentation", () => {
         ["600K✓", "true"],
       ]);
       options[0]?.click();
+      expect(selections).toEqual([300000]);
+      for (const supported of [false, undefined]) {
+        renderRendererModelPicker(
+          control,
+          { ...view, contextWindowSelectionSupported: supported },
+          true,
+          "workbuddy",
+        );
+        const disabled = control.menu.querySelector<HTMLButtonElement>(
+          "[data-context-window-tokens]",
+        )!;
+        expect(disabled.disabled).toBe(true);
+        disabled.click();
+      }
       expect(selections).toEqual([300000]);
       renderRendererModelPicker(control, { ...view, status: "selecting" }, true, "workbuddy");
       expect(

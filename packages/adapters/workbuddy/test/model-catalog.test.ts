@@ -212,8 +212,8 @@ it("loads only the selected model context and preserves rates and efforts throug
       model: modelRef("deepseek-v4.1-flash-sg"),
       contextWindowTokens: 1000000,
     }),
-  ).toMatchObject({ ok: false });
-  expect(selections.at(-1)).toEqual({ id: "context_window", value: "600000" });
+  ).toMatchObject({ ok: true });
+  expect(selections.at(-1)).toEqual({ id: "context_window", value: "1000000" });
   expect(
     await opened.value.execute({ type: "model.select", model: modelRef("deepseek-v4.1-flash-sg") }),
   ).toMatchObject({ ok: true });

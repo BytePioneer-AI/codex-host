@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { composeAnnotatedMessage } from "@codexhost/shared-contracts";
-import { Button } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, hasCoarsePrimaryPointer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewInjected, ChatViewSlotProps, SentMessageEditing } from "../contract/slots.ts";
 import css from "./MessageItem.module.css";
 
@@ -108,6 +108,7 @@ export function SentMessageEditor({
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "Enter" && !event.shiftKey) {
+            if (hasCoarsePrimaryPointer() && !event.ctrlKey && !event.metaKey) return;
             event.preventDefault();
             editing.send();
           }

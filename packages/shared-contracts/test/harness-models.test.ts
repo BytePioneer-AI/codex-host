@@ -114,7 +114,7 @@ describe("Harness Model runtime contracts", () => {
     ).toBe(false);
   });
 
-  it("accepts a strict browser-safe ready inspection", () => {
+  it("accepts a browser-safe ready inspection", () => {
     expect(harnessInspectionSchema.parse(readyInspection())).toEqual(readyInspection());
     expect(
       harnessModelSelectionStateSchema.parse({
@@ -136,7 +136,32 @@ describe("Harness Model runtime contracts", () => {
     );
   });
 
-  it("rejects native configuration and unknown fields", () => {
+  it("ignores additive fields on remote inspection and configuration snapshots", () => {
+    const inspection = readyInspection();
+    expect(
+      harnessInspectionSchema.parse({
+        ...inspection,
+        futureInspection: true,
+        capabilities: {
+          ...inspection.capabilities,
+          futureCapability: true,
+          configuration: { ...inspection.capabilities.configuration, futureSelection: true },
+        },
+        configuration: { effectiveModel: firstRef, futureState: true },
+      }),
+    ).toEqual({ ...inspection, configuration: { effectiveModel: firstRef } });
+    const snapshot = {
+      owner: "external",
+      harnessId: "pi",
+      transportModelId: "codexhost/pi-native",
+      effectiveModel: firstRef,
+      history: inspection.capabilities.history,
+      locked: true,
+    };
+    expect(threadInspectionSchema.parse({ ...snapshot, futureSnapshot: true })).toEqual(snapshot);
+  });
+
+  it("rejects invalid contracts and strips unknown snapshot fields", () => {
     expect(
       harnessInspectionSchema.safeParse({
         ...readyInspection(),
@@ -179,11 +204,11 @@ describe("Harness Model runtime contracts", () => {
       }).success,
     ).toBe(false);
     expect(
-      harnessModelSelectionStateSchema.safeParse({
+      harnessModelSelectionStateSchema.parse({
         effectiveModel: firstRef,
         nativeState: { modelId: "private" },
-      }).success,
-    ).toBe(false);
+      }),
+    ).toEqual({ effectiveModel: firstRef });
     expect(
       threadModelSelectParamsSchema.safeParse({
         threadId: "thread-1",
@@ -308,10 +333,13 @@ describe("Harness Model runtime contracts", () => {
     ).toEqual({ threadId: "thread-1", thinkingOptionId: "high" });
 
     expect(
-      harnessInspectParamsSchema.safeParse({
+      harnessInspectParamsSchema.parse({
         harnessId: "pi",
         model: firstRef,
-      }).success,
+      }),
+    ).toEqual({ harnessId: "pi", model: firstRef });
+    expect(
+      harnessInspectParamsSchema.safeParse({ harnessId: "pi", model: "not-a-model-ref" }).success,
     ).toBe(false);
     expect(
       harnessInspectParamsSchema.safeParse({
@@ -377,15 +405,21 @@ describe("Harness Model runtime contracts", () => {
       locked: true,
     });
     expect(
-      threadInspectionSchema.safeParse({
+      threadInspectionSchema.parse({
         owner: "external",
         harnessId: "pi",
         transportModelId: "codexhost/pi-native",
         history: { fork: true, forkAcrossCwd: true, rollbackLastTurn: false },
         locked: true,
         nativeSessionRef: { nativeSessionId: "secret" },
-      }).success,
-    ).toBe(false);
+      }),
+    ).toEqual({
+      owner: "external",
+      harnessId: "pi",
+      transportModelId: "codexhost/pi-native",
+      history: { fork: true, forkAcrossCwd: true, rollbackLastTurn: false },
+      locked: true,
+    });
   });
 
   it("validates strict bounded Thread ownership lists", () => {

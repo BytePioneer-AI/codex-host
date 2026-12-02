@@ -228,40 +228,36 @@ export function permissionModeFixedAtCreate(configuration: {
   return configuration.permissionModeScope === "atCreate";
 }
 
-export const harnessSessionCapabilitiesSchema = z
-  .object({
-    configuration: z
-      .object({
-        selectModel: z.boolean(),
-        selectThinkingOption: z.boolean(),
-        selectContextWindow: z.literal(true).optional(),
-        selectPermissionMode: z.boolean(),
-        permissionModeScope: harnessPermissionModeScopeSchema.default("live"),
-      })
-      .strict(),
-    history: harnessHistoryCapabilitiesSchema,
-    subagents: z
-      .object({
-        observe: z.boolean(),
-        readTranscript: z.boolean(),
-      })
-      .strict()
-      .optional(),
-    autonomousTurns: z
-      .object({
-        observe: z.boolean(),
-      })
-      .strict()
-      .optional(),
-    /** True only when `turn.steer` delivers input into the active Turn through a native primitive. */
-    steer: z.boolean().optional(),
-    /**
-     * True when the native plan (task list) outlives the Turn that changed it, so a reopened
-     * Thread gets its latest plan again. Otherwise a plan stays with the Turn that made it.
-     */
-    persistentPlan: z.boolean().optional(),
-  })
-  .strict();
+export const harnessSessionCapabilitiesSchema = z.object({
+  configuration: z.object({
+    selectModel: z.boolean(),
+    selectThinkingOption: z.boolean(),
+    selectContextWindow: z.literal(true).optional(),
+    selectPermissionMode: z.boolean(),
+    permissionModeScope: harnessPermissionModeScopeSchema.default("live"),
+  }),
+  history: harnessHistoryCapabilitiesSchema,
+  subagents: z
+    .object({
+      observe: z.boolean(),
+      readTranscript: z.boolean(),
+    })
+    .strict()
+    .optional(),
+  autonomousTurns: z
+    .object({
+      observe: z.boolean(),
+    })
+    .strict()
+    .optional(),
+  /** True only when `turn.steer` delivers input into the active Turn through a native primitive. */
+  steer: z.boolean().optional(),
+  /**
+   * True when the native plan (task list) outlives the Turn that changed it, so a reopened
+   * Thread gets its latest plan again. Otherwise a plan stays with the Turn that made it.
+   */
+  persistentPlan: z.boolean().optional(),
+});
 
 export type HarnessSessionCapabilities = z.infer<typeof harnessSessionCapabilitiesSchema>;
 
@@ -270,17 +266,14 @@ export const harnessContextWindowSchema = z
     currentValue: z.number().int().positive(),
     options: z
       .array(
-        z
-          .object({
-            value: z.number().int().positive(),
-            label: nonBlankTextSchema.max(HARNESS_MODEL_LABEL_MAX_LENGTH),
-          })
-          .strict(),
+        z.object({
+          value: z.number().int().positive(),
+          label: nonBlankTextSchema.max(HARNESS_MODEL_LABEL_MAX_LENGTH),
+        }),
       )
       .min(1)
       .max(32),
   })
-  .strict()
   .refine((value) => value.options.some((option) => option.value === value.currentValue), {
     message: "Current context window must be available",
   });
@@ -296,7 +289,6 @@ export const harnessConfigurationStateSchema = z
     contextWindow: harnessContextWindowSchema.optional(),
     effectivePermissionModeId: harnessPermissionModeIdSchema.optional(),
   })
-  .strict()
   .superRefine((state, context) => {
     if (
       state.effectiveThinkingOptionId &&
@@ -333,7 +325,6 @@ const readyHarnessInspectionSchema = z
     capabilities: harnessSessionCapabilitiesSchema,
     webUi: harnessWebUiCapabilitySchema.optional(),
   })
-  .strict()
   .superRefine((inspection, context) => {
     const selectable = inspection.capabilities.configuration.selectPermissionMode;
     if (selectable !== Boolean(inspection.permissionModes)) {
@@ -430,25 +421,23 @@ const codexThreadInspectionSchema = z
   })
   .strict();
 
-const externalThreadInspectionSchema = z
-  .object({
-    owner: z.literal("external"),
-    harnessId: nonBlankTextSchema.max(256),
-    transportModelId: nonBlankTextSchema.max(HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH),
-    effectiveModel: harnessModelRefSchema.optional(),
-    resolvedModelLabel: harnessResolvedModelLabelSchema.optional(),
-    effectiveThinkingOptionId: harnessThinkingOptionIdSchema.optional(),
-    availableThinkingOptions: harnessThinkingOptionsSchema.optional(),
-    contextWindow: harnessContextWindowSchema.optional(),
-    effectivePermissionModeId: harnessPermissionModeIdSchema.optional(),
-    /** Live Session catalog when it, not the Adapter inspection, contains `effectiveModel`. */
-    catalog: harnessModelCatalogSchema.optional(),
-    history: harnessHistoryCapabilitiesSchema,
-    usage: threadUsageSnapshotSchema.optional(),
-    handoff: threadHandoffMetadataSchema.optional(),
-    locked: z.literal(true),
-  })
-  .strict();
+const externalThreadInspectionSchema = z.object({
+  owner: z.literal("external"),
+  harnessId: nonBlankTextSchema.max(256),
+  transportModelId: nonBlankTextSchema.max(HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH),
+  effectiveModel: harnessModelRefSchema.optional(),
+  resolvedModelLabel: harnessResolvedModelLabelSchema.optional(),
+  effectiveThinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+  availableThinkingOptions: harnessThinkingOptionsSchema.optional(),
+  contextWindow: harnessContextWindowSchema.optional(),
+  effectivePermissionModeId: harnessPermissionModeIdSchema.optional(),
+  /** Live Session catalog when it, not the Adapter inspection, contains `effectiveModel`. */
+  catalog: harnessModelCatalogSchema.optional(),
+  history: harnessHistoryCapabilitiesSchema,
+  usage: threadUsageSnapshotSchema.optional(),
+  handoff: threadHandoffMetadataSchema.optional(),
+  locked: z.literal(true),
+});
 
 export const threadInspectionSchema = z.discriminatedUnion("owner", [
   codexThreadInspectionSchema,

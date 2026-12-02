@@ -388,7 +388,11 @@ describe("native CodeBuddy derivation", () => {
           ...(explicit === undefined ? {} : { contextWindowTokens: explicit }),
           ...(target ? { model: modelRef(target) } : {}),
         },
-        profile: { ...CODEBUDDY_RUNTIME_PROFILE, harnessId: "workbuddy" },
+        profile: {
+          ...CODEBUDDY_RUNTIME_PROFILE,
+          harnessId: "workbuddy",
+          contextWindowSelection: true,
+        },
         ...(live === undefined
           ? {}
           : {

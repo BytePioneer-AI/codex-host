@@ -318,8 +318,18 @@ export class CodeBuddySession implements HarnessSession {
         await this.#configure("model", this.input.model?.id ?? text(saved.model));
       if (this.input.thinkingOptionId || text(saved.thinking))
         await this.#configure("thought_level", this.input.thinkingOptionId ?? text(saved.thinking));
-      const contextWindowTokens = this.input.contextWindowTokens ?? saved.contextWindowTokens;
-      if (typeof contextWindowTokens === "number") {
+      const inheritedContext =
+        this.input.model && this.input.model.id !== text(saved.model)
+          ? undefined
+          : saved.contextWindowTokens;
+      const contextWindowTokens = this.input.contextWindowTokens ?? inheritedContext;
+      const availableContext = this.#state.contextWindow?.options.some(
+        (option) => option.value === contextWindowTokens,
+      );
+      if (
+        typeof contextWindowTokens === "number" &&
+        (this.input.kind === "create" || availableContext)
+      ) {
         await this.#configure("context_window", String(contextWindowTokens));
       }
       this.#assertClient(generation);
@@ -846,7 +856,7 @@ export class CodeBuddySession implements HarnessSession {
           return failure("sessionBusy", "Session is executing an operation", this.profile);
       }
       if (command.type === "model.select" && command.contextWindowTokens !== undefined) {
-        if (this.profile.harnessId !== "workbuddy") {
+        if (!this.profile.contextWindowSelection) {
           return failure("unsupported", "Context window selection is unavailable", this.profile);
         }
         if (this.#state.effectiveModel?.id !== command.model.id) {

@@ -46,7 +46,7 @@ export function capabilitiesForProfile(
     ...CODEBUDDY_CAPABILITIES,
     configuration: {
       ...CODEBUDDY_CAPABILITIES.configuration,
-      ...(profile.harnessId === "workbuddy" ? { selectContextWindow: true as const } : {}),
+      ...(profile.contextWindowSelection ? { selectContextWindow: true as const } : {}),
     },
     history: profile.historyCapabilities ?? CODEBUDDY_CAPABILITIES.history,
   };
@@ -81,12 +81,11 @@ export function configuration(
   const models: HarnessModel[] = rows(model.options).map((option) => {
     const details = metadata.get(option.value);
     const label = text(option.name);
-    const rate =
-      profile.harnessId === "workbuddy"
-        ? /^x(\d+(?:\.\d+)?)(?:\s+credits)?$/iu.exec(
-            (text(details?.credits) || text(option.description)).trim(),
-          )
-        : null;
+    const rate = profile.modelRates
+      ? /^x(\d+(?:\.\d+)?)(?:\s+credits)?$/iu.exec(
+          (text(details?.credits) || text(option.description)).trim(),
+        )
+      : null;
     const annotatedLabel = rate
       ? `${label} · ${Number(rate[1]) === 0 ? "Free" : `${rate[1]}x`}`
       : label;
@@ -134,6 +133,9 @@ export function configuration(
   const currentThinking = availableThinkingOptions.find(
     (option) => option.id === thought.currentValue,
   );
+  const defaultThinking = profile.defaultThinkingOptionId
+    ? availableThinkingOptions.find((option) => option.id === profile.defaultThinkingOptionId)
+    : currentThinking;
   const thinkingOptions = [...thinkingById.values()];
   const completeModelThinking = models.every(
     (item) => item.supportedThinkingOptionIds !== undefined,
@@ -148,7 +150,7 @@ export function configuration(
     defaultModel: currentModel.ref,
     thinkingOptions,
     thinkingOptionsScope: completeModelThinking ? "catalog" : "activeModel",
-    ...(currentThinking ? { defaultThinkingOptionId: currentThinking.id } : {}),
+    ...(defaultThinking ? { defaultThinkingOptionId: defaultThinking.id } : {}),
   });
   const permissionModes = harnessPermissionModeCatalogSchema.parse({
     modes: rows(mode.options).map((option) => ({
@@ -170,14 +172,17 @@ export function configuration(
     ...(currentThinking ? { effectiveThinkingOptionId: currentThinking.id } : {}),
   };
   const contextWindow = get("context_window");
-  if (profile.harnessId === "workbuddy" && contextWindow.type === "select") {
-    state.contextWindow = harnessContextWindowSchema.parse({
+  if (profile.contextWindowSelection && contextWindow.type === "select") {
+    const parsed = harnessContextWindowSchema.safeParse({
       currentValue: Number(contextWindow.currentValue),
       options: rows(contextWindow.options).map((option) => ({
         value: Number(option.value),
         label: option.name,
       })),
     });
+    if (parsed.success) {
+      state.contextWindow = parsed.data;
+    }
   }
   return { catalog, permissionModes, state, options, nativeModels };
 }
@@ -186,6 +191,9 @@ type Configuration = ReturnType<typeof configuration>;
 
 function effectiveOptionValue(config: Configuration, id: string): unknown {
   if (id === "model") return config.state.effectiveModel?.id;
+  if (id === "context_window") {
+    return config.state.contextWindow?.currentValue.toString();
+  }
   return config.options.find((option) => option.id === id)?.currentValue;
 }
 
@@ -200,7 +208,9 @@ export async function selectConfiguration(
   const listed =
     id === "thought_level"
       ? config?.state.availableThinkingOptions?.some((option) => option.id === value)
-      : rows(option?.options).some((option) => option.value === value);
+      : id === "context_window"
+        ? config?.state.contextWindow?.options.some((option) => String(option.value) === value)
+        : rows(option?.options).some((option) => option.value === value);
   if (!listed && !(id === "model" && profile.allowUnlistedModelSelection))
     throw new CodeBuddyError(
       "invalidRequest",
@@ -222,14 +232,19 @@ export async function restoreConfiguration(
     ["mode", saved.effectivePermissionModeId],
   ] as const;
   const matches = (id: string, value: string) => effectiveOptionValue(config, id) === value;
+  const available = (id: string, value: string) =>
+    id !== "context_window" ||
+    config.state.contextWindow?.options.some((option) => String(option.value) === value);
   for (const [id, value] of selections) {
-    if (value && !matches(id, value))
+    if (value && available(id, value) && !matches(id, value)) {
       config = await selectConfiguration(config, id, value, profile, request);
+    }
   }
   // A later selection may reset another option. Only publish a fully restored state.
   for (const [id, value] of selections) {
-    if (value && !matches(id, value))
+    if (value && available(id, value) && !matches(id, value)) {
       throw new CodeBuddyError("protocolError", `ACP did not restore ${id}`);
+    }
   }
   return config;
 }

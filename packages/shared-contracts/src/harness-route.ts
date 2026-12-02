@@ -7,18 +7,16 @@ import { HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH } from "./harness-route-limit.js"
 
 export const HARNESS_PLUGIN_ROUTE_PREFIX = "codexhost/plugin-v1@";
 
-export const harnessPluginRouteSchema = z
-  .object({
-    harnessId: harnessPluginIdSchema,
-    model: harnessModelRefSchema.optional(),
-    thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
-    contextWindowTokens: z.number().int().positive().optional(),
-    permissionModeId: harnessPermissionModeIdSchema.optional(),
-    /** A draft prewarm create: stays unsubmitted until the user's first Turn.
-     * Desktop forwards only the Model of a main-process prewarm to thread/start. */
-    prewarm: z.literal(true).optional(),
-  })
-  .strict();
+export const harnessPluginRouteSchema = z.object({
+  harnessId: harnessPluginIdSchema,
+  model: harnessModelRefSchema.optional(),
+  thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+  contextWindowTokens: z.number().int().positive().optional(),
+  permissionModeId: harnessPermissionModeIdSchema.optional(),
+  /** A draft prewarm create: stays unsubmitted until the user's first Turn.
+   * Desktop forwards only the Model of a main-process prewarm to thread/start. */
+  prewarm: z.literal(true).optional(),
+});
 export type HarnessPluginRoute = z.infer<typeof harnessPluginRouteSchema>;
 
 export function encodeHarnessPluginRoute(route: HarnessPluginRoute): string {
@@ -42,9 +40,16 @@ export function decodeHarnessPluginRoute(value: unknown): HarnessPluginRoute | n
   try {
     const bytes = Uint8Array.from(payload.matchAll(/../gu), ([byte]) => parseInt(byte, 16));
     const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    const decoded = harnessPluginRouteSchema.parse(JSON.parse(json));
-    if (encodeHarnessPluginRoute(decoded) !== value)
+    const raw: unknown = JSON.parse(json);
+    const decoded = harnessPluginRouteSchema.parse(raw);
+    // Validate canonical JSON without rejecting additive fields from newer writers.
+    if (JSON.stringify(raw) !== json) {
       throw new Error("Noncanonical Harness plugin route");
+    }
+    const knownKeys = Object.keys(raw as object).filter((key) => Object.hasOwn(decoded, key));
+    if (knownKeys.join("\0") !== Object.keys(decoded).join("\0")) {
+      throw new Error("Noncanonical Harness plugin route");
+    }
     return decoded;
   } catch {
     throw new Error("Invalid Harness plugin route");

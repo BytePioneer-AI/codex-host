@@ -182,6 +182,21 @@ describe("versioned browser-safe Harness route", () => {
     },
   );
 
+  it("reads canonical routes containing additive configuration fields", () => {
+    const json = JSON.stringify({
+      harnessId: "sample-agent",
+      model: { id: "native-model" },
+      futureSelection: { mode: "native" },
+    });
+    const payload = Array.from(new TextEncoder().encode(json), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    expect(decodeHarnessPluginRoute(HARNESS_PLUGIN_ROUTE_PREFIX + payload)).toEqual({
+      harnessId: "sample-agent",
+      model: { id: "native-model" },
+    });
+  });
+
   it.each(["", "xx", "7", "7B7D", "00", "7b7d", "00".repeat(4096)])(
     "rejects malformed owned route case %#",
     (payload) => {
@@ -191,10 +206,10 @@ describe("versioned browser-safe Harness route", () => {
     },
   );
 
-  it("rejects reordered, extra, or noncanonical JSON instead of passing it to Codex", () => {
+  it("rejects reordered known fields and noncanonical JSON instead of passing it to Codex", () => {
     for (const json of [
       '{ "harnessId": "sample-agent" }',
-      '{"harnessId":"sample-agent","extra":true}',
+      '{"model":{"id":"native-model"},"harnessId":"sample-agent"}',
       '{"harnessId":"codex"}',
       '{"harnessId":"sample-agent","harnessId":"other-agent"}',
     ]) {

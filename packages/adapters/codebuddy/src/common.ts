@@ -29,6 +29,12 @@ export interface CodeBuddyRuntimeProfile {
   readonly historyCapabilities?: HarnessSessionCapabilities["history"];
   /** The product file is authoritative even when ACP omits its Models from the option rows. */
   readonly allowUnlistedModelSelection?: boolean;
+  /** Native model descriptions/metadata carry credit multipliers. */
+  readonly modelRates?: boolean;
+  /** Native model configuration exposes selectable context budgets. */
+  readonly contextWindowSelection?: boolean;
+  /** Native Thinking option representing this product's default behavior. */
+  readonly defaultThinkingOptionId?: string;
 }
 
 export const CODEBUDDY_RUNTIME_PROFILE: CodeBuddyRuntimeProfile = {

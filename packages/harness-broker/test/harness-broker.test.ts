@@ -906,6 +906,9 @@ describe("macOS Aqua Harness broker", () => {
     { derived: true, updated: true },
     { derived: false, updated: true, nativeContext: "missing" },
     { derived: true, updated: true, nativeContext: "read-only" },
+    { derived: false, updated: true, nativeContext: "missing-selectable" },
+    { derived: true, updated: true, nativeContext: "reduced" },
+    { derived: false, updated: true, nativeContext: "rejected" },
   ])(
     "restores native context after a fault derived=$derived updated=$updated nativeContext=$nativeContext",
     async ({ derived, updated, nativeContext = "selectable" }) => {
@@ -939,16 +942,18 @@ describe("macOS Aqua Harness broker", () => {
         open: async () => {
           const channel = new HarnessOutputChannel<HarnessOutput>();
           const reopening = sessions.length > 0;
-          const selectContextWindow = !reopening || nativeContext === "selectable";
+          const selectContextWindow =
+            !reopening ||
+            ["selectable", "missing-selectable", "reduced", "rejected"].includes(nativeContext);
           const state: HarnessSession["initialState"] = {
             nativeRef,
             effectiveModel: reopening ? fixture.catalog.models[1]!.ref : model,
-            ...(reopening && nativeContext === "missing"
+            ...(reopening && ["missing", "missing-selectable"].includes(nativeContext)
               ? {}
               : {
                   contextWindow: {
                     currentValue: reopening ? 300000 : 600000,
-                    options: (reopening && nativeContext === "read-only"
+                    options: (reopening && ["read-only", "reduced"].includes(nativeContext)
                       ? [300000]
                       : [300000, 600000, 1000000]
                     ).map((value) => ({ value, label: String(value) })),
@@ -960,7 +965,12 @@ describe("macOS Aqua Harness broker", () => {
             if (command.type === "model.select") {
               if (
                 command.contextWindowTokens !== undefined &&
-                (!selectContextWindow || state.effectiveModel?.id !== command.model.id)
+                (!selectContextWindow ||
+                  (reopening && nativeContext === "rejected") ||
+                  state.effectiveModel?.id !== command.model.id ||
+                  !state.contextWindow?.options.some(
+                    (option) => option.value === command.contextWindowTokens,
+                  ))
               ) {
                 return {
                   ok: false as const,
@@ -1035,20 +1045,23 @@ describe("macOS Aqua Harness broker", () => {
           },
         });
         await outputs.next();
-        await expect(
-          opened.value.execute({
-            type: "turn.start",
-            turnId: hostTurnIdSchema.parse("context-reopened-turn"),
-            input: [{ type: "text", text: "resume" }],
-          }),
-        ).resolves.toMatchObject({ ok: true });
+        const started = await opened.value.execute({
+          type: "turn.start",
+          turnId: hostTurnIdSchema.parse("context-reopened-turn"),
+          input: [{ type: "text", text: "resume" }],
+        });
+        if (nativeContext === "rejected") {
+          expect(started).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+          return;
+        }
+        expect(started).toMatchObject({ ok: true });
         expect(sessions[1]?.state.effectiveModel).toEqual(model);
         const expectedContextWindow =
           nativeContext === "selectable"
             ? updated
               ? 1000000
               : 600000
-            : nativeContext === "missing"
+            : ["missing", "missing-selectable"].includes(nativeContext)
               ? undefined
               : 300000;
         expect(sessions[1]?.state.contextWindow?.currentValue).toBe(expectedContextWindow);

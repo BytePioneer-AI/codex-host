@@ -38,5 +38,8 @@ export const WORKBUDDY_RUNTIME_PROFILE: CodeBuddyRuntimeProfile = {
       .replace(/-+/gu, "-"),
   staticCommandCatalog: WORKBUDDY_COMMAND_CATALOG,
   nativeCommands: true,
+  modelRates: true,
+  contextWindowSelection: true,
+  defaultThinkingOptionId: "enabled",
   historyCapabilities: { fork: true, forkAcrossCwd: true, rollbackLastTurn: true },
 };

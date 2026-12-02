@@ -19,6 +19,7 @@ import {
   type HarnessSessionImportCandidate,
   harnessPluginIdSchema,
   nativeSessionRefSchema,
+  sameHarnessModelRef,
 } from "@codexhost/shared-contracts";
 import { consumeBrokerFrames, writeBrokerFrame } from "./framing.js";
 import {
@@ -1015,10 +1016,26 @@ export async function startHarnessBrokerServer(input: {
             contextWindowTokens: record.selection.contextWindow.currentValue,
           });
           if (!selected.ok) {
-            await reopened.value.close().catch(() => undefined);
-            return selected;
+            // Native context selection may remain available after a saved tier is withdrawn.
+            const snapshot =
+              selected.error.code === "invalidRequest" || selected.error.code === "unsupported"
+                ? await reopened.value.readSnapshot().catch(() => undefined)
+                : undefined;
+            const state = snapshot?.ok ? snapshot.value.state : undefined;
+            if (
+              !state ||
+              !sameHarnessModelRef(state.effectiveModel, record.selection.model) ||
+              state.contextWindow?.options.some(
+                (option) => option.value === record.selection.contextWindow?.currentValue,
+              )
+            ) {
+              await reopened.value.close().catch(() => undefined);
+              return selected;
+            }
+            contextWindow = state.contextWindow;
+          } else {
+            contextWindow = record.selection.contextWindow;
           }
-          contextWindow = record.selection.contextWindow;
         }
         if (
           record.selection.thinkingOptionId &&

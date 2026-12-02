@@ -114,7 +114,7 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       inspection = this.#inspect(cwd, input.model);
       this.#cache.set(key, inspection);
       void inspection.then((result) => {
-        if (result.status !== "ready" && this.#cache.get(key) === inspection) {
+        if (input.model && result.status !== "ready" && this.#cache.get(key) === inspection) {
           this.#cache.delete(key);
         }
       });
@@ -148,7 +148,7 @@ export class CodeBuddyAdapter implements HarnessAdapter {
         this.#profile,
         record(opened.models).availableModels,
       );
-      if (model && this.#profile.harnessId === "workbuddy") {
+      if (model && this.#profile.contextWindowSelection) {
         config = await selectConfiguration(config, "model", model.id, this.#profile, (id, value) =>
           client!.configure(text(opened.sessionId), id, value),
         );

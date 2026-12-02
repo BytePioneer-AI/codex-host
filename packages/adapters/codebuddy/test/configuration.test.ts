@@ -1,0 +1,157 @@
+import { expect, it } from "vitest";
+import { harnessIdSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
+import { CODEBUDDY_RUNTIME_PROFILE } from "../src/common.js";
+import {
+  capabilitiesForProfile,
+  configuration,
+  modelRef,
+  restoreConfiguration,
+} from "../src/configuration.js";
+import { CodeBuddySession } from "../src/session.js";
+import { configOptions, fixture } from "./fixtures.js";
+
+const profile = {
+  ...CODEBUDDY_RUNTIME_PROFILE,
+  harnessId: harnessIdSchema.parse("workbuddy"),
+  contextWindowSelection: true,
+  modelRates: true,
+  defaultThinkingOptionId: "enabled",
+};
+const window = (currentValue: unknown, options: unknown) => ({
+  id: "context_window",
+  type: "select",
+  currentValue,
+  options,
+});
+const available = [{ value: "300000", name: "300K" }];
+
+it.each([
+  window("300000", []),
+  window("600000", available),
+  window("invalid", available),
+  window("300000", [{ value: "300000", name: "" }]),
+])("keeps the model catalog when the optional native context is invalid (%#)", (context) => {
+  const result = configuration([...configOptions(), context], profile);
+  expect(result.catalog.defaultModel).toEqual({ id: "native/model" });
+  expect(result.state.contextWindow).toBeUndefined();
+});
+
+it("uses profile capabilities independently of the product ID", () => {
+  const other = { ...profile, harnessId: harnessIdSchema.parse("native-context") };
+  const result = configuration([...configOptions(), window("300000", available)], other);
+  expect(result.state.contextWindow?.currentValue).toBe(300000);
+  expect(capabilitiesForProfile(other).configuration.selectContextWindow).toBe(true);
+  expect(capabilitiesForProfile().configuration.selectContextWindow).toBeUndefined();
+});
+
+it("exposes the native default thinking option separately from the active selection", () => {
+  const options = configOptions().map((option) =>
+    option.id === "thought_level"
+      ? {
+          ...option,
+          currentValue: "high",
+          options: [
+            { value: "enabled", name: "On (default)" },
+            { value: "high", name: "High" },
+          ],
+        }
+      : option,
+  );
+  const result = configuration(options, profile, [
+    {
+      modelId: "native/model",
+      _meta: { effortOptions: [{ value: "high", name: "High" }] },
+    },
+  ]);
+  expect(result.catalog.defaultThinkingOptionId).toBe("enabled");
+  expect(result.state.effectiveThinkingOptionId).toBe("high");
+});
+
+it.each([false, true])(
+  "restores the native configuration when the saved context disappears (%s)",
+  async (missing) => {
+    const config = configuration(
+      [...configOptions(), ...(missing ? [] : [window("300000", available)])],
+      profile,
+    );
+    const result = await restoreConfiguration(
+      config,
+      {
+        effectiveModel: config.state.effectiveModel!,
+        contextWindow: { currentValue: 600000, options: [{ value: 600000, label: "600K" }] },
+      },
+      profile,
+      async () => {
+        throw new Error("An unavailable context must not be sent to ACP");
+      },
+    );
+    expect(result.state.contextWindow?.currentValue).toBe(missing ? undefined : 300000);
+  },
+);
+
+it.each(["removed-window", "removed-option", "different-model"])(
+  "resumes a derived session using native context when the saved budget is stale (%s)",
+  async (scenario) => {
+    const native = fixture();
+    const selections: Array<{ id: string; value: string }> = [];
+    let options: unknown[] = [
+      ...configOptions(),
+      ...(scenario === "removed-window"
+        ? []
+        : [
+            window(
+              "300000",
+              scenario === "different-model"
+                ? [...available, { value: "600000", name: "600K" }]
+                : available,
+            ),
+          ]),
+    ];
+    const nativeRef = nativeSessionRefSchema.parse({
+      harnessId: profile.harnessId,
+      nativeSessionId: "source",
+      formatVersion: 1,
+      locator: {
+        codebuddyDerived: 1,
+        configuration: { model: "native/model", contextWindowTokens: 600000 },
+      },
+    });
+    const session = new CodeBuddySession(
+      {
+        kind: "resume",
+        cwd: process.cwd(),
+        nativeRef,
+        ...(scenario === "different-model" ? { model: modelRef("other") } : {}),
+      },
+      {},
+      (input) => {
+        const client = native.clientFactory(input);
+        client.open = async () => ({ sessionId: "source", configOptions: options });
+        client.configure = async (_sessionId, id, value) => {
+          selections.push({ id, value });
+          options = options.map((option) => {
+            const row = option as Record<string, unknown>;
+            return { ...row, ...(row.id === id ? { currentValue: value } : {}) };
+          });
+          return { configOptions: options };
+        };
+        return client;
+      },
+      async () => "",
+      () => {},
+      profile,
+    );
+    try {
+      await session.initialize();
+      expect(session.initialState.contextWindow?.currentValue).toBe(
+        scenario === "removed-window" ? undefined : 300000,
+      );
+      expect(selections).not.toContainEqual({ id: "context_window", value: "600000" });
+      expect(session.initialState.effectiveModel?.id).toBe(
+        scenario === "different-model" ? "other" : "native/model",
+      );
+    } finally {
+      await session.close();
+    }
+  },
+);

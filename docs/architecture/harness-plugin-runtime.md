@@ -285,6 +285,10 @@ Composer 配置按动态插件 ID 存储，不再为每个 Harness 增加字段�
 
 此前缀下的非法数据直接报错，不回落到官方 Codex。有效但未安装的插件路由同样不会交给官方 app-server。普通官方模型路由不受影响。所有新写入都使用这一载体；既有七种按 `@` 拼接的专用编码只保留读取，用于旧 Thread 和计划任务。
 
+路由读取校验规范 JSON 和已知字段顺序，忽略较新写入方增加的可选字段；写入仍只包含当前契约声明的字段。远端 Harness Inspection、能力配置、Session 配置和外部 Thread Inspection 同样剥离未知字段，已知字段的类型及能力一致性继续校验；操作请求保持严格校验，未知字段不会进入执行参数。
+
+上下文选择涉及 `contextWindowTokens`、`configuration`、`contextWindow` 和 `selectContextWindow` 扩展。新版读取器接受 v0.32.1 的既有路由与快照，但 v0.32.1 的严格读取器不能接受这些新字段，无法通过修改新版 schema 追溯修复。使用上下文选择时，Renderer、本机 Web、目标 Host 及插件必须一同升级到包含该扩展的版本；不宣称带上下文扩展的数据可供 v0.32.1 客户端读取或用于降级恢复。
+
 ### Model Ref
 
 - Model Ref 的 `id` 接受任何非空、无控制字符、最长 512 个 UTF-16 单元的字符串。原生用一个值标识 Model 的 Harness，`id` 直接等于原生 Model ID，不裁剪、不编码。Pi、OMP、OpenCode、DeepSeek、ZCode 由 Provider 和 Model 两部分确定身份，`id` 是 `<provider>/<model>`；两部分都可能含 `/`，所以 Adapter 用 `harness-adapter` 的 `compositeModelRefIds` 按原生模型列表整串查找，不切分字符串。两个身份拼出同一字符串时，只有这几个条目改用 Adapter 的编码 ID。

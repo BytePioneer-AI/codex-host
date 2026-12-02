@@ -1,0 +1,305 @@
+/* Physical employee-badge card: Apple/Linear restraint over CH Web semantic tokens. */
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--dsw-radius-lg, 16px);
+  border: 1px solid var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l2));
+  background: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
+  overflow: hidden;
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+:global(body[data-ds-dark-theme]) .card {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 24%);
+}
+
+.card:not(.preview):hover,
+.card:not(.preview).menuActive {
+  transform: translateY(-2px);
+  border-color: var(--dsw-alias-border-l4, var(--dsw-alias-border-l3));
+  box-shadow: 0 8px 24px -12px rgb(0 0 0 / 12%);
+}
+
+:global(body[data-ds-dark-theme]) .card:not(.preview):hover,
+:global(body[data-ds-dark-theme]) .card:not(.preview).menuActive {
+  box-shadow: 0 10px 28px -12px rgb(0 0 0 / 48%);
+}
+
+.preview {
+  box-shadow: 0 2px 10px -4px rgb(0 0 0 / 6%);
+}
+
+/* Subtle top lanyard ribbon stub + recessed 32x4px slot */
+.lanyard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 14px;
+  height: 18px;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.ribbon {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 14px;
+  height: 14px;
+  border-bottom-left-radius: 2px;
+  border-bottom-right-radius: 2px;
+  background: color-mix(in srgb, var(--role-accent, #8e8a84) 72%, transparent);
+  opacity: 0.85;
+}
+
+.slot {
+  position: relative;
+  z-index: 1;
+  width: 32px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-base);
+  box-shadow:
+    inset 0 1px 1.5px rgb(0 0 0 / 14%),
+    0 0.5px 0 rgb(255 255 255 / 50%);
+}
+
+:global(body[data-ds-dark-theme]) .slot {
+  background: rgb(0 0 0 / 48%);
+  box-shadow:
+    inset 0 1px 1.5px rgb(0 0 0 / 55%),
+    0 0.5px 0 rgb(255 255 255 / 8%);
+}
+
+/* Body & clickable card surface */
+.body,
+.cardTrigger {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  padding: 16px 20px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  box-sizing: border-box;
+}
+
+.cardTrigger {
+  cursor: pointer;
+}
+
+.cardTrigger:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
+  border-radius: var(--dsw-radius-md, 12px);
+}
+
+.cardTrigger:disabled {
+  cursor: default;
+}
+
+.portraitHalo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--role-accent, #8e8a84) 11%, transparent);
+  box-shadow: 0 4px 12px -6px color-mix(in srgb, var(--role-accent, #8e8a84) 36%, transparent);
+  margin-bottom: 14px;
+}
+
+.copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+}
+
+.name {
+  margin: 0;
+  max-width: 100%;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.description {
+  margin: 0;
+  width: 100%;
+  min-height: 36px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.placeholderText {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Top-right overflow menu */
+.moreAnchor {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+}
+
+.moreButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.card:hover .moreButton,
+.card:focus-within .moreButton,
+.card.menuActive .moreButton {
+  opacity: 1;
+}
+
+.moreButton:hover:not(:disabled),
+.moreButton[aria-expanded="true"] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.moreButton:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+/* Footer: quiet engine metadata + Start chat CTA */
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1, var(--dsw-alias-border-l2));
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 42%, transparent);
+}
+
+.preview .footer {
+  justify-content: center;
+}
+
+.engine {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.preview .engine {
+  text-align: center;
+}
+
+.startButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 9px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+  opacity: 0;
+  transform: translateX(2px);
+  transition:
+    opacity 150ms ease,
+    transform 150ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.card:hover .startButton,
+.card:focus-within .startButton,
+.card.menuActive .startButton {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.startButton:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-border-l4, var(--dsw-alias-border-l3));
+}
+
+.startButton:focus-visible {
+  opacity: 1;
+  transform: translateX(0);
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.startButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.startArrow {
+  transition: transform 140ms ease;
+}
+
+.startButton:hover:not(:disabled) .startArrow {
+  transform: translateX(2px);
+}
+
+/* Keep actions accessible on touch / mobile viewports without requiring hover. */
+@media (hover: none), (pointer: coarse), (max-width: 720px) {
+  .moreButton,
+  .startButton {
+    opacity: 1;
+    transform: none;
+  }
+}

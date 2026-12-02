@@ -332,6 +332,9 @@ export function MenuView({
                           {item.disabledReason ?? item.description}
                         </span>
                       )}
+                    {item.hint !== undefined && item.hint !== "" && item.drill !== true && (
+                      <span className={css.itemHint}>{item.hint}</span>
+                    )}
                     {item.drill === true && (
                       <span className={css.trailing}>
                         {/* Visual hint only: Tab drills the highlighted row (the

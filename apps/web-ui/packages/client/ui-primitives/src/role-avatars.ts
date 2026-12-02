@@ -1,0 +1,54 @@
+/** Browser-side Role avatar addressing and the muted accent palette shared by every Role surface. */
+import type { RoleAccentColor, RoleAvatar } from "@codexhost/shared-contracts";
+
+/** Low-saturation swatch per Role accent; used only for hairline rings and ribbon tints. */
+export const ROLE_ACCENT_SWATCHES: Readonly<Record<RoleAccentColor, string>> = {
+  stone: "#8e8a84",
+  rose: "#b48a8a",
+  mist: "#8a9aae",
+  sage: "#8fa393",
+  amber: "#c2a16e",
+  aqua: "#7fa5a6",
+};
+
+/**
+ * Resolve a Role avatar reference to the Web route that serves it.
+ * @param avatar - `builtin:<id>` or `custom:<file>` from the Role contract.
+ * @returns a page-relative URL, matching the other same-origin Web routes.
+ */
+export function roleAvatarUrl(avatar: RoleAvatar | string): string {
+  if (avatar.startsWith("builtin:"))
+    return `role-avatars/builtin/${encodeURIComponent(avatar.slice("builtin:".length))}.webp`;
+  if (avatar.startsWith("custom:"))
+    return `role-avatars/custom/${encodeURIComponent(avatar.slice("custom:".length))}`;
+  return "";
+}
+
+/** Avatar facts a mention chip needs when it only knows the Role slug. */
+export interface RoleAvatarIdentity {
+  readonly avatar: RoleAvatar;
+  readonly accentColor: RoleAccentColor;
+  readonly name: string;
+}
+
+const known = new Map<string, RoleAvatarIdentity>();
+
+/**
+ * Replace the slug-to-avatar lookup used by inline `@role` chips.
+ * @param roles - the current Role list.
+ */
+export function publishRoleAvatars(
+  roles: readonly (RoleAvatarIdentity & { readonly slug: string })[],
+): void {
+  known.clear();
+  for (const role of roles)
+    known.set(role.slug, { avatar: role.avatar, accentColor: role.accentColor, name: role.name });
+}
+
+/**
+ * @param slug - Role slug from a `subagent://codexhost-role/<slug>` carrier.
+ * @returns the Role's avatar facts when the Role is still known to this page.
+ */
+export function knownRoleAvatar(slug: string): RoleAvatarIdentity | undefined {
+  return known.get(slug);
+}

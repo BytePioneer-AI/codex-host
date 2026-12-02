@@ -415,16 +415,15 @@ it("keeps an in-flight member's relay alive when the human delegates a parallel 
     `${formatGroupMemberMentionLink("代码审查员1", reviewer!.memberId)} 当前有几个群友`,
   );
   const reviewerTurn = await started(reviewer!.threadId);
-  await answer(
-    leadTurn,
-    0,
-    `大家好！${formatGroupMemberMentionLink("Codex1", worker!.handle)} 你好`,
-  );
+  await answer(leadTurn, 0, "大家好！@Codex1 你好");
   const workerTurn = await started(worker!.threadId);
   await answer(workerTurn, 2, "总控工程师，你好！");
   await answer(reviewerTurn, 1, "当前有 3 位群友");
   await vi.waitFor(async () => {
     const contents = (await read(roomId)).map((message) => message.content);
+    expect(contents).toContain(
+      `大家好！${formatGroupMemberMentionLink("Codex1", worker!.memberId)} 你好`,
+    );
     expect(contents).toContain("总控工程师，你好！");
     expect(contents).toContain("当前有 3 位群友");
   });

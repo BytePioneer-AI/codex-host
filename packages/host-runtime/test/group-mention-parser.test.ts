@@ -4,7 +4,7 @@ import {
   stripGroupMentionLinks,
 } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
-import { parseGroupMentions } from "../src/group-mention-parser.js";
+import { canonicalizeAgentGroupMentions, parseGroupMentions } from "../src/group-mention-parser.js";
 import { groupMember } from "./group-chat-fixture.js";
 
 it("matches structured group-member:// carriers by memberId or handle and ignores code or plain @text", () => {
@@ -67,6 +67,40 @@ it("resolves spaced or Unicode display names cleanly without ambiguity via membe
   const content = `请 ${formatGroupMemberMentionLink("All Hands", allHands.handle)} 和 ${formatGroupMemberMentionLink("Antigravity 2", ag2.memberId)} 核对。`;
   expect(parseGroupMentions({ content, senderType: "user", members: [allHands, ag2] })).toEqual({
     memberIds: [allHands.memberId, ag2.memberId],
+    mentionAll: false,
+    addressed: true,
+  });
+});
+
+it("canonicalizes plain @displayName/@handle in Agent prose into group-member:// links while keeping code and existing links intact", () => {
+  const lead = groupMember("lead", { displayName: "总控工程师" });
+  const codex1 = groupMember("codex1", { displayName: "Codex1" });
+  const codex2 = groupMember("codex2", { displayName: "Codex2" });
+  const existing = formatGroupMemberMentionLink("Codex1", codex1.handle);
+  const input = [
+    "```ts",
+    "@Codex1 @Codex2",
+    "```",
+    `代码 \`@Codex1\` 和邮箱 foo@Codex1.com 不变；已有 ${existing} 不重复包裹；@all @所有人 @总控工程师 不转换；@Codex1 @Codex2 两位说你好！`,
+  ].join("\n");
+  const canonical = canonicalizeAgentGroupMentions(input, [lead, codex1, codex2], lead.memberId);
+  expect(canonical).toContain("```ts\n@Codex1 @Codex2\n```");
+  expect(canonical).toContain("`@Codex1`");
+  expect(canonical).toContain("foo@Codex1.com");
+  expect(canonical).toContain(`已有 ${existing} 不重复包裹`);
+  expect(canonical).toContain("@all @所有人 @总控工程师 不转换");
+  expect(canonical).toContain(
+    `${formatGroupMemberMentionLink("Codex1", codex1.memberId)} ${formatGroupMemberMentionLink("Codex2", codex2.memberId)} 两位说你好！`,
+  );
+  expect(
+    parseGroupMentions({
+      content: canonical,
+      senderType: "agent",
+      senderMemberId: lead.memberId,
+      members: [lead, codex1, codex2],
+    }),
+  ).toEqual({
+    memberIds: [codex1.memberId, codex2.memberId],
     mentionAll: false,
     addressed: true,
   });

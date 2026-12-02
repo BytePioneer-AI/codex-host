@@ -16,7 +16,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
 import { packGroupContext } from "./group-context-packer.js";
-import { parseGroupMentions } from "./group-mention-parser.js";
+import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import {
   planGroupMember,
   validateGroupRoster,
@@ -335,8 +335,11 @@ export class GroupRoomHost {
     sourceTurnId?: string,
   ) {
     const senderType = sender ? "agent" : "user";
+    const content = sender
+      ? canonicalizeAgentGroupMentions(input.content, room.members, sender.memberId)
+      : input.content;
     const parsed = parseGroupMentions({
-      content: input.content,
+      content,
       senderType,
       members: room.members,
       senderMemberId: sender?.memberId,
@@ -374,7 +377,7 @@ export class GroupRoomHost {
     const breaker = Boolean(sender && relayAllowed && targets.length && hop >= room.maxAgentHops);
     const message = await this.#append(room, {
       senderType,
-      content: input.content,
+      content,
       mentionedMemberIds: mentioned.map((m) => m.memberId),
       hopCount: hop,
       ...(mentionAll ? { mentionAll: true } : {}),

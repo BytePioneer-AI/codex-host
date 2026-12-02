@@ -9,10 +9,10 @@ import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remo
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   Button,
+  IconAgentPresetOutlineRegular,
   IconPlusOutlineRegular,
   IconWarningOutlineRegular,
   Modal,
-  RoleBadgeGlyph,
   StateDot,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
@@ -90,8 +90,25 @@ export function RolesPage({
     catalogState.value?.notInstalled?.find((item) => item.id === harnessId)?.name ??
     harnessId;
 
+  const defaultModelLabelOf = (harnessId: string): string | undefined => {
+    const group = harnesses.find((item) => item.id === harnessId);
+    if (group === undefined || group.models.length === 0) return undefined;
+    const rememberedId = catalogState.value?.rememberedSelections?.[harnessId]?.model;
+    if (rememberedId !== undefined) {
+      const remembered = group.models.find((item) => item.id === rememberedId);
+      if (remembered !== undefined) return remembered.name;
+    }
+    if (catalogState.value?.default?.provider === harnessId) {
+      const catalogDefault = group.models.find(
+        (item) => item.id === catalogState.value?.default?.model,
+      );
+      if (catalogDefault !== undefined) return catalogDefault.name;
+    }
+    return group.models[0]?.name;
+  };
+
   const modelLabelOf = (harnessId: string, modelId: string | undefined): string | undefined => {
-    if (modelId === undefined) return undefined;
+    if (modelId === undefined) return defaultModelLabelOf(harnessId);
     const group = harnesses.find((item) => item.id === harnessId);
     let key = modelId;
     try {
@@ -216,7 +233,7 @@ export function RolesPage({
         {isEmpty && (
           <div className={css.empty}>
             <span className={css.emptyIcon} aria-hidden="true">
-              <RoleBadgeGlyph size={28} />
+              <IconAgentPresetOutlineRegular size={28} />
             </span>
             <h2 className={css.emptyTitle}>{t("empty.title")}</h2>
             <p className={css.emptyBody}>{t("empty.body")}</p>
@@ -272,6 +289,7 @@ export function RolesPage({
         target={editorTarget}
         harnesses={harnesses}
         defaultHarnessId={defaultHarnessId}
+        defaultModelLabelOf={defaultModelLabelOf}
         onSave={saveRole}
         onClose={() => setEditorTarget(null)}
         t={t}

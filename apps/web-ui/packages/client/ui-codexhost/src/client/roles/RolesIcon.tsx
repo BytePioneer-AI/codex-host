@@ -1,6 +1,6 @@
 /** Primary sidebar action that opens the Roles gallery at the end of the navigation group. */
 import type { ReactNode } from "react";
-import { RoleBadgeGlyph } from "@deepseek-ai/dsh-client-ui-primitives";
+import { IconAgentPresetOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import { ROLES_PANEL_ID } from "../index.ts";
@@ -23,6 +23,6 @@ export function RolesAction({
     label: t("panel"),
     active,
     onClick: openRoles,
-    icon: <RoleBadgeGlyph size={size} />,
+    icon: <IconAgentPresetOutlineRegular size={size} />,
   });
 }

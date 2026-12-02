@@ -50,7 +50,7 @@
   min-width: min(236px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
   max-height: min(420px, calc(100dvh - 48px));
-  border-radius: 8px;
+  border-radius: 12px;
 }
 
 .menu [role="presentation"] {
@@ -60,8 +60,157 @@
 
 /* Role rows carry a quiet Harness sub-label, so the picker widens slightly. */
 .menu.menuWide[role="menu"] {
-  width: 272px;
-  min-width: min(272px, calc(100vw - 24px));
+  width: 288px;
+  min-width: min(288px, calc(100vw - 24px));
+}
+
+/* Wide two-column frosted-porcelain studio surface shared with Roles components. */
+.menu.menuTwoCol[role="menu"] {
+  width: 508px;
+  min-width: min(508px, calc(100vw - 24px));
+  max-width: min(516px, calc(100vw - 24px));
+  max-height: min(460px, calc(100dvh - 48px));
+  padding: 0;
+  border-radius: 18px;
+  overflow: hidden;
+  --dsw-menu-surface-fill: linear-gradient(
+    156deg,
+    rgb(255 255 255 / 93%) 0%,
+    rgb(250 251 254 / 90%) 52%,
+    rgb(245 247 252 / 91%) 100%
+  );
+  --dsw-menu-backdrop-filter: blur(22px) saturate(160%);
+  border: 0.5px solid rgb(15 23 42 / 7%);
+  box-shadow:
+    0 1px 2px rgb(15 23 42 / 4%),
+    0 18px 44px -18px rgb(15 23 42 / 14%),
+    0 6px 18px -8px rgb(15 23 42 / 7%);
+}
+
+:global(body[data-ds-dark-theme]) .menu.menuTwoCol[role="menu"] {
+  --dsw-menu-surface-fill: linear-gradient(
+    160deg,
+    rgb(26 29 39 / 91%) 0%,
+    rgb(22 25 34 / 90%) 55%,
+    rgb(17 19 27 / 93%) 100%
+  );
+  --dsw-menu-backdrop-filter: blur(22px) saturate(160%);
+  border-color: rgb(255 255 255 / 11%);
+  box-shadow:
+    0 2px 6px rgb(0 0 0 / 34%),
+    0 22px 52px -18px rgb(0 0 0 / 62%),
+    0 8px 20px -10px rgb(0 0 0 / 42%);
+}
+
+/* Crisp top inner specular highlight drawn above the split columns without blocking input. */
+.menu.menuTwoCol[role="menu"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 92%);
+}
+
+:global(body[data-ds-dark-theme]) .menu.menuTwoCol[role="menu"]::after {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 13%),
+    inset 0 -1px 0 rgb(255 255 255 / 4%);
+}
+
+.menu.menuTwoCol[role="menu"] > [role="presentation"]:has(> .columns) {
+  overflow: hidden;
+}
+
+.menu.menuTwoCol[role="menu"] > [role="presentation"]:not(:has(> .columns)) {
+  margin-top: 0;
+  padding: 6px 12px 8px;
+  border-top: 0.5px solid rgb(15 23 42 / 7%);
+}
+
+:global(body[data-ds-dark-theme])
+  .menu.menuTwoCol[role="menu"]
+  > [role="presentation"]:not(:has(> .columns)) {
+  border-top-color: rgb(255 255 255 / 8%);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.roleColumn {
+  background: linear-gradient(180deg, rgb(247 248 252 / 68%) 0%, rgb(242 245 250 / 46%) 100%);
+}
+
+:global(body[data-ds-dark-theme]) .roleColumn {
+  background: linear-gradient(180deg, rgb(14 16 23 / 54%) 0%, rgb(11 13 19 / 44%) 100%);
+}
+
+.harnessColumn {
+  border-left: 0.5px solid rgb(15 23 42 / 7%);
+}
+
+:global(body[data-ds-dark-theme]) .harnessColumn {
+  border-left-color: rgb(255 255 255 / 8%);
+}
+
+.columnTitle {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 12px 6px;
+}
+
+.columnTitleText {
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.columnCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgb(15 23 42 / 5%);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10.5px;
+  line-height: 1;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+:global(body[data-ds-dark-theme]) .columnCount {
+  background: rgb(255 255 255 / 7%);
+  color: rgb(186 194 210 / 78%);
+}
+
+.columnScroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(376px, 56vh);
+  padding: 2px 8px 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* A bound Role shows its portrait and name; the plain Harness trigger stays icon-only. */
@@ -84,36 +233,120 @@
   color: var(--dsw-alias-label-primary);
 }
 
+/* Single frosted porcelain cushion framing the 28px squircle otter portrait. */
 .roleIcon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  padding: 2px;
+  border-radius: 10px;
   flex: none;
+  background: rgb(255 255 255 / 90%);
+  border: 0.5px solid color-mix(in srgb, var(--row-accent, #8e8a84) 24%, rgb(15 23 42 / 7%));
+  box-shadow:
+    0 2px 6px -3px color-mix(in srgb, var(--row-accent, #8e8a84) 34%, rgb(15 23 42 / 12%)),
+    inset 0 1px 0 rgb(255 255 255 / 95%);
+  transition:
+    border-color 150ms ease,
+    box-shadow 180ms ease;
+}
+
+/* Suppress RoleAvatar's inner hairline ring so the portrait keeps one clean porcelain frame. */
+.roleIcon [data-role-avatar]::after {
+  box-shadow: none;
+}
+
+:global(body[data-ds-dark-theme]) .roleIcon {
+  background: rgb(28 32 43 / 88%);
+  border-color: color-mix(in srgb, var(--row-accent, #8e8a84) 34%, rgb(255 255 255 / 11%));
+  box-shadow:
+    0 2px 8px -3px rgb(0 0 0 / 48%),
+    inset 0 1px 0 rgb(255 255 255 / 14%);
 }
 
 .roleRowButton {
-  gap: 9px;
-  padding-left: 7px;
+  min-height: 44px;
+  gap: 10px;
+  padding: 6px 32px 6px 7px;
+}
+
+.roleRow .roleRowButton:hover:not(:disabled),
+.roleRow .roleRowButton:focus-visible:not(:disabled) {
+  background: color-mix(in srgb, var(--row-accent, #8e8a84) 10%, rgb(255 255 255 / 72%));
+  border-color: color-mix(in srgb, var(--row-accent, #8e8a84) 24%, rgb(15 23 42 / 6%));
+  box-shadow:
+    0 2px 8px -5px color-mix(in srgb, var(--row-accent, #8e8a84) 36%, rgb(15 23 42 / 12%)),
+    inset 0 1px 0 rgb(255 255 255 / 80%);
+}
+
+:global(body[data-ds-dark-theme]) .roleRow .roleRowButton:hover:not(:disabled),
+:global(body[data-ds-dark-theme]) .roleRow .roleRowButton:focus-visible:not(:disabled) {
+  background: color-mix(in srgb, var(--row-accent, #8e8a84) 14%, rgb(255 255 255 / 4%));
+  border-color: color-mix(in srgb, var(--row-accent, #8e8a84) 32%, rgb(255 255 255 / 9%));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
+}
+
+.roleRow .roleRowButton[data-current],
+.roleRow .roleRowButton[data-current]:hover:not(:disabled),
+.roleRow .roleRowButton[data-current]:focus-visible {
+  background: color-mix(in srgb, var(--row-accent, #8e8a84) 13%, rgb(255 255 255 / 86%));
+  border-color: color-mix(in srgb, var(--row-accent, #8e8a84) 36%, rgb(15 23 42 / 7%));
+  box-shadow:
+    0 3px 10px -6px color-mix(in srgb, var(--row-accent, #8e8a84) 45%, rgb(15 23 42 / 14%)),
+    inset 0 1px 0 rgb(255 255 255 / 92%);
+}
+
+:global(body[data-ds-dark-theme]) .roleRow .roleRowButton[data-current],
+:global(body[data-ds-dark-theme]) .roleRow .roleRowButton[data-current]:hover:not(:disabled),
+:global(body[data-ds-dark-theme]) .roleRow .roleRowButton[data-current]:focus-visible {
+  background: color-mix(in srgb, var(--row-accent, #8e8a84) 18%, rgb(255 255 255 / 6%));
+  border-color: color-mix(in srgb, var(--row-accent, #8e8a84) 44%, rgb(255 255 255 / 12%));
+  box-shadow:
+    0 4px 12px -6px color-mix(in srgb, var(--row-accent, #8e8a84) 38%, rgb(0 0 0 / 50%)),
+    inset 0 1px 0 rgb(255 255 255 / 12%);
+}
+
+.roleRow .roleRowButton[data-current] .roleIcon {
+  border-color: color-mix(in srgb, var(--row-accent, #8e8a84) 48%, rgb(255 255 255 / 80%));
+}
+
+:global(body[data-ds-dark-theme]) .roleRow .roleRowButton[data-current] .roleIcon {
+  border-color: color-mix(in srgb, var(--row-accent, #8e8a84) 60%, rgb(255 255 255 / 22%));
+}
+
+.roleMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.roleName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--dsw-alias-label-primary);
 }
 
 .roleHarness {
-  flex: 0 1 auto;
-  max-width: 45%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11px;
-  line-height: 16px;
-  font-weight: 400;
+  line-height: 15px;
+  font-weight: 450;
   color: var(--dsw-alias-label-tertiary);
 }
 
 .group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .row {
@@ -126,13 +359,13 @@
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
   width: 100%;
   min-height: 36px;
-  padding: 6px 34px 6px 8px;
-  border: 0;
-  border-radius: 6px;
+  padding: 5px 32px 5px 7px;
+  border: 0.5px solid transparent;
+  border-radius: 10px;
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font:
@@ -142,18 +375,41 @@
   text-align: left;
   cursor: pointer;
   touch-action: manipulation;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 160ms ease;
 }
 
 .rowButton:hover:not(:disabled),
 .rowButton:focus-visible:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: rgb(15 23 42 / 4.5%);
   outline: none;
+}
+
+:global(body[data-ds-dark-theme]) .rowButton:hover:not(:disabled),
+:global(body[data-ds-dark-theme]) .rowButton:focus-visible:not(:disabled) {
+  background: rgb(255 255 255 / 7%);
 }
 
 .rowButton[data-current],
 .rowButton[data-current]:hover:not(:disabled),
 .rowButton[data-current]:focus-visible {
-  background: var(--dsw-alias-interactive-bg-active);
+  background: rgb(255 255 255 / 88%);
+  border-color: rgb(15 23 42 / 9%);
+  box-shadow:
+    0 2px 8px -5px rgb(15 23 42 / 14%),
+    inset 0 1px 0 rgb(255 255 255 / 94%);
+}
+
+:global(body[data-ds-dark-theme]) .rowButton[data-current],
+:global(body[data-ds-dark-theme]) .rowButton[data-current]:hover:not(:disabled),
+:global(body[data-ds-dark-theme]) .rowButton[data-current]:focus-visible {
+  background: rgb(255 255 255 / 8.5%);
+  border-color: rgb(255 255 255 / 9%);
+  box-shadow:
+    0 3px 10px -6px rgb(0 0 0 / 48%),
+    inset 0 1px 0 rgb(255 255 255 / 11%);
 }
 
 .rowButton:disabled {
@@ -161,21 +417,38 @@
 }
 
 .rowButton:disabled:not([data-current]) {
-  opacity: 0.5;
+  opacity: 0.48;
 }
 
+/* Soft 24px rounded tile echoing RoleBadgeCard's .harnessChip. */
 .rowIcon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
   flex: none;
+  border: 0.5px solid rgb(15 23 42 / 8%);
+  background: rgb(255 255 255 / 80%);
+  box-shadow:
+    0 1px 2px rgb(15 23 42 / 4%),
+    inset 0 1px 0 rgb(255 255 255 / 92%);
+  color: var(--dsw-alias-label-primary);
+}
+
+:global(body[data-ds-dark-theme]) .rowIcon {
+  border-color: rgb(255 255 255 / 11%);
+  background: rgb(255 255 255 / 7%);
+  box-shadow:
+    0 1px 3px rgb(0 0 0 / 28%),
+    inset 0 1px 0 rgb(255 255 255 / 10%);
+  color: rgb(236 240 248);
 }
 
 .rowIcon svg {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
 }
 
 .harnessName {
@@ -189,7 +462,7 @@
 .actionSlot {
   position: absolute;
   top: 50%;
-  right: 4px;
+  right: 5px;
   transform: translateY(-50%);
   z-index: 1;
   display: inline-flex;
@@ -200,10 +473,40 @@
   pointer-events: none;
 }
 
+.checkBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+}
+
 .checkIcon {
   width: 14px;
   height: 14px;
   color: var(--dsw-alias-label-primary);
+}
+
+.roleCheckBadge {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--row-accent, #8e8a84) 16%, rgb(255 255 255 / 60%));
+  border: 0.5px solid color-mix(in srgb, var(--row-accent, #8e8a84) 36%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .roleCheckBadge {
+  background: color-mix(in srgb, var(--row-accent, #8e8a84) 24%, rgb(255 255 255 / 4%));
+  border-color: color-mix(in srgb, var(--row-accent, #8e8a84) 48%, transparent);
+}
+
+.roleCheckIcon {
+  width: 11px;
+  height: 11px;
+  color: color-mix(in srgb, var(--row-accent, #8e8a84) 84%, #1e293b);
+}
+
+:global(body[data-ds-dark-theme]) .roleCheckIcon {
+  color: color-mix(in srgb, var(--row-accent, #8e8a84) 74%, #ffffff);
 }
 
 .handoffIcon {
@@ -226,7 +529,7 @@
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
@@ -278,39 +581,48 @@
   gap: 6px;
   width: 100%;
   min-height: 32px;
-  margin-top: 2px;
+  margin-top: 3px;
   padding: 0 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 10px;
   background: transparent;
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-secondary);
   font:
     500 12px/1 system-ui,
     sans-serif;
-  opacity: 0.72;
   cursor: pointer;
   text-align: left;
   touch-action: manipulation;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .moreToggle:hover,
 .moreToggle:focus-visible {
-  background: var(--dsw-alias-interactive-bg-hover);
-  opacity: 0.92;
+  background: rgb(15 23 42 / 4.5%);
+  color: var(--dsw-alias-label-primary);
   outline: none;
+}
+
+:global(body[data-ds-dark-theme]) .moreToggle:hover,
+:global(body[data-ds-dark-theme]) .moreToggle:focus-visible {
+  background: rgb(255 255 255 / 7%);
 }
 
 .moreArrow {
   width: 12px;
   flex: none;
   text-align: center;
+  opacity: 0.75;
 }
 
 .morePanel {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding-left: 8px;
+  padding-left: 6px;
+  margin-top: 2px;
 }
 
 .manageLink {
@@ -319,9 +631,9 @@
   width: 100%;
   min-height: 28px;
   margin-top: 2px;
-  padding: 0 12px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--dsw-alias-link, #6d9fff);
   font:
@@ -334,8 +646,13 @@
 
 .manageLink:hover,
 .manageLink:focus-visible {
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: rgb(15 23 42 / 4.5%);
   outline: none;
+}
+
+:global(body[data-ds-dark-theme]) .manageLink:hover,
+:global(body[data-ds-dark-theme]) .manageLink:focus-visible {
+  background: rgb(255 255 255 / 7%);
 }
 
 .hideUnusedCta {
@@ -344,27 +661,77 @@
   gap: 6px;
   width: 100%;
   min-height: 32px;
-  margin-top: 2px;
-  padding: 0 8px;
+  margin-top: 4px;
+  padding: 2px 8px 0;
   border: 0;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: 0 0 4px 4px;
+  border-top: 0.5px solid rgb(15 23 42 / 7%);
+  border-radius: 0 0 10px 10px;
   background: transparent;
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-tertiary);
   font:
-    500 12px/1 system-ui,
+    500 11.5px/1 system-ui,
     sans-serif;
-  opacity: 0.72;
   cursor: pointer;
   text-align: left;
   touch-action: manipulation;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+:global(body[data-ds-dark-theme]) .hideUnusedCta {
+  border-top-color: rgb(255 255 255 / 8%);
 }
 
 .hideUnusedCta:hover,
 .hideUnusedCta:focus-visible {
-  background: var(--dsw-alias-interactive-bg-hover);
-  opacity: 0.92;
+  background: rgb(15 23 42 / 4.5%);
+  color: var(--dsw-alias-label-primary);
   outline: none;
+}
+
+:global(body[data-ds-dark-theme]) .hideUnusedCta:hover,
+:global(body[data-ds-dark-theme]) .hideUnusedCta:focus-visible {
+  background: rgb(255 255 255 / 7%);
+}
+
+@media (max-width: 540px) {
+  .menu.menuTwoCol[role="menu"] {
+    width: 296px;
+    min-width: min(296px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
+    max-height: min(440px, calc(100dvh - 48px));
+  }
+
+  .menu.menuTwoCol[role="menu"] > [role="presentation"]:has(> .columns) {
+    overflow-y: auto;
+  }
+
+  .columns {
+    display: block;
+    flex: none;
+  }
+
+  .column {
+    display: block;
+    flex: none;
+  }
+
+  .harnessColumn {
+    border-left: 0;
+    border-top: 0.5px solid rgb(15 23 42 / 7%);
+  }
+
+  :global(body[data-ds-dark-theme]) .harnessColumn {
+    border-top-color: rgb(255 255 255 / 8%);
+  }
+
+  .columnScroll {
+    flex: none;
+    max-height: none;
+    padding-bottom: 8px;
+    overflow-y: visible;
+  }
 }
 
 @media (max-width: 600px), (pointer: coarse) {
@@ -375,7 +742,12 @@
 
   .rowButton {
     min-height: 44px;
-    padding-block: 10px;
+    padding-block: 8px;
+  }
+
+  .roleRowButton {
+    min-height: 48px;
+    padding-block: 7px;
   }
 
   .moreToggle,

@@ -1,8 +1,22 @@
-/** Main-column Roles badge gallery page with create/edit drawer, delete confirmation, and Start chat. */
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+/** Main-column Roles gallery page with My Roles, Discover catalog, create/edit drawer, and Start chat. */
 import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import clsx from "clsx";
+import {
+  ROLE_CATALOG_SUBMIT_URL,
+  ROLE_LIKES_MAX_PER_ROLE,
   roleModelToSelectionKey,
   type AgentRole,
+  type LocalizedRoleText,
+  type RoleCatalogEntry,
+  type RolesCatalogResult,
+  type RolesLikeResult,
   type SaveAgentRoleInput,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
@@ -16,7 +30,10 @@ import {
   StateDot,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
+import { RoleCatalogCard } from "./RoleCatalogCard.tsx";
+import { RoleCatalogPreviewModal } from "./RoleCatalogPreviewModal.tsx";
 import { RoleEditorDrawer, type RoleEditorTarget } from "./RoleEditorDrawer.tsx";
+import { compareCatalogRole } from "./role-diff.ts";
 import css from "./RolesPage.module.css";
 
 export interface RolesPageStoreState {
@@ -31,29 +48,55 @@ export interface RolesPageCatalogState {
   readonly error: string | null;
 }
 
+export interface RolesPageLocaleSource {
+  readonly get: () => string;
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
 export interface RolesPageFace {
   readonly rolesStore: HostObservable<RolesPageStoreState>;
   readonly loadRoles: () => Promise<readonly AgentRole[]>;
   readonly refreshRoles: () => Promise<readonly AgentRole[]>;
+  readonly loadRoleCatalog: (refresh?: boolean) => Promise<RolesCatalogResult>;
+  readonly likeRoleCatalog: (slug: string) => Promise<RolesLikeResult>;
   readonly saveRole: (input: SaveAgentRoleInput) => Promise<AgentRole>;
   readonly deleteRole: (slug: string) => Promise<void>;
   readonly harnessCatalog: HostObservable<RolesPageCatalogState>;
+  readonly locale: RolesPageLocaleSource;
   readonly startChatWithRole: (role: AgentRole) => Promise<void>;
 }
 
 export type RolesPageProps = RolesPageFace & PropsLocale<"codexhostRoles">;
 
+type RolesTab = "mine" | "discover";
+
+interface CuratedCatalogState {
+  readonly status: "idle" | "loading" | "ready" | "error";
+  readonly roles: readonly RoleCatalogEntry[];
+  readonly likes: Readonly<Record<string, number>>;
+  readonly myLikes: Readonly<Record<string, number>>;
+  readonly stale: boolean;
+  readonly error: string | null;
+}
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function pickLocalizedText(text: LocalizedRoleText, locale: string): string {
+  return locale.trim().toLowerCase().startsWith("zh") ? text["zh-CN"] : text.en;
 }
 
 export function RolesPage({
   rolesStore,
   loadRoles,
   refreshRoles,
+  loadRoleCatalog,
+  likeRoleCatalog,
   saveRole,
   deleteRole,
   harnessCatalog,
+  locale,
   startChatWithRole,
   t,
 }: RolesPageProps): ReactNode {
@@ -65,6 +108,21 @@ export function RolesPage({
     (fn) => harnessCatalog.subscribe(fn),
     () => harnessCatalog.getSnapshot(),
   );
+  const activeLocale = useSyncExternalStore(locale.subscribe, locale.get);
+
+  const [activeTab, setActiveTab] = useState<RolesTab>("mine");
+  const [curatedCatalog, setCuratedCatalog] = useState<CuratedCatalogState>({
+    status: "idle",
+    roles: [],
+    likes: {},
+    myLikes: {},
+    stale: false,
+    error: null,
+  });
+  const [refreshingCatalog, setRefreshingCatalog] = useState(false);
+  const [previewEntry, setPreviewEntry] = useState<RoleCatalogEntry | null>(null);
+  const [installingSlug, setInstallingSlug] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const [editorTarget, setEditorTarget] = useState<RoleEditorTarget | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AgentRole | null>(null);
@@ -78,11 +136,76 @@ export function RolesPage({
     });
   }, [loadRoles]);
 
+  const fetchCuratedCatalog = useCallback(
+    async (refresh = false) => {
+      if (refresh) {
+        setRefreshingCatalog(true);
+      } else {
+        setCuratedCatalog((prev) =>
+          prev.status === "ready" ? prev : { ...prev, status: "loading", error: null },
+        );
+      }
+      try {
+        const result = await loadRoleCatalog(refresh);
+        if (result.roles.length === 0 && result.error) {
+          setCuratedCatalog((prev) => ({
+            status: "error",
+            roles: [],
+            likes: result.likes ?? prev.likes,
+            myLikes: result.myLikes ?? prev.myLikes,
+            stale: false,
+            error: result.error ?? null,
+          }));
+        } else {
+          setCuratedCatalog((prev) => ({
+            status: "ready",
+            roles: result.roles,
+            likes: result.likes ?? prev.likes,
+            myLikes: result.myLikes ?? prev.myLikes,
+            stale: result.stale === true,
+            error: result.error ?? null,
+          }));
+        }
+      } catch (error: unknown) {
+        setCuratedCatalog((prev) => ({
+          status: prev.roles.length > 0 ? "ready" : "error",
+          roles: prev.roles,
+          likes: prev.likes,
+          myLikes: prev.myLikes,
+          stale: prev.roles.length > 0,
+          error: messageOf(error),
+        }));
+      } finally {
+        setRefreshingCatalog(false);
+      }
+    },
+    [loadRoleCatalog],
+  );
+
+  useEffect(() => {
+    if (activeTab === "discover" && curatedCatalog.status === "idle") {
+      void fetchCuratedCatalog(false);
+    }
+  }, [activeTab, curatedCatalog.status, fetchCuratedCatalog]);
+
+  const localRolesBySlug = useMemo(
+    () => new Map(roleState.roles.map((role) => [role.slug, role] as const)),
+    [roleState.roles],
+  );
+
   const harnesses: readonly ModelProviderGroup[] = catalogState.value?.groups ?? [];
+  const installedHarnessIds = useMemo(
+    () => new Set(harnesses.map((group) => group.id)),
+    [harnesses],
+  );
   const defaultHarnessId = useMemo(
     () => catalogState.value?.default?.provider ?? harnesses[0]?.id ?? "codex",
     [catalogState.value?.default?.provider, harnesses],
   );
+  const resolveInstallHarnessId = (recommendedHarnessId: string | undefined): string =>
+    recommendedHarnessId !== undefined && installedHarnessIds.has(recommendedHarnessId)
+      ? recommendedHarnessId
+      : defaultHarnessId;
 
   const harnessLabelOf = (harnessId: string): string =>
     harnesses.find((group) => group.id === harnessId)?.name ??
@@ -122,6 +245,7 @@ export function RolesPage({
   const handleStartChat = async (role: AgentRole) => {
     if (startingSlug !== null) return;
     setActionError(null);
+    setNotice(null);
     setStartingSlug(role.slug);
     try {
       await startChatWithRole(role);
@@ -135,6 +259,7 @@ export function RolesPage({
   const handleConfirmDelete = async () => {
     if (deleteTarget === null || deleting) return;
     setActionError(null);
+    setNotice(null);
     setDeleting(true);
     try {
       await deleteRole(deleteTarget.slug);
@@ -149,6 +274,7 @@ export function RolesPage({
 
   const handleDuplicate = (role: AgentRole) => {
     setActionError(null);
+    setNotice(null);
     setEditorTarget({
       mode: "create",
       seed: {
@@ -164,10 +290,131 @@ export function RolesPage({
     });
   };
 
+  const handleInstallCatalogRole = async (entry: RoleCatalogEntry) => {
+    if (installingSlug !== null) return;
+    const existing = localRolesBySlug.get(entry.slug);
+    const name = pickLocalizedText(entry.name, activeLocale);
+    const description = pickLocalizedText(entry.description, activeLocale);
+    setActionError(null);
+    setNotice(null);
+    setInstallingSlug(entry.slug);
+    try {
+      await saveRole({
+        slug: entry.slug,
+        name,
+        description,
+        avatar: entry.avatar,
+        accentColor: entry.accentColor,
+        harnessId: existing?.harnessId ?? resolveInstallHarnessId(entry.recommendedHarnessId),
+        ...(existing?.model === undefined ? {} : { model: existing.model }),
+        ...(existing?.thinkingOptionId === undefined
+          ? {}
+          : { thinkingOptionId: existing.thinkingOptionId }),
+        instructions: entry.instructions,
+      });
+      setPreviewEntry(null);
+      setNotice(
+        existing === undefined
+          ? t("catalog.installedNotice", { name })
+          : t("catalog.updatedNotice", { name }),
+      );
+    } catch (error: unknown) {
+      setActionError(t("catalog.installFailed", { message: messageOf(error) }));
+    } finally {
+      setInstallingSlug(null);
+    }
+  };
+
+  const handleCustomizeCatalogRole = (entry: RoleCatalogEntry) => {
+    setActionError(null);
+    setNotice(null);
+    setPreviewEntry(null);
+    setEditorTarget({
+      mode: "create",
+      seed: {
+        name: pickLocalizedText(entry.name, activeLocale),
+        description: pickLocalizedText(entry.description, activeLocale),
+        avatar: entry.avatar,
+        accentColor: entry.accentColor,
+        harnessId: resolveInstallHarnessId(entry.recommendedHarnessId),
+        instructions: entry.instructions,
+      },
+    });
+  };
+
+  const handleLikeCatalogRole = useCallback(
+    (slug: string) => {
+      let allowed = false;
+      setCuratedCatalog((prev) => {
+        const currentMy = prev.myLikes[slug] ?? 0;
+        if (currentMy >= ROLE_LIKES_MAX_PER_ROLE) return prev;
+        allowed = true;
+        return {
+          ...prev,
+          likes: {
+            ...prev.likes,
+            [slug]: (prev.likes[slug] ?? 0) + 1,
+          },
+          myLikes: {
+            ...prev.myLikes,
+            [slug]: currentMy + 1,
+          },
+        };
+      });
+      if (!allowed) return;
+      void likeRoleCatalog(slug)
+        .then((res) => {
+          setCuratedCatalog((prev) => ({
+            ...prev,
+            likes: {
+              ...prev.likes,
+              [slug]: Math.max(prev.likes[slug] ?? 0, res.likes),
+            },
+            myLikes: {
+              ...prev.myLikes,
+              [slug]: Math.max(prev.myLikes[slug] ?? 0, res.myLikes),
+            },
+          }));
+        })
+        .catch(() => {
+          /* keep optimistic state; server count reconciles on next refresh */
+        });
+    },
+    [likeRoleCatalog],
+  );
+
+  const handleSaveCatalogRoleAsCopy = (entry: RoleCatalogEntry, existing: AgentRole) => {
+    const localizedName = pickLocalizedText(entry.name, activeLocale);
+    setActionError(null);
+    setNotice(null);
+    setPreviewEntry(null);
+    setEditorTarget({
+      mode: "create",
+      seed: {
+        name: t("copyName", { name: localizedName }),
+        description: pickLocalizedText(entry.description, activeLocale),
+        avatar: entry.avatar,
+        accentColor: entry.accentColor,
+        harnessId: existing.harnessId,
+        ...(existing.model === undefined ? {} : { model: existing.model }),
+        ...(existing.thinkingOptionId === undefined
+          ? {}
+          : { thinkingOptionId: existing.thinkingOptionId }),
+        instructions: entry.instructions,
+      },
+    });
+  };
+
   const isLoading =
     (roleState.status === "idle" || roleState.status === "loading") && roleState.roles.length === 0;
   const isError = roleState.status === "error" && roleState.roles.length === 0;
   const isEmpty = roleState.status === "ready" && roleState.roles.length === 0;
+
+  const catalogLoading =
+    (curatedCatalog.status === "idle" || curatedCatalog.status === "loading") &&
+    curatedCatalog.roles.length === 0;
+  const catalogError = curatedCatalog.status === "error" && curatedCatalog.roles.length === 0;
+  const catalogEmpty = curatedCatalog.status === "ready" && curatedCatalog.roles.length === 0;
 
   return (
     <div className={css.page} data-roles-page="">
@@ -182,7 +429,9 @@ export function RolesPage({
                 </span>
               )}
             </div>
-            <p className={css.subtitle}>{t("subtitle")}</p>
+            <p className={css.subtitle}>
+              {activeTab === "discover" ? t("catalog.subtitle") : t("subtitle")}
+            </p>
           </div>
           <Button
             variant="primary"
@@ -191,12 +440,90 @@ export function RolesPage({
             icon={<IconPlusOutlineRegular size={14} />}
             onClick={() => {
               setActionError(null);
+              setNotice(null);
               setEditorTarget({ mode: "create" });
             }}
           >
             {t("new")}
           </Button>
         </header>
+
+        <div className={css.toolbar}>
+          <div className={css.tabs} role="tablist" aria-label={t("tabs.label")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "mine"}
+              className={clsx(css.tabButton, activeTab === "mine" && css.tabButtonActive)}
+              data-roles-tab="mine"
+              onClick={() => {
+                setActionError(null);
+                setActiveTab("mine");
+              }}
+            >
+              <span>{t("tabs.mine")}</span>
+              {roleState.status === "ready" && (
+                <span className={css.tabCount}>{roleState.roles.length}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "discover"}
+              className={clsx(css.tabButton, activeTab === "discover" && css.tabButtonActive)}
+              data-roles-tab="discover"
+              onClick={() => {
+                setActionError(null);
+                setActiveTab("discover");
+              }}
+            >
+              <span>{t("tabs.discover")}</span>
+              {curatedCatalog.status === "ready" && (
+                <span className={css.tabCount}>{curatedCatalog.roles.length}</span>
+              )}
+            </button>
+          </div>
+
+          {activeTab === "discover" && (
+            <div className={css.toolbarActions}>
+              <button
+                type="button"
+                className={css.toolbarPill}
+                disabled={refreshingCatalog || catalogLoading}
+                onClick={() => {
+                  setActionError(null);
+                  setNotice(null);
+                  void fetchCuratedCatalog(true);
+                }}
+              >
+                {refreshingCatalog ? t("catalog.refreshing") : t("catalog.refresh")}
+              </button>
+              <a
+                href={ROLE_CATALOG_SUBMIT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={css.toolbarPill}
+              >
+                <span>{t("catalog.submit")}</span>
+                <span aria-hidden="true">↗</span>
+              </a>
+            </div>
+          )}
+        </div>
+
+        {notice !== null && (
+          <div role="status" className={css.noticeBanner}>
+            <span>{notice}</span>
+            <button
+              type="button"
+              className={css.noticeDismiss}
+              aria-label={t("editor.close")}
+              onClick={() => setNotice(null)}
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         {actionError !== null && (
           <div role="alert" className={css.callout}>
@@ -205,83 +532,200 @@ export function RolesPage({
           </div>
         )}
 
-        {isError && (
-          <div role="alert" className={css.errorState}>
-            <div className={css.errorText}>
-              <IconWarningOutlineRegular size={16} className={css.calloutIcon} />
-              <span>{t("loadFailed", { message: roleState.error ?? "" })}</span>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                void refreshRoles().catch(() => undefined);
-              }}
-            >
-              {t("retry")}
-            </Button>
-          </div>
+        {activeTab === "mine" && (
+          <>
+            {isError && (
+              <div role="alert" className={css.errorState}>
+                <div className={css.errorText}>
+                  <IconWarningOutlineRegular size={16} className={css.calloutIcon} />
+                  <span>{t("loadFailed", { message: roleState.error ?? "" })}</span>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    void refreshRoles().catch(() => undefined);
+                  }}
+                >
+                  {t("retry")}
+                </Button>
+              </div>
+            )}
+
+            {isLoading && (
+              <div className={css.status}>
+                <StateDot state="ongoing" />
+                <span>{t("loading")}</span>
+              </div>
+            )}
+
+            {isEmpty && (
+              <div className={css.empty}>
+                <span className={css.emptyIcon} aria-hidden="true">
+                  <IconAgentPresetOutlineRegular size={28} />
+                </span>
+                <h2 className={css.emptyTitle}>{t("empty.title")}</h2>
+                <p className={css.emptyBody}>{t("empty.body")}</p>
+                <div className={css.emptyActions}>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<IconPlusOutlineRegular size={14} />}
+                    onClick={() => {
+                      setActionError(null);
+                      setNotice(null);
+                      setEditorTarget({ mode: "create" });
+                    }}
+                  >
+                    {t("new")}
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setActiveTab("discover")}>
+                    {t("catalog.browse")}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {roleState.roles.length > 0 && (
+              <div className={css.grid}>
+                {roleState.roles.map((role) => (
+                  <RoleBadgeCard
+                    key={role.slug}
+                    t={t}
+                    busy={startingSlug === role.slug}
+                    role={{
+                      slug: role.slug,
+                      name: role.name,
+                      description: role.description,
+                      avatar: role.avatar,
+                      accentColor: role.accentColor,
+                      harnessId: role.harnessId,
+                      harnessLabel: harnessLabelOf(role.harnessId),
+                      modelLabel: modelLabelOf(role.harnessId, role.model),
+                      instructions: role.instructions,
+                    }}
+                    onEdit={() => {
+                      setActionError(null);
+                      setNotice(null);
+                      setEditorTarget({ mode: "edit", role });
+                    }}
+                    onDuplicate={() => handleDuplicate(role)}
+                    onDelete={() => {
+                      setActionError(null);
+                      setNotice(null);
+                      setDeleteTarget(role);
+                    }}
+                    onStartChat={() => void handleStartChat(role)}
+                  />
+                ))}
+              </div>
+            )}
+          </>
         )}
 
-        {isLoading && (
-          <div className={css.status}>
-            <StateDot state="ongoing" />
-            <span>{t("loading")}</span>
-          </div>
-        )}
+        {activeTab === "discover" && (
+          <>
+            {curatedCatalog.stale && curatedCatalog.roles.length > 0 && (
+              <div role="status" className={css.staleBanner}>
+                <span>{t("catalog.staleNotice")}</span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={refreshingCatalog}
+                  onClick={() => void fetchCuratedCatalog(true)}
+                >
+                  {t("retry")}
+                </Button>
+              </div>
+            )}
 
-        {isEmpty && (
-          <div className={css.empty}>
-            <span className={css.emptyIcon} aria-hidden="true">
-              <IconAgentPresetOutlineRegular size={28} />
-            </span>
-            <h2 className={css.emptyTitle}>{t("empty.title")}</h2>
-            <p className={css.emptyBody}>{t("empty.body")}</p>
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<IconPlusOutlineRegular size={14} />}
-              onClick={() => {
-                setActionError(null);
-                setEditorTarget({ mode: "create" });
-              }}
-            >
-              {t("new")}
-            </Button>
-          </div>
-        )}
+            {catalogError && (
+              <div role="alert" className={css.errorState}>
+                <div className={css.errorText}>
+                  <IconWarningOutlineRegular size={16} className={css.calloutIcon} />
+                  <span>{t("catalog.loadFailed", { message: curatedCatalog.error ?? "" })}</span>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={refreshingCatalog}
+                  onClick={() => void fetchCuratedCatalog(true)}
+                >
+                  {t("retry")}
+                </Button>
+              </div>
+            )}
 
-        {roleState.roles.length > 0 && (
-          <div className={css.grid}>
-            {roleState.roles.map((role) => (
-              <RoleBadgeCard
-                key={role.slug}
-                t={t}
-                busy={startingSlug === role.slug}
-                role={{
-                  slug: role.slug,
-                  name: role.name,
-                  description: role.description,
-                  avatar: role.avatar,
-                  accentColor: role.accentColor,
-                  harnessId: role.harnessId,
-                  harnessLabel: harnessLabelOf(role.harnessId),
-                  modelLabel: modelLabelOf(role.harnessId, role.model),
-                  instructions: role.instructions,
-                }}
-                onEdit={() => {
-                  setActionError(null);
-                  setEditorTarget({ mode: "edit", role });
-                }}
-                onDuplicate={() => handleDuplicate(role)}
-                onDelete={() => {
-                  setActionError(null);
-                  setDeleteTarget(role);
-                }}
-                onStartChat={() => void handleStartChat(role)}
-              />
-            ))}
-          </div>
+            {catalogLoading && (
+              <div className={css.status}>
+                <StateDot state="ongoing" />
+                <span>{t("catalog.loading")}</span>
+              </div>
+            )}
+
+            {catalogEmpty && (
+              <div className={css.empty}>
+                <span className={css.emptyIcon} aria-hidden="true">
+                  <IconAgentPresetOutlineRegular size={28} />
+                </span>
+                <h2 className={css.emptyTitle}>{t("catalog.emptyTitle")}</h2>
+                <p className={css.emptyBody}>{t("catalog.emptyBody")}</p>
+              </div>
+            )}
+
+            {curatedCatalog.roles.length > 0 && (
+              <div className={css.grid} data-role-catalog-grid="">
+                {curatedCatalog.roles.map((entry) => {
+                  const localizedName = pickLocalizedText(entry.name, activeLocale);
+                  const localizedDescription = pickLocalizedText(entry.description, activeLocale);
+                  const comparison = compareCatalogRole(
+                    entry,
+                    localRolesBySlug.get(entry.slug),
+                    localizedName,
+                    localizedDescription,
+                  );
+                  return (
+                    <RoleCatalogCard
+                      key={entry.slug}
+                      entry={entry}
+                      name={localizedName}
+                      description={localizedDescription}
+                      installState={comparison.status}
+                      recommendedHarnessLabel={
+                        entry.recommendedHarnessId
+                          ? harnessLabelOf(entry.recommendedHarnessId)
+                          : undefined
+                      }
+                      likes={curatedCatalog.likes[entry.slug] ?? 0}
+                      myLikes={curatedCatalog.myLikes[entry.slug] ?? 0}
+                      busy={installingSlug === entry.slug}
+                      onPreview={() => {
+                        setActionError(null);
+                        setPreviewEntry(entry);
+                      }}
+                      onQuickAdd={() => void handleInstallCatalogRole(entry)}
+                      onLike={() => handleLikeCatalogRole(entry.slug)}
+                      t={t}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
+            {curatedCatalog.roles.length > 0 && (
+              <footer className={css.catalogFooterNote}>
+                <span>{t("catalog.footerInvite")}</span>
+                <a
+                  href={ROLE_CATALOG_SUBMIT_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={css.catalogFooterLink}
+                >
+                  {t("catalog.submit")} ↗
+                </a>
+              </footer>
+            )}
+          </>
         )}
       </div>
 
@@ -292,6 +736,45 @@ export function RolesPage({
         defaultModelLabelOf={defaultModelLabelOf}
         onSave={saveRole}
         onClose={() => setEditorTarget(null)}
+        t={t}
+      />
+
+      <RoleCatalogPreviewModal
+        entry={previewEntry}
+        name={previewEntry === null ? "" : pickLocalizedText(previewEntry.name, activeLocale)}
+        description={
+          previewEntry === null ? "" : pickLocalizedText(previewEntry.description, activeLocale)
+        }
+        existingRole={previewEntry === null ? undefined : localRolesBySlug.get(previewEntry.slug)}
+        comparison={
+          previewEntry === null
+            ? null
+            : compareCatalogRole(
+                previewEntry,
+                localRolesBySlug.get(previewEntry.slug),
+                pickLocalizedText(previewEntry.name, activeLocale),
+                pickLocalizedText(previewEntry.description, activeLocale),
+              )
+        }
+        recommendedHarnessLabel={
+          previewEntry?.recommendedHarnessId
+            ? harnessLabelOf(previewEntry.recommendedHarnessId)
+            : undefined
+        }
+        recommendedHarnessInstalled={
+          previewEntry?.recommendedHarnessId === undefined
+            ? true
+            : installedHarnessIds.has(previewEntry.recommendedHarnessId)
+        }
+        fallbackHarnessLabel={harnessLabelOf(defaultHarnessId)}
+        likes={previewEntry === null ? 0 : (curatedCatalog.likes[previewEntry.slug] ?? 0)}
+        myLikes={previewEntry === null ? 0 : (curatedCatalog.myLikes[previewEntry.slug] ?? 0)}
+        busy={previewEntry !== null && installingSlug === previewEntry.slug}
+        onClose={() => setPreviewEntry(null)}
+        onInstall={(entry) => void handleInstallCatalogRole(entry)}
+        onCustomize={handleCustomizeCatalogRole}
+        onSaveAsCopy={handleSaveCatalogRoleAsCopy}
+        onLike={handleLikeCatalogRole}
         t={t}
       />
 

@@ -88,6 +88,7 @@ import {
   type DelegationSkillReference,
   type ThreadReferenceTarget,
 } from "./delegation-mention-rewrite.js";
+import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
 import { isRoleMethod } from "./roles-host.js";
 import { GroupRoomHost } from "./group-room-host.js";
@@ -1084,6 +1085,7 @@ export class AppServerHost {
   readonly #observedSessionUsage: ObservedSessionUsage;
   #repository: ExternalThreadRepository;
   readonly #roles: RoleStore;
+  readonly #roleCatalog: RoleCatalogService;
   readonly #groups: GroupRoomHost;
   readonly #unsubscribeGroupTurns: () => void;
   #pendingDesktopApprovals = new Map<HostApprovalRequestId, PendingDesktopApproval>();
@@ -1439,8 +1441,13 @@ export class AppServerHost {
         throw new Error(`External Adapter '${harnessId}' has mismatched Harness ID`);
       }
     }
+    const codexhostHome = codexhostDataDirectory(options.environment ?? process.env);
+    this.#roleCatalog = new RoleCatalogService({
+      codexhostHome,
+      diagnose: (message) => this.#diagnose(message),
+    });
     this.#roles = new RoleStore({
-      codexhostHome: codexhostDataDirectory(options.environment ?? process.env),
+      codexhostHome,
       diagnose: (message) => this.#diagnose(message),
       installedHarness: async () => {
         await this.#waitForPlugins();
@@ -1750,6 +1757,7 @@ export class AppServerHost {
     this.#desktopControl = new DesktopControlRequests({
       hostExtensions: this.hostExtensions,
       roles: this.#roles,
+      roleCatalog: this.#roleCatalog,
       handleGroupRequest: async (request) => {
         if (!groupProxy) {
           await this.#writer.json(await handleGroupRoomRequest(request, this.#groups));

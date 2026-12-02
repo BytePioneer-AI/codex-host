@@ -55,6 +55,7 @@ import {
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
 import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
 import { isGroupMethod } from "./group-room-requests.js";
+import type { RoleCatalogService } from "./role-catalog.js";
 import type { RoleStore } from "./role-store.js";
 import { handleCredentialImports } from "./credential-imports.js";
 import type { HostExtensionManager } from "./host-extension-manager.js";
@@ -105,6 +106,7 @@ export interface DesktopControlRequestHost {
   readonly releaseAnnouncement: HostReleaseAnnouncement | undefined;
   readonly productTelemetry: HostProductTelemetry | undefined;
   roles: RoleStore;
+  roleCatalog?: RoleCatalogService;
   handleGroupRequest(request: JsonRpcRequest): Promise<void>;
   handleUpdateRequest(request: JsonRpcRequest): Promise<void>;
   handleConsoleOpen(request: JsonRpcRequest): Promise<void>;
@@ -136,7 +138,9 @@ export class DesktopControlRequests {
     }
     if (isRoleMethod(request.method)) {
       this.#host.dispatchReply(request, async () => {
-        await this.#host.writeJson(await handleRoleRequest(request, this.#host.roles));
+        await this.#host.writeJson(
+          await handleRoleRequest(request, this.#host.roles, this.#host.roleCatalog),
+        );
       });
       return true;
     }

@@ -909,9 +909,18 @@ describe("macOS Aqua Harness broker", () => {
     { derived: false, updated: true, nativeContext: "missing-selectable" },
     { derived: true, updated: true, nativeContext: "reduced" },
     { derived: false, updated: true, nativeContext: "rejected" },
+    { derived: false, updated: false, nativeContext: "refreshed" },
+    { derived: true, updated: false, nativeContext: "withdrawn-on-thinking" },
+    { derived: false, updated: false, nativeContext: "snapshot-unavailable" },
+    {
+      derived: false,
+      updated: false,
+      nativeContext: "snapshot-unavailable",
+      snapshotRejects: true,
+    },
   ])(
     "restores native context after a fault derived=$derived updated=$updated nativeContext=$nativeContext",
-    async ({ derived, updated, nativeContext = "selectable" }) => {
+    async ({ derived, updated, nativeContext = "selectable", snapshotRejects = false }) => {
       const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-context-"));
       roots.push(root);
       const descriptorPath = path.join(root, "broker.json");
@@ -944,19 +953,35 @@ describe("macOS Aqua Harness broker", () => {
           const reopening = sessions.length > 0;
           const selectContextWindow =
             !reopening ||
-            ["selectable", "missing-selectable", "reduced", "rejected"].includes(nativeContext);
+            [
+              "selectable",
+              "missing-selectable",
+              "reduced",
+              "rejected",
+              "refreshed",
+              "withdrawn-on-thinking",
+              "snapshot-unavailable",
+            ].includes(nativeContext);
+          let contextOptions = [300000, 600000, 1000000];
+          if (reopening) {
+            if (["read-only", "reduced"].includes(nativeContext)) {
+              contextOptions = [300000];
+            } else if (nativeContext === "refreshed") {
+              contextOptions = [300000, 600000];
+            }
+          }
           const state: HarnessSession["initialState"] = {
             nativeRef,
             effectiveModel: reopening ? fixture.catalog.models[1]!.ref : model,
+            ...(nativeContext === "withdrawn-on-thinking"
+              ? { effectiveThinkingOptionId: harnessThinkingOptionIdSchema.parse("high") }
+              : {}),
             ...(reopening && ["missing", "missing-selectable"].includes(nativeContext)
               ? {}
               : {
                   contextWindow: {
                     currentValue: reopening ? 300000 : 600000,
-                    options: (reopening && ["read-only", "reduced"].includes(nativeContext)
-                      ? [300000]
-                      : [300000, 600000, 1000000]
-                    ).map((value) => ({ value, label: String(value) })),
+                    options: contextOptions.map((value) => ({ value, label: String(value) })),
                   },
                 }),
           };
@@ -987,6 +1012,14 @@ describe("macOS Aqua Harness broker", () => {
               }
               channel.emit({ kind: "event", event: { type: "session.state.changed", state } });
             }
+            if (
+              command.type === "thinking.select" &&
+              reopening &&
+              nativeContext === "withdrawn-on-thinking"
+            ) {
+              delete state.contextWindow;
+              channel.emit({ kind: "event", event: { type: "session.state.changed", state } });
+            }
             return {
               ok: true as const,
               value:
@@ -1008,7 +1041,22 @@ describe("macOS Aqua Harness broker", () => {
               initialUsage: null,
               outputs: channel.outputs,
               execute: execute as HarnessSession["execute"],
-              readSnapshot: async () => ({ ok: true as const, value: { turns: [], state } }),
+              readSnapshot: async () => {
+                if (reopening && nativeContext === "snapshot-unavailable") {
+                  if (snapshotRejects) {
+                    throw new Error("Native configuration read failed");
+                  }
+                  return {
+                    ok: false as const,
+                    error: {
+                      code: "unavailable" as const,
+                      message: "Native configuration is unavailable",
+                      retryable: true,
+                    },
+                  };
+                }
+                return { ok: true as const, value: { turns: [], state } };
+              },
               close: async () => channel.end(),
             },
           };
@@ -1054,16 +1102,19 @@ describe("macOS Aqua Harness broker", () => {
           expect(started).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
           return;
         }
+        if (nativeContext === "snapshot-unavailable") {
+          expect(started).toMatchObject({ ok: false, error: { code: "unavailable" } });
+          return;
+        }
         expect(started).toMatchObject({ ok: true });
         expect(sessions[1]?.state.effectiveModel).toEqual(model);
-        const expectedContextWindow =
-          nativeContext === "selectable"
-            ? updated
-              ? 1000000
-              : 600000
-            : ["missing", "missing-selectable"].includes(nativeContext)
-              ? undefined
-              : 300000;
+        const expectedContextWindow = ["selectable", "refreshed"].includes(nativeContext)
+          ? updated
+            ? 1000000
+            : 600000
+          : ["missing", "missing-selectable", "withdrawn-on-thinking"].includes(nativeContext)
+            ? undefined
+            : 300000;
         expect(sessions[1]?.state.contextWindow?.currentValue).toBe(expectedContextWindow);
         expect(opened.value.initialState.contextWindow).toEqual(sessions[1]?.state.contextWindow);
         expect(await opened.value.readSnapshot()).toMatchObject({

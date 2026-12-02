@@ -1033,8 +1033,6 @@ export async function startHarnessBrokerServer(input: {
               return selected;
             }
             contextWindow = state.contextWindow;
-          } else {
-            contextWindow = record.selection.contextWindow;
           }
         }
         if (
@@ -1062,6 +1060,19 @@ export async function startHarnessBrokerServer(input: {
             await reopened.value.close().catch(() => undefined);
             return selected;
           }
+        }
+        if (contextWindow || reopened.value.capabilities.configuration.selectContextWindow) {
+          const snapshot = await reopened.value.readSnapshot().catch((error: unknown) => ({
+            ok: false as const,
+            error: harnessError(
+              error instanceof Error ? error.message : "Native configuration is unavailable",
+            ),
+          }));
+          if (!snapshot.ok) {
+            await reopened.value.close().catch(() => undefined);
+            return snapshot;
+          }
+          contextWindow = snapshot.value.state?.contextWindow;
         }
         record.selection.contextWindow = contextWindow;
         record.session = reopened.value;

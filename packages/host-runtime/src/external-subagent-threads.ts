@@ -179,7 +179,7 @@ export async function projectExternalTurn(
   turn: HostTurnSnapshot,
   materialize: ReturnType<typeof subagentMaterializer>,
   historicalPlans?: Map<string, TodoPlan>,
-  storedTiming?: Pick<StoredTurnMappingV1, "startedAtMs" | "completedAtMs">,
+  storedTiming?: { startedAtMs?: number; completedAtMs?: number },
 ): Promise<JsonObject> {
   const items = await Promise.all(
     turn.items.map(async (entry) => {
@@ -230,7 +230,7 @@ export async function projectExternalSnapshot(
         turn,
         materialize,
         historicalPlans,
-        mapping,
+        record.turnTimes?.[mapping.hostTurnId],
       ),
     );
   }

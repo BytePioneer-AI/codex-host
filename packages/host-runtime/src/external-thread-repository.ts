@@ -22,6 +22,7 @@ import {
   type StoredThreadRecordV1,
   type StoredThreadSummaryV1,
   type StoredTurnMappingV1,
+  type StoredTurnTimingV1,
   type ThreadMetadataPatch,
 } from "@codexhost/mapping-store";
 import type { JsonObject, TodoPlan } from "@codexhost/protocol-core";
@@ -82,6 +83,10 @@ export interface ExternalThreadStore {
     expectedNativeSessionRef: NativeSessionRef,
     values: UsageMeasurementsSnapshot,
   ): Promise<StoredThreadRecordV1>;
+  saveTurnTimes?(
+    hostThreadId: HostThreadId,
+    timings: Record<HostTurnId, StoredTurnTimingV1>,
+  ): Promise<StoredThreadRecordV1>;
   upsertTurnMappings(
     hostThreadId: HostThreadId,
     mappings: StoredTurnMappingV1[],
@@ -139,8 +144,58 @@ function nativeTurnKey(ref: NativeTurnRef): string {
   return `${ref.harnessId}\u0000${ref.nativeSessionId}\u0000${ref.nativeTurnKey}\u0000${ref.formatVersion}`;
 }
 
+function sameNativeTurnRef(left: NativeTurnRef, right: NativeTurnRef): boolean {
+  return (
+    left.harnessId === right.harnessId &&
+    left.nativeSessionId === right.nativeSessionId &&
+    left.nativeTurnKey === right.nativeTurnKey &&
+    left.formatVersion === right.formatVersion
+  );
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== typeof right || left === null || right === null) return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((item, index) => sameJsonValue(item, right[index]))
+    );
+  }
+  if (typeof left !== "object" || typeof right !== "object") return false;
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftObj).filter((key) => leftObj[key] !== undefined);
+  const rightKeys = Object.keys(rightObj).filter((key) => rightObj[key] !== undefined);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every(
+    (key) => Object.hasOwn(rightObj, key) && sameJsonValue(leftObj[key], rightObj[key]),
+  );
+}
+
+function sameNativeCheckpointRef(
+  left: NativeCheckpointRef | undefined,
+  right: NativeCheckpointRef | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.harnessId === right.harnessId &&
+    left.nativeSessionId === right.nativeSessionId &&
+    left.checkpointId === right.checkpointId &&
+    left.formatVersion === right.formatVersion &&
+    sameJsonValue(left.locator, right.locator)
+  );
+}
+
 function sameMapping(left: StoredTurnMappingV1, right: StoredTurnMappingV1): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+  return (
+    left.hostTurnId === right.hostTurnId &&
+    sameNativeTurnRef(left.nativeTurnRef, right.nativeTurnRef) &&
+    sameNativeCheckpointRef(left.nativeCheckpointRef, right.nativeCheckpointRef)
+  );
 }
 
 export function normalizeTurnTiming(
@@ -168,13 +223,6 @@ export function normalizeTurnTiming(
     return undefined;
   }
   return { startedAtMs, completedAtMs };
-}
-
-function turnTimingFields(
-  turn: { startedAtMs?: number; completedAtMs?: number },
-  existing?: StoredTurnMappingV1,
-): Pick<StoredTurnMappingV1, "startedAtMs" | "completedAtMs"> {
-  return normalizeTurnTiming(turn) ?? normalizeTurnTiming(existing) ?? {};
 }
 
 export function defaultMappingStoreDirectory(environment: NodeJS.ProcessEnv): string {
@@ -427,15 +475,20 @@ export class ExternalThreadRepository {
     ) {
       throw new Error("Live Turn identity does not belong to the stored Thread");
     }
-    const normalizedTiming = normalizeTurnTiming(timing);
-    return this.store.upsertTurnMappings(record.hostThreadId, [
+    let updated = await this.store.upsertTurnMappings(record.hostThreadId, [
       {
         hostTurnId,
         nativeTurnRef,
         ...(nativeCheckpointRef ? { nativeCheckpointRef } : {}),
-        ...(normalizedTiming ?? {}),
       },
     ]);
+    const normalizedTiming = normalizeTurnTiming(timing);
+    if (normalizedTiming && !updated.turnTimes?.[hostTurnId] && this.store.saveTurnTimes) {
+      updated = await this.store.saveTurnTimes(record.hostThreadId, {
+        [hostTurnId]: normalizedTiming,
+      });
+    }
+    return updated;
   }
 
   saveFailedTurn(record: StoredThreadRecordV1, failure: FailedTurn): Promise<StoredThreadRecordV1> {
@@ -464,10 +517,10 @@ export class ExternalThreadRepository {
         hostTurnId: hostTurnIdSchema.parse(randomUUID()),
         nativeTurnRef: turn.nativeTurnRef,
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
-        ...turnTimingFields(turn),
       };
     });
-    const nextRecord = await this.commitNative(record.hostThreadId, nativeSessionRef, mappings);
+    const committed = await this.commitNative(record.hostThreadId, nativeSessionRef, mappings);
+    const nextRecord = await this.#syncTurnTimes(committed, snapshot);
     return this.#projectSnapshot(nextRecord, snapshot);
   }
 
@@ -528,10 +581,9 @@ export class ExternalThreadRepository {
         hostTurnId: previous.hostTurnId,
         nativeTurnRef: turn.nativeTurnRef,
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
-        ...turnTimingFields(turn, previous),
       };
     });
-    const nextRecord = await this.store.replaceReadySession({
+    const replaced = await this.store.replaceReadySession({
       hostThreadId: derived.hostThreadId,
       expectedRevision: derived.revision,
       expectedNativeSessionRef: derived.nativeSessionRef,
@@ -542,6 +594,7 @@ export class ExternalThreadRepository {
         hostTurnId: selectedSource.hostTurnId,
       },
     });
+    const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
     return this.#projectSnapshot(nextRecord, snapshot, derived);
   }
 
@@ -574,16 +627,16 @@ export class ExternalThreadRepository {
         hostTurnId: previous.hostTurnId,
         nativeTurnRef: turn.nativeTurnRef,
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
-        ...turnTimingFields(turn, previous),
       };
     });
-    const nextRecord = await this.store.replaceReadySessionAfterLastTurn({
+    const replaced = await this.store.replaceReadySessionAfterLastTurn({
       hostThreadId: current.hostThreadId,
       expectedRevision: current.revision,
       expectedNativeSessionRef: current.nativeSessionRef,
       nativeSessionRef,
       turnMappings: mappings,
     });
+    const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
     return this.#projectSnapshot(nextRecord, snapshot, current);
   }
 
@@ -647,22 +700,16 @@ export class ExternalThreadRepository {
       if (failure.nativeTurnRef && !mappedHostTurns.has(failure.hostTurnId))
         mappingsByNative.set(nativeTurnKey(failure.nativeTurnRef), failure.hostTurnId);
     }
-    const existingByNative = new Map<string, StoredTurnMappingV1>();
     for (const mapping of record.turnMappings) {
       mappingsByNative.set(nativeTurnKey(mapping.nativeTurnRef), mapping.hostTurnId);
-      existingByNative.set(nativeTurnKey(mapping.nativeTurnRef), mapping);
     }
-    const orderedMappings = snapshot.turns.map((turn) => {
-      const existing = existingByNative.get(nativeTurnKey(turn.nativeTurnRef));
-      return {
-        hostTurnId:
-          mappingsByNative.get(nativeTurnKey(turn.nativeTurnRef)) ??
-          hostTurnIdSchema.parse(randomUUID()),
-        nativeTurnRef: turn.nativeTurnRef,
-        ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
-        ...turnTimingFields(turn, existing),
-      };
-    });
+    const orderedMappings = snapshot.turns.map((turn) => ({
+      hostTurnId:
+        mappingsByNative.get(nativeTurnKey(turn.nativeTurnRef)) ??
+        hostTurnIdSchema.parse(randomUUID()),
+      nativeTurnRef: turn.nativeTurnRef,
+      ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
+    }));
 
     const mappingsChanged =
       orderedMappings.length !== record.turnMappings.length ||
@@ -670,10 +717,34 @@ export class ExternalThreadRepository {
         const persisted = record.turnMappings[index];
         return !persisted || !sameMapping(mapping, persisted);
       });
-    const nextRecord = mappingsChanged
+    const reconciled = mappingsChanged
       ? await this.store.reconcileTurnMappings(record.hostThreadId, orderedMappings)
       : record;
+    const nextRecord = await this.#syncTurnTimes(reconciled, snapshot);
     return this.#projectSnapshot(nextRecord, snapshot, undefined, failures);
+  }
+
+  async #syncTurnTimes(
+    record: StoredThreadRecordV1,
+    snapshot: HostThreadSnapshot,
+  ): Promise<StoredThreadRecordV1> {
+    if (!this.store.saveTurnTimes) return record;
+    const updates: Record<HostTurnId, StoredTurnTimingV1> = {};
+    for (const [index, turn] of snapshot.turns.entries()) {
+      const mapping = record.turnMappings[index];
+      if (!mapping) continue;
+      const timing = normalizeTurnTiming(turn);
+      const existing = record.turnTimes?.[mapping.hostTurnId];
+      if (
+        timing &&
+        (timing.startedAtMs !== existing?.startedAtMs ||
+          timing.completedAtMs !== existing?.completedAtMs)
+      ) {
+        updates[mapping.hostTurnId] = timing;
+      }
+    }
+    if (Object.keys(updates).length === 0) return record;
+    return this.store.saveTurnTimes(record.hostThreadId, updates);
   }
 
   async #projectSnapshot(

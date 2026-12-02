@@ -1303,8 +1303,13 @@ export class ExternalThreadRuntime {
         timing,
       );
       const record = thread.record;
-      const projected = await projectExternalTurn(record, turnId, snapshot, (child) =>
-        this.#repository.materializeSubagent(record, child),
+      const projected = await projectExternalTurn(
+        record,
+        turnId,
+        snapshot,
+        (child) => this.#repository.materializeSubagent(record, child),
+        undefined,
+        record.turnTimes?.[turnId],
       );
       thread.turns.push(projected);
       const updatedAt = Math.floor(Date.now() / 1000);

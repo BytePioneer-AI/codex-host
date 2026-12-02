@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -165,9 +165,30 @@ describe("External turn timing fallback in MappingStore", () => {
         completedAt: 1_700_000_023,
         durationMs: 3_000,
       });
-      expect(fractionalNative.record.turnMappings[0]).toMatchObject({
+      expect(fractionalNative.record.turnTimes?.[hostTurnId]).toEqual({
         startedAtMs: 1_700_000_020_000,
         completedAtMs: 1_700_000_023_000,
+      });
+
+      const threadFile = JSON.parse(
+        await readFile(path.join(directory, "threads", `${hostThreadId}.json`), "utf8"),
+      ) as Record<string, unknown>;
+      expect(threadFile.turnTimes).toBeUndefined();
+      expect((threadFile.turnMappings as Array<Record<string, unknown>>)[0]).not.toHaveProperty(
+        "startedAtMs",
+      );
+      expect((threadFile.turnMappings as Array<Record<string, unknown>>)[0]).not.toHaveProperty(
+        "completedAtMs",
+      );
+
+      const metadataFile = JSON.parse(
+        await readFile(path.join(directory, "thread-metadata", `${hostThreadId}.json`), "utf8"),
+      ) as Record<string, unknown>;
+      expect(metadataFile.turnTimes).toEqual({
+        [hostTurnId]: {
+          startedAtMs: 1_700_000_020_000,
+          completedAtMs: 1_700_000_023_000,
+        },
       });
     } finally {
       await repository.close();

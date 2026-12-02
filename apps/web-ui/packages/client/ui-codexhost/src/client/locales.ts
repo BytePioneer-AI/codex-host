@@ -34,6 +34,11 @@ export const en = {
   "video.failed":
     "This video could not be played. The format or codec may not be supported by your browser. Download the file to play it in another app.",
   "video.retry": "Retry",
+  "audio.title": "Audio",
+  "audio.preview": "Audio preview: {name}",
+  "audio.loading": "Loading audio…",
+  "audio.failed":
+    "This MP3 file could not be played. The file may be damaged, or your browser may not support its encoding. Download the file to play it in another app.",
   "file.download": "Download",
   "file.download.cta": "Download file",
   "file.download.preparing": "Preparing…",
@@ -1025,6 +1030,11 @@ export const zh: Record<ImportLocaleKey, string> = {
   "video.loading": "正在加载视频…",
   "video.failed": "无法播放此视频，文件格式或编码可能不受浏览器支持。可下载后使用其他应用播放。",
   "video.retry": "重试",
+  "audio.title": "音频",
+  "audio.preview": "音频预览：{name}",
+  "audio.loading": "正在加载音频…",
+  "audio.failed":
+    "无法播放此 MP3 文件，文件可能已损坏或浏览器不支持该编码。可下载后使用其他应用播放。",
   "file.download": "下载",
   "file.download.cta": "下载文件",
   "file.download.preparing": "正在准备…",

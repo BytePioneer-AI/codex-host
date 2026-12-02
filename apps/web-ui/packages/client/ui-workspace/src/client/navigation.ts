@@ -25,7 +25,8 @@ import type {
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { DraftInitializationOptions } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { RowToast } from "./contract/slots.ts";
+import type { RowToast, SidebarGroupRoomItem } from "./contract/slots.ts";
+import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import { pinOrderAccounts, pinOrderSource } from "./pin-order.ts";
 import type { WorkspaceViewStoreActions } from "./stores.ts";
 import { SessionKeepalive } from "./session-keepalive.ts";
@@ -192,6 +193,11 @@ export interface UiWorkspace {
    * @returns created absolute path.
    */
   createDirectory(path: string, name: string): Promise<string>;
+  /**
+   * Bind an external Group Chat room summary source for Pinned and Recent sidebar projection.
+   * Returns a disposer that unbinds the source.
+   */
+  setGroupSidebarSource(source: HostObservable<readonly SidebarGroupRoomItem[]>): () => void;
 }
 
 declare module "@deepseek-ai/cordis" {
@@ -234,6 +240,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private readonly keepalive: SessionKeepalive;
   /** Stable browser tab order; does not own Session references. */
   readonly recentVisits: RecentVisits;
+  /** Group Chat rooms projected into Pinned and Recent sidebar sections. */
+  readonly groupRooms = createSnapshotStore<readonly SidebarGroupRoomItem[]>([]);
+  private disposeGroupRoomsSource: (() => void) | undefined;
 
   /**
    * @param ctx - Client root Context.
@@ -275,12 +284,35 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         stopVisits();
         this.disposeMainSessionWatch?.();
         this.disposeMainSessionWatch = undefined;
+        this.disposeGroupRoomsSource?.();
+        this.disposeGroupRoomsSource = undefined;
         const reference = this.mainReference;
         this.mainReference = undefined;
         this.mainIsRemote = false;
         reference?.release();
       };
     }, "ui-workspace: Workspace navigation policy");
+  }
+
+  setGroupSidebarSource(source: HostObservable<readonly SidebarGroupRoomItem[]>): () => void {
+    this.disposeGroupRoomsSource?.();
+    const sync = (): void => {
+      this.groupRooms.set(source.getSnapshot());
+    };
+    sync();
+    const unsub = source.subscribe(sync);
+    let disposed = false;
+    const dispose = (): void => {
+      if (disposed) return;
+      disposed = true;
+      unsub();
+      if (this.disposeGroupRoomsSource === dispose) {
+        this.disposeGroupRoomsSource = undefined;
+        this.groupRooms.set([]);
+      }
+    };
+    this.disposeGroupRoomsSource = dispose;
+    return dispose;
   }
 
   async connectWorkspace(workspaceId: WorkspaceId): Promise<SessionId> {

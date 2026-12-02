@@ -1,0 +1,108 @@
+/**
+ * Browser RPC client for `codexhost/groups/*` endpoints.
+ * Mirrors `ui-model-selection/src/client/roles.ts` JSON `client-request` envelope format.
+ */
+import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
+import {
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_METHOD,
+  type GroupsAddMemberParams,
+  type GroupsAddMemberResult,
+  type GroupsCreateParams,
+  type GroupsCreateResult,
+  type GroupsDeleteParams,
+  type GroupsDeleteResult,
+  type GroupsGetParams,
+  type GroupsGetResult,
+  type GroupsListParams,
+  type GroupsListResult,
+  type GroupsPostMessageParams,
+  type GroupsPostMessageResult,
+  type GroupsReadMessagesParams,
+  type GroupsReadMessagesResult,
+  type GroupsRemoveMemberParams,
+  type GroupsRemoveMemberResult,
+  type GroupsUpdateMemberParams,
+  type GroupsUpdateMemberResult,
+  type GroupsUpdateParams,
+  type GroupsUpdateResult,
+} from "@codexhost/shared-contracts";
+
+const METHOD_PREFIX = "codexhost/groups/";
+
+/** A failed Group Chat RPC, keeping the server's structured error code. */
+export class GroupRequestError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+    this.name = "GroupRequestError";
+  }
+}
+
+async function groupCall<TResult>(method: string, args: Record<string, unknown>): Promise<TResult> {
+  const subpath = method.startsWith(METHOD_PREFIX) ? method.slice(METHOD_PREFIX.length) : method;
+  const response = await fetch(`api/codexhost/groups/${subpath}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      type: "client-request",
+      rpcId: randomUUID(),
+      method,
+      payload: { args },
+    }),
+  });
+  if (!response.ok) {
+    throw new GroupRequestError(`HTTP ${String(response.status)}`, "http");
+  }
+  const envelope = (await response.json()) as {
+    result: { ok: true; value: TResult } | { ok: false; error: { message: string; code: string } };
+  };
+  if (!envelope.result.ok) {
+    throw new GroupRequestError(envelope.result.error.message, envelope.result.error.code);
+  }
+  return envelope.result.value;
+}
+
+export const groupsApi = {
+  list(params: GroupsListParams = {}): Promise<GroupsListResult> {
+    return groupCall<GroupsListResult>(GROUPS_LIST_METHOD, params);
+  },
+  get(params: GroupsGetParams): Promise<GroupsGetResult> {
+    return groupCall<GroupsGetResult>(GROUPS_GET_METHOD, params);
+  },
+  create(params: GroupsCreateParams): Promise<GroupsCreateResult> {
+    return groupCall<GroupsCreateResult>(GROUPS_CREATE_METHOD, params);
+  },
+  update(params: GroupsUpdateParams): Promise<GroupsUpdateResult> {
+    return groupCall<GroupsUpdateResult>(GROUPS_UPDATE_METHOD, params);
+  },
+  delete(params: GroupsDeleteParams): Promise<GroupsDeleteResult> {
+    return groupCall<GroupsDeleteResult>(GROUPS_DELETE_METHOD, params);
+  },
+  addMember(params: GroupsAddMemberParams): Promise<GroupsAddMemberResult> {
+    return groupCall<GroupsAddMemberResult>(GROUPS_ADD_MEMBER_METHOD, params);
+  },
+  updateMember(params: GroupsUpdateMemberParams): Promise<GroupsUpdateMemberResult> {
+    return groupCall<GroupsUpdateMemberResult>(GROUPS_UPDATE_MEMBER_METHOD, params);
+  },
+  removeMember(params: GroupsRemoveMemberParams): Promise<GroupsRemoveMemberResult> {
+    return groupCall<GroupsRemoveMemberResult>(GROUPS_REMOVE_MEMBER_METHOD, params);
+  },
+  postMessage(params: GroupsPostMessageParams): Promise<GroupsPostMessageResult> {
+    return groupCall<GroupsPostMessageResult>(GROUPS_POST_MESSAGE_METHOD, params);
+  },
+  readMessages(params: GroupsReadMessagesParams): Promise<GroupsReadMessagesResult> {
+    return groupCall<GroupsReadMessagesResult>(GROUPS_READ_MESSAGES_METHOD, params);
+  },
+};

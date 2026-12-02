@@ -44,10 +44,11 @@ import {
   projectExternalSnapshot,
 } from "./external-subagent-threads.js";
 import { ownTurns } from "./external-thread-side-chat.js";
+import type { GroupRoomStore } from "./group-room-host.js";
 
 export type FailedTurn = NonNullable<StoredThreadRecordV1["failedTurns"]>[number];
 
-export interface ExternalThreadStore {
+export interface ExternalThreadStore extends GroupRoomStore {
   initialize(): Promise<void>;
   getThread(hostThreadId: HostThreadId): Promise<StoredThreadRecordV1 | null>;
   listThreads(): Promise<StoredThreadRecordV1[]>;
@@ -261,6 +262,15 @@ export class ExternalThreadRepository {
   close(): Promise<void> {
     return this.store.close();
   }
+
+  listGroupRooms: GroupRoomStore["listGroupRooms"] = () => this.store.listGroupRooms();
+  getGroupRoom: GroupRoomStore["getGroupRoom"] = (id) => this.store.getGroupRoom(id);
+  saveGroupRoom: GroupRoomStore["saveGroupRoom"] = (room) => this.store.saveGroupRoom(room);
+  deleteGroupRoom: GroupRoomStore["deleteGroupRoom"] = (id) => this.store.deleteGroupRoom(id);
+  appendGroupMessage: GroupRoomStore["appendGroupMessage"] = (message) =>
+    this.store.appendGroupMessage(message);
+  readGroupMessages: GroupRoomStore["readGroupMessages"] = (id, options) =>
+    this.store.readGroupMessages(id, options);
 
   async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
     return (await this.store.getOfficialRoleSnapshot?.(threadId)) ?? null;

@@ -6,6 +6,11 @@ The response includes totalTurns (before message filtering), from, to and turns.
 Text messages output starts with totalTurns/from/to, then Thread metadata and ---; each Turn has a #<turnNumber> <status> section with verbatim user and final reply text. Compact result output keeps the latest nonempty progress while running, omitted once stopped.`;
 
 const COMMAND_HELP = {
+  "group read": `usage: codexhost group read <roomId> [--from <seq>] [--to <seq>] [--limit <n>] [--format text|json|compact]
+Read public messages in ascending sequence order. Ranges are inclusive. With no range or limit, reads the latest 50 messages.`,
+  "group post": `usage: codexhost group post <roomId> [--to @handle]... (--message <text> | --message-file <path|->) [--format text|json|compact]
+Post a public message as the calling member Thread, or as a human from the local CLI. Use --message-file - for stdin.`,
+
   "host list": `codexhost host list [--format json|compact|text]
 List paired remote Peer Hosts (remote-peer:<id>) with online status, delegation support, and known workspace paths. Peer tokens and raw URLs are never exposed.`,
   "host info": `codexhost host info [--refresh true|false] [--format json|compact|text]
@@ -136,6 +141,8 @@ export const DELEGATION_HELP = `usage:
   codexhost thread watch <thread>
   codexhost thread watches
   codexhost thread list
+  codexhost group read <roomId>
+  codexhost group post <roomId> (--message <text> | --message-file <path|->)
   codexhost client add|list|set|remove
   codexhost events
 
@@ -165,6 +172,7 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
       group === "project" ||
       group === "harness" ||
       group === "thread" ||
+      group === "group" ||
       group === "client"
     ) {
       const usages = Object.entries(COMMAND_HELP)

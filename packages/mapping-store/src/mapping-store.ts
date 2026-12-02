@@ -22,6 +22,8 @@ import path from "node:path";
 
 import {
   hostTurnIdSchema,
+  type GroupMessage,
+  type GroupRoom,
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
@@ -34,6 +36,7 @@ import {
   planAntigravityTurnRepair,
   type SnapshotTurnIdentity,
 } from "./antigravity-turn-repair.js";
+import { GroupRooms, type ReadGroupMessagesOptions } from "./group-rooms.js";
 import {
   MAX_PENDING_INJECTED_TEXTS,
   THREAD_METADATA_FIELDS,
@@ -327,6 +330,7 @@ async function exists(file: string): Promise<boolean> {
 export class MappingStore {
   readonly #backupsDirectory: string;
   readonly #delegationsDirectory: string;
+  readonly #groupRooms: GroupRooms;
   readonly #handoffsDirectory: string;
   readonly #beforeReplace: MappingStoreOptions["beforeReplace"];
   readonly #directory: string;
@@ -360,6 +364,7 @@ export class MappingStore {
     this.#directory = path.resolve(options.directory);
     this.#threadsDirectory = path.join(this.#directory, "threads");
     this.#delegationsDirectory = path.join(this.#directory, "delegations");
+    this.#groupRooms = new GroupRooms(path.join(this.#directory, "groups"), options.diagnose);
     this.#handoffsDirectory = path.join(this.#directory, "handoffs");
     this.#backupsDirectory = path.join(this.#directory, "backups");
     this.#quarantineDirectory = path.join(this.#directory, "quarantine");
@@ -386,6 +391,7 @@ export class MappingStore {
     await this.#acquireLock();
     try {
       await this.#cleanupResidue();
+      await this.#groupRooms.initialize();
       const names = (await readdir(this.#threadsDirectory)).filter((name) =>
         name.endsWith(".json"),
       );
@@ -1363,6 +1369,41 @@ export class MappingStore {
     return snapshots;
   }
 
+  async listGroupRooms(): Promise<GroupRoom[]> {
+    this.#requireInitialized();
+    return this.#groupRooms.list();
+  }
+
+  async getGroupRoom(roomId: string): Promise<GroupRoom | null> {
+    this.#requireInitialized();
+    return this.#groupRooms.get(roomId);
+  }
+
+  async saveGroupRoom(room: GroupRoom): Promise<GroupRoom> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#groupRooms.save(room));
+  }
+
+  async deleteGroupRoom(roomId: string): Promise<boolean> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#groupRooms.delete(roomId));
+  }
+
+  /** Appends a caller-assigned sequence. Room metadata is written separately via saveGroupRoom. */
+  async appendGroupMessage(message: GroupMessage): Promise<GroupMessage> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#groupRooms.appendMessage(message));
+  }
+
+  /** Returns the latest matching page in ascending sequence order. */
+  async readGroupMessages(
+    roomId: string,
+    options?: ReadGroupMessagesOptions,
+  ): Promise<{ messages: GroupMessage[]; hasMore: boolean }> {
+    this.#requireInitialized();
+    return this.#groupRooms.readMessages(roomId, options);
+  }
+
   /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */
   async listThreadHandoffs(): Promise<StoredThreadHandoffV1[]> {
     this.#requireInitialized();
@@ -2064,10 +2105,13 @@ export class MappingStore {
     }
   }
 
-  async #enqueue(operation: () => Promise<void>): Promise<void> {
+  #enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.#writeTail.then(operation);
-    this.#writeTail = next.catch(() => undefined);
-    await next;
+    this.#writeTail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   }
 
   #recordPath(hostThreadId: HostThreadId): string {

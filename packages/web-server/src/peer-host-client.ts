@@ -620,7 +620,10 @@ export class PeerHostClient {
           this.changed(this.hostId);
         }
         if (this.life.signal.aborted) return;
-        const query = new URLSearchParams({ [c.THREAD_SECTION_CAPABILITY]: "1" });
+        const query = new URLSearchParams({
+          [c.THREAD_SECTION_CAPABILITY]: "1",
+          [c.GROUP_ROOMS_CAPABILITY]: "1",
+        });
         if (this.cursor) {
           query.set("epoch", this.cursor.epoch);
           query.set("after", String(this.cursor.sequence));

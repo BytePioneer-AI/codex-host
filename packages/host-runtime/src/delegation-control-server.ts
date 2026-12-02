@@ -22,6 +22,7 @@ import {
 import { verifyDelegationBearerToken } from "./bearer-token.js";
 import type { HostInventory } from "./host-inventory.js";
 import { validateThreadExportInput, type ThreadExportInput } from "./delegation-thread-export.js";
+import { GROUP_CLI_POST, GROUP_CLI_READ, routeGroupCliRequest } from "./group-cli.js";
 import { readThreadResultFile } from "./thread-result-file.js";
 import { validateReadOptions } from "./delegation-snapshot.js";
 import { startWithDelegationWorktree } from "./delegation-worktree.js";
@@ -201,6 +202,9 @@ export async function routeDelegationRequest(
   callerAuth?: DelegationCallerAuthContext,
 ): Promise<unknown> {
   switch (route) {
+    case GROUP_CLI_READ:
+    case GROUP_CLI_POST:
+      return routeGroupCliRequest(handlers.api.groups, route, body, callerAuth);
     case "/v1/host/list":
       return handlers.api.listHosts ? handlers.api.listHosts() : { hosts: [] };
     case "/v1/host/info":

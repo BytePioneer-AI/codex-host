@@ -108,6 +108,7 @@ import { inspectImage, readImageFile, WebImages } from "./web-images.ts";
 import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
 import { WebRoles } from "./roles.ts";
+import { WebGroups } from "./groups.ts";
 import { serveCustomRoleAvatar, serveRoleAvatarUpload } from "./role-avatars-http.ts";
 import { registerVoiceStatus, serveVoiceTranscription } from "./voice-http.ts";
 import { defaultWebDataDirectory } from "./data-paths.ts";
@@ -565,6 +566,8 @@ streams.setFallback((endpoint, args, sink) => {
 });
 preferences.register(rpc);
 new WebRoles(chHost, events).register(rpc);
+const groups = new WebGroups(chHost, events);
+groups.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);
 push.register(rpc);
@@ -1246,6 +1249,7 @@ function shutdown(exitCode = 0): Promise<void> {
       sharedWorkspaceSearchCache.close();
       remoteSessions.close();
       await preferences?.close();
+      groups.close();
       displaySettings.close();
     } catch (error) {
       console.error("[web] shutdown failed", error);

@@ -71,7 +71,7 @@ import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
-import type { WorkspaceBrowserProps } from "../contract/slots.ts";
+import type { SidebarGroupRoomItem, WorkspaceBrowserProps } from "../contract/slots.ts";
 import {
   ThreadSectionActions,
   type ThreadSectionManageRequest,
@@ -148,6 +148,7 @@ import {
 } from "./sidebar-window.ts";
 import {
   FLAT_SESSION_ORDER_KEY,
+  GROUPS_SECTION_KEY,
   PINNED_SECTION_KEY,
   sectionExpanded,
   WORKSPACES_SECTION_KEY,
@@ -401,12 +402,16 @@ type SessionTreeProps = Pick<
   PropsRenderSlots<
     | "sidebar.workspaces.session.menu.item"
     | "sidebar.workspaces.session.row.action"
+    | "sidebar.workspaces.groups.section"
+    | "sidebar.workspaces.groups.row"
     | "sidebar.session.row.identity"
     | "sidebar.session.row.titlePrefix"
     | "sidebar.session.row.leading"
     | "sidebar.session.row.hover"
   > &
   ScrollBinding & {
+    /** Active Group Chat rooms projected into Pinned, Group Chats, and Recent. */
+    groupRooms: readonly SidebarGroupRoomItem[];
     shortcuts: readonly ShortcutCatalogEntry[];
     /** Always-mounted Session list snapshot. */
     list: SessionListState;
@@ -474,6 +479,35 @@ type SessionTreeProps = Pick<
     onResetHostScope?: () => void;
   };
 
+type RecentListEntry =
+  | { readonly kind: "session"; readonly node: SessionNode; readonly updatedAt: number }
+  | { readonly kind: "group"; readonly room: SidebarGroupRoomItem; readonly updatedAt: number };
+
+function interleaveRecentEntries(
+  sessions: readonly SessionNode[],
+  rooms: readonly SidebarGroupRoomItem[],
+): RecentListEntry[] {
+  const entries: RecentListEntry[] = [
+    ...sessions.map((node) => ({
+      kind: "session" as const,
+      node,
+      updatedAt: node.tree?.updatedAt ?? node.updatedAt,
+    })),
+    ...rooms.map((room) => ({
+      kind: "group" as const,
+      room,
+      updatedAt: room.updatedAt,
+    })),
+  ];
+  entries.sort((left, right) => {
+    if (left.updatedAt !== right.updatedAt) return right.updatedAt - left.updatedAt;
+    const leftId = left.kind === "group" ? `g:${left.room.roomId}` : `s:${left.node.id}`;
+    const rightId = right.kind === "group" ? `g:${right.room.roomId}` : `s:${right.node.id}`;
+    return leftId.localeCompare(rightId);
+  });
+  return entries;
+}
+
 /** The list-empty placeholder — a glyph over the text; the archived-only view names its filter and offers the way back. */
 function EmptySessions({
   rowState,
@@ -508,6 +542,7 @@ function EmptySessions({
 /** The wide-only scrolling session tree. */
 function SessionTree({
   list,
+  groupRooms,
   useSessionStatus,
   startSession,
   copyWorkingDirectory,
@@ -723,7 +758,7 @@ function SessionTree({
       forestRoots,
     );
     if (
-      (canStartProjectless || (list.hasMore && result.length === 0)) &&
+      (canStartProjectless || groupRooms.length > 0 || (list.hasMore && result.length === 0)) &&
       !result.some((group) => group.key === UNGROUPED_KEY)
     )
       result.push({
@@ -739,7 +774,16 @@ function SessionTree({
         sessions: [],
       });
     return result;
-  }, [list, workspaces, rowState, statuses, expandedGroups, canStartProjectless, forestRoots]);
+  }, [
+    list,
+    workspaces,
+    rowState,
+    statuses,
+    expandedGroups,
+    canStartProjectless,
+    groupRooms.length,
+    forestRoots,
+  ]);
   const now = Date.now();
   const sessionWindow = (group: GroupNode) =>
     sidebarWindow(
@@ -835,6 +879,15 @@ function SessionTree({
   );
   const shownWorkspaceRoots = allWorkspacesShown ? workspaceRoots : collapsedWorkspaces.rows;
   const pinnedSectionExpanded = sectionExpanded(sectionExpansion, PINNED_SECTION_KEY);
+  const groupsSectionExpanded = sectionExpanded(sectionExpansion, GROUPS_SECTION_KEY);
+  const pinnedGroupRooms = useMemo(
+    () => [...groupRooms].filter((room) => room.pinned).sort((a, b) => b.updatedAt - a.updatedAt),
+    [groupRooms],
+  );
+  const recentGroupRooms = useMemo(
+    () => [...groupRooms].sort((a, b) => b.updatedAt - a.updatedAt),
+    [groupRooms],
+  );
   const revealRoot = revealGroup === undefined ? undefined : rootKeyOf.get(revealGroup);
   const revealPinnedWorkspace = revealRoot !== undefined && pinnedWorkspaces.has(revealRoot);
   useEffect(() => {
@@ -878,7 +931,8 @@ function SessionTree({
       ),
     [list, rowState, statuses, forestRoots],
   );
-  const showPinnedSection = pinnedRows.length > 0 || pinnedGroups.length > 0;
+  const showPinnedSection =
+    pinnedRows.length > 0 || pinnedGroups.length > 0 || pinnedGroupRooms.length > 0;
   const revealHandledByPinned =
     pinnedSectionExpanded &&
     revealSessionId !== undefined &&
@@ -888,8 +942,14 @@ function SessionTree({
   const rowKeys: string[] = [];
   if (showPinnedSection) {
     rowKeys.push(`section:${PINNED_SECTION_KEY}`);
-    if (pinnedSectionExpanded)
+    if (pinnedSectionExpanded) {
+      for (const room of pinnedGroupRooms) rowKeys.push(`pinned-group:${room.roomId}`);
       for (const node of threadView.rows(pinnedRows)) rowKeys.push(`session:${node.id}`);
+    }
+  }
+  rowKeys.push(`section:${GROUPS_SECTION_KEY}`);
+  if (groupsSectionExpanded) {
+    for (const room of recentGroupRooms) rowKeys.push(`group:${room.roomId}`);
   }
   const nestedActivity = (group: GroupNode): GroupNode["activity"] => {
     const total = { ...group.activity };
@@ -928,13 +988,28 @@ function SessionTree({
             linked.has(root.id) ? [root.id, ...(root.tree?.descendantIds ?? [])] : [],
           ),
     );
+    const isRecentGroup = workspaceId === undefined;
+    const recentInterleaved =
+      isRecentGroup && group.expanded && recentGroupRooms.length > 0
+        ? interleaveRecentEntries(visible.rows, recentGroupRooms)
+        : null;
     const rowKeyOf = (id: string): string =>
       workspaceId === undefined
         ? `recent:${id}`
         : linkedRows.has(id)
           ? `linked:${group.key}:${id}`
           : `session:${id}`;
-    for (const node of sessions) rowKeys.push(rowKeyOf(node.id));
+    if (recentInterleaved !== null) {
+      for (const entry of recentInterleaved) {
+        if (entry.kind === "group") {
+          rowKeys.push(`recent-group:${entry.room.roomId}`);
+        } else {
+          for (const node of threadView.rows([entry.node])) rowKeys.push(rowKeyOf(node.id));
+        }
+      }
+    } else {
+      for (const node of sessions) rowKeys.push(rowKeyOf(node.id));
+    }
     const matchesArchiveFilter = (id: string): boolean => {
       if (rowState.archivedFilter === "show") return true;
       if (rowState.archivedFilter === "only") return archivedSessionSet.has(id);
@@ -1112,7 +1187,9 @@ function SessionTree({
           />
         )}
         {childRows.length > 0 && <div role="group">{childRows}</div>}
-        {(sessions.length > 0 || canExpand) && (
+        {(sessions.length > 0 ||
+          (recentInterleaved !== null && recentInterleaved.length > 0) ||
+          canExpand) && (
           <div
             role="group"
             className={css.groupSessions}
@@ -1151,105 +1228,150 @@ function SessionTree({
                 : undefined
             }
           >
-            <ThreadTreeRows roots={visible.rows}>
-              {(node) => {
-                // Session drag never leaves its browser-local account, and pinned
-                // rows reorder only within their leading pinned block.
-                const sameGroupDrag = drag !== null && drag.accountKey === group.key;
-                const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned;
-                const normalizeHalf = (half: "before" | "after"): "before" | "after" =>
-                  node.blank ? "after" : half;
-                const canLocalReorder =
-                  workspaceId !== undefined && !group.remote && (node.tree?.depth ?? 0) === 0;
-                const canSectionDragRow = sectionDrag.canDragRow(node, Boolean(group.remote));
-                const dragProps = canLocalReorder
-                  ? {
-                      start: () => {
-                        sessionDropCommitted.current = false;
-                        setDrag({
-                          accountKey: group.key,
-                          sessionId: node.id,
-                          pinned: node.pinned,
-                          over: null,
-                        });
-                        if (canSectionDragRow) sectionDrag.startFromUnsectioned(node.id);
-                        else sectionDrag.end();
-                      },
-                      active: compatibleTarget,
-                      marker:
-                        !sectionDrag.hasSectionTarget && sameGroupDrag && drag.over?.id === node.id
-                          ? drag.over.half
-                          : null,
-                      hover: (half: "before" | "after") => {
-                        sectionDrag.clearHover();
-                        /* v8 ignore next -- narrowing guard: Rows gates hover on `active`, which is false while the drag state is null. */
-                        setDrag((d) =>
-                          d === null
-                            ? d
-                            : {
-                                ...d,
-                                over: { id: node.id, half: normalizeHalf(half) },
-                              },
-                        );
-                      },
-                      drop: (half: "before" | "after") => {
-                        /* v8 ignore next -- narrowing guard: Rows gates drop on `active`, which is false while the drag state is null. */
-                        sectionDrag.end();
-                        if (drag === null) return;
-                        commitSessionDrag(drag, { id: node.id, half: normalizeHalf(half) });
-                      },
-                      end: (copied?: boolean) => {
-                        const canFinish = sectionDrag.canFinishLocalDrop(copied);
-                        sectionDrag.end();
-                        if (canFinish && drag?.over) commitSessionDrag(drag, drag.over);
-                        else setDrag(null);
-                        sessionDropCommitted.current = false;
-                      },
-                    }
-                  : canSectionDragRow
+            {recentInterleaved !== null ? (
+              recentInterleaved.map((entry) =>
+                entry.kind === "group" ? (
+                  <div key={`recent-group:${entry.room.roomId}`}>
+                    {renderSlot("sidebar.workspaces.groups.row", {
+                      roomId: entry.room.roomId,
+                      rowKey: `recent-group:${entry.room.roomId}`,
+                      placement: "recent",
+                    })}
+                  </div>
+                ) : (
+                  <ThreadTreeRows key={entry.node.id} roots={[entry.node]}>
+                    {(node) => (
+                      <SessionNodeItem
+                        key={node.id}
+                        rowKey={rowKeyOf(node.id)}
+                        showHost={
+                          !group.remote && !(workspaceId === undefined && singleRemoteHostScoped)
+                        }
+                        node={node}
+                        currentId={current}
+                        now={now}
+                        onOpen={open}
+                        onRenameRequest={onSessionRenameRequest}
+                        renderSlot={renderSlot}
+                        onReveal={
+                          node.id === revealSessionId &&
+                          group.key === revealGroup &&
+                          !revealHandledByPinned
+                            ? () => {
+                                onSessionRevealed(node.id);
+                              }
+                            : undefined
+                        }
+                        useMovingSectionSessions={useMovingSectionSessions}
+                        t={t}
+                      />
+                    )}
+                  </ThreadTreeRows>
+                ),
+              )
+            ) : (
+              <ThreadTreeRows roots={visible.rows}>
+                {(node) => {
+                  // Session drag never leaves its browser-local account, and pinned
+                  // rows reorder only within their leading pinned block.
+                  const sameGroupDrag = drag !== null && drag.accountKey === group.key;
+                  const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned;
+                  const normalizeHalf = (half: "before" | "after"): "before" | "after" =>
+                    node.blank ? "after" : half;
+                  const canLocalReorder =
+                    workspaceId !== undefined && !group.remote && (node.tree?.depth ?? 0) === 0;
+                  const canSectionDragRow = sectionDrag.canDragRow(node, Boolean(group.remote));
+                  const dragProps = canLocalReorder
                     ? {
-                        canDrag: true,
                         start: () => {
-                          sectionDrag.startFromUnsectioned(node.id);
+                          sessionDropCommitted.current = false;
+                          setDrag({
+                            accountKey: group.key,
+                            sessionId: node.id,
+                            pinned: node.pinned,
+                            over: null,
+                          });
+                          if (canSectionDragRow) sectionDrag.startFromUnsectioned(node.id);
+                          else sectionDrag.end();
                         },
-                        active: false,
-                        marker: null,
-                        hover: () => {},
-                        drop: () => {},
-                        end: () => {
+                        active: compatibleTarget,
+                        marker:
+                          !sectionDrag.hasSectionTarget &&
+                          sameGroupDrag &&
+                          drag.over?.id === node.id
+                            ? drag.over.half
+                            : null,
+                        hover: (half: "before" | "after") => {
+                          sectionDrag.clearHover();
+                          /* v8 ignore next -- narrowing guard: Rows gates hover on `active`, which is false while the drag state is null. */
+                          setDrag((d) =>
+                            d === null
+                              ? d
+                              : {
+                                  ...d,
+                                  over: { id: node.id, half: normalizeHalf(half) },
+                                },
+                          );
+                        },
+                        drop: (half: "before" | "after") => {
+                          /* v8 ignore next -- narrowing guard: Rows gates drop on `active`, which is false while the drag state is null. */
                           sectionDrag.end();
+                          if (drag === null) return;
+                          commitSessionDrag(drag, { id: node.id, half: normalizeHalf(half) });
+                        },
+                        end: (copied?: boolean) => {
+                          const canFinish = sectionDrag.canFinishLocalDrop(copied);
+                          sectionDrag.end();
+                          if (canFinish && drag?.over) commitSessionDrag(drag, drag.over);
+                          else setDrag(null);
+                          sessionDropCommitted.current = false;
                         },
                       }
-                    : undefined;
-                return (
-                  <SessionNodeItem
-                    key={node.id}
-                    rowKey={rowKeyOf(node.id)}
-                    showHost={
-                      !group.remote && !(workspaceId === undefined && singleRemoteHostScoped)
-                    }
-                    node={node}
-                    currentId={current}
-                    now={now}
-                    onOpen={open}
-                    onRenameRequest={onSessionRenameRequest}
-                    renderSlot={renderSlot}
-                    onReveal={
-                      node.id === revealSessionId &&
-                      group.key === revealGroup &&
-                      !revealHandledByPinned
-                        ? () => {
-                            onSessionRevealed(node.id);
-                          }
-                        : undefined
-                    }
-                    drag={dragProps}
-                    useMovingSectionSessions={useMovingSectionSessions}
-                    t={t}
-                  />
-                );
-              }}
-            </ThreadTreeRows>
+                    : canSectionDragRow
+                      ? {
+                          canDrag: true,
+                          start: () => {
+                            sectionDrag.startFromUnsectioned(node.id);
+                          },
+                          active: false,
+                          marker: null,
+                          hover: () => {},
+                          drop: () => {},
+                          end: () => {
+                            sectionDrag.end();
+                          },
+                        }
+                      : undefined;
+                  return (
+                    <SessionNodeItem
+                      key={node.id}
+                      rowKey={rowKeyOf(node.id)}
+                      showHost={
+                        !group.remote && !(workspaceId === undefined && singleRemoteHostScoped)
+                      }
+                      node={node}
+                      currentId={current}
+                      now={now}
+                      onOpen={open}
+                      onRenameRequest={onSessionRenameRequest}
+                      renderSlot={renderSlot}
+                      onReveal={
+                        node.id === revealSessionId &&
+                        group.key === revealGroup &&
+                        !revealHandledByPinned
+                          ? () => {
+                              onSessionRevealed(node.id);
+                            }
+                          : undefined
+                      }
+                      drag={dragProps}
+                      useMovingSectionSessions={useMovingSectionSessions}
+                      t={t}
+                    />
+                  );
+                }}
+              </ThreadTreeRows>
+            )}
             {canExpand && (
               <SessionListExpansion
                 rowKey={`overflow:${group.key}`}
@@ -1382,12 +1504,27 @@ function SessionTree({
           sessionLimits,
           allWorkspacesShown,
           pinnedSectionExpanded,
+          groupsSectionExpanded,
           workspacesSectionExpanded,
         ])}
       >
         <PinnedSection
           rows={pinnedRows}
           hasWorkspaces={pinnedGroups.length > 0}
+          hasExtraItems={pinnedGroupRooms.length > 0}
+          leadingChildren={
+            pinnedGroupRooms.length > 0
+              ? pinnedGroupRooms.map((room) => (
+                  <div key={`pinned-group:${room.roomId}`}>
+                    {renderSlot("sidebar.workspaces.groups.row", {
+                      roomId: room.roomId,
+                      rowKey: `pinned-group:${room.roomId}`,
+                      placement: "pinned",
+                    })}
+                  </div>
+                ))
+              : undefined
+          }
           sectionDrag={sectionDrag.interaction}
           currentId={current}
           showHost={!singleRemoteHostScoped}
@@ -1405,6 +1542,13 @@ function SessionTree({
         >
           {pinnedGroupRows}
         </PinnedSection>
+        {renderSlot("sidebar.workspaces.groups.section", {
+          expanded: groupsSectionExpanded,
+          onToggle: () => {
+            setSectionExpanded(GROUPS_SECTION_KEY, !groupsSectionExpanded);
+          },
+          rowKey: `section:${GROUPS_SECTION_KEY}`,
+        })}
         <NativeSections
           sections={nativeLayout}
           groupRows={sectionGroupRows}
@@ -1582,6 +1726,7 @@ function NativeSections({
 
 function FlatList({
   list,
+  groupRooms,
   sessionIds,
   rowState,
   nativeSections,
@@ -1642,6 +1787,7 @@ function FlatList({
 > &
   ScrollBinding & {
     list: SessionListState;
+    groupRooms: readonly SidebarGroupRoomItem[];
     sessionIds: readonly SessionId[];
     limit: number;
     setLimit: (limit: number) => void;
@@ -1670,6 +1816,15 @@ function FlatList({
   const [drag, setDrag] = useState<DragState | null>(null);
   const dropCommitted = useRef(false);
   const pinnedSectionExpanded = sectionExpanded(sectionExpansion, PINNED_SECTION_KEY);
+  const groupsSectionExpanded = sectionExpanded(sectionExpansion, GROUPS_SECTION_KEY);
+  const pinnedGroupRooms = useMemo(
+    () => [...groupRooms].filter((room) => room.pinned).sort((a, b) => b.updatedAt - a.updatedAt),
+    [groupRooms],
+  );
+  const recentGroupRooms = useMemo(
+    () => [...groupRooms].sort((a, b) => b.updatedAt - a.updatedAt),
+    [groupRooms],
+  );
   const revealHandledByPinned =
     pinnedSectionExpanded &&
     revealSessionId !== undefined &&
@@ -1742,22 +1897,47 @@ function FlatList({
         scrollRef={scrollRef}
         onScroll={onScroll}
         rowKeys={[
-          ...(pinnedRows.length === 0 ? [] : [`section:${PINNED_SECTION_KEY}`]),
+          ...(pinnedRows.length === 0 && pinnedGroupRooms.length === 0
+            ? []
+            : [`section:${PINNED_SECTION_KEY}`]),
           ...(pinnedSectionExpanded
-            ? threadView.rows(pinnedRows).map((row) => `session:${row.id}`)
+            ? [
+                ...pinnedGroupRooms.map((room) => `pinned-group:${room.roomId}`),
+                ...threadView.rows(pinnedRows).map((row) => `session:${row.id}`),
+              ]
             : []),
+          `section:${GROUPS_SECTION_KEY}`,
+          ...(groupsSectionExpanded ? recentGroupRooms.map((room) => `group:${room.roomId}`) : []),
           ...nativeSectionRowKeys(nativeLayout, threadView.rows),
-          ...(rows.length === 0 && pinnedRows.length === 0 && nativeSections.length === 0
+          ...(rows.length === 0 &&
+          pinnedRows.length === 0 &&
+          pinnedGroupRooms.length === 0 &&
+          recentGroupRooms.length === 0 &&
+          nativeSections.length === 0
             ? [hostScopeFiltered ? "empty:host-scope" : "empty"]
             : []),
           ...threadView.rows(visible.rows).map((row) => `recent:${row.id}`),
           ...(hasOverflow || list.hasMore ? ["overflow:flat"] : []),
         ]}
         ready={list.phase === "ready" && workspaceReady && drag === null && !sectionDrag.active}
-        resetKey={`${animationResetKey}/${limit}/${String(pinnedSectionExpanded)}`}
+        resetKey={`${animationResetKey}/${limit}/${String(pinnedSectionExpanded)}/${String(groupsSectionExpanded)}`}
       >
         <PinnedSection
           rows={pinnedRows}
+          hasExtraItems={pinnedGroupRooms.length > 0}
+          leadingChildren={
+            pinnedGroupRooms.length > 0
+              ? pinnedGroupRooms.map((room) => (
+                  <div key={`pinned-group:${room.roomId}`}>
+                    {renderSlot("sidebar.workspaces.groups.row", {
+                      roomId: room.roomId,
+                      rowKey: `pinned-group:${room.roomId}`,
+                      placement: "pinned",
+                    })}
+                  </div>
+                ))
+              : undefined
+          }
           sectionDrag={sectionDrag.interaction}
           currentId={currentId}
           showHost={!singleRemoteHostScoped}
@@ -1773,6 +1953,13 @@ function FlatList({
           }}
           t={t}
         />
+        {renderSlot("sidebar.workspaces.groups.section", {
+          expanded: groupsSectionExpanded,
+          onToggle: () => {
+            setSectionExpanded(GROUPS_SECTION_KEY, !groupsSectionExpanded);
+          },
+          rowKey: `section:${GROUPS_SECTION_KEY}`,
+        })}
         <NativeSections
           sections={nativeLayout}
           manageThreadSection={manageThreadSection}
@@ -1816,11 +2003,13 @@ function FlatList({
               : undefined
           }
         >
-          {(pinnedRows.length > 0 || nativeSections.length > 0) && (
+          {(pinnedRows.length > 0 || pinnedGroupRooms.length > 0 || nativeSections.length > 0) && (
             <SectionHeading label={t("section.sessions")} />
           )}
           {rows.length === 0 &&
             pinnedRows.length === 0 &&
+            pinnedGroupRooms.length === 0 &&
+            recentGroupRooms.length === 0 &&
             nativeSections.length === 0 &&
             (hostScopeFiltered ? (
               <div className={css.filterEmptyHint} data-row-key="empty:host-scope">
@@ -2130,6 +2319,7 @@ function WorkspaceBrowserContent({
   useWorkspaceShortcuts,
   useNativeThreads,
   useMovingSectionSessions,
+  useGroupRooms,
   requestSearch,
   requestAddWorkspace,
   closeAddWorkspace,
@@ -2149,6 +2339,7 @@ function WorkspaceBrowserContent({
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
   const statuses = useSessionStatus((s) => s);
   const nativeThreadIds = useNativeThreads((ids) => ids);
+  const groupRooms = useGroupRooms((rooms) => rooms);
   const finePointer = useFinePointer();
   // Ordering remains live while the rail or search replaces the list body.
   const list = useSessions((state) => state);
@@ -3296,6 +3487,7 @@ function WorkspaceBrowserContent({
               loadMoreSessions={loadMoreSessions}
               usePanelInfo={usePanelInfo}
               list={scopedList}
+              groupRooms={groupRooms}
               sessionIds={scopedFlatSessionIds}
               rowState={rowState}
               nativeSections={nativeSections}
@@ -3331,6 +3523,7 @@ function WorkspaceBrowserContent({
               loadMoreSessions={loadMoreSessions}
               usePanelInfo={usePanelInfo}
               list={scopedList}
+              groupRooms={groupRooms}
               shortcuts={shortcuts}
               useSessionStatus={useSessionStatus}
               onSessionRenameRequest={requestSessionRename}

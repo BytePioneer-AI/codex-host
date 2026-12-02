@@ -158,28 +158,39 @@ export class GroupStore {
         if (room !== null) this.upsertRoom(room);
         this.store.update((draft) => {
           const prev = draft.messagesByRoom[roomId];
+          const prevFirstSeq = prev !== undefined && prev.length > 0 ? prev[0]!.seq : undefined;
           const prevLastSeq =
             prev !== undefined && prev.length > 0 ? prev[prev.length - 1]!.seq : undefined;
           const nextFirstSeq = messages.length > 0 ? messages[0]!.seq : undefined;
+          const nextLastSeq = messages.length > 0 ? messages[messages.length - 1]!.seq : undefined;
           const disconnected =
+            prevFirstSeq !== undefined &&
             prevLastSeq !== undefined &&
             nextFirstSeq !== undefined &&
-            nextFirstSeq > prevLastSeq + 1;
+            nextLastSeq !== undefined &&
+            (nextFirstSeq > prevLastSeq + 1 || prevFirstSeq > nextLastSeq + 1);
           if (disconnected) {
-            this.messageWindowGen.set(roomId, (this.messageWindowGen.get(roomId) ?? 0) + 1);
+            if (nextLastSeq >= prevLastSeq) {
+              this.messageWindowGen.set(roomId, (this.messageWindowGen.get(roomId) ?? 0) + 1);
+              draft.messagesByRoom = { ...draft.messagesByRoom, [roomId]: [...messages] };
+              draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [roomId]: hasMore };
+            }
+          } else {
+            const merged = mergeMessages(prev, messages);
+            draft.messagesByRoom = {
+              ...draft.messagesByRoom,
+              [roomId]: merged,
+            };
+            draft.hasMoreByRoom = {
+              ...draft.hasMoreByRoom,
+              [roomId]:
+                prevFirstSeq !== undefined &&
+                nextFirstSeq !== undefined &&
+                prevFirstSeq < nextFirstSeq
+                  ? (draft.hasMoreByRoom[roomId] ?? prevFirstSeq > 1)
+                  : hasMore,
+            };
           }
-          draft.messagesByRoom = {
-            ...draft.messagesByRoom,
-            [roomId]: disconnected ? [...messages] : mergeMessages(prev, messages),
-          };
-          draft.hasMoreByRoom = {
-            ...draft.hasMoreByRoom,
-            [roomId]: disconnected
-              ? hasMore
-              : prev !== undefined && prev.length > messages.length
-                ? (draft.hasMoreByRoom[roomId] ?? hasMore)
-                : hasMore,
-          };
           if (draft.loadingRoomId === roomId) draft.loadingRoomId = null;
         });
       })
@@ -224,8 +235,8 @@ export class GroupStore {
         limit: MESSAGE_PAGE_LIMIT,
         beforeSeq: earliestSeq,
       });
-      if (room !== null) this.upsertRoom(room);
       if ((this.messageWindowGen.get(roomId) ?? 0) !== windowGen) return;
+      if (room !== null) this.upsertRoom(room);
       this.store.update((draft) => {
         draft.messagesByRoom = {
           ...draft.messagesByRoom,
@@ -291,12 +302,36 @@ export class GroupStore {
   async postMessage(params: GroupsPostMessageParams): Promise<GroupMessage> {
     const { room, message } = await groupsApi.postMessage(params);
     this.upsertRoom(room);
+    let needsRefresh = false;
     this.store.update((draft) => {
-      draft.messagesByRoom = {
-        ...draft.messagesByRoom,
-        [room.roomId]: mergeMessages(draft.messagesByRoom[room.roomId], [message]),
-      };
+      const prev = draft.messagesByRoom[room.roomId];
+      const prevFirstSeq = prev !== undefined && prev.length > 0 ? prev[0]!.seq : undefined;
+      const prevLastSeq =
+        prev !== undefined && prev.length > 0 ? prev[prev.length - 1]!.seq : undefined;
+      const disconnected =
+        prevFirstSeq !== undefined &&
+        prevLastSeq !== undefined &&
+        (message.seq > prevLastSeq + 1 || message.seq < prevFirstSeq - 1);
+      if (disconnected) {
+        this.messageWindowGen.set(room.roomId, (this.messageWindowGen.get(room.roomId) ?? 0) + 1);
+        draft.messagesByRoom = { ...draft.messagesByRoom, [room.roomId]: [message] };
+        draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [room.roomId]: message.seq > 1 };
+        needsRefresh = true;
+      } else {
+        const wasEmpty = prev === undefined || prev.length === 0;
+        draft.messagesByRoom = {
+          ...draft.messagesByRoom,
+          [room.roomId]: mergeMessages(prev, [message]),
+        };
+        if (wasEmpty && message.seq > 1) {
+          draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [room.roomId]: true };
+          needsRefresh = true;
+        }
+      }
     });
+    if (needsRefresh) {
+      void this.loadRoom(room.roomId).catch(() => undefined);
+    }
     return message;
   }
 

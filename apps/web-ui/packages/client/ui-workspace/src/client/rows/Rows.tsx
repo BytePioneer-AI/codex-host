@@ -76,6 +76,7 @@ type RowRenderSlots = PropsRenderSlots<
   | "sidebar.workspaces.session.menu.item"
   | "sidebar.workspaces.session.row.action"
   | "sidebar.session.row.identity"
+  | "sidebar.session.row.titlePrefix"
   | "sidebar.session.row.leading"
   | "sidebar.session.row.hover"
 >["renderSlot"];
@@ -662,6 +663,7 @@ export function SessionNodeItem({
   | "sidebar.workspaces.session.menu.item"
   | "sidebar.workspaces.session.row.action"
   | "sidebar.session.row.identity"
+  | "sidebar.session.row.titlePrefix"
   | "sidebar.session.row.leading"
   | "sidebar.session.row.hover"
 >) {
@@ -849,6 +851,7 @@ export function SessionNodeItem({
             !showStatus &&
             renderSlot("sidebar.session.row.leading", { sessionId: node.id })
           }
+          titlePrefix={renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })}
           title={title}
           onIdentityClick={
             node.tree?.descendantCount

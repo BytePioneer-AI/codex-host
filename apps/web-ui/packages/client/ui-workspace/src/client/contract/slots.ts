@@ -162,6 +162,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "root";
       owner: SessionRowScheduleOwnerProps;
     };
+    /** Compact inline prefix rendered between the row identity cell and the session title. */
+    "sidebar.session.row.titlePrefix": {
+      kind: "list";
+      scope: "root";
+      owner: SessionRowScheduleOwnerProps;
+    };
     /**
      * Idle-only ambient decoration in the leading identity cell. Pending
      * interaction, activity and completion reminders suppress this seat, but
@@ -610,6 +616,7 @@ export type WorkspaceBrowserProps = PropsRuntime<"sidebar.workspaces"> &
     | "sidebar.workspaces.session.menu.item"
     | "sidebar.workspaces.session.row.action"
     | "sidebar.session.row.identity"
+    | "sidebar.session.row.titlePrefix"
     | "sidebar.session.row.leading"
     | "sidebar.session.row.hover"
   > &

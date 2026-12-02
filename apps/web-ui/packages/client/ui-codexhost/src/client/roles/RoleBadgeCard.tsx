@@ -99,7 +99,6 @@ export function RoleBadgeCard({
   const engineLine = role.modelLabel
     ? `${role.modelLabel} · ${role.harnessLabel}`
     : role.harnessLabel;
-  const hudTag = role.slug ? `@${role.slug}` : role.harnessLabel;
 
   const resetTilt = useCallback(() => {
     if (rafRef.current !== null) {
@@ -175,15 +174,12 @@ export function RoleBadgeCard({
       <div className={css.portraitStage}>
         <span className={css.portraitAura} aria-hidden="true" />
         <div className={css.medallion}>
-          <div className={css.medallionInner}>
-            <RoleAvatar
-              avatar={role.avatar}
-              accentColor={role.accentColor}
-              size={portraitSize}
-              shape="squircle"
-              fallback={<RoleBadgeGlyph size={32} />}
-            />
-          </div>
+          <RoleAvatar
+            avatar={role.avatar}
+            size={portraitSize}
+            shape="squircle"
+            fallback={<RoleBadgeGlyph size={32} />}
+          />
         </div>
       </div>
       <div className={css.copy}>
@@ -226,13 +222,8 @@ export function RoleBadgeCard({
               <div className={css.innerRim} />
             </div>
 
-            {/* Top HUD Strip: @slug / Harness pill + Flip & Overflow Menu */}
+            {/* Top HUD Strip: Flip & Overflow Menu */}
             <div className={css.topHud}>
-              <span className={css.slugPill} title={hudTag}>
-                <span className={css.accentDot} aria-hidden="true" />
-                <span className={css.slugText}>{hudTag}</span>
-              </span>
-
               <div className={css.hudActions} onClick={(event) => event.stopPropagation()}>
                 <button
                   ref={frontFlipRef}

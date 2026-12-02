@@ -29,6 +29,7 @@ import {
   type HostItemOutcome,
   type HostThreadSnapshot,
   type HostUsage,
+  type InspectHarnessAccountInput,
   type InspectHarnessInput,
   type OpenSessionInput,
   type ReadThreadSnapshotInput,
@@ -134,7 +135,10 @@ import { antigravityHome, createAntigravityUsageStatistics } from "./usage-stati
 
 const harnessId = harnessIdSchema.parse("antigravity");
 const SKIP = "dangerously-skip-permissions";
-export const QUOTA_REFRESH_COOLDOWN_MS = 600_000;
+export const QUOTA_REFRESH_COOLDOWN_MS = 300_000;
+export const QUOTA_REFRESH_MAX_BACKOFF_MS = 3_600_000;
+const QUOTA_BACKOFF_MAX_EXPONENT = 4;
+const QUOTA_SEVERE_ERROR_PATTERN = /\b(?:429|403)\b|RESOURCE_EXHAUSTED|PERMISSION_DENIED/iu;
 const COMPACTION_SYNC_DEBOUNCE_MS = 120;
 
 export const antigravitySessionCapabilities: HarnessSessionCapabilities = {
@@ -221,6 +225,7 @@ function runQuotaCli(
   environment: NodeJS.ProcessEnv,
   timeout: number,
   signal: AbortSignal,
+  onStderr?: (stderr: string) => void,
 ): Promise<string> {
   if (signal.aborted) return Promise.reject(signal.reason ?? new Error("Aborted"));
   const invocation = commandInvocation(executable, [...args], environment);
@@ -228,18 +233,21 @@ function runQuotaCli(
     const child = spawn(invocation.command, invocation.arguments, {
       cwd,
       env: environment,
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     });
     let stdout = "";
+    let stderr = "";
     let settled = false;
     const maxBytes = 4 * 1024 * 1024;
+    const maxStderrChars = 64 * 1024;
     const finish = (done: () => void) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
+      if (stderr) onStderr?.(stderr);
       done();
     };
     const onAbort = () => {
@@ -254,6 +262,11 @@ function runQuotaCli(
     signal.addEventListener("abort", onAbort, { once: true });
     child.on("error", (error) => {
       finish(() => reject(error));
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      if (settled || stderr.length >= maxStderrChars) return;
+      stderr += chunk.slice(0, maxStderrChars - stderr.length);
     });
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
@@ -2161,6 +2174,7 @@ export class AntigravityAdapter implements HarnessAdapter {
   #closed = false;
   #quota: AntigravityQuotaReading | null = null;
   #quotaFetchedAt = Number.NEGATIVE_INFINITY;
+  #quotaFailureCount = 0;
   #quotaRefresh: Promise<AntigravityQuotaReading | null> | undefined;
   #quotaCwd = process.cwd();
   constructor(readonly options: AntigravityAdapterOptions = {}) {
@@ -2446,6 +2460,13 @@ export class AntigravityAdapter implements HarnessAdapter {
     const quota = await this.#refreshQuota(false, { activeTurn });
     return quota ? projectAntigravityQuota(quota) : null;
   }
+  #quotaCooldownMs(): number {
+    return Math.min(
+      QUOTA_REFRESH_MAX_BACKOFF_MS,
+      QUOTA_REFRESH_COOLDOWN_MS *
+        2 ** Math.min(this.#quotaFailureCount, QUOTA_BACKOFF_MAX_EXPONENT),
+    );
+  }
   #refreshQuota(
     force = false,
     options?: { activeTurn?: boolean },
@@ -2455,7 +2476,7 @@ export class AntigravityAdapter implements HarnessAdapter {
       if (options?.activeTurn && this.#quotaFetchedAt !== Number.NEGATIVE_INFINITY) {
         return Promise.resolve(this.#quota);
       }
-      if (Date.now() - this.#quotaFetchedAt < QUOTA_REFRESH_COOLDOWN_MS) {
+      if (Date.now() - this.#quotaFetchedAt < this.#quotaCooldownMs()) {
         return Promise.resolve(this.#quota);
       }
     }
@@ -2464,6 +2485,7 @@ export class AntigravityAdapter implements HarnessAdapter {
         ...(this.options.command ? { command: this.options.command } : {}),
         environment: this.#environment,
       });
+      let severeFailure = false;
       const quota = command
         ? await fetchAntigravityQuota((args) =>
             runQuotaCli(
@@ -2473,18 +2495,33 @@ export class AntigravityAdapter implements HarnessAdapter {
               this.#environment,
               this.options.inspectTimeoutMs ?? 20_000,
               this.#abort.signal,
+              (stderr) => {
+                if (QUOTA_SEVERE_ERROR_PATTERN.test(stderr)) severeFailure = true;
+              },
             ),
           )
         : null;
-      if (!this.#closed) this.#quota = quota;
-      return this.#closed ? null : quota;
+      if (!this.#closed) {
+        if (quota) {
+          this.#quota = quota;
+          this.#quotaFailureCount = 0;
+        } else {
+          this.#quotaFailureCount = Math.min(
+            QUOTA_BACKOFF_MAX_EXPONENT,
+            this.#quotaFailureCount + (severeFailure ? 2 : 1),
+          );
+        }
+      }
+      return this.#closed ? null : this.#quota;
     })().finally(() => {
       if (!this.#closed) this.#quotaFetchedAt = Date.now();
       this.#quotaRefresh = undefined;
     }));
   }
-  async inspectAccount() {
-    const quota = await this.#refreshQuota(true);
+  async inspectAccount(input?: InspectHarnessAccountInput) {
+    const force = input?.refresh === true;
+    const activeTurn = [...this.#sessions].some((session) => session.hasActiveTurn);
+    const quota = await this.#refreshQuota(force, force ? undefined : { activeTurn });
     const credits = quota ? projectAntigravityQuota(quota) : null;
     if (!credits) return null;
     return {
@@ -2505,6 +2542,7 @@ export class AntigravityAdapter implements HarnessAdapter {
     this.#inflight.clear();
     this.#quota = null;
     this.#quotaFetchedAt = Number.NEGATIVE_INFINITY;
+    this.#quotaFailureCount = 0;
     await Promise.all([...this.#sessions].map((session) => session.close()));
     this.#sessions.clear();
   }

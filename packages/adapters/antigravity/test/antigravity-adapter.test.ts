@@ -2320,9 +2320,30 @@ describe("inspection and errors", () => {
         await writeFile(command, script);
         await chmod(command, 0o755);
       };
-      const quotaScript = `#!/bin/sh\nprintf 'call\\n' >> '${callsFile}'\necho 'diagnostic'\nprintf '%s\\n' '${JSON.stringify(quota)}'\n`;
-      const failingQuotaScript = `#!/bin/sh\nprintf 'fail\\n' >> '${callsFile}'\nexit 1\n`;
-      await writeQuota(quotaScript);
+      const quotaScript = (remaining = 0.75) =>
+        `#!/bin/sh\nprintf 'call\\n' >> '${callsFile}'\necho 'diagnostic'\nprintf '%s\\n' '${JSON.stringify(
+          {
+            ...quota,
+            command: {
+              ...quota.command,
+              data: {
+                groups: [
+                  {
+                    name: "Gemini Models",
+                    buckets: [{ window: "5h", remaining_fraction: remaining }],
+                  },
+                  {
+                    name: "Claude and GPT Models",
+                    buckets: [{ window: "5h", remaining_fraction: 1 }],
+                  },
+                ],
+              },
+            },
+          },
+        )}'\n`;
+      const callCount = async () =>
+        (await readFile(callsFile, "utf8")).trim().split("\n").filter(Boolean).length;
+      await writeQuota(quotaScript(0.75));
       let now = 100_000;
       const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
       const { adapter, transports } = fixture({ command }, (transport) => {
@@ -2333,18 +2354,17 @@ describe("inspection and errors", () => {
       });
       try {
         expect(adapter.credits()).toBeNull();
-        expect(await adapter.refreshCredits()).toMatchObject({
-          usedPercent: 25,
-          periodType: "five_hour",
-        });
+        // Cold-start normal inspectAccount fetches once.
         const account = await adapter.inspectAccount();
-        expect(account?.credits).toMatchObject({ usedPercent: 25 });
+        expect(account?.credits).toMatchObject({ usedPercent: 25, periodType: "five_hour" });
         expect(account?.credits).not.toHaveProperty("fetchedAt");
+        expect(await callCount()).toBe(1);
         const { session, outputs } = await sessionOf(
           await adapter.open({ kind: "create", cwd: home, model: model("claude-opus-4-6") }),
         );
-        await writeQuota(failingQuotaScript);
-        now = 110_000;
+        await writeQuota(quotaScript(0.5));
+        // Within the 5-minute cooldown, passive reads and normal inspectAccount reuse cache.
+        now = 399_999;
         expect(await session.readAccountCredits?.()).toMatchObject({
           scope: { id: "Claude and GPT Models" },
           usedPercent: 0,
@@ -2354,55 +2374,155 @@ describe("inspection and errors", () => {
           usedPercent: 25,
           periodType: "five_hour",
         });
+        expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 25 } });
+        expect(await callCount()).toBe(1);
         expect(transports).toHaveLength(0);
-        // Explicit inspectAccount bypasses cooldown.
-        expect(await adapter.inspectAccount()).toBeNull();
-        expect(adapter.credits()).toBeNull();
-        await writeQuota(quotaScript);
-        // Still within the 10-minute passive cooldown after inspectAccount at 110_000.
-        now = 600_000;
-        expect(await adapter.refreshCredits()).toBeNull();
-        // Once past the 10-minute cooldown, idle passive refresh runs again.
-        now = 720_000;
-        expect(await adapter.refreshCredits()).toMatchObject({
-          usedPercent: 25,
-          periodType: "five_hour",
-        });
 
-        // During an active Turn, passive reads keep returning cached quota even past cooldown,
-        // while explicit inspectAccount still forces a CLI refresh.
-        const callsBeforeTurn = (await readFile(callsFile, "utf8")).trim().split("\n").length;
+        // Once past the 5-minute cooldown, idle passive inspectAccount refreshes again.
+        now = 400_000;
+        expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 50 } });
+        expect(await callCount()).toBe(2);
+
+        // During an active Turn, passive reads and normal inspectAccount keep returning cached
+        // quota even past cooldown, while explicit refresh still forces a CLI read.
         const transport = await start(session, transports);
-        now = 1_500_000;
+        await writeQuota(quotaScript(0.6));
+        now = 1_000_000;
         expect(await session.readAccountCredits?.()).toMatchObject({
           scope: { id: "Claude and GPT Models" },
           usedPercent: 0,
+          productUsage: [{ scope: { id: "Gemini Models" }, usagePercent: 50 }],
         });
         expect(await adapter.refreshCredits()).toMatchObject({
-          usedPercent: 25,
+          usedPercent: 50,
           periodType: "five_hour",
         });
-        expect((await readFile(callsFile, "utf8")).trim().split("\n")).toHaveLength(
-          callsBeforeTurn,
-        );
-        expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 25 } });
-        expect((await readFile(callsFile, "utf8")).trim().split("\n")).toHaveLength(
-          callsBeforeTurn + 1,
-        );
+        expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 50 } });
+        expect(await callCount()).toBe(2);
+        expect(await adapter.inspectAccount({ refresh: true })).toMatchObject({
+          credits: { usedPercent: 40 },
+        });
+        expect(await callCount()).toBe(3);
 
-        // Once the Turn finishes and cooldown expires, passive readAccountCredits refreshes again.
+        // Once the Turn finishes and the 5-minute cooldown expires, passive readAccountCredits refreshes again.
         transport.result.resolve({ stopReason: "end_turn" });
         await completed(outputs);
-        now = 2_200_000;
+        now = 1_300_000;
         expect(await session.readAccountCredits?.()).toMatchObject({
           scope: { id: "Claude and GPT Models" },
           usedPercent: 0,
         });
-        await vi.waitFor(async () =>
-          expect((await readFile(callsFile, "utf8")).trim().split("\n")).toHaveLength(
-            callsBeforeTurn + 2,
-          ),
-        );
+        await vi.waitFor(async () => expect(await callCount()).toBe(4));
+      } finally {
+        clock.mockRestore();
+        await adapter.close();
+      }
+    },
+  );
+  it.skipIf(process.platform === "win32")(
+    "preserves cached quota on failure, applies exponential and severe-stderr backoff, and resets on recovery",
+    async () => {
+      const home = await mkdtemp(path.join(os.tmpdir(), "agy-quota-backoff-"));
+      directories.push(home);
+      const command = path.join(home, "agy");
+      const callsFile = path.join(home, "quota-calls");
+      const writeQuota = async (script: string) => {
+        await writeFile(command, script);
+        await chmod(command, 0o755);
+      };
+      const quotaScript = (remaining: number) =>
+        `#!/bin/sh\nprintf 'call\\n' >> '${callsFile}'\nprintf '%s\\n' '${JSON.stringify({
+          event: "command_result",
+          command: {
+            name: "usage",
+            data: {
+              groups: [
+                {
+                  name: "Gemini Models",
+                  buckets: [{ window: "5h", remaining_fraction: remaining }],
+                },
+              ],
+            },
+          },
+        })}'\n`;
+      const failingScript = (stderr = "") =>
+        `#!/bin/sh\nprintf 'fail\\n' >> '${callsFile}'\n${stderr ? `printf '%s\\n' '${stderr}' >&2\n` : ""}exit 1\n`;
+      const callCount = async () =>
+        (await readFile(callsFile, "utf8")).trim().split("\n").filter(Boolean).length;
+
+      await writeQuota(quotaScript(0.75));
+      let now = 100_000;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const { adapter } = fixture({ command });
+      try {
+        // Seed initial quota.
+        expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 25 } });
+        expect(await callCount()).toBe(1);
+
+        // Failure #1 (generic): preserves previous snapshot and backs off to 10m (600_000ms).
+        await writeQuota(failingScript());
+        now = 110_000;
+        expect(await adapter.inspectAccount({ refresh: true })).toMatchObject({
+          credits: { usedPercent: 25 },
+        });
+        expect(adapter.credits()).toMatchObject({ usedPercent: 25 });
+        expect(await callCount()).toBe(2);
+
+        // +5m is suppressed by 10m backoff; +10m triggers failure #2 (backoff -> 20m).
+        now = 110_000 + 300_000;
+        expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 25 } });
+        expect(await callCount()).toBe(2);
+        now = 110_000 + 600_000;
+        expect(await adapter.refreshCredits()).toMatchObject({ usedPercent: 25 });
+        expect(await callCount()).toBe(3);
+
+        // +10m is suppressed by 20m backoff; +20m triggers failure #3 (backoff -> 40m).
+        now += 600_000;
+        expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 25 } });
+        expect(await callCount()).toBe(3);
+        now += 600_000;
+        expect(await adapter.refreshCredits()).toMatchObject({ usedPercent: 25 });
+        expect(await callCount()).toBe(4);
+
+        // +40m triggers failure #4 (backoff capped at 60m = 3_600_000ms).
+        now += 2_400_000;
+        expect(await adapter.refreshCredits()).toMatchObject({ usedPercent: 25 });
+        expect(await callCount()).toBe(5);
+
+        // +59m is still suppressed by the 60m cap; +60m recovers and resets backoff to 5m.
+        await writeQuota(quotaScript(0.6));
+        now += 3_540_000;
+        expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 25 } });
+        expect(await callCount()).toBe(5);
+        now += 60_000;
+        expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 40 } });
+        expect(await callCount()).toBe(6);
+
+        // After recovery, cooldown is back to 5m (300_000ms).
+        now += 299_999;
+        expect(await adapter.refreshCredits()).toMatchObject({ usedPercent: 40 });
+        expect(await callCount()).toBe(6);
+        now += 1;
+        expect(await adapter.refreshCredits()).toMatchObject({ usedPercent: 40 });
+        expect(await callCount()).toBe(7);
+
+        // Severe stderr (429 / RESOURCE_EXHAUSTED) immediately amplifies backoff to 20m.
+        await writeQuota(failingScript("HTTP 429 RESOURCE_EXHAUSTED"));
+        now += 10_000;
+        expect(await adapter.inspectAccount({ refresh: true })).toMatchObject({
+          credits: { usedPercent: 40 },
+        });
+        expect(await callCount()).toBe(8);
+        now += 600_000;
+        expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 40 } });
+        expect(await callCount()).toBe(8);
+        now += 600_000;
+        expect(await adapter.inspectAccount()).toMatchObject({ credits: { usedPercent: 40 } });
+        expect(await callCount()).toBe(9);
+
+        // close() clears the preserved snapshot.
+        await adapter.close();
+        expect(adapter.credits()).toBeNull();
       } finally {
         clock.mockRestore();
         await adapter.close();

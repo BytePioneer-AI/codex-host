@@ -179,6 +179,14 @@ describe("Group Chat contracts", () => {
       contracts.groupsReadMessagesResultSchema,
       { roomId, messages: [message], totalSeq: 1 },
     ],
+    [
+      "cwd/inspect",
+      contracts.GROUPS_INSPECT_CWD_METHOD,
+      contracts.groupsInspectCwdParamsSchema,
+      { cwd: "/workspace" },
+      contracts.groupsInspectCwdResultSchema,
+      { isGitRepo: true },
+    ],
   ] as const)(
     "round-trips %s and registers it in the client channel",
     (suffix, method, paramsSchema, params, resultSchema, result) => {
@@ -190,6 +198,13 @@ describe("Group Chat contracts", () => {
       expect(resultSchema.safeParse({}).success).toBe(false);
     },
   );
+
+  it("allows omitting defaultCwd on create while still rejecting blank defaultCwd", () => {
+    expect(contracts.groupsCreateParamsSchema.parse({ members: [] })).toEqual({ members: [] });
+    expect(
+      contracts.groupsCreateParamsSchema.safeParse({ defaultCwd: "   ", members: [] }).success,
+    ).toBe(false);
+  });
 
   it("rejects invalid IDs, sequences and hop limits", () => {
     expect(contracts.groupsGetParamsSchema.safeParse({ roomId: "../other" }).success).toBe(false);

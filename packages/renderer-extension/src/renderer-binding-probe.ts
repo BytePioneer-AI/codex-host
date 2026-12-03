@@ -125,6 +125,11 @@ import {
   routeRendererHarnessCommandSelection,
 } from "./renderer-harness-command-claim.js";
 import { installRendererSettingsLifecycle } from "./renderer-settings-lifecycle.js";
+import {
+  installDesktopSurfacesLifecycle,
+  type DesktopSurfacesLifecycleControl,
+} from "./desktop-surfaces-lifecycle.js";
+import type { PickerRoleOption } from "./renderer-agent-picker.js";
 import { installRendererSidebarThreadState } from "./renderer-sidebar-thread-state.js";
 import { createRendererUsageStatisticsSource } from "./renderer-usage-statistics-source.js";
 import { createRendererSkillLibrary, type RendererSkillContext } from "./renderer-skill-library.js";
@@ -994,6 +999,7 @@ export function installRendererBindingProbe(
     listConnections: () => remoteConnections.ssh.list(),
     disposed: () => disposed,
   });
+  let desktopSurfaces: DesktopSurfacesLifecycleControl | null = null;
   const settingsLifecycle = installRendererSettingsLifecycle(window, {
     harnessSchedules: {
       openSchedules: (signal) => openCodexSchedules(signal),
@@ -1026,7 +1032,66 @@ export function installRendererBindingProbe(
       openRendererThread(threadId, { hostId: hostId ?? "local", signal }),
     onLocaleChange() {
       widgets.syncLocale();
+      desktopSurfaces?.setLocale(settingsLifecycle.locale);
+      void refreshPickerRoles();
       for (const mounted of mountedByComposer.values()) renderMounted(mounted);
+    },
+    onOpenChange(open) {
+      if (open) desktopSurfaces?.close();
+    },
+  });
+  let cachedPickerRoles: readonly PickerRoleOption[] = [];
+  let pickerRolesInFlight: Promise<void> | null = null;
+  const applyPickerRoles = (control?: ComposerAgentControl): void => {
+    const onSelectRole = (roleSlug: string): void => {
+      void desktopSurfaces?.startRoleThread(roleSlug).catch(() => undefined);
+    };
+    const onManageRoles = (): void => {
+      desktopSurfaces?.open("roles");
+    };
+    if (control) {
+      control.picker.setRoles?.(cachedPickerRoles, onSelectRole, onManageRoles);
+      return;
+    }
+    for (const mounted of mountedByComposer.values()) {
+      mounted.control.picker.setRoles?.(cachedPickerRoles, onSelectRole, onManageRoles);
+    }
+  };
+  const refreshPickerRoles = (): Promise<void> => {
+    if (pickerRolesInFlight) return pickerRolesInFlight;
+    const client = modelClientForHost("local");
+    if (!client?.sendDesktopSurfaceRequest) return Promise.resolve();
+    const request = client
+      .sendDesktopSurfaceRequest<{
+        roles?: readonly {
+          slug: string;
+          name: string;
+          harnessId: string;
+          avatar: string;
+        }[];
+      }>("codexhost/roles/list", { locale: settingsLifecycle.locale })
+      .then((result) => {
+        if (disposed) return;
+        cachedPickerRoles = Array.isArray(result?.roles) ? result.roles : [];
+        applyPickerRoles();
+      })
+      .catch(() => {
+        // Keep previously loaded Roles when Host is momentarily unavailable.
+      })
+      .finally(() => {
+        if (pickerRolesInFlight === request) pickerRolesInFlight = null;
+      });
+    pickerRolesInFlight = request;
+    return request;
+  };
+  desktopSurfaces = installDesktopSurfacesLifecycle(window, {
+    getClient: () => modelClientForHost("local"),
+    getLocale: () => settingsLifecycle.locale,
+    getWorkspaceRoots: () => [...draftWorkspaces.values()],
+    openThread: (threadId, signal) => openRendererThread(threadId, { hostId: "local", signal }),
+    onBeforeOpen: () => settingsLifecycle.close(),
+    onRolesUpdated: () => {
+      void refreshPickerRoles();
     },
   });
   const widgets = createDesktopExtensionWidgetHost({
@@ -3512,6 +3577,7 @@ export function installRendererBindingProbe(
       (agent) => openInstallPage(activeModelHostId(composer), agent),
       () => {
         void loadCodexAccounts();
+        void refreshPickerRoles();
       },
       (modelId) => {
         const mounted = mountedByComposer.get(composer);
@@ -3545,6 +3611,8 @@ export function installRendererBindingProbe(
         openAdapterHandoff?.(composer, agent, anchor);
       },
     );
+    applyPickerRoles(control);
+    if (cachedPickerRoles.length === 0) void refreshPickerRoles();
     if (!pendingDefaultPreferences.has(state.composerId)) {
       pendingDefaultPreferences.set(
         state.composerId,
@@ -3622,6 +3690,7 @@ export function installRendererBindingProbe(
     refreshTargetsOnNextScan = false;
     if (disposed) return;
     settingsLifecycle.refresh();
+    desktopSurfaces?.refresh();
     const transferredComposers = new Set<Element>();
     for (const [target, replacement] of pendingReplacements) {
       const sourceState = controller.get(replacement.source.composer);
@@ -4271,6 +4340,8 @@ export function installRendererBindingProbe(
         if (disposed || modelControl !== installedModelControl) return;
         try {
           settingsLifecycle.refresh();
+          desktopSurfaces?.refresh();
+          void refreshPickerRoles();
           nativeScheduleControls.refresh();
         } catch {
           // Auxiliary settings UI must not affect Agent routing compatibility.
@@ -4340,6 +4411,7 @@ export function installRendererBindingProbe(
       sidebarThreadState.dispose();
       nativeScheduleControls.dispose();
       settingsLifecycle.dispose();
+      desktopSurfaces?.dispose();
       document.removeEventListener("beforeinput", onBeforeInput, true);
       document.removeEventListener("submit", onSubmit, true);
       document.removeEventListener("keydown", onKeyDown, true);

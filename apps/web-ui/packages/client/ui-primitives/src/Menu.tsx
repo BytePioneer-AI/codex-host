@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
+import { usePortalContainer } from "./PortalContainer.tsx";
 import clsx from "clsx";
 import { IconCheckOutlineRegular } from "./icons/index.tsx";
 import { overlayTopMargin } from "./overlay-top-margin.ts";
@@ -12,6 +13,22 @@ import { ShortcutKeys } from "./ShortcutKeys.tsx";
 import { MenuSurface } from "./MenuSurface.tsx";
 import { PhoneSidebarView, usePhoneSidebar } from "./PhoneSidebarView.tsx";
 import css from "./Menu.module.css";
+
+/** Return the deepest focused element, piercing open Shadow Roots when mounted inside one. */
+function deepActiveElement(): Element | null {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+function eventTargetsNode(event: Event, node: Node | null): boolean {
+  if (node === null) return false;
+  const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+  if (path.includes(node)) return true;
+  return event.target instanceof Node && node.contains(event.target);
+}
 
 /** Selectable row (optionally with a nested submenu). */
 export interface MenuItem {
@@ -274,7 +291,7 @@ export function Menu({
     const navigation = selectingWithTab.current;
     queueMicrotask(() => {
       if (openRef.current) return;
-      const active = document.activeElement;
+      const active = deepActiveElement();
       if (active === null || active === document.body || listRef.current?.contains(active) === true)
         refocusAnchor(navigation);
     });
@@ -359,7 +376,7 @@ export function Menu({
       triggerRef.current = null;
       return;
     }
-    const active = document.activeElement;
+    const active = deepActiveElement();
     triggerRef.current =
       active instanceof HTMLElement && rootRef.current?.contains(active) === true ? active : null;
   }, [open]);
@@ -381,9 +398,9 @@ export function Menu({
     const composition = observeComposition(document);
     const onPointerDown = (e: PointerEvent) => {
       if (phoneView || !(e.target instanceof Node)) return;
-      // The portaled list is outside the anchor subtree; check both.
-      if (rootRef.current?.contains(e.target) === true) return;
-      if (listRef.current?.contains(e.target) === true) return;
+      // The portaled list is outside the anchor subtree; check both (including Shadow DOM composedPath).
+      if (eventTargetsNode(e, rootRef.current)) return;
+      if (eventTargetsNode(e, listRef.current)) return;
       onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -398,7 +415,7 @@ export function Menu({
         return;
       // Where the keyboard is, computed once: the menu owns it when it holds a
       // row or sits on its anchor region.
-      const focused = document.activeElement;
+      const focused = deepActiveElement();
       const insideList = listRef.current?.contains(focused) === true;
       const anchored = rootRef.current?.contains(focused) === true || insideList;
       if (e.key === "Escape" && !e.shiftKey) {
@@ -679,8 +696,9 @@ export function Menu({
     </MenuSurface>
   );
 
+  const portalContainer = usePortalContainer();
   if (anchoredPortal && anchor === null && getAnchorRect !== undefined) {
-    return open ? createPortal(list, document.body) : null;
+    return open ? createPortal(list, portalContainer) : null;
   }
 
   // Pointer-leave dismissal watches the WRAPPER, not the list: React's
@@ -712,7 +730,7 @@ export function Menu({
             </PhoneSidebarView>
           )
         : portal
-          ? list !== false && createPortal(list, document.body)
+          ? list !== false && createPortal(list, portalContainer)
           : list}
     </span>
   );

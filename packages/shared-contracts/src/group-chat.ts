@@ -35,10 +35,16 @@ export const groupMemberSchema = z.object({
   roleSnapshot: threadRoleSnapshotSchema.optional(),
   harnessId: harnessIdSchema,
   status: groupMemberStatusSchema,
+  projectless: z.boolean().optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
   lastRosterVersion: nonnegativeInteger,
   createdAt: timestamp,
+});
+
+export const groupProjectlessWorkspaceSchema = z.object({
+  workspaceRoot: nonblankString,
+  outputDirectory: nonblankString,
 });
 
 export const groupRoomRemoteHostSchema = z.object({
@@ -54,6 +60,7 @@ export const groupRoomSchema = z
     roomId: groupRoomIdSchema,
     title: nonblankString,
     defaultCwd: nonblankString,
+    projectlessWorkspace: groupProjectlessWorkspaceSchema.optional(),
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
@@ -144,6 +151,7 @@ export const GROUPS_REMOVE_MEMBER_METHOD = "codexhost/groups/member/remove";
 export const GROUPS_REBIND_MEMBER_METHOD = "codexhost/groups/member/rebind";
 export const GROUPS_POST_MESSAGE_METHOD = "codexhost/groups/message/post";
 export const GROUPS_READ_MESSAGES_METHOD = "codexhost/groups/messages/read";
+export const GROUPS_INSPECT_CWD_METHOD = "codexhost/groups/cwd/inspect";
 export const GROUPS_CHANGED_EVENT = "codexhost/groups/changed";
 
 const roomIdentity = { roomId: groupRoomIdSchema };
@@ -169,7 +177,7 @@ export const groupsGetResultSchema = z.object({
 });
 export const groupsCreateParamsSchema = z.strictObject({
   ...roomEdits,
-  defaultCwd: nonblankString,
+  defaultCwd: nonblankString.optional(),
   members: z.array(groupCreateMemberInputSchema),
 });
 export const groupsCreateResultSchema = z.object({ room: groupRoomSchema });
@@ -309,6 +317,13 @@ export const groupsReadMessagesResultSchema = z.object({
   messages: z.array(groupMessageSchema),
   totalSeq: nonnegativeInteger,
 });
+export const groupsInspectCwdParamsSchema = z.strictObject({
+  cwd: nonblankString,
+  roomId: groupRoomIdSchema.optional(),
+});
+export const groupsInspectCwdResultSchema = z.object({
+  isGitRepo: z.boolean(),
+});
 
 export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
 export type GroupMemberId = z.infer<typeof groupMemberIdSchema>;
@@ -316,6 +331,7 @@ export type GroupMemberHandle = z.infer<typeof groupMemberHandleSchema>;
 export type GroupUnmentionedPolicy = z.infer<typeof groupUnmentionedPolicySchema>;
 export type GroupMemberStatus = z.infer<typeof groupMemberStatusSchema>;
 export type GroupMember = z.infer<typeof groupMemberSchema>;
+export type GroupProjectlessWorkspace = z.infer<typeof groupProjectlessWorkspaceSchema>;
 export type GroupRoomRemoteHost = z.infer<typeof groupRoomRemoteHostSchema>;
 export type GroupRoom = z.infer<typeof groupRoomSchema>;
 export type GroupRoomSummary = z.infer<typeof groupRoomSummarySchema>;
@@ -349,6 +365,8 @@ export type GroupsPostMessageParams = z.infer<typeof groupsPostMessageParamsSche
 export type GroupsPostMessageResult = z.infer<typeof groupsPostMessageResultSchema>;
 export type GroupsReadMessagesParams = z.infer<typeof groupsReadMessagesParamsSchema>;
 export type GroupsReadMessagesResult = z.infer<typeof groupsReadMessagesResultSchema>;
+export type GroupsInspectCwdParams = z.infer<typeof groupsInspectCwdParamsSchema>;
+export type GroupsInspectCwdResult = z.infer<typeof groupsInspectCwdResultSchema>;
 
 export const GROUP_MEMBER_MENTION_SCHEME = "group-member://";
 export const GROUP_MEMBER_MENTION_ALL_TARGET = "all";

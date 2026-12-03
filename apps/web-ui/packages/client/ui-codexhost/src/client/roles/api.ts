@@ -4,6 +4,17 @@ import type { RoleAvatar } from "@codexhost/shared-contracts";
 export const ROLE_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
 export const ROLE_AVATAR_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
+let avatarUploadEnabled = true;
+
+/** Toggle HTTP avatar uploads (disabled when mounted inside Codex Desktop without a Web HTTP server). */
+export function setRoleAvatarUploadEnabled(enabled: boolean): void {
+  avatarUploadEnabled = enabled;
+}
+
+export function isRoleAvatarUploadEnabled(): boolean {
+  return avatarUploadEnabled;
+}
+
 export type RoleAvatarUploadErrorCode = "too-large" | "invalid-type" | "upload";
 
 export class RoleAvatarUploadError extends Error {

@@ -13,6 +13,8 @@ import {
   type GroupsAddMemberParams,
   type GroupsCreateParams,
   type GroupsGetParams,
+  type GroupsInspectCwdParams,
+  type GroupsInspectCwdResult,
   type GroupsPostMessageParams,
   type GroupsReadMessagesParams,
   type GroupsRebindMemberParams,
@@ -23,6 +25,7 @@ import {
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
+import { isGitWorkingTree } from "./delegation-worktree.js";
 import { packGroupContextWithImages } from "./group-context-packer.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import {
@@ -30,6 +33,10 @@ import {
   validateGroupRoster,
   type GroupMemberThreads,
 } from "./group-room-members.js";
+import {
+  allocateProjectlessWorkspace,
+  type ProjectlessWorkspace,
+} from "./projectless-workspace.js";
 
 export type GroupRoomStore = Pick<
   MappingStore,
@@ -43,6 +50,7 @@ export type GroupRoomStore = Pick<
 
 interface GroupRoomHostOptions extends GroupMemberThreads {
   store: GroupRoomStore;
+  allocateDefaultCwd?: (prompt: string) => Promise<ProjectlessWorkspace>;
   startTurn(
     threadId: string,
     context: string,
@@ -188,11 +196,15 @@ export class GroupRoomHost {
     });
   }
 
+  async inspectCwd({ cwd }: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
+    return { isGitRepo: await isGitWorkingTree(cwd) };
+  }
+
   async create(input: GroupsCreateParams) {
     const room: GroupRoom = {
       roomId: randomUUID(),
       title: input.title ?? "Group Chat",
-      defaultCwd: input.defaultCwd,
+      defaultCwd: input.defaultCwd ?? "projectless",
       unmentionedPolicy: input.unmentionedPolicy ?? "none",
       allowAgentMentions: input.allowAgentMentions ?? true,
       maxAgentHops: input.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS,
@@ -212,6 +224,22 @@ export class GroupRoomHost {
       plans.push(plan);
     }
     validateGroupRoster(room);
+    if (input.defaultCwd === undefined) {
+      const prompt = input.title?.trim() || "group-chat";
+      const allocated = this.options.allocateDefaultCwd
+        ? await this.options.allocateDefaultCwd(prompt)
+        : await allocateProjectlessWorkspace(process.env, prompt);
+      room.defaultCwd = allocated.cwd;
+      room.projectlessWorkspace = {
+        workspaceRoot: allocated.workspaceRoot,
+        outputDirectory: allocated.outputDirectory,
+      };
+      for (const [index, plan] of plans.entries()) {
+        if (input.members[index]?.kind !== "existing") {
+          plan.member.projectless = true;
+        }
+      }
+    }
     const createdThreads: Array<{ memberIndex: number; displayName: string; threadId: string }> =
       [];
     try {

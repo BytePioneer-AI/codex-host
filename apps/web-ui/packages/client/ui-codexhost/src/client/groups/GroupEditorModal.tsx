@@ -38,6 +38,7 @@ import {
 import { SelectField } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
+import { groupsApi } from "./api.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
 import css from "./GroupEditorModal.module.css";
 
@@ -79,7 +80,7 @@ export interface GroupEditorModalProps {
   readonly onCreateRoom?:
     | ((input: {
         title?: string;
-        defaultCwd: string;
+        defaultCwd?: string;
         unmentionedPolicy: GroupUnmentionedPolicy;
         allowAgentMentions: boolean;
         maxAgentHops: number;
@@ -157,6 +158,7 @@ export function GroupEditorModal({
 
   const [title, setTitle] = useState("");
   const [defaultCwd, setDefaultCwd] = useState("");
+  const [isGitRepo, setIsGitRepo] = useState(false);
   const [tab, setTab] = useState<PickerTab>("roles");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<DraftMember[]>([]);
@@ -174,6 +176,7 @@ export function GroupEditorModal({
     readonly items: readonly { readonly sessionId: SessionId; readonly snippet: string }[];
   }>({ query: "", loading: false, items: [] });
   const requestedSummaryIdsRef = useRef(new Set<string>());
+  const userTouchedWorkspaceRef = useRef(false);
 
   const localWorkspaces = useMemo(
     () =>
@@ -206,15 +209,52 @@ export function GroupEditorModal({
     setLoadingMoreExisting(false);
     setRemoteHits({ query: "", loading: false, items: [] });
     requestedSummaryIdsRef.current.clear();
+    userTouchedWorkspaceRef.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally reset only on open transition
   }, [open, mode, existingRoom?.roomId]);
 
-  // Fill default workspace if workspaces load slightly after open.
+  // Fill default workspace if workspaces load slightly after open (unless the user already chose one).
   useEffect(() => {
-    if (!open || mode !== "create" || defaultCwd !== "") return;
+    if (!open || mode !== "create" || defaultCwd !== "" || userTouchedWorkspaceRef.current) return;
     const candidate = defaultLocalCwd(workspacesSnapshot, sessionsSnapshot);
     if (candidate !== "") setDefaultCwd(candidate);
   }, [open, mode, defaultCwd, workspacesSnapshot, sessionsSnapshot]);
+
+  const effectiveCwd =
+    (mode === "add-member" ? existingRoom?.defaultCwd : defaultCwd)?.trim() ?? "";
+
+  useEffect(() => {
+    if (!open || effectiveCwd === "") {
+      setIsGitRepo(false);
+      return;
+    }
+    let cancelled = false;
+    setIsGitRepo(false);
+    void groupsApi
+      .inspectCwd({
+        cwd: effectiveCwd,
+        ...(mode === "add-member" && existingRoom ? { roomId: existingRoom.roomId } : {}),
+      })
+      .then((result) => {
+        if (!cancelled) setIsGitRepo(result.isGitRepo);
+      })
+      .catch(() => {
+        if (!cancelled) setIsGitRepo(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, effectiveCwd, mode, existingRoom?.roomId]);
+
+  // Clear any previously toggled worktree flags when switching to a non-Git or projectless workspace.
+  useEffect(() => {
+    if (isGitRepo) return;
+    setSelected((prev) =>
+      prev.some((item) => item.worktree)
+        ? prev.map((item) => (item.worktree ? { ...item, worktree: false } : item))
+        : prev,
+    );
+  }, [isGitRepo]);
 
   const existingThreadIds = useMemo(() => {
     const set = new Set<string>();
@@ -511,7 +551,7 @@ export function GroupEditorModal({
           roleSlug: item.roleSlug,
           displayName,
           ...(note.length > 0 ? { note } : {}),
-          ...(item.worktree ? { worktree: true } : {}),
+          ...(isGitRepo && item.worktree ? { worktree: true } : {}),
         };
       }
       if (item.kind === "existing" && item.threadId !== undefined) {
@@ -529,16 +569,12 @@ export function GroupEditorModal({
         displayName,
         ...(note.length > 0 ? { note } : {}),
         ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
-        ...(item.worktree ? { worktree: true } : {}),
+        ...(isGitRepo && item.worktree ? { worktree: true } : {}),
       };
     });
 
   const handleSubmit = async (): Promise<void> => {
     if (submitting) return;
-    if (mode === "create" && defaultCwd.trim() === "") {
-      setError(t("editor.workspaceRequired"));
-      return;
-    }
     if (selected.length === 0) {
       setError(t("editor.membersRequired"));
       return;
@@ -550,9 +586,10 @@ export function GroupEditorModal({
       const memberInputs = buildInputs();
       if (mode === "create" && onCreateRoom) {
         const trimmedTitle = title.trim();
+        const trimmedCwd = defaultCwd.trim();
         await onCreateRoom({
           ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
-          defaultCwd,
+          ...(trimmedCwd.length > 0 ? { defaultCwd: trimmedCwd } : {}),
           unmentionedPolicy,
           allowAgentMentions,
           maxAgentHops: DEFAULT_GROUP_MAX_AGENT_HOPS,
@@ -577,8 +614,7 @@ export function GroupEditorModal({
   };
 
   const modalTitle = mode === "create" ? t("editor.createTitle") : t("editor.addTitle");
-  const canSubmit =
-    !submitting && selected.length > 0 && (mode !== "create" || defaultCwd.trim() !== "");
+  const canSubmit = !submitting && selected.length > 0;
 
   return (
     <Modal
@@ -635,15 +671,21 @@ export function GroupEditorModal({
                 </label>
 
                 <div className={css.field}>
-                  <span className={css.fieldLabel}>{t("editor.workspace")}</span>
-                  {localWorkspaces.length === 0 ? (
-                    <div className={css.emptyHint}>{t("editor.workspaceEmpty")}</div>
-                  ) : (
-                    <SelectField
-                      value={defaultCwd}
-                      ariaLabel={t("editor.workspace")}
-                      disabled={submitting}
-                      options={localWorkspaces.map((ws) => {
+                  <span className={css.fieldLabel}>
+                    {t("editor.workspace")}
+                    <span className={css.optionalTag}>{t("editor.workspaceOptional")}</span>
+                  </span>
+                  <SelectField
+                    value={defaultCwd}
+                    ariaLabel={t("editor.workspace")}
+                    disabled={submitting}
+                    options={[
+                      {
+                        value: "",
+                        label: t("editor.workspaceNone"),
+                        description: t("editor.workspaceNoneDesc"),
+                      },
+                      ...localWorkspaces.map((ws) => {
                         const cwd = ws.path ?? "";
                         const label = ws.title || workspaceTitleOf(cwd) || cwd;
                         return {
@@ -651,10 +693,13 @@ export function GroupEditorModal({
                           label,
                           ...(cwd && cwd !== label ? { description: cwd } : {}),
                         };
-                      })}
-                      onChange={setDefaultCwd}
-                    />
-                  )}
+                      }),
+                    ]}
+                    onChange={(nextCwd) => {
+                      userTouchedWorkspaceRef.current = true;
+                      setDefaultCwd(nextCwd);
+                    }}
+                  />
                 </div>
               </div>
             </div>
@@ -943,7 +988,7 @@ export function GroupEditorModal({
                           value={item.note}
                           onChange={(e) => updateDraft(item.key, { note: e.target.value })}
                         />
-                        {item.kind !== "existing" && (
+                        {item.kind !== "existing" && isGitRepo && (
                           <div className={css.worktreePill}>
                             <span>{t("editor.worktree")}</span>
                             <Switch

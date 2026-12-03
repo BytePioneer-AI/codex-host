@@ -19,6 +19,7 @@ import type {
   Ref,
 } from "react";
 import { createPortal } from "react-dom";
+import { usePortalContainer } from "./PortalContainer.tsx";
 import { ShortcutKeys } from "./ShortcutKeys.tsx";
 import { usePhoneSidebar } from "./PhoneSidebarView.tsx";
 import { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer.ts";
@@ -156,6 +157,7 @@ export function Tooltip({
         : side === "top"
           ? pos.top - gap
           : pos.bottom + gap;
+  const portalContainer = usePortalContainer();
   const showTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Hover and focus are independent triggers: the bubble hides only after
   // BOTH clear (hovering away from a focused anchor must not drop it).
@@ -385,7 +387,7 @@ export function Tooltip({
           hide();
         },
       })}
-      {portal ? content !== false && createPortal(content, document.body) : content}
+      {portal ? content !== false && createPortal(content, portalContainer) : content}
     </TooltipSuppression.Provider>
   );
 }

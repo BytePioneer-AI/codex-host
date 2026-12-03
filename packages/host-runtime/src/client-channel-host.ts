@@ -140,6 +140,7 @@ export interface ClientChannelHostDependencies {
   waitForPlugins(): Promise<void>;
   listRecords(): Promise<readonly StoredThreadSummaryV1[]>;
   listSectionPlacements(): Promise<readonly StoredSectionPlacementV1[]>;
+  listProjectlessThreadIds?(): Promise<readonly string[]>;
   locateExternalThread(threadId: string): Promise<ExternalThreadLocation>;
   loadedThread(threadId: string): ExternalThread | undefined;
   readColdExternalThread?(threadId: string): Promise<ExternalThreadColdRead>;
@@ -293,6 +294,7 @@ export class ClientChannelHost {
             await this.#host.listSectionPlacements(),
             nativeThreadIds,
             projects,
+            (await this.#host.listProjectlessThreadIds?.()) ?? [],
           ),
         ),
       };

@@ -78,7 +78,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
-import { HARNESS_DISPLAY_CHANGED_METHOD } from "@codexhost/shared-contracts";
+import { GROUPS_CHANGED_EVENT, HARNESS_DISPLAY_CHANGED_METHOD } from "@codexhost/shared-contracts";
 import {
   attachDelegationSkillInput,
   extractThreadReferencesFromInput,
@@ -1298,6 +1298,16 @@ export class AppServerHost {
       listRecords: () => this.#repository.listSummaries(),
       listSectionPlacements: async () =>
         this.#sectionDefinitions.project(await this.#repository.listSectionPlacements()),
+      listProjectlessThreadIds: async () => {
+        const rooms = await this.#repository.listGroupRooms();
+        const ids: string[] = [];
+        for (const room of rooms) {
+          for (const member of room.members) {
+            if (member.projectless === true) ids.push(member.threadId);
+          }
+        }
+        return ids;
+      },
       locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
       loadedThread: (threadId) => this.#externalRuntime?.get(threadId),
       readColdExternalThread: (threadId) =>
@@ -1592,6 +1602,8 @@ export class AppServerHost {
       : undefined;
     this.#groups = new GroupRoomHost({
       store: this.#repository,
+      allocateDefaultCwd: (prompt) =>
+        allocateProjectlessWorkspace(this.#options.environment ?? process.env, prompt),
       getRole: (slug) => this.#roles.get(slug),
       getThread: (id) => this.#getGroupThread(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
@@ -1599,7 +1611,15 @@ export class AppServerHost {
         maintenanceOperation(() => this.#startGroupTurn(id, context, claimWake, imagePaths)),
       activeTurn: (id) =>
         this.#externalRuntime.get(id)?.activeTurnId ?? this.#liveActiveOfficialTurnId(id),
-      changed: (roomId) => this.clientEvents.groupsChanged(roomId),
+      changed: (roomId) => {
+        this.clientEvents.groupsChanged(roomId);
+        void this.#writer
+          .json({
+            method: GROUPS_CHANGED_EVENT,
+            params: roomId !== undefined ? { roomId } : {},
+          })
+          .catch((error) => this.#diagnose(error));
+      },
       diagnose: (error) => this.#diagnose(error),
     });
     this.#unsubscribeGroupTurns = groupProxy
@@ -2116,6 +2136,18 @@ export class AppServerHost {
     this.#options.sharedThreads?.start((message) => {
       if (message.method === SHARED_SECTIONS_CHANGED_METHOD) {
         this.clientEvents.sectionsChanged();
+        return;
+      }
+      if (message.method === GROUPS_CHANGED_EVENT) {
+        const roomId =
+          message.params &&
+          typeof message.params === "object" &&
+          "roomId" in message.params &&
+          typeof (message.params as { roomId?: unknown }).roomId === "string"
+            ? (message.params as { roomId: string }).roomId
+            : undefined;
+        this.clientEvents.groupsChanged(roomId);
+        void this.#writer.json(message).catch((error: unknown) => this.#diagnose(error));
         return;
       }
       if (!this.#shouldForwardSharedOfficialAnnouncement(message)) return;
@@ -3800,6 +3832,9 @@ export class AppServerHost {
         role,
         {
           title,
+          ...(input.projectlessWorkspace
+            ? { projectlessWorkspace: input.projectlessWorkspace }
+            : {}),
           reply: async (value) => {
             reply = value;
           },
@@ -7288,7 +7323,11 @@ export class AppServerHost {
     request: JsonRpcRequest,
     harnessId: ExternalHarnessId,
     role?: AgentRole,
-    group?: { title: string; reply: (value: JsonObject) => Promise<void> },
+    group?: {
+      title: string;
+      projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
+      reply: (value: JsonObject) => Promise<void>;
+    },
   ): Promise<void> {
     const write = group?.reply ?? ((value) => this.#writer.json(value));
     await this.#waitForPlugins();
@@ -7324,7 +7363,8 @@ export class AppServerHost {
     }
     const projectId = project.data;
     let cwd = params.cwd;
-    let projectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"];
+    let projectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"] =
+      group?.projectlessWorkspace;
     if (params.projectlessWorkspace !== undefined) {
       const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
       if (!choice.success || cwd !== undefined || params.ephemeral === true) {

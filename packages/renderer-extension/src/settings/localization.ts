@@ -95,6 +95,8 @@ export interface RendererSettingsMessages {
   readonly idleReleaseFailed: string;
   readonly reasoningSoftWrapTitle: string;
   readonly reasoningSoftWrapDescription: string;
+  readonly showGroupChatsInSidebarTitle: string;
+  readonly showGroupChatsInSidebarDescription: string;
   readonly pageUnavailable: string;
   readonly inDevelopment: string;
   readonly notAvailable: string;
@@ -430,6 +432,9 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseFailed: "Sync failed, try again",
   reasoningSoftWrapTitle: "Wrap thinking text",
   reasoningSoftWrapDescription: "Wrap long lines in thinking blocks. Shell output is unaffected.",
+  showGroupChatsInSidebarTitle: "Show Group Chats in sidebar",
+  showGroupChatsInSidebarDescription:
+    "Display the Group Chats section in the left sidebar (synced with Web).",
   pageUnavailable: "Page unavailable",
   inDevelopment: "In development",
   notAvailable: "Not available",
@@ -820,6 +825,8 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseFailed: "同步失败，请重试",
   reasoningSoftWrapTitle: "换行显示思考文本",
   reasoningSoftWrapDescription: "思考块中的长行自动换行，不影响 Shell 输出。",
+  showGroupChatsInSidebarTitle: "在侧边栏显示群聊",
+  showGroupChatsInSidebarDescription: "在左侧会话列表中显示「群聊」分组（与 Web 端同步）。",
   pageUnavailable: "页面不可用",
   inDevelopment: "开发中",
   notAvailable: "暂不可用",

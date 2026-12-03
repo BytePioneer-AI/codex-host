@@ -8,6 +8,7 @@ import {
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
@@ -23,6 +24,8 @@ import {
   type GroupsDeleteResult,
   type GroupsGetParams,
   type GroupsGetResult,
+  type GroupsInspectCwdParams,
+  type GroupsInspectCwdResult,
   type GroupsListParams,
   type GroupsListResult,
   type GroupsPostMessageParams,
@@ -39,6 +42,28 @@ import {
 
 const METHOD_PREFIX = "codexhost/groups/";
 
+export type GroupRpcTransport = <TResult>(
+  method: string,
+  args: Record<string, unknown>,
+) => Promise<TResult>;
+
+let customTransport: GroupRpcTransport | undefined;
+let attachmentsUploadEnabled = true;
+
+/** Override the Group Chat RPC transport (e.g. Codex Desktop Host IPC instead of Web HTTP). */
+export function setGroupRpcTransport(transport: GroupRpcTransport | undefined): void {
+  customTransport = transport;
+}
+
+/** Enable or disable HTTP attachment uploads (disabled in hosts without Web upload routes). */
+export function setGroupAttachmentsEnabled(enabled: boolean): void {
+  attachmentsUploadEnabled = enabled;
+}
+
+export function isGroupAttachmentsEnabled(): boolean {
+  return attachmentsUploadEnabled;
+}
+
 /** A failed Group Chat RPC, keeping the server's structured error code. */
 export class GroupRequestError extends Error {
   constructor(
@@ -51,6 +76,9 @@ export class GroupRequestError extends Error {
 }
 
 async function groupCall<TResult>(method: string, args: Record<string, unknown>): Promise<TResult> {
+  if (customTransport !== undefined) {
+    return customTransport<TResult>(method, args);
+  }
   const subpath = method.startsWith(METHOD_PREFIX) ? method.slice(METHOD_PREFIX.length) : method;
   const response = await fetch(`api/codexhost/groups/${subpath}`, {
     method: "POST",
@@ -217,5 +245,8 @@ export const groupsApi = {
   },
   readMessages(params: GroupsReadMessagesParams): Promise<GroupsReadMessagesResult> {
     return groupCall<GroupsReadMessagesResult>(GROUPS_READ_MESSAGES_METHOD, params);
+  },
+  inspectCwd(params: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
+    return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params);
   },
 };

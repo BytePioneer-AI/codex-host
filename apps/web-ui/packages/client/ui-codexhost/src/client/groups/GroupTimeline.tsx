@@ -28,10 +28,15 @@ import {
   MarkdownText,
   StateDot,
   Tooltip,
+  usePortalContainer,
   type MarkdownPathImages,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
-import { formatAttachmentBytes, groupAttachmentImageUrl } from "./api.ts";
+import {
+  formatAttachmentBytes,
+  groupAttachmentImageUrl,
+  isGroupAttachmentsEnabled,
+} from "./api.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { formatMessageClock } from "./derive.ts";
 import { groupMarkdownLabels } from "./locales.ts";
@@ -124,6 +129,7 @@ export function GroupTimeline({
   t,
 }: GroupTimelineProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const portalContainer = usePortalContainer();
   const [previewImage, setPreviewImage] = useState<{
     readonly url: string;
     readonly name: string;
@@ -166,7 +172,7 @@ export function GroupTimeline({
   const fileImages = useMemo(
     () => ({
       resolve: (path: string) => {
-        if (typeof document === "undefined") return undefined;
+        if (typeof document === "undefined" || !isGroupAttachmentsEnabled()) return undefined;
         if (room.remote !== undefined) {
           if (room.remote.filePreview !== true || remoteProxySessionId === undefined) {
             return undefined;
@@ -414,7 +420,9 @@ export function GroupTimeline({
                                   item.path,
                                 )
                               : undefined
-                            : groupAttachmentImageUrl(item.attachmentId);
+                            : isGroupAttachmentsEnabled()
+                              ? groupAttachmentImageUrl(item.attachmentId)
+                              : undefined;
                         if (url === undefined) {
                           return (
                             <div
@@ -637,7 +645,7 @@ export function GroupTimeline({
                 onClick={(event) => event.stopPropagation()}
               />
             </div>,
-            document.body,
+            portalContainer,
           )}
       </div>
     </MarkdownDelegateProvider>

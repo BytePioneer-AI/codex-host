@@ -1,0 +1,201 @@
+/**
+ * Build the single-source React Group Chats & Roles bundle for Codex Desktop Shadow DOM.
+ * Compiles `apps/web-ui/packages/client/ui-codexhost/src/client/desktop-surfaces/entry.tsx`
+ * into a self-contained IIFE (`dist/desktop-surfaces.js`) with Shadow-DOM-ready CSS inlined.
+ */
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import react from "@vitejs/plugin-react";
+import { build as viteBuild } from "vite";
+
+const CSS_PLACEHOLDER = "__CODEXHOST_DESKTOP_SURFACES_CSS_PLACEHOLDER__";
+const BUILTIN_AVATARS_PLACEHOLDER = "__CODEXHOST_DESKTOP_BUILTIN_ROLE_AVATARS__";
+const CODEX_ICON_PLACEHOLDER = "__CODEXHOST_DESKTOP_CODEX_ICON_DATA_URL__";
+const BOOT_SHIKI_LANGS = new Set(["typescript", "shellscript", "json"]);
+
+const VIRTUAL_STUBS = {
+  "\0desktop-stub-mermaid": `export default {
+    initialize() {},
+    detectType() { return "unknown"; },
+    async parse() { throw new Error("Mermaid is unavailable in Codex Desktop overlay"); },
+    async render() { throw new Error("Mermaid is unavailable in Codex Desktop overlay"); },
+  };`,
+  "\0desktop-stub-katex": `const escapeHtml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  export default {
+    renderToString(value) { return "<code>" + escapeHtml(value) + "</code>"; },
+  };`,
+  "\0desktop-stub-empty-css": "",
+  "\0desktop-stub-empty-lang": "export default [];",
+  "\0desktop-stub-node-module":
+    "export const createRequire = () => () => { throw new Error('Unavailable in browser'); };",
+};
+
+function desktopSurfacesStubsPlugin() {
+  return {
+    name: "codexhost-desktop-surfaces-stubs",
+    enforce: "pre",
+    resolveId(id) {
+      if (id === "mermaid") return "\0desktop-stub-mermaid";
+      if (id === "katex/dist/katex.min.css") return "\0desktop-stub-empty-css";
+      if (id === "katex") return "\0desktop-stub-katex";
+      if (id === "node:module") return "\0desktop-stub-node-module";
+      if (id.startsWith("@shikijs/langs/")) {
+        const lang = id.slice("@shikijs/langs/".length);
+        if (!BOOT_SHIKI_LANGS.has(lang)) return "\0desktop-stub-empty-lang";
+      }
+      return null;
+    },
+    load(id) {
+      if (Object.hasOwn(VIRTUAL_STUBS, id)) return VIRTUAL_STUBS[id];
+      return null;
+    },
+  };
+}
+
+function stripCssComments(css) {
+  return css.replace(/\/\*[\s\S]*?\*\//gu, "");
+}
+
+function transformCssForShadowDom(rawCss) {
+  const withoutComments = stripCssComments(rawCss).replace(/@charset\s+"[^"]+";/gu, "");
+  return withoutComments
+    .replace(
+      /html\[[^\]]+\](?::not\([^)]+\))?\s+body\[data-ds-dark-theme\]/gu,
+      ":host([data-ds-dark-theme])",
+    )
+    .replace(/html\[[^\]]+\](?::not\([^)]+\))?\s+body\b/gu, ":host")
+    .replace(/body\[data-ds-dark-theme\]/gu, ":host([data-ds-dark-theme])")
+    .replace(/:root\b/gu, ":host")
+    .replace(/(^|[{},;\n\r\t ])body(?=[\s{,:.[])/gu, "$1:host");
+}
+
+const SHADOW_BASE_RESET = `
+:host {
+  box-sizing: border-box;
+  font-family: var(--dsw-font-family);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+button, input, textarea, select {
+  font: inherit;
+  color: inherit;
+}
+`;
+
+export async function buildDesktopSurfaces(packageRoot) {
+  const repoRoot = path.resolve(packageRoot, "../..");
+  const webUiRoot = path.resolve(repoRoot, "apps/web-ui");
+  const entryPath = path.resolve(
+    webUiRoot,
+    "packages/client/ui-codexhost/src/client/desktop-surfaces/entry.tsx",
+  );
+  const themeStylesDir = path.resolve(webUiRoot, "packages/client/ui-theme/src/styles");
+  const tempOutDir = path.resolve(packageRoot, "dist/.desktop-surfaces-tmp");
+  const outFile = path.resolve(packageRoot, "dist/desktop-surfaces.js");
+
+  await rm(tempOutDir, { recursive: true, force: true });
+
+  await viteBuild({
+    configFile: false,
+    root: webUiRoot,
+    logLevel: "warn",
+    plugins: [desktopSurfacesStubsPlugin(), react()],
+    resolve: {
+      dedupe: ["react", "react-dom"],
+    },
+    define: {
+      "process.env.NODE_ENV": '"production"',
+      __DESKTOP_SURFACES_CSS__: JSON.stringify(CSS_PLACEHOLDER),
+      __DESKTOP_BUILTIN_ROLE_AVATARS__: BUILTIN_AVATARS_PLACEHOLDER,
+      __DESKTOP_CODEX_ICON_DATA_URL__: JSON.stringify(CODEX_ICON_PLACEHOLDER),
+    },
+    build: {
+      outDir: tempOutDir,
+      emptyOutDir: true,
+      target: "es2022",
+      minify: "esbuild",
+      sourcemap: false,
+      cssCodeSplit: false,
+      assetsInlineLimit: 100_000_000,
+      lib: {
+        entry: entryPath,
+        name: "CodexHostDesktopSurfaces",
+        formats: ["iife"],
+        fileName: () => "desktop-surfaces.js",
+      },
+      rollupOptions: {
+        output: {
+          assetFileNames: (asset) =>
+            asset.names?.[0]?.endsWith(".css") ? "style.css" : "[name][extname]",
+        },
+      },
+    },
+  });
+
+  const themeFiles = [
+    "base.css",
+    "design-platform.css",
+    "corner-shape.css",
+    "focus.css",
+    "scrollbar.css",
+    "shiki.css",
+  ];
+  const themeCssParts = await Promise.all(
+    themeFiles.map((file) => readFile(path.resolve(themeStylesDir, file), "utf8")),
+  );
+  let componentCss;
+  try {
+    componentCss = await readFile(path.resolve(tempOutDir, "style.css"), "utf8");
+  } catch {
+    // Fallback when Vite names CSS after the entry.
+    try {
+      componentCss = await readFile(path.resolve(tempOutDir, "desktop-surfaces.css"), "utf8");
+    } catch {
+      componentCss = "";
+    }
+  }
+
+  const combinedShadowCss = [
+    ...themeCssParts.map(transformCssForShadowDom),
+    SHADOW_BASE_RESET,
+    transformCssForShadowDom(componentCss),
+  ].join("\n");
+
+  const builtinAvatarsDir = path.resolve(webUiRoot, "apps/web/public/role-avatars/builtin");
+  const avatarFiles = (await readdir(builtinAvatarsDir)).filter((f) => f.endsWith(".webp")).sort();
+  const builtinAvatarsMap = {};
+  for (const file of avatarFiles) {
+    const id = file.slice(0, -".webp".length);
+    const bytes = await readFile(path.resolve(builtinAvatarsDir, file));
+    builtinAvatarsMap[id] = `data:image/webp;base64,${bytes.toString("base64")}`;
+  }
+  const codexPngBytes = await readFile(path.resolve(webUiRoot, "apps/web/public/codex.png"));
+  const codexIconDataUrl = `data:image/png;base64,${codexPngBytes.toString("base64")}`;
+
+  const builtJs = await readFile(path.resolve(tempOutDir, "desktop-surfaces.js"), "utf8");
+  const placeholderLiteral = JSON.stringify(CSS_PLACEHOLDER);
+  if (!builtJs.includes(placeholderLiteral)) {
+    throw new Error("Desktop surfaces build lost __DESKTOP_SURFACES_CSS__ placeholder");
+  }
+  const finalJs = builtJs
+    .replaceAll(placeholderLiteral, () => JSON.stringify(combinedShadowCss))
+    .replaceAll(BUILTIN_AVATARS_PLACEHOLDER, () => JSON.stringify(builtinAvatarsMap))
+    .replaceAll(JSON.stringify(CODEX_ICON_PLACEHOLDER), () => JSON.stringify(codexIconDataUrl));
+  if (
+    finalJs.includes(CSS_PLACEHOLDER) ||
+    finalJs.includes(BUILTIN_AVATARS_PLACEHOLDER) ||
+    finalJs.includes(CODEX_ICON_PLACEHOLDER)
+  ) {
+    throw new Error("Desktop surfaces build left unreplaced placeholder tokens");
+  }
+  await writeFile(outFile, finalJs, "utf8");
+  await rm(tempOutDir, { recursive: true, force: true });
+  return finalJs;
+}

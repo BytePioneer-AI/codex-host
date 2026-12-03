@@ -66,6 +66,7 @@ export interface DesktopExtensionBridge {
   ready(): boolean;
   sidebar: { rows(): readonly ObservableSidebarRow[]; observe(onChange: () => void): () => void };
   watchTree: WatchTree;
+  watchHostTree?: NonNullable<DesktopExtensionApiV1["threads"]["watchHostTree"]>;
   watchUnread?(
     threadIds: readonly string[],
     receive: (snapshot: DesktopThreadUnreadSnapshot) => void,
@@ -253,6 +254,14 @@ export function createDesktopExtensionApi(
         guard();
         return track(bridge.watchTree((snapshot) => delivery(callback, snapshot)));
       },
+      ...(bridge.watchHostTree
+        ? {
+            watchHostTree(host: string, cb: (value: ThreadTreeSnapshot | null) => void) {
+              guard();
+              return track(bridge.watchHostTree!(host, (tree) => delivery(cb, tree)));
+            },
+          }
+        : {}),
       ...(bridge.watchUnread
         ? {
             watchUnread(

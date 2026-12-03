@@ -149,6 +149,7 @@ import {
   observeRemoteSidebarClosures,
 } from "./remote-sidebar-history.js";
 import { openCodexSchedules, openCodexThread } from "./codex-schedule-navigation.js";
+import { createSshTreeWatches } from "./ssh-tree-watches.js";
 import { createDesktopTreeRelay, openLocalExtensionThread } from "./desktop-extension-api.js";
 import { installDesktopExtensionHost } from "./desktop-extension-host.js";
 import { createDesktopExtensionWidgetHost } from "./desktop-extension-widget-host.js";
@@ -4127,6 +4128,7 @@ export function installRendererBindingProbe(
       : null;
   });
 
+  const sshTreeWatches = createSshTreeWatches(modelClientForHost);
   const treeRelay = createDesktopTreeRelay(
     (callback) => modelClientForHost("local")?.watchThreadTree?.(callback) ?? (() => undefined),
   );
@@ -4135,6 +4137,7 @@ export function installRendererBindingProbe(
       !disposed && window.__codexhostRendererBindingProbeV1?.status().adapter.state === "ready",
     sidebar: sidebarDom,
     watchTree: treeRelay.subscribe,
+    watchHostTree: sshTreeWatches.subscribe,
     watchUnread: createDesktopThreadUnreadWatcher(window),
     describe: (id) => {
       const plugin = pluginForHost("local", id);
@@ -4320,6 +4323,7 @@ export function installRendererBindingProbe(
       disposed = true;
       widgets.dispose();
       unbindDesktopExtensions();
+      sshTreeWatches.dispose();
       pendingDefaultPreferences.clear();
       window.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, onPreferencesChanged);
       questions.dispose();

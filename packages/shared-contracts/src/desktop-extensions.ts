@@ -408,6 +408,8 @@ export interface DesktopExtensionApiV1 {
   sidebar: { observeRows(cb: (rows: readonly DesktopSidebarRow[]) => void): () => void };
   threads: {
     watchTree(cb: (tree: ThreadTreeSnapshot) => void): () => void;
+    /** Snapshot for a connected SSH Host; null invalidates the previous connection. */
+    watchHostTree?(hostId: string, cb: (tree: ThreadTreeSnapshot | null) => void): () => void;
     /** Read-only, client-scoped native unread markers, including Threads without a sidebar row.
      * Internal native subagent Threads are excluded. Older hosts may omit this method. */
     watchUnread?(

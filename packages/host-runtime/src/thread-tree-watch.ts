@@ -402,8 +402,9 @@ export class ThreadTreeWatch {
   }
 
   async #snapshot(initial: boolean, onDemand = false) {
+    const ownerTree = this.#owner;
     const [{ parents, delegations }, records, storedHandoffs] = await Promise.all([
-      this.options.tree.readWithDelegations(),
+      this.options.tree.readWithDelegations(ownerTree),
       this.options.repository.listSummaries(),
       this.options.repository.listThreadHandoffs?.() ?? Promise.resolve([]),
     ]);
@@ -413,7 +414,7 @@ export class ThreadTreeWatch {
       harnessId !== "codex" &&
       !external.has(id) &&
       !this.options.shared?.knowsTreeOwner(id) &&
-      !(this.#owner && Object.hasOwn(this.#owner.nodes, id));
+      !(ownerTree && Object.hasOwn(ownerTree.nodes, id));
     const handoffRecords: ThreadTreeHandoffEdgeInput[] = storedHandoffs.filter((entry) => {
       const target = String(entry.targetThreadId);
       const source = String(entry.handoff.sourceThreadId);
@@ -422,9 +423,9 @@ export class ThreadTreeWatch {
         !isDeletedExternalEndpoint(target, entry.handoff.targetHarnessId)
       );
     });
-    if (this.#owner?.handoffs) {
+    if (ownerTree?.handoffs) {
       const seen = new Set(handoffRecords.map((entry) => String(entry.targetThreadId)));
-      for (const [target, info] of Object.entries(this.#owner.handoffs)) {
+      for (const [target, info] of Object.entries(ownerTree.handoffs)) {
         if (seen.has(target)) continue;
         handoffRecords.push({
           targetThreadId: target,
@@ -476,8 +477,8 @@ export class ThreadTreeWatch {
         const record = external.get(id);
         const local = this.options.localStatus(id);
         const owner =
-          this.#owner && Object.hasOwn(this.#owner.nodes, id)
-            ? this.#owner.nodes[id as HostThreadId]
+          ownerTree && Object.hasOwn(ownerTree.nodes, id)
+            ? ownerTree.nodes[id as HostThreadId]
             : undefined;
         const shared =
           this.options.shared?.knowsTreeOwner(id) ||
@@ -485,11 +486,16 @@ export class ThreadTreeWatch {
         const observed = this.#official.get(id);
         const title = record?.title || owner?.title || observed?.title;
         const harnessId = record?.harnessId ?? owner?.harnessId ?? "codex";
+        const viewerStatus = local ?? (record ? "idle" : observed?.status);
         const status = shared
           ? (owner?.status ?? "unknown")
-          : waiting.has(id) || this.options.waiting(id)
+          : waiting.has(id) || this.options.waiting(id) || owner?.status === "waiting"
             ? "waiting"
-            : (local ?? (record ? "idle" : (observed?.status ?? "unknown")));
+            : owner?.status === "running"
+              ? "running"
+              : viewerStatus && viewerStatus !== "unknown"
+                ? viewerStatus
+                : (owner?.status ?? "unknown");
         const updatedAtMs =
           normalizeTimestampMs(record?.updatedAt) ?? owner?.updatedAtMs ?? observed?.updatedAtMs;
         return [
@@ -498,7 +504,10 @@ export class ThreadTreeWatch {
             harnessId,
             ...(title ? { title } : {}),
             status,
-            archived: record?.archived ?? (shared ? owner?.archived : observed?.archived) ?? false,
+            archived:
+              record?.archived ??
+              (shared ? owner?.archived : (observed?.archived ?? owner?.archived)) ??
+              false,
             ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
           },
         ];

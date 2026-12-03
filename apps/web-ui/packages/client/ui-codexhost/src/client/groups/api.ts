@@ -39,6 +39,28 @@ import {
 
 const METHOD_PREFIX = "codexhost/groups/";
 
+export type GroupRpcTransport = <TResult>(
+  method: string,
+  args: Record<string, unknown>,
+) => Promise<TResult>;
+
+let customTransport: GroupRpcTransport | undefined;
+let attachmentsUploadEnabled = true;
+
+/** Override the Group Chat RPC transport (e.g. Codex Desktop Host IPC instead of Web HTTP). */
+export function setGroupRpcTransport(transport: GroupRpcTransport | undefined): void {
+  customTransport = transport;
+}
+
+/** Enable or disable HTTP attachment uploads (disabled in hosts without Web upload routes). */
+export function setGroupAttachmentsEnabled(enabled: boolean): void {
+  attachmentsUploadEnabled = enabled;
+}
+
+export function isGroupAttachmentsEnabled(): boolean {
+  return attachmentsUploadEnabled;
+}
+
 /** A failed Group Chat RPC, keeping the server's structured error code. */
 export class GroupRequestError extends Error {
   constructor(
@@ -51,6 +73,9 @@ export class GroupRequestError extends Error {
 }
 
 async function groupCall<TResult>(method: string, args: Record<string, unknown>): Promise<TResult> {
+  if (customTransport !== undefined) {
+    return customTransport<TResult>(method, args);
+  }
   const subpath = method.startsWith(METHOD_PREFIX) ? method.slice(METHOD_PREFIX.length) : method;
   const response = await fetch(`api/codexhost/groups/${subpath}`, {
     method: "POST",

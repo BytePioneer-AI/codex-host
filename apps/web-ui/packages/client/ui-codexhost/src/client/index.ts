@@ -511,7 +511,26 @@ export function apply(ctx: ClientContext): void {
       markMemberSessionsRead: (threadIds) => {
         scope.uiSession.markCompletionsRead(threadIds as readonly SessionId[]);
       },
+      onShowInSidebarChange: (visible) => {
+        void scope.remote
+          .$call("codexhost/preferences/patch", {
+            operation: { kind: "groupChatsSidebar", visible },
+          })
+          .catch(() => undefined);
+      },
     });
+    const syncShowGroupsFromHost = (): void => {
+      void scope.remote
+        .$call("codexhost/preferences/get", {})
+        .then((raw) => {
+          const prefs = raw as { showGroupChatsInSidebar?: unknown } | null | undefined;
+          if (typeof prefs?.showGroupChatsInSidebar === "boolean") {
+            groupStore.setShowInSidebar(prefs.showGroupChatsInSidebar, { fromSync: true });
+          }
+        })
+        .catch(() => undefined);
+    };
+    syncShowGroupsFromHost();
     void groupStore.loadRooms().catch(() => {
       /* surfaced on the Group Chat page when opened */
     });
@@ -541,7 +560,15 @@ export function apply(ctx: ClientContext): void {
     );
     scope.effect(
       () =>
+        scope.remote.$on("codexhost/preferences-changed", () => {
+          syncShowGroupsFromHost();
+        }),
+      "ui-codexhost: sync group sidebar visibility preference",
+    );
+    scope.effect(
+      () =>
         scope.on("connection/reset", () => {
+          syncShowGroupsFromHost();
           void groupStore.refreshRooms().catch(() => undefined);
         }),
       "ui-codexhost: refresh groups on reconnect",

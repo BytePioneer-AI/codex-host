@@ -31,7 +31,7 @@ import {
   MenuItemButton,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { formatAttachmentBytes, uploadGroupAttachment } from "./api.ts";
+import { formatAttachmentBytes, isGroupAttachmentsEnabled, uploadGroupAttachment } from "./api.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import css from "./GroupChatPage.module.css";
@@ -423,7 +423,7 @@ export function GroupComposer({
     });
   };
 
-  const attachmentsSupported = room.remote === undefined;
+  const attachmentsSupported = room.remote === undefined && isGroupAttachmentsEnabled();
 
   const enqueueFiles = (fileList: readonly File[]): void => {
     if (!attachmentsSupported || fileList.length === 0 || sending) return;

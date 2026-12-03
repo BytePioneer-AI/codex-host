@@ -28,6 +28,7 @@ import {
   MarkdownText,
   StateDot,
   Tooltip,
+  usePortalContainer,
   type MarkdownPathImages,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
@@ -124,6 +125,7 @@ export function GroupTimeline({
   t,
 }: GroupTimelineProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const portalContainer = usePortalContainer();
   const [previewImage, setPreviewImage] = useState<{
     readonly url: string;
     readonly name: string;
@@ -590,7 +592,7 @@ export function GroupTimeline({
                 onClick={(event) => event.stopPropagation()}
               />
             </div>,
-            document.body,
+            portalContainer,
           )}
       </div>
     </MarkdownDelegateProvider>

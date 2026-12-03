@@ -25,7 +25,10 @@
 
 .root {
   position: fixed;
-  inset: 0;
+  top: var(--dsh-portal-inset-top, 0px);
+  right: 0;
+  bottom: 0;
+  left: var(--dsh-portal-inset-left, 0px);
   z-index: 60;
   display: flex;
   justify-content: flex-end;
@@ -54,8 +57,8 @@
   flex-direction: column;
   width: min(856px, calc(100vw - 28px));
   max-width: 100%;
-  height: calc(100dvh - 28px);
-  max-height: 920px;
+  height: 100%;
+  max-height: min(920px, 100%);
   box-sizing: border-box;
   border-radius: 22px;
   border: 1px solid rgb(255 255 255 / 72%);

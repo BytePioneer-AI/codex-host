@@ -15,6 +15,7 @@ export {
   publishRoleAvatars,
   roleAvatarUrl,
   roleAvatarsVersion,
+  setRoleAvatarUrlResolver,
   subscribeRoleAvatars,
 } from "./role-avatars.ts";
 export type { RoleAvatarIdentity } from "./role-avatars.ts";
@@ -213,3 +214,5 @@ export {
 export { GuideArtworkBrowser, GuideArtworkFiles } from "./guide-artwork.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
 export type { ImageLightboxLabels } from "./ImageLightbox.tsx";
+export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
+export { setHarnessIconSourceResolver } from "./harness-icon-sources.ts";

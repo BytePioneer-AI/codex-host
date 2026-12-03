@@ -78,7 +78,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
-import { HARNESS_DISPLAY_CHANGED_METHOD } from "@codexhost/shared-contracts";
+import { GROUPS_CHANGED_EVENT, HARNESS_DISPLAY_CHANGED_METHOD } from "@codexhost/shared-contracts";
 import {
   attachDelegationSkillInput,
   extractThreadReferencesFromInput,
@@ -1577,7 +1577,15 @@ export class AppServerHost {
         maintenanceOperation(() => this.#startGroupTurn(id, context, claimWake, imagePaths)),
       activeTurn: (id) =>
         this.#externalRuntime.get(id)?.activeTurnId ?? this.#liveActiveOfficialTurnId(id),
-      changed: (roomId) => this.clientEvents.groupsChanged(roomId),
+      changed: (roomId) => {
+        this.clientEvents.groupsChanged(roomId);
+        void this.#writer
+          .json({
+            method: GROUPS_CHANGED_EVENT,
+            params: roomId !== undefined ? { roomId } : {},
+          })
+          .catch((error) => this.#diagnose(error));
+      },
       diagnose: (error) => this.#diagnose(error),
     });
     this.#unsubscribeGroupTurns = groupProxy
@@ -2094,6 +2102,18 @@ export class AppServerHost {
     this.#options.sharedThreads?.start((message) => {
       if (message.method === SHARED_SECTIONS_CHANGED_METHOD) {
         this.clientEvents.sectionsChanged();
+        return;
+      }
+      if (message.method === GROUPS_CHANGED_EVENT) {
+        const roomId =
+          message.params &&
+          typeof message.params === "object" &&
+          "roomId" in message.params &&
+          typeof (message.params as { roomId?: unknown }).roomId === "string"
+            ? (message.params as { roomId: string }).roomId
+            : undefined;
+        this.clientEvents.groupsChanged(roomId);
+        void this.#writer.json(message).catch((error: unknown) => this.#diagnose(error));
         return;
       }
       if (!this.#shouldForwardSharedOfficialAnnouncement(message)) return;

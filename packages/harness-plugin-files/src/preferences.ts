@@ -112,6 +112,10 @@ export class HarnessPreferencesStore {
               values.delegation = { byHarness: { ...byHarness, [harnessId]: configuration } };
               if (configuration.model) importModel(harnessId);
             }
+          } else if (operation.kind === "groupChatsSidebar") {
+            if (!request.initializeOnly || values.showGroupChatsInSidebar === undefined) {
+              values.showGroupChatsInSidebar = operation.visible;
+            }
           } else {
             const defaults = values.newThread ?? { byHarness: {} };
             if (

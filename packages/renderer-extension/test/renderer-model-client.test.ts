@@ -568,6 +568,7 @@ describe("Renderer fixed Model request client", () => {
       "selectThreadModel",
       "selectThreadPermissionMode",
       "selectThreadThinking",
+      "sendDesktopSurfaceRequest",
       "setHarnessDisplaySettings",
       "setHarnessLaunchSettings",
       "setHostExtensionSettings",
@@ -575,8 +576,10 @@ describe("Renderer fixed Model request client", () => {
       "setupMacOsSigning",
       "setupSsh",
       "snapshotHostExtensions",
+      "startRoleThread",
       "startUpdate",
       "subscribeCodexAccounts",
+      "subscribeGroupsChanged",
       "subscribeHarnessDisplaySettings",
       "subscribeHarnessPreferences",
       "subscribeHostExtensionsChanged",
@@ -1161,5 +1164,45 @@ describe("Renderer fixed Model request client", () => {
       [HOST_EXTENSIONS_RPC.settingsSet, write],
       [HOST_EXTENSIONS_RPC.backendInvoke, invoke],
     ]);
+  });
+
+  it("enforces the Desktop surface method allowlist, starts Role threads, and forwards groups changed events", async () => {
+    const sendRequest = vi
+      .fn()
+      .mockResolvedValueOnce({ rooms: [] })
+      .mockResolvedValueOnce({ thread: { id: "thread-role-1" } });
+    let capturedHandler: ((notification: unknown) => void) | undefined;
+    const addNotificationCallback = vi.fn(
+      (_method: string, handler: (notification: unknown) => void) => {
+        capturedHandler = handler;
+        return () => {
+          capturedHandler = undefined;
+        };
+      },
+    );
+    const client = createRendererModelClient([{ sendRequest, addNotificationCallback }]);
+    if (!client) throw new Error("Synthetic Desktop surface client was not created");
+
+    await expect(client.sendDesktopSurfaceRequest?.("codexhost/groups/list", {})).resolves.toEqual({
+      rooms: [],
+    });
+    await expect(client.sendDesktopSurfaceRequest?.("arbitrary/evil/method", {})).rejects.toThrow(
+      /Unsupported Desktop surface method/u,
+    );
+    await expect(
+      client.startRoleThread?.({ roleSlug: "reviewer", cwd: "/repo/a" }),
+    ).resolves.toEqual({ threadId: "thread-role-1" });
+    await expect(client.startRoleThread?.({ roleSlug: "INVALID SLUG" })).rejects.toThrow();
+    expect(sendRequest.mock.calls).toEqual([
+      ["codexhost/groups/list", {}],
+      ["thread/start", { roleSlug: "reviewer", cwd: "/repo/a" }],
+    ]);
+
+    const received: { roomId?: string }[] = [];
+    const unsubscribe = client.subscribeGroupsChanged?.((event) => received.push(event));
+    capturedHandler?.({ method: "codexhost/groups/changed", params: { roomId: "room-7" } });
+    capturedHandler?.({ method: "codexhost/groups/changed", params: {} });
+    expect(received).toEqual([{ roomId: "room-7" }, {}]);
+    unsubscribe?.();
   });
 });

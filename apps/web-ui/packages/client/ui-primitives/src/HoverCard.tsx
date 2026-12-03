@@ -6,6 +6,7 @@ import { writeClipboard } from "./clipboard.ts";
 import { usePointerGrace } from "./pointer-grace.ts";
 import { overlayTopMargin } from "./overlay-top-margin.ts";
 import { TooltipSuppression } from "./Tooltip.tsx";
+import { usePortalContainer } from "./PortalContainer.tsx";
 import css from "./HoverCard.module.css";
 
 /** Preview opacity transition and retained lifetime during dismissal. */
@@ -269,6 +270,7 @@ export function HoverCard({
     cancelClose();
     close();
   };
+  const portalContainer = usePortalContainer();
   const card = open && pos !== null && !suppressed && (
     <div
       ref={cardRef}
@@ -377,7 +379,7 @@ export function HoverCard({
           {copied ? copiedLabel : ""}
         </span>
       )}
-      {card !== false && createPortal(card, document.body)}
+      {card !== false && createPortal(card, portalContainer)}
     </span>
   );
 }

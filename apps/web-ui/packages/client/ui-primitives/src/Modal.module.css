@@ -6,7 +6,10 @@
 .root {
   pointer-events: auto;
   position: fixed;
-  inset: 0;
+  top: var(--dsh-portal-inset-top, 0px);
+  right: 0;
+  bottom: 0;
+  left: var(--dsh-portal-inset-left, 0px);
   z-index: 1000;
   display: flex;
   align-items: center;

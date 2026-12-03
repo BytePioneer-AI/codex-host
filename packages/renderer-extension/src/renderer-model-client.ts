@@ -1,5 +1,23 @@
 import {
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CHANGED_EVENT,
+  GROUPS_CREATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_METHOD,
   HOST_EXTENSIONS_RPC,
+  ROLES_CATALOG_METHOD,
+  ROLES_DELETE_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_LIKE_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_SAVE_METHOD,
+  roleSlugSchema,
   hostExtensionsRpcSchemas,
   type HostExtensionsRpcParams,
   type HostExtensionsRpcResult,
@@ -95,6 +113,7 @@ import {
   harnessWebUiOpenResultSchema,
   harnessModelSelectionStateSchema,
   hostThreadIdSchema,
+  type HostThreadId,
   threadInspectionParamsSchema,
   threadInspectionSchema,
   threadCommandExecuteParamsSchema,
@@ -384,6 +403,17 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
+  /** Send a strictly allowlisted Group Chat, Role, thread/list, or model/list JSON-RPC request. */
+  sendDesktopSurfaceRequest?<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
+  /** Start a new Thread bound to a saved Role (official Codex or external Harness). */
+  startRoleThread?(input: {
+    readonly roleSlug: string;
+    readonly cwd?: string | undefined;
+  }): Promise<{ readonly threadId: HostThreadId }>;
+  subscribeGroupsChanged?(listener: (params: { roomId?: string }) => void): () => void;
 }
 
 export function createThreadUsageSubscriptionRelay(): {
@@ -1083,8 +1113,63 @@ export function createRendererModelClient(
         if (state.success) listener(state.data);
       });
     },
+    async sendDesktopSurfaceRequest<T = unknown>(
+      method: string,
+      params: Record<string, unknown> = {},
+    ): Promise<T> {
+      if (!ALLOWED_DESKTOP_SURFACE_METHODS.has(method)) {
+        throw new Error(`Unsupported Desktop surface method: ${method}`);
+      }
+      return (await manager.sendRequest(method, params)) as T;
+    },
+    async startRoleThread(input: {
+      readonly roleSlug: string;
+      readonly cwd?: string | undefined;
+    }): Promise<{ readonly threadId: HostThreadId }> {
+      const roleSlug = roleSlugSchema.parse(input.roleSlug);
+      const cwd =
+        typeof input.cwd === "string" && input.cwd.trim().length > 0 ? input.cwd.trim() : undefined;
+      const result = await manager.sendRequest("thread/start", {
+        roleSlug,
+        ...(cwd !== undefined ? { cwd } : {}),
+      });
+      const thread = isRecord(result) && isRecord(result.thread) ? result.thread : null;
+      const threadId = hostThreadIdSchema.parse(thread?.id);
+      return { threadId };
+    },
+    subscribeGroupsChanged(listener: (params: { roomId?: string }) => void): () => void {
+      const notifications = notificationTarget(source);
+      if (!notifications?.addNotificationCallback) return () => {};
+      return notifications.addNotificationCallback(GROUPS_CHANGED_EVENT, (notification) => {
+        if (!isRecord(notification) || notification.method !== GROUPS_CHANGED_EVENT) return;
+        const params = isRecord(notification.params) ? notification.params : {};
+        const roomId = typeof params.roomId === "string" ? params.roomId : undefined;
+        listener(roomId !== undefined ? { roomId } : {});
+      });
+    },
   });
 }
+
+const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
+  GROUPS_LIST_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_UPDATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_SAVE_METHOD,
+  ROLES_DELETE_METHOD,
+  ROLES_CATALOG_METHOD,
+  ROLES_LIKE_METHOD,
+  "thread/list",
+  "model/list",
+]);
 
 function isInvalidParams(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === -32602;

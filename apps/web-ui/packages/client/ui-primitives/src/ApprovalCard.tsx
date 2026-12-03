@@ -205,13 +205,21 @@ export function ApprovalCard({
   useEffect(() => {
     const el = rootRef.current;
     if (el === null || el.contains(document.activeElement)) return;
+    if (el.closest("[inert], [hidden]") !== null) return;
     // Yield to open modals or settings surfaces so they keep keyboard ownership.
     if (isBehindModal(el) || document.querySelector(modalSelector) !== null) return;
-    // Only claim focus from a neutral state (body/documentElement); never steal it
-    // from editable controls, terminals, dialogs, menus, or other sessions.
+    // Only claim focus from a neutral state (body/documentElement), or when focus
+    // still sits in the chain overlay fallback of the same composer seat: the card
+    // mounts in the same commit that hides that fallback, and browsers typically
+    // recycle focus to `body` after this effect runs, so claim it before that.
     const active = document.activeElement;
-    const isNeutral = active === null || active === document.body || active === document.documentElement;
-    if (!isNeutral) return;
+    const isNeutral =
+      active === null || active === document.body || active === document.documentElement;
+    const seatFallback = el
+      .closest("[data-composer-seat]")
+      ?.querySelector("[data-chain-overlay-fallback]");
+    const ownsFallbackFocus = active !== null && seatFallback?.contains(active) === true;
+    if (!isNeutral && !ownsFallbackFocus) return;
     focusWithoutRing(el, { preventScroll: true });
   }, []);
 

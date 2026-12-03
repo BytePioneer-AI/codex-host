@@ -116,25 +116,25 @@ describe("user bubble collapse on mount", () => {
   }
 
   it.each([
-    { name: "a long bubble above the scrollport", contentHeight: 1400, top: -2000, above: true },
-    { name: "a long bubble inside the scrollport", contentHeight: 1400, top: 100, above: false },
+    { name: "a long bubble above the scrollport", contentHeight: 1400, top: -2000 },
+    { name: "a long bubble inside the scrollport", contentHeight: 1400, top: 100 },
     {
       name: "a borderline bubble above the scrollport",
       contentHeight: USER_BUBBLE_COLLAPSED_MAX_HEIGHT + 30,
       top: -2000,
-      above: true,
     },
-  ])("keeps the reader's view still when $name settles", ({ contentHeight, top, above }) => {
-    layout.contentHeight = contentHeight;
-    layout.bubbleTop = top;
+  ])(
+    "stays capped at mount and defers scroll anchoring when $name settles",
+    ({ contentHeight, top }) => {
+      layout.contentHeight = contentHeight;
+      layout.bubbleTop = top;
 
-    const atMount = mount();
+      const atMount = mount();
 
-    // The transcript virtualizer compensates for rows in the commit that mounts them.
-    // A bubble that settles shorter than that pushes the reader toward the bottom.
-    const settled = bubbleHeight(scroller.querySelector("[data-bubble]")!, layout);
-    expect(atMount.height).toBeLessThanOrEqual(settled);
-    // Growth while the bubble is above the scrollport moves everything in view.
-    expect(scroller.scrollTop - atMount.scrollTop).toBe(above ? settled - atMount.height : 0);
-  });
+      const settled = bubbleHeight(scroller.querySelector("[data-bubble]")!, layout);
+      expect(atMount.height).toBeLessThanOrEqual(settled);
+      // Native overflow-anchor and ChatViewport own scroll anchoring; mount measurement never writes scrollTop.
+      expect(scroller.scrollTop).toBe(3000);
+    },
+  );
 });

@@ -110,7 +110,7 @@ describe("Updates service reconnection", () => {
         terminalPhase === "succeeded" ? messages.updateSucceeded : "Installation did not complete",
       );
       if (terminalPhase === "succeeded") {
-        const version = view.content.querySelector(".settings-update-metadata__item strong");
+        const version = view.content.querySelector(".settings-update-metadata strong");
         expect(version?.textContent).toBe("v1.2.3");
         expect(view.content.querySelector(".settings-update-metadata__value--newer")).toBeNull();
       }

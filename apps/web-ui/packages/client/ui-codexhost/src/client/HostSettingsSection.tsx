@@ -41,6 +41,82 @@ export interface HostSettingsSectionFace {
   shadowCss?: string;
 }
 
+const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
+  --settings-bg: transparent;
+  --settings-sidebar: var(--dsw-alias-bg-module-platform, light-dark(#f7f7f8, #191919));
+  --settings-panel: var(--dsw-alias-bg-layer-2, light-dark(#ffffff, #232323));
+  --settings-surface: var(--dsw-alias-bg-module-platform, light-dark(#f6f6f6, #292929));
+  --settings-surface-hover: var(--dsw-alias-interactive-bg-hover, light-dark(#eeeeee, #303030));
+  --settings-inset: var(--dsw-alias-bg-module-platform, light-dark(#f3f3f3, #161616));
+  --settings-text: var(--dsw-alias-label-primary, light-dark(#0d0d0d, #ececec));
+  --settings-muted: var(--dsw-alias-label-secondary, light-dark(#676767, #a3a3a3));
+  --settings-subtle: var(--dsw-alias-label-tertiary, light-dark(#8a8a8a, #777777));
+  --settings-border: var(--dsw-alias-border-l2, light-dark(rgb(13 13 13 / 9%), rgb(255 255 255 / 9%)));
+  --settings-divider: var(--dsw-alias-border-l1, light-dark(rgb(13 13 13 / 7%), rgb(255 255 255 / 7%)));
+  --settings-hover: var(--dsw-alias-interactive-bg-hover, light-dark(rgb(13 13 13 / 5%), rgb(255 255 255 / 7%)));
+  --settings-active: var(--dsw-alias-interactive-bg-active, light-dark(rgb(13 13 13 / 7%), rgb(255 255 255 / 9%)));
+  --settings-focus: var(--dsw-alias-link, light-dark(#0b75d1, #66aaf9));
+  --settings-primary: var(--dsw-alias-button-primary-fill, light-dark(#171717, #f4f4f4));
+  --settings-primary-hover: var(--dsw-alias-button-primary-hover, light-dark(#2f2f2f, #ffffff));
+  --settings-primary-text: var(--dsw-alias-label-primary-foreground, light-dark(#ffffff, #171717));
+  --settings-skeleton: var(--dsw-alias-bg-skeleton, light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 8%)));
+  font-family: inherit;
+}
+
+.settings-section-label {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+  letter-spacing: -0.02em;
+  padding: 0;
+}
+
+.settings-page-description {
+  margin: 4px 0 20px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--settings-muted);
+}
+
+.settings-connection-page-header,
+.settings-account-header,
+.settings-update-header,
+.settings-about-header,
+.settings-resources-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin-bottom: 20px;
+}
+
+.settings-connection-page-header .settings-page-description,
+.settings-account-header .settings-page-description,
+.settings-update-header .settings-page-description,
+.settings-about-header .settings-page-description,
+.settings-resources-header .settings-page-description {
+  margin-bottom: 0;
+}
+
+.settings-command-button,
+.settings-update-link {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+`;
+
+let sharedBridgeSheet: CSSStyleSheet | undefined;
+function getBridgeSheet(): CSSStyleSheet {
+  if (!sharedBridgeSheet) {
+    sharedBridgeSheet = new CSSStyleSheet();
+    sharedBridgeSheet.replaceSync(WEB_SETTINGS_THEME_BRIDGE_CSS);
+  }
+  return sharedBridgeSheet;
+}
+
 let loading: Promise<WebSettingsPages> | undefined;
 
 function registeredPages(): WebSettingsPages | undefined {
@@ -103,12 +179,16 @@ export function HostSettingsSection({
             locale: activeLocale,
             colorScheme: activeScheme,
           });
-          if (shadowCss && host.current.shadowRoot) {
-            const extraSheet = new CSSStyleSheet();
-            extraSheet.replaceSync(shadowCss);
+          if (host.current.shadowRoot) {
+            const extraSheets: CSSStyleSheet[] = [getBridgeSheet()];
+            if (shadowCss) {
+              const extraSheet = new CSSStyleSheet();
+              extraSheet.replaceSync(shadowCss);
+              extraSheets.push(extraSheet);
+            }
             host.current.shadowRoot.adoptedStyleSheets = [
               ...host.current.shadowRoot.adoptedStyleSheets,
-              extraSheet,
+              ...extraSheets,
             ];
           }
           setWaitingForPages(false);

@@ -58,9 +58,23 @@ function resourcesPage(
 ): RendererSettingsPageDefinition {
   return {
     id: "resources",
-    label: messages.idleReleaseSection,
-    icon: "settings",
+    label: messages.resourcesTitle,
+    icon: "sliders",
     mount(context) {
+      const document = context.content.ownerDocument;
+      const header = document.createElement("header");
+      header.className = "settings-resources-header";
+      const headerCopy = document.createElement("div");
+      const heading = document.createElement("h1");
+      heading.className = "settings-section-label";
+      heading.textContent = messages.resourcesTitle;
+      const description = document.createElement("p");
+      description.className = "settings-page-description";
+      description.textContent = messages.resourcesDescription;
+      headerCopy.append(heading, description);
+      header.append(headerCopy);
+      context.content.append(header);
+
       const idleRelease = installIdleReleasePreferenceSync(window);
       const disposeControls = mountIdleReleaseControls(context, messages, () => client);
       const preferences = installRendererHarnessPreferenceSync(window);

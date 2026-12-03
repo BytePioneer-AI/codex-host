@@ -14,6 +14,7 @@ import {
 import { assert, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/settings/icons.js", () => ({
+  createRendererSettingsBrandGlyph: () => ({ classList: { add() {} } }),
   createRendererSettingsIcon: () => ({ classList: { add() {} } }),
   isRendererSettingsIconName: () => true,
 }));
@@ -3634,16 +3635,14 @@ describe("Renderer Updates page", () => {
       "我们认为 Codex Desktop 提供了目前最好的桌面开发交互体验",
     );
     expect(visibleText(content)).toContain("Claude Code 和 Pi Agent");
-    expect(visibleText(content)).toContain("codexhost 是一个开源项目");
+    expect(visibleText(content)).toContain("GitHub 开源仓库");
     expect(visibleText(content)).toContain("请给我们一个 Star");
     const repository = descendants(content).find(
       ({ tagName, href }) =>
         tagName === "a" && href === "https://github.com/BytePioneer-AI/codex-host",
     );
     expect(repository).toMatchObject({ target: "_blank", rel: "noopener noreferrer" });
-    expect(visibleNotesText(repository as FakeElement)).toContain(
-      "https://github.com/BytePioneer-AI/codex-host",
-    );
+    expect(visibleNotesText(repository as FakeElement)).toContain("BytePioneer-AI/codex-host");
 
     cleanup?.();
     scope.dispose();
@@ -3764,7 +3763,7 @@ describe("Renderer Updates page", () => {
       runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
     });
 
-    expect(visibleText(content)).toContain("codexhost 控制台独立于 Codex Desktop 运行");
+    expect(visibleText(content)).toContain("独立运行的本机诊断与更新控制台");
     const button = descendants(content).find(
       (element) => element.tagName === "button" && element.textContent === "打开控制台",
     );
@@ -3826,19 +3825,20 @@ describe("Renderer Updates page", () => {
         tagName: "h2",
       });
     });
+    const pageEl = elementWithClass(content, "settings-update-page");
+    const heroCard = elementWithClass(content, "settings-update-card");
     const panel = elementWithClass(content, "settings-update-panel");
     const controls = elementWithClass(content, "settings-update-controls");
+    const notesSection = elementWithClass(content, "settings-update-notes-section");
     const notes = elementWithClass(content, "settings-update-notes");
     const updateButton = descendants(panel).find(({ tagName }) => tagName === "button");
     if (!updateButton) throw new Error("Update command is not rendered");
-    // Status and the update action come first; the manual fallback stays visible
-    // right below it, and release notes render last.
-    expect(content.children.indexOf(panel)).toBeLessThan(content.children.indexOf(controls));
+    // Version status card comes first; manual fallback and the GitHub Star banner
+    // stay below it, and release notes render last.
+    expect(pageEl.children.indexOf(heroCard)).toBeLessThan(pageEl.children.indexOf(controls));
     const starBanner = elementWithClass(content, "settings-update-star");
-    expect(content.children.indexOf(controls)).toBeLessThan(content.children.indexOf(starBanner));
-    expect(content.children.indexOf(starBanner)).toBeLessThan(
-      content.children.indexOf(elementWithClass(content, "settings-update-notes-section")),
-    );
+    expect(pageEl.children.indexOf(controls)).toBeLessThan(pageEl.children.indexOf(starBanner));
+    expect(pageEl.children.indexOf(starBanner)).toBeLessThan(pageEl.children.indexOf(notesSection));
     expect(visibleText(starBanner)).toContain("如果 CodexHost 帮到了你，请在 GitHub 点个 Star");
     const starLink = descendants(starBanner).find(({ tagName }) => tagName === "a");
     expect(starLink).toMatchObject({

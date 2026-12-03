@@ -204,6 +204,18 @@ export { extractMarkdownPlainText } from "./markdown/plain-text.ts";
 export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown/plain-text.ts";
 export * from "./icons/index.tsx";
 export {
+  IconSettingsAboutOutline,
+  IconSettingsAccountsOutline,
+  IconSettingsAgentsOutline,
+  IconSettingsAppearanceOutline,
+  IconSettingsDelegationOutline,
+  IconSettingsExtensionsOutline,
+  IconSettingsRemoteOutline,
+  IconSettingsResourcesOutline,
+  IconSettingsUpdatesOutline,
+  IconSettingsUsageOutline,
+} from "./icons/settings-nav.tsx";
+export {
   PluginArtworkTerminal,
   PluginArtworkLoop,
   PluginArtworkSubagent,

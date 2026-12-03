@@ -661,49 +661,248 @@
   overflow-wrap: anywhere;
 }
 
-.sshInstallCard {
+@keyframes sshSetupSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sshSetupView {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 11px 12px;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 9px;
+  gap: 14px;
+  min-width: 0;
+}
+
+.sshSetupTarget {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 11px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
   background: var(--dsw-alias-bg-layer-1);
+}
+
+.sshSetupTargetName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--dsw-alias-label-primary);
+}
+
+.sshSetupHero {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: 11px;
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--dsw-alias-state-warning-primary, #d97706) 28%,
+      var(--dsw-alias-border-l2)
+    );
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warning-primary, #d97706) 7%,
+    var(--dsw-alias-bg-layer-1)
+  );
   min-width: 0;
 }
 
-.sshInstallHeader {
+.sshSetupHero[data-tone="active"] {
+  border-color: var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.sshSetupHero[data-tone="error"] {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 32%,
+    var(--dsw-alias-border-l2)
+  );
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 7%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
+.sshSetupHeroBadge {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d97706) 15%, transparent);
+  color: var(--dsw-alias-state-warning-primary, #d97706);
+}
+
+.sshSetupHeroBadge[data-tone="active"] {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+.sshSetupHeroBadge[data-tone="error"] {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 15%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.sshSetupHeroSpinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  border: 2px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-top-color: currentColor;
+  animation: sshSetupSpin 0.8s linear infinite;
+}
+
+.sshSetupHeroText {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
 }
 
-.sshInstallTitle {
-  font-size: 12.5px;
-  line-height: 18px;
+.sshSetupHeroTitle {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 19px;
   font-weight: 600;
   color: var(--dsw-alias-label-primary);
 }
 
-.sshInstallActions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.sshInstallSuccessRow {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
+.sshSetupHeroDesc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 18px;
   color: var(--dsw-alias-label-secondary);
 }
 
-.sshInstallSuccessText {
-  font-size: 12px;
-  line-height: 17px;
+.sshSetupSteps {
+  list-style: none;
+  margin: 0;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 11px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.sshSetupStep {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sshSetupStepBadge {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--dsw-alias-border-l3);
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+}
+
+.sshSetupStepBadge[data-state="active"] {
+  border-color: transparent;
   color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
+}
+
+.sshSetupStepBadge[data-state="done"] {
+  border-color: transparent;
+  color: #16a34a;
+  background: color-mix(in srgb, #16a34a 15%, transparent);
+}
+
+.sshSetupStepBadge[data-state="error"] {
+  border-color: transparent;
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 15%, transparent);
+}
+
+.sshSetupStepCheck {
+  width: 12px;
+  height: 12px;
+}
+
+.sshSetupStepSpinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 1.75px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
+  animation: sshSetupSpin 0.8s linear infinite;
+}
+
+.sshSetupStepBody {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sshSetupStepTitle {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.sshSetupStep[data-state="pending"] .sshSetupStepTitle {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.sshSetupStepCode {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
   overflow-wrap: anywhere;
+}
+
+.sshSetupStepMeta {
+  font-size: 12px;
+  line-height: 16px;
+  color: #16a34a;
+}
+
+.sshSetupError {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12.5px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sshSetupHeroSpinner,
+  .sshSetupStepSpinner {
+    animation: none;
+  }
 }
 
 .sshEndpointPill {

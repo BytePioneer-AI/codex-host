@@ -527,6 +527,31 @@ export const en = {
   "remotePeers.ssh.installSuccessNoVersion":
     "Remote codexhost is ready. You can now test or add this host.",
   "remotePeers.ssh.installFailed": "Remote installation failed: {message}",
+  "remotePeers.ssh.setup.back": "Back",
+  "remotePeers.ssh.setup.workingTitle": "Preparing remote host…",
+  "remotePeers.ssh.setup.workingDesc":
+    "Installation and connection will complete automatically. Keep this dialog open.",
+  "remotePeers.ssh.setup.descAdd":
+    "SSH connected, but @codexhost/cli is needed on this host. Installing will continue connecting automatically.",
+  "remotePeers.ssh.setup.descOutdatedAdd":
+    "SSH connected, but the remote @codexhost/cli is outdated. Updating will continue connecting automatically.",
+  "remotePeers.ssh.setup.descTest":
+    "SSH connected, but @codexhost/cli is needed on this host. Installing will re-verify the connection automatically.",
+  "remotePeers.ssh.setup.descOutdatedTest":
+    "SSH connected, but the remote @codexhost/cli is outdated. Updating will re-verify the connection automatically.",
+  "remotePeers.ssh.setup.stepInstall": "Install @codexhost/cli on remote host",
+  "remotePeers.ssh.setup.stepUpdate": "Update @codexhost/cli on remote host",
+  "remotePeers.ssh.setup.stepConnectAdd": "Connect and add remote host",
+  "remotePeers.ssh.setup.stepConnectTest": "Verify connection",
+  "remotePeers.ssh.setup.stepDone": "Ready ({version})",
+  "remotePeers.ssh.setup.stepDoneNoVersion": "Ready",
+  "remotePeers.ssh.setup.installAndConnect": "Install & connect",
+  "remotePeers.ssh.setup.updateAndConnect": "Update & connect",
+  "remotePeers.ssh.setup.installAndTest": "Install & test",
+  "remotePeers.ssh.setup.updateAndTest": "Update & test",
+  "remotePeers.ssh.setup.connecting": "Connecting…",
+  "remotePeers.ssh.setup.retryInstall": "Retry setup",
+  "remotePeers.ssh.setup.retryConnect": "Retry connection",
   "remotePeers.ssh.editSummaryTitle": "SSH target",
   "remotePeers.ssh.editSummaryHint":
     "To change SSH host or authentication credentials, remove and re-add this host.",
@@ -1968,6 +1993,30 @@ export const zh: Record<ImportLocaleKey, string> = {
   "remotePeers.ssh.installSuccess": "远端 codexhost 已就绪（{version}），现在可以测试或添加主机。",
   "remotePeers.ssh.installSuccessNoVersion": "远端 codexhost 已就绪，现在可以测试或添加主机。",
   "remotePeers.ssh.installFailed": "远端安装失败：{message}",
+  "remotePeers.ssh.setup.back": "返回修改",
+  "remotePeers.ssh.setup.workingTitle": "正在准备远端主机…",
+  "remotePeers.ssh.setup.workingDesc": "安装完成后将自动继续，期间请保持窗口开启。",
+  "remotePeers.ssh.setup.descAdd":
+    "SSH 登录已通，但远端需要安装 @codexhost/cli。点击安装后将自动继续连接并添加主机。",
+  "remotePeers.ssh.setup.descOutdatedAdd":
+    "SSH 登录已通，但远端 @codexhost/cli 版本过旧。点击更新后将自动继续连接并添加主机。",
+  "remotePeers.ssh.setup.descTest":
+    "SSH 登录已通，但远端需要安装 @codexhost/cli。点击安装后将自动重新测试连接。",
+  "remotePeers.ssh.setup.descOutdatedTest":
+    "SSH 登录已通，但远端 @codexhost/cli 版本过旧。点击更新后将自动重新测试连接。",
+  "remotePeers.ssh.setup.stepInstall": "在远端安装 @codexhost/cli",
+  "remotePeers.ssh.setup.stepUpdate": "更新远端 @codexhost/cli",
+  "remotePeers.ssh.setup.stepConnectAdd": "自动建立连接并添加主机",
+  "remotePeers.ssh.setup.stepConnectTest": "自动重新验证连接",
+  "remotePeers.ssh.setup.stepDone": "已就绪（{version}）",
+  "remotePeers.ssh.setup.stepDoneNoVersion": "已就绪",
+  "remotePeers.ssh.setup.installAndConnect": "安装并连接",
+  "remotePeers.ssh.setup.updateAndConnect": "更新并连接",
+  "remotePeers.ssh.setup.installAndTest": "安装并测试",
+  "remotePeers.ssh.setup.updateAndTest": "更新并测试",
+  "remotePeers.ssh.setup.connecting": "正在连接…",
+  "remotePeers.ssh.setup.retryInstall": "重试安装",
+  "remotePeers.ssh.setup.retryConnect": "重试连接",
   "remotePeers.ssh.editSummaryTitle": "SSH 连接目标",
   "remotePeers.ssh.editSummaryHint": "如需修改 SSH 主机或认证凭据，请移除后重新添加。",
   "remotePeers.ssh.authModal.titleHostKey": "确认 SSH 主机指纹",

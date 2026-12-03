@@ -48,12 +48,27 @@ fn child_witnesses_an_unenumerated_registered_leader() {
     );
 }
 
+#[test]
+fn lockless_transfer_survives_adoption() {
+    run_case("lockless_transfer_survives_adoption", Case::Lockless);
+}
+
+#[test]
+fn nonleader_cannot_register_or_transfer_its_children() {
+    run_case(
+        "nonleader_cannot_register_or_transfer_its_children",
+        Case::NonLeader,
+    );
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Case {
     Ordinary,
     Registered,
     LeaderFirst,
     OmitLeader,
+    Lockless,
+    NonLeader,
 }
 
 fn run_case(test: &str, case: Case) {
@@ -96,6 +111,31 @@ fn run_case(test: &str, case: Case) {
     }
 }
 
+pub(crate) fn run_with_writable_home(
+    prefix: &str,
+    mut run: impl FnMut(&Path) -> std::process::Output,
+) {
+    for root in [env::temp_dir(), PathBuf::from("/dev/shm")] {
+        let Ok(path) = mkdtemp(&root.join(prefix)) else {
+            continue;
+        };
+        let home = TestHome(path);
+        let output = run(&home.0);
+        if output.status.code() == Some(77) {
+            continue;
+        }
+        assert!(
+            output.status.success(),
+            "{}: {}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    panic!("no writable fixture directory with required lock support: {prefix}");
+}
+
 struct TestHome(PathBuf);
 
 impl Drop for TestHome {
@@ -126,7 +166,20 @@ fn test_command(test: &str, role: &str) -> Command {
 )]
 fn run_leader(test: &str, case: Case, home: &Path) {
     poll(|| home.join("start").exists().then_some(())).expect("observer did not start the branch");
-    let _registration = (case != Case::Ordinary).then(|| register_independent_service().unwrap());
+    let _registration = match case {
+        Case::Ordinary => None,
+        Case::NonLeader => {
+            let snapshot = process_snapshot(std::process::id()).unwrap();
+            assert_ne!(snapshot.id, snapshot.process_group_id);
+            assert!(matches!(
+                register_independent_service(),
+                Err(crate::PlatformError::Invalid(_))
+            ));
+            super::super::independent_service::write_nonleader_fixture(&snapshot);
+            None
+        }
+        _ => Some(register_independent_service().unwrap()),
+    };
     let input = dup(io::stdin()).unwrap();
     let mut command = test_command(test, "leaf");
     if case != Case::LeaderFirst {
@@ -145,7 +198,11 @@ fn observe_branch(test: &str, case: Case, home: &Path) {
     assert_eq!(root.process_group_id, root.id);
     let mut tree = ObservedProcessTree::new(root.clone());
     let mut command = test_command(test, "leader");
-    if case == Case::Ordinary {
+    if case == Case::Lockless {
+        command.process_group(0);
+    } else if case == Case::NonLeader {
+        // Inherit the Desktop group.
+    } else if case == Case::Ordinary {
         command.process_group(0);
     } else {
         if !crate::independent_service::LinuxRegistrationScan::begin()
@@ -159,9 +216,23 @@ fn observe_branch(test: &str, case: Case, home: &Path) {
     let mut branch = Branch(Some(command.stdin(Stdio::piped()).spawn().unwrap()));
     let leader = process_snapshot(branch.0.as_ref().unwrap().id()).unwrap();
     assert_eq!(leader.parent_id, root.id);
-    assert_eq!(leader.process_group_id, leader.id);
+    if case == Case::NonLeader {
+        assert_eq!(leader.process_group_id, root.id);
+    } else {
+        assert_eq!(leader.process_group_id, leader.id);
+    }
 
-    let leader_first = case == Case::LeaderFirst;
+    if case == Case::Lockless {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(home.join("start"), []).unwrap();
+        poll(|| home.join("leaf").exists().then_some(())).expect("service did not register");
+        fs::set_permissions(
+            home.join(".codexhost/service-registry"),
+            fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+    }
+    let leader_first = matches!(case, Case::LeaderFirst | Case::Lockless | Case::NonLeader);
     let mut leaf = None;
     let leaf_id = std::cell::Cell::new(None);
     let ids = std::iter::once(root.id)
@@ -178,7 +249,11 @@ fn observe_branch(test: &str, case: Case, home: &Path) {
             assert_eq!(snapshot.parent_id, leader.id);
             assert_eq!(
                 snapshot.process_group_id,
-                if leader_first { leader.id } else { snapshot.id }
+                if case == Case::LeaderFirst {
+                    leader.id
+                } else {
+                    snapshot.id
+                }
             );
             leaf = Some(snapshot);
             leaf_id.set(Some(pid));
@@ -186,6 +261,9 @@ fn observe_branch(test: &str, case: Case, home: &Path) {
         }))
         .chain(
             once_with(|| {
+                if matches!(case, Case::Lockless | Case::NonLeader) {
+                    return leaf_id.get();
+                }
                 // Reparent the leaf between the two samples.
                 fs::write(home.join("exit"), []).unwrap();
                 poll(|| {
@@ -215,6 +293,27 @@ fn observe_branch(test: &str, case: Case, home: &Path) {
     .unwrap();
 
     let leaf = leaf.expect("scan did not visit the leaf PID");
+    if matches!(case, Case::Lockless | Case::NonLeader) {
+        let owned = tree.observe_linux_scan(scan).unwrap();
+        if case == Case::Lockless {
+            assert_eq!(owned.as_slice(), std::slice::from_ref(&root));
+        } else {
+            assert!(owned.contains(&leader));
+            assert!(owned.contains(&leaf));
+        }
+        fs::write(home.join("exit"), []).unwrap();
+        poll(|| {
+            process_snapshot(leaf.id)
+                .ok()
+                .filter(|p| p.parent_id == root.id)
+        })
+        .expect("leaf was not adopted");
+        if case == Case::Lockless {
+            assert_eq!(tree.observe().unwrap(), [root]);
+        }
+        branch.reap(false).unwrap();
+        return;
+    }
     let reparented = process_snapshot(leaf.id).unwrap();
     assert_eq!(reparented.parent_id, root.id);
     assert_eq!(reparented.started_at_micros, leaf.started_at_micros);
@@ -231,7 +330,7 @@ fn observe_branch(test: &str, case: Case, home: &Path) {
             "root validation should fail"
         );
         tree.root = root.clone();
-        let registry = home.join(".codexhost/independent-processes");
+        let registry = home.join(".codexhost/service-registry");
         fs::rename(&registry, home.join("old-registry")).unwrap();
         // A directory writable by another user forces the legacy scan path.
         use std::os::unix::fs::PermissionsExt;
@@ -298,5 +397,638 @@ impl Branch {
 impl Drop for Branch {
     fn drop(&mut self) {
         let _ = self.reap(true);
+    }
+}
+
+#[test]
+fn committed_reparented_child_is_protected_with_or_without_environment() {
+    use std::io::{BufRead, BufReader, Write};
+    const TEST: &str = "committed_reparented_child_is_protected_with_or_without_environment";
+    const MODE: &str = "CODEXHOST_TEST_REPARENT_MODE";
+    match env::var(ROLE).as_deref() {
+        Ok("bound-leader") => {
+            let registration = register_independent_service().unwrap();
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "spawn");
+            let mode = env::var(MODE).unwrap();
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", "printf 'ready\\n'; exec /bin/sleep 20"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            if mode == "unbound-crash" {
+                // No surviving group, session, or parent-edge evidence.
+                crate::background::start_in_new_session(&mut command);
+            } else {
+                command.process_group(0);
+            }
+            if mode == "empty" {
+                command.env_clear();
+            } else {
+                registration.configure_managed_child_command(&mut command);
+            }
+            let mut child = command.spawn().unwrap();
+            let mut ready = String::new();
+            BufReader::new(child.stdout.take().unwrap())
+                .read_line(&mut ready)
+                .unwrap();
+            assert_eq!(ready, "ready\n");
+            let deferred = mode == "bind-during-scan";
+            if !deferred && mode != "unbound-crash" {
+                registration
+                    .register_child_pid(child.id())
+                    .unwrap()
+                    .unwrap();
+            }
+            let child_id = child.id();
+            println!("child {child_id}");
+            drop(child); // The isolated subreaper adopts and reaps the child.
+            line.clear();
+            io::stdin().read_line(&mut line).unwrap();
+            if deferred {
+                assert_eq!(line.trim(), "bind");
+                registration.register_child_pid(child_id).unwrap().unwrap();
+            } else {
+                assert_eq!(line.trim(), "handoff");
+            }
+        }
+        Ok("bound-observer") => {
+            if !crate::independent_service::LinuxRegistrationScan::begin()
+                .unwrap()
+                .uses_directory_lock()
+            {
+                std::process::exit(77);
+            }
+            set_child_subreaper(true).unwrap();
+            let crash = env::var(MODE).as_deref() == Ok("unbound-crash");
+            let deferred = env::var(MODE).as_deref() == Ok("bind-during-scan");
+            let root = process_snapshot(std::process::id()).unwrap();
+            let mut tree = ObservedProcessTree::new(root.clone());
+            tree.set_desktop_instance_id("desktop-fixture".into());
+            let desktop = if env::var(MODE).as_deref() == Ok("stamped") {
+                let output = Command::new("/bin/sh")
+                    .args([
+                        "-c",
+                        "(exec /bin/sleep 20) >/dev/null 2>&1 & printf '%s\\n' \"$!\"",
+                    ])
+                    .env(crate::CODEX_DESKTOP_MANAGED_ENV, "desktop-fixture")
+                    .process_group(0)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                let pid = String::from_utf8(output.stdout)
+                    .unwrap()
+                    .trim()
+                    .parse::<u32>()
+                    .unwrap();
+                assert_eq!(process_snapshot(pid).unwrap().parent_id, root.id);
+                Some(pid)
+            } else {
+                None
+            };
+            let mut command = test_command(TEST, "bound-leader");
+            configure_detached_service_command(&mut command).unwrap();
+            let mut branch = Branch(Some(
+                command
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            ));
+            let supervisor = branch.0.as_mut().unwrap();
+            let leader = supervisor.id();
+            let mut output = BufReader::new(supervisor.stdout.take().unwrap());
+            let supervisor = std::cell::RefCell::new(supervisor);
+            let mut child_id = None;
+            let pids = [root.id, leader]
+                .into_iter()
+                .chain(desktop)
+                .chain(once_with(|| {
+                    let mut supervisor = supervisor.borrow_mut();
+                    let input = supervisor.stdin.as_mut().unwrap();
+                    input.write_all(b"spawn\n").unwrap();
+                    let child = loop {
+                        let mut line = String::new();
+                        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+                        if let Some(pid) = line.trim().strip_prefix("child ") {
+                            break pid.parse::<u32>().unwrap();
+                        }
+                    };
+                    let pinned = fs::File::open(format!("/proc/{child}/stat")).unwrap();
+                    child_id = Some((child, pinned));
+                    if deferred {
+                        return child;
+                    }
+                    if crash {
+                        supervisor.kill().unwrap();
+                        assert!(!supervisor.wait().unwrap().success());
+                    } else {
+                        input.write_all(b"handoff\n").unwrap();
+                        assert!(supervisor.wait().unwrap().success());
+                    }
+                    let adopted = process_snapshot(child).unwrap();
+                    assert_eq!(
+                        (adopted.parent_id, adopted.process_group_id),
+                        (root.id, child)
+                    );
+                    child
+                }));
+            let mut scan = super::scan_pids_before_registry(
+                || Ok(pids),
+                &root,
+                [root.id],
+                None,
+                || {
+                    if deferred {
+                        let mut supervisor = supervisor.borrow_mut();
+                        supervisor
+                            .stdin
+                            .as_mut()
+                            .unwrap()
+                            .write_all(b"bind\n")
+                            .unwrap();
+                        assert!(supervisor.wait().unwrap().success());
+                    }
+                },
+            )
+            .unwrap();
+            if deferred {
+                assert_eq!(
+                    scan.evidence.registrations[0].state,
+                    crate::independent_service::RecordState::HandoffOnly
+                );
+                // Isolate persisted evidence from the sampled parent edge.
+                let pid = child_id.as_ref().unwrap().0;
+                let snap = scan.snapshots.iter_mut().find(|p| p.id == pid).unwrap();
+                snap.parent_id = root.id;
+            }
+            let (child, _pin) = child_id.unwrap();
+            let child_pid = nix::unistd::Pid::from_raw(i32::try_from(child).unwrap());
+            if crash {
+                assert_eq!(
+                    scan.evidence.registrations[0].state,
+                    crate::independent_service::RecordState::Prepared
+                );
+            }
+            let result = tree.observe_linux_scan(scan).unwrap();
+            assert_eq!(
+                result.iter().map(|p| p.id).collect::<Vec<_>>(),
+                std::iter::once(root.id).chain(desktop).collect::<Vec<_>>()
+            );
+            if let Some(pid) = desktop {
+                let desktop_pid = nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap());
+                tree.signal_processes(&result[1..], nix::sys::signal::Signal::SIGKILL)
+                    .unwrap();
+                assert!(matches!(
+                    waitpid(desktop_pid, None).unwrap(),
+                    WaitStatus::Signaled(_, nix::sys::signal::Signal::SIGKILL, _)
+                ));
+            }
+            assert_eq!(tree.cleanup_skipped_pending_count(), usize::from(crash));
+            if crash {
+                let authoritative = test_home().join(".codexhost/service-registry");
+                assert_eq!(
+                    fs::read_dir(authoritative).unwrap().count(),
+                    1,
+                    "only .lock survives GC"
+                );
+                assert_eq!(tree.observe().unwrap(), [root]);
+                assert_eq!(tree.cleanup_skipped_pending_count(), 1);
+            }
+            let survived = process_snapshot(child).is_ok();
+            nix::sys::signal::kill(child_pid, nix::sys::signal::Signal::SIGKILL).unwrap();
+            waitpid(child_pid, None).unwrap();
+            assert!(survived);
+        }
+        _ => {
+            for mode in ["stamped", "empty", "unbound-crash", "bind-during-scan"] {
+                run_with_writable_home("codexhost-bound-child-XXXXXX", |home| {
+                    test_command(TEST, "bound-observer")
+                        .process_group(0)
+                        .env("HOME", home)
+                        .env(MODE, mode)
+                        .output()
+                        .unwrap()
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn confirmed_transfer_survives_low_descriptor_limit() {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+    const MODE: &str = "CODEXHOST_TEST_TRANSFER_32_FDS";
+    if env::var_os(MODE).is_none() {
+        run_with_writable_home("codexhost-fd-transfer-XXXXXX", |home| {
+            test_command(
+                "confirmed_transfer_survives_low_descriptor_limit",
+                "fd-test",
+            )
+            .env("HOME", home)
+            .env(MODE, "1")
+            .process_group(0)
+            .output()
+            .unwrap()
+        });
+        return;
+    }
+    let mut limit = getrlimit(Resource::Nofile);
+    limit.maximum = Some(limit.maximum.unwrap_or(32).min(32));
+    limit.current = limit.maximum;
+    setrlimit(Resource::Nofile, limit).unwrap();
+    let root = process_snapshot(std::process::id()).unwrap();
+    let mut command = Command::new("/bin/cat");
+    command.stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut branch = Branch(Some(command.spawn().unwrap()));
+    let child = branch.0.as_ref().unwrap().id();
+    let mut tree = ObservedProcessTree::new(root.clone());
+    let mut scan =
+        super::scan_pids(|| Ok([root.id, child].into_iter()), &root, [root.id], None).unwrap();
+    assert!(scan.snapshots.iter().any(|p| p.id == child));
+    let mut ledger = super::TransferredInstances::default();
+    ledger.record_from_scan([child], &scan);
+    assert!(ledger.release_pins());
+    let mut fds = Vec::new();
+    while let Ok(file) = fs::File::open("/dev/null") {
+        fds.push(file);
+    }
+    scan.exclude_transfers(&root, &[], &mut ledger);
+    assert!(scan.snapshots.iter().all(|p| p.id != child));
+    assert_eq!(ledger.ids().collect::<Vec<_>>(), [child]);
+    drop(fds);
+    assert!(process_snapshot(child).is_ok());
+    tree.observe_linux_scan(scan).unwrap();
+    branch.reap(false).unwrap();
+}
+
+#[test]
+fn in_tree_subreaper_adopts_service_worker_without_granting_desktop_ownership() {
+    use std::io::{BufRead, BufReader, Write};
+    const TEST: &str = "in_tree_subreaper_adopts_service_worker_without_granting_desktop_ownership";
+    const COMMITTED: &str = "CODEXHOST_TEST_SUBREAPER_COMMITTED";
+    const OVERSIZED: &str = "CODEXHOST_TEST_SUBREAPER_OVERSIZED";
+    match env::var(ROLE).as_deref() {
+        Ok("adoption-supervisor") => {
+            let registration = register_independent_service().unwrap();
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", "printf 'ready\\n'; exec /bin/cat"])
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .process_group(0);
+            command.env_clear();
+            if env::var_os(OVERSIZED).is_some() {
+                for i in 0..4 {
+                    command.env(format!("PADDING_{i}"), "a".repeat(80 * 1024));
+                }
+            }
+            let mut child = command.spawn().unwrap();
+            let mut ready = String::new();
+            BufReader::new(child.stdout.take().unwrap())
+                .read_line(&mut ready)
+                .unwrap();
+            assert_eq!(ready, "ready\n");
+            if env::var_os(COMMITTED).is_some() {
+                registration
+                    .register_child_pid(child.id())
+                    .unwrap()
+                    .unwrap();
+            }
+            println!("worker {}", child.id());
+            drop(child); // The helper keeps stdin open and reaps the adopted worker.
+        }
+        Ok("adoption-helper") => {
+            set_child_subreaper(true).unwrap();
+            let mut command = test_command(TEST, "adoption-supervisor");
+            configure_detached_service_command(&mut command).unwrap();
+            let mut branch = Branch(Some(
+                command
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            ));
+            let supervisor = branch.0.as_mut().unwrap();
+            let mut lines = BufReader::new(supervisor.stdout.take().unwrap()).lines();
+            let pid = lines
+                .find_map(|line| line.unwrap().strip_prefix("worker ").map(str::to_owned))
+                .unwrap()
+                .parse::<u32>()
+                .unwrap();
+            let keep_stdin = supervisor.stdin.take().unwrap();
+            assert!(supervisor.wait().unwrap().success());
+            let adopted = poll(|| {
+                process_snapshot(pid)
+                    .ok()
+                    .filter(|p| p.parent_id == std::process::id())
+            })
+            .unwrap();
+            println!("adopted {}", adopted.id);
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).unwrap();
+            drop(keep_stdin);
+            branch.reap(false).unwrap();
+        }
+        Ok("adoption-observer") => {
+            let root = process_snapshot(std::process::id()).unwrap();
+            let mut helper = Branch(Some(
+                test_command(TEST, "adoption-helper")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            ));
+            let child = helper.0.as_mut().unwrap();
+            let helper_pid = child.id();
+            let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+            let pid = lines
+                .find_map(|line| line.unwrap().strip_prefix("adopted ").map(str::to_owned))
+                .unwrap()
+                .parse::<u32>()
+                .unwrap();
+            let worker = process_snapshot(pid).unwrap();
+            if env::var_os(OVERSIZED).is_some() {
+                assert!(fs::read(format!("/proc/{pid}/environ")).unwrap().len() > 256 * 1024);
+            }
+            assert_eq!(worker.parent_id, helper_pid);
+            assert_ne!(worker.process_group_id, root.process_group_id);
+            let mut tree = ObservedProcessTree::new(root);
+            tree.set_desktop_instance_id("desktop-adoption".into());
+            let mut desktop = Branch(Some(
+                Command::new("/bin/cat")
+                    .env(crate::CODEX_DESKTOP_MANAGED_ENV, "desktop-adoption")
+                    .env_remove(crate::CODEX_SERVICE_OWNER_ENV)
+                    .process_group(0)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            ));
+            let desktop_child = desktop.0.as_mut().unwrap();
+            let result = tree.observe().unwrap();
+            let target = result.iter().find(|p| p.id == desktop_child.id()).unwrap();
+            tree.signal_processes(
+                std::slice::from_ref(target),
+                nix::sys::signal::Signal::SIGTERM,
+            )
+            .unwrap();
+            assert!(!desktop_child.wait().unwrap().success());
+            desktop.0.take();
+            assert!(process_snapshot(pid).is_ok());
+            let committed = env::var_os(COMMITTED).is_some();
+            let pending = tree.cleanup_skipped_pending_count();
+            let transferred = tree.test_is_transferred(pid);
+            child.stdin.as_mut().unwrap().write_all(b"done\n").unwrap();
+            helper.reap(false).unwrap();
+            assert!(result.iter().any(|p| p.id == helper_pid));
+            assert!(result.iter().all(|p| p.id != pid));
+            assert_eq!(pending, usize::from(!committed));
+            assert_eq!(transferred, committed);
+        }
+        _ => {
+            for (committed, oversized) in [(false, false), (true, false), (false, true)] {
+                run_with_writable_home("codexhost-in-tree-adoption-XXXXXX", |home| {
+                    let mut command = test_command(TEST, "adoption-observer");
+                    command
+                        .process_group(0)
+                        .env("HOME", home)
+                        .env_remove(COMMITTED)
+                        .env_remove(OVERSIZED);
+                    if oversized {
+                        command.env(OVERSIZED, "1");
+                    }
+                    if committed {
+                        command.env(COMMITTED, "1");
+                    }
+                    command.output().unwrap()
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn desktop_marked_worker_adopted_outside_tree_remains_discoverable() {
+    use std::io::{BufRead, BufReader, Write};
+    const TEST: &str = "desktop_marked_worker_adopted_outside_tree_remains_discoverable";
+    const DESKTOP: &str = "desktop-outside-adoption";
+    match env::var(ROLE).as_deref() {
+        Ok("outside-root") => {
+            let mut helper = Command::new("/bin/sh")
+                .args(["-c", "exec 3<&0; read instruction; setsid /bin/cat <&3 >/dev/null & printf 'worker %s\\n' \"$!\" "])
+                .stdin(Stdio::piped()).spawn().unwrap();
+            println!("helper {}", helper.id());
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).unwrap();
+            let mut keep_stdin = helper.stdin.take().unwrap();
+            keep_stdin.write_all(b"spawn\n").unwrap();
+            assert!(helper.wait().unwrap().success());
+            // Keep the worker's input open until the outside observer is done.
+            line.clear();
+            io::stdin().read_line(&mut line).unwrap();
+            drop(keep_stdin);
+        }
+        Ok("outside-observer") => {
+            set_child_subreaper(true).unwrap();
+            let mut branch = Branch(Some(
+                test_command(TEST, "outside-root")
+                    .process_group(0)
+                    .env(crate::CODEX_DESKTOP_MANAGED_ENV, DESKTOP)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            ));
+            let child = branch.0.as_mut().unwrap();
+            let mut lines = BufReader::new(child.stdout.take().unwrap())
+                .lines()
+                .map(Result::unwrap);
+            let (mut read_pid, root) = (
+                |prefix: &str| {
+                    lines
+                        .find_map(|line| line.strip_prefix(prefix).map(str::to_owned))
+                        .unwrap()
+                        .parse::<u32>()
+                        .unwrap()
+                },
+                process_snapshot(child.id()).unwrap(),
+            );
+            let helper = read_pid("helper ");
+            let mut tree = ObservedProcessTree::new(root);
+            tree.set_desktop_instance_id(DESKTOP.into());
+            assert!(tree.observe().unwrap().iter().any(|p| p.id == helper));
+            child.stdin.as_mut().unwrap().write_all(b"spawn\n").unwrap();
+            let worker = read_pid("worker ");
+            let outside = std::process::id();
+            let adopted = poll(|| {
+                process_snapshot(worker)
+                    .ok()
+                    .filter(|p| p.parent_id == outside && p.process_group_id == p.id)
+            })
+            .unwrap();
+            let escaped = tree.escaped().unwrap();
+            assert!(process_snapshot(adopted.id).is_ok());
+            branch.reap(false).unwrap();
+            assert!(escaped.iter().any(|p| p.id == adopted.id));
+        }
+        _ => run_with_writable_home("codexhost-outside-adoption-XXXXXX", |home| {
+            test_command(TEST, "outside-observer")
+                .env("HOME", home)
+                .output()
+                .unwrap()
+        }),
+    }
+}
+
+#[test]
+fn desktop_discovery_reads_only_residual_candidates_once_per_scan() {
+    use std::io::{BufRead, BufReader};
+    const TEST: &str = "desktop_discovery_reads_only_residual_candidates_once_per_scan";
+    const MARKER: &str = "discovery-read-fixture";
+    if env::var(ROLE).as_deref() != Ok("measure") {
+        run_with_writable_home("codexhost-discovery-XXXXXX", |home| {
+            let output = test_command(TEST, "measure")
+                .env("HOME", home)
+                .output()
+                .unwrap();
+            print!("{}", String::from_utf8_lossy(&output.stdout));
+            output
+        });
+        return;
+    }
+    set_child_subreaper(true).unwrap();
+    let mut desktop = Command::new("/bin/cat")
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let root = process_snapshot(desktop.id()).unwrap();
+    let mut tree = ObservedProcessTree::new(root);
+    tree.set_desktop_instance_id(MARKER.into());
+    let mut nested = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"
+        pids=
+        for i in $(seq 40); do sleep 10 & pids="$pids $!"; printf '%s\n' "$!"; done
+        read -r release
+        kill $pids 2>/dev/null || true
+        wait
+    "#,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(nested.stdout.take().unwrap()).lines();
+    let unrelated: Vec<u32> = (&mut lines)
+        .take(40)
+        .map(|line| line.unwrap().parse().unwrap())
+        .collect();
+    let orphan = |marked: bool| {
+        let mut c = Command::new("/bin/sh");
+        c.args([
+            "-c",
+            "setsid /bin/sleep 10 >/dev/null 2>&1 & printf '%s\n' \"$!\"",
+        ]);
+        c.env_remove(crate::CODEX_DESKTOP_MANAGED_ENV);
+        if marked {
+            c.env(crate::CODEX_DESKTOP_MANAGED_ENV, MARKER);
+        }
+        let output = c.output().unwrap();
+        assert!(output.status.success());
+        let pid = String::from_utf8(output.stdout)
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        assert!(
+            poll(|| process_snapshot(pid)
+                .ok()
+                .filter(|p| p.parent_id == std::process::id()
+                    && p.process_group_id == pid
+                    && p.executable.ends_with("sleep")))
+            .is_some()
+        );
+        pid
+    };
+    let direct = [orphan(false), orphan(false), orphan(false)];
+    let h = orphan(true);
+    let mut adopted = direct.to_vec();
+    adopted.push(h);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert!(tree.observe().unwrap().iter().any(|p| p.id == h));
+        let first = tree.last_environ_reads.clone();
+        assert_eq!(first.iter().filter(|&&pid| pid == h).count(), 1);
+        assert!(first.iter().all(|pid| !unrelated.contains(pid)));
+        for pid in direct {
+            assert_eq!(first.iter().filter(|&&id| id == pid).count(), 1);
+        }
+        let h2 = orphan(true);
+        adopted.push(h2);
+        assert!(tree.observe().unwrap().iter().any(|p| p.id == h2));
+        let second = &tree.last_environ_reads;
+        assert_eq!(second.iter().filter(|&&pid| pid == h2).count(), 1);
+        assert!(
+            second
+                .iter()
+                .all(|pid| !unrelated.contains(pid) && !direct.contains(pid) && *pid != h)
+        );
+        println!(
+            "environ scan 1 ({}): {first:?}; scan 2 ({}): {second:?}",
+            first.len(),
+            second.len()
+        );
+    }));
+    drop(nested.stdin.take());
+    let _ = nested.wait();
+    let _ = desktop.kill();
+    let _ = desktop.wait();
+    for pid in adopted {
+        let pid = nix::unistd::Pid::from_raw(pid.try_into().unwrap());
+        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+        let _ = waitpid(pid, None);
+    }
+    outcome.unwrap();
+}
+
+#[test]
+fn negative_adoption_cache_drops_replaced_instances() {
+    use super::{ProcInodes, ProcessImage, resolve_tree_candidates};
+    use crate::unix_process_observation::ProcessIdentity;
+    let root = process_snapshot(std::process::id()).unwrap();
+    let pid = u32::MAX;
+    let mut cache = std::collections::HashMap::from([(pid, (10, 20))]);
+    for (start, inode, expect_cached) in [(10, 20, true), (10, 21, false), (11, 20, false)] {
+        cache.insert(pid, (10, 20));
+        let mut scan = resolve_tree_candidates(
+            [Ok((
+                ProcessIdentity {
+                    id: pid,
+                    parent_id: root.id,
+                    process_group_id: root.process_group_id,
+                    started_at_micros: start,
+                },
+                ProcInodes {
+                    own: inode,
+                    parent: None,
+                    parent_confirmed: false,
+                    session: None,
+                },
+                (),
+            ))],
+            &root,
+            [pid],
+            None,
+            |_| Ok(None),
+            |_, (), _| Ok(ProcessImage::Live("/fixture".into())),
+        )
+        .unwrap();
+        scan.update_negative_adoption(&mut cache);
+        assert_eq!(cache.contains_key(&pid), expect_cached);
     }
 }

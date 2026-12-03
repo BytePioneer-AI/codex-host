@@ -149,8 +149,13 @@ fn registration_survives_exit_and_overlapping_scans() {
             let live = process_snapshot(pid).unwrap();
             assert_eq!(live.process_group_id, pid);
             let inode = fs::metadata(format!("/proc/{pid}/stat")).unwrap().ino();
-            let registered =
-                directory.join(format!("{pid}-{}-{inode}.json", live.started_at_micros));
+            let authoritative = directory.with_file_name("service-registry");
+            let registered = fs::read_dir(&authoritative)
+                .unwrap()
+                .map(Result::unwrap)
+                .find(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+                .unwrap()
+                .path();
             let competing_scan = LinuxRegistrationScan::begin().unwrap();
             assert!(child.wait().unwrap().success());
             assert!(
@@ -163,13 +168,13 @@ fn registration_survives_exit_and_overlapping_scans() {
                 "competing cleanup removed active scan evidence"
             );
 
-            let public = directory.join("public.json");
+            let public = authoritative.join("public.json");
             fs::copy(&registered, &public).unwrap();
             fs::set_permissions(&public, fs::Permissions::from_mode(0o644)).unwrap();
-            symlink(&registered, directory.join("symlink.json")).unwrap();
+            symlink(&registered, authoritative.join("symlink.json")).unwrap();
             if nix::unistd::getuid().is_root() {
                 use nix::unistd::{Uid, chown};
-                let foreign = directory.join("foreign.json");
+                let foreign = authoritative.join("foreign.json");
                 fs::copy(&registered, &foreign).unwrap();
                 chown(&foreign, Some(Uid::from_raw(1)), None).unwrap();
             }
@@ -343,11 +348,34 @@ fn run_linux_registry_test(test: &str, role: &str, home_role: Option<&str>) {
         None => vec![None],
     };
     let mut command = Command::new(env::current_exe().unwrap());
-    command.args(["--exact", test, "--nocapture"]);
+    use std::os::unix::process::CommandExt;
+    command
+        .args(["--exact", test, "--nocapture"])
+        .process_group(0);
     for root in roots {
         let home = if let Some((root, value)) = root {
             let home = root.join(&fixture_name);
-            fs::create_dir(&home).unwrap();
+            match fs::create_dir(&home) {
+                Ok(()) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::ReadOnlyFilesystem
+                            | std::io::ErrorKind::NotFound
+                    ) =>
+                {
+                    eprintln!(
+                        "{test}: cannot create fixture in {}: {error}",
+                        root.display()
+                    );
+                    continue;
+                }
+                Err(error) => panic!(
+                    "{test}: cannot create fixture in {}: {error}",
+                    root.display()
+                ),
+            }
             command.env("HOME", &home).env(role, value);
             Some(home)
         } else {
@@ -473,4 +501,43 @@ fn service_survives_supervised_parent_cleanup() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inaccessible_tmpdir_falls_back_but_child_failure_is_reported() {
+    const MODE: &str = "CODEXHOST_TEST_REGISTRY_TMPDIR";
+    const TEST: &str =
+        "independent_service::tests::inaccessible_tmpdir_falls_back_but_child_failure_is_reported";
+    match env::var(MODE).as_deref() {
+        Ok("pass") => {
+            assert!(super::directory().unwrap().starts_with("/dev/shm"));
+            drop(begin_locking_registry_scan());
+        }
+        Ok("fail") => panic!("real fixture assertion sentinel"),
+        Ok("run-pass") => run_linux_registry_test(TEST, MODE, Some("pass")),
+        Ok("run-fail") => run_linux_registry_test(TEST, MODE, Some("fail")),
+        _ => {
+            // procfs rejects mkdir even when the test runs as root.
+            let output = |role| {
+                Command::new(env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env("TMPDIR", "/sys")
+                    .env(MODE, role)
+                    .output()
+                    .unwrap()
+            };
+            let pass = output("run-pass");
+            let fail = output("run-fail");
+            assert!(
+                pass.status.success(),
+                "{}",
+                String::from_utf8_lossy(&pass.stdout)
+            );
+            assert!(!fail.status.success());
+            assert!(
+                String::from_utf8_lossy(&fail.stderr).contains("real fixture assertion sentinel")
+            );
+        }
+    }
 }

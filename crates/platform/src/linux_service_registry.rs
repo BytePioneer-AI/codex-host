@@ -1,43 +1,71 @@
-use super::{IndependentServiceRegistration, Record, directory};
-use crate::{PlatformError, ProcessSnapshot, linux_process_stat::read_linux_stat};
-use nix::fcntl::{AtFlags, OFlag, open, openat};
-use nix::sys::stat::{Mode, SFlag, fstatat};
+use super::Record;
+use super::linux_service_record::{
+    ParsedRecord, ProcessInstance, RecordState, SUPPORTED_SCHEMA_MAX, ServiceRecord, valid_id,
+};
+use crate::{PlatformError, ProcessSnapshot};
+use nix::fcntl::{OFlag, open, openat, renameat};
+use nix::sys::stat::Mode;
 use nix::unistd::{UnlinkatFlags, getuid, unlinkat};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+use std::time::{Duration, Instant, SystemTime};
 
-const MAX_RECORD_BYTES: u64 = 4096;
-const PUBLISHED_MODE: Mode = Mode::S_IRUSR.union(Mode::S_IWUSR);
-// The sticky bit distinguishes a retirement from an owner-read-only record.
-const RETIRED_MODE: Mode = Mode::S_IRUSR.union(Mode::S_ISVTX);
+const MAX_RECORD_BYTES: u64 = 64 * 1024;
+const TMP_FILE_GC_GRACE: Duration = Duration::from_secs(60);
+const LOCKLESS_GC_GRACE: Duration = Duration::from_secs(30);
+const UNREGISTER_LOCK_TIMEOUT: Duration = Duration::from_millis(200);
+const PRIVATE_FILE: Mode = Mode::S_IRUSR.union(Mode::S_IWUSR);
 
-/// Keeps registrations available from before procfs enumeration until the
-/// caller has matched them to process instances observed by that scan.
+#[derive(Debug, Default)]
+pub(crate) struct CleanupResult {
+    pub removed: usize,
+    pub errors: Vec<CleanupError>,
+}
+
+#[derive(Debug)]
+pub(crate) struct CleanupError {
+    pub path: Option<OsString>,
+    pub error: io::Error,
+}
+
+#[derive(Default)]
+pub(crate) struct CollectedEvidence {
+    pub registrations: Vec<ServiceRecord>,
+    pub unknown_schemas: Vec<(PathBuf, u32)>,
+    pub v1_ambiguity_present: bool,
+    pub stale_legacy_services: HashSet<(u32, u64)>,
+    pub legacy_unreadable: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct LinuxRegistrationScan {
-    directory: Option<File>,
-    legacy: HashMap<u64, Option<LegacyWitness>>,
-    already_retired: HashSet<OsString>,
+    path: Option<PathBuf>,
+    lock: Option<File>,
+    legacy: LegacyEvidence,
 }
 
-struct LegacyWitness {
-    pid: u32,
-    start: u64,
-    inode: u64,
+pub(crate) struct PendingRegistryGc {
+    path: PathBuf,
+    lock: Option<File>,
+    unlock_error: Option<io::Error>,
 }
 
-fn local_locks(directory: &File) -> io::Result<bool> {
+fn local_locks(file: &File) -> io::Result<bool> {
     use nix::sys::statfs::{
         BTRFS_SUPER_MAGIC, EXT4_SUPER_MAGIC, F2FS_SUPER_MAGIC, OVERLAYFS_SUPER_MAGIC, TMPFS_MAGIC,
         XFS_SUPER_MAGIC, fstatfs,
     };
     Ok(matches!(
-        fstatfs(directory)?.filesystem_type(),
+        fstatfs(file)?.filesystem_type(),
         EXT4_SUPER_MAGIC
             | XFS_SUPER_MAGIC
             | BTRFS_SUPER_MAGIC
@@ -47,59 +75,228 @@ fn local_locks(directory: &File) -> io::Result<bool> {
     ))
 }
 
+fn open_directory(path: &Path, create: bool) -> io::Result<File> {
+    let open_dir = || {
+        open(
+            path,
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )
+        .map(File::from)
+        .map_err(io::Error::from)
+    };
+    let dir = match open_dir() {
+        Err(error) if create && error.kind() == ErrorKind::NotFound => {
+            DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+            open_dir()?
+        }
+        result => result?,
+    };
+    let meta = dir.metadata()?;
+    if meta.uid() != getuid().as_raw() || meta.mode() & 0o022 != 0 {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Ok(dir)
+}
+
+fn open_lock(dir: &File) -> io::Result<File> {
+    let flags = OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK;
+    let lock = match openat(
+        dir,
+        ".lock",
+        flags | OFlag::O_RDWR | OFlag::O_CREAT,
+        PRIVATE_FILE,
+    ) {
+        Err(nix::errno::Errno::EROFS | nix::errno::Errno::EACCES) => {
+            openat(dir, ".lock", flags | OFlag::O_RDONLY, Mode::empty())
+        }
+        result => result,
+    }
+    .map(File::from)?;
+    if !private_regular(&lock.metadata()?) {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Ok(lock)
+}
+
+fn is_inaccessible(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem | ErrorKind::NotFound
+    )
+}
+
+fn private_regular(meta: &fs::Metadata) -> bool {
+    meta.is_file() && meta.uid() == getuid().as_raw() && meta.mode() & 0o077 == 0
+}
+
+fn record_names(dir: &File) -> io::Result<Vec<OsString>> {
+    fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect()
+}
+
+fn read_bytes(dir: &File, name: &OsStr, limit: u64) -> io::Result<Option<(Vec<u8>, SystemTime)>> {
+    let file = match openat(
+        dir,
+        name,
+        OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(nix::errno::Errno::ENOENT | nix::errno::Errno::EACCES | nix::errno::Errno::ELOOP) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let meta = file.metadata()?;
+    if !private_regular(&meta) || meta.len() > limit {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Ok(None);
+    }
+    Ok(Some((bytes, meta.modified()?)))
+}
+
+fn parse_authoritative(dir: &File, name: &OsStr) -> io::Result<Option<(ParsedRecord, SystemTime)>> {
+    let Some(id) = name
+        .to_str()
+        .and_then(|n| n.strip_suffix(".json"))
+        .filter(|id| valid_id(id))
+    else {
+        return Ok(None);
+    };
+    Ok(
+        read_bytes(dir, name, MAX_RECORD_BYTES)?.and_then(|(bytes, modified)| {
+            ServiceRecord::parse(&bytes, id).map(|record| (record, modified))
+        }),
+    )
+}
+
+#[derive(Default)]
+struct LegacyEvidence {
+    witnesses: Vec<ServiceRecord>,
+    stale: HashSet<(u32, u64)>,
+    unreadable: bool,
+}
+
+fn read_legacy(path: &Path) -> Result<LegacyEvidence, PlatformError> {
+    let dir = match open_directory(path, false) {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(LegacyEvidence::default()),
+        Err(error) if is_inaccessible(&error) => {
+            return Ok(LegacyEvidence {
+                unreadable: true,
+                ..Default::default()
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut result = LegacyEvidence::default();
+    for name in record_names(&dir)? {
+        if !name.to_str().is_some_and(|name| name.ends_with(".json")) {
+            continue;
+        }
+        let Some((bytes, _)) = read_bytes(&dir, &name, 4096)? else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
+            continue;
+        };
+        match ProcessInstance::capture(record.pid) {
+            Ok(Some((instance, stat, _)))
+                if instance.start_time == record.started_at_micros
+                    && record
+                        .stat_inode
+                        .is_none_or(|inode| inode == instance.stat_inode) =>
+            {
+                result
+                    .witnesses
+                    .push(ServiceRecord::from_legacy(instance, &stat))
+            }
+            Ok(_) => {
+                result.stale.insert((record.pid, record.started_at_micros));
+            }
+            Err(error) if crate::linux_process_observation::fd_exhaustion(&error) => {
+                return Err(error);
+            }
+            Err(_) => result.unreadable = true,
+        }
+    }
+    Ok(result)
+}
+
+impl CollectedEvidence {
+    fn merge_legacy(&mut self, legacy: LegacyEvidence) {
+        let key = |r: &ServiceRecord| (r.supervisor.pid, r.supervisor.start_time);
+        let authoritative: HashSet<_> = self
+            .registrations
+            .iter()
+            .filter(|r| !r.is_legacy_v1)
+            .map(key)
+            .collect();
+        let mut seen: HashSet<_> = self
+            .registrations
+            .iter()
+            .filter(|r| r.is_legacy_v1)
+            .map(|r| (key(r), r.supervisor.stat_inode))
+            .collect();
+        for record in legacy.witnesses {
+            if !authoritative.contains(&key(&record))
+                && seen.insert((key(&record), record.supervisor.stat_inode))
+            {
+                self.v1_ambiguity_present = true;
+                self.registrations.push(record);
+            }
+        }
+        self.stale_legacy_services.extend(
+            legacy
+                .stale
+                .into_iter()
+                .filter(|k| !authoritative.contains(k)),
+        );
+        self.legacy_unreadable |= legacy.unreadable;
+        self.v1_ambiguity_present |=
+            self.legacy_unreadable || !self.stale_legacy_services.is_empty();
+    }
+}
+
+pub(super) fn merge_late_lockless_legacy(path: &Path, evidence: &mut CollectedEvidence) {
+    let legacy = read_legacy(path).unwrap_or_else(|_| LegacyEvidence {
+        unreadable: true,
+        ..Default::default()
+    });
+    evidence.merge_legacy(legacy);
+}
+
 impl LinuxRegistrationScan {
     pub(crate) fn uses_directory_lock(&self) -> bool {
-        self.directory.is_some()
+        self.lock.is_some()
     }
 
     pub(crate) fn begin() -> Result<Self, PlatformError> {
-        let Some(path) = directory() else {
-            return Ok(Self::default());
-        };
-        Self::begin_at(&path)
+        super::directory().map_or_else(|| Ok(Self::default()), |path| Self::begin_at(&path))
     }
 
-    fn begin_at(path: &Path) -> Result<Self, PlatformError> {
-        // Lock even an empty registry so a service can register and exit
-        // during the first scan. Existing directory permissions stay intact.
-        let directory = match create_or_open_directory(path) {
-            Ok(directory) => directory,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::NotFound
-                        | ErrorKind::PermissionDenied
-                        | ErrorKind::ReadOnlyFilesystem
-                ) =>
-            {
-                return Ok(Self::default());
+    fn begin_at(legacy_path: &Path) -> Result<Self, PlatformError> {
+        let path = legacy_path.with_file_name("service-registry");
+        let lock = match open_directory(&path, true).and_then(|dir| open_lock(&dir)) {
+            Ok(lock) if local_locks(&lock)? => {
+                lock.lock_shared()?;
+                Some(lock)
             }
+            Ok(_) => None,
+            Err(error) if is_inaccessible(&error) => None,
             Err(error) => return Err(error.into()),
         };
-        if !local_locks(&directory)? {
-            return Ok(Self::default());
-        }
-        directory.lock_shared()?;
-        let mut legacy = HashMap::new();
-        let mut already_retired = HashSet::new();
-        // Older binaries may unlink their own records without taking the lock.
-        // Their filenames have only the PID and start time.
-        for name in record_names(&directory)? {
-            let name = name?;
-            if is_legacy_filename(&name) {
-                if let Some((record, file_inode)) = read_record(&directory, &name)?
-                    && record.stat_inode.is_none()
-                {
-                    legacy.insert(file_inode, legacy_witness(&record)?);
-                }
-            } else if is_current_filename(&name) && has_mode(&directory, &name, RETIRED_MODE) {
-                already_retired.insert(name);
-            }
-        }
+        let legacy = read_legacy(legacy_path)?;
         Ok(Self {
-            directory: Some(directory),
+            path: Some(path),
+            lock,
             legacy,
-            already_retired,
         })
     }
 
@@ -108,339 +305,534 @@ impl LinuxRegistrationScan {
         self,
         mut matches: impl FnMut(u32, u64, u64) -> bool,
     ) -> Result<Vec<u32>, PlatformError> {
-        let mut leaders = Vec::new();
-        self.finish_with_evidence(|pid, start, inode| {
-            if matches(pid, start, inode) {
-                leaders.push(pid);
+        let (evidence, gc) = self.collect_evidence()?;
+        let mut pids = Vec::new();
+        for record in evidence.registrations {
+            let instance = record.supervisor;
+            if matches(instance.pid, instance.start_time, instance.stat_inode) {
+                pids.push(instance.pid);
             }
-        })?;
-        leaders.sort_unstable();
-        leaders.dedup();
-        Ok(leaders)
+        }
+        if let Some(gc) = gc {
+            gc.run();
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        Ok(pids)
     }
 
-    /// Visits each registration that can provide identity evidence for this scan.
-    /// A published record can still be evidence after its process has exited.
-    pub(crate) fn finish_with_evidence(
+    pub(crate) fn collect_evidence(
         self,
-        mut observe: impl FnMut(u32, u64, u64),
-    ) -> Result<(), PlatformError> {
-        let Some(directory) = self.directory else {
-            return Ok(());
+    ) -> Result<(CollectedEvidence, Option<PendingRegistryGc>), PlatformError> {
+        self.collect_with_snapshot_hook(|| {})
+    }
+
+    fn collect_with_snapshot_hook(
+        self,
+        on_snapshot: impl FnOnce(),
+    ) -> Result<(CollectedEvidence, Option<PendingRegistryGc>), PlatformError> {
+        let Some(path) = self.path else {
+            return Ok((CollectedEvidence::default(), None));
         };
-        for witness in self.legacy.values().flatten() {
-            observe(witness.pid, witness.start, witness.inode);
+        let mut result = CollectedEvidence::default();
+        match open_directory(&path, false) {
+            Ok(dir) => {
+                for name in record_names(&dir)? {
+                    match parse_authoritative(&dir, &name)? {
+                        Some((ParsedRecord::Known(record), _)) => result.registrations.push(record),
+                        Some((ParsedRecord::Unknown(version), _)) => {
+                            result.unknown_schemas.push((path.join(name), version))
+                        }
+                        None => {}
+                    }
+                }
+            }
+            Err(error) if is_inaccessible(&error) => {}
+            Err(error) => return Err(error.into()),
         }
-        let mut records = HashMap::new();
-        for name in record_names(&directory)? {
-            let name = name?;
-            // Retirement preserves the payload for scans already in progress.
-            if self.already_retired.contains(&name) {
+        result.merge_legacy(self.legacy);
+        result.merge_legacy(read_legacy(&path.with_file_name("independent-processes"))?);
+        on_snapshot();
+        let unlock_error = self.lock.as_ref().and_then(|lock| lock.unlock().err());
+        Ok((
+            result,
+            Some(PendingRegistryGc {
+                path,
+                lock: self.lock,
+                unlock_error,
+            }),
+        ))
+    }
+}
+
+fn older_than(modified: SystemTime, grace: Duration) -> bool {
+    modified.elapsed().is_ok_and(|elapsed| elapsed >= grace)
+}
+
+impl PendingRegistryGc {
+    pub(crate) fn run(mut self) -> CleanupResult {
+        let mut result = CleanupResult::default();
+        let error =
+            self.unlock_error
+                .take()
+                .or_else(|| match self.lock.as_ref().map(File::try_lock) {
+                    Some(Err(TryLockError::WouldBlock)) => None,
+                    Some(Err(TryLockError::Error(error))) => Some(error),
+                    _ => self.clean(&mut result).err(),
+                });
+        if let Some(error) = error {
+            result.errors.push(CleanupError { path: None, error });
+        }
+        result
+    }
+
+    fn clean(&self, result: &mut CleanupResult) -> io::Result<()> {
+        let dir = match open_directory(&self.path, false) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        for name in record_names(&dir)? {
+            let remove = match self.can_collect(&dir, &name) {
+                Ok(remove) => remove,
+                Err(error) => {
+                    result.errors.push(CleanupError {
+                        path: Some(name),
+                        error,
+                    });
+                    continue;
+                }
+            };
+            if remove {
+                match unlinkat(&dir, &*name, UnlinkatFlags::NoRemoveDir) {
+                    Ok(()) => result.removed += 1,
+                    Err(nix::errno::Errno::ENOENT) => {}
+                    Err(error) => result.errors.push(CleanupError {
+                        path: Some(name),
+                        error: error.into(),
+                    }),
+                }
+            }
+        }
+        let mut protected = HashSet::new();
+        for name in record_names(&dir)? {
+            if let Some((ParsedRecord::Known(record), _)) = parse_authoritative(&dir, &name)? {
+                protected.insert((record.supervisor.pid, record.supervisor.start_time));
+            }
+        }
+        self.clean_legacy(result, &protected)?;
+        Ok(())
+    }
+
+    fn clean_legacy(
+        &self,
+        result: &mut CleanupResult,
+        protected: &HashSet<(u32, u64)>,
+    ) -> io::Result<()> {
+        let dir = match open_directory(&self.path.with_file_name("independent-processes"), false) {
+            Ok(dir) => dir,
+            Err(error) if is_inaccessible(&error) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        for name in record_names(&dir)? {
+            if !name.to_str().is_some_and(|name| name.ends_with(".json")) {
                 continue;
             }
-            if let Some((record, inode)) = read_record(&directory, &name)? {
-                if let Some(stat_inode) = record.stat_inode {
-                    observe(record.pid, record.started_at_micros, stat_inode);
-                } else if !self.legacy.contains_key(&inode)
-                    && let Some(witness) = legacy_witness(&record)?
-                {
-                    observe(witness.pid, witness.start, witness.inode);
-                }
-                records.insert(name, (record, inode));
+            let Some((bytes, modified)) = read_bytes(&dir, &name, 4096)? else {
+                continue;
+            };
+            if self.lock.is_none() && !older_than(modified, LOCKLESS_GC_GRACE) {
+                continue;
             }
-        }
-
-        // Other scans may still need the records, and publishers hold a shared
-        // lock until their files are readable.
-        directory.unlock()?;
-        match directory.try_lock() {
-            Ok(()) => clean_records(&directory, records),
-            Err(TryLockError::WouldBlock) => Ok(()),
-            Err(TryLockError::Error(error)) => Err(error.into()),
-        }
-    }
-}
-
-fn clean_records(
-    directory: &File,
-    records: HashMap<OsString, (Record, u64)>,
-) -> Result<(), PlatformError> {
-    // Re-enumerate under the exclusive lock to include files created while
-    // the scan could still overlap a publisher.
-    for name in record_names(directory)? {
-        let name = name?;
-        let stale_candidate = records.get(&name);
-        let current_name = is_current_filename(&name);
-        if !current_name && stale_candidate.is_none() {
-            continue;
-        }
-        let Some((inode, mode)) = owned_regular_file(directory, &name) else {
-            continue;
-        };
-        let inactive = current_name && (mode.is_empty() || mode == RETIRED_MODE);
-        if inactive
-            || stale_candidate
-                .is_some_and(|(record, seen)| inode == *seen && record_is_stale(record))
-        {
-            let _ = unlinkat(directory, name.as_os_str(), UnlinkatFlags::NoRemoveDir);
-        }
-    }
-    Ok(())
-}
-
-fn is_current_filename(name: &OsStr) -> bool {
-    fn decimal(part: &str) -> bool {
-        !part.is_empty()
-            && (part.len() == 1 || !part.starts_with('0'))
-            && part.bytes().all(|byte| byte.is_ascii_digit())
-    }
-    let Some((pid, rest)) = name
-        .to_str()
-        .and_then(|name| name.strip_suffix(".json"))
-        .and_then(|name| name.split_once('-'))
-    else {
-        return false;
-    };
-    let Some((start, inode)) = rest.split_once('-') else {
-        return false;
-    };
-    decimal(pid)
-        && decimal(start)
-        && decimal(inode)
-        && pid.parse::<u32>().is_ok()
-        && start.parse::<u64>().is_ok()
-        && inode.parse::<u64>().is_ok()
-}
-
-fn owned_regular_file(directory: &File, name: &OsStr) -> Option<(u64, Mode)> {
-    let stat = fstatat(directory, name, AtFlags::AT_SYMLINK_NOFOLLOW).ok()?;
-    (stat.st_uid == getuid().as_raw() && SFlag::from_bits_truncate(stat.st_mode) == SFlag::S_IFREG)
-        .then(|| (stat.st_ino, Mode::from_bits_truncate(stat.st_mode)))
-}
-
-fn has_mode(directory: &File, name: &OsStr, mode: Mode) -> bool {
-    owned_regular_file(directory, name).is_some_and(|(_, actual)| actual == mode)
-}
-
-fn is_legacy_filename(name: &OsStr) -> bool {
-    name.to_str()
-        .and_then(|name| name.strip_suffix(".json"))
-        .and_then(|name| name.split_once('-'))
-        .is_some_and(|(pid, start)| pid.parse::<u32>().is_ok() && start.parse::<u64>().is_ok())
-}
-
-fn record_names(directory: &File) -> io::Result<impl Iterator<Item = io::Result<OsString>>> {
-    // Enumerate the locked directory itself even if its path is renamed.
-    let entries = fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))?;
-    Ok(entries.filter_map(|entry| {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => return Some(Err(error)),
-        };
-        match entry.file_type() {
-            Ok(kind) if kind.is_file() => Some(Ok(entry.file_name())),
-            Ok(_) => None,
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => Some(Err(error)),
-        }
-    }))
-}
-
-pub(super) fn register(
-    root: ProcessSnapshot,
-    path: &Path,
-) -> Result<IndependentServiceRegistration, PlatformError> {
-    let directory = create_or_open_directory(path)?;
-    if !local_locks(&directory)? {
-        return super::register_legacy(root, path);
-    }
-    let stat = File::open("/proc/self/stat")?;
-    let stat_inode = stat.metadata()?.ino();
-    let name = format!("{}-{}-{stat_inode}.json", root.id, root.started_at_micros);
-    let record = Record {
-        pid: root.id,
-        started_at_micros: root.started_at_micros,
-        executable: root.executable,
-        stat_inode: Some(stat_inode),
-    };
-    let data =
-        serde_json::to_vec(&record).map_err(|error| PlatformError::Invalid(error.to_string()))?;
-    directory.lock_shared()?;
-    let mut file = File::from(
-        openat(
-            &directory,
-            name.as_str(),
-            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io::Error::from)?,
-    );
-    // Publish by granting owner read access after the whole record is written.
-    // An unpublished file cannot serve as scan evidence.
-    if let Err(error) = file
-        .write_all(&data)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(PUBLISHED_MODE.bits())))
-    {
-        let _ = unlinkat(&directory, name.as_str(), UnlinkatFlags::NoRemoveDir);
-        return Err(error.into());
-    }
-    Ok(IndependentServiceRegistration {
-        file: path.join(name),
-        stat: Some(stat),
-    })
-}
-
-pub(super) fn remove(path: &Path) {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return;
-    };
-    let Ok(directory) = open_directory(parent) else {
-        return;
-    };
-    match directory.try_lock() {
-        Ok(()) => {
-            let _ = unlinkat(&directory, name, UnlinkatFlags::NoRemoveDir);
-            return;
-        }
-        Err(TryLockError::WouldBlock) => {}
-        Err(TryLockError::Error(_)) => return,
-    }
-    // Keep the record readable for overlapping scans, while a later scan
-    // can recognize the retirement even if it cannot clean up yet.
-    let Ok(fd) = openat(
-        &directory,
-        name,
-        OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW,
-        Mode::empty(),
-    ) else {
-        return;
-    };
-    let file = File::from(fd);
-    if let Ok(metadata) = file.metadata()
-        && is_readable_record(&metadata)
-        && file
-            .set_permissions(fs::Permissions::from_mode(RETIRED_MODE.bits()))
-            .is_ok()
-        // The scan may have released its lock before the retirement was marked.
-        && directory.try_lock().is_ok()
-        && owned_regular_file(&directory, name) == Some((metadata.ino(), RETIRED_MODE))
-    {
-        let _ = unlinkat(&directory, name, UnlinkatFlags::NoRemoveDir);
-    }
-}
-
-fn create_or_open_directory(path: &Path) -> io::Result<File> {
-    match open_directory(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            DirBuilder::new().recursive(true).mode(0o700).create(path)?;
-            open_directory(path)
-        }
-        result => result,
-    }
-}
-
-fn open_directory(path: &Path) -> io::Result<File> {
-    let directory = File::from(open(
-        path,
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )?);
-    let metadata = directory.metadata()?;
-    if metadata.uid() != getuid().as_raw() || metadata.mode() & 0o022 != 0 {
-        return Err(ErrorKind::PermissionDenied.into());
-    }
-    Ok(directory)
-}
-
-fn read_record(directory: &File, name: &OsStr) -> io::Result<Option<(Record, u64)>> {
-    let file = match openat(
-        directory,
-        name,
-        OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW,
-        Mode::empty(),
-    ) {
-        Ok(fd) => File::from(fd),
-        Err(error) => {
-            let error = io::Error::from(error);
-            if matches!(
-                error.kind(),
-                ErrorKind::NotFound | ErrorKind::PermissionDenied
-            ) || error.raw_os_error() == Some(nix::libc::ELOOP)
+            let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
+                continue;
+            };
+            if protected.contains(&(record.pid, record.started_at_micros)) {
+                continue;
+            }
+            let stale = ProcessInstance::capture(record.pid).is_ok_and(|current| {
+                current.is_none_or(|(live, _, _)| {
+                    live.start_time != record.started_at_micros
+                        || record
+                            .stat_inode
+                            .is_some_and(|inode| inode != live.stat_inode)
+                })
+            });
+            if stale
+                && read_bytes(&dir, &name, 4096)?.is_some_and(|(current, current_modified)| {
+                    current == bytes && current_modified == modified
+                })
             {
-                return Ok(None);
+                match unlinkat(&dir, &*name, UnlinkatFlags::NoRemoveDir) {
+                    Ok(()) => result.removed += 1,
+                    Err(nix::errno::Errno::ENOENT) => {}
+                    Err(error) => result.errors.push(CleanupError {
+                        path: Some(name),
+                        error: error.into(),
+                    }),
+                }
             }
-            return Err(error);
         }
-    };
-    let metadata = file.metadata()?;
-    if !is_readable_record(&metadata) {
-        return Ok(None);
+        Ok(())
     }
-    let mut data = Vec::new();
-    file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut data)?;
-    if data.len() as u64 > MAX_RECORD_BYTES {
-        return Ok(None);
+
+    fn can_collect(&self, dir: &File, name: &OsStr) -> io::Result<bool> {
+        self.check_record_for_collection(dir, name, ProcessInstance::confirmed_exited)
     }
-    Ok(serde_json::from_slice(&data)
-        .ok()
-        .map(|record| (record, metadata.ino())))
-}
 
-fn is_readable_record(metadata: &fs::Metadata) -> bool {
-    metadata.is_file()
-        && metadata.len() <= MAX_RECORD_BYTES
-        && metadata.mode() & 0o400 != 0
-        && metadata.mode() & 0o077 == 0
-        && metadata.uid() == getuid().as_raw()
-}
-
-fn matching_live_stat(record: &Record) -> Result<Option<u64>, PlatformError> {
-    let pid = record.pid;
-    let file = match File::open(format!("/proc/{pid}/stat")) {
-        Ok(file) => file,
-        Err(error)
-            if error.kind() == ErrorKind::NotFound
-                || error.raw_os_error() == Some(nix::libc::ESRCH) =>
+    fn check_record_for_collection(
+        &self,
+        dir: &File,
+        name: &OsStr,
+        supervisor_exited: impl FnOnce(ProcessInstance) -> bool,
+    ) -> io::Result<bool> {
+        if let Some((pid, nonce)) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(".tmp."))
+            .and_then(|name| name.split_once('.'))
         {
+            let Some(pid) = pid
+                .parse::<u32>()
+                .ok()
+                .and_then(|pid| i32::try_from(pid).ok())
+                .and_then(rustix::process::Pid::from_raw)
+            else {
+                return Ok(false);
+            };
+            return Ok(valid_id(nonce)
+                && read_bytes(dir, name, MAX_RECORD_BYTES)?
+                    .is_some_and(|(_, modified)| older_than(modified, TMP_FILE_GC_GRACE))
+                && rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH));
+        }
+        let Some((ParsedRecord::Known(first), modified)) = parse_authoritative(dir, name)? else {
+            return Ok(false);
+        };
+        if self.lock.is_none() && !older_than(modified, LOCKLESS_GC_GRACE)
+            || !supervisor_exited(first.supervisor)
+        {
+            return Ok(false);
+        }
+        let Some((ParsedRecord::Known(latest), modified)) = parse_authoritative(dir, name)? else {
+            return Ok(false);
+        };
+        Ok(
+            (self.lock.is_some() || older_than(modified, LOCKLESS_GC_GRACE))
+                && latest.service_instance_id == first.service_instance_id
+                && latest.supervisor == first.supervisor
+                && latest.generation >= first.generation
+                && latest.children.iter().all(|child| child.confirmed_exited()),
+        )
+    }
+}
+
+fn nonce() -> io::Result<String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut random = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(format!(
+        "{:032x}-{}",
+        u128::from_ne_bytes(random),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn publish(dir: &File, name: &str, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let tmp = format!(".tmp.{}.{}", std::process::id(), nonce()?);
+    let mut file = File::from(openat(
+        dir,
+        tmp.as_str(),
+        OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+        PRIVATE_FILE,
+    )?);
+    let result = file.write_all(bytes);
+    drop(file);
+    let result =
+        result.and_then(|()| renameat(dir, tmp.as_str(), dir, name).map_err(io::Error::from));
+    if result.is_err() {
+        let _ = unlinkat(dir, tmp.as_str(), UnlinkatFlags::NoRemoveDir);
+    }
+    result
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum UnregisterOutcome {
+    Removed,
+    DeferredToGc,
+}
+
+pub(super) struct LinuxRegistrationHandle {
+    id: String,
+    supervisor: ProcessInstance,
+    directory: File,
+    legacy_directory: File,
+    legacy_name: String,
+    _supervisor_pin: File,
+    writer: Mutex<WriterState>,
+    unregister_lock_timeout: Duration,
+}
+
+struct WriterState {
+    record: ServiceRecord,
+    terminated: bool,
+    child_pins: HashMap<(u32, u64), File>,
+}
+
+impl LinuxRegistrationHandle {
+    pub(super) fn register(
+        root: ProcessSnapshot,
+        legacy_path: &Path,
+    ) -> Result<Self, PlatformError> {
+        let directory = open_directory(&legacy_path.with_file_name("service-registry"), true)?;
+        drop(open_lock(&directory)?);
+        let Some((supervisor, stat, pin)) = ProcessInstance::capture(root.id)? else {
+            return Err(PlatformError::NotFound(
+                "independent supervisor disappeared".into(),
+            ));
+        };
+        if stat.process_group_id != root.id || supervisor.start_time != root.started_at_micros {
+            return Err(PlatformError::Invalid(
+                "independent service must be its own process-group leader (PID == PGID)".into(),
+            ));
+        }
+        let id = format!("svc-{}-{}-{}", root.id, supervisor.start_time, nonce()?);
+        let record = ServiceRecord {
+            schema_version: SUPPORTED_SCHEMA_MAX,
+            service_instance_id: id.clone(),
+            generation: 1,
+            supervisor,
+            supervisor_pgid: stat.process_group_id,
+            supervisor_sid: stat.session_id,
+            children: Vec::new(),
+            state: RecordState::Prepared,
+            extensions: None,
+            is_legacy_v1: false,
+            leader_verified: true,
+        };
+        let name = format!("{id}.json");
+        let legacy_name = format!("{}-{}.json", root.id, root.started_at_micros);
+        publish(&directory, &name, &record.encode()?)?;
+        let mirror = (|| -> io::Result<File> {
+            let dir = open_directory(legacy_path, true)?;
+            let bytes = serde_json::to_vec(&Record {
+                pid: root.id,
+                started_at_micros: root.started_at_micros,
+                executable: root.executable,
+                stat_inode: None,
+            })
+            .map_err(io::Error::other)?;
+            publish(&dir, &legacy_name, &bytes)?;
+            Ok(dir)
+        })();
+        let legacy_directory = match mirror {
+            Ok(dir) => dir,
+            Err(error) => {
+                if let Err(cleanup) =
+                    unlinkat(&directory, name.as_str(), UnlinkatFlags::NoRemoveDir)
+                {
+                    return Err(io::Error::other(format!("legacy registration failed: {error}; authoritative rollback failed: {cleanup}")).into());
+                }
+                return Err(error.into());
+            }
+        };
+        Ok(Self {
+            id,
+            supervisor,
+            directory,
+            legacy_directory,
+            legacy_name,
+            _supervisor_pin: pin,
+            writer: Mutex::new(WriterState {
+                record,
+                terminated: false,
+                child_pins: HashMap::new(),
+            }),
+            unregister_lock_timeout: UNREGISTER_LOCK_TIMEOUT,
+        })
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn state(&self) -> Result<std::sync::MutexGuard<'_, WriterState>, PlatformError> {
+        self.writer
+            .lock()
+            .map_err(|_| PlatformError::Invalid("service registry writer is poisoned".into()))
+    }
+
+    fn update(
+        &self,
+        writer: &mut WriterState,
+        mutate: impl FnOnce(&mut ServiceRecord),
+    ) -> Result<(), PlatformError> {
+        if writer.terminated {
+            return Err(PlatformError::Invalid(
+                "service registry writer is sealed".into(),
+            ));
+        }
+        let name = format!("{}.json", self.id);
+        if !matches!(parse_authoritative(&self.directory, OsStr::new(&name))?, Some((ParsedRecord::Known(record), _)) if record.supervisor == self.supervisor && record.generation == writer.record.generation)
+        {
+            return Err(PlatformError::Invalid(
+                "service registry baseline generation changed".into(),
+            ));
+        }
+        let mut next = writer.record.clone();
+        next.generation = next.generation.checked_add(1).ok_or_else(|| {
+            PlatformError::Invalid("service registry generation exhausted".into())
+        })?;
+        mutate(&mut next);
+        publish(&self.directory, &name, &next.encode()?)?;
+        writer.record = next;
+        Ok(())
+    }
+
+    pub(super) fn register_child_pid(
+        &self,
+        pid: u32,
+    ) -> Result<Option<ProcessInstance>, PlatformError> {
+        let mut writer = self.state()?;
+        if writer.terminated {
+            return Err(PlatformError::Invalid(
+                "service registry writer is sealed".into(),
+            ));
+        }
+        let Some((child, stat, pin)) = ProcessInstance::capture(pid)? else {
             return Ok(None);
+        };
+        if stat.parent_id != self.supervisor.pid {
+            return Err(PlatformError::Invalid(format!(
+                "PID {pid} is not a direct child of the independent supervisor"
+            )));
         }
-        Err(error) => return Err(error.into()),
-    };
-    let inode = file.metadata()?.ino();
-    if record.stat_inode.is_some_and(|expected| expected != inode) {
-        return Ok(None);
+        self.bind(&mut writer, child)?;
+        writer.child_pins.insert((pid, child.start_time), pin);
+        Ok(Some(child))
     }
-    match read_linux_stat(pid, &file) {
-        Ok(stat) if !stat.exited && stat.started_at_micros == record.started_at_micros => {
-            Ok(Some(inode))
+
+    fn bind(&self, writer: &mut WriterState, child: ProcessInstance) -> Result<(), PlatformError> {
+        self.update(writer, |record| {
+            if !record.children.contains(&child) {
+                record.children.push(child);
+            }
+            record.state = RecordState::Committed;
+        })
+    }
+
+    pub(super) fn remove_child_pid(&self, pid: u32) -> Result<(), PlatformError> {
+        let mut writer = self.state()?;
+        if !writer.record.children.iter().any(|child| child.pid == pid) {
+            return Ok(());
         }
-        Ok(_) | Err(PlatformError::NotFound(_)) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn record_is_stale(record: &Record) -> bool {
-    matches!(matching_live_stat(record), Ok(None))
-}
-
-fn legacy_witness(record: &Record) -> Result<Option<LegacyWitness>, PlatformError> {
-    match matching_live_stat(record) {
-        Ok(Some(inode)) => Ok(Some(LegacyWitness {
-            pid: record.pid,
-            start: record.started_at_micros,
-            inode,
-        })),
-        Ok(None) => Ok(None),
-        Err(PlatformError::Io(error))
-            if matches!(
-                error.raw_os_error(),
-                Some(nix::libc::EMFILE | nix::libc::ENFILE)
-            ) =>
+        if writer
+            .record
+            .children
+            .iter()
+            .any(|child| child.pid == pid && !child.confirmed_exited())
         {
-            Err(error.into())
+            return Err(PlatformError::Invalid(format!(
+                "cannot remove a surviving child PID {pid}"
+            )));
         }
-        Err(_) => Ok(None),
+        self.update(&mut writer, |record| {
+            record.children.retain(|child| child.pid != pid)
+        })?;
+        writer.child_pins.retain(|(child, _), _| *child != pid);
+        Ok(())
+    }
+
+    pub(super) fn handoff_on_exit(&self) -> Result<(), PlatformError> {
+        let mut writer = self.state()?;
+        if writer.terminated {
+            return Ok(());
+        }
+        if writer
+            .record
+            .children
+            .iter()
+            .any(|child| !child.confirmed_exited())
+        {
+            self.update(&mut writer, |record| {
+                record.state = RecordState::HandoffOnly
+            })?;
+            writer.terminated = true;
+            return Ok(());
+        }
+        writer.terminated = true;
+        drop(writer);
+        self.remove_sealed().map(drop)
+    }
+
+    pub(super) fn unregister(&self) -> Result<UnregisterOutcome, PlatformError> {
+        let mut writer = self.state()?;
+        if writer.terminated {
+            return Ok(UnregisterOutcome::DeferredToGc);
+        }
+        if writer
+            .record
+            .children
+            .iter()
+            .any(|child| !child.confirmed_exited())
+        {
+            return Err(PlatformError::Invalid(
+                "cannot unregister with surviving service children".into(),
+            ));
+        }
+        writer.terminated = true;
+        writer.child_pins.clear();
+        drop(writer);
+        self.remove_sealed()
+    }
+
+    fn remove_sealed(&self) -> Result<UnregisterOutcome, PlatformError> {
+        let lock = open_lock(&self.directory)?;
+        if local_locks(&lock)? {
+            let deadline = Instant::now() + self.unregister_lock_timeout;
+            loop {
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(TryLockError::Error(error)) => return Err(error.into()),
+                    Err(TryLockError::WouldBlock) => {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            eprintln!(
+                                "codexhost service registry unregister deferred: id={}",
+                                self.id
+                            );
+                            return Ok(UnregisterOutcome::DeferredToGc);
+                        }
+                        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+                    }
+                }
+            }
+        } else {
+            return Ok(UnregisterOutcome::DeferredToGc);
+        }
+        match unlinkat(
+            &self.directory,
+            format!("{}.json", self.id).as_str(),
+            UnlinkatFlags::NoRemoveDir,
+        ) {
+            Ok(()) | Err(nix::errno::Errno::ENOENT) => {}
+            Err(error) => return Err(io::Error::from(error).into()),
+        }
+        let _ = unlinkat(
+            &self.legacy_directory,
+            self.legacy_name.as_str(),
+            UnlinkatFlags::NoRemoveDir,
+        );
+        Ok(UnregisterOutcome::Removed)
+    }
+}
+
+impl Drop for LinuxRegistrationHandle {
+    fn drop(&mut self) {
+        if let Err(error) = self.handoff_on_exit() {
+            eprintln!("codexhost service registry handoff: {error}");
+        }
     }
 }
 

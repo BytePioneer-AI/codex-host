@@ -237,7 +237,7 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
         .ready
         .as_ref()
         .ok_or("Internal Web startup requires --ready-file")?;
-    let _independent = codexhost_platform::register_independent_service()?;
+    let independent = codexhost_platform::register_independent_service()?;
     let supervisor = codexhost_platform::process_snapshot(std::process::id())?;
     let node_ready = options.data.join("web-service-node-ready.json");
     let stop = options.data.join(STOP);
@@ -249,7 +249,9 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
         loop {
             remove_file(&node_ready)?;
             let mut command = serve_command(options, &node_ready)?;
+            independent.configure_managed_child_command(&mut command);
             let mut child = spawn_supervised(&mut command)?;
+            independent.register_child_pid(child.id())?;
             let mut stderr = child.take_stderr().expect("piped Web stderr");
             let diagnostics = thread::spawn(move || {
                 let mut tail = Vec::new();
@@ -311,6 +313,7 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
                     child.wait_for_tree_exit(Duration::from_secs(5))?
                 }
             };
+            independent.remove_child_pid(child.id())?;
             let diagnostic = diagnostics.join().expect("Web stderr reader")?;
             remove_file(&node_ready)?;
             if stop.exists() {

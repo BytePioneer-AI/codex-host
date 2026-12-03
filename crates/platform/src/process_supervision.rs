@@ -470,6 +470,67 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn unknown_registry_schema_does_not_hide_host_children() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        const TEST: &str =
+            "process_supervision::tests::unknown_registry_schema_does_not_hide_host_children";
+        const ROLE: &str = "CODEXHOST_TEST_UNKNOWN_SCHEMA_HOST";
+        if std::env::var_os(ROLE).is_none() {
+            crate::linux_process_observation::tests::run_with_writable_home(
+                "codexhost-host-schema-XXXXXX",
+                |home| {
+                    Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", TEST, "--nocapture"])
+                        .env("HOME", home)
+                        .env(ROLE, "1")
+                        .output()
+                        .unwrap()
+                },
+            );
+            return;
+        }
+        nix::sys::prctl::set_child_subreaper(true).unwrap();
+        let registry = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".codexhost/service-registry");
+        fs::create_dir_all(&registry).unwrap();
+        let future = registry.join("future.json");
+        fs::write(&future, br#"{"schema_version":99}"#).unwrap();
+        fs::set_permissions(&future, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                r#"setsid /bin/sh -c 'printf "%s\n" "$$"; exec /bin/sleep 30' & wait"#,
+            ])
+            .stdout(Stdio::piped());
+        let mut host = spawn_supervised(&mut command).unwrap();
+        let mut line = String::new();
+        BufReader::new(host.take_stdout().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let pid: u32 = line.trim().parse().unwrap();
+        let worker = unix_process_snapshot(pid).unwrap();
+        assert_eq!(worker.parent_id, host.id());
+        assert_eq!(worker.process_group_id, pid);
+        let outcome = (|| -> Result<_, crate::PlatformError> {
+            host.force_terminate()?;
+            host.wait_for_tree_exit(Duration::from_secs(5))?;
+            Ok(unix_process_snapshot(pid).is_err())
+        })();
+        if unix_process_snapshot(pid).is_ok() {
+            let _ = crate::terminate_process_instance(&worker, true);
+        }
+        nix::sys::wait::waitpid(nix::unistd::Pid::from_raw(pid.try_into().unwrap()), None).unwrap();
+        assert!(
+            outcome.unwrap(),
+            "Host reported tree exit while its setsid child remained alive"
+        );
+        assert!(future.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn linux_fd_pressure_releases_watches_and_cleans_up() {
         use nix::libc::{EMFILE, SIGKILL, SIGTERM};
         use rustix::process::{Resource, getrlimit, setrlimit};

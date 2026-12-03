@@ -122,6 +122,9 @@ fn options(arguments: &[String]) -> Result<Options, Box<dyn Error>> {
 }
 
 pub(super) fn clean(command: &mut Command) {
+    command
+        .env_remove(codexhost_platform::CODEX_DESKTOP_MANAGED_ENV)
+        .env_remove(codexhost_platform::CODEX_SERVICE_OWNER_ENV);
     let source = crate::installation_layout::current_executable_is_source_checkout_build();
     for (key, _) in env::vars_os() {
         let upper = key.to_string_lossy().to_ascii_uppercase();
@@ -288,10 +291,12 @@ fn serve(mut options: Options) -> Result<(), Box<dyn Error>> {
                 .into_owned(),
         );
     }
-    let _independent = codexhost_platform::register_independent_service()?;
+    let independent = codexhost_platform::register_independent_service()?;
     let node_ready = ready.with_extension("node");
     let mut command = serve_command(&options, &node_ready)?;
+    independent.configure_managed_child_command(&mut command);
     let mut child = spawn_supervised(&mut command)?;
+    child.bind_to_service(&independent)?;
     let result = (|| -> Result<(), Box<dyn Error>> {
         let mut published = false;
         let mut started_update = None;

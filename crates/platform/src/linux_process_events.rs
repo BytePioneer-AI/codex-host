@@ -13,8 +13,8 @@ use rustix::process::{Pid, PidfdFlags, pidfd_open};
 use super::{PlatformError, ProcessSnapshot};
 
 const FALLBACK_SCAN_INTERVAL: Duration = Duration::from_secs(2);
-const MAX_PIDFDS: usize = 128;
-// A procfs scan can hold its root fd, directory iterator and a stat fd.
+pub(super) const MAX_PIDFDS: usize = 128;
+// A scan can hold the service registry directory, a directory iterator and one file.
 const SCAN_FDS: usize = 3;
 
 pub(super) struct ProcessEvents {
@@ -29,7 +29,7 @@ struct ProcessWatches {
     scan_reserve: Vec<File>,
 }
 
-fn reserve_scan_fds() -> std::io::Result<Vec<File>> {
+pub(super) fn reserve_scan_fds() -> std::io::Result<Vec<File>> {
     (0..SCAN_FDS).map(|_| File::open("/proc")).collect()
 }
 

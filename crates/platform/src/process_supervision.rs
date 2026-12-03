@@ -227,6 +227,34 @@ impl SupervisedChild {
         self.child.try_wait()
     }
 
+    /// Bind a newly spawned service child before publishing readiness. Its direct
+    /// child handle remains usable even if the registry cannot be scanned.
+    pub fn bind_to_service(
+        &mut self,
+        registration: &crate::IndependentServiceRegistration,
+    ) -> Result<(), PlatformError> {
+        registration
+            .register_child_pid(self.id())
+            .map(drop)
+            .map_err(|error| {
+                let cleanup = self.child.try_wait().and_then(|status| {
+                    if status.is_none() {
+                        self.child.kill()?;
+                        self.child.wait()?;
+                    }
+                    Ok(())
+                });
+                let detail = match cleanup {
+                    Ok(()) => "direct child reaped, descendant cleanup unconfirmed".to_owned(),
+                    Err(failure) => format!("direct child cleanup failed: {failure}"),
+                };
+                PlatformError::Invalid(format!(
+                    "binding service child PID {}: {error}; {detail}",
+                    self.id()
+                ))
+            })
+    }
+
     pub fn terminate(&mut self) -> Result<(), PlatformError> {
         #[cfg(target_os = "windows")]
         if let Some(guard) = &self.guard {
@@ -467,6 +495,104 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unknown_registry_schema_does_not_hide_host_children() {
+        use nix::errno::Errno;
+        use nix::sys::signal::{Signal, kill};
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+        use nix::unistd::Pid;
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        const TEST: &str =
+            "process_supervision::tests::unknown_registry_schema_does_not_hide_host_children";
+        const ROLE: &str = "CODEXHOST_TEST_UNKNOWN_SCHEMA_HOST";
+        if std::env::var_os(ROLE).is_none() {
+            crate::linux_process_observation::tests::run_with_writable_home(
+                "codexhost-host-schema-XXXXXX",
+                |home| {
+                    Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", TEST, "--nocapture"])
+                        .env("HOME", home)
+                        .env(ROLE, "1")
+                        .output()
+                        .unwrap()
+                },
+            );
+            return;
+        }
+        nix::sys::prctl::set_child_subreaper(true).unwrap();
+        let registry = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".codexhost/service-registry");
+        fs::create_dir_all(&registry).unwrap();
+        let future = registry.join("future.json");
+        fs::write(&future, br#"{"schema_version":99}"#).unwrap();
+        fs::set_permissions(&future, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                r#"setsid /bin/sh -c 'printf "%s\n" "$$"; exec /bin/sleep 30' & wait"#,
+            ])
+            .stdout(Stdio::piped());
+        let mut host = spawn_supervised(&mut command).unwrap();
+        let mut line = String::new();
+        BufReader::new(host.take_stdout().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let pid: u32 = line.trim().parse().unwrap();
+        let child_pid = Pid::from_raw(pid.try_into().unwrap());
+        let wait_for_worker = || -> Result<WaitStatus, crate::PlatformError> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match waitpid(child_pid, Some(WaitPidFlag::WNOHANG)) {
+                    Ok(WaitStatus::StillAlive) | Err(Errno::EINTR) => {}
+                    Ok(status) => return Ok(status),
+                    Err(error) => return Err(std::io::Error::from(error).into()),
+                }
+                if Instant::now() >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "waiting for adopted worker",
+                    )
+                    .into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let worker = unix_process_snapshot(pid).unwrap();
+            assert_eq!(worker.parent_id, host.id());
+            assert_eq!(worker.process_group_id, pid);
+            host.force_terminate().unwrap();
+            host.wait_for_tree_exit(Duration::from_secs(5)).unwrap();
+            assert_eq!(
+                wait_for_worker().unwrap(),
+                WaitStatus::Signaled(child_pid, Signal::SIGKILL, false)
+            );
+        }));
+        if outcome.is_err() {
+            let _ = host.child.kill();
+            let _ = host.wait();
+            // After adoption a waitable, live worker still belongs to this fixture.
+            loop {
+                match waitpid(child_pid, Some(WaitPidFlag::WNOHANG)) {
+                    Err(Errno::EINTR) => continue,
+                    Ok(WaitStatus::StillAlive) => {
+                        kill(child_pid, Signal::SIGKILL).unwrap();
+                        wait_for_worker().unwrap();
+                    }
+                    _ => {}
+                }
+                break;
+            }
+        }
+        if let Err(failure) = outcome {
+            std::panic::resume_unwind(failure);
+        }
+        assert!(future.exists());
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

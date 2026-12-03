@@ -168,6 +168,8 @@ it.each(["0", "1"])(
   async (webService) => {
     const f = await fixture();
     vi.stubEnv("CODEXHOST_RUNTIME_TOKEN", "fixture-poison");
+    vi.stubEnv("CODEX_DESKTOP_MANAGED", "desktop-parent");
+    vi.stubEnv("CODEX_SERVICE_OWNER", "service-parent");
     vi.stubEnv("NODE_OPTIONS", "--fixture-poison");
     vi.stubEnv("NODE_PATH", "/fixture-poison");
     vi.stubEnv("CODEXHOST_WEB_SERVICE", webService);
@@ -203,6 +205,8 @@ it.each(["0", "1"])(
     ]);
     expect(options.env.NODE_OPTIONS).toBeUndefined();
     expect(options.env.NODE_PATH).toBeUndefined();
+    expect(options.env.CODEX_DESKTOP_MANAGED).toBeUndefined();
+    expect(options.env.CODEX_SERVICE_OWNER).toBeUndefined();
     expect(
       Object.fromEntries(
         Object.entries(options.env).filter(([key]) => key.startsWith("CODEXHOST_")),

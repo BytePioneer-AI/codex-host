@@ -84,7 +84,8 @@ export async function readOmpSessionHistory(
       continue;
     }
     entries.push(entry);
-    leafId = entry.id as string;
+    // Usage telemetry can finish after the conversation has advanced.
+    if (entry.type !== "model_usage") leafId = entry.id as string;
   }
   return { entries, leafId, ...(incomplete ? { incomplete: true } : {}) };
 }

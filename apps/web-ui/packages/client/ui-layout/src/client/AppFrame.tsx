@@ -206,6 +206,17 @@ export function AppFrame({
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE;
   // Phone frames keep no icon rail: the sidebar opens as a drawer over the conversation.
   const phone = viewport < PHONE_BREAKPOINT;
+  const focusDrawer = layoutInfo.focusDrawerOpen !== null;
+  const drawerLayout = phone || focusDrawer;
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (!root.hasAttribute("data-tauri-shell")) return;
+    const sync = () => actions.setWindowFullscreen(root.hasAttribute("data-fullscreen"));
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ["data-fullscreen"] });
+    return () => observer.disconnect();
+  }, [actions]);
   const bindSwipeNavigation = useCallback<RightbarOwnerProps["bindSwipeNavigation"]>(
     (surface) => {
       const frame = frameRef.current;
@@ -214,7 +225,11 @@ export function AppFrame({
     },
     [phone],
   );
-  const sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0;
+  const sidebarCollapsed = focusDrawer
+    ? !layoutInfo.focusDrawerOpen
+    : narrow
+      ? !layoutInfo.narrowExpanded
+      : layoutInfo.sidebar === 0;
   const drawerRef = useRef<HTMLDivElement>(null);
   const drawerBodyRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLButtonElement>(null);
@@ -235,21 +250,21 @@ export function AppFrame({
     frameRef,
     drawerRef,
     backdropRef,
-    phone,
+    drawerLayout,
     !sidebarCollapsed,
     setPhoneOpen,
   );
   useLayoutEffect(() => {
     if (drawerBodyRef.current) drawerBodyRef.current.inert = !drawerPresent;
-  }, [drawerPresent, phone]);
-  useModalLayer(drawerRef, phone && drawerPresent && phoneViewCount === 0, () =>
+  }, [drawerPresent, drawerLayout]);
+  useModalLayer(drawerRef, drawerLayout && drawerPresent && phoneViewCount === 0, () =>
     setPhoneOpen(false),
   );
   const wasDrawerPresent = useRef(drawerPresent);
   useEffect(() => {
     const closed = wasDrawerPresent.current && !drawerPresent;
     wasDrawerPresent.current = drawerPresent;
-    if (!phone || !closed) return;
+    if (!drawerLayout || !closed) return;
     if (
       document.activeElement === document.body ||
       drawerRef.current?.contains(document.activeElement)
@@ -257,7 +272,7 @@ export function AppFrame({
       const control = frameRef.current?.querySelector<HTMLElement>("[data-shell-leading] button");
       if (control) focusWithoutRing(control, { preventScroll: true });
     }
-  }, [phone, drawerPresent]);
+  }, [drawerLayout, drawerPresent]);
   const sidebarPreference = sidebarCollapsed
     ? 0
     : layoutInfo.sidebar === 0
@@ -375,12 +390,12 @@ export function AppFrame({
   const sidebar = useMemo(
     () =>
       renderSlot("sidebar", {
-        collapsed: phone ? false : sidebarCollapsed,
-        width: phone ? drawerWidth - 12 : cols.sidebar,
+        collapsed: drawerLayout ? false : sidebarCollapsed,
+        width: drawerLayout ? drawerWidth - 12 : cols.sidebar,
       }),
-    [renderSlot, sidebarCollapsed, cols.sidebar, phone, drawerWidth],
+    [renderSlot, sidebarCollapsed, cols.sidebar, drawerLayout, drawerWidth],
   );
-  // Close the phone drawer once the user opens a session from it.
+  // Close the overlay drawer when navigating to a different session.
   const currentSessionId = useSessions(
     (state) =>
       Object.values(state.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id,
@@ -389,8 +404,8 @@ export function AppFrame({
   useEffect(() => {
     if (lastSessionId.current === currentSessionId) return;
     lastSessionId.current = currentSessionId;
-    if (phone && !sidebarCollapsed) actions.toggleSidebar();
-  }, [actions, currentSessionId, phone, sidebarCollapsed]);
+    if (drawerLayout && !sidebarCollapsed) actions.toggleSidebar();
+  }, [actions, currentSessionId, drawerLayout, sidebarCollapsed]);
   const main = useMemo(
     () => <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />,
     [usePanelInfo, renderSlot],
@@ -403,11 +418,11 @@ export function AppFrame({
   // --dsh-frame-leading-clearance under the same collapsed condition.
   const leading = useMemo(() => renderSlot("shell.leading", {}), [renderSlot]);
   // Phone presentation stays intact until the drawer finishes its visible exit.
-  const sidebarHidden = phone ? !drawerPresent : sidebarCollapsed;
+  const sidebarHidden = drawerLayout ? !drawerPresent : sidebarCollapsed;
   // On phone, the drawer overlays the leading button (z-index 41 vs 15), so keeping
   // leadingSeat mounted avoids a blank flicker while the drawer slides closed.
-  const leadingMounted = phone || (darwin && sidebarHidden);
-  const gridSidebar = phone ? 0 : cols.sidebar;
+  const leadingMounted = drawerLayout || (darwin && sidebarHidden);
+  const gridSidebar = drawerLayout ? 0 : cols.sidebar;
 
   const frame = (
     <div
@@ -430,9 +445,9 @@ export function AppFrame({
       data-cx-region="app"
     >
       <DocumentTitle productTitle={productTitle} />
-      {phone ? (
+      {drawerLayout ? (
         <>
-          <div className={css.phoneSidebarTrack} />
+          {!focusDrawer && <div className={css.phoneSidebarTrack} />}
           <button
             ref={backdropRef}
             type="button"
@@ -491,7 +506,11 @@ export function AppFrame({
         {overlays}
       </div>
       {leadingMounted && (
-        <div className={css.leadingSeat} data-shell-leading>
+        <div
+          className={css.leadingSeat}
+          data-shell-leading
+          data-sidebar-drawer-controls={drawerLayout || undefined}
+        >
           {leading}
         </div>
       )}
@@ -518,7 +537,7 @@ export function AppFrame({
   );
   return (
     <PhoneSidebarProvider
-      target={phone ? phoneViewTarget : null}
+      target={phone || (focusDrawer && drawerPresent) ? phoneViewTarget : null}
       open={drawerPresent}
       close={closePhoneSidebar}
       backLabel={t("back")}

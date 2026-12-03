@@ -39,11 +39,11 @@
 
 /* ---- Phone: iOS 26 crystal-clear liquid glass sidebar control ---------------------------- */
 
-:global([data-phone]) .newSessionButton {
+:global([data-sidebar-drawer-controls]) .newSessionButton {
   display: none;
 }
 
-:global([data-phone]) .sidebarButton {
+:global([data-sidebar-drawer-controls]) .sidebarButton {
   box-sizing: border-box;
   position: relative;
   width: 36px;
@@ -66,19 +66,30 @@
 }
 
 /* Maintain 44px Apple HIG tap target around the 36px visual droplet. */
-:global([data-phone]) .sidebarButton::after {
+:global([data-sidebar-drawer-controls]) .sidebarButton::after {
   content: "";
   position: absolute;
   inset: -4px;
   border-radius: 9999px;
 }
 
-:global([data-phone]) .sidebarIcon {
+:global([data-sidebar-drawer-controls]) .sidebarIcon {
   width: 17px;
   height: 17px;
 }
 
-:global([data-ds-dark-theme] [data-phone]) .sidebarButton {
+:global(html[data-tauri-shell][data-fullscreen]) .sidebarIcon {
+  display: none;
+}
+
+:global(html[data-tauri-shell][data-fullscreen]) .sidebarButton::before {
+  content: "";
+  width: 24px;
+  height: 24px;
+  background: url("/favicon.svg") center / contain no-repeat;
+}
+
+:global([data-ds-dark-theme] [data-sidebar-drawer-controls]) .sidebarButton {
   border-color: rgb(255 255 255 / 0.14);
   background: rgb(36 38 44 / 0.78);
   box-shadow:
@@ -89,7 +100,7 @@
 }
 
 @supports (backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px)) {
-  :global([data-phone]) .sidebarButton {
+  :global([data-sidebar-drawer-controls]) .sidebarButton {
     background: linear-gradient(180deg, rgb(255 255 255 / 0.22) 0%, rgb(255 255 255 / 0.09) 100%);
     -webkit-backdrop-filter: blur(8px) saturate(180%);
     backdrop-filter: blur(8px) saturate(180%);
@@ -100,42 +111,42 @@
       0 6px 16px -4px rgb(15 17 21 / 0.12);
   }
 
-  :global([data-ds-dark-theme] [data-phone]) .sidebarButton {
+  :global([data-ds-dark-theme] [data-sidebar-drawer-controls]) .sidebarButton {
     background: linear-gradient(180deg, rgb(255 255 255 / 0.12) 0%, rgb(255 255 255 / 0.05) 100%);
     -webkit-backdrop-filter: blur(10px) saturate(180%);
     backdrop-filter: blur(10px) saturate(180%);
   }
 }
 
-:global([data-phone]) .sidebarButton:hover {
+:global([data-sidebar-drawer-controls]) .sidebarButton:hover {
   background: rgb(255 255 255 / 0.46);
 }
 
-:global([data-ds-dark-theme] [data-phone]) .sidebarButton:hover {
+:global([data-ds-dark-theme] [data-sidebar-drawer-controls]) .sidebarButton:hover {
   background: rgb(255 255 255 / 0.14);
 }
 
-:global([data-phone]) .sidebarButton:active {
+:global([data-sidebar-drawer-controls]) .sidebarButton:active {
   transform: scale(0.94);
   background: rgb(255 255 255 / 0.56);
 }
 
-:global([data-ds-dark-theme] [data-phone]) .sidebarButton:active {
+:global([data-ds-dark-theme] [data-sidebar-drawer-controls]) .sidebarButton:active {
   background: rgb(255 255 255 / 0.18);
 }
 
-:global([data-phone]) .sidebarButton:focus-visible {
+:global([data-sidebar-drawer-controls]) .sidebarButton:focus-visible {
   outline: none;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  :global([data-phone]) .sidebarButton:focus-visible {
+  :global([data-sidebar-drawer-controls]) .sidebarButton:focus-visible {
     outline: 2px solid var(--dsw-alias-label-primary);
     outline-offset: 2px;
   }
 }
 
-:global([data-phone]) .indicator {
+:global([data-sidebar-drawer-controls]) .indicator {
   position: absolute;
   top: 1px;
   right: 1px;
@@ -148,23 +159,23 @@
   pointer-events: none;
 }
 
-:global([data-phone]) .indicator[data-indicator="done"] {
+:global([data-sidebar-drawer-controls]) .indicator[data-indicator="done"] {
   background: var(--dsw-alias-state-success-primary);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :global([data-phone]) .sidebarButton {
+  :global([data-sidebar-drawer-controls]) .sidebarButton {
     transition: none;
   }
 
-  :global([data-phone]) .sidebarButton:active {
+  :global([data-sidebar-drawer-controls]) .sidebarButton:active {
     transform: none;
   }
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  :global([data-phone]) .sidebarButton,
-  :global([data-ds-dark-theme] [data-phone]) .sidebarButton {
+  :global([data-sidebar-drawer-controls]) .sidebarButton,
+  :global([data-ds-dark-theme] [data-sidebar-drawer-controls]) .sidebarButton {
     border: 1px solid var(--dsw-alias-border-l3);
     background: var(--dsw-alias-bg-layer-1);
     -webkit-backdrop-filter: none;
@@ -174,16 +185,16 @@
 }
 
 @media (prefers-contrast: more) {
-  :global([data-phone]) .sidebarButton,
-  :global([data-ds-dark-theme] [data-phone]) .sidebarButton {
+  :global([data-sidebar-drawer-controls]) .sidebarButton,
+  :global([data-ds-dark-theme] [data-sidebar-drawer-controls]) .sidebarButton {
     border-color: var(--dsw-alias-label-secondary);
     box-shadow: none;
   }
 }
 
 @media (forced-colors: active) {
-  :global([data-phone]) .sidebarButton,
-  :global([data-ds-dark-theme] [data-phone]) .sidebarButton {
+  :global([data-sidebar-drawer-controls]) .sidebarButton,
+  :global([data-ds-dark-theme] [data-sidebar-drawer-controls]) .sidebarButton {
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
@@ -192,7 +203,7 @@
     box-shadow: none;
   }
 
-  :global([data-phone]) .indicator {
+  :global([data-sidebar-drawer-controls]) .indicator {
     background: Highlight;
     box-shadow: 0 0 0 1.5px ButtonFace;
   }

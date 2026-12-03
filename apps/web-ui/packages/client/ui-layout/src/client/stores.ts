@@ -32,6 +32,8 @@ type LayoutInfo = {
   /** Last positive frame measurement; window width bootstraps the first render. */
   viewportWidth: number;
   narrowExpanded: boolean;
+  /** Null outside native fullscreen; the drawer never overwrites the windowed sidebar width. */
+  focusDrawerOpen: boolean | null;
   /**
    * Saved right panel width in px, or null before its first opening. Resizing
    * the frame and closing the panel preserve this preference.
@@ -66,6 +68,7 @@ type LayoutActions = {
   retainMainPanels: (draft: LayoutState, panelIds: readonly string[]) => void;
   setSidebar: (draft: LayoutState, px: number) => void;
   toggleSidebar: (draft: LayoutState) => void;
+  setWindowFullscreen: (draft: LayoutState, fullscreen: boolean) => void;
   setViewportWidth: (draft: LayoutState, width: number) => void;
   setRightbar: (draft: LayoutState, px: number) => void;
   openRightbar: (draft: LayoutState, track: boolean, fullscreen: boolean) => void;
@@ -89,6 +92,7 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         sidebar: SIDEBAR_DEFAULT,
         viewportWidth: window.innerWidth,
         narrowExpanded: false,
+        focusDrawerOpen: null,
         rightbar: null,
         rightbarShown: false,
         rightbarTrack: false,
@@ -99,6 +103,7 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
     actions: {
       selectPanel: (d, panelId: MainPanelId | null) => {
         d.panelInfo.activePanelId = panelId;
+        if (d.layoutInfo.focusDrawerOpen) d.layoutInfo.focusDrawerOpen = false;
         if (panelId !== null && d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE)
           d.layoutInfo.narrowExpanded = false;
       },
@@ -114,10 +119,17 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
       // Narrow toggles flip only the override: the width preference survives
       // untouched, so re-widening restores the pre-squeeze layout.
       toggleSidebar: (d) => {
+        if (d.layoutInfo.focusDrawerOpen !== null) {
+          d.layoutInfo.focusDrawerOpen = !d.layoutInfo.focusDrawerOpen;
+          return;
+        }
         d.layoutInfo.rightbarInstant = false;
         if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE)
           d.layoutInfo.narrowExpanded = !d.layoutInfo.narrowExpanded;
         else d.layoutInfo.sidebar = d.layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : 0;
+      },
+      setWindowFullscreen: (d, fullscreen: boolean) => {
+        d.layoutInfo.focusDrawerOpen = fullscreen ? (d.layoutInfo.focusDrawerOpen ?? false) : null;
       },
       // Crossing the breakpoint in either direction drops the override: the
       // narrow default is auto-collapsed, the wide state is the preference.

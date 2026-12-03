@@ -286,22 +286,29 @@
 }
 
 /* Focus the current panel without changing saved sidebar widths or open state. */
-:global(html[data-tauri-shell][data-fullscreen]) .frame:not([data-phone]) {
+:global(html[data-tauri-shell][data-fullscreen]) .frame {
   --dsh-main-seam-radius: 0px;
-  --dsh-frame-leading-clearance: 0px;
+  --dsh-frame-leading-clearance: 58px;
   padding-top: 0;
 }
 
-:global(html[data-tauri-shell][data-fullscreen]) .frame:not([data-phone]) .centerCol {
+:global(html[data-tauri-shell][data-fullscreen]) .frame .centerCol {
   grid-area: 1 / 1 / 2 / -1;
 }
 
-:global(html[data-tauri-shell][data-fullscreen]) .frame:not([data-phone])::before,
-:global(html[data-tauri-shell][data-fullscreen]) .frame:not([data-phone]) > .centerCol::after,
-:global(html[data-tauri-shell][data-fullscreen])
-  .frame:not([data-phone])
-  > :is(.sidebarCol, .rightbarCol, .leadingSeat, .handle) {
+:global(html[data-tauri-shell][data-fullscreen]) .frame::before,
+:global(html[data-tauri-shell][data-fullscreen]) .frame > .centerCol::after,
+:global(html[data-tauri-shell][data-fullscreen]) .frame > :is(.rightbarCol, .handle) {
   display: none;
+}
+
+:global(html[data-tauri-shell][data-fullscreen]) .frame > .leadingSeat {
+  left: 12px;
+  top: 4px;
+}
+
+:global(html[data-tauri-shell][data-fullscreen]) .frame > :is(.phoneDrawer, .phoneBackdrop) {
+  top: 0;
 }
 
 :global([data-platform="darwin"]:not([data-tauri-shell]))

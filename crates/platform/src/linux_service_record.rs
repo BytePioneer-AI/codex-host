@@ -61,6 +61,14 @@ pub(super) enum ParsedRecord {
 }
 
 impl ServiceRecord {
+    pub(crate) fn legacy_key(&self) -> (u32, u64, u64) {
+        (
+            self.supervisor.pid,
+            self.supervisor.start_time,
+            self.generation,
+        )
+    }
+
     pub(super) fn parse(bytes: &[u8], filename_id: &str) -> Option<ParsedRecord> {
         #[derive(Deserialize)]
         struct Version {

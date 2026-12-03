@@ -76,7 +76,14 @@ fn stale_registrations_do_not_hide_a_live_service() {
             assert_eq!(super::transferred_processes(&root, &[owned]), [live.id]);
             assert!(super::transferred_processes(&root, &[]).is_empty());
         }
-        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(&directory)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+                .count(),
+            1
+        );
         assert!(directory.join("live.json").exists());
         return;
     }

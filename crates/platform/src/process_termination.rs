@@ -48,6 +48,72 @@ pub fn terminate_process_identity(
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn signal_verified_linux_instance(
+    expected: &ProcessSnapshot,
+    expected_inode: u64,
+    expected_group: Option<u32>,
+    required_desktop_id: Option<&str>,
+    signal: nix::sys::signal::Signal,
+) -> Result<(), PlatformError> {
+    use super::linux_process_stat::read_linux_stat;
+    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+    use std::{fs::File, io::Seek, os::unix::fs::MetadataExt};
+    let pid = Pid::from_raw(expected.id as i32)
+        .ok_or_else(|| PlatformError::Invalid(format!("PID {} is invalid", expected.id)))?;
+    let fd = match pidfd_open(pid, PidfdFlags::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::SRCH) => return Ok(()),
+        Err(error) => return Err(PlatformError::Io(error.into())),
+    };
+    let Ok(mut stat_file) = File::open(format!("/proc/{}/stat", expected.id)) else {
+        return Ok(());
+    };
+    if !stat_file
+        .metadata()
+        .is_ok_and(|meta| meta.ino() == expected_inode)
+    {
+        return Ok(());
+    }
+    let Ok(stat) = read_linux_stat(expected.id, &mut stat_file) else {
+        return Ok(());
+    };
+    if stat.exited || stat.started_at_micros != expected.started_at_micros {
+        return Ok(());
+    }
+    let Some(markers) = File::open(format!("/proc/{}/environ", expected.id))
+        .ok()
+        .and_then(super::linux_process_observation::read_process_ownership_env)
+    else {
+        return Ok(());
+    };
+    let desktop = markers.desktop.as_deref();
+    if markers.service.is_some() || (desktop.is_some() && desktop != required_desktop_id) {
+        return Ok(());
+    }
+    // Without a Desktop marker, group ownership must still hold after reading environ.
+    if stat_file.rewind().is_err() {
+        return Ok(());
+    }
+    let Ok(current) = read_linux_stat(expected.id, stat_file) else {
+        return Ok(());
+    };
+    let same_group = expected_group == Some(stat.process_group_id)
+        && expected_group == Some(current.process_group_id);
+    if current.exited
+        || current.started_at_micros != expected.started_at_micros
+        || (desktop.is_none() && !same_group)
+    {
+        return Ok(());
+    }
+    let signal = Signal::from_named_raw(signal as i32)
+        .ok_or_else(|| PlatformError::Invalid(format!("unsupported Unix signal {signal}")))?;
+    match pidfd_send_signal(fd, signal) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(error) => Err(PlatformError::Io(error.into())),
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn signal_process_identity(
     expected: &ProcessIdentity,
@@ -146,6 +212,40 @@ pub fn terminate_process_group_instance(
             "exact process-group termination requires Windows, macOS, or Linux",
         ))
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn rollback_spares_same_group_service() {
+    use nix::sys::signal::Signal;
+    use std::os::unix::{fs::MetadataExt, process::CommandExt};
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("/bin/cat")
+        .process_group(0)
+        .env(crate::CODEX_SERVICE_OWNER_ENV, "new-service")
+        .env(crate::CODEX_DESKTOP_MANAGED_ENV, "desktop-rollback")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let snapshot = process_snapshot(child.id()).unwrap();
+    let inode = std::fs::metadata(format!("/proc/{}/stat", child.id()))
+        .unwrap()
+        .ino();
+    signal_verified_linux_instance(
+        &snapshot,
+        inode,
+        Some(child.id()),
+        Some("desktop-rollback"),
+        Signal::SIGKILL,
+    )
+    .unwrap();
+    // Closing stdin lets a spared cat exit successfully.
+    let status = child.wait().unwrap();
+    assert!(
+        status.success(),
+        "same-group service was signaled: {status}"
+    );
 }
 
 #[cfg(all(test, target_os = "windows"))]

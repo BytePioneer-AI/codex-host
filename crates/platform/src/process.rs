@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 #[path = "process_observation_tests.rs"]
 mod observation_tests;
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use observation_tests::test_stale_legacy_ownership;
+pub(crate) use observation_tests::{
+    test_legacy_ownership_at, test_paused_legacy_sequence,
+    test_paused_scan_keeps_service_transfer_and_authorizes_desktop,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSnapshot {
@@ -339,9 +342,12 @@ pub(crate) struct ObservedProcessTree {
     #[cfg(target_os = "linux")]
     desktop_instance_id: Option<String>,
     #[cfg(target_os = "linux")]
-    observed_v1_services: std::collections::HashMap<(u32, u64), Option<std::time::Instant>>,
+    pending_v1_successors:
+        std::collections::HashMap<(u32, u64, u64), super::independent_service::ProcessInstance>,
     #[cfg(target_os = "linux")]
-    v1_ambiguity_until: Option<std::time::Instant>,
+    observed_v1_services: std::collections::HashMap<(u32, u64, u64), Option<u64>>,
+    #[cfg(target_os = "linux")]
+    v1_ambiguity_until: Option<u64>,
     #[cfg(target_os = "linux")]
     unknown_schema_first_seen: std::collections::HashMap<(PathBuf, u32), u64>,
     #[cfg(target_os = "linux")]
@@ -416,6 +422,8 @@ impl ObservedProcessTree {
             last_environ_reads: Vec::new(),
             #[cfg(target_os = "linux")]
             desktop_instance_id: None,
+            #[cfg(target_os = "linux")]
+            pending_v1_successors: Default::default(),
             #[cfg(target_os = "linux")]
             observed_v1_services: Default::default(),
             #[cfg(target_os = "linux")]
@@ -509,8 +517,10 @@ impl ObservedProcessTree {
     #[cfg(target_os = "linux")]
     pub(super) fn take_service_observations_from(&mut self, previous: &mut Self) {
         self.transferred = std::mem::take(&mut previous.transferred);
+        self.last_pending = std::mem::take(&mut previous.last_pending);
         self.observed_v1_services = std::mem::take(&mut previous.observed_v1_services);
         self.v1_ambiguity_until = previous.v1_ambiguity_until.take();
+        self.pending_v1_successors = std::mem::take(&mut previous.pending_v1_successors);
     }
 
     #[cfg(target_os = "linux")]
@@ -518,9 +528,34 @@ impl ObservedProcessTree {
         self.last_pending.len()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn is_last_pending(&self, pid: u32) -> bool {
+        self.last_pending
+            .iter()
+            .any(|candidate| candidate.pid == pid)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn known_instance_inode(&self, pid: u32, start: u64) -> Option<u64> {
+        self.known_instances
+            .get(&pid)
+            .filter(|known| known.start == start)
+            .map(|known| known.inode)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn desktop_instance_id(&self) -> Option<&str> {
+        self.desktop_instance_id.as_deref()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn is_transferred(&self, pid: u32) -> bool {
+        self.transferred.ids().any(|id| id == pid)
+    }
+
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn test_is_transferred(&self, pid: u32) -> bool {
-        self.transferred.ids().any(|id| id == pid)
+        self.is_transferred(pid)
     }
 
     #[cfg(target_os = "linux")]
@@ -592,7 +627,7 @@ impl ObservedProcessTree {
         &mut self,
         scan: super::linux_process_observation::ProcessScan,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
-        self.observe_linux_scan_with_clock(scan, std::time::Instant::now)
+        self.observe_linux_scan_with_clock(scan, super::independent_service::now_unix_ms)
     }
 
     #[cfg(test)]
@@ -600,7 +635,7 @@ impl ObservedProcessTree {
     fn observe_linux_scan_at(
         &mut self,
         scan: super::linux_process_observation::ProcessScan,
-        now: std::time::Instant,
+        now: u64,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
         self.observe_linux_scan_with_clock(scan, || now)
     }
@@ -609,7 +644,7 @@ impl ObservedProcessTree {
     fn observe_linux_scan_with_clock(
         &mut self,
         mut scan: super::linux_process_observation::ProcessScan,
-        clock: impl FnOnce() -> std::time::Instant,
+        clock: impl FnOnce() -> u64,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
         let desktop_only = self.desktop_instance_id.is_some();
         if desktop_only {
@@ -627,6 +662,9 @@ impl ObservedProcessTree {
         }
         if !scan.locked_registry {
             super::independent_service::merge_late_lockless_legacy(&mut scan.evidence);
+            if let Some(gc) = &mut scan.registry_gc {
+                gc.remember_successors(&scan.evidence);
+            }
         }
         // Keep confirmed transfers before registry cleanup and even if
         // Desktop root or group validation rejects this frame.
@@ -656,8 +694,11 @@ impl ObservedProcessTree {
             .map(|p| p.id)
             .collect();
         let authorized = self.classify_ownership(&mut scan, &conflicts, &confirmed_exited, clock());
-        if let Some(cleanup) = scan.registry_gc.take() {
-            for failure in cleanup.run().errors {
+        if let Some(mut cleanup) = scan.registry_gc.take() {
+            cleanup.retry_successors(&mut self.pending_v1_successors);
+            let result = cleanup.run();
+            self.pending_v1_successors = result.retry_successors;
+            for failure in result.errors {
                 eprintln!(
                     "codexhost service registry cleanup {:?}: {}",
                     failure.path, failure.error
@@ -696,47 +737,70 @@ impl ObservedProcessTree {
     fn update_v1_ambiguity_window(
         &mut self,
         scan: &super::linux_process_observation::ProcessScan,
-        now: std::time::Instant,
+        now: u64,
     ) -> bool {
-        const GRACE: std::time::Duration = std::time::Duration::from_secs(30);
-        let current: std::collections::HashSet<_> = scan
-            .evidence
+        use super::independent_service::V1_EXIT_GRACE_MS;
+        let evidence = &scan.evidence;
+        let has_legacy_registration = evidence.registrations.iter().any(|r| r.is_legacy_v1);
+        // The first read may still be useful for transfer attribution, but a
+        // later exit witness for the same instance determines its grace window.
+        let current: std::collections::HashSet<_> = evidence
             .registrations
             .iter()
             .filter(|record| record.is_legacy_v1)
-            .map(|record| (record.supervisor.pid, record.supervisor.start_time))
+            .map(|record| record.legacy_key())
+            .filter(|key| {
+                !evidence.stale_legacy_services.contains_key(key)
+                    && !evidence.expired_legacy_services.contains(key)
+            })
             .collect();
         for key in &current {
             self.observed_v1_services.insert(*key, None);
         }
-        let stale = &scan.evidence.stale_legacy_services;
-        for &key in stale {
-            if !current.contains(&key) {
-                self.observed_v1_services
-                    .entry(key)
-                    .or_default()
-                    .get_or_insert(now);
+        let unwitnessed = &evidence.unwitnessed_stale_legacy_services;
+        for &key in unwitnessed {
+            self.observed_v1_services.entry(key).or_insert(None);
+        }
+        for (&key, &deadline) in &evidence.stale_legacy_services {
+            if now >= deadline {
+                self.observed_v1_services.remove(&key);
+            } else {
+                // A conservative local fallback is not a shared witness. Use the
+                // reported absolute deadline once it becomes available.
+                self.observed_v1_services.insert(key, Some(deadline));
             }
         }
-        self.observed_v1_services.retain(|key, disappeared| {
-            if current.contains(key) {
-                return true;
-            }
-            let since = *disappeared.get_or_insert(now);
-            stale.contains(key) || now.saturating_duration_since(since) < GRACE
+        for key in &evidence.expired_legacy_services {
+            self.observed_v1_services.remove(key);
+        }
+        let fallback_deadline = now.saturating_add(V1_EXIT_GRACE_MS);
+        self.observed_v1_services.retain(|key, expires_at| {
+            current.contains(key)
+                || unwitnessed.contains(key)
+                || (evidence.legacy_unreadable && expires_at.is_none())
+                || now < *expires_at.get_or_insert(fallback_deadline)
         });
-        if scan.evidence.legacy_unreadable
-            || (scan.evidence.v1_ambiguity_present && current.is_empty() && stale.is_empty())
-        {
-            self.v1_ambiguity_until = Some(now + GRACE);
+        if let Some(deadline) = evidence.legacy_unreadable_deadline_unix_ms.or_else(|| {
+            (evidence.legacy_unreadable
+                || (evidence.v1_ambiguity_present
+                    && !has_legacy_registration
+                    && unwitnessed.is_empty()
+                    && evidence.stale_legacy_services.is_empty()
+                    && evidence.expired_legacy_services.is_empty()))
+            .then_some(fallback_deadline)
+        }) {
+            self.v1_ambiguity_until = Some(
+                self.v1_ambiguity_until
+                    .map_or(deadline, |old| old.max(deadline)),
+            );
         }
-        if self.v1_ambiguity_until.is_some_and(|until| now >= until) {
+        if self
+            .v1_ambiguity_until
+            .is_some_and(|deadline| now >= deadline)
+        {
             self.v1_ambiguity_until = None;
         }
-        self.observed_v1_services
-            .values()
-            .any(|d| d.is_none_or(|since| now.saturating_duration_since(since) < GRACE))
-            || self.v1_ambiguity_until.is_some()
+        !self.observed_v1_services.is_empty() || self.v1_ambiguity_until.is_some()
     }
 
     #[cfg(target_os = "linux")]
@@ -745,7 +809,7 @@ impl ObservedProcessTree {
         scan: &mut super::linux_process_observation::ProcessScan,
         conflicts: &std::collections::HashSet<u32>,
         confirmed_exited: &std::collections::HashSet<u32>,
-        now: std::time::Instant,
+        now_unix_ms: u64,
     ) -> Vec<u32> {
         use std::time::{SystemTime, UNIX_EPOCH};
         self.last_pending.clear();
@@ -756,8 +820,8 @@ impl ObservedProcessTree {
             &[]
         };
         let unknown = unknown.to_vec();
-        let v1_ambiguity_active =
-            self.desktop_instance_id.is_some() && self.update_v1_ambiguity_window(scan, now);
+        let v1_ambiguity_active = self.desktop_instance_id.is_some()
+            && self.update_v1_ambiguity_window(scan, now_unix_ms);
         self.unknown_schema_first_seen
             .retain(|entry, _| unknown.contains(entry));
         let group = self.process_group_id();

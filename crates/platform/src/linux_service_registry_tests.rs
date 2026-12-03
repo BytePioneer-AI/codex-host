@@ -31,6 +31,16 @@ impl Fixture {
         scan
     }
 
+    fn sample_at(&self, time: u64, lockless: bool) -> (CollectedEvidence, PendingRegistryGc) {
+        let mut scan = LinuxRegistrationScan::begin_at_time(&self.legacy(), time).unwrap();
+        if lockless {
+            drop(scan.lock.take());
+        }
+        assert_eq!(scan.uses_directory_lock(), !lockless);
+        let (evidence, gc) = scan.collect_at(time, || {}).unwrap();
+        (evidence, gc.unwrap())
+    }
+
     fn register(&self) -> LinuxRegistrationHandle {
         LinuxRegistrationHandle::register(
             crate::process_snapshot(std::process::id()).unwrap(),
@@ -303,7 +313,7 @@ fn compatibility_mirror_is_not_authoritative_and_lock_inode_stays_put() {
     assert_eq!(evidence.registrations[0].schema_version, 2);
     assert!(!evidence.v1_ambiguity_present);
     let (legacy_evidence, _) = read_legacy(&fixture.legacy())
-        .map(|e| (e.witnesses, e.unreadable))
+        .map(|e| (e.witnesses, e.unreadable_deadline.is_some()))
         .unwrap();
     assert_eq!(legacy_evidence[0].schema_version, 1);
     fs::remove_file(mirror).unwrap();
@@ -801,38 +811,590 @@ fn old_legacy_file_starts_grace_when_first_observed_stale() {
     if !isolated("old_legacy_file_starts_grace_when_first_observed_stale") {
         return;
     }
+    for lockless in [false, true] {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.legacy()).unwrap();
+        let mut service = worker();
+        let live = crate::process_snapshot(service.0.id()).unwrap();
+        let old = fixture.legacy().join("old.json");
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&old)
+            .unwrap();
+        serde_json::to_writer(
+            &file,
+            &Record {
+                pid: live.id,
+                started_at_micros: live.started_at_micros,
+                executable: live.executable,
+                stat_inode: None,
+            },
+        )
+        .unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        drop(file);
+        service.0.kill().unwrap();
+        service.0.wait().unwrap();
+        let now = now_unix_ms();
+        let scan_at = |time| fixture.sample_at(time, lockless);
+        let (a, gc) = scan_at(now);
+        let key = (live.id, live.started_at_micros, 1);
+        assert_eq!(a.unwitnessed_stale_legacy_services, HashSet::from([key]));
+        assert!(a.stale_legacy_services.is_empty());
+        assert!(gc.run_at(now).errors.is_empty());
+        assert!(!old.exists());
+        let (b, gc) = scan_at(now + 29_000);
+        assert!(b.v1_ambiguity_present);
+        assert_eq!(
+            b.stale_legacy_services,
+            HashMap::from([(key, now + 30_000)])
+        );
+        assert_eq!(gc.run_at(now + 29_000).removed, 0);
+        let (expired, gc) = scan_at(now + 31_000);
+        assert!(!expired.v1_ambiguity_present);
+        assert!(expired.expired_legacy_services.contains(&key));
+        assert_eq!(gc.run_at(now + 31_000).removed, 0);
+        let collect_at = now + 86_400_000; // 24 hours after first confirmation.
+        for (time, removed) in [(collect_at - 1, 0), (collect_at, 1)] {
+            let (evidence, gc) = scan_at(time);
+            assert!(evidence.expired_legacy_services.contains(&key));
+            assert!(!evidence.v1_ambiguity_present);
+            let result = gc.run_at(time);
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+            assert_eq!(result.removed, removed);
+        }
+        assert!(scan_at(collect_at).0.expired_legacy_services.is_empty());
+        crate::process::test_legacy_ownership_at(b, now + 29_000, true);
+        crate::process::test_legacy_ownership_at(expired, now + 31_000, false);
+    }
+}
+
+#[test]
+fn lockless_gc_preserves_fresh_legacy_v1_file_and_dedups_expired_witness() {
+    if !isolated("lockless_gc_preserves_fresh_legacy_v1_file_and_dedups_expired_witness") {
+        return;
+    }
+    for (lockless, mtime_offset) in [(true, 0), (true, 5000), (false, 0)] {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.legacy()).unwrap();
+        let mut service = worker();
+        let live = crate::process_snapshot(service.0.id()).unwrap();
+        let key = (live.id, live.started_at_micros, 1);
+        let json = fixture.legacy().join("fresh.json");
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&json)
+            .unwrap();
+        serde_json::to_writer(
+            &file,
+            &Record {
+                pid: live.id,
+                started_at_micros: live.started_at_micros,
+                executable: live.executable,
+                stat_inode: None,
+            },
+        )
+        .unwrap();
+        service.0.kill().unwrap();
+        service.0.wait().unwrap();
+        let now = now_unix_ms();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(now + mtime_offset))
+            .unwrap();
+        drop(file);
+        let witness = fixture.legacy().join(
+            V1ExitWitness {
+                pid: key.0,
+                started_at_micros: key.1,
+                observed_stale_unix_ms: now,
+            }
+            .name(),
+        );
+        let scan_at = |time| fixture.sample_at(time, lockless);
+        let run_gc = |time| {
+            let (_, gc) = scan_at(time);
+            let result = gc.run_at(time);
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+        };
+        run_gc(now);
+        assert_eq!(json.exists(), lockless);
+        assert!(witness.exists());
+        assert_eq!(
+            scan_at(now + 29_000).0.stale_legacy_services.get(&key),
+            Some(&(now + 30_000))
+        );
+        assert!(!scan_at(now + 31_000).0.v1_ambiguity_present);
+        run_gc(now + 31_000);
+        assert_eq!(json.exists(), mtime_offset != 0);
+        assert!(witness.exists());
+        assert!(!scan_at(now + 31_000).0.v1_ambiguity_present);
+        run_gc(now + 36_000);
+        assert!(!json.exists());
+        assert!(witness.exists());
+        assert!(!scan_at(now + 36_000).0.v1_ambiguity_present);
+        run_gc(now + V1_EXIT_WITNESS_RETENTION_MS);
+        assert!(!witness.exists());
+    }
+}
+
+#[test]
+fn concurrent_lockless_gc_preserves_first_v1_exit_witness_timestamp() {
     let fixture = Fixture::new();
     fs::create_dir(fixture.legacy()).unwrap();
     let mut service = worker();
     let live = crate::process_snapshot(service.0.id()).unwrap();
-    let file = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(fixture.legacy().join("old.json"))
-        .unwrap();
-    serde_json::to_writer(
-        &file,
-        &Record {
-            pid: live.id,
-            started_at_micros: live.started_at_micros,
-            executable: live.executable,
-            stat_inode: None,
-        },
-    )
+    let key = (live.id, live.started_at_micros, 1);
+    let dir = open_directory(&fixture.legacy(), false).unwrap();
+    let bytes = serde_json::to_vec(&Record {
+        pid: live.id,
+        started_at_micros: live.started_at_micros,
+        executable: live.executable,
+        stat_inode: None,
+    })
     .unwrap();
-    file.set_modified(SystemTime::now() - Duration::from_secs(60))
+    publish(&dir, "old.json", &bytes).unwrap();
+    File::open(fixture.legacy().join("old.json"))
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(60))
         .unwrap();
-    drop(file);
     service.0.kill().unwrap();
     service.0.wait().unwrap();
-    let (evidence, _) = fixture.scan().collect_evidence().unwrap();
-    assert!(evidence.v1_ambiguity_present);
-    assert_eq!(
-        evidence.stale_legacy_services,
-        HashSet::from([(live.id, live.started_at_micros)])
+    let now = now_unix_ms();
+    let sample = |time| fixture.sample_at(time, false);
+    let mut first = sample(now).1;
+    let mut second = sample(now + 10_000).1;
+    // Exercise lockless GC scheduling locally, not NFS behavior.
+    first.lock = None;
+    second.lock = None;
+    let absent = Barrier::new(2);
+    let (published, wait_published) = std::sync::mpsc::channel();
+    let (a, b) = std::thread::scope(|scope| {
+        let absent = &absent;
+        let a = scope.spawn(move || {
+            let result = first.run_at_with_legacy_publish_hook(now, || {
+                absent.wait();
+            });
+            published.send(()).unwrap();
+            result
+        });
+        let b = scope.spawn(move || {
+            second.run_at_with_legacy_publish_hook(now + 10_000, || {
+                absent.wait();
+                wait_published.recv_timeout(Duration::from_secs(5)).unwrap();
+            })
+        });
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert!(
+        a.errors.is_empty() && b.errors.is_empty(),
+        "{:?} / {:?}",
+        a.errors,
+        b.errors
     );
-    crate::process::test_stale_legacy_ownership(evidence);
+    assert!(!fixture.legacy().join("old.json").exists());
+    let name = V1ExitWitness {
+        pid: key.0,
+        started_at_micros: key.1,
+        observed_stale_unix_ms: now,
+    }
+    .name();
+    assert_eq!(
+        V1ExitWitness::read(&dir, OsStr::new(&name))
+            .unwrap()
+            .unwrap()
+            .observed_stale_unix_ms,
+        now
+    );
+    assert_eq!(
+        sample(now + 29_000).0.stale_legacy_services.get(&key),
+        Some(&(now + 30_000))
+    );
+    assert!(!sample(now + 31_000).0.v1_ambiguity_present);
+    assert_eq!(record_names(&dir).unwrap(), [OsString::from(name)]);
+}
+
+#[test]
+fn paused_observer_does_not_reopen_expired_v1_exit_window() {
+    for (lockless, fresh) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (fixture, service, key) = v1_clock_fixture();
+        let path = fixture.legacy().join("old.json");
+        let now = now_unix_ms();
+        let mtime = if fresh { now } else { now - 60_000 };
+        File::open(&path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(mtime))
+            .unwrap();
+        let sample = |time| fixture.sample_at(time, lockless);
+        let initial = sample(now).0;
+        assert_eq!(initial.registrations.len(), 1);
+        assert!(initial.registrations[0].is_legacy_v1);
+        crate::process::test_paused_legacy_sequence(initial, now, || {
+            drop(service); // Waits for the real service instance to exit.
+            assert!(sample(now).1.run_at(now).errors.is_empty());
+            assert_eq!(path.exists(), lockless && fresh);
+            // Separate observers inspect the boundary without informing the paused one.
+            for (offset, pending) in [(29_999, true), (30_000, false)] {
+                let time = now + offset;
+                let evidence = sample(time).0;
+                assert_eq!(evidence.v1_ambiguity_present, pending);
+                crate::process::test_legacy_ownership_at(evidence, time, pending);
+            }
+            let gc_time = now + 31_000;
+            let result = sample(gc_time).1.run_at(gc_time);
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+            assert!(!path.exists());
+            let resumed_at = now + 32_000;
+            let expired = sample(resumed_at).0;
+            assert_eq!(expired.expired_legacy_services, HashSet::from([key]));
+            assert!(expired.stale_legacy_services.is_empty());
+            assert!(!expired.v1_ambiguity_present);
+            [(resumed_at, expired, false)]
+        });
+    }
+}
+
+#[test]
+fn paused_single_scan_closes_v1_guard_when_witness_expires() {
+    // A local shared lock would block exclusive GC. Explicitly exercise the
+    // lockless branches for the overlapping schedules; this is not an NFS test.
+    for (scan_lockless, gc_lockless) in [(true, true), (true, false), (false, true)] {
+        let (fixture, service, key) = v1_clock_fixture();
+        let path = fixture.legacy().join("old.json");
+        File::open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        let now = now_unix_ms();
+        let begin = || LinuxRegistrationScan::begin_at_time(&fixture.legacy(), now).unwrap();
+        let initial = begin().collect_at(now, || {}).unwrap().0;
+        let paused = || {
+            let mut scan = begin();
+            assert_eq!(scan.legacy.witnesses.len(), 1);
+            assert!(scan.legacy.witnesses[0].leader_verified);
+            if scan_lockless {
+                drop(scan.lock.take());
+            }
+            assert_eq!(scan.uses_directory_lock(), !scan_lockless);
+            scan
+        };
+        let [before, delayed, exact, after_gc, transfer, previously_live] =
+            std::array::from_fn(|_| paused());
+        let collect = |scan: LinuxRegistrationScan, time| {
+            let (evidence, _) = scan.collect_at(time, || {}).unwrap();
+            assert_eq!(evidence.registrations.len(), 1);
+            assert!(evidence.registrations[0].is_legacy_v1);
+            evidence
+        };
+        let run_gc = |time| {
+            let scan = LinuxRegistrationScan::begin_at_time(&fixture.legacy(), time).unwrap();
+            let (_, gc) = scan.collect_at(time, || {}).unwrap();
+            let mut gc = gc.unwrap();
+            if gc_lockless {
+                drop(gc.lock.take());
+            }
+            let result = gc.run_at(time);
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+        };
+        drop(service);
+        run_gc(now);
+        assert!(!path.exists());
+
+        let evidence = collect(before, now + 29_999);
+        assert_eq!(
+            evidence.stale_legacy_services,
+            HashMap::from([(key, now + 30_000)])
+        );
+        assert!(evidence.expired_legacy_services.is_empty());
+        assert!(evidence.v1_ambiguity_present);
+        crate::process::test_legacy_ownership_at(evidence, now + 29_999, true);
+        let evidence = collect(delayed, now + 29_999);
+        assert_eq!(
+            evidence.stale_legacy_services.get(&key),
+            Some(&(now + 30_000))
+        );
+        crate::process::test_legacy_ownership_at(evidence, now + 30_000, false);
+
+        let evidence = collect(exact, now + 30_000);
+        assert!(evidence.stale_legacy_services.is_empty());
+        assert_eq!(evidence.expired_legacy_services, HashSet::from([key]));
+        assert!(!evidence.v1_ambiguity_present);
+        crate::process::test_legacy_ownership_at(evidence, now + 30_000, false);
+
+        run_gc(now + 31_000);
+        assert!(!path.exists());
+        let resumed_at = now + 32_000;
+        let evidence = collect(after_gc, resumed_at);
+        assert_eq!(evidence.expired_legacy_services, HashSet::from([key]));
+        let ambiguity = evidence.v1_ambiguity_present;
+        crate::process::test_legacy_ownership_at(evidence, resumed_at, false);
+        assert!(!ambiguity);
+        crate::process::test_paused_scan_keeps_service_transfer_and_authorizes_desktop(
+            collect(transfer, resumed_at),
+            resumed_at,
+        );
+        crate::process::test_paused_legacy_sequence(initial, now, || {
+            [(resumed_at, collect(previously_live, resumed_at), false)]
+        });
+    }
+}
+
+#[test]
+fn paused_single_scan_keeps_guard_for_other_live_or_unwitnessed_v1_service() {
+    for other_live in [false, true] {
+        let (fixture, exiting, key) = v1_clock_fixture();
+        let other = other_live.then(|| v1_clock_service(&fixture, "other.json"));
+        let now = now_unix_ms();
+        let begin = || LinuxRegistrationScan::begin_at_time(&fixture.legacy(), now).unwrap();
+        let mut paused = begin();
+        assert_eq!(paused.legacy.witnesses.len(), 1 + usize::from(other_live));
+        drop(paused.lock.take());
+        drop(exiting);
+        if other_live {
+            let (_, gc) = begin().collect_at(now, || {}).unwrap();
+            let result = gc.unwrap().run_at(now);
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+        } else {
+            // Model the old service deleting its registration on exit, without GC.
+            fs::remove_file(fixture.legacy().join("old.json")).unwrap();
+        }
+        let resumed_at = now + 32_000;
+        let (evidence, _) = paused.collect_at(resumed_at, || {}).unwrap();
+        if let Some((_, other_key)) = &other {
+            assert_eq!(evidence.expired_legacy_services, HashSet::from([key]));
+            assert!(
+                evidence
+                    .registrations
+                    .iter()
+                    .any(|record| { record.is_legacy_v1 && record.legacy_key() == *other_key })
+            );
+        } else {
+            assert!(evidence.expired_legacy_services.is_empty());
+            assert!(evidence.stale_legacy_services.is_empty());
+        }
+        assert!(evidence.v1_ambiguity_present);
+        crate::process::test_legacy_ownership_at(evidence, resumed_at, true);
+    }
+}
+
+#[test]
+fn paused_observer_falls_back_once_when_v1_exit_evidence_is_gone() {
+    enum Exit {
+        WitnessCollected,
+        SelfUnregistered,
+    }
+    for (exit, lockless) in [
+        (Exit::WitnessCollected, false),
+        (Exit::WitnessCollected, true),
+        (Exit::SelfUnregistered, false),
+    ] {
+        let (fixture, service, key) = v1_clock_fixture();
+        let now = now_unix_ms();
+        let sample = |time| fixture.sample_at(time, lockless);
+        let path = fixture.legacy().join("old.json");
+        crate::process::test_paused_legacy_sequence(sample(now).0, now, || {
+            drop(service);
+            let resumed_at = match exit {
+                Exit::WitnessCollected => {
+                    assert!(sample(now).1.run_at(now).errors.is_empty());
+                    let collect_at = now + V1_EXIT_WITNESS_RETENTION_MS;
+                    let (expired, gc) = sample(collect_at);
+                    assert_eq!(expired.expired_legacy_services, HashSet::from([key]));
+                    let result = gc.run_at(collect_at);
+                    assert!(result.errors.is_empty(), "{:?}", result.errors);
+                    assert!(!path.exists());
+                    let witness = V1ExitWitness {
+                        pid: key.0,
+                        started_at_micros: key.1,
+                        observed_stale_unix_ms: now,
+                    };
+                    assert!(!fixture.legacy().join(witness.name()).exists());
+                    collect_at + 1_000
+                }
+                Exit::SelfUnregistered => {
+                    fs::remove_file(&path).unwrap();
+                    now + 32_000
+                }
+            };
+            [0, 10_000, 15_000, 20_000, 29_000, 30_000, 31_000].map(|offset| {
+                let time = resumed_at + offset;
+                let evidence = sample(time).0;
+                assert!(evidence.expired_legacy_services.is_empty());
+                assert!(!evidence.v1_ambiguity_present);
+                (time, evidence, offset < 30_000)
+            })
+        });
+    }
+}
+
+// Use the real legacy reader and GC, with deterministic Unix-ms clock inputs.
+fn v1_clock_fixture() -> (Fixture, ChildGuard, (u32, u64, u64)) {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.legacy()).unwrap();
+    let (service, key) = v1_clock_service(&fixture, "old.json");
+    (fixture, service, key)
+}
+
+fn v1_clock_service(fixture: &Fixture, name: &str) -> (ChildGuard, (u32, u64, u64)) {
+    let service = ChildGuard(
+        Command::new("/bin/cat")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let live = crate::process_snapshot(service.0.id()).unwrap();
+    let key = (live.id, live.started_at_micros, 1);
+    let bytes = serde_json::to_vec(&Record {
+        pid: key.0,
+        started_at_micros: key.1,
+        executable: live.executable,
+        stat_inode: None,
+    })
+    .unwrap();
+    let dir = open_directory(&fixture.legacy(), false).unwrap();
+    publish(&dir, name, &bytes).unwrap();
+    (service, key)
+}
+
+#[test]
+fn slow_gc_timestamps_v1_exit_witness_at_staleness_confirmation() {
+    let (fixture, mut service, key) = v1_clock_fixture();
+    let now = now_unix_ms();
+    let clock = std::cell::Cell::new(now);
+    let sample = |time| fixture.sample_at(time, false);
+    let (live, gc) = sample(now);
+    assert_eq!(live.registrations.len(), 1);
+    assert!(service.0.try_wait().unwrap().is_none());
+    let result = gc.run_with_clock(
+        || clock.get(),
+        || {
+            clock.set(now + 31_000);
+            service.0.kill().unwrap();
+            service.0.wait().unwrap();
+            clock.set(now + 32_000);
+        },
+        || {},
+    );
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let dir = open_directory(&fixture.legacy(), false).unwrap();
+    let name = V1ExitWitness {
+        pid: key.0,
+        started_at_micros: key.1,
+        observed_stale_unix_ms: now,
+    }
+    .name();
+    let witness = V1ExitWitness::read(&dir, OsStr::new(&name))
+        .unwrap()
+        .unwrap();
+    assert_eq!(witness.observed_stale_unix_ms, now + 32_000);
+    assert_eq!(witness.deadline_unix_ms(), now + 62_000);
+    for (offset, pending) in [
+        (33_000, true),
+        (61_000, true),
+        (62_000, false),
+        (63_000, false),
+    ] {
+        crate::process::test_legacy_ownership_at(sample(now + offset).0, now + offset, pending);
+    }
+}
+
+#[test]
+fn delayed_classification_honors_sampled_v1_deadline_without_extension() {
+    let (fixture, service, key) = v1_clock_fixture();
+    drop(service);
+    let now = now_unix_ms();
+    let sample = |time| fixture.sample_at(time, false);
+    assert!(sample(now).1.run_at(now).errors.is_empty());
+    // Both frames capture the same disk evidence before classification in either.
+    let on_time = sample(now + 29_000).0;
+    let delayed = sample(now + 29_000).0;
+    assert_eq!(
+        delayed.stale_legacy_services.get(&key),
+        Some(&(now + 30_000))
+    );
+    crate::process::test_legacy_ownership_at(on_time, now + 29_500, true);
+    crate::process::test_legacy_ownership_at(delayed, now + 39_000, false);
+    crate::process::test_legacy_ownership_at(sample(now + 39_000).0, now + 39_000, false);
+}
+
+#[test]
+fn live_v1_successor_after_published_exit_has_its_own_grace() {
+    for (lockless, defer_gc) in [(false, false), (false, true), (true, false)] {
+        for unregister in [false, true] {
+            eprintln!("lockless={lockless} defer_gc={defer_gc} unregister={unregister}");
+            let fixture = Fixture::new();
+            fs::create_dir(fixture.legacy()).unwrap();
+            let dir = open_directory(&fixture.legacy(), false).unwrap();
+            let now = now_unix_ms();
+            let scan = |time| fixture.sample_at(time, lockless);
+            // A lockless frame may first see the successor in the final read.
+            let early = lockless.then(|| scan(now));
+            let (service, key) = v1_clock_service(&fixture, "old.json");
+            // Model the kernel reusing this PID in the same start tick. A wrote
+            // the original unscoped witness; B is a real live process and its
+            // legacy registration has no stat inode.
+            let old = V1ExitWitness {
+                pid: key.0,
+                started_at_micros: key.1,
+                observed_stale_unix_ms: now - 31_000,
+            };
+            publish(&dir, &old.name(), &serde_json::to_vec(&old).unwrap()).unwrap();
+            let (mut live, mut gc) = early.unwrap_or_else(|| scan(now));
+            if lockless {
+                merge_late_lockless_legacy(&fixture.legacy(), &mut live);
+                gc.remember_successors(&live);
+            }
+            crate::process::test_legacy_ownership_at(live, now, true);
+            let reader =
+                defer_gc.then(|| LinuxRegistrationScan::begin_at(&fixture.legacy()).unwrap());
+            let result = gc.run_at(now);
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+
+            drop(service);
+            if unregister {
+                fs::remove_file(fixture.legacy().join("old.json")).unwrap();
+            }
+            let exited = now + 2000;
+            drop(reader);
+            let (unbound, gc) = scan(exited);
+            crate::process::test_legacy_ownership_at(unbound, exited, true);
+            assert!(gc.run_at(exited).errors.is_empty());
+            // Independent observations share B's cutoff; neither A's old
+            // deadline nor repeated GC starts another interval.
+            for (offset, pending) in [(29_999, true), (30_000, false), (32_000, false)] {
+                let time = exited + offset;
+                let (evidence, gc) = scan(time);
+                crate::process::test_legacy_ownership_at(evidence, time, pending);
+                assert!(gc.run_at(time).errors.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn unwitnessed_stale_json_does_not_clamp_later_official_witness_deadline() {
+    let (fixture, service, key) = v1_clock_fixture();
+    drop(service);
+    let now = now_unix_ms();
+    let first = LinuxRegistrationScan::begin_at_time(&fixture.legacy(), now).unwrap();
+    assert!(first.legacy.unwitnessed_stale.contains(&key));
+    assert!(first.legacy.exit_deadlines.is_empty());
+    let (_, mut gc) = fixture.sample_at(now + 10_000, false);
+    // Run the publisher without a lock, while the earlier reader holds LOCK_SH.
+    gc.lock = None;
+    assert!(gc.run_at(now + 10_000).errors.is_empty());
+    let (evidence, _) = first.collect_at(now + 10_000, || {}).unwrap();
+    assert!(evidence.unwitnessed_stale_legacy_services.is_empty());
+    assert_eq!(
+        evidence.stale_legacy_services.get(&key),
+        Some(&(now + 40_000))
+    );
+    crate::process::test_legacy_ownership_at(evidence, now + 39_000, true);
 }
 
 #[test]
@@ -1003,4 +1565,54 @@ fn real_nfs_mount_preserves_atomic_handoff_and_cross_scan_protection() {
         waitpid(pid, None).unwrap();
     }
     result.unwrap();
+    let mut old = worker();
+    let live = crate::process_snapshot(old.0.id()).unwrap();
+    let key = (live.id, live.started_at_micros, 1);
+    let bytes = serde_json::to_vec(&Record {
+        pid: live.id,
+        started_at_micros: live.started_at_micros,
+        executable: live.executable,
+        stat_inode: None,
+    })
+    .unwrap();
+    publish(
+        &open_directory(&legacy, false).unwrap(),
+        "fresh.json",
+        &bytes,
+    )
+    .unwrap();
+    old.0.kill().unwrap();
+    old.0.wait().unwrap();
+    let now = now_unix_ms();
+    let witness = V1ExitWitness {
+        pid: key.0,
+        started_at_micros: key.1,
+        observed_stale_unix_ms: now,
+    }
+    .name();
+    let scan_at = |time| {
+        let scan = LinuxRegistrationScan::begin_at_time(&legacy, time).unwrap();
+        assert!(!scan.uses_directory_lock());
+        scan.collect_at(time, || {}).unwrap()
+    };
+    let (_, gc) = scan_at(now);
+    assert!(gc.unwrap().run_at(now).errors.is_empty());
+    assert!(legacy.join("fresh.json").exists());
+    assert!(legacy.join(&witness).exists());
+    assert_eq!(
+        scan_at(now + 29_000).0.stale_legacy_services.get(&key),
+        Some(&(now + 30_000))
+    );
+    let (expired, gc) = scan_at(now + 31_000);
+    assert!(!expired.v1_ambiguity_present);
+    assert!(gc.unwrap().run_at(now + 31_000).errors.is_empty());
+    assert!(!legacy.join("fresh.json").exists());
+    assert!(legacy.join(&witness).exists());
+    let expired = scan_at(now + 32_000).0;
+    assert!(expired.expired_legacy_services.contains(&key));
+    assert!(!expired.v1_ambiguity_present);
+    let collect_at = now + V1_EXIT_WITNESS_RETENTION_MS;
+    let result = scan_at(collect_at).1.unwrap().run_at(collect_at);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert!(!legacy.join(&witness).exists());
 }

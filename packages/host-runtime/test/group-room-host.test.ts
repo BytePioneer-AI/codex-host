@@ -538,6 +538,22 @@ it("rebinds a member seat while preserving identity, clearing old queued wakes, 
   });
   expect(events).toContainEqual(expect.objectContaining({ type: "groups-changed", roomId }));
 
+  // Rebind back to the still-busy old Thread without redeliverFrom, then finish its private Turn:
+  // if the earlier rebind failed to clear the old Thread's queued wake, this would spuriously wake it.
+  const reboundBack = groupsRebindMemberResultSchema.parse(
+    await call(GROUPS_REBIND_MEMBER_METHOD, {
+      roomId,
+      memberId: reviewer!.memberId,
+      threadId: reviewer!.threadId,
+    }),
+  );
+  expect(reboundBack).toMatchObject({
+    previousThreadId: "replacement-codex-thread",
+    awakened: false,
+    room: { rosterVersion: initialRosterVersion + 2 },
+    member: { threadId: reviewer!.threadId, harnessId: "pi", lastDeliveredSeq: 3 },
+  });
+
   // Finish the old Thread's private Turn: its queued room wake MUST have been cleared.
   await answer(busyPrivate, 0, "private finish");
   await vi.waitFor(() => expect(fixture.host.runningThreadIds()).not.toContain(reviewer!.threadId));
@@ -562,9 +578,9 @@ it("rebinds a member seat while preserving identity, clearing old queued wakes, 
     }),
   );
   expect(reboundPi).toMatchObject({
-    previousThreadId: "replacement-codex-thread",
+    previousThreadId: reviewer!.threadId,
     awakened: true,
-    room: { rosterVersion: initialRosterVersion + 2 },
+    room: { rosterVersion: initialRosterVersion + 3 },
     member: {
       memberId: reviewer!.memberId,
       handle: reviewer!.handle,
@@ -594,7 +610,7 @@ it("rebinds a member seat while preserving identity, clearing old queued wakes, 
   const newSnapshot = await fixture.adapter.sessions[replacementSessionIndex]!.readSnapshot();
   if (!newSnapshot.ok) throw new Error(newSnapshot.error.message);
   const deliveredText = newSnapshot.value.turns[0]?.input[0]?.text ?? "";
-  expect(deliveredText).toContain(`<roster version="${initialRosterVersion + 2}">`);
+  expect(deliveredText).toContain(`<roster version="${initialRosterVersion + 3}">`);
   expect(deliveredText).not.toContain("Context message 1");
   expect(deliveredText).toContain("Context message 2");
   expect(deliveredText).toContain("queued task");

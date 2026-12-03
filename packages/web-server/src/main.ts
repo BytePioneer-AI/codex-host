@@ -564,6 +564,7 @@ peerManager.onChange = (hostId) => {
 };
 peerManager.onPeerRemoved = (hostId) => {
   workspaces.removeRemoteHostOrder(hostId);
+  workspaces.removeRemoteThreadSections(hostId);
 };
 remoteSessions.install(rpc, streams);
 const remoteWorkspaceFiles = new RemotePeerWorkspaceFiles(remoteSessions);

@@ -10,7 +10,7 @@ import {
 import { PeerChHostClient, type PeerChTransport } from "../src/peer-ch-host-client.ts";
 import { PeerThreadSource } from "../src/peer-thread-source.ts";
 import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
-import type { RemoteSessionOperation } from "@codexhost/shared-contracts";
+import type { ClientThreadSections, RemoteSessionOperation } from "@codexhost/shared-contracts";
 import { RemoteSessionError, type HostClientUpdate } from "@codexhost/desktop-control";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -23,6 +23,82 @@ import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { remoteWorkspaceId } from "../src/remote-workspaces.ts";
 import { IDLE_VIEW_MS } from "../src/web-thread-state.ts";
+
+it("refreshes Peer sections after an in-flight invalidation and discards old same-epoch replies", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-section-refresh-"));
+  const hostId = "remote-peer:sections";
+  const epoch = "same-epoch";
+  const sections = (threadId: string): ClientThreadSections => ({
+    sections: [{ id: "inbox", name: "Inbox", threads: [{ id: threadId }] }],
+  });
+  const pending = Array.from({ length: 3 }, () => Promise.withResolvers<ClientThreadSections>());
+  let reads = 0;
+  const source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient({
+      async post<T>(route: string, body: object) {
+        assert.equal(route, "rpc");
+        assert.deepEqual(body, {
+          method: "codexhost/thread/sections/list",
+          params: { threadSectionsV1: true, requireComplete: true },
+        });
+        return (await defined(pending[reads++]).promise) as T;
+      },
+      subscribe: () => () => {},
+      manifest: () => ({ version: "1.0.0", platform: "linux", hostname: "sections", epoch }),
+    }),
+    onCatalogChanged: async () => {},
+    onThreadChanged: () => {},
+    onConnection: () => {},
+  });
+  const peers: RemotePeerProvider = { source: (id) => (id === hostId ? source : undefined) };
+  const workspaces = new Workspaces(new DataDir(root), root);
+  const remote = new RemoteSessions(new EventHub(root), async () => [], workspaces, peers);
+  t.after(() => {
+    remote.close();
+    source.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const refresh = defined(peers.onSectionsChanged);
+  const initial = refresh(hostId);
+  const invalidation = refresh(hostId);
+  await tick();
+  assert.equal(reads, 1);
+
+  defined(pending[0]).resolve(sections("initial"));
+  await initial;
+  await tick();
+  assert.equal(reads, 2, "a change during the read schedules a fresh RPC");
+
+  defined(peers.onReset)(hostId, epoch, true);
+  await tick();
+  assert.equal(reads, 3, "a full reset requests a new snapshot even with the same epoch");
+  defined(pending[2]).resolve(sections("new-generation"));
+  await tick();
+  const expected = [remoteSessionId(hostId, "new-generation")];
+  assert.deepEqual([...workspaces.sectionMemberIds()], expected);
+
+  defined(pending[1]).resolve(sections("old-generation"));
+  await invalidation;
+  assert.deepEqual([...workspaces.sectionMemberIds()], expected);
+
+  defined(peers.onConnection)(hostId, false);
+  assert.deepEqual(
+    [...workspaces.sectionMemberIds()],
+    expected,
+    "a transient outage keeps the snapshot",
+  );
+  peers.source = () => undefined;
+  remote.hostsChanged(hostId);
+  assert.equal(workspaces.sectionMemberIds().size, 0, "removing the Peer clears the snapshot");
+
+  peers.source = () => source;
+  remote.close();
+  assert.equal(peers.onSectionsChanged, undefined);
+  await refresh(hostId);
+  assert.equal(reads, 3, "a callback captured before close cannot start another read");
+});
 
 function paginatedUsageFixture(inspect: () => unknown) {
   const identity = { hostId: "remote-control:a", threadId: "same" };
@@ -1654,6 +1730,11 @@ it("uses PeerThreadSource for event-driven follow, incremental paging, harness i
           archivedThreadIds: [...archivedIds],
         } as T;
       }
+      if (method === "codexhost/thread/sections/list") {
+        return {
+          sections: [{ id: "active", name: "Active", threads: [{ id: parentRow.id }] }],
+        } as T;
+      }
       if (method === "codexhost/thread/tree/read") return { parents: { ...treeParents } } as T;
       if (method === "codexhost/harness/plugins/list") {
         return {
@@ -1820,6 +1901,8 @@ it("uses PeerThreadSource for event-driven follow, incremental paging, harness i
 
   // 1. Refresh lists via PeerThreadSource: no legacy "list" op, cwd="", harnessIdentity without icon, tree parent mapped.
   await remote.refresh();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual([...workspaces.sectionMemberIds()], [remoteSessionId(hostId, parentRow.id)]);
   assert.equal(
     opLog.some((op) => op.kind === "list"),
     false,

@@ -21,6 +21,7 @@ import {
   deriveAvailableHosts,
   ensureWorkspaceVisibleInHostScope,
   filterSessionsByHostScope,
+  filterThreadSectionsByHostScope,
   filterWorkspacesByHostScope,
   hasRemotePeerWorkspaces,
   hasRemoteWorkspaces,
@@ -232,6 +233,21 @@ describe("filterWorkspacesByHostScope", () => {
     };
     assert.deepEqual(filterWorkspacesByHostScope(workspaces, state), []);
   });
+});
+
+it("keeps custom sections owned by the selected Host", () => {
+  const local = { id: "shared", name: "Inbox", threadIds: [] };
+  const office = {
+    id: "peer-section:office:shared",
+    hostId: "office",
+    name: "Inbox",
+    threadIds: [],
+  };
+  const lab = { id: "peer-section:lab:shared", hostId: "lab", name: "Inbox", threadIds: [] };
+  const sections = [local, office, lab];
+  assert.deepEqual(filterThreadSectionsByHostScope(sections, "office"), [office]);
+  assert.deepEqual(filterThreadSectionsByHostScope(sections, "local"), [local]);
+  assert.equal(filterThreadSectionsByHostScope(sections, "all"), sections);
 });
 
 describe("filterSessionsByHostScope", () => {

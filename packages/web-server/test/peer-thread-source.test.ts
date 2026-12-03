@@ -53,6 +53,52 @@ function makeFakeTransport(
   };
 }
 
+it("reads a complete custom-section snapshot from its Peer Host", async (t) => {
+  const calls: Array<{ method: unknown; params: unknown }> = [];
+  const source = new PeerThreadSource({
+    hostId: "remote-peer:sections",
+    host: new PeerChHostClient(
+      makeFakeTransport((_route, body) => {
+        calls.push({ method: body.method, params: body.params });
+        return {
+          threadSectionsV1: true,
+          sections: [{ id: "section-1", name: "Remote", appearance: null, threads: [{ id: "t-1" }] }],
+        };
+      }, "sections-epoch").transport,
+    ),
+    onCatalogChanged: () => {},
+    onThreadChanged: () => {},
+    onConnection: () => {},
+  });
+  t.after(() => source.close());
+
+  const snapshot = await source.readThreadSections();
+  assert.deepEqual(calls, [
+    {
+      method: "codexhost/thread/sections/list",
+      params: { threadSectionsV1: true, requireComplete: true },
+    },
+  ]);
+  assert.deepEqual(snapshot.sections.map(({ id, name }) => ({ id, name })), [
+    { id: "section-1", name: "Remote" },
+  ]);
+});
+
+it("rejects incomplete Peer section snapshots instead of replacing confirmed state", async (t) => {
+  const source = new PeerThreadSource({
+    hostId: "remote-peer:incomplete-sections",
+    host: new PeerChHostClient(
+      makeFakeTransport(() => ({ complete: false, sections: [] }), "sections-epoch").transport,
+    ),
+    onCatalogChanged: () => {},
+    onThreadChanged: () => {},
+    onConnection: () => {},
+  });
+  t.after(() => source.close());
+
+  await assert.rejects(source.readThreadSections(), { code: "remote/sections-incomplete" });
+});
+
 it("paginates catalog/read, supplements tree ancestors, and enforces cursor progress and 100-page cap", async (t) => {
   const { transport } = makeFakeTransport((_route, body) => {
     const method = body.method;

@@ -4,6 +4,7 @@
  * per-host workspace subsets when a remote host disconnects or disappears.
  */
 import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
+import type { WorkspaceThreadSection } from "@deepseek-ai/dsh-api-workspace-controller/types";
 
 export const HOST_SCOPE_FILTER_STORAGE_KEY = "codexhost.sidebar.hostScopeFilter.v1";
 export const APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT =
@@ -15,6 +16,15 @@ export interface ApplyHostScopeWorkspaceSelectionDetail {
 }
 
 export type HostScopeTarget = "all" | "local" | string;
+
+export function filterThreadSectionsByHostScope(
+  sections: readonly WorkspaceThreadSection[],
+  selectedHost: HostScopeTarget,
+): readonly WorkspaceThreadSection[] {
+  return selectedHost === "all"
+    ? sections
+    : sections.filter((section) => (section.hostId ?? "local") === selectedHost);
+}
 
 export interface PerHostWorkspaceScope {
   mode: "all" | "selected";

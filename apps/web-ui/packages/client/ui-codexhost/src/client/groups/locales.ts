@@ -70,6 +70,9 @@ export const en = {
   "member.status.needs-you": "Needs you",
   "member.status.muted": "Muted",
   "member.jumpTooltip": "Open {name}’s native Thread",
+  "member.jumpPendingTooltip": "Available after {name}’s first turn",
+  "member.jumpPendingToast":
+    "{name} hasn’t spoken yet — @mention them first to open their remote Thread.",
   "member.menu": "Actions for {name}",
   "member.openThread": "Open native Thread",
   "member.mute": "Mute in group",
@@ -255,6 +258,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "member.status.needs-you": "待审批",
   "member.status.muted": "静音",
   "member.jumpTooltip": "进入 {name} 的原生会话",
+  "member.jumpPendingTooltip": "{name} 发言后可进入原生会话",
+  "member.jumpPendingToast": "{name} 尚未发言，先在群里 @ 它聊一句后再查看远程原生会话。",
   "member.menu": "成员 {name} 的操作",
   "member.openThread": "进入原生会话",
   "member.mute": "静音",

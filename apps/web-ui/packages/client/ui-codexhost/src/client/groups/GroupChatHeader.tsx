@@ -8,7 +8,7 @@ import {
   type GroupRoom,
   type GroupUnmentionedPolicy,
 } from "@codexhost/shared-contracts";
-import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
@@ -26,6 +26,7 @@ import {
   MenuItemButton,
   Modal,
   Switch,
+  Toast,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
@@ -67,6 +68,7 @@ export function GroupChatHeader({
   const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const [jumpHint, setJumpHint] = useState<string | null>(null);
 
   useEffect(() => {
     setNameDraft(room.title);
@@ -81,6 +83,22 @@ export function GroupChatHeader({
 
   const members = visibleRoomMembers(room);
   const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
+
+  const isUnindexedRemoteThread = (member: GroupMember): boolean => {
+    if (room.remote === undefined || member.harnessId !== "codex" || member.lastDeliveredSeq > 0) {
+      return false;
+    }
+    const sid = member.threadId as SessionId;
+    return sessionList.byId[sid] === undefined && sessionStatuses.get(sid) === undefined;
+  };
+
+  const handleJumpMemberThread = (member: GroupMember): void => {
+    if (isUnindexedRemoteThread(member)) {
+      setJumpHint(t("member.jumpPendingToast", { name: member.displayName }));
+      return;
+    }
+    groupStore.jumpToMemberThread(room.roomId, member.threadId);
+  };
 
   const saveInlineMemberName = async (member: GroupMember): Promise<void> => {
     const draft = (memberNameDrafts[member.memberId] ?? member.displayName).trim();
@@ -472,6 +490,7 @@ export function GroupChatHeader({
             muted: css.statusMuted,
           }[runtime.status];
           const statusLabel = t(`member.status.${runtime.status}`);
+          const pendingRemote = isUnindexedRemoteThread(member);
 
           return (
             <div
@@ -486,13 +505,15 @@ export function GroupChatHeader({
               data-group-member-pill={member.memberId}
             >
               <Tooltip
-                label={`${t("member.jumpTooltip", { name: member.displayName })} · ${statusLabel}`}
+                label={`${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {
+                  name: member.displayName,
+                })} · ${statusLabel}`}
                 side="bottom"
               >
                 <button
                   type="button"
                   className={css.memberPillJump}
-                  onClick={() => groupStore.jumpToMemberThread(room.roomId, member.threadId)}
+                  onClick={() => handleJumpMemberThread(member)}
                 >
                   <MemberAvatar member={member} size={18} />
                   <span className={css.memberPillName}>{member.displayName}</span>
@@ -525,7 +546,7 @@ export function GroupChatHeader({
                 <MenuItemButton
                   onSelect={() => {
                     setOpenMemberMenuId(null);
-                    groupStore.jumpToMemberThread(room.roomId, member.threadId);
+                    handleJumpMemberThread(member);
                   }}
                 >
                   {t("member.openThread")}
@@ -684,6 +705,8 @@ export function GroupChatHeader({
           </div>
         )}
       </Modal>
+
+      {jumpHint !== null && <Toast text={jumpHint} onDone={() => setJumpHint(null)} />}
     </header>
   );
 }

@@ -751,3 +751,112 @@ it("appends system notices without waking members, changing humanEpoch/relayPaus
   expect(pausedNotice.room).toMatchObject({ humanEpoch: 1, relayPaused: true });
   expect(pausedNotice.awakenedMemberIds).toEqual([]);
 });
+
+it("rejects archived official Codex Threads for member rebind and addMember without mutating room state or queued wakes", async () => {
+  const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
+    await setup();
+  await nativeInitialize();
+  const {
+    roomId,
+    members: [a],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "a" }]);
+
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} initial`);
+  const firstTurn = await started(a!.threadId);
+  await answer(firstTurn, 0, "initial reply");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("initial reply"));
+
+  // Queue a pending room wake on busy member @a before attempting archived official rebinds.
+  const busyPrivate = await startPiTurn(fixture, a!.threadId);
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} queued while busy`);
+  const before = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
+
+  const archivedCases = [
+    {
+      threadId: "archived-flag-codex-thread",
+      thread: {
+        id: "archived-flag-codex-thread",
+        preview: "archived by flag",
+        cwd: "/synthetic",
+        archived: true,
+      },
+    },
+    {
+      threadId: "archived-path-codex-thread",
+      thread: {
+        id: "archived-path-codex-thread",
+        preview: "archived by rollout path",
+        cwd: "/synthetic",
+        path: "/synthetic/.codex/archived_sessions/rollout-archived-path-codex-thread.jsonl",
+      },
+    },
+  ] as const;
+
+  for (const { threadId, thread } of archivedCases) {
+    const rebindPending = fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+      roomId,
+      memberId: a!.memberId,
+      threadId,
+      redeliverFrom: 2,
+    });
+    expect(await nativeReply("thread/read", { thread })).toEqual({
+      threadId,
+      includeTurns: false,
+    });
+    expect("error" in (await rebindPending)).toBe(true);
+
+    const addPending = fixture.host.handleClientRequest(GROUPS_ADD_MEMBER_METHOD, {
+      roomId,
+      member: { kind: "existing", threadId },
+    });
+    expect(await nativeReply("thread/read", { thread })).toEqual({
+      threadId,
+      includeTurns: false,
+    });
+    expect("error" in (await addPending)).toBe(true);
+  }
+
+  // External archived Thread remains rejected for both rebind and addMember.
+  const archivedExternal = await startExternalThread(fixture, "codexhost/pi-native", 21);
+  await fixture.mappingStore.setArchived(hostThreadIdSchema.parse(archivedExternal), true);
+  expect(
+    "error" in
+      (await fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+        roomId,
+        memberId: a!.memberId,
+        threadId: archivedExternal,
+        redeliverFrom: 2,
+      })),
+  ).toBe(true);
+  expect(
+    "error" in
+      (await fixture.host.handleClientRequest(GROUPS_ADD_MEMBER_METHOD, {
+        roomId,
+        member: { kind: "existing", threadId: archivedExternal },
+      })),
+  ).toBe(true);
+
+  // Room state (threadId, cursors, rosterVersion, member list) must remain completely unchanged.
+  const after = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
+  expect(after.rosterVersion).toBe(before.rosterVersion);
+  expect(after.members).toHaveLength(1);
+  expect(after.members[0]).toMatchObject({
+    memberId: a!.memberId,
+    threadId: a!.threadId,
+    harnessId: "pi",
+    lastDeliveredSeq: before.members[0]!.lastDeliveredSeq,
+    lastRosterVersion: before.members[0]!.lastRosterVersion,
+  });
+
+  // Completing the private Turn must still drain @a's untouched queued room wake.
+  await answer(busyPrivate, 0, "private finish");
+  const queuedTurn = await started(a!.threadId, busyPrivate);
+  await answer(queuedTurn, 0, "queued wake survived");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)).toMatchObject({
+      senderType: "agent",
+      senderHandle: "a",
+      content: "queued wake survived",
+    }),
+  );
+});

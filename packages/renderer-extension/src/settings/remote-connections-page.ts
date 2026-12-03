@@ -606,11 +606,26 @@ export function createRemoteConnectionsPage(
               t,
               connection,
               async restart() {
-                if (row.pending || row.installation !== "installed" || remoteBusy(row.remote))
+                const currentConnection = row.connection;
+                const currentHostId = currentConnection.hostId;
+                const restoreAutoConnect = currentConnection.autoConnect;
+                const targetChanged =
+                  currentConnection.hostId !== connection.hostId ||
+                  currentConnection.sshAlias !== connection.sshAlias ||
+                  currentConnection.sshHost !== connection.sshHost ||
+                  currentConnection.sshPort !== connection.sshPort ||
+                  currentConnection.identity !== connection.identity;
+                if (
+                  rows.get(currentHostId) !== row ||
+                  targetChanged ||
+                  row.pending ||
+                  row.installation !== "installed" ||
+                  remoteBusy(row.remote)
+                )
                   throw new Error(
                     t(
-                      "远程服务正在执行其他操作，请刷新后重试。",
-                      "Another remote operation is active; refresh and retry.",
+                      "SSH 连接已更改或远程服务正在执行其他操作，请刷新后重试。",
+                      "The SSH connection changed or another remote operation is active; refresh and retry.",
                     ),
                   );
                 await act(
@@ -620,15 +635,15 @@ export function createRemoteConnectionsPage(
                   async () => {
                     let restartError: unknown;
                     try {
-                      await control.ssh.connect(hostId, false, signal);
-                      restarting.set(hostId, Date.now() + RESTART_GRACE_MS);
+                      await control.ssh.connect(currentHostId, false, signal);
+                      restarting.set(currentHostId, Date.now() + RESTART_GRACE_MS);
                       await control.setup(connection, "restart");
                     } catch (error) {
                       restartError = error;
-                      restarting.delete(hostId);
+                      restarting.delete(currentHostId);
                     }
                     try {
-                      await control.ssh.connect(hostId, connection.autoConnect);
+                      await control.ssh.connect(currentHostId, restoreAutoConnect);
                     } catch (restoreError) {
                       if (restartError)
                         throw new Error(

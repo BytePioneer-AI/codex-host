@@ -315,6 +315,59 @@ it.each([true, false])(
   },
 );
 
+it("restores the connection preference from the latest row when confirmation is submitted", async () => {
+  const b = setup();
+  const dispose = b.mount();
+  await settle();
+  b.calls.length = 0;
+  b.connectSignals.length = 0;
+  b.control.ssh.connect.mockClear();
+  b.control.setup.mockClear();
+
+  ui.actions.get("host")?.("restart");
+  const confirm = ui.confirmRestart;
+  if (!confirm) throw new Error("Restart confirmation was not shown");
+
+  b.control.ssh.list.mockResolvedValue([connection("host", false)]);
+  b.refresh();
+  await settle();
+  expect(ui.rows.get("host")?.connection.autoConnect).toBe(false);
+
+  await confirm();
+
+  expect(b.calls).toEqual(["connect:false", "setup:restart", "connect:false"]);
+  expect(b.control.setup).toHaveBeenCalledWith(
+    expect.objectContaining({ hostId: "host", autoConnect: true }),
+    "restart",
+  );
+  dispose?.();
+});
+
+it("rejects a stale restart confirmation after the SSH target changes", async () => {
+  const b = setup();
+  const dispose = b.mount();
+  await settle();
+  b.calls.length = 0;
+  b.control.ssh.connect.mockClear();
+  b.control.setup.mockClear();
+
+  ui.actions.get("host")?.("restart");
+  const confirm = ui.confirmRestart;
+  if (!confirm) throw new Error("Restart confirmation was not shown");
+
+  b.control.ssh.list.mockResolvedValue([
+    { ...connection("host", false), sshHost: "user@replacement.example" },
+  ]);
+  b.refresh();
+  await settle();
+  expect(ui.rows.get("host")?.connection.sshHost).toBe("user@replacement.example");
+
+  await expect(confirm()).rejects.toThrow("SSH 连接已更改");
+  expect(b.calls).toEqual([]);
+  expect(b.control.setup).not.toHaveBeenCalled();
+  dispose?.();
+});
+
 it("waits for the auto-connect disable acknowledgement before restarting", async () => {
   const b = setup();
   const dispose = b.mount();
@@ -338,6 +391,8 @@ it("waits for the auto-connect disable acknowledgement before restarting", async
   const restart = confirm();
   await settle();
   expect(b.calls).toEqual(["connect:false"]);
+  expect(b.control.setup).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(3_001);
   expect(b.control.setup).not.toHaveBeenCalled();
 
   acknowledgeDisable();

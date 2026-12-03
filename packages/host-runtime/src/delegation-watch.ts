@@ -19,13 +19,20 @@ import {
 import type { DelegationWatchStore, PersistedWatch } from "./delegation-watch-store.js";
 import { threadWatchLabel } from "./delegation-title.js";
 import type { NewClientEvent } from "./external-client-events.js";
-import { originClientName } from "./external-client-origin.js";
+import { isPeerOrigin, originClientName } from "./external-client-origin.js";
 import { isValidClientName } from "./external-clients.js";
+import { raceWithAbort, remoteThreadLink } from "./remote-peer-delegation.js";
 
 /** Where notifications for an external client go instead of a new Turn. */
 export interface ClientEventSink {
   append(client: string, events: readonly NewClientEvent[]): Promise<unknown>;
 }
+
+export type RemoteWatchReadFn = (
+  hostId: string,
+  threadId: string,
+  options: { timeoutMs: number; signal: AbortSignal },
+) => Promise<DelegationThreadSnapshot>;
 
 export { DEFAULT_WATCH_TIMEOUT_MS };
 /** Maximum pending mailbox messages kept for one recipient Thread. */
@@ -33,11 +40,18 @@ export const MAX_MAILBOX_MESSAGES_PER_THREAD = 50;
 /** Maximum total UTF-8 bytes of pending mailbox messages kept for one recipient Thread. */
 export const MAX_MAILBOX_BYTES_PER_THREAD = 256 * 1024;
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
+/** Fallback poll interval for remote Peer watches when real-time nudges are missed. */
+const DEFAULT_REMOTE_POLL_INTERVAL_MS = 12_000;
+/** Per-read timeout for remote Peer watch observations so slow Peers never stall local work. */
+const DEFAULT_REMOTE_READ_TIMEOUT_MS = 8_000;
+/** Maximum concurrent in-flight remote observations across Peers. */
+const MAX_CONCURRENT_REMOTE_READS = 8;
 /** How long a fired notification may wait for a busy or unreachable subscriber. */
 const DELIVERY_WINDOW_MS = 6 * 60 * 60_000;
 const MAX_UNDELIVERABLE_ENTRIES = 50;
 /** Reads failing for this long are reported instead of waiting for the timeout. */
 const UNREADABLE_GRACE_MS = 60_000;
+const REMOTE_UNREADABLE_GRACE_MS = 90_000;
 /** After a restart, how long restored watches wait for their Host sessions to register again. */
 const DEFAULT_RESTORE_GRACE_MS = 5 * 60_000;
 const MAILBOX_HEADER =
@@ -54,13 +68,27 @@ interface Watch extends PersistedWatch {
   deliverGraceUntil?: number;
   /** Restored while watching: the Turn that was running may have been cut off by the restart. */
   crossedRestart?: boolean;
+  /** Remote watch: earliest epoch ms for the next fallback observation unless nudged. */
+  nextObserveAt?: number;
+  /** Remote watch: incremented on every matching nudge to catch nudges arriving during an in-flight read. */
+  nudgeEpoch?: number;
   /** Mailbox message: the sender's title, read when the message was kept; lost on a restart. */
   senderTitle?: string;
+}
+
+function normalizeHostId(hostId: string | undefined): string | undefined {
+  return hostId && hostId !== "local" ? hostId : undefined;
+}
+
+function targetKey(hostId: string | undefined, threadId: string): string {
+  const normalized = normalizeHostId(hostId);
+  return normalized ? JSON.stringify([normalized, threadId]) : threadId;
 }
 
 function persisted(watch: Watch): PersistedWatch {
   const {
     id,
+    hostId,
     threadId,
     notifyThreadId,
     state,
@@ -83,6 +111,7 @@ function persisted(watch: Watch): PersistedWatch {
   } = watch;
   return {
     id,
+    ...(hostId ? { hostId } : {}),
     threadId,
     notifyThreadId,
     state,
@@ -143,19 +172,23 @@ function duration(milliseconds: number): string {
     : `${Math.round(milliseconds / 60_000)} min`;
 }
 
-function noticeNote(watch: Watch): string | undefined {
+function noticeNote(watch: Watch, graceMs: { local: number; remote: number }): string | undefined {
   switch (watch.outcome) {
     case "needsInput": {
       // The request ID lets the receiver answer without guessing which Question fired.
       const request = watch.interactionId
         ? `, request ${watch.interactionId}${watch.turnId ? `, Turn ${watch.turnId}` : ""}`
         : "";
-      return `Waiting for an answer${request}. Read the current Question with 'codexhost thread read ${watch.threadId}' and answer it with 'codexhost thread answer <thread> --interaction <id> --answers-file <file>'.`;
+      const ref = watch.hostId ? remoteThreadLink(watch.threadId, watch.hostId) : watch.threadId;
+      const answerTarget = watch.hostId ? ref : "<thread>";
+      return `Waiting for an answer${request}. Read the current Question with 'codexhost thread read ${ref}' and answer it with 'codexhost thread answer ${answerTarget} --interaction <id> --answers-file <file>'.`;
     }
     case "timedOut":
       return `Not stopped after ${duration(watch.timeoutMs)}; run 'codexhost thread watch' again to keep waiting.`;
-    case "unreadable":
-      return `Could not be read for ${Math.round(UNREADABLE_GRACE_MS / 1_000)} s, so its state is unknown (${watch.lastReadError ?? "unknown error"}).`;
+    case "unreadable": {
+      const effectiveGraceMs = watch.hostId ? graceMs.remote : graceMs.local;
+      return `Could not be read for ${Math.round(effectiveGraceMs / 1_000)} s, so its state is unknown (${watch.lastReadError ?? "unknown error"}).`;
+    }
     case "notFound":
       return "The Thread no longer exists.";
     case "interrupted":
@@ -175,26 +208,33 @@ function senderLabel({ from, senderTitle }: Watch): string {
 }
 
 /** Mailbox messages first, oldest first, then any watch notices due at the same time. */
-function deliveryText(pending: readonly Watch[]): string {
+function deliveryText(
+  pending: readonly Watch[],
+  graceMs: { local: number; remote: number },
+): string {
   const notices = pending.filter((watch) => watch.message === undefined);
   const messages = pending
     .filter((watch) => watch.message !== undefined)
     .sort((left, right) => Date.parse(left.registeredAt) - Date.parse(right.registeredAt));
-  if (messages.length === 0) return notification(notices);
+  if (messages.length === 0) return notification(notices, graceMs);
   const now = Date.now();
   const sections = messages.map((mail) => {
     const age = duration(Math.max(0, now - Date.parse(mail.registeredAt)));
     return `--- From ${senderLabel(mail)}, sent ${age} ago ---\n${mail.message}`;
   });
   const text = [MAILBOX_HEADER, "", sections.join("\n\n")].join("\n");
-  return notices.length > 0 ? `${text}\n\n${notification(notices)}` : text;
+  return notices.length > 0 ? `${text}\n\n${notification(notices, graceMs)}` : text;
 }
 
-function notification(watches: readonly Watch[]): string {
+function notification(
+  watches: readonly Watch[],
+  graceMs: { local: number; remote: number },
+): string {
   return formatThreadWatchNotice(
     watches.map((watch) => {
-      const note = noticeNote(watch);
+      const note = noticeNote(watch, graceMs);
       return {
+        ...(watch.hostId ? { hostId: watch.hostId } : {}),
         threadId: watch.threadId,
         label: threadWatchLabel(watch.title, watch.threadId),
         // Only pending deliveries, whose outcome has been observed, are notified.
@@ -215,6 +255,11 @@ function notification(watches: readonly Watch[]): string {
 export class DelegationWatchService {
   readonly #api: Pick<DelegationControlApi, "read" | "send">;
   readonly #pollIntervalMs: number;
+  readonly #remotePollIntervalMs: number;
+  readonly #remoteReadTimeoutMs: number;
+  readonly #unreadableGraceMs: number;
+  readonly #remoteUnreadableGraceMs: number;
+  readonly #readRemote: RemoteWatchReadFn | undefined;
   readonly #diagnose: (error: unknown) => void;
   readonly #store: DelegationWatchStore | undefined;
   readonly #clientEvents: ClientEventSink | undefined;
@@ -222,8 +267,11 @@ export class DelegationWatchService {
   readonly #ready: Promise<void>;
   readonly #watches: Watch[] = [];
   readonly #cancelling = new Map<string, number>();
+  readonly #inFlightRemoteTargets = new Map<string, Promise<void>>();
+  readonly #closeAbort = new AbortController();
   #writes: Promise<void> = Promise.resolve();
   #timer: ReturnType<typeof setTimeout> | undefined;
+  #timerFireAt: number | undefined;
   #ticking = false;
   #nudgePending = false;
   #closed = false;
@@ -232,6 +280,11 @@ export class DelegationWatchService {
     api: Pick<DelegationControlApi, "read" | "send">,
     options: {
       pollIntervalMs?: number;
+      remotePollIntervalMs?: number;
+      remoteReadTimeoutMs?: number;
+      unreadableGraceMs?: number;
+      remoteUnreadableGraceMs?: number;
+      readRemote?: RemoteWatchReadFn;
       diagnose?: (error: unknown) => void;
       store?: DelegationWatchStore;
       clientEvents?: ClientEventSink;
@@ -240,6 +293,11 @@ export class DelegationWatchService {
   ) {
     this.#api = api;
     this.#pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    this.#remotePollIntervalMs = options.remotePollIntervalMs ?? DEFAULT_REMOTE_POLL_INTERVAL_MS;
+    this.#remoteReadTimeoutMs = options.remoteReadTimeoutMs ?? DEFAULT_REMOTE_READ_TIMEOUT_MS;
+    this.#unreadableGraceMs = options.unreadableGraceMs ?? UNREADABLE_GRACE_MS;
+    this.#remoteUnreadableGraceMs = options.remoteUnreadableGraceMs ?? REMOTE_UNREADABLE_GRACE_MS;
+    this.#readRemote = options.readRemote;
     this.#diagnose = options.diagnose ?? (() => undefined);
     this.#store = options.store;
     this.#clientEvents = options.clientEvents;
@@ -252,10 +310,12 @@ export class DelegationWatchService {
     if (this.#closed) throw new DelegationControlError("INTERNAL_ERROR", "Host Runtime is closing");
     if (typeof input.threadId !== "string" || !input.threadId.trim())
       throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is required");
+    const hostId = normalizeHostId(input.hostId);
     // Both ends are read, so a watch is never reported for a missing end.
-    await this.#checkNotified(input.threadId, input.notifyThreadId, input.timeoutMs);
-    const target = await this.#api.read({ threadId: input.threadId, view: "result" });
+    await this.#checkNotified(input.threadId, input.notifyThreadId, input.timeoutMs, hostId);
+    const target = await this.#readTarget(hostId, input.threadId);
     const result = {
+      ...(hostId ? { hostId } : {}),
       threadId: input.threadId,
       notifyThreadId: input.notifyThreadId,
       status: target.status,
@@ -268,6 +328,7 @@ export class DelegationWatchService {
       for (const watch of [...this.#watches]) {
         if (
           watch.state === "watching" &&
+          watch.hostId === hostId &&
           watch.threadId === input.threadId &&
           watch.notifyThreadId === input.notifyThreadId
         )
@@ -280,17 +341,20 @@ export class DelegationWatchService {
         pendingQuestions: target.pendingQuestions,
       };
     }
-    const existing = this.#watching(input.threadId, input.notifyThreadId);
+    const existing = this.#watching(input.threadId, input.notifyThreadId, hostId);
     if (existing) return { ...result, state: "watching", timeoutMs: existing.timeoutMs };
+    const now = Date.now();
     await this.#add(
       {
         id: randomUUID(),
+        ...(hostId ? { hostId } : {}),
         threadId: input.threadId,
         notifyThreadId: input.notifyThreadId,
         state: "watching",
-        registeredAt: new Date().toISOString(),
+        registeredAt: new Date(now).toISOString(),
         timeoutMs: input.timeoutMs,
-        deadline: Date.now() + input.timeoutMs,
+        deadline: now + input.timeoutMs,
+        ...(hostId ? { nextObserveAt: now + this.#remotePollIntervalMs, nudgeEpoch: 0 } : {}),
         ...(target.title ? { title: target.title } : {}),
       },
       "Could not persist Thread watch",
@@ -386,11 +450,18 @@ export class DelegationWatchService {
   async watches(): Promise<ThreadWatchListResult> {
     await this.#ready;
     const watches = [...this.#watches];
+    const uniqueTargets = new Map<string, { hostId: string | undefined; threadId: string }>();
+    for (const watch of watches) {
+      const key = targetKey(watch.hostId, watch.threadId);
+      if (!uniqueTargets.has(key)) {
+        uniqueTargets.set(key, { hostId: watch.hostId, threadId: watch.threadId });
+      }
+    }
     const snapshots = new Map<string, DelegationThreadSnapshot | undefined>();
     await Promise.all(
-      [...new Set(watches.map(({ threadId }) => threadId))].map(async (threadId) => {
+      [...uniqueTargets.entries()].map(async ([key, target]) => {
         try {
-          snapshots.set(threadId, await this.#api.read({ threadId, view: "result" }));
+          snapshots.set(key, await this.#readTarget(target.hostId, target.threadId));
         } catch {
           // A missing or temporarily unreadable Thread must not hide its watch.
         }
@@ -402,6 +473,7 @@ export class DelegationWatchService {
         .filter((watch) => this.#watches.includes(watch))
         .map(
           ({
+            hostId,
             threadId,
             notifyThreadId,
             state,
@@ -414,10 +486,11 @@ export class DelegationWatchService {
             message,
             from,
           }) => {
-            const snapshot = snapshots.get(threadId);
+            const snapshot = snapshots.get(targetKey(hostId, threadId));
             const taskName = snapshot?.title || title;
             const registeredMs = Date.parse(registeredAt);
             return {
+              ...(hostId ? { hostId } : {}),
               threadId,
               notifyThreadId,
               state,
@@ -443,67 +516,101 @@ export class DelegationWatchService {
   async cancel(
     threadId: string,
     operation: () => Promise<ThreadCancelResult>,
+    hostId?: string,
   ): Promise<ThreadCancelResult> {
-    return this.holdNotifications(threadId, async () => {
-      const result = await operation();
-      if (result.cancelled) {
-        // Mailbox messages to the cancelled Thread were sent by others and are still delivered.
-        for (const watch of [...this.#watches]) {
-          if (watch.threadId === threadId && watch.message === undefined) this.#remove(watch);
+    const normalizedHostId = normalizeHostId(hostId);
+    return this.holdNotifications(
+      threadId,
+      async () => {
+        const result = await operation();
+        if (result.cancelled) {
+          // Mailbox messages to the cancelled Thread were sent by others and are still delivered.
+          for (const watch of [...this.#watches]) {
+            if (
+              watch.hostId === normalizedHostId &&
+              watch.threadId === threadId &&
+              watch.message === undefined
+            )
+              this.#remove(watch);
+          }
+          // Flush ordered removals before acknowledging, using the normal diagnostic-only I/O errors.
+          await this.#writes;
         }
-        // Flush ordered removals before acknowledging, using the normal diagnostic-only I/O errors.
-        await this.#writes;
-      }
-      return result;
-    });
+        return result;
+      },
+      normalizedHostId,
+    );
   }
 
   /** Internal stop-and-resend is not a stop: keep watches and suppress transient outcomes. */
-  async holdNotifications<T>(threadId: string, operation: () => Promise<T>): Promise<T> {
-    this.#cancelling.set(threadId, (this.#cancelling.get(threadId) ?? 0) + 1);
+  async holdNotifications<T>(
+    threadId: string,
+    operation: () => Promise<T>,
+    hostId?: string,
+  ): Promise<T> {
+    const normalizedHostId = normalizeHostId(hostId);
+    const key = targetKey(normalizedHostId, threadId);
+    this.#cancelling.set(key, (this.#cancelling.get(key) ?? 0) + 1);
     try {
       await this.#ready;
       for (const watch of this.#watches) {
-        if (watch.threadId === threadId)
+        if (watch.hostId === normalizedHostId && watch.threadId === threadId)
           watch.observationGeneration = (watch.observationGeneration ?? 0) + 1;
       }
       return await operation();
     } finally {
-      const remaining = (this.#cancelling.get(threadId) ?? 1) - 1;
-      if (remaining > 0) this.#cancelling.set(threadId, remaining);
-      else this.#cancelling.delete(threadId);
+      const remaining = (this.#cancelling.get(key) ?? 1) - 1;
+      if (remaining > 0) this.#cancelling.set(key, remaining);
+      else this.#cancelling.delete(key);
     }
   }
 
-  /** Triggers an immediate check when a watched or notified Thread becomes idle. */
-  nudge(threadId?: string): void {
+  /** Triggers an immediate check when a watched or notified Thread becomes idle, or a remote Peer emits an event. */
+  nudge(threadId?: string, hostId?: string): void {
     if (this.#closed) return;
-    const relevant =
-      threadId === undefined
-        ? this.#watches.some((watch) => watch.state !== "undeliverable")
-        : this.#watches.some(
-            (watch) =>
-              watch.state !== "undeliverable" &&
-              (watch.threadId === threadId || watch.notifyThreadId === threadId),
-          );
+    const normalizedHostId = normalizeHostId(hostId);
+    let relevant = false;
+    if (normalizedHostId !== undefined) {
+      for (const watch of this.#watches) {
+        if (
+          watch.state === "watching" &&
+          watch.hostId === normalizedHostId &&
+          (threadId === undefined || watch.threadId === threadId)
+        ) {
+          watch.nextObserveAt = 0;
+          watch.nudgeEpoch = (watch.nudgeEpoch ?? 0) + 1;
+          relevant = true;
+        }
+      }
+    } else if (threadId === undefined) {
+      for (const watch of this.#watches) {
+        if (watch.state === "undeliverable") continue;
+        relevant = true;
+        if (watch.hostId !== undefined && watch.state === "watching") {
+          watch.nextObserveAt = 0;
+          watch.nudgeEpoch = (watch.nudgeEpoch ?? 0) + 1;
+        }
+      }
+    } else {
+      relevant = this.#watches.some(
+        (watch) =>
+          watch.state !== "undeliverable" &&
+          ((watch.hostId === undefined && watch.threadId === threadId) ||
+            watch.notifyThreadId === threadId),
+      );
+    }
     if (!relevant) return;
-    if (this.#ticking) {
-      this.#nudgePending = true;
-      return;
-    }
-    if (this.#timer) {
-      clearTimeout(this.#timer);
-      this.#timer = undefined;
-    }
-    this.#schedule(0);
+    this.#requestImmediateTick();
   }
 
   /** Stops work in this process. Stored watches stay on disk for the next Runtime. */
   close(): void {
     this.#closed = true;
     this.#nudgePending = false;
+    this.#closeAbort.abort(new Error("Host Runtime is closing"));
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = undefined;
+    this.#timerFireAt = undefined;
     this.#watches.length = 0;
   }
 
@@ -523,8 +630,15 @@ export class DelegationWatchService {
       // The send may or may not have started a Turn before the restart; deliver again.
       delete watch.delivering;
       if (watch.state === "watching") {
-        watch.observeGraceUntil = graceUntil;
-        watch.crossedRestart = true;
+        if (watch.hostId) {
+          // Host A restarting does not terminate remote Peer B sessions; observe immediately
+          // and report B's true state without marking it interrupted.
+          watch.nextObserveAt = 0;
+          watch.nudgeEpoch = 0;
+        } else {
+          watch.observeGraceUntil = graceUntil;
+          watch.crossedRestart = true;
+        }
       }
       if (watch.state === "pendingDelivery" && now >= (watch.deliveryDeadline ?? 0)) {
         watch.state = "undeliverable";
@@ -539,47 +653,110 @@ export class DelegationWatchService {
     this.#schedule();
   }
 
-  #schedule(delayMs = this.#pollIntervalMs): void {
-    if (this.#closed || this.#timer) return;
-    if (!this.#watches.some((watch) => watch.state !== "undeliverable")) return;
+  #requestImmediateTick(): void {
+    if (this.#closed) return;
+    if (this.#ticking) {
+      this.#nudgePending = true;
+      return;
+    }
+    if (this.#timer) {
+      clearTimeout(this.#timer);
+      this.#timer = undefined;
+      this.#timerFireAt = undefined;
+    }
+    this.#schedule(0);
+  }
+
+  #nextScheduleDelayMs(): number | undefined {
+    const now = Date.now();
+    let nextDelay: number | undefined;
+    const remoteCapped = this.#inFlightRemoteTargets.size >= MAX_CONCURRENT_REMOTE_READS;
+    for (const watch of this.#watches) {
+      if (watch.state === "undeliverable") continue;
+      let candidate: number;
+      if (watch.state === "pendingDelivery" || !watch.hostId) {
+        candidate = this.#pollIntervalMs;
+      } else {
+        const key = targetKey(watch.hostId, watch.threadId);
+        if (this.#cancelling.has(key)) {
+          candidate = this.#pollIntervalMs;
+        } else if (this.#inFlightRemoteTargets.has(key) || remoteCapped) {
+          candidate = this.#remotePollIntervalMs;
+        } else {
+          candidate = Math.max(0, Math.min(watch.nextObserveAt ?? now, watch.deadline) - now);
+        }
+      }
+      nextDelay = nextDelay === undefined ? candidate : Math.min(nextDelay, candidate);
+    }
+    return nextDelay;
+  }
+
+  #schedule(delayMs?: number): void {
+    if (this.#closed) return;
+    if (this.#ticking) {
+      if (delayMs === 0) this.#nudgePending = true;
+      return;
+    }
+    const resolvedDelay = delayMs ?? this.#nextScheduleDelayMs();
+    if (resolvedDelay === undefined) return;
+    const clamped = Math.max(0, resolvedDelay);
+    const fireAt = Date.now() + clamped;
+    if (this.#timer !== undefined) {
+      if (this.#timerFireAt !== undefined && fireAt >= this.#timerFireAt) return;
+      clearTimeout(this.#timer);
+      this.#timer = undefined;
+      this.#timerFireAt = undefined;
+    }
+    this.#timerFireAt = fireAt;
     this.#timer = setTimeout(() => {
       this.#ticking = true;
       this.#nudgePending = false;
+      this.#timer = undefined;
+      this.#timerFireAt = undefined;
       // A background loop must never take the Host Runtime down with it.
       void this.#tick()
         .catch((error: unknown) => this.#diagnose(error))
         .finally(() => {
           this.#ticking = false;
-          this.#timer = undefined;
           const immediate = this.#nudgePending;
           this.#nudgePending = false;
-          this.#schedule(immediate ? 0 : this.#pollIntervalMs);
+          this.#schedule(immediate ? 0 : undefined);
         });
-    }, delayMs);
+    }, clamped);
     this.#timer.unref?.();
   }
 
   async #tick(): Promise<void> {
+    const now = Date.now();
+    const dueRemoteTargets = new Map<string, { hostId: string; threadId: string }>();
     for (const watch of [...this.#watches]) {
       if (this.#closed) return;
-      if (watch.state !== "watching" || this.#cancelling.has(watch.threadId)) continue;
+      if (watch.state !== "watching") continue;
+      const key = targetKey(watch.hostId, watch.threadId);
+      if (this.#cancelling.has(key)) continue;
+      if (watch.hostId) {
+        if ((watch.nextObserveAt ?? 0) <= now || now >= watch.deadline) {
+          if (!dueRemoteTargets.has(key)) {
+            dueRemoteTargets.set(key, { hostId: watch.hostId, threadId: watch.threadId });
+          }
+        }
+        continue;
+      }
       const generation = watch.observationGeneration;
-      const observed = await this.#observe(watch);
+      const observed = await this.#observeLocal(watch);
       if (
         !observed ||
         !this.#watches.includes(watch) ||
-        this.#cancelling.has(watch.threadId) ||
+        this.#cancelling.has(key) ||
         generation !== watch.observationGeneration
       )
         continue;
-      const { outcome, turnId, restartNote, interactionId } = observed;
-      if (restartNote) watch.restartNote = restartNote;
-      watch.state = "pendingDelivery";
-      watch.outcome = outcome;
-      if (turnId) watch.turnId = turnId;
-      if (interactionId) watch.interactionId = interactionId;
-      watch.deliveryDeadline = Date.now() + DELIVERY_WINDOW_MS;
-      await this.#persist(watch);
+      await this.#applyObservedOutcome(watch, observed);
+    }
+    // Launch due remote observations asynchronously so slow/offline Peers never block local watches or deliveries.
+    for (const [key, target] of dueRemoteTargets) {
+      if (this.#closed) return;
+      this.#launchRemoteObservation(target.hostId, target.threadId, key);
     }
     const subscribers = new Set(
       this.#watches
@@ -592,7 +769,131 @@ export class DelegationWatchService {
     }
   }
 
-  async #observe(
+  async #applyObservedOutcome(
+    watch: Watch,
+    observed: {
+      outcome: ThreadWatchOutcome;
+      turnId?: string;
+      restartNote?: string;
+      interactionId?: string;
+    },
+  ): Promise<void> {
+    const { outcome, turnId, restartNote, interactionId } = observed;
+    if (restartNote) watch.restartNote = restartNote;
+    watch.state = "pendingDelivery";
+    watch.outcome = outcome;
+    if (turnId) watch.turnId = turnId;
+    if (interactionId) watch.interactionId = interactionId;
+    watch.deliveryDeadline = Date.now() + DELIVERY_WINDOW_MS;
+    await this.#persist(watch);
+  }
+
+  #launchRemoteObservation(hostId: string, threadId: string, key: string): void {
+    if (this.#inFlightRemoteTargets.has(key)) return;
+    if (this.#inFlightRemoteTargets.size >= MAX_CONCURRENT_REMOTE_READS) return;
+    const snapshotWatches = this.#watches
+      .filter(
+        (watch) =>
+          watch.state === "watching" && watch.hostId === hostId && watch.threadId === threadId,
+      )
+      .map((watch) => ({
+        watch,
+        generation: watch.observationGeneration,
+        nudgeEpoch: watch.nudgeEpoch ?? 0,
+      }));
+    if (snapshotWatches.length === 0) return;
+    const readStartedAt = Date.now();
+    const task = (async () => {
+      let snapshot: DelegationThreadSnapshot | undefined;
+      let readError: unknown;
+      let hasError = false;
+      try {
+        snapshot = await this.#readTarget(hostId, threadId);
+      } catch (error) {
+        readError = error;
+        hasError = true;
+      }
+      if (this.#closed) return;
+      let transitioned = false;
+      let renudged = false;
+      const completedAt = Date.now();
+      for (const { watch, generation, nudgeEpoch } of snapshotWatches) {
+        if (
+          this.#closed ||
+          !this.#watches.includes(watch) ||
+          watch.state !== "watching" ||
+          this.#cancelling.has(key) ||
+          generation !== watch.observationGeneration
+        ) {
+          continue;
+        }
+        const supersededByNudge = (watch.nudgeEpoch ?? 0) !== nudgeEpoch;
+        const allowTimeout = readStartedAt >= watch.deadline && !supersededByNudge;
+        const observed = hasError
+          ? this.#evaluateReadError(watch, readError, { allowTimeout })
+          : this.#evaluateSnapshot(watch, snapshot as DelegationThreadSnapshot, { allowTimeout });
+        if (observed) {
+          await this.#applyObservedOutcome(watch, observed);
+          transitioned = true;
+        } else if (supersededByNudge || completedAt >= watch.deadline) {
+          watch.nextObserveAt = 0;
+          renudged = true;
+        } else {
+          watch.nextObserveAt = completedAt + this.#remotePollIntervalMs;
+        }
+      }
+      if (transitioned || renudged) {
+        this.#requestImmediateTick();
+      }
+    })()
+      .catch((error: unknown) => this.#diagnose(error))
+      .finally(() => {
+        this.#inFlightRemoteTargets.delete(key);
+        if (this.#closed) return;
+        const now = Date.now();
+        const hasDueRemote = this.#watches.some((watch) => {
+          if (watch.state !== "watching" || !watch.hostId) return false;
+          const target = targetKey(watch.hostId, watch.threadId);
+          return (
+            !this.#cancelling.has(target) &&
+            !this.#inFlightRemoteTargets.has(target) &&
+            ((watch.nextObserveAt ?? 0) <= now || now >= watch.deadline)
+          );
+        });
+        if (hasDueRemote) {
+          this.#requestImmediateTick();
+        } else {
+          this.#schedule();
+        }
+      });
+    this.#inFlightRemoteTargets.set(key, task);
+  }
+
+  async #readTarget(
+    hostId: string | undefined,
+    threadId: string,
+  ): Promise<DelegationThreadSnapshot> {
+    if (!hostId) {
+      return this.#api.read({ threadId, view: "result" });
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new Error("timeout")),
+      this.#remoteReadTimeoutMs,
+    );
+    timer.unref?.();
+    const signal = AbortSignal.any([this.#closeAbort.signal, controller.signal]);
+    try {
+      const readPromise = this.#readRemote
+        ? this.#readRemote(hostId, threadId, { timeoutMs: this.#remoteReadTimeoutMs, signal })
+        : this.#api.read({ hostId, threadId, view: "result" });
+      return await raceWithAbort(readPromise, signal);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #observeLocal(
     watch: Watch,
   ): Promise<
     | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
@@ -600,61 +901,84 @@ export class DelegationWatchService {
   > {
     try {
       const snapshot = await this.#api.read({ threadId: watch.threadId, view: "result" });
-      delete watch.observeGraceUntil;
-      const turnId = snapshot.turn?.turnId;
-      const crossedRestart = watch.crossedRestart === true;
-      delete watch.crossedRestart;
-      if (snapshot.title) watch.title = snapshot.title;
-      watch.harnessId = snapshot.harnessId;
-      if (snapshot.refs?.length) watch.refs = snapshot.refs;
-      if (terminal(snapshot.status)) {
-        // A restart ends the Harness processes it owned. The Turn that was running can then read
-        // as completed, sometimes under a new Turn id, so a Thread that was running before the
-        // restart and is terminal on the first read after it is reported as interrupted.
-        if (crossedRestart)
-          return {
-            outcome: "interrupted",
-            ...(turnId ? { turnId } : {}),
-            restartNote: `The Host Runtime restarted while this Thread was running; afterwards it read as ${snapshot.status}, so the work most likely did not finish. Read it, then continue it or start it again.`,
-          };
-        return {
-          outcome: snapshot.status as ThreadWatchOutcome,
-          ...(turnId ? { turnId } : {}),
-        };
-      }
-      const pending = snapshot.pendingQuestions?.[0];
-      if (pending) {
-        // A Question outranks the deadline even when its native Turn can keep
-        // working; the request names the Turn that can receive the answer.
-        return {
-          outcome: "needsInput",
-          interactionId: pending.interactionId,
-          turnId: pending.turnId,
-        };
-      }
-      delete watch.unreadableSince;
+      return this.#evaluateSnapshot(watch, snapshot);
     } catch (error) {
-      if (watch.observeGraceUntil !== undefined) {
-        // Until the session that owns the Thread registers again, a failed read says nothing.
-        if (Date.now() < watch.observeGraceUntil) return undefined;
-        delete watch.observeGraceUntil;
-      }
-      if (errorCode(error) === "THREAD_NOT_FOUND") {
-        // A Harness may be unable to reopen a session whose Turn the restart cut off.
-        if (watch.crossedRestart)
-          return {
-            outcome: "interrupted",
-            restartNote: `The Host Runtime restarted while this Thread was running, and the Thread could not be opened again (${error instanceof Error ? error.message : String(error)}).`,
-          };
-        return { outcome: "notFound" };
-      }
-      // Other read failures may be transient, so only a sustained failure is reported.
-      watch.unreadableSince ??= Date.now();
-      watch.lastReadError = error instanceof Error ? error.message : String(error);
-      if (Date.now() - watch.unreadableSince >= UNREADABLE_GRACE_MS)
-        return { outcome: "unreadable" };
+      return this.#evaluateReadError(watch, error);
     }
-    return Date.now() >= watch.deadline ? { outcome: "timedOut" } : undefined;
+  }
+
+  #evaluateSnapshot(
+    watch: Watch,
+    snapshot: DelegationThreadSnapshot,
+    options: { allowTimeout?: boolean } = {},
+  ):
+    | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
+    | undefined {
+    const allowTimeout = options.allowTimeout ?? true;
+    delete watch.observeGraceUntil;
+    const turnId = snapshot.turn?.turnId;
+    const crossedRestart = watch.crossedRestart === true && !watch.hostId;
+    delete watch.crossedRestart;
+    if (snapshot.title) watch.title = snapshot.title;
+    watch.harnessId = snapshot.harnessId;
+    if (snapshot.refs?.length) watch.refs = snapshot.refs;
+    if (terminal(snapshot.status)) {
+      // A restart ends the Harness processes it owned. The Turn that was running can then read
+      // as completed, sometimes under a new Turn id, so a local Thread that was running before the
+      // restart and is terminal on the first read after it is reported as interrupted.
+      if (crossedRestart)
+        return {
+          outcome: "interrupted",
+          ...(turnId ? { turnId } : {}),
+          restartNote: `The Host Runtime restarted while this Thread was running; afterwards it read as ${snapshot.status}, so the work most likely did not finish. Read it, then continue it or start it again.`,
+        };
+      return {
+        outcome: snapshot.status as ThreadWatchOutcome,
+        ...(turnId ? { turnId } : {}),
+      };
+    }
+    const pending = snapshot.pendingQuestions?.[0];
+    if (pending) {
+      // A Question outranks the deadline even when its native Turn can keep
+      // working; the request names the Turn that can receive the answer.
+      return {
+        outcome: "needsInput",
+        interactionId: pending.interactionId,
+        turnId: pending.turnId,
+      };
+    }
+    delete watch.unreadableSince;
+    return allowTimeout && Date.now() >= watch.deadline ? { outcome: "timedOut" } : undefined;
+  }
+
+  #evaluateReadError(
+    watch: Watch,
+    error: unknown,
+    options: { allowTimeout?: boolean } = {},
+  ):
+    | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
+    | undefined {
+    const allowTimeout = options.allowTimeout ?? true;
+    if (watch.observeGraceUntil !== undefined) {
+      // Until the session that owns the Thread registers again, a failed read says nothing.
+      if (Date.now() < watch.observeGraceUntil) return undefined;
+      delete watch.observeGraceUntil;
+    }
+    if (errorCode(error) === "THREAD_NOT_FOUND") {
+      // A Harness may be unable to reopen a session whose Turn the restart cut off.
+      if (watch.crossedRestart && !watch.hostId)
+        return {
+          outcome: "interrupted",
+          restartNote: `The Host Runtime restarted while this Thread was running, and the Thread could not be opened again (${error instanceof Error ? error.message : String(error)}).`,
+        };
+      return { outcome: "notFound" };
+    }
+    // Other read failures may be transient, so only a sustained failure is reported.
+    watch.unreadableSince ??= Date.now();
+    watch.lastReadError = error instanceof Error ? error.message : String(error);
+    const graceMs = watch.hostId ? this.#remoteUnreadableGraceMs : this.#unreadableGraceMs;
+    if (Date.now() - watch.unreadableSince >= graceMs) return { outcome: "unreadable" };
+    return allowTimeout && Date.now() >= watch.deadline ? { outcome: "timedOut" } : undefined;
   }
 
   /** All notifications pending for one subscriber start a single Turn. */
@@ -677,7 +1001,13 @@ export class DelegationWatchService {
     pending = this.#expirePending(pending.filter((watch) => this.#deliverable(watch)));
     if (pending.length === 0) return;
     try {
-      await this.#api.send({ threadId: notifyThreadId, message: deliveryText(pending) });
+      await this.#api.send({
+        threadId: notifyThreadId,
+        message: deliveryText(pending, {
+          local: this.#unreadableGraceMs,
+          remote: this.#remoteUnreadableGraceMs,
+        }),
+      });
       // Registered before the messages are removed, so a restart cannot drop a promised watch.
       for (const { watchAfterDelivery } of pending) {
         if (!watchAfterDelivery) continue;
@@ -715,9 +1045,12 @@ export class DelegationWatchService {
         client,
         pending.map((watch) => ({
           type: "watch" as const,
+          ...(watch.hostId ? { hostId: watch.hostId } : {}),
           threadId: watch.threadId,
           outcome: watch.outcome ?? "notFound",
-          deepLink: threadLink(watch.threadId),
+          deepLink: watch.hostId
+            ? remoteThreadLink(watch.threadId, watch.hostId)
+            : threadLink(watch.threadId),
           ...(watch.turnId ? { turnId: watch.turnId } : {}),
           ...(watch.outcome === "needsInput" && watch.interactionId
             ? { interactionId: watch.interactionId }
@@ -740,14 +1073,24 @@ export class DelegationWatchService {
     }
   }
 
-  /** The notified end of a watch must be another readable Thread, or a client with an event log. */
-  async #checkNotified(threadId: string, notifyThreadId: string, timeoutMs: number): Promise<void> {
+  /** The notified end of a watch must be another readable local Thread, or a local client with an event log. */
+  async #checkNotified(
+    threadId: string,
+    notifyThreadId: string,
+    timeoutMs: number,
+    hostId?: string,
+  ): Promise<void> {
     if (typeof notifyThreadId !== "string" || !notifyThreadId.trim())
       throw new DelegationControlError(
         "INVALID_ARGUMENT",
         "Notified Thread is required; pass --notify <thread>",
       );
-    if (threadId === notifyThreadId)
+    if (isPeerOrigin(notifyThreadId))
+      throw new DelegationControlError(
+        "UNSUPPORTED",
+        "Cross-host notify target is not supported; notify target must be a local Thread or local client",
+      );
+    if (!hostId && threadId === notifyThreadId)
       throw new DelegationControlError("INVALID_ARGUMENT", "A Thread cannot watch itself");
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
       throw new DelegationControlError("INVALID_ARGUMENT", "timeoutMs must be a positive integer");
@@ -820,10 +1163,12 @@ export class DelegationWatchService {
     return result;
   }
 
-  #watching(threadId: string, notifyThreadId: string): Watch | undefined {
+  #watching(threadId: string, notifyThreadId: string, hostId?: string): Watch | undefined {
+    const normalizedHostId = normalizeHostId(hostId);
     return this.#watches.find(
       (watch) =>
         watch.state === "watching" &&
+        watch.hostId === normalizedHostId &&
         watch.threadId === threadId &&
         watch.notifyThreadId === notifyThreadId,
     );
@@ -912,7 +1257,7 @@ export class DelegationWatchService {
       !this.#closed &&
       this.#watches.includes(watch) &&
       watch.state === "pendingDelivery" &&
-      !this.#cancelling.has(watch.threadId)
+      !this.#cancelling.has(targetKey(watch.hostId, watch.threadId))
     );
   }
 

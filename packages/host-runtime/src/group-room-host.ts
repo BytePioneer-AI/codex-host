@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { MappingStore } from "@codexhost/mapping-store";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_NOTICE_MAX_LENGTH,
+  type GroupCliListEntry,
+  type GroupCliListMember,
+  type GroupCliListResult,
+  type GroupCliRebindMemberParams,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
@@ -10,9 +15,12 @@ import {
   type GroupsGetParams,
   type GroupsPostMessageParams,
   type GroupsReadMessagesParams,
+  type GroupsRebindMemberParams,
+  type GroupsRebindMemberResult,
   type GroupsRemoveMemberParams,
   type GroupsUpdateMemberParams,
   type GroupsUpdateParams,
+  type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
 import { packGroupContextWithImages } from "./group-context-packer.js";
@@ -115,6 +123,41 @@ export class GroupRoomHost {
 
   async list() {
     return { rooms: await this.options.store.listGroupRooms() };
+  }
+
+  async listForThread(threadId?: string, callerThreadId?: string): Promise<GroupCliListResult> {
+    const rooms = await this.options.store.listGroupRooms();
+    const entries: GroupCliListEntry[] = [];
+    for (const room of rooms) {
+      const boundMembers = room.members.filter((m) => m.status !== "removed");
+      if (callerThreadId && !boundMembers.some((m) => m.threadId === callerThreadId)) continue;
+      const targetThreadId = threadId ?? callerThreadId;
+      let memberEntry: GroupCliListMember | undefined;
+      if (targetThreadId !== undefined) {
+        const match = boundMembers.find((m) => m.threadId === targetThreadId);
+        if (!match) continue;
+        const roleSlug = match.roleSlug ?? match.roleSnapshot?.slug;
+        const roleName = match.roleSnapshot?.name;
+        memberEntry = {
+          memberId: match.memberId,
+          threadId: match.threadId,
+          handle: match.handle,
+          displayName: match.displayName,
+          status: match.status,
+          harnessId: match.harnessId,
+          ...(roleSlug !== undefined ? { roleSlug } : {}),
+          ...(roleName !== undefined ? { roleName } : {}),
+        };
+      }
+      entries.push({
+        roomId: room.roomId,
+        title: room.title,
+        memberCount: boundMembers.length,
+        updatedAt: room.updatedAt,
+        ...(memberEntry !== undefined ? { member: memberEntry } : {}),
+      });
+    }
+    return { rooms: entries };
   }
 
   get({ roomId, beforeSeq, limit = 50 }: GroupsGetParams) {
@@ -276,15 +319,94 @@ export class GroupRoomHost {
     return { room: (await this.updateMember({ ...input, status: "removed" })).room };
   }
 
+  rebindMember(input: GroupsRebindMemberParams): Promise<GroupsRebindMemberResult> {
+    return this.#rebind(input);
+  }
+
+  rebindMemberFromCli(input: GroupCliRebindMemberParams): Promise<GroupsRebindMemberResult> {
+    return this.#rebind(input);
+  }
+
+  #rebind(input: {
+    roomId: string;
+    memberId?: string | undefined;
+    memberHandle?: string | undefined;
+    threadId: HostThreadId;
+    redeliverFrom?: number | undefined;
+    note?: string | undefined;
+  }): Promise<GroupsRebindMemberResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      let member: GroupMember | undefined;
+      if (input.memberId !== undefined) {
+        member = room.members.find((m) => m.memberId === input.memberId);
+        if (!member) throw invalid("Group member not found");
+        if (member.status === "removed") throw invalid("Cannot rebind a removed group member");
+      } else if (input.memberHandle !== undefined) {
+        member = room.members.find(
+          (m) => m.handle === input.memberHandle && m.status !== "removed",
+        );
+        if (!member) throw invalid(`Unknown group handle @${input.memberHandle}`);
+      } else {
+        throw invalid("Provide memberId or memberHandle");
+      }
+      if (input.redeliverFrom !== undefined && input.redeliverFrom > room.lastSeq) {
+        throw invalid(
+          `redeliverFrom (${input.redeliverFrom}) must not exceed room lastSeq (${room.lastSeq})`,
+        );
+      }
+      if (room.members.some((m) => m.status !== "removed" && m.threadId === input.threadId)) {
+        throw invalid("This Thread is already a member of the room");
+      }
+      const existing = await this.options.getThread(input.threadId);
+      if (!existing) {
+        throw new DelegationControlError("THREAD_NOT_FOUND", "Member Thread is unavailable");
+      }
+      const previousThreadId = member.threadId;
+      member.threadId = existing.threadId;
+      member.harnessId = existing.harnessId;
+      member.lastRosterVersion = 0;
+      member.lastDeliveredSeq =
+        input.redeliverFrom !== undefined ? input.redeliverFrom - 1 : room.lastSeq;
+      if (input.note !== undefined) member.note = input.note;
+      room.rosterVersion++;
+      validateGroupRoster(room);
+      const saved = await this.#save(room);
+      this.#clearPending(
+        input.roomId,
+        (wake, wakeThreadId) =>
+          wakeThreadId === previousThreadId || wake.memberId === member.memberId,
+      );
+      const awakened = input.redeliverFrom !== undefined && member.status === "active";
+      if (awakened) {
+        this.#enqueue(member.threadId, {
+          roomId: room.roomId,
+          memberId: member.memberId,
+          originMemberId: member.memberId,
+          epoch: room.humanEpoch,
+          hop: 0,
+        });
+      }
+      return { room: saved, member, previousThreadId, awakened };
+    });
+  }
+
   post(input: GroupsPostMessageParams) {
-    return this.#lock(input.roomId, async () =>
-      this.#publish(await this.#room(input.roomId), input),
-    );
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      return input.notice ? this.#publishNotice(room, input) : this.#publish(room, input);
+    });
   }
 
   postFromCli(input: GroupsPostMessageParams, handles: readonly string[], threadId?: string) {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
+      if (input.notice) {
+        if (threadId)
+          throw new DelegationControlError("FORBIDDEN", "Group members cannot post system notices");
+        if (handles.length > 0) throw invalid("--notice cannot be combined with --to");
+        return this.#publishNotice(room, input);
+      }
       const member = threadId
         ? room.members.find((m) => m.threadId === threadId && m.status !== "removed")
         : undefined;
@@ -330,6 +452,28 @@ export class GroupRoomHost {
     });
     room.lastSeq = seq;
     return message;
+  }
+
+  async #publishNotice(room: GroupRoom, input: GroupsPostMessageParams) {
+    if (input.content.trim().length === 0) throw invalid("Notice content is required");
+    if (input.content.length > GROUP_NOTICE_MAX_LENGTH)
+      throw invalid(`Notice content must be at most ${GROUP_NOTICE_MAX_LENGTH} characters`);
+    if (
+      (input.targetMemberIds?.length ?? 0) > 0 ||
+      input.mentionAll === true ||
+      (input.attachments?.length ?? 0) > 0
+    ) {
+      throw invalid("System notices cannot target members or include attachments");
+    }
+    const message = await this.#append(room, {
+      senderType: "system",
+      content: input.content,
+      mentionedMemberIds: [],
+      hopCount: 0,
+      ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),
+    });
+    const saved = await this.#save(room);
+    return { room: saved, message, awakenedMemberIds: [] };
   }
 
   async #publish(
@@ -444,9 +588,10 @@ export class GroupRoomHost {
     return { room: saved, message, awakenedMemberIds: targets.map((m) => m.memberId) };
   }
 
-  #clearPending(roomId: string, clear: (wake: Wake) => boolean) {
+  #clearPending(roomId: string, clear: (wake: Wake, threadId: string) => boolean) {
     for (const [threadId, wakes] of this.#pending) {
-      for (const [key, wake] of wakes) if (wake.roomId === roomId && clear(wake)) wakes.delete(key);
+      for (const [key, wake] of wakes)
+        if (wake.roomId === roomId && clear(wake, threadId)) wakes.delete(key);
       if (!wakes.size) this.#pending.delete(threadId);
     }
   }
@@ -484,7 +629,7 @@ export class GroupRoomHost {
       });
   }
 
-  async #eligible(wake: Wake) {
+  async #eligible(threadId: string, wake: Wake) {
     const room = await this.options.store.getGroupRoom(wake.roomId);
     if (
       !room ||
@@ -495,7 +640,9 @@ export class GroupRoomHost {
           wake.hop > room.maxAgentHops))
     )
       return null;
-    const member = room.members.find((m) => m.memberId === wake.memberId && m.status === "active");
+    const member = room.members.find(
+      (m) => m.memberId === wake.memberId && m.threadId === threadId && m.status === "active",
+    );
     return member ? { room, member } : null;
   }
 
@@ -508,7 +655,7 @@ export class GroupRoomHost {
       const [key, wake] = next;
       const prepared = await this.#lock(wake.roomId, async () => {
         if (wakes.get(key) !== wake || this.#closed) return null;
-        const target = await this.#eligible(wake);
+        const target = await this.#eligible(threadId, wake);
         if (!target) {
           wakes.delete(key);
           return null;
@@ -550,7 +697,8 @@ export class GroupRoomHost {
         await this.#lock(wake.roomId, async () => {
           const room = await this.options.store.getGroupRoom(wake.roomId);
           const member = room?.members.find(
-            (m) => m.memberId === wake.memberId && m.status !== "removed",
+            (m) =>
+              m.memberId === wake.memberId && m.threadId === threadId && m.status !== "removed",
           );
           if (!room || !member) return;
           member.lastDeliveredSeq = prepared.room.lastSeq;
@@ -561,7 +709,7 @@ export class GroupRoomHost {
         if (error instanceof DelegationControlError && error.code === "THREAD_BUSY") {
           if (claimed)
             await this.#lock(wake.roomId, async () => {
-              const target = await this.#eligible(wake);
+              const target = await this.#eligible(threadId, wake);
               if (target) this.#keepWake(threadId, wake);
             });
           return;

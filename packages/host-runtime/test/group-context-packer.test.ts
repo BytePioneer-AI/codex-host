@@ -160,3 +160,23 @@ it("includes attachment references in packed XML and extracts deduplicated image
     "[file: app.log path=&quot;/tmp/app.log&quot; bytes=&quot;5678&quot;]",
   );
 });
+
+it("keeps attachment order within each message when selecting the latest images for a turn", () => {
+  const self = groupMember("pi");
+  const room = groupRoom([self]);
+  const images = Array.from({ length: 9 }, (_, i) => ({
+    kind: "image" as const,
+    attachmentId: String(i),
+    path: `/tmp/${i}.png`,
+    name: `${i}.png`,
+    bytes: 100,
+  }));
+  const messages = [
+    groupMessage(room.roomId, 1, "oldest", { attachments: images.slice(0, 1) }),
+    groupMessage(room.roomId, 2, "first pair", { attachments: images.slice(1, 3) }),
+    groupMessage(room.roomId, 3, "compare these in order", { attachments: images.slice(3) }),
+  ];
+  expect(packGroupContextWithImages(room, self, messages).imagePaths).toEqual(
+    images.slice(1).map((image) => image.path),
+  );
+});

@@ -18,7 +18,7 @@
 }
 
 .preview {
-  min-height: 294px;
+  min-height: 236px;
 }
 
 .tiltLayer {
@@ -448,7 +448,7 @@
 }
 
 .preview .body {
-  padding: 10px 16px 14px;
+  padding: 8px 16px 22px;
 }
 
 .cardTrigger {
@@ -901,7 +901,7 @@
 }
 
 .preview .dossierScroll {
-  max-height: 152px;
+  max-height: 112px;
 }
 
 .dossierText {

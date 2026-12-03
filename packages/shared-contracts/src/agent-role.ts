@@ -25,6 +25,10 @@ export const BUILTIN_ROLE_AVATAR_IDS = [
   "audio-otter",
   "scholar-otter",
   "data-otter",
+  "advisor-otter",
+  "builder-otter",
+  "wizard-otter",
+  "sailor-otter",
 ] as const;
 export const builtinRoleAvatarSchema = z.templateLiteral([
   "builtin:",

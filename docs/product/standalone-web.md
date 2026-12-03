@@ -4,6 +4,8 @@ Web 与 Codex Desktop 在同一仓库开发，浏览器通过 `packages/web-serv
 
 ### 本机原生 Codex 会话
 
+原生 Codex 自动化的有效 heartbeat 回执在聊天中显示可读正文：优先保留回执外的说明，否则显示 `message` 内容。协议包装在流式接收时暂缓展示，完成后统一解析；原始 Thread 记录保持不变。此规则仅用于原生 Codex 的最终回复，不影响其他 Harness、用户消息、代码示例或格式不完整的已结束回复，也不改变系统通知和调度器的决策。
+
 已有原生 Codex 会话不需要“导入”即可查看历史、续聊、停止当前 Turn、重命名和归档。浏览器只是同一运行时的客户端，不为每个原生会话启动新的 `codex app-server`，也不把原生 ID 转成外部 Harness ID。消息、任务状态和待处理交互通过共享通道重新同步；断线后不自动重发结果未知的写请求。模型、Thinking 和权限可在 Web 切换，仅在官方 `thread/settings/updated` 确认后显示已生效；权限选项来自官方档案列表。官方 Thread 支持共享队列、`/compact`、`/review`、Skill 菜单、同目录 Fork、置顶和用量，Web 不开放其历史回退。
 
 在支持原生计划模式的本地 Codex 会话中，可以在斜杠菜单选择「计划」，或直接输入 `/plan` 并提交来切换模式。`/plan on` 和 `/plan off` 分别开启和退出计划模式。计划态的「计划」芯片也可退出。新会话在首条消息前应用草稿选择。已有会话切换后等待 Codex 确认，已有消息队列或运行中的 Turn 结束后才能切换。刷新会恢复 Codex 已确认的模式。如果 Codex 已创建会话但尚未写入历史，且模式更新的结果未知，刷新后可按 Codex 当前设置发送首条消息，随后从原生会话恢复模式和命令菜单。查看方案后，关闭计划模式并发送下一条指令即可开始执行。规划中的提问继续使用会话内的提问卡片。
@@ -124,7 +126,7 @@ Linux 的 Web 与 Desktop 环境不同时，发现过程还检查当前用户标
 
 本机列表立即返回，远程目录在后台刷新并发布列表差量。侧栏归档/撤销使用原生远程归档操作，确认后合并本机与远程归档集合并广播给其他浏览器；已确认的远程归档行保留到本次 Web 进程结束，以便目录刷新后仍能撤销。远程归档状态不写入本机历史；完整远程归档目录的重新发现尚不提供。消息文本 `prompt.text` 最多为 8000 个 UTF-16 代码单元；发送前还会按完整 JSON 请求的 UTF-8 字节数（含转义、nonce 和分隔符）校验 16 KiB Controller 上限，两项限制均适用。超限提示缩短消息，不报告为已派发后的未知结果。
 
-支持读取会话、文本续聊、停止当前 Turn、改名、归档，以及 manager 提供原生 pending request 和 responder 时的命令/文件变更审批（允许一次、拒绝）。请求携带原生 ID，owner 和鉴权由所属远端连接的原生 manager 保持。缺少原生审批方法的旧 manager 或其他交互类型会提示回 Desktop 操作。远程原生 Codex Thread 支持模型与思考等级切换，权限切换仍不可用。远程 external Thread 的配置支持取决于所属 Harness 的原生能力。远程文件面板、文件上传、终端、本机路径打开、fork 和编辑历史仍需在 Desktop 处理。远程项目来自 Desktop 保存的 remote-projects，按 hostId+项目 ID 隔离；归属优先使用原生项目分配，其次在该主机已登记项目的路径范围内匹配，未匹配的会话保留在对应主机分组。已登记的项目支持在所属 Host 新建会话，未匹配项目的主机分组仅用于导航。远程路径始终由远端处理。
+支持读取会话、文本续聊、停止当前 Turn、改名、归档，以及 manager 提供原生 pending request 和 responder 时的命令/文件变更审批（允许一次、拒绝）。请求携带原生 ID，owner 和鉴权由所属远端连接的原生 manager 保持。缺少原生审批方法的旧 manager 或其他交互类型会提示回 Desktop 操作。此 Desktop SSH 路径的原生 Codex Thread 支持模型与思考等级切换；Web 无法确认其原生权限状态与写入能力，因此隐藏权限切换入口。通过 [远端 Peer](multi-remote-peers.md) 连接的已有原生 Codex Thread 则可在所属 Host 提供可选权限档案并确认当前权限模式后切换。远程 external Thread 的配置支持取决于所属 Harness 的原生能力。远程文件面板、文件上传、终端、本机路径打开、fork 和编辑历史仍需在 Desktop 处理。远程项目来自 Desktop 保存的 remote-projects，按 hostId+项目 ID 隔离；归属优先使用原生项目分配，其次在该主机已登记项目的路径范围内匹配，未匹配的会话保留在对应主机分组。已登记的项目支持在所属 Host 新建会话，未匹配项目的主机分组仅用于导航。远程路径始终由远端处理。
 
 Web 在「设置 → 通用 → 繁忙时的发送行为」保存自己的发送偏好。运行中点击发送或按 `Enter` 使用该偏好，`Ctrl+Enter`（macOS 为 `⌘+Enter`）仅为当前消息选择另一种方式。Desktop 的发送偏好由 Desktop 使用。
 
@@ -269,6 +271,8 @@ macOS 或 npm 卸载前，先运行 `codexhost stop` 和 `codexhost autostart of
 **登录：** 未登录的页面请求返回登录页，可手动输入令牌，也可打开 `#token=<token>` 链接；页面读取后立即从地址栏移除，所以访问令牌不会出现在请求 URL 或代理日志中。已登录时打开带当前令牌的链接会切换到该令牌。登录成功后写入 HttpOnly、SameSite=Lax 的 Cookie，HTTPS 访问（可信代理或中转）使用 `__Host-codexhost_token` 并带 Secure、Path=/、无 Domain，HTTP 使用 `codexhost_token`，只读取当前协议对应的名字；已有 HTTPS 登录升级后需重新登录一次；原生客户端可用 `Authorization: Bearer`。`?token=` 只接受本机令牌。
 
 **本机访问：** 同时满足以下条件才算：已通过令牌登录；连接来自回环地址；`Host` 为 `127.0.0.1:<监听端口>` 或 `localhost:<监听端口>`；请求不带 `Forwarded` 和任何 `x-forwarded-*` 头。本机令牌与 `?token=` 查询参数在其他入口一律按无效处理，侧栏“远程访问”快捷入口也只在本机访问时显示，`/api/auth/status` 对非本机访问返回 `local: false`；这个判断不是严格的安全边界：`ssh -L` 等保留本机 `Host` 的转发无法区分，令牌持有者也可以通过终端读取本机令牌文件。只监听某个具体网卡地址时，这些条件无法满足，启动输出不附带 `?token=` 自动本机登录链接并说明原因。
+
+**无头与 SSH 终端配对：** 在运行 Web 的主机上执行 `codexhost web pair`（别名 `codexhost web --pair`）。命令复用后台 Web 和共享 Host，在交互终端下提供中/英双语配对向导（支持官方加密中转、自建加密中转、局域网直连和自定义公网地址），同时支持 `--lang <zh|en>`、`--relay <host>`、`--lan`、`--public-url <url> [--trusted-proxy <ip>]`、`--json`、`--yes`、`--non-interactive` 等命令行参数。任何无图形会话环境（含 SSH 远程会话）执行普通 `codexhost web` 时均会提示该入口，并在交互 TTY 下支持一键回车进入向导。通过局域网地址或 SSH 转发到不同端口访问时，如果提交的令牌被拒绝，Web 登录页和 HTTP 错误响应会说明本机令牌的限制，并提示用配对命令取得远程访问令牌。用法见[终端配对](web-remote-access.md#终端配对)。
 
 Codex Desktop 的 codexhost 设置提供独立的“手机与浏览器”菜单（页面 id `mobile-web`），说明手机或其他设备通过浏览器连接这台电脑（需保持开机和联网），并提供“在浏览器中打开连接设置”按钮。原“远程连接”菜单改名为“其他电脑（SSH）”，只管理这台电脑通过 SSH 连接另一台 Mac 或 Linux 电脑，不含 Web 控件。按钮通过本机 Host 调用当前安装的 Launcher `codexhost web --connect-devices`，确保后台 Web 运行，并在浏览器中直接打开“设置 → 连接设备”。开发构建保留按钮，但点击时提示 `Background Web is unavailable in a development build; run npm start web`，不运行 Launcher。`--connect-devices` 只在浏览器登录链接后添加 `#connect-devices`，不改变终端输出的登录链接或就绪记录。页面打开设置后清除该 hash，刷新不再弹出；不带开关的 `codexhost web` 仍打开首页。即使当前选择远程 Host，按钮仍只调用本机 Host；本机 Host 不可用时显示错误，不在远程机器打开浏览器。Console 总览的“远程访问”按钮调用同一个 Launcher 命令。
 

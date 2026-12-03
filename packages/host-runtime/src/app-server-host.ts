@@ -298,6 +298,7 @@ import type {
   DelegationStartInput,
   DelegationStartResult,
   DelegationThreadListResult,
+  DelegationThreadStatus,
   DelegationThreadSnapshot,
   DelegationPendingQuestion,
   PersistedDelegationLookup,
@@ -314,6 +315,14 @@ import type {
 } from "./delegation-types.js";
 import { exportDelegationThread, type ThreadExportInput } from "./delegation-thread-export.js";
 import { projectDelegationThreadSnapshot } from "./delegation-snapshot.js";
+import {
+  externalSelectionDetails,
+  externalTurnDetails,
+  officialSelectionDetails,
+  officialTurnDetails,
+  withinCwdPrefix,
+  type ThreadListDetails,
+} from "./delegation-thread-list-details.js";
 import { rememberNativeListSeconds } from "./delegation-thread-list-merge.js";
 import { QuestionInteractions } from "./question-interactions.js";
 import type { NativeAsyncQuestions } from "./native-async-questions.js";
@@ -1044,6 +1053,16 @@ function isPassiveTelemetryOutput(output: HarnessOutput): boolean {
   }
 }
 
+/** Native thread/read may omit `archived` and signal archive state via the rollout path. */
+function isArchivedOfficialThread(thread: Record<string, unknown>): boolean {
+  if (thread.archived === true) return true;
+  if (thread.archived === false) return false;
+  return (
+    typeof thread.path === "string" &&
+    /(?:^|[\\/])archived_sessions[\\/][^\\/]+(?:[\\/][^\\/]+)*$/u.test(thread.path)
+  );
+}
+
 export class AppServerHost {
   #extensionActivity: ExtensionActivity | undefined;
   readonly #options: Required<
@@ -1625,9 +1644,12 @@ export class AppServerHost {
         ...(!groupProxy
           ? {
               groups: {
+                listForThread: (threadId, callerThreadId) =>
+                  this.#groups.listForThread(threadId, callerThreadId),
                 read: (input) => this.#groups.read(input),
                 postFromCli: (input, handles, threadId) =>
                   this.#groups.postFromCli(input, handles, threadId),
+                rebindMemberFromCli: (input) => this.#groups.rebindMemberFromCli(input),
                 activeNativeThreadIds: () =>
                   [...this.#activeOfficialTurns.keys()].filter((id) =>
                     this.#hasLiveActiveOfficialTurn(id),
@@ -3647,14 +3669,18 @@ export class AppServerHost {
     return this.#hasLocalNativeThread(threadId);
   }
 
-  async #hasLocalNativeThread(threadId: string): Promise<boolean> {
+  async #readLocalNativeThread(threadId: string): Promise<Record<string, unknown> | null> {
     try {
       const reply = await this.#requestOfficial("thread/read", { threadId, includeTurns: false });
       const thread = isRecord(reply.result) ? reply.result.thread : undefined;
-      return !reply.error && isRecord(thread) && thread.id === threadId;
+      return !reply.error && isRecord(thread) && thread.id === threadId ? thread : null;
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  async #hasLocalNativeThread(threadId: string): Promise<boolean> {
+    return (await this.#readLocalNativeThread(threadId)) !== null;
   }
 
   async #ownsDelegationThread(threadId: string): Promise<boolean> {
@@ -3711,13 +3737,13 @@ export class AppServerHost {
         roleSnapshot: record.roleSnapshot,
       };
     }
-    return (await this.#hasLocalNativeThread(threadId))
-      ? {
-          threadId,
-          harnessId: harnessIdSchema.parse("codex"),
-          roleSnapshot: (await this.#repository.getOfficialRoleSnapshot(threadId)) ?? undefined,
-        }
-      : null;
+    const nativeThread = await this.#readLocalNativeThread(threadId);
+    if (!nativeThread || isArchivedOfficialThread(nativeThread)) return null;
+    return {
+      threadId,
+      harnessId: harnessIdSchema.parse("codex"),
+      roleSnapshot: (await this.#repository.getOfficialRoleSnapshot(threadId)) ?? undefined,
+    };
   }
 
   async #createGroupThread(input: NewGroupThread) {
@@ -4535,14 +4561,20 @@ export class AppServerHost {
     };
     const decoded = decodeThreadListRequest(request);
     if (!decoded) throw new Error("Delegation thread/list request could not be decoded");
-    const { records, sharedOwners, officialImportTimes } = await this.#localThreadCatalog();
+    const [{ records, sharedOwners, officialImportTimes }, delegations] = await Promise.all([
+      this.#localThreadCatalog(),
+      this.#repository.listDelegations(),
+    ]);
+    const shared = this.#options.sharedThreads;
+    const sharedThreads = shared ? await shared.list(decoded.params) : undefined;
+    const sharedIds = new Set<string>(
+      (sharedThreads ?? []).flatMap((row) => (typeof row.id === "string" ? [row.id] : [])),
+    );
     const result = await aggregateThreadList({
       query: decoded,
       records,
       officialImportTimes,
-      ...(this.#options.sharedThreads
-        ? { sharedThreads: await this.#options.sharedThreads.list(decoded.params) }
-        : {}),
+      ...(sharedThreads ? { sharedThreads } : {}),
       runtimeFor: (threadId) => {
         const thread = this.#externalRuntime.get(threadId);
         return thread ? { running: thread.running } : null;
@@ -4550,36 +4582,132 @@ export class AppServerHost {
       requestOfficialPage: async (params) =>
         officialThreadListPageFromResponse(await this.#requestOfficial("thread/list", params)),
     });
-    return {
-      threads: result.data.flatMap((entry) => {
+    const owners = new Map<string, string>(sharedOwners);
+    if (shared && sharedIds.size > 0) {
+      const missingSharedIds = result.data.flatMap((entry) => {
+        if (typeof entry.id !== "string" || !sharedIds.has(entry.id) || owners.has(entry.id)) {
+          return [];
+        }
+        const cwd = typeof entry.cwd === "string" ? entry.cwd : undefined;
+        if (input.cwdPrefix !== undefined && !withinCwdPrefix(cwd, input.cwdPrefix)) return [];
+        return [entry.id];
+      });
+      for (
+        let offset = 0;
+        offset < missingSharedIds.length;
+        offset += THREAD_OWNERSHIP_LIST_MAX_LENGTH
+      ) {
+        const resolved = await shared.ownership(
+          missingSharedIds.slice(offset, offset + THREAD_OWNERSHIP_LIST_MAX_LENGTH),
+        );
+        for (const [id, harnessId] of resolved) owners.set(id, harnessId);
+      }
+    }
+    const parents = new Map<string, string>(
+      delegations.map((delegation) => [
+        delegation.childHostThreadId,
+        delegation.parentHostThreadId,
+      ]),
+    );
+    const threads = await Promise.all(
+      result.data.flatMap((entry) => {
         if (typeof entry.id !== "string") return [];
-        const record = records.find((candidate) => candidate.hostThreadId === entry.id);
+        const threadId = entry.id;
+        const cwd = typeof entry.cwd === "string" ? entry.cwd : undefined;
+        const inPrefix = input.cwdPrefix === undefined || withinCwdPrefix(cwd, input.cwdPrefix);
+        const isShared = sharedIds.has(threadId);
+        const record = isShared
+          ? undefined
+          : records.find((candidate) => candidate.hostThreadId === threadId);
+        const harnessId = isShared
+          ? owners.get(threadId)
+          : (owners.get(threadId) ?? record?.harnessId ?? "codex");
+        // Never mislabel a shared External Thread as native Codex when ownership is unconfirmed.
+        if (!harnessId) return [];
         const status =
           isRecord(entry.status) && entry.status.type === "active" ? "running" : "completed";
+        const parentThreadId =
+          parents.get(threadId) ??
+          (typeof entry.parentThreadId === "string" ? entry.parentThreadId : undefined);
+        const isOfficial = !isShared && !record && !owners.has(threadId);
+        // The Registry filters out rows outside cwdPrefix after merging sources; skip detail
+        // reads here so out-of-prefix running Threads never read Turn history.
+        const detailsPromise = inPrefix
+          ? this.#threadListDetails(entry, harnessId, record, status, isOfficial)
+          : Promise.resolve<ThreadListDetails>({});
         return [
-          rememberNativeListSeconds(
-            {
-              threadId: entry.id,
-              harnessId: sharedOwners?.get(entry.id) ?? record?.harnessId ?? "codex",
-              deepLink: `codex://threads/${entry.id}`,
-              status,
-              ...(typeof entry.cwd === "string" ? { cwd: entry.cwd } : {}),
-              ...(typeof entry.name === "string"
-                ? { title: entry.name }
-                : typeof entry.preview === "string"
-                  ? { title: entry.preview }
-                  : {}),
-              // The Registry merges several sessions by these, so keep the fields the page sorted by.
-              ...listTimestamp("createdAt", entry.createdAt),
-              ...listTimestamp("updatedAt", entry.updatedAt),
-              ...listTimestamp("recencyAt", entry.recencyAt),
-            },
-            // Seconds a Date cannot hold are left off the row but still order the merge.
-            nativeSeconds(entry),
+          detailsPromise.then((details) =>
+            rememberNativeListSeconds(
+              {
+                threadId,
+                harnessId,
+                deepLink: `codex://threads/${threadId}`,
+                status,
+                ...(cwd !== undefined ? { cwd } : {}),
+                ...(typeof entry.name === "string"
+                  ? { title: entry.name }
+                  : typeof entry.preview === "string"
+                    ? { title: entry.preview }
+                    : {}),
+                // The Registry merges several sessions by these, so keep the fields the page sorted by.
+                ...listTimestamp("createdAt", entry.createdAt),
+                ...listTimestamp("updatedAt", entry.updatedAt),
+                ...listTimestamp("recencyAt", entry.recencyAt),
+                ...(parentThreadId ? { parentThreadId } : {}),
+                ...details,
+              },
+              // Seconds a Date cannot hold are left off the row but still order the merge.
+              nativeSeconds(entry),
+            ),
           ),
         ];
       }),
-      nextCursor: result.nextCursor,
+    );
+    return { threads, nextCursor: result.nextCursor };
+  }
+
+  /** Model and Thinking for a listed Thread, and its Turn count and start while it runs. */
+  async #threadListDetails(
+    entry: JsonObject,
+    harnessId: string,
+    record: StoredThreadSummaryV1 | undefined,
+    status: DelegationThreadStatus,
+    isOfficial: boolean,
+  ): Promise<ThreadListDetails> {
+    if (isOfficial) {
+      const selection = officialSelectionDetails(entry);
+      if (status !== "running") return selection;
+      const turns = await officialTurnDetails((params) =>
+        this.#requestOfficial("thread/turns/list", { threadId: entry.id as string, ...params }),
+      );
+      return { ...selection, ...turns };
+    }
+    if (!record) {
+      // Another Host's shared External Thread: only the selection its row carries is known here.
+      return typeof entry.model === "string"
+        ? externalSelectionDetails(harnessId, entry.model)
+        : {};
+    }
+    const live = this.#externalRuntime.get(record.hostThreadId);
+    const selection = externalSelectionDetails(
+      record.harnessId,
+      live?.transportModelId ?? record.transportModelId,
+    );
+    if (status !== "running") return selection;
+    const full = await this.#repository.find(record.hostThreadId);
+    if (!full) return selection;
+    const activeTurnId = live?.activeTurnId;
+    const startedAtMs = activeTurnId
+      ? live.projectedTurns.get(activeTurnId)?.projector.startedAtMs
+      : undefined;
+    return {
+      ...selection,
+      ...externalTurnDetails(
+        full,
+        activeTurnId
+          ? { turnId: activeTurnId, ...(startedAtMs !== undefined ? { startedAtMs } : {}) }
+          : undefined,
+      ),
     };
   }
 

@@ -23,6 +23,7 @@ import {
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  hasCoarsePrimaryPointer,
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
   IconWarningOutlineRegular,
@@ -32,6 +33,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { formatAttachmentBytes, uploadGroupAttachment } from "./api.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import { useImeGuard } from "./ime-guard.ts";
 import css from "./GroupChatPage.module.css";
 
 const MAX_ATTACHMENTS = 12;
@@ -267,6 +269,7 @@ export function GroupComposer({
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const imeGuard = useImeGuard(room.roomId);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentSeqRef = useRef(0);
@@ -420,8 +423,10 @@ export function GroupComposer({
     });
   };
 
+  const attachmentsSupported = room.remote === undefined;
+
   const enqueueFiles = (fileList: readonly File[]): void => {
-    if (fileList.length === 0 || sending) return;
+    if (!attachmentsSupported || fileList.length === 0 || sending) return;
     setError(null);
     const roomId = room.roomId;
     const remainingSlots = Math.max(0, MAX_ATTACHMENTS - attachments.length);
@@ -485,7 +490,6 @@ export function GroupComposer({
               item.id === entry.id ? { ...item, status: "error", error: message } : item,
             ),
           );
-          setError(t("composer.uploadFailed", { message }));
         },
       );
     }
@@ -540,7 +544,13 @@ export function GroupComposer({
     enqueueFiles(dropped);
   };
 
-  const uploadingCount = attachments.filter((item) => item.status === "uploading").length;
+  const failedAttachment = attachments.find((item) => item.status === "error");
+  const composerError = failedAttachment
+    ? t("composer.uploadFailed", {
+        name: failedAttachment.name,
+        message: failedAttachment.error ?? "",
+      })
+    : error;
   const readyAttachments = attachments
     .filter(
       (item): item is PendingAttachment & { readonly uploaded: GroupAttachment } =>
@@ -548,16 +558,17 @@ export function GroupComposer({
     )
     .map((item) => item.uploaded);
   const canSend =
-    !sending && uploadingCount === 0 && (text.trim().length > 0 || readyAttachments.length > 0);
+    !sending &&
+    readyAttachments.length === attachments.length &&
+    (text.trim().length > 0 || readyAttachments.length > 0);
 
   const handleSend = async (): Promise<void> => {
-    const serialized = serializeMentionDraft(draft);
-    if ((!serialized && readyAttachments.length === 0) || sending || uploadingCount > 0) return;
+    if (!canSend) return;
     setSending(true);
     setError(null);
     try {
       await onSend({
-        content: serialized,
+        content: serializeMentionDraft(draft),
         ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         ...(replyTarget ? { replyToSeq: replyTarget.seq } : {}),
       });
@@ -575,7 +586,18 @@ export function GroupComposer({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (event.nativeEvent.isComposing) return;
+    if (imeGuard.isComposing(event)) return;
+
+    if (event.key === "Enter") {
+      if (event.shiftKey) return;
+      const sendShortcut = event.ctrlKey || event.metaKey;
+      if (!sendShortcut && hasCoarsePrimaryPointer()) return;
+      if (sendShortcut || mentionCandidates.length === 0) {
+        event.preventDefault();
+        void handleSend();
+        return;
+      }
+    }
 
     if (mentionMatch !== null && mentionCandidates.length > 0) {
       if (event.key === "ArrowDown") {
@@ -619,11 +641,6 @@ export function GroupComposer({
           return;
         }
       }
-    }
-
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      void handleSend();
     }
   };
 
@@ -853,34 +870,41 @@ export function GroupComposer({
                 ),
               );
             }}
+            onCompositionStart={imeGuard.onCompositionStart}
+            onCompositionEnd={imeGuard.onCompositionEnd}
+            onBlur={imeGuard.onBlur}
             onKeyDown={handleKeyDown}
           />
 
           <div className={css.composerToolbar}>
             <div className={css.composerToolbarLeft}>
-              <Tooltip label={t("composer.attachImage")} side="top">
-                <button
-                  type="button"
-                  className={css.attachBtn}
-                  aria-label={t("composer.attachImage")}
-                  disabled={sending || attachments.length >= MAX_ATTACHMENTS}
-                  onClick={() => imageInputRef.current?.click()}
-                >
-                  <ImageUploadIcon size={15} />
-                </button>
-              </Tooltip>
+              {attachmentsSupported && (
+                <>
+                  <Tooltip label={t("composer.attachImage")} side="top">
+                    <button
+                      type="button"
+                      className={css.attachBtn}
+                      aria-label={t("composer.attachImage")}
+                      disabled={sending || attachments.length >= MAX_ATTACHMENTS}
+                      onClick={() => imageInputRef.current?.click()}
+                    >
+                      <ImageUploadIcon size={15} />
+                    </button>
+                  </Tooltip>
 
-              <Tooltip label={t("composer.attach")} side="top">
-                <button
-                  type="button"
-                  className={css.attachBtn}
-                  aria-label={t("composer.attach")}
-                  disabled={sending || attachments.length >= MAX_ATTACHMENTS}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <PaperclipIcon size={15} />
-                </button>
-              </Tooltip>
+                  <Tooltip label={t("composer.attach")} side="top">
+                    <button
+                      type="button"
+                      className={css.attachBtn}
+                      aria-label={t("composer.attach")}
+                      disabled={sending || attachments.length >= MAX_ATTACHMENTS}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <PaperclipIcon size={15} />
+                    </button>
+                  </Tooltip>
+                </>
+              )}
 
               <Menu
                 open={policyMenuOpen}
@@ -940,10 +964,10 @@ export function GroupComposer({
           </div>
         </div>
 
-        {error !== null && (
+        {composerError !== null && (
           <div className={css.composerError} role="alert">
             <IconWarningOutlineRegular size={13} />
-            <span>{error}</span>
+            <span>{composerError}</span>
           </div>
         )}
       </div>

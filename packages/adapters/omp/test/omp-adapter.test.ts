@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -32,7 +32,12 @@ import type {
   OmpTurnResult,
 } from "../src/omp-rpc-session.js";
 import { OmpRpcFaultError } from "../src/omp-rpc-session.js";
-import { encodeOmpModelRef, type OmpNativeModel } from "../src/omp-model-catalog.js";
+import {
+  encodeOmpModelRef,
+  type OmpNativeModel,
+  type OmpNativeModelRef,
+} from "../src/omp-model-catalog.js";
+import { readOmpSessionHistory } from "../src/omp-session-file.js";
 
 class FakeOmpTransport implements OmpTurnTransport {
   state: OmpSessionState = {
@@ -45,6 +50,7 @@ class FakeOmpTransport implements OmpTurnTransport {
     availableThinkingLevels: [harnessThinkingOptionIdSchema.parse("high")],
   };
   readonly stderrTail = "";
+  speedAvailable = true;
   history: OmpSessionHistory = { entries: [], leafId: null };
   onEvent: ((event: OmpTurnEvent) => void) | null = null;
   onSubagentEvent: ((event: OmpTurnEvent) => void) | null = null;
@@ -114,7 +120,17 @@ class FakeOmpTransport implements OmpTurnTransport {
 
   async verifySessionCwd(): Promise<void> {}
 
-  async selectModel(): Promise<OmpSessionState> {
+  async selectModel({ provider, id }: OmpNativeModelRef): Promise<OmpSessionState> {
+    delete this.state.serviceTier;
+    this.state = { ...this.state, provider, modelId: id };
+    return this.state;
+  }
+
+  async selectSpeed(
+    tier: NonNullable<OmpSessionState["serviceTier"]> | null,
+  ): Promise<OmpSessionState> {
+    if (tier) this.state.serviceTier = tier;
+    else delete this.state.serviceTier;
     return this.state;
   }
 
@@ -270,6 +286,765 @@ afterEach(async () => {
     const directory = temporaryDirectories.pop();
     if (directory) await rm(directory, { recursive: true, force: true });
   }
+});
+
+const codexModel = {
+  provider: "openai-codex",
+  api: "openai-codex-responses",
+  id: "gpt",
+  reasoning: true,
+  serviceTiers: ["priority"],
+};
+
+const fastModel = encodeOmpModelRef({ ...codexModel, serviceTier: "priority" });
+const apiModel = { ...codexModel, provider: "openai" };
+
+async function journalDirectory() {
+  const directory = path.join(tmpdir(), `codexhost-omp-speed-${randomUUID()}`);
+  await mkdir(directory);
+  temporaryDirectories.push(directory);
+  return directory;
+}
+
+function nativeRef(transport: FakeOmpTransport) {
+  return nativeSessionRefSchema.parse({
+    formatVersion: 1,
+    harnessId: "omp",
+    nativeSessionId: transport.state.sessionId,
+    locator: { sessionFile: transport.state.sessionFile },
+  });
+}
+
+function codexTransport(directory: string, sessionId: string, fast = false) {
+  const transport = new FakeOmpTransport();
+  transport.state = {
+    ...transport.state,
+    provider: codexModel.provider,
+    modelId: codexModel.id,
+    sessionId,
+    sessionFile: path.join(directory, `${sessionId}.jsonl`),
+    fastModeEnabled: fast,
+  };
+  vi.spyOn(transport, "getAvailableModels").mockResolvedValue([codexModel, apiModel]);
+  return transport;
+}
+
+describe("OMP Adapter Model speed", () => {
+  it("applies an explicit create speed and changes only speed for the same Model", async () => {
+    const transport = new FakeOmpTransport();
+    transport.state = { ...transport.state, provider: codexModel.provider, modelId: codexModel.id };
+    vi.spyOn(transport, "getAvailableModels").mockResolvedValue([codexModel]);
+    const setModel = vi.spyOn(transport, "selectModel");
+    const setThinking = vi.spyOn(transport, "selectThinkingOption");
+    const setSpeed = vi.spyOn(transport, "selectSpeed");
+    const adapter = new OmpAdapter({}, { createTransport: () => transport });
+    const fast = encodeOmpModelRef({ ...codexModel, serviceTier: "priority" });
+    transport.state.fastModeEnabled = true;
+    const standard = encodeOmpModelRef(codexModel);
+    try {
+      const opened = await adapter.open({ kind: "create", cwd: "/synthetic", model: fast });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const session = opened.value;
+      await expect(session.readSnapshot()).resolves.toMatchObject({
+        ok: true,
+        value: { state: { effectiveModel: fast } },
+      });
+      for (const model of [standard, fast]) {
+        await expect(session.execute({ type: "model.select", model })).resolves.toMatchObject({
+          ok: true,
+        });
+        const snapshot = await session.readSnapshot();
+        if (!snapshot.ok) throw new Error(snapshot.error.message);
+        expect(snapshot.value.state?.effectiveModel).toEqual(model);
+        expect(snapshot.value.state?.effectiveThinkingOptionId).toBe("high");
+      }
+      expect(setSpeed.mock.calls).toEqual([["priority"], [null], ["priority"]]);
+      expect(setModel).not.toHaveBeenCalled();
+      expect(setThinking).not.toHaveBeenCalled();
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it.each(["rejected", "unconfirmed"])(
+    "restores the previous Model without publishing an intermediate selection when speed is %s",
+    async (outcome) => {
+      const transport = new FakeOmpTransport();
+      vi.spyOn(transport, "getAvailableModels").mockResolvedValue([
+        { provider: "synthetic", id: "model", reasoning: true },
+        codexModel,
+      ]);
+      const setSpeed = vi.spyOn(transport, "selectSpeed");
+      if (outcome === "rejected") setSpeed.mockRejectedValue(new Error("Speed unavailable"));
+      else setSpeed.mockImplementation(async () => transport.state);
+      const adapter = new OmpAdapter({}, { createTransport: () => transport });
+      try {
+        const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+        if (!opened.ok) throw new Error(opened.error.message);
+        const initial = await opened.value.readSnapshot();
+        if (!initial.ok) throw new Error(initial.error.message);
+        const observed = outputs(opened.value);
+        const fast = encodeOmpModelRef({ ...codexModel, serviceTier: "priority" });
+        await expect(
+          opened.value.execute({ type: "model.select", model: fast }),
+        ).resolves.toMatchObject({ ok: false, error: { code: "nativeFailure" } });
+        const snapshot = await opened.value.readSnapshot();
+        if (!snapshot.ok) throw new Error(snapshot.error.message);
+        expect(snapshot.value.state).toEqual(initial.value.state);
+        expect(transport.state.provider).toBe("synthetic");
+        expect(observed).not.toContainEqual(
+          expect.objectContaining({
+            event: expect.objectContaining({
+              state: expect.objectContaining({ effectiveModel: encodeOmpModelRef(codexModel) }),
+            }),
+          }),
+        );
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
+  it("rejects a third tier for explicit selections but ignores it in a stale resume hint", async () => {
+    const transport = new FakeOmpTransport();
+    const createTransport = vi.fn(() => transport);
+    const adapter = new OmpAdapter({}, { createTransport });
+    const invalid = harnessModelRefSchema.parse({ id: fastModel.id, serviceTier: "ultrafast" });
+    try {
+      const opened = await adapter.open({ kind: "create", cwd: "/synthetic", model: fastModel });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const error = { ok: false, error: { code: "invalidRequest" } };
+      await expect(
+        opened.value.execute({ type: "model.select", model: invalid }),
+      ).resolves.toMatchObject(error);
+      await expect(
+        adapter.open({ kind: "create", cwd: "/synthetic", model: invalid }),
+      ).resolves.toMatchObject(error);
+      expect(createTransport).not.toHaveBeenCalled();
+      await expect(
+        adapter.open({
+          kind: "resume",
+          cwd: "/synthetic",
+          nativeRef: nativeRef(transport),
+          model: invalid,
+        }),
+      ).resolves.toMatchObject({ ok: true });
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("returns one confirmed choice before the journal exists, then publishes its first durable turn", async () => {
+    const directory = await journalDirectory();
+    const transport = codexTransport(directory, "initial");
+    transport.autoCompleteTurn = false;
+    const adapter = new OmpAdapter({}, { createTransport: () => transport });
+    const gate = Promise.withResolvers<void>();
+    const setSpeed = transport.selectSpeed.bind(transport);
+    vi.spyOn(transport, "selectSpeed").mockImplementation(async (tier) => {
+      await gate.promise;
+      return setSpeed(tier);
+    });
+    const observed = vi.spyOn(transport, "getEntries");
+    try {
+      const opened = await adapter.open({
+        kind: "create",
+        cwd: directory,
+        model: encodeOmpModelRef(codexModel),
+      });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const stream = outputs(opened.value);
+      const select = opened.value.execute({ type: "model.select", model: fastModel });
+      const turn = {
+        type: "turn.start" as const,
+        turnId: "first" as HostTurnId,
+        input: [{ type: "text" as const, text: "hello" }],
+      };
+      await expect(opened.value.execute(turn)).resolves.toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy" },
+      });
+      expect(
+        stream.filter((o) => o.kind === "event" && o.event.type === "session.state.changed"),
+      ).toEqual([]);
+      gate.resolve();
+      await expect(select).resolves.toMatchObject({ ok: true });
+      const states = () =>
+        stream.flatMap((o) =>
+          o.kind === "event" && o.event.type === "session.state.changed" ? [o.event.state] : [],
+        );
+      expect(states()).toEqual([expect.objectContaining({ effectiveModel: fastModel })]);
+      expect(states()[0]).not.toHaveProperty("nativeRef");
+      expect(observed).not.toHaveBeenCalled();
+      expect(await readdir(directory)).toEqual([]);
+      await expect(opened.value.execute(turn)).resolves.toMatchObject({ ok: true });
+      const header = JSON.stringify({ type: "session", id: "initial", cwd: directory });
+      await writeFile(transport.state.sessionFile!, header);
+      transport.event({ type: "agent.started" });
+      await vi.waitFor(() => expect(states().at(-1)?.nativeRef?.nativeSessionId).toBe("initial"));
+      expect(stream.some((o) => o.kind === "event" && o.event.type === "turn.completed")).toBe(
+        false,
+      );
+      expect(await readFile(transport.state.sessionFile!, "utf8")).toBe(header);
+      transport.succeed("done");
+      await vi.waitFor(() =>
+        expect(stream).toContainEqual(
+          expect.objectContaining({
+            event: expect.objectContaining({
+              type: "turn.completed",
+              outcome: expect.objectContaining({ status: "succeeded" }),
+            }),
+          }),
+        ),
+      );
+      expect(observed).toHaveBeenCalledTimes(1);
+      expect(states().at(-1)?.nativeRef?.nativeSessionId).toBe("initial");
+    } finally {
+      gate.resolve();
+      await adapter.close();
+    }
+  });
+
+  it("faults instead of accepting more user work if a partial selection cannot be rolled back", async () => {
+    const transport = new FakeOmpTransport();
+    vi.spyOn(transport, "getAvailableModels").mockResolvedValue([
+      codexModel,
+      { provider: "synthetic", id: "model", reasoning: true },
+    ]);
+    vi.spyOn(transport, "selectSpeed").mockRejectedValue(new Error("Fast refused"));
+    const select = transport.selectModel.bind(transport);
+    vi.spyOn(transport, "selectModel").mockImplementation(async (model) => {
+      if (model.provider === "synthetic") throw new Error("rollback refused");
+      return select(model);
+    });
+    const adapter = new OmpAdapter({}, { createTransport: () => transport });
+    try {
+      const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+      if (!opened.ok) throw new Error(opened.error.message);
+      await opened.value.readSnapshot();
+      await expect(
+        opened.value.execute({ type: "model.select", model: fastModel }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "protocolError" } });
+      await expect(
+        opened.value.execute({
+          type: "turn.start",
+          turnId: "blocked" as HostTurnId,
+          input: [{ type: "text", text: "go" }],
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it.each([
+    { owned: true, scoped: true, matchingHint: true, capable: true, restored: true },
+    { owned: false, scoped: true, matchingHint: true, capable: true, restored: false },
+    { owned: true, scoped: false, matchingHint: true, capable: true, restored: false },
+    { owned: true, scoped: true, matchingHint: false, capable: true, restored: false },
+    { owned: true, scoped: true, matchingHint: true, capable: false, restored: false },
+  ])(
+    "only restores an explicit, applicable speed for the same Host mapping: %o",
+    async ({ owned, scoped, matchingHint, capable, restored }) => {
+      const directory = await journalDirectory();
+      const source = codexTransport(directory, "source", true);
+      const resumed = codexTransport(directory, "source", true);
+      const second = codexTransport(directory, "separate", true);
+      const factory = vi
+        .fn()
+        .mockReturnValueOnce(source)
+        .mockReturnValueOnce(second)
+        .mockReturnValueOnce(resumed);
+      const adapter = new OmpAdapter({}, { createTransport: factory });
+      try {
+        const opened = await adapter.open({
+          kind: "create",
+          cwd: directory,
+          ...(owned ? { model: fastModel } : {}),
+        });
+        if (!opened.ok) throw new Error(opened.error.message);
+        const events = opened.value.outputs[Symbol.asyncIterator]();
+        await opened.value.execute({
+          type: "turn.start",
+          turnId: "establish" as HostTurnId,
+          input: [{ type: "text", text: "hi" }],
+        });
+        const completed = await nextTurnEvents(events);
+        const state = completed
+          .flatMap((event) => (event.type === "session.state.changed" ? [event.state] : []))
+          .at(-1);
+        if (!state?.nativeRef) throw new Error("Missing durable reference");
+        await opened.value.close();
+        const independent = await adapter.open({ kind: "create", cwd: directory });
+        if (!independent.ok) throw new Error(independent.error.message);
+        await independent.value.readSnapshot();
+        const speed = vi.spyOn(resumed, "selectSpeed");
+        resumed.speedAvailable = capable;
+        const reopened = await adapter.open({
+          kind: "resume",
+          cwd: directory,
+          nativeRef: scoped ? state.nativeRef : nativeRef(source),
+          model: matchingHint ? fastModel : encodeOmpModelRef(codexModel),
+        });
+        if (!reopened.ok) throw new Error(reopened.error.message);
+        expect(reopened.value.initialState.effectiveModel).toEqual(
+          restored ? fastModel : encodeOmpModelRef(codexModel),
+        );
+        await expect(
+          reopened.value.execute({ type: "model.select", model: encodeOmpModelRef(apiModel) }),
+        ).resolves.toMatchObject({ ok: true });
+        expect(resumed.state.fastModeEnabled).toBe(true);
+        expect(resumed.state.serviceTier).toBeUndefined();
+        expect(second.state.fastModeEnabled).toBe(true);
+        expect(speed.mock.calls).toEqual(restored ? [["priority"]] : []);
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
+  it("ignores corrupt preference metadata without changing the native session", async () => {
+    const directory = await journalDirectory();
+    const first = codexTransport(directory, "session", true);
+    const second = codexTransport(directory, "session", true);
+    const adapter = new OmpAdapter(
+      {},
+      { createTransport: vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second) },
+    );
+    try {
+      const opened = await adapter.open({
+        kind: "resume",
+        cwd: directory,
+        nativeRef: nativeRef(first),
+      });
+      if (!opened.ok) throw new Error(opened.error.message);
+      await expect(
+        opened.value.execute({ type: "model.select", model: fastModel }),
+      ).resolves.toMatchObject({ ok: true });
+      const ref = opened.value.initialState.nativeRef!;
+      await opened.value.close();
+      const [record] = await readdir(directory);
+      await writeFile(path.join(directory, record!), "{");
+      const resumed = await adapter.open({
+        kind: "resume",
+        cwd: directory,
+        nativeRef: ref,
+        model: fastModel,
+      });
+      if (!resumed.ok) throw new Error(resumed.error.message);
+      expect(resumed.value.initialState.effectiveModel).toEqual(encodeOmpModelRef(codexModel));
+      expect(second.state.serviceTier).toBeUndefined();
+      expect(second.state.fastModeEnabled).toBe(true);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("confirms the next turn's speed during generation without changing the active model or native speed", async () => {
+    const directory = await journalDirectory();
+    const transport = codexTransport(directory, "guarded", true);
+    transport.autoCompleteTurn = false;
+    const speed = vi.spyOn(transport, "selectSpeed");
+    const adapter = new OmpAdapter({}, { createTransport: () => transport });
+    try {
+      const opened = await adapter.open({ kind: "create", cwd: directory });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const session = opened.value;
+      const stream = outputs(session);
+      const turnEvent = (type: "turn.started" | "turn.completed") =>
+        stream.find((o) => o.kind === "event" && o.event.type === type);
+      const standard = encodeOmpModelRef(codexModel);
+      await expect(
+        session.execute({ type: "model.select", model: encodeOmpModelRef(codexModel) }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(speed).not.toHaveBeenCalled();
+      await session.execute({ type: "model.select", model: fastModel });
+      await session.execute({
+        type: "turn.start",
+        turnId: "busy" as HostTurnId,
+        input: [{ type: "text", text: "go" }],
+      });
+      transport.event({ type: "agent.started" });
+      await expect(
+        session.execute({ type: "model.select", model: encodeOmpModelRef(apiModel) }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+      await vi.waitFor(() => expect(turnEvent("turn.started")).toBeDefined());
+      for (const model of [standard, fastModel, standard]) {
+        const start = stream.length;
+        await expect(session.execute({ type: "model.select", model })).resolves.toMatchObject({
+          ok: true,
+        });
+        await vi.waitFor(() =>
+          expect(
+            stream
+              .slice(start)
+              .flatMap((o) =>
+                o.kind === "event" && o.event.type === "session.state.changed"
+                  ? [o.event.state.effectiveModel]
+                  : [],
+              ),
+          ).toContainEqual(model),
+        );
+      }
+      expect(turnEvent("turn.completed")).toBeUndefined();
+      transport.succeed("done");
+      await vi.waitFor(() =>
+        expect(turnEvent("turn.completed")).toMatchObject({
+          kind: "event",
+          event: { type: "turn.completed", outcome: { status: "succeeded" } },
+        }),
+      );
+      expect(transport.state.fastModeEnabled).toBe(true);
+      expect(transport.state.provider).toBe("openai-codex");
+      expect(speed.mock.calls).toEqual([["priority"], [null], ["priority"], [null]]);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("does not switch back or fault the turn when the native route changes during a Fast click", async () => {
+    const directory = await journalDirectory();
+    const transport = codexTransport(directory, "route-drift");
+    transport.autoCompleteTurn = false;
+    const setModel = vi.spyOn(transport, "selectModel");
+    const adapter = new OmpAdapter({}, { createTransport: () => transport });
+    try {
+      const opened = await adapter.open({ kind: "create", cwd: directory });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const session = opened.value;
+      const events = session.outputs[Symbol.asyncIterator]();
+      await session.execute({
+        type: "turn.start",
+        turnId: "routed" as HostTurnId,
+        input: [{ type: "text", text: "go" }],
+      });
+      vi.spyOn(transport, "selectSpeed").mockImplementationOnce(async () => {
+        transport.state = { ...transport.state, provider: apiModel.provider };
+        throw new Error("Omp Fast selection target changed");
+      });
+      await expect(
+        session.execute({ type: "model.select", model: fastModel }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "nativeFailure" },
+      });
+      transport.succeed("done");
+      const completed = await nextTurnEvents(events);
+      expect(completed.at(-1)).toMatchObject({
+        type: "turn.completed",
+        outcome: { status: "succeeded" },
+      });
+      expect(await session.readSnapshot()).toMatchObject({
+        ok: true,
+        value: { state: { effectiveModel: encodeOmpModelRef(apiModel) } },
+      });
+      expect(setModel).not.toHaveBeenCalled();
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it.each([true, false])(
+    "keeps unmanaged native Fast/Ultra distinct from ordinary priority (agent invoked: %s)",
+    async (agentInvoked) => {
+      const directory = await journalDirectory();
+      const transport = codexTransport(directory, "observed");
+      transport.autoCompleteTurn = false;
+      const adapter = new OmpAdapter({}, { createTransport: () => transport });
+      try {
+        const opened = await adapter.open({ kind: "create", cwd: directory });
+        if (!opened.ok) throw new Error(opened.error.message);
+        const events = opened.value.outputs[Symbol.asyncIterator]();
+        await opened.value.execute({
+          type: "turn.start",
+          turnId: "command" as HostTurnId,
+          input: [{ type: "text", text: agentInvoked ? "work" : "/fast on" }],
+        });
+        transport.state.fastModeEnabled = true;
+        if (agentInvoked) transport.succeed("done");
+        else transport.completeWithoutHistory({ text: "done", cancelled: false, agentInvoked });
+        const sequence = await nextTurnEvents(events);
+        const state = sequence
+          .flatMap((e) => (e.type === "session.state.changed" ? [e.state] : []))
+          .at(-1);
+        expect(state?.effectiveModel).toEqual(encodeOmpModelRef(codexModel));
+        expect(!!state?.nativeRef).toBe(agentInvoked);
+        const speed = vi.spyOn(transport, "selectSpeed");
+        await opened.value.execute({ type: "model.select", model: encodeOmpModelRef(apiModel) });
+        expect(speed).not.toHaveBeenCalled();
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
+  it("does not resurrect a revoked overlay on a cold resume with a stale Fast hint", async () => {
+    const directory = await journalDirectory();
+    const source = codexTransport(directory, "inactive");
+    source.autoCompleteTurn = false;
+    const resumed = codexTransport(directory, "inactive", true);
+    const adapter = new OmpAdapter(
+      {},
+      { createTransport: vi.fn().mockReturnValueOnce(source).mockReturnValueOnce(resumed) },
+    );
+    try {
+      const opened = await adapter.open({ kind: "create", cwd: directory, model: fastModel });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const events = opened.value.outputs[Symbol.asyncIterator]();
+      await opened.value.execute({
+        type: "turn.start",
+        turnId: "inactive" as HostTurnId,
+        input: [{ type: "text", text: "work" }],
+      });
+      delete source.state.serviceTier;
+      source.succeed("done");
+      const sequence = await nextTurnEvents(events);
+      const state = sequence
+        .flatMap((event) => (event.type === "session.state.changed" ? [event.state] : []))
+        .at(-1);
+      if (!state?.nativeRef || !state.effectiveModel)
+        throw new Error("Missing confirmed inactive state");
+      expect(state.effectiveModel).toEqual(encodeOmpModelRef(codexModel));
+      await opened.value.close();
+      const speed = vi.spyOn(resumed, "selectSpeed");
+      const restored = await adapter.open({
+        kind: "resume",
+        cwd: directory,
+        nativeRef: state.nativeRef,
+        model: fastModel,
+      });
+      if (!restored.ok) throw new Error(restored.error.message);
+      expect(speed).not.toHaveBeenCalled();
+      expect(restored.value.initialState.effectiveModel).toEqual(state.effectiveModel);
+      await expect(
+        restored.value.execute({ type: "model.select", model: encodeOmpModelRef(apiModel) }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(speed).not.toHaveBeenCalled();
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("leaves the native Model and speed alone on resume with a hint for another Model", async () => {
+    const directory = await journalDirectory();
+    const transport = codexTransport(directory, "different", true);
+    const model = vi.spyOn(transport, "selectModel");
+    const speed = vi.spyOn(transport, "selectSpeed");
+    const adapter = new OmpAdapter({}, { createTransport: () => transport });
+    try {
+      const reopened = await adapter.open({
+        kind: "resume",
+        cwd: directory,
+        nativeRef: nativeRef(transport),
+        model: encodeOmpModelRef(apiModel),
+      });
+      if (!reopened.ok) throw new Error(reopened.error.message);
+      expect(reopened.value.initialState.effectiveModel).toEqual(encodeOmpModelRef(codexModel));
+      expect(model).not.toHaveBeenCalled();
+      expect(speed).not.toHaveBeenCalled();
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it.each([
+    { text: "/ultrafast:on", release: true, cancelled: true },
+    { text: "/fast status", release: false, cancelled: false },
+  ])(
+    "restores only a still-confirmed Fast choice after $text",
+    async ({ text, release, cancelled }) => {
+      const directory = await journalDirectory();
+      const transport = codexTransport(directory, "command-owner");
+      transport.autoCompleteTurn = false;
+      const reopened = codexTransport(directory, "command-owner", true);
+      const adapter = new OmpAdapter(
+        {},
+        { createTransport: vi.fn().mockReturnValueOnce(transport).mockReturnValueOnce(reopened) },
+      );
+      try {
+        const opened = await adapter.open({
+          kind: "resume",
+          cwd: directory,
+          nativeRef: nativeRef(transport),
+        });
+        if (!opened.ok) throw new Error(opened.error.message);
+        const ref = opened.value.initialState.nativeRef!;
+        await expect(
+          opened.value.execute({ type: "model.select", model: fastModel }),
+        ).resolves.toMatchObject({ ok: true });
+        const events = opened.value.outputs[Symbol.asyncIterator]();
+        await opened.value.execute({
+          type: "turn.start",
+          turnId: "command" as HostTurnId,
+          input: [{ type: "text", text }],
+        });
+        if (release) delete transport.state.serviceTier;
+        transport.completeWithoutHistory({ text: "", cancelled, agentInvoked: false });
+        await nextTurnEvents(events);
+        await opened.value.close();
+        await expect(
+          adapter.open({ kind: "resume", cwd: directory, nativeRef: ref, model: fastModel }),
+        ).resolves.toMatchObject({ ok: true });
+        expect(reopened.state.serviceTier).toBe(release ? undefined : "priority");
+        expect(reopened.state.fastModeEnabled).toBe(true);
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
+  it.each([
+    ["fork", true],
+    ["fork", false],
+    ["rollbackLastTurn", true],
+    ["rollbackLastTurn", false],
+  ] as const)(
+    "retains the Host choice across %s and cold reopen without touching native Ultra (Fast: %s)",
+    async (kind, fast) => {
+      const directory = await journalDirectory();
+      const source = codexTransport(directory, "source");
+      const copy = codexTransport(directory, "copy");
+      const child = codexTransport(directory, "child", true);
+      const sourceFile = source.state.sessionFile!;
+      const childFile = child.state.sessionFile!;
+      const tier = {
+        type: "service_tier_change",
+        id: "fast",
+        parentId: null,
+        serviceTier: { openai: "ultrafast" },
+      };
+      const first = historyTurn({
+        userId: "u1",
+        assistantId: "a1",
+        parentId: "fast",
+        text: "first",
+      });
+      const second = historyTurn({
+        userId: "u2",
+        assistantId: "a2",
+        parentId: "a1",
+        text: "second",
+      });
+      const prefix = [tier, ...first];
+      const jsonl = (id: string, entries: unknown[]) =>
+        [{ type: "session", id, cwd: directory }, ...entries]
+          .map((e) => JSON.stringify(e))
+          .join("\n") + "\n";
+      const original = jsonl("source", [
+        ...prefix,
+        ...second,
+        { type: "service_tier_change", id: "off", parentId: "a2", serviceTier: null },
+      ]);
+      await writeFile(sourceFile, original);
+      copy.history = await readOmpSessionHistory(sourceFile);
+      vi.spyOn(copy, "fork").mockImplementation(async () => {
+        await writeFile(childFile, jsonl("child", prefix));
+        copy.state = { ...copy.state, sessionId: "child", sessionFile: childFile };
+        copy.history = await readOmpSessionHistory(childFile);
+        return copy.state;
+      });
+      vi.spyOn(child, "getEntries").mockImplementation(() => readOmpSessionHistory(childFile));
+      const adapter = new OmpAdapter(
+        {},
+        {
+          createTransport: vi
+            .fn()
+            .mockReturnValueOnce(source)
+            .mockReturnValueOnce(copy)
+            .mockReturnValueOnce(child),
+        },
+      );
+      try {
+        const model = fast ? fastModel : encodeOmpModelRef(codexModel);
+        const restored = await adapter.open({
+          kind: "resume",
+          cwd: directory,
+          nativeRef: nativeRef(source),
+          model,
+        });
+        if (!restored.ok) throw new Error(restored.error.message);
+        const sourceRef = restored.value.initialState.nativeRef!;
+        for (const selection of fast ? [fastModel] : [fastModel, model]) {
+          await expect(
+            restored.value.execute({ type: "model.select", model: selection }),
+          ).resolves.toMatchObject({ ok: true });
+        }
+        await restored.value.close();
+        const opened = await adapter.open(
+          kind === "fork"
+            ? {
+                kind,
+                cwd: directory,
+                sourceRef,
+                checkpoint: nativeCheckpointRefSchema.parse({
+                  formatVersion: 1,
+                  harnessId: "omp",
+                  nativeSessionId: "source",
+                  checkpointId: "u1",
+                }),
+              }
+            : { kind, cwd: directory, sourceRef, model },
+        );
+        if (!opened.ok) throw new Error(opened.error.message);
+        expect(opened.value.initialState.effectiveModel).toEqual(model);
+        const childRef = opened.value.initialState.nativeRef!;
+        expect(childRef.nativeSessionId).toBe("child");
+        await opened.value.close();
+        expect(await readFile(childFile, "utf8")).toBe(jsonl("child", prefix));
+        expect(copy.state.serviceTier).toBe(model.serviceTier);
+        expect(await readFile(sourceFile, "utf8")).toBe(original);
+        const reopened = await adapter.open({
+          kind: "resume",
+          cwd: directory,
+          nativeRef: childRef,
+          model,
+        });
+        if (!reopened.ok) throw new Error(reopened.error.message);
+        expect(reopened.value.initialState.effectiveModel).toEqual(model);
+        expect(child.state.serviceTier).toBe(model.serviceTier);
+        expect(child.state.fastModeEnabled).toBe(true);
+        const snapshot = await reopened.value.readSnapshot();
+        if (!snapshot.ok) throw new Error(snapshot.error.message);
+        expect(snapshot.value.turns.map((turn) => turn.nativeTurnRef.nativeTurnKey)).toEqual([
+          "u1",
+        ]);
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
+  it("leaves native defaults alone and never projects a Codex tier onto another Provider", async () => {
+    const transport = new FakeOmpTransport();
+    transport.state = {
+      ...transport.state,
+      provider: codexModel.provider,
+      modelId: codexModel.id,
+      fastModeEnabled: true,
+    };
+    const other = { ...codexModel, provider: "openai" };
+    vi.spyOn(transport, "getAvailableModels").mockResolvedValue([codexModel, other]);
+    const setSpeed = vi.spyOn(transport, "selectSpeed");
+    const adapter = new OmpAdapter({}, { createTransport: () => transport });
+    try {
+      const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+      if (!opened.ok) throw new Error(opened.error.message);
+      await expect(opened.value.readSnapshot()).resolves.toMatchObject({
+        ok: true,
+        value: { state: { effectiveModel: { id: "openai-codex/gpt" } } },
+      });
+      const model = encodeOmpModelRef(other);
+      await expect(opened.value.execute({ type: "model.select", model })).resolves.toMatchObject({
+        ok: true,
+      });
+      const snapshot = await opened.value.readSnapshot();
+      if (!snapshot.ok) throw new Error(snapshot.error.message);
+      expect(snapshot.value.state?.effectiveModel).toEqual(model);
+      expect(setSpeed).not.toHaveBeenCalled();
+    } finally {
+      await adapter.close();
+    }
+  });
 });
 
 describe("OMP Adapter Session environment", () => {
@@ -539,28 +1314,28 @@ describe("OMP Adapter Session environment", () => {
       capabilities: { configuration: { selectPermissionMode: true } },
     });
     const opened = await adapter.open({
-      kind: "create",
+      kind: "resume",
       cwd: "/synthetic",
-      permissionModeId: harnessPermissionModeIdSchema.parse("write"),
+      nativeRef: nativeRef(initial),
     });
     if (!opened.ok) throw new Error(opened.error.message);
     await opened.value.readSnapshot();
     await expect(
       opened.value.execute({
         type: "permissionMode.select",
-        permissionModeId: harnessPermissionModeIdSchema.parse("yolo"),
+        permissionModeId: harnessPermissionModeIdSchema.parse("write"),
       }),
     ).resolves.toEqual({ ok: true, value: { completed: true } });
     expect(initial.closed).toBe(true);
     expect(createTransport).toHaveBeenLastCalledWith(
       expect.objectContaining({
         sessionFile: "/synthetic/omp-permission-session.jsonl",
-        permissionMode: "yolo",
+        permissionMode: "write",
       }),
     );
     await expect(opened.value.readSnapshot()).resolves.toMatchObject({
       ok: true,
-      value: { state: { effectivePermissionModeId: "yolo" } },
+      value: { state: { effectivePermissionModeId: "write" } },
     });
     await adapter.close();
   });
@@ -568,6 +1343,15 @@ describe("OMP Adapter Session environment", () => {
   it("restores a saved Permission Mode inside Adapter resume", async () => {
     const initial = new RestartableOmpTransport();
     const replacement = new RestartableOmpTransport();
+    const directory = await journalDirectory();
+    initial.state = {
+      ...initial.state,
+      provider: codexModel.provider,
+      modelId: codexModel.id,
+      sessionFile: path.join(directory, "resumed.jsonl"),
+      fastModeEnabled: true,
+    };
+    vi.spyOn(initial, "getAvailableModels").mockResolvedValue([codexModel]);
     replacement.state = { ...initial.state };
     const createTransport = vi
       .fn()
@@ -584,13 +1368,19 @@ describe("OMP Adapter Session environment", () => {
           nativeSessionId: initial.state.sessionId,
           locator: { sessionFile: initial.state.sessionFile },
         }),
+        model: encodeOmpModelRef({ ...codexModel, serviceTier: "priority" }),
         permissionModeId: harnessPermissionModeIdSchema.parse("write"),
       });
       if (!resumed.ok) throw new Error(resumed.error.message);
       expect(initial.closed).toBe(true);
       await expect(resumed.value.readSnapshot()).resolves.toMatchObject({
         ok: true,
-        value: { state: { effectivePermissionModeId: "write" } },
+        value: {
+          state: {
+            effectivePermissionModeId: "write",
+            effectiveModel: encodeOmpModelRef(codexModel),
+          },
+        },
       });
       expect(createTransport).toHaveBeenLastCalledWith(
         expect.objectContaining({ permissionMode: "write" }),
@@ -619,27 +1409,27 @@ describe("OMP Adapter Session environment", () => {
       .mockImplementationOnce(() => recovery);
     const adapter = new OmpAdapter({}, { createTransport });
     const opened = await adapter.open({
-      kind: "create",
+      kind: "resume",
       cwd: "/synthetic",
-      permissionModeId: harnessPermissionModeIdSchema.parse("write"),
+      nativeRef: nativeRef(initial),
     });
     if (!opened.ok) throw new Error(opened.error.message);
     await opened.value.readSnapshot();
     await expect(
       opened.value.execute({
         type: "permissionMode.select",
-        permissionModeId: harnessPermissionModeIdSchema.parse("yolo"),
+        permissionModeId: harnessPermissionModeIdSchema.parse("write"),
       }),
     ).resolves.toMatchObject({
       ok: false,
       error: { code: "nativeFailure", message: "synthetic permission restart failure" },
     });
     expect(createTransport).toHaveBeenLastCalledWith(
-      expect.objectContaining({ permissionMode: "write" }),
+      expect.objectContaining({ permissionMode: "yolo" }),
     );
     await expect(opened.value.readSnapshot()).resolves.toMatchObject({
       ok: true,
-      value: { state: { effectivePermissionModeId: "write" } },
+      value: { state: { effectivePermissionModeId: "yolo" } },
     });
     await adapter.close();
   });
@@ -943,10 +1733,14 @@ describe("OMP Adapter Fork", () => {
       text: "second",
     });
     const transport = new FakeOmpTransport();
+    vi.spyOn(transport, "getAvailableModels").mockResolvedValue([codexModel]);
     transport.state = {
       ...transport.state,
       sessionId: "fork-startup",
       sessionFile: "/synthetic/fork-startup.jsonl",
+      provider: codexModel.provider,
+      modelId: codexModel.id,
+      fastModeEnabled: false,
     };
     transport.history = {
       entries: [...firstTurn, ...secondTurn],
@@ -958,6 +1752,7 @@ describe("OMP Adapter Fork", () => {
         ...transport.state,
         sessionId: "fork-derived",
         sessionFile: "/synthetic/fork-derived.jsonl",
+        fastModeEnabled: true,
       };
       transport.history = { entries: firstTurn, leafId: "source-assistant-1" };
       return transport.state;
@@ -994,6 +1789,9 @@ describe("OMP Adapter Fork", () => {
     );
     expect(fork).toHaveBeenCalledTimes(1);
     expect(verifySessionCwd).toHaveBeenCalledWith("/synthetic");
+    expect(opened.value.initialState.effectiveModel).toEqual({
+      id: "openai-codex/gpt",
+    });
     expect(opened.value.initialState.nativeRef).toMatchObject({
       nativeSessionId: "fork-derived",
       locator: { sessionFile: "/synthetic/fork-derived.jsonl" },
@@ -2033,6 +2831,11 @@ describe("OMP Adapter Subagents", () => {
   it("forwards Model and Thinking selection during a Turn without admitting another Turn", async () => {
     const transport = new FakeOmpTransport();
     transport.autoCompleteTurn = false;
+    vi.spyOn(transport, "getAvailableModels").mockResolvedValue([
+      { provider: "synthetic", id: "model", reasoning: true },
+      { provider: "synthetic", id: "other", reasoning: true },
+      codexModel,
+    ]);
     const selectModel = vi.spyOn(transport, "selectModel");
     const selectThinking = vi.spyOn(transport, "selectThinkingOption");
     vi.spyOn(transport, "getAvailableThinkingLevels").mockResolvedValue([
@@ -2049,7 +2852,14 @@ describe("OMP Adapter Subagents", () => {
       turnId: "active-config" as HostTurnId,
       input: [{ type: "text", text: "go" }],
     });
-    const model = encodeOmpModelRef({ provider: "synthetic", id: "model" });
+    await expect(
+      session.execute({
+        type: "model.select",
+        model: encodeOmpModelRef({ ...codexModel, serviceTier: "priority" }),
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+    expect(selectModel).not.toHaveBeenCalled();
+    const model = encodeOmpModelRef({ provider: "synthetic", id: "other" });
     await expect(session.execute({ type: "model.select", model })).resolves.toMatchObject({
       ok: true,
     });
@@ -2278,6 +3088,10 @@ describe("OMP Adapter Subagents", () => {
     });
 
     transport.succeed("changed");
+    expect(await nextEvent(iterator)).toMatchObject({
+      type: "session.state.changed",
+      state: { nativeRef: { nativeSessionId: "omp-parent" } },
+    });
     expect(await nextEvent(iterator)).toMatchObject({ type: "item.completed" });
     expect(await nextEvent(iterator)).toMatchObject({
       type: "turn.completed",

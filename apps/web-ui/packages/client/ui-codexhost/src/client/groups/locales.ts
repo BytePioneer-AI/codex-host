@@ -38,6 +38,8 @@ export const en = {
   retry: "Retry",
   save: "Save",
   loading: "Loading group chat…",
+  "list.failed": "Couldn’t load the group chat list. {message}",
+  "list.retry": "Retry loading group chats",
   "load.failed": "Couldn’t load group chat. {message}",
   "notFound.title": "Group chat not found",
   "notFound.body": "This group chat may have been dissolved.",
@@ -59,7 +61,7 @@ export const en = {
   "settings.allowAgentMentions": "Allow member @ relay",
   "settings.allowAgentMentions.desc": "Let agents @mention each other up to the hop limit",
   "settings.maxAgentHops": "Relay hop limit",
-  "settings.memberNames": "Member names ({count})",
+  "settings.memberNames": "Manage members ({count})",
   "settings.pin": "Pin to top",
   "settings.unpin": "Unpin from top",
   "settings.delete": "Dissolve group",
@@ -68,6 +70,9 @@ export const en = {
   "member.status.needs-you": "Needs you",
   "member.status.muted": "Muted",
   "member.jumpTooltip": "Open {name}’s native Thread",
+  "member.jumpPendingTooltip": "Available after {name}’s first turn",
+  "member.jumpPendingToast":
+    "{name} hasn’t spoken yet — @mention them first to open their remote Thread.",
   "member.menu": "Actions for {name}",
   "member.openThread": "Open native Thread",
   "member.mute": "Mute in group",
@@ -108,7 +113,8 @@ export const en = {
   "composer.uploading": "Uploading…",
   "composer.removeAttachment": "Remove {name}",
   "composer.attachmentLimit": "Up to {max} attachments per message",
-  "composer.uploadFailed": "Upload failed. {message}",
+  "composer.uploadFailed":
+    "Couldn’t upload {name} ({message}). Remove the file, then send or attach it again.",
   "timeline.attachmentImage": "[Image]",
   "timeline.attachmentFile": "[File]",
   "timeline.nameSeparator": ", ",
@@ -178,6 +184,11 @@ export const en = {
   "markdown.mermaid.diagram": "Diagram",
   "markdown.mermaid.source": "Source",
   "markdown.mermaid.failed": "Diagram render failed",
+  "markdown.image.open": "View full image",
+  "markdown.image.loading": "Loading image…",
+  "markdown.image.failed": "Image preview unavailable",
+  "markdown.image.dialog": "Image preview",
+  "markdown.image.close": "Close image preview",
 } as const;
 
 export type GroupsLocaleKey = keyof typeof en;
@@ -216,6 +227,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   retry: "重试",
   save: "保存",
   loading: "正在加载群聊…",
+  "list.failed": "无法加载群聊列表。{message}",
+  "list.retry": "重试加载群聊列表",
   "load.failed": "无法加载群聊。{message}",
   "notFound.title": "未找到该群聊",
   "notFound.body": "该群聊可能已被解散。",
@@ -237,7 +250,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "settings.allowAgentMentions": "允许成员互相 @ 接力",
   "settings.allowAgentMentions.desc": "成员回复中 @ 其他成员时自动接力唤醒",
   "settings.maxAgentHops": "自动接力跳数上限",
-  "settings.memberNames": "成员群内名称（{count}）",
+  "settings.memberNames": "成员管理（{count}）",
   "settings.pin": "置顶群聊",
   "settings.unpin": "取消置顶",
   "settings.delete": "解散群聊",
@@ -246,6 +259,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "member.status.needs-you": "待审批",
   "member.status.muted": "静音",
   "member.jumpTooltip": "进入 {name} 的原生会话",
+  "member.jumpPendingTooltip": "{name} 发言后可进入原生会话",
+  "member.jumpPendingToast": "{name} 尚未发言，先在群里 @ 它聊一句后再查看远程原生会话。",
   "member.menu": "成员 {name} 的操作",
   "member.openThread": "进入原生会话",
   "member.mute": "静音",
@@ -285,7 +300,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "composer.uploading": "上传中…",
   "composer.removeAttachment": "移除 {name}",
   "composer.attachmentLimit": "单条消息最多添加 {max} 个附件",
-  "composer.uploadFailed": "上传失败：{message}",
+  "composer.uploadFailed":
+    "未能上传「{name}」（{message}）。请移除该文件后发送，或重新添加后再试。",
   "timeline.attachmentImage": "[图片]",
   "timeline.attachmentFile": "[文件]",
   "timeline.nameSeparator": "、",
@@ -354,6 +370,11 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "markdown.mermaid.diagram": "图表",
   "markdown.mermaid.source": "源码",
   "markdown.mermaid.failed": "图表渲染失败",
+  "markdown.image.open": "查看大图",
+  "markdown.image.loading": "加载图片…",
+  "markdown.image.failed": "图片无法预览",
+  "markdown.image.dialog": "图片预览",
+  "markdown.image.close": "关闭图片预览",
 };
 
 export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): MarkdownLabels {

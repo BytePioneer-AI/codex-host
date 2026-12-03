@@ -1,11 +1,37 @@
 pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
     let (command, options) = arguments.split_first()?;
     let (synopsis, switches): (&str, Option<&[&str]>) = match command.as_str() {
+        "web"
+            if options
+                .first()
+                .is_some_and(|option| matches!(option.as_str(), "pair" | "--pair")) =>
+        {
+            (
+                "codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]\n\
+             Alias: codexhost web --pair\n\
+             Starts or reuses background Web and Shared Host, then runs the interactive pairing wizard or prints the remote URL and access token.\n\
+             --lang selects the terminal wizard language (zh or en).\n\
+             --relay supplies a self-hosted relay hostname without replacing an existing relay in non-interactive mode.\n\
+             --lan pairs via direct LAN access (enabling 0.0.0.0 listening when needed).\n\
+             --public-url configures a custom public URL (with optional --trusted-proxy) and prints pairing credentials.\n\
+             --json prints a single-line JSON object with url and token fields.\n\
+             --yes / --non-interactive skip interactive prompts.",
+                Some(&[
+                    "pair",
+                    "--pair",
+                    "--json",
+                    "--lan",
+                    "--yes",
+                    "--non-interactive",
+                ]),
+            )
+        }
         "web" => (
             "codexhost web [--background] [--connect-devices] [--host <address>] [--port <port>]\n    \
              [--public-url <url>] [--trusted-proxy <addresses>] [--relay <control-host>]\n    \
              [--node <absolute-file>] [--host-runtime <absolute-file>]\n    \
-             [--web-runtime <absolute-file>] [--data <absolute-directory>]",
+             [--web-runtime <absolute-file>] [--data <absolute-directory>]\n  \
+             codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive] (alias: web --pair)",
             Some(&["--background", "--connect-devices", "--update-recovery"]),
         ),
         "launch" => (
@@ -87,10 +113,10 @@ fn has_help_option(options: &[String], switches: &[&str]) -> bool {
         if is_help_flag(option) {
             return true;
         }
-        if !option.starts_with("--") {
-            return false;
-        }
         if !switches.contains(&option) {
+            if !option.starts_with("--") {
+                return false;
+            }
             // A help-shaped value belongs to its option, not to the launcher.
             options.next();
         }

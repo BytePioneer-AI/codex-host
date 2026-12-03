@@ -553,6 +553,14 @@ export class CodeBuddySession implements HarnessSession {
     if (this.#selectingConfiguration) {
       return;
     }
+    if (
+      clearedContext ||
+      (this.#state.effectiveModel !== undefined &&
+        this.#state.effectiveModel.id !== config.state.effectiveModel?.id &&
+        this.#contextModelId === undefined)
+    ) {
+      this.#emitUsage();
+    }
     if (this.#ref && record(this.#ref.locator).codebuddyDerived === 1)
       this.#ref = nativeSessionRefSchema.parse({
         ...this.#ref,
@@ -570,9 +578,6 @@ export class CodeBuddySession implements HarnessSession {
       });
     this.#state = { ...config.state, ...(this.#ref ? { nativeRef: this.#ref } : {}) };
     if (emit) this.#emit({ type: "session.state.changed", state: this.#state });
-    if (clearedContext) {
-      this.#emitUsage();
-    }
   }
 
   #configurationRequest() {

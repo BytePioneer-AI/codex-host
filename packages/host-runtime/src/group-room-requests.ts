@@ -7,6 +7,7 @@ import {
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -17,6 +18,7 @@ import {
   groupsListParamsSchema,
   groupsPostMessageParamsSchema,
   groupsReadMessagesParamsSchema,
+  groupsRebindMemberParamsSchema,
   groupsRemoveMemberParamsSchema,
   groupsUpdateMemberParamsSchema,
   groupsUpdateParamsSchema,
@@ -36,6 +38,7 @@ export type GroupRoomRpc = Pick<
   | "addMember"
   | "removeMember"
   | "updateMember"
+  | "rebindMember"
   | "post"
   | "read"
 >;
@@ -72,6 +75,9 @@ const handlers = {
   ),
   [GROUPS_REMOVE_MEMBER_METHOD]: endpoint(groupsRemoveMemberParamsSchema, (groups, params) =>
     groups.removeMember(params),
+  ),
+  [GROUPS_REBIND_MEMBER_METHOD]: endpoint(groupsRebindMemberParamsSchema, (groups, params) =>
+    groups.rebindMember(params),
   ),
   [GROUPS_POST_MESSAGE_METHOD]: endpoint(groupsPostMessageParamsSchema, (groups, params) =>
     groups.post(params),

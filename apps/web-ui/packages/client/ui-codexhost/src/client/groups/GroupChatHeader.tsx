@@ -3,11 +3,12 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   MAX_GROUP_AGENT_HOPS,
+  resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
   type GroupUnmentionedPolicy,
 } from "@codexhost/shared-contracts";
-import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
@@ -25,11 +26,13 @@ import {
   MenuItemButton,
   Modal,
   Switch,
+  Toast,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import { deriveMemberRuntimeStatus, visibleRoomMembers } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -66,6 +69,11 @@ export function GroupChatHeader({
   const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const [jumpHint, setJumpHint] = useState<string | null>(null);
+  const settingsIme = useImeGuard(
+    `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
+  );
+  const editMemberIme = useImeGuard(editingMember?.memberId ?? null);
 
   useEffect(() => {
     setNameDraft(room.title);
@@ -80,6 +88,22 @@ export function GroupChatHeader({
 
   const members = visibleRoomMembers(room);
   const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
+
+  const isUnindexedRemoteThread = (member: GroupMember): boolean => {
+    if (room.remote === undefined || member.harnessId !== "codex" || member.lastDeliveredSeq > 0) {
+      return false;
+    }
+    const sid = member.threadId as SessionId;
+    return sessionList.byId[sid] === undefined && sessionStatuses.get(sid) === undefined;
+  };
+
+  const handleJumpMemberThread = (member: GroupMember): void => {
+    if (isUnindexedRemoteThread(member)) {
+      setJumpHint(t("member.jumpPendingToast", { name: member.displayName }));
+      return;
+    }
+    groupStore.jumpToMemberThread(room.roomId, member.threadId);
+  };
 
   const saveInlineMemberName = async (member: GroupMember): Promise<void> => {
     const draft = (memberNameDrafts[member.memberId] ?? member.displayName).trim();
@@ -175,6 +199,16 @@ export function GroupChatHeader({
             <h1 className={css.roomTitle} title={room.title}>
               {room.title}
             </h1>
+            {room.remote !== undefined && (
+              <span
+                className={css.remoteHostPill}
+                data-color={resolveRemotePeerColor(room.remote.hostId, room.remote.color)}
+                title={room.remote.displayName}
+              >
+                <span className={css.remoteHostPillDot} aria-hidden="true" />
+                <span className={css.remoteHostPillName}>{room.remote.displayName}</span>
+              </span>
+            )}
             <span
               className={css.workspacePill}
               title={t("header.workspace", { name: room.defaultCwd })}
@@ -200,17 +234,19 @@ export function GroupChatHeader({
         </div>
 
         <div className={css.headerActions}>
-          <Tooltip label={t("header.addMember")} side="bottom">
-            <button
-              type="button"
-              className={clsx(css.headerActionBtn, css.headerPrimaryBtn)}
-              aria-label={t("header.addMember")}
-              onClick={onOpenAddMember}
-            >
-              <IconPlusOutlineRegular size={13} />
-              <span className={css.actionBtnLabel}>{t("header.addMember")}</span>
-            </button>
-          </Tooltip>
+          {room.remote === undefined && (
+            <Tooltip label={t("header.addMember")} side="bottom">
+              <button
+                type="button"
+                className={clsx(css.headerActionBtn, css.headerPrimaryBtn)}
+                aria-label={t("header.addMember")}
+                onClick={onOpenAddMember}
+              >
+                <IconPlusOutlineRegular size={13} />
+                <span className={css.actionBtnLabel}>{t("header.addMember")}</span>
+              </button>
+            </Tooltip>
+          )}
 
           <Menu
             open={settingsOpen}
@@ -246,8 +282,11 @@ export function GroupChatHeader({
                     className={css.settingsInput}
                     value={nameDraft}
                     onChange={(e) => setNameDraft(e.target.value)}
+                    onCompositionStart={settingsIme.onCompositionStart}
+                    onCompositionEnd={settingsIme.onCompositionEnd}
+                    onBlur={settingsIme.onBlur}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") {
+                      if (e.key === "Enter" && !settingsIme.isComposing(e)) {
                         e.preventDefault();
                         saveRoomName();
                       }
@@ -306,9 +345,14 @@ export function GroupChatHeader({
                   className={css.hopsInput}
                   value={hopsDraft}
                   onChange={(e) => setHopsDraft(e.target.value)}
-                  onBlur={commitHops}
+                  onCompositionStart={settingsIme.onCompositionStart}
+                  onCompositionEnd={settingsIme.onCompositionEnd}
+                  onBlur={() => {
+                    settingsIme.onBlur();
+                    commitHops();
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") {
+                    if (e.key === "Enter" && !settingsIme.isComposing(e)) {
                       e.preventDefault();
                       commitHops();
                     }
@@ -362,21 +406,42 @@ export function GroupChatHeader({
                                 }));
                                 setMemberNameError(null);
                               }}
+                              onCompositionStart={settingsIme.onCompositionStart}
+                              onCompositionEnd={settingsIme.onCompositionEnd}
+                              onBlur={settingsIme.onBlur}
                               onKeyDown={(e) => {
-                                if (e.key === "Enter" && !e.nativeEvent.isComposing && dirty) {
+                                if (e.key === "Enter" && !settingsIme.isComposing(e) && dirty) {
                                   e.preventDefault();
                                   void saveInlineMemberName(member);
                                 }
                               }}
                             />
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={!dirty || busy}
-                              onClick={() => void saveInlineMemberName(member)}
-                            >
-                              {t("save")}
-                            </Button>
+                            {dirty && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => void saveInlineMemberName(member)}
+                              >
+                                {t("save")}
+                              </Button>
+                            )}
+                            <Tooltip label={t("member.remove")} side="left">
+                              <button
+                                type="button"
+                                className={css.settingsMemberRemoveBtn}
+                                aria-label={t("member.remove")}
+                                disabled={busy}
+                                onClick={() => {
+                                  setSettingsOpen(false);
+                                  setMemberNamesOpen(false);
+                                  setRemoveError(null);
+                                  setRemovingMember(member);
+                                }}
+                              >
+                                <IconTrashOutlineRegular size={13} />
+                              </button>
+                            </Tooltip>
                           </div>
                         );
                       })}
@@ -441,6 +506,7 @@ export function GroupChatHeader({
             muted: css.statusMuted,
           }[runtime.status];
           const statusLabel = t(`member.status.${runtime.status}`);
+          const pendingRemote = isUnindexedRemoteThread(member);
 
           return (
             <div
@@ -455,13 +521,15 @@ export function GroupChatHeader({
               data-group-member-pill={member.memberId}
             >
               <Tooltip
-                label={`${t("member.jumpTooltip", { name: member.displayName })} · ${statusLabel}`}
+                label={`${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {
+                  name: member.displayName,
+                })} · ${statusLabel}`}
                 side="bottom"
               >
                 <button
                   type="button"
                   className={css.memberPillJump}
-                  onClick={() => groupStore.jumpToMemberThread(room.roomId, member.threadId)}
+                  onClick={() => handleJumpMemberThread(member)}
                 >
                   <MemberAvatar member={member} size={18} />
                   <span className={css.memberPillName}>{member.displayName}</span>
@@ -494,7 +562,7 @@ export function GroupChatHeader({
                 <MenuItemButton
                   onSelect={() => {
                     setOpenMemberMenuId(null);
-                    groupStore.jumpToMemberThread(room.roomId, member.threadId);
+                    handleJumpMemberThread(member);
                   }}
                 >
                   {t("member.openThread")}
@@ -579,8 +647,11 @@ export function GroupChatHeader({
                 setEditDisplayName(e.target.value);
                 setEditError(null);
               }}
+              onCompositionStart={editMemberIme.onCompositionStart}
+              onCompositionEnd={editMemberIme.onCompositionEnd}
+              onBlur={editMemberIme.onBlur}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                if (e.key === "Enter" && !editMemberIme.isComposing(e)) {
                   e.preventDefault();
                   void saveMemberEdits();
                 }
@@ -653,6 +724,8 @@ export function GroupChatHeader({
           </div>
         )}
       </Modal>
+
+      {jumpHint !== null && <Toast text={jumpHint} onDone={() => setJumpHint(null)} />}
     </header>
   );
 }

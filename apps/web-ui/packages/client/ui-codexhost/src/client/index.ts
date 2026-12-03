@@ -717,8 +717,8 @@ export function apply(ctx: ClientContext): void {
         }),
       };
     },
-    watchTarget: (sessionId, threadId) => {
-      const hostId = hostIdOfSession(sessionId);
+    watchTarget: (sessionId, threadId, explicitHostId) => {
+      const hostId = explicitHostId || hostIdOfSession(sessionId);
       const href = threadReferenceUri({ threadId, hostId, title: "" });
       const resolved = localThreadId(href);
       if (resolved === undefined) return;

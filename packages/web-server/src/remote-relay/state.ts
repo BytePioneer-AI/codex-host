@@ -143,6 +143,35 @@ export class RemoteRelay {
     };
   }
 
+  /** Pairing can fill an unset control address and can reuse any existing selection. */
+  ensureForPairing(controlHost: string | undefined): string {
+    const saved = readServiceOptions(this.data);
+    const current = relayHost(saved);
+    if (controlHost !== undefined && controlHost !== current?.toLowerCase()) {
+      if (
+        saved.relayEnabled ||
+        saved.relayHost ||
+        saved.relayKind === "official" ||
+        (current !== undefined && saved.relayRegistrations[current] !== undefined)
+      )
+        throw new RpcError(
+          "relay/configured",
+          "A different relay is configured. Omit --relay to use it, or change it in Connect Devices.",
+          {},
+        );
+      this.setEnabled(true, undefined, { kind: "self-hosted", host: controlHost });
+      return controlHost;
+    }
+    if (current === undefined)
+      throw new RpcError(
+        "relay/not-configured",
+        "Provide a self-hosted relay hostname with --relay.",
+        {},
+      );
+    if (!saved.relayEnabled || this.state.status === "stopped") this.setEnabled(true);
+    return current;
+  }
+
   setEnabled(
     enabled: boolean,
     registration?: { name?: string; invite?: string },

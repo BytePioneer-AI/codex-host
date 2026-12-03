@@ -64,13 +64,13 @@ use codexhost_platform::{
     prompt_running_desktop, show_error_dialog, terminate_process_by_id,
 };
 use compatibility::{MAX_CONTROLLER_READINESS_LINE_BYTES, parse_controller_readiness_line};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use desktop_attachment::wait_for_host_chain;
 #[cfg(target_os = "windows")]
 use desktop_attachment::{
     HostChainWaitOutcome, endpoint_ready, publish_runtime_descriptor, stop_stale_launcher,
     wait_for_host_chain_outcome,
 };
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use desktop_attachment::{HostChainWaitOutcome, wait_for_host_chain_outcome};
 use desktop_attachment::{
     LauncherOwnership, RuntimeControl, acquire_launcher_ownership, allocate_runtime_control,
 };
@@ -199,6 +199,7 @@ const USAGE: &str = "usage:
   codexhost launch-prefs get --json
   codexhost launch-prefs set --surface <native-shell|codex-desktop> [--onboarding-completed true|false]
   codexhost web [--background] [--connect-devices] [--host <address>] [--port <port>] [--public-url <url>] [--trusted-proxy <addresses>] [--relay <control-host>]
+  codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]
   codexhost stop
   codexhost status
   codexhost autostart on|off|status
@@ -216,6 +217,7 @@ const USAGE: &str = "usage:
   codexhost delegate start ...
   codexhost thread send|cancel|read|wait|answer|watch|watches|list|file ...
   codexhost thread export <thread> (rarely needed)
+  codexhost group list|read|post|member ...
   codexhost client add|list|set|remove ...
   codexhost events ...";
 
@@ -267,16 +269,27 @@ fn read_bounded_loopback_url(reader: impl Read) -> Result<String, Box<dyn Error>
     Ok(value)
 }
 
+fn delegation_cli_command(
+    node: &Path,
+    host_runtime: &Path,
+    executable: &Path,
+    arguments: &[String],
+) -> Command {
+    let mut command = Command::new(node);
+    command
+        .arg(node_entrypoint_path(host_runtime))
+        .arg("--codexhost-delegation-cli")
+        .args(arguments)
+        .env(CODEXHOST_CLI_PATH_ENV, executable);
+    command
+}
+
 fn run_delegation_cli(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let executable = env::current_exe()?.canonicalize()?;
     let resources = InstalledResources::from_executable(&executable)?;
     let node = delegation_node(&resources.node, env::var_os(CODEXHOST_CLI_NODE_PATH_ENV))?;
-    let status = Command::new(&node)
-        .arg(node_entrypoint_path(&resources.host_runtime))
-        .arg("--codexhost-delegation-cli")
-        .args(arguments)
-        .env(CODEXHOST_CLI_PATH_ENV, &executable)
-        .status()?;
+    let status =
+        delegation_cli_command(&node, &resources.host_runtime, &executable, arguments).status()?;
     if status.success() {
         Ok(())
     } else {
@@ -976,19 +989,24 @@ fn supervise_desktop(
     startup_trace("Desktop Controller ready");
     let desktop_pid = desktop.root_snapshot().id;
     startup_trace("waiting for Host chain");
-    let host_ready = wait_for_host_chain(
+    let host_outcome = wait_for_host_chain_outcome(
         desktop.root_snapshot(),
         options,
+        None,
         Duration::from_secs(60),
         stopping,
     );
     if stopping()? {
         return stop_managed_desktop_for_update(&mut desktop, &mut controller);
     }
-    if !host_ready? {
+    let host_outcome = host_outcome?;
+    if let Some(error) = host_chain_failure_message(host_outcome) {
         let _ = stop_desktop_controller(&mut controller);
         let _ = desktop.shutdown(Duration::from_secs(2));
-        return Err("Codex Desktop did not start the codexhost Host chain before timeout".into());
+        return Err(error.into());
+    }
+    if host_outcome == HostChainWaitOutcome::Stopped {
+        return stop_managed_desktop_for_update(&mut desktop, &mut controller);
     }
     startup_trace("Host chain ready");
     runtime_instance::write_descriptor(descriptor_path, &descriptor)?;
@@ -1035,6 +1053,22 @@ fn supervise_desktop(
             return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn host_chain_failure_message(outcome: HostChainWaitOutcome) -> Option<&'static str> {
+    match outcome {
+        HostChainWaitOutcome::DesktopExited => {
+            Some("Codex Desktop exited before starting the codexhost Host chain")
+        }
+        HostChainWaitOutcome::TimedOut => {
+            Some("Codex Desktop did not start the codexhost Host chain before timeout")
+        }
+        HostChainWaitOutcome::DirectStockCliWithoutShim => {
+            Some("Codex Desktop started the official Codex CLI without the codexhost Shim")
+        }
+        HostChainWaitOutcome::Ready | HostChainWaitOutcome::Stopped => None,
     }
 }
 
@@ -2113,6 +2147,64 @@ mod tests {
     fn group_dispatches_to_delegation_cli() {
         assert!(super::is_delegation_cli_command("group"));
         assert!(!super::is_delegation_cli_command("broker"));
+        assert!(super::USAGE.contains("codexhost group list|read|post|member ..."));
+    }
+
+    #[test]
+    fn group_multi_segment_commands_forward_verbatim_to_delegation_cli() {
+        let cases: &[&[&str]] = &[
+            &["group", "list", "--thread", "thread-1", "--format", "json"],
+            &[
+                "group",
+                "member",
+                "rebind",
+                "746485d4-46a0-4ec6-b15f-c2fa5dec3030",
+                "--member",
+                "@alice",
+                "--thread",
+                "thread-2",
+                "--redeliver-from",
+                "3",
+                "--note",
+                "backup",
+            ],
+            &[
+                "group",
+                "post",
+                "746485d4-46a0-4ec6-b15f-c2fa5dec3030",
+                "--notice",
+                "--message",
+                "Seat moved to replacement Thread",
+            ],
+            &["group", "member", "rebind", "--help"],
+        ];
+        for raw_args in cases {
+            let args = raw_args
+                .iter()
+                .map(|arg| (*arg).to_owned())
+                .collect::<Vec<_>>();
+            assert!(
+                crate::cli_help::subcommand_usage(&args).is_none(),
+                "launcher must not intercept {args:?}"
+            );
+            assert!(super::is_delegation_cli_command(&args[0]));
+            let command = super::delegation_cli_command(
+                Path::new("/bin/node"),
+                Path::new("/opt/codexhost/host-runtime.js"),
+                Path::new("/opt/codexhost/codexhost"),
+                &args,
+            );
+            let forwarded = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            let mut expected = vec![
+                "/opt/codexhost/host-runtime.js".to_owned(),
+                "--codexhost-delegation-cli".to_owned(),
+            ];
+            expected.extend(args);
+            assert_eq!(forwarded, expected);
+        }
     }
 
     use std::env;
@@ -2171,7 +2263,25 @@ mod tests {
         validate_loopback_root_url,
     };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn confirmed_desktop_exit_has_a_distinct_message_from_host_chain_timeout() {
+        assert_eq!(
+            host_chain_failure_message(HostChainWaitOutcome::DesktopExited),
+            Some("Codex Desktop exited before starting the codexhost Host chain")
+        );
+        assert_eq!(
+            host_chain_failure_message(HostChainWaitOutcome::TimedOut),
+            Some("Codex Desktop did not start the codexhost Host chain before timeout")
+        );
+        assert_eq!(
+            host_chain_failure_message(HostChainWaitOutcome::Ready),
+            None
+        );
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     use super::{DESKTOP_TREE_REFRESH_INTERVAL, desktop_tree_refresh_due};
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use super::{HostChainWaitOutcome, host_chain_failure_message};
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn throttles_full_desktop_tree_refreshes() {

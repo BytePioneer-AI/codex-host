@@ -49,9 +49,11 @@ export function SessionRowContent({
       ) : (
         <span className={css.slot}>{content}</span>
       )}
-      {titlePrefix}
-      <span data-session-title className={css.title}>
-        <span className={css.titleText}>{title}</span>
+      <span className={css.titleGroup}>
+        {titlePrefix}
+        <span data-session-title className={css.title}>
+          <span className={css.titleText}>{title}</span>
+        </span>
       </span>
       {children}
     </>

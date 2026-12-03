@@ -29,6 +29,9 @@ export function GroupSidebarSection({
   expanded,
   onToggle,
   rowKey,
+  roomIds,
+  showHost = true,
+  allowCreate = true,
   groupStore,
   sessionsList,
   sessionStatus,
@@ -46,6 +49,12 @@ export function GroupSidebarSection({
   const activePanelId = usePanelInfo((info) => info.activePanelId);
 
   if (!state.showInSidebar) return null;
+
+  const visibleRoomIdSet = roomIds === undefined ? null : new Set(roomIds);
+  const visibleRooms =
+    visibleRoomIdSet === null
+      ? state.rooms
+      : state.rooms.filter((room) => visibleRoomIdSet.has(room.roomId));
 
   const handleOpenCreate = (): void => {
     phoneSidebar?.close();
@@ -68,6 +77,7 @@ export function GroupSidebarSection({
         className={css.heading}
         onClick={onToggle}
         onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             onToggle();
@@ -99,44 +109,60 @@ export function GroupSidebarSection({
               <EyeOffIcon />
             </button>
           </Tooltip>
-          <Tooltip label={t("section.new")} portal>
-            <button
-              type="button"
-              className={css.addButton}
-              aria-label={t("section.new")}
-              onClick={(event) => {
-                event.stopPropagation();
-                handleOpenCreate();
-              }}
-            >
-              <IconPlusOutlineRegular size={14} />
-            </button>
-          </Tooltip>
+          {allowCreate && (
+            <Tooltip label={t("section.new")} portal>
+              <button
+                type="button"
+                className={css.addButton}
+                aria-label={t("section.new")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleOpenCreate();
+                }}
+              >
+                <IconPlusOutlineRegular size={14} />
+              </button>
+            </Tooltip>
+          )}
         </span>
       </div>
       {expanded && (
         <div className={css.rows}>
-          {state.rooms.length === 0 ? (
+          {state.listStatus === "error" && (
+            <button
+              type="button"
+              className={css.emptyAction}
+              title={
+                state.listError === null
+                  ? undefined
+                  : t("list.failed", { message: state.listError })
+              }
+              onClick={() => void groupStore.refreshRooms().catch(() => undefined)}
+            >
+              {t("list.retry")}
+            </button>
+          )}
+          {allowCreate && visibleRooms.length === 0 && state.listStatus === "ready" && (
             <button type="button" className={css.emptyAction} onClick={handleOpenCreate}>
               <IconPlusOutlineRegular size={13} />
               <span>{t("section.createHint")}</span>
             </button>
-          ) : (
-            state.rooms.map((room) => (
-              <GroupSidebarRowView
-                key={room.roomId}
-                room={room}
-                rowKey={`group:${room.roomId}`}
-                placement="section"
-                selected={activePanelId === groupPanelId && state.activeRoomId === room.roomId}
-                groupStore={groupStore}
-                sessionsList={sessionsList}
-                sessionStatus={sessionStatus}
-                groupPanelId={groupPanelId}
-                t={t}
-              />
-            ))
           )}
+          {visibleRooms.map((room) => (
+            <GroupSidebarRowView
+              key={room.roomId}
+              room={room}
+              rowKey={`group:${room.roomId}`}
+              placement="section"
+              showHost={showHost}
+              selected={activePanelId === groupPanelId && state.activeRoomId === room.roomId}
+              groupStore={groupStore}
+              sessionsList={sessionsList}
+              sessionStatus={sessionStatus}
+              groupPanelId={groupPanelId}
+              t={t}
+            />
+          ))}
         </div>
       )}
     </div>

@@ -21,12 +21,13 @@ import { peerPairingEnabled, servePeerPairing } from "./peer-pairing-http.ts";
 import { resolvePeerSelfOrigin } from "./peer-pairing.ts";
 import { servePeerDelegation } from "./peer-delegation-http.ts";
 import { startPeerDelegationBridge } from "./peer-delegation-bridge.ts";
+import { attachPeerWatchNudge } from "./peer-watch-nudge.ts";
 import { servePeerWorkspaceFiles } from "./peer-workspace-files-http.ts";
 import { RemotePeerAttachments } from "./remote-peer-attachments.ts";
 import { RemotePeerWorkspaceFiles } from "./remote-peer-workspace-files.ts";
 import { WorkspaceFileSearchCache } from "./workspace-file-search.ts";
 import { resolvePeerHarnessIcon } from "./peer-thread-source.ts";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -66,6 +67,7 @@ import {
 } from "./network-urls.ts";
 import { tailscaleServeState, tailscaleState } from "./tailscale-serve.ts";
 import {
+  PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
   REMOTE_PEER_FILE_PROXY_PATH,
   type WebNetworkAccessUrl,
@@ -73,7 +75,14 @@ import {
 import { RequestTrust } from "./request-trust.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
-import { registerRelayRpc } from "./remote-relay/rpc.ts";
+import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
+import {
+  PairingCancelledError,
+  detectPairLocale,
+  parsePairLocale,
+  runWebPair,
+} from "./web-pair.ts";
+import { pairMessages } from "./web-pair-i18n.ts";
 import {
   DESKTOP_SCREENSHOT_DISPLAYS_PATH,
   DESKTOP_SCREENSHOT_PATH,
@@ -172,6 +181,13 @@ const { values } = parseArgs({
     "ch-codex-home": { type: "string" },
     "ch-plugins": { type: "string" },
     background: { type: "boolean", default: false },
+    pair: { type: "boolean", default: false },
+    "login-url-file": { type: "string" },
+    lang: { type: "string" },
+    lan: { type: "boolean", default: false },
+    yes: { type: "boolean", default: false },
+    "non-interactive": { type: "boolean", default: false },
+    json: { type: "boolean", default: false },
     "save-service-options": { type: "boolean", default: false },
     "ready-file": { type: "string" },
     port: { type: "string" },
@@ -197,6 +213,60 @@ const { values } = parseArgs({
 });
 
 if (values["session-source"] !== "codexhost") throw new Error("Unknown --session-source");
+
+if (values.pair) {
+  let loginUrl = "";
+  const loginUrlFile = values["login-url-file"];
+  try {
+    if (loginUrlFile !== undefined) {
+      try {
+        loginUrl = readFileSync(loginUrlFile, "utf8");
+      } finally {
+        rmSync(loginUrlFile, { force: true });
+      }
+    } else if (!process.stdin.isTTY) {
+      loginUrl = readFileSync(0, "utf8");
+    } else {
+      throw new Error("Web pairing requires --login-url-file or a piped login URL on stdin.");
+    }
+    await runWebPair(loginUrl, {
+      ...(values.relay === undefined ? {} : { relay: values.relay }),
+      lan: values.lan,
+      ...(values["public-url"] === undefined ? {} : { publicUrl: values["public-url"] }),
+      ...(values["trusted-proxy"] === undefined ? {} : { trustedProxy: values["trusted-proxy"] }),
+      ...(values.lang === undefined ? {} : { lang: values.lang }),
+      json: values.json,
+      yes: values.yes,
+      nonInteractive: values["non-interactive"],
+    });
+  } catch (error) {
+    if (error instanceof PairingCancelledError) {
+      if (!values.json) {
+        const locale =
+          error.locale ??
+          (values.lang !== undefined
+            ? (() => {
+                try {
+                  return parsePairLocale(values.lang);
+                } catch {
+                  return detectPairLocale();
+                }
+              })()
+            : detectPairLocale());
+        await new Promise<void>((resolve) => {
+          process.stdout.write(`${pairMessages(locale).cancelled}\n`, () => resolve());
+        });
+      }
+      process.exit(0);
+    }
+    process.exitCode = 1;
+    const message = error instanceof Error ? error.message : "Web pairing failed";
+    await new Promise<void>((resolve) => {
+      process.stderr.write(`${message}\n`, () => resolve());
+    });
+  }
+  process.exit();
+}
 
 const dataRoot = resolve(
   values.data ??
@@ -513,7 +583,16 @@ const peerManager = new PeerHostManager(
         hasListeners: hasNotificationListeners,
         sessionId: (threadId) => remoteSessionId(hostId, threadId),
       });
-      return () => peerNotifications.close();
+      const peerWatchNudge = attachPeerWatchNudge({
+        hostId,
+        peerRealtime: realtime,
+        sendNudge: (params) =>
+          chHost.realtime?.request(PEER_WATCH_NUDGE_METHOD, params as Record<string, unknown>),
+      });
+      return () => {
+        peerNotifications.close();
+        peerWatchNudge.close();
+      };
     },
     resolveSelfShare: async (preferredOrigin) => {
       if (!accessTokens) return { error: "Remote access tokens are disabled on this Host" };
@@ -576,7 +655,11 @@ streams.setFallback((endpoint, args, sink) => {
 });
 preferences.register(rpc);
 new WebRoles(chHost, events).register(rpc);
-const groups = new WebGroups(chHost, events);
+const groups = new WebGroups(chHost, events, {
+  peers: () => peerManager.groupPeers(),
+  peer: (hostId) => peerManager.groupPeer(hostId),
+  subscribe: (listener) => peerManager.onGroupChange(listener),
+});
 groups.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);
@@ -1080,7 +1163,12 @@ const server = createWebServer((request, response) => {
           return;
         }
       } else if (pathname.startsWith("/role-avatars/builtin/")) {
-        await send(request, response, assets.dist(pathname), IMMUTABLE_CACHE);
+        await send(
+          request,
+          response,
+          assets.dist(pathname),
+          url.includes("v=") ? IMMUTABLE_CACHE : undefined,
+        );
         return;
       }
       response.writeHead(404, { "cache-control": "no-store" }).end();
@@ -1147,6 +1235,7 @@ const server = createWebServer((request, response) => {
 
 const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust);
 registerRelayRpc(rpc, accessTokens, relay);
+if (background) registerRelayPairRpc(rpc, accessTokens, relay);
 if (serviceOptions.relayEnabled) relay.start();
 
 const wss = createBrowserWebSocketServer();
@@ -1203,7 +1292,8 @@ server.listen(Number(values.port), values.host, async () => {
   // The local token works only on a local address, so a specific interface's link carries none.
   const local = wildcard || isLoopbackHost(host);
   const query = accessTokens !== undefined && local ? `?token=${accessTokens.localToken}` : "";
-  const localUrl = `http://${wildcard ? "127.0.0.1" : host}:${String(port)}/${query}`;
+  const urlHost = wildcard ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host;
+  const localUrl = `http://${urlHost}:${String(port)}/${query}`;
   if (background) {
     const readyFile = values["ready-file"];
     if (readyFile !== undefined) {

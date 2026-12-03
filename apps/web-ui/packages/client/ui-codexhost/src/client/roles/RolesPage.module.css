@@ -594,6 +594,9 @@
 }
 
 .previewLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--dsw-alias-brand-primary);
   text-decoration: none;
 }

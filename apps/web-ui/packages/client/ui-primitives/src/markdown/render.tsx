@@ -33,7 +33,12 @@ import { freshImageUrl, nextImageLoad } from "./image-load.ts";
 import { renderTexToReact } from "./katex.tsx";
 import { LinkIconMedium, classifyLinkPath } from "../LinkIcon.tsx";
 import { useMarkdownDelegate } from "./MarkdownDelegate.tsx";
-import { MarkdownAnchor, MarkdownTextLinks, sanitizeMarkdownUrl } from "./MarkdownAnchor.tsx";
+import {
+  MarkdownAnchor,
+  MarkdownTextLinks,
+  sanitizeMarkdownUrl,
+  withLeadingGlyph,
+} from "./MarkdownAnchor.tsx";
 import { HoverCard } from "../HoverCard.tsx";
 import { responseAnnotationIndex } from "@codexhost/shared-contracts";
 import { ResponseAnnotationLabel } from "../ResponseAnnotation.tsx";
@@ -458,8 +463,10 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
               aria-label={mention.label}
               onClick={mention.open}
             >
-              <LinkIconMedium kind={classifyLinkPath(value)} className={css.linkIcon} />
-              {value}
+              {withLeadingGlyph(
+                <LinkIconMedium kind={classifyLinkPath(value)} className={css.linkIcon} />,
+                [value],
+              )}
             </button>
           </code>
         );
@@ -501,8 +508,10 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
               aria-label={citation.label}
               onClick={citation.open}
             >
-              <LinkIconMedium kind={classifyLinkPath(node.path)} className={css.linkIcon} />
-              {node.path}
+              {withLeadingGlyph(
+                <LinkIconMedium kind={classifyLinkPath(node.path)} className={css.linkIcon} />,
+                [node.path],
+              )}
             </button>
           </code>
         );
@@ -528,13 +537,7 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
     case "table":
       return renderTable(node, key, context);
     case "link":
-      return renderAnchor(
-        node.url,
-        renderChildren(node.children, { ...context, inLink: true }),
-        key,
-        !anchorWrapsOnlyImages(node.children),
-        context.streaming,
-      );
+      return renderLinkNode(node.url, node.children, key, context);
     case "linkReference":
       return renderLinkReference(node, key, context);
     case "image":
@@ -765,6 +768,41 @@ function anchorWrapsOnlyImages(children: Md.PhrasingContent[]): boolean {
   );
 }
 
+/**
+ * Return the normalized inline-code text when a link's sole child is an
+ * inline-code token, so the link and its leading glyph render inside the code
+ * pill (matching URL-promoted inline code and file mentions).
+ */
+function singleInlineCodeValue(children: Md.PhrasingContent[]): string | undefined {
+  if (children.length !== 1) return undefined;
+  const only = children[0];
+  if (only?.type !== "inlineCode") return undefined;
+  return only.value.replace(/\r?\n|\r/g, " ");
+}
+
+function renderLinkNode(
+  url: string,
+  children: Md.PhrasingContent[],
+  key: Key,
+  context: MarkdownRenderContext,
+): ReactNode {
+  if (!url.startsWith("group-member://")) {
+    const codeValue = singleInlineCodeValue(children);
+    if (codeValue !== undefined) {
+      return (
+        <code key={key}>{renderAnchor(url, [codeValue], "link", true, context.streaming)}</code>
+      );
+    }
+  }
+  return renderAnchor(
+    url,
+    renderChildren(children, { ...context, inLink: true }),
+    key,
+    !anchorWrapsOnlyImages(children),
+    context.streaming,
+  );
+}
+
 /** Owner-resolved or allowlisted anchor; unsupported destinations retain only their label. */
 function renderSafeLink(href: string, children: ReactNode[], key: Key, glyph = true): ReactNode {
   return (
@@ -820,22 +858,36 @@ function MarkdownFileLink({
   // Pure-image anchors already contain their preview and keep one navigation target.
   const preview = glyph && classifyLinkPath(file.path) === "image" ? fileImages : undefined;
   const src = preview?.resolve(file.path);
+  const open = (external: boolean) => {
+    openFile(file.path, {
+      ...(file.line === undefined ? {} : { line: file.line }),
+      ...(external ? { external: true } : {}),
+    });
+  };
   const anchor = (
-    <button
-      type="button"
+    <span
+      role="button"
+      tabIndex={0}
       className={clsx(css.fileMention, css.fileLink)}
       title={src === undefined ? file.path : undefined}
       {...linkContextMenuProps(onLinkContextMenu, { kind: "file", href, ...file })}
       onClick={(event) => {
-        openFile(file.path, {
-          ...(file.line === undefined ? {} : { line: file.line }),
-          ...(event.ctrlKey || event.metaKey ? { external: true } : {}),
-        });
+        if (event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
+        open(event.ctrlKey || event.metaKey);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        open(event.ctrlKey || event.metaKey);
       }}
     >
-      {glyph && <LinkIconMedium kind={classifyLinkPath(file.path)} className={css.linkIcon} />}
-      {children}
-    </button>
+      {glyph
+        ? withLeadingGlyph(
+            <LinkIconMedium kind={classifyLinkPath(file.path)} className={css.linkIcon} />,
+            children,
+          )
+        : children}
+    </span>
   );
   if (src === undefined || preview === undefined) return anchor;
   return (
@@ -1095,14 +1147,7 @@ function renderLinkReference(
       </Fragment>
     );
   }
-  const rendered = renderChildren(node.children, { ...context, inLink: true });
-  return renderAnchor(
-    definition.url,
-    rendered,
-    key,
-    !anchorWrapsOnlyImages(node.children),
-    context.streaming,
-  );
+  return renderLinkNode(definition.url, node.children, key, context);
 }
 
 function renderImageReference(

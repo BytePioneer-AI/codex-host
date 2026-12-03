@@ -99,18 +99,33 @@ export function GroupChatPage({
 
   if (room === undefined) {
     const loading = state.listStatus === "idle" || state.listStatus === "loading";
+    const listError = state.listStatus === "error" ? state.listError : null;
     return (
       <div className={css.page} data-group-chat-page="">
-        <div className={css.centerState}>
-          {loading ? (
+        <div className={css.centerState} role={listError === null ? undefined : "alert"}>
+          {listError !== null ? (
+            <>
+              <IconWarningOutlineRegular size={18} />
+              <span>{t("list.failed", { message: listError })}</span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void groupStore.refreshRooms().catch(() => undefined)}
+              >
+                {t("retry")}
+              </Button>
+            </>
+          ) : loading ? (
             <>
               <StateDot state="ongoing" />
               <span>{t("loading")}</span>
             </>
           ) : (
             <>
-              <h2 className={css.emptyTitle}>{t("notFound.title")}</h2>
-              <p className={css.emptyBody}>{t("notFound.body")}</p>
+              <h2 className={css.emptyTitle}>
+                {t(activeRoomId === null ? "section.empty" : "notFound.title")}
+              </h2>
+              {activeRoomId !== null && <p className={css.emptyBody}>{t("notFound.body")}</p>}
               <button
                 type="button"
                 className={clsx(css.headerActionBtn, css.headerPrimaryBtn)}

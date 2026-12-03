@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readdirSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setImmediate as immediate } from "node:timers/promises";
 import {
@@ -2070,7 +2070,7 @@ it("shares native project changes and keeps removed projects' sessions in the We
   const host = new FakeChHost();
   host.projectSnapshot.nativeProjects = true;
   host.projectSnapshot.projects = [
-    { id: "owned", name: "Desktop", rootPaths: [cwd, join(root, "second")] },
+    { id: "owned", name: "Desktop", rootPaths: [`${cwd}${sep}`, join(root, "second")] },
   ];
   const selected = host.add("selected", join(root, "worktree"), "Selected", false);
   selected.projectId = "owned";
@@ -2133,6 +2133,12 @@ it("shares native project changes and keeps removed projects' sessions in the We
   assert.equal(workspaces.list().length, 1, "Native multi-root projects use one row");
   const original = workspaces.ownerOf("selected");
   assert.ok(original);
+  const reopened = (await call("workspace/create", { path: cwd })) as {
+    workspace: { workspaceId: string };
+    created: boolean;
+  };
+  assert.equal(reopened.created, false);
+  assert.equal(reopened.workspace.workspaceId, original.workspaceId);
   assert.equal(workspaces.ownerOf("migrated")?.workspaceId, original.workspaceId);
   assert.equal(workspaces.ownerOf("rooted")?.workspaceId, original.workspaceId);
   assert.equal(workspaces.ownerOf("child-folder"), undefined);

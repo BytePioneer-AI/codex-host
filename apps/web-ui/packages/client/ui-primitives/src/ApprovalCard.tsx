@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   IconChevronDownOutlineRegular,
@@ -253,36 +253,71 @@ export function ApprovalCard({
 
   const allowMenuActive = allowMenuOpen && secondaryAllows.length > 0;
   const denyMenuActive = denyMenuOpen && secondaryDenies.length > 0;
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+  // Work on the document so Enter/Escape act on a freshly mounted approval even
+  // when the card never received focus (issue: approval ignored Enter until the
+  // user clicked the card once to focus it).
+  useEffect(() => {
     if (busy || allowMenuActive || denyMenuActive) return;
-    const element = event.target as Element;
-    if (
-      event.defaultPrevented ||
-      !event.currentTarget.contains(document.activeElement) ||
-      element.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') !==
-        null
-    )
-      return;
-    if (event.key !== "Enter" && event.key !== "Escape") return;
-    if (event.key === "Enter" && element.closest('button, a[href], [role="button"]') !== null)
-      return;
-    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-    const target = event.key === "Enter" ? primaryAllow : primaryDeny;
-    if (target === undefined) return;
-    event.preventDefault();
-    event.stopPropagation();
-    // oxlint-disable-next-line typescript/no-deprecated -- IME 229 covers engines without isComposing.
-    if (
-      event.repeat ||
-      composing.current ||
-      compositionEnded.current ||
-      event.nativeEvent.isComposing ||
-      event.keyCode === 229
-    )
-      return;
-    onAction(target);
-  };
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      const element = event.target as Element | null;
+      const focus = document.activeElement;
+      // A different approval card holds focus; let it handle the shortcut.
+      const focusCard = focus instanceof Element ? focus.closest("[data-approval-key]") : null;
+      // Only this card may act: it holds focus, or it is the only approval card
+      // mounted (a fresh approval that never received focus). With several cards
+      // mounted and none focused, the target is ambiguous, so nobody acts.
+      const mountedCards = document.querySelectorAll("[data-approval-key]");
+      if (focusCard !== rootRef.current && mountedCards.length > 1) return;
+      if (
+        event.defaultPrevented ||
+        element === null ||
+        element.closest(
+          'input, textarea, select, [contenteditable="true"], [contenteditable=""]',
+        ) !== null
+      )
+        return;
+      if (event.key !== "Enter" && event.key !== "Escape") return;
+      if (event.key === "Enter" && element.closest('button, a[href], [role="button"]') !== null)
+        return;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const target = event.key === "Enter" ? primaryAllow : primaryDeny;
+      if (target === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      // oxlint-disable-next-line typescript/no-deprecated -- IME 229 covers engines without isComposing.
+      if (
+        event.repeat ||
+        composing.current ||
+        compositionEnded.current ||
+        event.isComposing ||
+        event.keyCode === 229
+      )
+        return;
+      onAction(target);
+    };
+    const onKeyUpCapture = (): void => {
+      compositionEnded.current = false;
+    };
+    const onCompositionStartCapture = (): void => {
+      composing.current = true;
+    };
+    const onCompositionEndCapture = (): void => {
+      composing.current = false;
+      compositionEnded.current = true;
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("keyup", onKeyUpCapture, true);
+    document.addEventListener("compositionstart", onCompositionStartCapture, true);
+    document.addEventListener("compositionend", onCompositionEndCapture, true);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("keyup", onKeyUpCapture, true);
+      document.removeEventListener("compositionstart", onCompositionStartCapture, true);
+      document.removeEventListener("compositionend", onCompositionEndCapture, true);
+    };
+  }, [busy, allowMenuActive, denyMenuActive, primaryAllow, primaryDeny, onAction]);
 
   const isTerminal = meta === "bash" || meta === "shell" || Boolean(trimmedCommand);
   const isFiles = meta === "files" || (files !== undefined && files.length > 0);
@@ -475,22 +510,7 @@ export function ApprovalCard({
   };
 
   return (
-    <div
-      className={css.root}
-      data-approval-key={cardKey}
-      aria-busy={busy}
-      onKeyDown={handleKeyDown}
-      onKeyUpCapture={() => {
-        compositionEnded.current = false;
-      }}
-      onCompositionStartCapture={() => {
-        composing.current = true;
-      }}
-      onCompositionEndCapture={() => {
-        composing.current = false;
-        compositionEnded.current = true;
-      }}
-    >
+    <div ref={rootRef} className={css.root} data-approval-key={cardKey} aria-busy={busy}>
       <section className={clsx(css.card, busy && css.cardBusy)} aria-label={headline}>
         <div className={css.header}>
           <div className={css.eyebrow}>

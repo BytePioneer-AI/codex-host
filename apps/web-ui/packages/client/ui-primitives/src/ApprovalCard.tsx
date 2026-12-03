@@ -6,6 +6,8 @@ import {
   IconShieldOutlineRegular,
 } from "./icons/index.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
+import { focusWithoutRing } from "./focus.ts";
+import { isBehindModal, modalSelector } from "./useModalLayer.ts";
 import css from "./ApprovalCard.module.css";
 
 /** Semantic role for one approval decision button. */
@@ -203,7 +205,14 @@ export function ApprovalCard({
   useEffect(() => {
     const el = rootRef.current;
     if (el === null || el.contains(document.activeElement)) return;
-    el.focus({ preventScroll: true });
+    // Yield to open modals or settings surfaces so they keep keyboard ownership.
+    if (isBehindModal(el) || document.querySelector(modalSelector) !== null) return;
+    // Only claim focus from a neutral state (body/documentElement); never steal it
+    // from editable controls, terminals, dialogs, menus, or other sessions.
+    const active = document.activeElement;
+    const isNeutral = active === null || active === document.body || active === document.documentElement;
+    if (!isNeutral) return;
+    focusWithoutRing(el, { preventScroll: true });
   }, []);
 
   const parsedDiff = useMemo(() => parseUnifiedDiffRows(files ?? []), [files]);

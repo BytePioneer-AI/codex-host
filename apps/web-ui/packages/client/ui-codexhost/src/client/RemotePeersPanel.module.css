@@ -582,25 +582,67 @@
   min-width: 0;
 }
 
-.sshAuthBox {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 11px 12px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 9px;
-  background: var(--dsw-alias-bg-layer-1);
-  min-width: 0;
-}
-
-.sshSegmented {
-  width: 100%;
-}
-
-.sshAuthPanel {
+.sshAdvancedSection {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+}
+
+.sshAdvancedToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.sshAdvancedToggle:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+}
+
+.sshAdvancedToggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sshAdvancedChevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 140ms ease;
+}
+
+.sshAdvancedChevron[data-expanded="true"] {
+  transform: rotate(90deg);
+}
+
+.sshAdvancedSummary {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.sshAdvancedPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 9px;
+  background: var(--dsw-alias-bg-layer-1);
   min-width: 0;
 }
 

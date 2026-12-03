@@ -36,11 +36,7 @@ import {
   useShareableSelfOrigins,
   type RemotePeersTranslate,
 } from "./RemotePeerPairing.tsx";
-import {
-  RemotePeerSshForm,
-  type SshFormAuthTab,
-  type SshInstallPromptState,
-} from "./RemotePeerSshForm.tsx";
+import { RemotePeerSshForm, type SshInstallPromptState } from "./RemotePeerSshForm.tsx";
 import {
   formatPeerEndpointDisplay,
   isSshCodexhostInstallRequired,
@@ -138,7 +134,6 @@ export function AddPeerModal({
   const [sshHost, setSshHost] = useState("");
   const [sshUser, setSshUser] = useState("");
   const [sshPort, setSshPort] = useState("22");
-  const [sshAuthTab, setSshAuthTab] = useState<SshFormAuthTab>("auto");
   const [sshIdentityFile, setSshIdentityFile] = useState("");
   const [sshPassword, setSshPassword] = useState("");
   const [sshInstallAuthorizedKey, setSshInstallAuthorizedKey] = useState(true);
@@ -291,19 +286,17 @@ export function AddPeerModal({
         resolvedPort = numericPort;
       }
     }
-    if (sshAuthTab === "password" && sshPassword.length === 0) {
-      return { ok: false, message: t("remotePeers.ssh.error.passwordRequired") };
-    }
+    const hasPassword = sshPassword.length > 0;
     const trimmedIdentity = sshIdentityFile.trim();
     const trimmedName = displayName.trim();
-    const authMode = sshAuthTab === "password" ? "password" : trimmedIdentity ? "key" : "auto";
+    const authMode = hasPassword ? "password" : trimmedIdentity ? "key" : "auto";
     const params: RemotePeerSshConnectParams = {
       host: resolvedHost,
       ...(resolvedPort !== undefined ? { port: resolvedPort } : {}),
       ...(resolvedUser ? { user: resolvedUser } : {}),
-      ...(sshAuthTab === "auto" && trimmedIdentity ? { identityFile: trimmedIdentity } : {}),
+      ...(!hasPassword && trimmedIdentity ? { identityFile: trimmedIdentity } : {}),
       authMode,
-      ...(sshAuthTab === "password"
+      ...(hasPassword
         ? {
             password: sshPassword,
             installAuthorizedKey: sshInstallAuthorizedKey,
@@ -705,14 +698,6 @@ export function AddPeerModal({
               port={sshPort}
               onPortChange={(next) => {
                 setSshPort(next);
-                resetSshProbeState();
-              }}
-              authTab={sshAuthTab}
-              onAuthTabChange={(next) => {
-                setSshAuthTab(next);
-                if (next !== "password") {
-                  setSshPassword("");
-                }
                 resetSshProbeState();
               }}
               identityFile={sshIdentityFile}

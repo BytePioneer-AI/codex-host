@@ -1,12 +1,10 @@
 /** SSH remote peer connection fields, test feedback, and remote codexhost install guide. */
-import { useId, type ReactNode } from "react";
-import { Button, SegmentedControl } from "@deepseek-ai/dsh-client-ui-primitives";
+import { useId, useState, type ReactNode } from "react";
+import { Button } from "@deepseek-ai/dsh-client-ui-primitives";
 import { CheckMarkIcon } from "./RemoteHostIcon.tsx";
 import type { RemotePeersTranslate } from "./RemotePeerPairing.tsx";
 import type { RemotePeerSshConfigHost, RemotePeerSshTestResult } from "./ssh-peer-contracts.ts";
 import css from "./RemotePeersPanel.module.css";
-
-export type SshFormAuthTab = "auto" | "password";
 
 export interface SshInstallPromptState {
   outdated: boolean;
@@ -14,6 +12,25 @@ export interface SshInstallPromptState {
   installedVersion?: string;
   installedMessage?: string;
   installError?: string;
+}
+
+function AdvancedChevron({ expanded }: { expanded: boolean }) {
+  return (
+    <span className={css.sshAdvancedChevron} data-expanded={expanded} aria-hidden="true">
+      <svg
+        width={12}
+        height={12}
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M6 3.75L10.25 8 6 12.25" />
+      </svg>
+    </span>
+  );
 }
 
 export function RemotePeerSshForm({
@@ -27,8 +44,6 @@ export function RemotePeerSshForm({
   onUserChange,
   port,
   onPortChange,
-  authTab,
-  onAuthTabChange,
   identityFile,
   onIdentityFileChange,
   password,
@@ -51,8 +66,6 @@ export function RemotePeerSshForm({
   onUserChange: (value: string) => void;
   port: string;
   onPortChange: (value: string) => void;
-  authTab: SshFormAuthTab;
-  onAuthTabChange: (next: SshFormAuthTab) => void;
   identityFile: string;
   onIdentityFileChange: (value: string) => void;
   password: string;
@@ -69,9 +82,13 @@ export function RemotePeerSshForm({
   const hostId = useId();
   const userId = useId();
   const portId = useId();
-  const authControlId = useId();
-  const identityFileId = useId();
   const passwordId = useId();
+  const identityFileId = useId();
+  const advancedPanelId = useId();
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const hasPassword = password.length > 0;
+  const hasIdentityFile = identityFile.trim().length > 0;
 
   const sshTestSummary =
     testResult !== null && testResult.ok && testResult.codexhostInstalled
@@ -178,30 +195,56 @@ export function RemotePeerSshForm({
         </div>
       </div>
 
-      <div className={css.sshAuthBox}>
-        <div className={css.field}>
-          <span className={css.label}>{t("remotePeers.ssh.authMode")}</span>
-          <SegmentedControl<SshFormAuthTab>
-            id={authControlId}
-            label={t("remotePeers.ssh.authMode")}
-            value={authTab}
-            disabled={disabled}
-            className={css.sshSegmented}
-            options={[
-              { value: "auto", label: t("remotePeers.ssh.authAuto") },
-              { value: "password", label: t("remotePeers.ssh.authPassword") },
-            ]}
-            onChange={onAuthTabChange}
-          />
-        </div>
+      <div className={css.field}>
+        <label htmlFor={passwordId} className={css.label}>
+          {t("remotePeers.ssh.passwordOptional")}
+        </label>
+        <input
+          id={passwordId}
+          type="password"
+          className={css.input}
+          value={password}
+          disabled={disabled}
+          placeholder={t("remotePeers.ssh.passwordOptionalPlaceholder")}
+          autoComplete="new-password"
+          onChange={(event) => onPasswordChange(event.target.value)}
+        />
+        {hasPassword && (
+          <label className={css.sshCheckboxRow}>
+            <input
+              type="checkbox"
+              className={css.projectCheckbox}
+              checked={installAuthorizedKey}
+              disabled={disabled}
+              onChange={(event) => onInstallAuthorizedKeyChange(event.target.checked)}
+            />
+            <span className={css.sshCheckboxLabel}>
+              {t("remotePeers.ssh.installAuthorizedKey")}
+            </span>
+          </label>
+        )}
+      </div>
 
-        {authTab === "auto" ? (
-          <div
-            id={`${authControlId}-auto-panel`}
-            role="tabpanel"
-            aria-labelledby={`${authControlId}-auto`}
-            className={css.sshAuthPanel}
-          >
+      <div className={css.sshAdvancedSection}>
+        <button
+          type="button"
+          className={css.sshAdvancedToggle}
+          aria-expanded={advancedOpen}
+          aria-controls={advancedPanelId}
+          disabled={disabled}
+          onClick={() => setAdvancedOpen((prev) => !prev)}
+        >
+          <AdvancedChevron expanded={advancedOpen} />
+          <span>{t("remotePeers.ssh.advancedOptions")}</span>
+          {!advancedOpen && hasIdentityFile && (
+            <span className={css.sshAdvancedSummary} title={identityFile}>
+              {identityFile}
+            </span>
+          )}
+        </button>
+
+        {advancedOpen && (
+          <div id={advancedPanelId} className={css.sshAdvancedPanel}>
             <div className={css.field}>
               <label htmlFor={identityFileId} className={css.label}>
                 {t("remotePeers.ssh.identityFile")}
@@ -218,41 +261,6 @@ export function RemotePeerSshForm({
               />
             </div>
             <p className={css.hint}>{t("remotePeers.ssh.authAutoHint")}</p>
-          </div>
-        ) : (
-          <div
-            id={`${authControlId}-password-panel`}
-            role="tabpanel"
-            aria-labelledby={`${authControlId}-password`}
-            className={css.sshAuthPanel}
-          >
-            <div className={css.field}>
-              <label htmlFor={passwordId} className={css.label}>
-                {t("remotePeers.ssh.password")}
-              </label>
-              <input
-                id={passwordId}
-                type="password"
-                className={css.input}
-                value={password}
-                disabled={disabled}
-                placeholder={t("remotePeers.ssh.passwordPlaceholder")}
-                autoComplete="new-password"
-                onChange={(event) => onPasswordChange(event.target.value)}
-              />
-            </div>
-            <label className={css.sshCheckboxRow}>
-              <input
-                type="checkbox"
-                className={css.projectCheckbox}
-                checked={installAuthorizedKey}
-                disabled={disabled}
-                onChange={(event) => onInstallAuthorizedKeyChange(event.target.checked)}
-              />
-              <span className={css.sshCheckboxLabel}>
-                {t("remotePeers.ssh.installAuthorizedKey")}
-              </span>
-            </label>
           </div>
         )}
       </div>

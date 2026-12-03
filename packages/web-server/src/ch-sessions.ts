@@ -1508,7 +1508,11 @@ export class ChSessions {
                       imageLimits: WEB_IMAGE_LIMITS,
                     }
                   : {}),
-                modelSelection: draftModelSelection(draft.selection, inspection),
+                modelSelection: draftModelSelection(
+                  draft.selection,
+                  inspection,
+                  controls.inspectSelectedModel === true,
+                ),
                 codexPlanMode:
                   draft.selection.provider === "codex" && supportsPlan
                     ? draft.codexPlanMode === true
@@ -1741,7 +1745,7 @@ export class ChSessions {
                   type: "projection",
                   sessionId: draft.id,
                   key: "modelSelection",
-                  value: draftModelSelection(draft.selection, inspection),
+                  value: draftModelSelection(draft.selection, inspection, true),
                   seq: 0,
                 });
               }

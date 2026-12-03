@@ -515,6 +515,70 @@ for (const withdrawn of ["none", "option", "window", "unavailable", "during-sele
   });
 }
 
+for (const model of ["native", "other"]) {
+  it(`projects base configuration only for its confirmed Model (${model})`, async (t) => {
+    const f = await fixture(t, false, false, false);
+    const request = f.host.request.bind(f.host);
+    f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (method === "codexhost/harness/inspect") {
+        return {
+          ...f.host.inspection,
+          catalog: {
+            models: ["native", "other"].map((id) => ({
+              ref: { id },
+              label: id,
+              supportedThinkingOptionIds: ["high"],
+            })),
+            defaultModel: { id: "native" },
+            thinkingOptions: [{ id: "high", label: "High" }],
+          },
+          configuration: {
+            effectiveModel: { id: "native" },
+            effectiveThinkingOptionId: "high",
+            contextWindow: { currentValue: 600000, options: [{ value: 600000, label: "600K" }] },
+          },
+        } as T;
+      }
+      return request<T>(method, params);
+    };
+    await f.sessions.catalog.inspect("fake", f.root, true);
+    const created = await f.rpc.dispatch("session/create", { args: { cwd: f.root } });
+    assert.ok(created.ok);
+    const { sessionId } = created.value as { sessionId: string };
+    assert.ok(
+      (
+        await f.rpc.dispatch("session/selectModel", {
+          args: { sessionId, provider: "fake", model },
+        })
+      ).ok,
+    );
+    const projected = await f.rpc.dispatch("session/projections", { args: { sessionId } });
+    assert.ok(projected.ok);
+    const selection = (
+      projected.value as {
+        values: {
+          modelSelection: {
+            next: { reasoningEffort?: string };
+            contextWindow?: { currentValue: number };
+          };
+        };
+      }
+    ).values.modelSelection;
+    assert.equal(selection.next.reasoningEffort, model === "native" ? "high" : undefined);
+    assert.equal(selection.contextWindow?.currentValue, model === "native" ? 600000 : undefined);
+    assert.ok(
+      (
+        await f.rpc.dispatch("session/prompt", {
+          args: { sessionId, content: [{ type: "text", text: "hello" }] },
+        })
+      ).ok,
+    );
+    const { decodeHarnessPluginRoute } = await import("@codexhost/shared-contracts");
+    const start = f.host.requests.find(({ method }) => method === "thread/start");
+    assert.equal(decodeHarnessPluginRoute(start?.params.model)?.thinkingOptionId, undefined);
+  });
+}
+
 for (const scenario of ["valid", "withdrawn", "unavailable"] as const) {
   it(`reconciles scoped draft Thinking without discarding a valid budget (${scenario})`, async (t) => {
     const f = await fixture(t);

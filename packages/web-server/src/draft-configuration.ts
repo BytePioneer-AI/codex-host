@@ -1,6 +1,7 @@
 import {
   catalogModelForRef,
   harnessModelRefFromKey,
+  sameHarnessModelRef,
   type HarnessInspection,
 } from "@codexhost/shared-contracts";
 import type { ModelSelection } from "./ch-harness-catalog.ts";
@@ -35,8 +36,13 @@ export function normalizeDraftModelSelection(
 export function draftModelSelection(
   selection: ModelSelection,
   inspection: HarnessInspection | undefined,
+  modelScoped = false,
 ) {
-  const configuration = inspection?.status === "ready" ? inspection.configuration : undefined;
+  const state = inspection?.status === "ready" ? inspection.configuration : undefined;
+  const belongsToModel = state?.effectiveModel
+    ? sameHarnessModelRef(state.effectiveModel, harnessModelRefFromKey(selection.model))
+    : modelScoped;
+  const configuration = belongsToModel ? state : undefined;
   const thinking = selection.reasoningEffort ?? configuration?.effectiveThinkingOptionId;
   return {
     lastUsed: null,

@@ -68,6 +68,7 @@ export function GroupSidebarSection({
         className={css.heading}
         onClick={onToggle}
         onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             onToggle();
@@ -116,27 +117,40 @@ export function GroupSidebarSection({
       </div>
       {expanded && (
         <div className={css.rows}>
-          {state.rooms.length === 0 ? (
+          {state.listStatus === "error" && (
+            <button
+              type="button"
+              className={css.emptyAction}
+              title={
+                state.listError === null
+                  ? undefined
+                  : t("list.failed", { message: state.listError })
+              }
+              onClick={() => void groupStore.refreshRooms().catch(() => undefined)}
+            >
+              {t("list.retry")}
+            </button>
+          )}
+          {state.rooms.length === 0 && state.listStatus === "ready" && (
             <button type="button" className={css.emptyAction} onClick={handleOpenCreate}>
               <IconPlusOutlineRegular size={13} />
               <span>{t("section.createHint")}</span>
             </button>
-          ) : (
-            state.rooms.map((room) => (
-              <GroupSidebarRowView
-                key={room.roomId}
-                room={room}
-                rowKey={`group:${room.roomId}`}
-                placement="section"
-                selected={activePanelId === groupPanelId && state.activeRoomId === room.roomId}
-                groupStore={groupStore}
-                sessionsList={sessionsList}
-                sessionStatus={sessionStatus}
-                groupPanelId={groupPanelId}
-                t={t}
-              />
-            ))
           )}
+          {state.rooms.map((room) => (
+            <GroupSidebarRowView
+              key={room.roomId}
+              room={room}
+              rowKey={`group:${room.roomId}`}
+              placement="section"
+              selected={activePanelId === groupPanelId && state.activeRoomId === room.roomId}
+              groupStore={groupStore}
+              sessionsList={sessionsList}
+              sessionStatus={sessionStatus}
+              groupPanelId={groupPanelId}
+              t={t}
+            />
+          ))}
         </div>
       )}
     </div>

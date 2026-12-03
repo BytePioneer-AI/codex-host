@@ -23,6 +23,7 @@ import {
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  hasCoarsePrimaryPointer,
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
   IconWarningOutlineRegular,
@@ -577,6 +578,17 @@ export function GroupComposer({
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.nativeEvent.isComposing) return;
 
+    if (event.key === "Enter") {
+      if (event.shiftKey) return;
+      const sendShortcut = event.ctrlKey || event.metaKey;
+      if (!sendShortcut && hasCoarsePrimaryPointer()) return;
+      if (sendShortcut || mentionCandidates.length === 0) {
+        event.preventDefault();
+        void handleSend();
+        return;
+      }
+    }
+
     if (mentionMatch !== null && mentionCandidates.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -619,11 +631,6 @@ export function GroupComposer({
           return;
         }
       }
-    }
-
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      void handleSend();
     }
   };
 

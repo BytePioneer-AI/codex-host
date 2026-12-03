@@ -120,6 +120,9 @@ export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGro
     title: room.title,
     pinned: room.pinned,
     updatedAt: roomTimestampMs(room.updatedAt),
+    memberThreadIds: room.members
+      .filter((member) => member.status !== "removed")
+      .map((member) => member.threadId as SessionId),
     ...(room.remote !== undefined ? { remote: room.remote } : {}),
   }));
 }

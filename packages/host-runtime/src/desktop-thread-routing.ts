@@ -41,6 +41,7 @@ import type {
   ExternalThreadColdRead,
   ExternalThreadLocation,
   ExternalThreadResolution,
+  LocateExternalThreadOptions,
 } from "./external-thread-runtime.js";
 import {
   classifyCreateRequestRoute,
@@ -90,7 +91,10 @@ export interface DesktopThreadRoutingHost {
     unknown,
     { threadId: string; completedTurnIds: Set<string> }
   >;
-  locateExternalThread(threadId: string): Promise<ExternalThreadLocation>;
+  locateExternalThread(
+    threadId: string,
+    options?: LocateExternalThreadOptions,
+  ): Promise<ExternalThreadLocation>;
   resolveExternalThread(threadId: string): Promise<ExternalThreadResolution>;
   readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead>;
   /** Answers the request when the Thread could not be resolved; returns whether it did. */
@@ -402,7 +406,12 @@ export class DesktopThreadRouting {
       const threadId = routingParams(request).threadId;
       const location =
         typeof threadId === "string"
-          ? await this.#host.locateExternalThread(threadId)
+          ? await this.#host.locateExternalThread(
+              threadId,
+              request.method === "thread/archive"
+                ? { allowIdleReleaseFailure: true, allowUnavailableProvisional: true }
+                : undefined,
+            )
           : ({ kind: "official" } as const);
       if (await this.#host.writeResolutionError(request, location)) return true;
       if (location.kind === "official") {
@@ -729,7 +738,12 @@ export class DesktopThreadRouting {
       const params = routingParams(request);
       const location =
         typeof params.threadId === "string"
-          ? await this.#host.locateExternalThread(params.threadId)
+          ? await this.#host.locateExternalThread(
+              params.threadId,
+              request.method === "thread/delete"
+                ? { allowUnavailableProvisional: true }
+                : undefined,
+            )
           : ({ kind: "official" } as const);
       if (await this.#host.writeResolutionError(request, location)) return true;
       if (location.kind === "external") {

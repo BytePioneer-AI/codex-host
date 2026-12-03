@@ -111,6 +111,11 @@ export interface ExternalThread {
   steeredTurnIds: Set<HostTurnId>;
 }
 
+export interface LocateExternalThreadOptions {
+  readonly allowIdleReleaseFailure?: boolean;
+  readonly allowUnavailableProvisional?: boolean;
+}
+
 export type ExternalThreadLocation =
   | { kind: "official" }
   | {
@@ -681,19 +686,27 @@ export class ExternalThreadRuntime {
     }
   }
 
-  async locate(threadId: string): Promise<ExternalThreadLocation> {
+  async locate(
+    threadId: string,
+    options?: LocateExternalThreadOptions,
+  ): Promise<ExternalThreadLocation> {
     try {
-      return await this.#withLifecycle(threadId, () => this.#locate(threadId));
+      return await this.#withLifecycle(threadId, () => this.#locate(threadId, options));
     } catch (error) {
       return { kind: "error", error: recoveryError(error) };
     }
   }
 
-  async #locate(threadId: string): Promise<ExternalThreadLocation> {
+  async #locate(
+    threadId: string,
+    options?: LocateExternalThreadOptions,
+  ): Promise<ExternalThreadLocation> {
     const loaded = this.#threads.get(threadId);
     if (loaded && !this.idleRelease.retireConfirmedRelease(loaded)) {
-      const failure = this.idleRelease.failure(loaded);
-      if (failure) return { kind: "error", error: { code: -32075, message: failure } };
+      if (!options?.allowIdleReleaseFailure) {
+        const failure = this.idleRelease.failure(loaded);
+        if (failure) return { kind: "error", error: { code: -32075, message: failure } };
+      }
       return { kind: "external", record: loaded.record, thread: loaded };
     }
     let record: StoredThreadRecordV1 | null;
@@ -707,6 +720,7 @@ export class ExternalThreadRuntime {
     }
     if (!record) return { kind: "official" };
     if (
+      !options?.allowUnavailableProvisional &&
       (record.state !== "ready" || !record.nativeSessionRef) &&
       !isDeferredPendingRecord(record)
     ) {

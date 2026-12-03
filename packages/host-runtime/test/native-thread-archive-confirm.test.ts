@@ -17,15 +17,15 @@ function setup() {
 
 afterEach(() => vi.useRealTimers());
 
-it("reads native archived pages directly and stops at a page-two match", async () => {
+it("reads native archived pages directly across all providers and stops at a page-two match", async () => {
   const input = setup();
   input.requestOfficial
     .mockResolvedValueOnce({ result: { data: [{ id: "other" }], nextCursor: "page2" } })
     .mockResolvedValueOnce({ result: { data: [{ id: "target" }], nextCursor: "page3" } });
   expect(await confirmNativeThreadArchived(input)).toEqual({ confirmed: true });
   expect(input.requestOfficial.mock.calls).toEqual([
-    [{ archived: true, limit: 100, cursor: null }],
-    [{ archived: true, limit: 100, cursor: "page2" }],
+    [{ archived: true, limit: 100, cursor: null, modelProviders: [] }],
+    [{ archived: true, limit: 100, cursor: "page2", modelProviders: [] }],
   ]);
 });
 

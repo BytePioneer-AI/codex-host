@@ -29,7 +29,13 @@ export async function confirmNativeThreadArchived(
     let cursor: string | null = null;
     for (let page = 0; page < 10; page += 1) {
       if (!current()) return false;
-      const response = await input.requestOfficial({ archived: true, limit: 100, cursor });
+      const response = await input.requestOfficial({
+        archived: true,
+        limit: 100,
+        cursor,
+        // Archived Codex Threads may belong to a different model provider than the current default.
+        modelProviders: [],
+      });
       if (!current()) return false;
       const result = officialThreadListPageFromResponse(response);
       if (result.data.some((thread) => thread.id === input.threadId)) return true;

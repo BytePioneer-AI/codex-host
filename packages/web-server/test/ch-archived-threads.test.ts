@@ -957,3 +957,20 @@ it("deletes local threads via thread/delete, clears archived/pinned state, and r
   assert.equal(bench.sessions["rows"].has("native-live"), false);
   assert.ok(removed.includes("native-live"));
 });
+
+it("still archives a listed external thread when thread/inspect rejects with host/rejected", async (t) => {
+  const bench = setup(t);
+  await bench.call("session/list");
+  const original = bench.host.request.bind(bench.host);
+  bench.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/inspect" && params.threadId === "active") {
+      throw new RpcError("host/rejected", "External Session could not be closed", {
+        hostCode: -32075,
+      });
+    }
+    return original<T>(method, params);
+  };
+  await bench.call("session/archive", { sessionId: "active" });
+  assert.equal(bench.host.archivedIds.has("active"), true);
+  assert.equal(bench.workspaces.isArchived("active"), true);
+});

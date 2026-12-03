@@ -350,6 +350,14 @@ describe("external Thread idle release", () => {
       await vi.advanceTimersByTimeAsync(11 * MINUTE);
       const result = await f.runtime.resolve(f.id);
       expect(result).toMatchObject({ kind: "error", error: { code: -32075 } });
+      expect(await f.runtime.locate(f.id)).toMatchObject({
+        kind: "error",
+        error: { code: -32075 },
+      });
+      expect(await f.runtime.locate(f.id, { allowIdleReleaseFailure: true })).toMatchObject({
+        kind: "external",
+        thread: f.thread,
+      });
       expect(f.idle.list()[0]).toMatchObject({ state: "failed", reason: "closeFailed" });
       expect(f.runtime.get(f.id)).toBe(f.thread);
       expect(f.open).not.toHaveBeenCalled();

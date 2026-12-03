@@ -80,6 +80,13 @@ import path from 'node:path';
 const args = process.argv.slice(2);
 const value = key => args[args.indexOf(key) + 1];
 const data = value('--ch-data');
+if (args[0] === '--pair') {
+  if (fs.readFileSync(0, 'utf8') !== 'http://127.0.0.1:4501/?token=fixture-secret') process.exit(2);
+  if (!args.includes('--json') || value('--relay') !== 'relay.example.test') process.exit(3);
+  if (args.some(arg => arg.includes('fixture-secret'))) process.exit(4);
+  console.log(JSON.stringify({url:'https://device.example.test/', token:'fixture-remote'}));
+  process.exit(0);
+}
 const settingsFile = path.join(data, 'web/service.json');
 const settings = fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile)) : {port:4501};
 if (args.includes('--save-service-options')) {
@@ -234,6 +241,21 @@ server.listen(0, '127.0.0.1', () => console.log(server.address().port));
                 command.arg("--web-runtime").arg(self.root.join("web.mjs"));
             }
         }
+        command
+    }
+
+    fn pair_command(&self, action: &str) -> Command {
+        let mut command = self.launcher_command(Path::new(env!("CARGO_BIN_EXE_codexhost")));
+        command
+            .args(["web", action, "--json", "--relay", "relay.example.test"])
+            .arg("--node")
+            .arg(&self.node)
+            .arg("--host-runtime")
+            .arg(self.root.join("host-runtime.mjs"))
+            .arg("--web-runtime")
+            .arg(self.root.join("web.mjs"))
+            .arg("--data")
+            .arg(&self.root);
         command
     }
 
@@ -573,10 +595,11 @@ fn connect_devices_flag_keeps_printed_login_and_ready_record_unchanged() {
         "{}",
         String::from_utf8_lossy(&plain.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&plain.stdout),
-        "codexhost web: http://127.0.0.1:4478/?token=fixture-secret\nWeb is running in the background; use `codexhost stop` to stop it\n"
-    );
+    let expected = "codexhost web: http://127.0.0.1:4478/?token=fixture-secret\nWeb is running in the background; use `codexhost stop` to stop it\n";
+    #[cfg(target_os = "linux")]
+    let expected =
+        format!("{expected}Use `codexhost web pair` to get a remote URL and access token.\n");
+    assert_eq!(String::from_utf8_lossy(&plain.stdout), expected);
     let ready = fs::read(fixture.root.join("web-service-ready.json")).unwrap();
     let settings = fs::read(fixture.root.join("web/service.json")).unwrap();
     let connected = fixture
@@ -599,6 +622,90 @@ fn connect_devices_flag_keeps_printed_login_and_ready_record_unchanged() {
         settings
     );
     assert_eq!(fixture.starts(), 1);
+}
+
+#[test]
+fn web_pair_and_alias_reuse_background_services_and_keep_clean_json_output() {
+    #[cfg(windows)]
+    if windows_service::run_in_service_job() {
+        return;
+    }
+    let fixture = Fixture::new();
+    for action in ["pair", "--pair"] {
+        let output = fixture.pair_command(action).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+            serde_json::json!({ "url": "https://device.example.test/", "token": "fixture-remote" })
+        );
+    }
+    let events = fs::read_to_string(fixture.root.join("events")).unwrap();
+    assert_eq!(
+        events.lines().collect::<Vec<_>>(),
+        ["host-start", "web-start"]
+    );
+    assert!(!fixture.root.join("web/service.json").exists());
+    assert!(!fixture.root.join("web-service-failure.txt").exists());
+}
+
+#[test]
+fn web_pair_rejects_another_version_or_installation_without_restarting_services() {
+    #[cfg(windows)]
+    if windows_service::run_in_service_job() {
+        return;
+    }
+
+    let fixture = Fixture::new();
+    let started = fixture
+        .public_command("web")
+        .arg("--background")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let host = fixture.record("shared-host-ready.json");
+    let web = fixture.record("web-service-ready.json");
+    let ready = fixture.root.join("web-service-ready.json");
+    let events = fs::read_to_string(fixture.root.join("events")).unwrap();
+
+    for (field, value) in [
+        ("version", serde_json::json!("0.0.0")),
+        (
+            "runtime",
+            serde_json::json!(fixture.root.join("other-install/web.mjs")),
+        ),
+    ] {
+        let mut other_web = web.clone();
+        other_web[field] = value;
+        fs::write(&ready, serde_json::to_vec(&other_web).unwrap()).unwrap();
+
+        let output = fixture.pair_command("pair").output().unwrap();
+        assert!(!output.status.success(), "{field}: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("different version or installation"),
+            "{error}"
+        );
+        assert!(error.contains("codexhost web --background"), "{error}");
+        assert!(!error.contains("fixture-secret"), "{error}");
+        assert_eq!(fixture.record("web-service-ready.json"), other_web);
+        assert_eq!(fixture.record("shared-host-ready.json"), host);
+        assert_eq!(
+            fs::read_to_string(fixture.root.join("events")).unwrap(),
+            events
+        );
+    }
+
+    let switched = fixture
+        .public_command("web")
+        .arg("--background")
+        .output()
+        .unwrap();
+    assert!(switched.status.success(), "{switched:?}");
+    let paired = fixture.pair_command("pair").output().unwrap();
+    assert!(paired.status.success(), "{paired:?}");
+    assert_eq!(fixture.record("shared-host-ready.json"), host);
 }
 
 #[test]

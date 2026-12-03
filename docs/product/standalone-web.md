@@ -270,6 +270,8 @@ macOS 或 npm 卸载前，先运行 `codexhost stop` 和 `codexhost autostart of
 
 **本机访问：** 同时满足以下条件才算：已通过令牌登录；连接来自回环地址；`Host` 为 `127.0.0.1:<监听端口>` 或 `localhost:<监听端口>`；请求不带 `Forwarded` 和任何 `x-forwarded-*` 头。本机令牌与 `?token=` 查询参数在其他入口一律按无效处理，侧栏“远程访问”快捷入口也只在本机访问时显示，`/api/auth/status` 对非本机访问返回 `local: false`；这个判断不是严格的安全边界：`ssh -L` 等保留本机 `Host` 的转发无法区分，令牌持有者也可以通过终端读取本机令牌文件。只监听某个具体网卡地址时，这些条件无法满足，启动输出不附带 `?token=` 自动本机登录链接并说明原因。
 
+**无头 Linux：** 在运行 Web 的主机上执行 `codexhost web pair`（别名 `codexhost web --pair`）。命令复用与当前安装匹配的后台 Web 和已启动的共享 Host，无图形会话时直接在终端提供中转 URL 和托管远程访问令牌。普通 `codexhost web` 在无图形会话时提示该入口。通过局域网地址或 SSH 转发到不同端口访问时，如果提交的令牌被拒绝，Web 登录页和 HTTP 错误响应会说明本机令牌的限制，并提示用配对命令取得远程访问令牌。用法见[终端配对](web-remote-access.md#终端配对)。
+
 Codex Desktop 的 codexhost 设置提供独立的“手机与浏览器”菜单（页面 id `mobile-web`），说明手机或其他设备通过浏览器连接这台电脑（需保持开机和联网），并提供“在浏览器中打开连接设置”按钮。原“远程连接”菜单改名为“其他电脑（SSH）”，只管理这台电脑通过 SSH 连接另一台 Mac 或 Linux 电脑，不含 Web 控件。按钮通过本机 Host 调用当前安装的 Launcher `codexhost web --connect-devices`，确保后台 Web 运行，并在浏览器中直接打开“设置 → 连接设备”。开发构建保留按钮，但点击时提示 `Background Web is unavailable in a development build; run npm start web`，不运行 Launcher。`--connect-devices` 只在浏览器登录链接后添加 `#connect-devices`，不改变终端输出的登录链接或就绪记录。页面打开设置后清除该 hash，刷新不再弹出；不带开关的 `codexhost web` 仍打开首页。即使当前选择远程 Host，按钮仍只调用本机 Host；本机 Host 不可用时显示错误，不在远程机器打开浏览器。Console 总览的“远程访问”按钮调用同一个 Launcher 命令。
 
 **连接设备：** Web 设置的“连接设备”分区在所有访问方式下都显示。已认证会话可选择连接方式，已有入口直接显示二维码和可复制的链接；首次 IP 或 HTTPS 访问通过“启用并显示二维码”准备。页面下方直接提供令牌管理、启动设置和停止设备访问，非本机页面额外显示退出登录；`--no-auth` 时 `codexhost/accessTokenGet`、`accessTokenRegenerate` 及连接管理接口返回 `auth/disabled`。地址默认依次选择配置的公开地址、已启用的 codexhost 中转、Funnel、Serve HTTPS（打开页面时用 `tailscale serve status` 检测已转发到当前端口的配置，不会修改 Serve），其次是 Tailscale IP 和局域网；次要入口折叠在“其他连接方式”中，启动输出也只在没有其他地址时才列出它们。没有命令行管理入口。

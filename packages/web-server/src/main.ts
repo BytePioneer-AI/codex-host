@@ -73,7 +73,8 @@ import {
 import { RequestTrust } from "./request-trust.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
-import { registerRelayRpc } from "./remote-relay/rpc.ts";
+import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
+import { printWebPair } from "./web-pair.ts";
 import {
   DESKTOP_SCREENSHOT_DISPLAYS_PATH,
   DESKTOP_SCREENSHOT_PATH,
@@ -172,6 +173,8 @@ const { values } = parseArgs({
     "ch-codex-home": { type: "string" },
     "ch-plugins": { type: "string" },
     background: { type: "boolean", default: false },
+    pair: { type: "boolean", default: false },
+    json: { type: "boolean", default: false },
     "save-service-options": { type: "boolean", default: false },
     "ready-file": { type: "string" },
     port: { type: "string" },
@@ -197,6 +200,19 @@ const { values } = parseArgs({
 });
 
 if (values["session-source"] !== "codexhost") throw new Error("Unknown --session-source");
+
+if (values.pair) {
+  try {
+    await printWebPair(readFileSync(0, "utf8"), values.relay, values.json);
+  } catch (error) {
+    process.exitCode = 1;
+    const message = error instanceof Error ? error.message : "Web pairing failed";
+    await new Promise<void>((resolve) => {
+      process.stderr.write(`${message}\n`, () => resolve());
+    });
+  }
+  process.exit();
+}
 
 const dataRoot = resolve(
   values.data ??
@@ -1156,6 +1172,7 @@ const server = createWebServer((request, response) => {
 
 const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust);
 registerRelayRpc(rpc, accessTokens, relay);
+if (background) registerRelayPairRpc(rpc, accessTokens, relay);
 if (serviceOptions.relayEnabled) relay.start();
 
 const wss = createBrowserWebSocketServer();
@@ -1212,7 +1229,8 @@ server.listen(Number(values.port), values.host, async () => {
   // The local token works only on a local address, so a specific interface's link carries none.
   const local = wildcard || isLoopbackHost(host);
   const query = accessTokens !== undefined && local ? `?token=${accessTokens.localToken}` : "";
-  const localUrl = `http://${wildcard ? "127.0.0.1" : host}:${String(port)}/${query}`;
+  const urlHost = wildcard ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host;
+  const localUrl = `http://${urlHost}:${String(port)}/${query}`;
   if (background) {
     const readyFile = values["ready-file"];
     if (readyFile !== undefined) {

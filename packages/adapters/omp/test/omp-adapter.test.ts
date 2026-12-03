@@ -650,7 +650,9 @@ describe("OMP Adapter Model speed", () => {
       const opened = await adapter.open({ kind: "create", cwd: directory });
       if (!opened.ok) throw new Error(opened.error.message);
       const session = opened.value;
-      const events = session.outputs[Symbol.asyncIterator]();
+      const stream = outputs(session);
+      const turnEvent = (type: "turn.started" | "turn.completed") =>
+        stream.find((o) => o.kind === "event" && o.event.type === type);
       const standard = encodeOmpModelRef(codexModel);
       await expect(
         session.execute({ type: "model.select", model: encodeOmpModelRef(codexModel) }),
@@ -666,16 +668,32 @@ describe("OMP Adapter Model speed", () => {
       await expect(
         session.execute({ type: "model.select", model: encodeOmpModelRef(apiModel) }),
       ).resolves.toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+      await vi.waitFor(() => expect(turnEvent("turn.started")).toBeDefined());
       for (const model of [standard, fastModel, standard]) {
+        const start = stream.length;
         await expect(session.execute({ type: "model.select", model })).resolves.toMatchObject({
           ok: true,
         });
+        await vi.waitFor(() =>
+          expect(
+            stream
+              .slice(start)
+              .flatMap((o) =>
+                o.kind === "event" && o.event.type === "session.state.changed"
+                  ? [o.event.state.effectiveModel]
+                  : [],
+              ),
+          ).toContainEqual(model),
+        );
       }
+      expect(turnEvent("turn.completed")).toBeUndefined();
       transport.succeed("done");
-      const updates = (await nextTurnEvents(events)).flatMap((event) =>
-        event.type === "session.state.changed" ? [event.state.effectiveModel] : [],
+      await vi.waitFor(() =>
+        expect(turnEvent("turn.completed")).toMatchObject({
+          kind: "event",
+          event: { type: "turn.completed", outcome: { status: "succeeded" } },
+        }),
       );
-      expect(updates.slice(-3)).toEqual([standard, fastModel, standard]);
       expect(transport.state.fastModeEnabled).toBe(true);
       expect(transport.state.provider).toBe("openai-codex");
       expect(speed.mock.calls).toEqual([["priority"], [null], ["priority"], [null]]);

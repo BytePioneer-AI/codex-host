@@ -61,7 +61,7 @@ function reply(): string {
 
 it.skipIf(!native)(
   "confines CH priority to the ChatGPT route across a native /switch to the same GPT ID",
-  async () => {
+  async ({ onTestFinished }) => {
     const directory = await mkdtemp(path.join(tmpdir(), "ch-omp-native-fast-"));
     const requests: Array<{ path: string | undefined; tier: string | undefined; input: string }> =
       [];
@@ -70,11 +70,17 @@ it.skipIf(!native)(
         response.end('{"data":[]}');
         return;
       }
-      const body = (await json(request)) as {
-        service_tier?: string;
-        input?: Array<{ role?: string; content?: unknown }>;
-      };
-      const input = Array.isArray(body.input)
+      let body: { service_tier?: string; input?: Array<{ role?: string; content?: unknown }> };
+      try {
+        body = (await json(request)) as typeof body;
+      } catch (error) {
+        onTestFinished(() => {
+          throw error;
+        });
+        if (!response.destroyed) response.writeHead(400).end();
+        return;
+      }
+      const input = Array.isArray(body?.input)
         ? body.input.findLast((msg) => msg.role === "user")
         : undefined;
       if (input)
@@ -180,13 +186,14 @@ it.skipIf(!native)(
       await turn(codex);
       await turn(`/switch openai/${modelId}`);
       await turn(api);
-      expect(
-        requests.filter((r) => r.input.includes(codex)).map((r) => [r.path, r.tier]),
-      ).toContainEqual(["/v1/codex/responses", "priority"]);
-      const keyRequests = requests.filter((r) => r.input.includes(api));
-      expect(keyRequests.length).toBeGreaterThan(0);
-      for (const request of keyRequests)
-        expect([request.path, request.tier]).toEqual(["/v1/responses", undefined]);
+      for (const [marker, route, tier] of [
+        [codex, "/v1/codex/responses", "priority"],
+        [api, "/v1/responses", undefined],
+      ] as const) {
+        const matching = requests.filter((request) => request.input.includes(marker));
+        expect(matching.length).toBeGreaterThan(0);
+        for (const request of matching) expect([request.path, request.tier]).toEqual([route, tier]);
+      }
     } finally {
       await adapter.close();
       const closed = once(server, "close");

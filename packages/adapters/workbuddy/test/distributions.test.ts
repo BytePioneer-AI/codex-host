@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   codeBuddyPrimaryHistoryPath,
+  codeBuddyProjectSlug,
   type CodeBuddyClientFactory,
 } from "@codexhost/adapter-codebuddy";
 import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
@@ -245,6 +246,13 @@ describe("WorkBuddy release data roots", () => {
     const profile = workBuddyRuntimeProfile(distribution);
     return codeBuddyPrimaryHistoryPath("/work", ref(profile.harnessId), environment, profile);
   };
+  const expectedHistoryPath = (distribution: WorkBuddyDistribution, root: string) =>
+    path.join(
+      root,
+      "projects",
+      codeBuddyProjectSlug("/work", workBuddyRuntimeProfile(distribution)),
+      "native-session.jsonl",
+    );
   const bothDefaultSnapshots = {
     "/Users/test/.workbuddy-ai/cache/acc-product-config-v3.json": internationalSnapshot,
     "/Users/test/.workbuddy/cache/acc-product-config-v3.json": chinaSnapshot,
@@ -262,9 +270,7 @@ describe("WorkBuddy release data roots", () => {
         WORKBUDDY_CONFIG_DIR: root,
         ACC_PRODUCT_CONFIG_PATH: `${root}/cache/acc-product-config-v3.json`,
       });
-      expect(historyPath(distribution, environment)).toBe(
-        path.join(root, "projects", "work", "native-session.jsonl"),
-      );
+      expect(historyPath(distribution, environment)).toBe(expectedHistoryPath(distribution, root));
     },
   );
 
@@ -298,7 +304,7 @@ describe("WorkBuddy release data roots", () => {
       ACC_PRODUCT_CONFIG_PATH: "/Users/test/.workbuddy/cache/acc-product-config-v3.json",
     });
     expect(historyPath("cn", environment)).toBe(
-      path.join("/Users/test/.workbuddy", "projects", "work", "native-session.jsonl"),
+      expectedHistoryPath("cn", "/Users/test/.workbuddy"),
     );
     expect(launch("global", environment, bothDefaultSnapshots).WORKBUDDY_CONFIG_DIR).toBe(
       "/Users/test/.workbuddy-ai",
@@ -324,9 +330,7 @@ describe("WorkBuddy release data roots", () => {
         WORKBUDDY_CONFIG_DIR: root,
         ACC_PRODUCT_CONFIG_PATH: `${root}/cache/acc-product-config-v3.json`,
       });
-      expect(historyPath(distribution, environment)).toBe(
-        path.join(root, "projects", "work", "native-session.jsonl"),
-      );
+      expect(historyPath(distribution, environment)).toBe(expectedHistoryPath(distribution, root));
     }
   });
 

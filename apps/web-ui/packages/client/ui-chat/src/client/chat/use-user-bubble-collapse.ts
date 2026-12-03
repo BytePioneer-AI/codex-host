@@ -51,10 +51,9 @@ export interface UserBubbleCollapseState {
  * Preserves manual expansion across resizes and prevents abrupt viewport jumps
  * when collapsing a tall bubble whose top edge has scrolled above the viewport.
  *
- * The body stays capped until its first measurement. Transcript virtualization
- * remounts rows above the viewport while the reader scrolls and compensates for
- * them in the mounting commit, so a bubble must not lay out taller there than
- * it settles; the small growth when the first decision lands is compensated here.
+ * The body stays capped until its first measurement so a tall bubble never
+ * lays out expanded before collapsing. Scroll anchoring for the settled size
+ * is left to native `overflow-anchor` and `ChatViewport`.
  */
 export function useUserBubbleCollapse(
   enabled: boolean,
@@ -63,31 +62,9 @@ export function useUserBubbleCollapse(
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const restoreTopOnCollapseRef = useRef(false);
-  const unmeasuredHeightRef = useRef<number | null>(null);
   // null until the first measurement decides.
   const [collapsible, setCollapsible] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState(false);
-
-  useLayoutEffect(() => {
-    const bubbleEl = bubbleRef.current;
-    if (bubbleEl === null) return;
-    if (collapsible === null) {
-      unmeasuredHeightRef.current = bubbleEl.getBoundingClientRect().height;
-      return;
-    }
-    const unmeasuredHeight = unmeasuredHeightRef.current;
-    unmeasuredHeightRef.current = null;
-    if (unmeasuredHeight === null) return;
-    const rect = bubbleEl.getBoundingClientRect();
-    const growth = rect.height - unmeasuredHeight;
-    if (growth <= 0.5) return;
-    // The bubble grows at its bottom edge. When that edge was above the
-    // scrollport, everything in view moved down by the growth.
-    const scroller = findScrollContainer(bubbleEl);
-    if (scroller !== null && rect.top + unmeasuredHeight <= scroller.getBoundingClientRect().top) {
-      scroller.scrollTop += growth;
-    }
-  }, [collapsible]);
 
   useLayoutEffect(() => {
     if (!enabled) {

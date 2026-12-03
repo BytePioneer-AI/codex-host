@@ -4,14 +4,12 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
   type ReactNode,
 } from "react";
 import {
-  CodeBlockFoldMemoryProvider,
   IconAgentPresetOutlineRegular,
   IconApiOutlineRegular,
   IconBrowseOutlineRegular,
@@ -43,19 +41,10 @@ import { useDisclosure } from "./use-disclosure.ts";
 import { useProcessScroll } from "./use-process-scroll.ts";
 import css from "./ChatGroupSeat.module.css";
 
-type SeatProps = Omit<
-  ComponentProps<typeof ChatNodeSeat>,
-  "nodeKey" | "groupPart" | "mounted" | "placeholderHeight" | "registerRow"
->;
+type SeatProps = Omit<ComponentProps<typeof ChatNodeSeat>, "nodeKey" | "groupPart">;
 type ChatGroupSeatProps = SeatProps & {
   readonly groupKey: GroupKey;
   readonly useChatGroup: ChatViewSlotProps["useChatGroup"];
-  /** Whether this top-level group's header and member subtree should be mounted. */
-  readonly mounted?: boolean;
-  /** Reserved height (px) while unmounted; ignored when the group is hidden. */
-  readonly placeholderHeight?: number;
-  /** Registers this top-level group shell with the transcript virtualizer. */
-  readonly registerRow?: (flowKey: string, element: HTMLDivElement | null) => void;
 };
 const PROCESS_TITLE_MINIMUM_MS = 150;
 
@@ -276,9 +265,6 @@ const ChatGroupBody = memo(function ChatGroupBody({
 export const ChatGroupSeat = memo(function ChatGroupSeat({
   groupKey,
   useChatGroup,
-  mounted = true,
-  placeholderHeight,
-  registerRow,
   ...props
 }: ChatGroupSeatProps) {
   const members = useChatGroup(groupKey, (group) => group?.members);
@@ -322,24 +308,11 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
       props.actions.setTurnProcessOpen(spec.turn, spec.answerStep ?? 0, true);
   }, [props.actions, spec, alwaysOpen]);
   const rootRef = useSearchableHidden(outerHidden, revealOuter);
-  const foldMemoryRef = useRef<Map<string, boolean> | null>(null);
-  if (foldMemoryRef.current === null) foldMemoryRef.current = new Map();
-  useNearViewport(rootRef, Boolean(mounted) && members !== undefined && !outerHidden);
-  useLayoutEffect(() => {
-    if (registerRow === undefined || members === undefined) return;
-    const element = rootRef.current;
-    if (element === null) return;
-    registerRow(groupKey, element);
-    return () => {
-      registerRow(groupKey, null);
-    };
-  }, [registerRow, groupKey, rootRef, members !== undefined]);
+  useNearViewport(rootRef, members !== undefined && !outerHidden);
   useEffect(() => {
     if (outerHidden && rootRef.current?.hasAttribute("hidden")) setOpen(false);
   }, [outerHidden, rootRef, setOpen]);
   if (members === undefined) return null;
-  const virtualizedPlaceholder =
-    !mounted && !outerHidden && placeholderHeight !== undefined && placeholderHeight > 0;
   return (
     <div
       ref={rootRef}
@@ -351,23 +324,17 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
       data-chat-paging-anchor={(grouped && !open) || undefined}
       data-step-process
       data-group-expanded-mode={!grouped || undefined}
-      data-chat-virtualized={virtualizedPlaceholder ? "" : undefined}
-      style={virtualizedPlaceholder ? { minHeight: placeholderHeight } : undefined}
     >
-      {mounted ? (
-        <CodeBlockFoldMemoryProvider memory={foldMemoryRef.current} scope={groupKey}>
-          <ChatGroupBody
-            {...props}
-            groupKey={groupKey}
-            useChatGroup={useChatGroup}
-            members={members}
-            closed={closed}
-            grouped={grouped}
-            open={open}
-            setOpen={setOpen}
-          />
-        </CodeBlockFoldMemoryProvider>
-      ) : null}
+      <ChatGroupBody
+        {...props}
+        groupKey={groupKey}
+        useChatGroup={useChatGroup}
+        members={members}
+        closed={closed}
+        grouped={grouped}
+        open={open}
+        setOpen={setOpen}
+      />
     </div>
   );
 });

@@ -8,6 +8,7 @@ import {
   type DelegationControlApi,
   type DelegationStartInput,
   type DelegationWatchApi,
+  type GroupWatchContext,
   type HarnessInspectInput,
   type HarnessListInput,
   type ThreadAnswerInput,
@@ -114,6 +115,23 @@ function attachCallerAuth<T extends Record<string, unknown>>(
   return attachCallerAuthContext(value, callerAuth);
 }
 
+function watchGroupSource(
+  api: DelegationControlApi,
+  body: Record<string, unknown>,
+  callerAuth?: DelegationCallerAuthContext,
+): GroupWatchContext | undefined {
+  return api.groupWatchContext?.(
+    typeof body.callerThreadId === "string" ? body.callerThreadId : undefined,
+    callerAuth,
+  );
+}
+
+function watchGroupFields(context: GroupWatchContext | undefined, notifyThreadId: unknown) {
+  return context && context.callerThreadId === notifyThreadId
+    ? { sourceGroup: context.sourceGroup }
+    : {};
+}
+
 function normalizeOptionalHostId(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string" || !value.trim()) {
@@ -135,9 +153,10 @@ async function startWithWatch(
   api: DelegationControlApi,
   watches: DelegationWatchApi,
   body: Record<string, unknown>,
-  callerAuth?: DelegationCallerAuthContext,
+  callerAuth: DelegationCallerAuthContext | undefined,
+  groupContext: GroupWatchContext | undefined,
 ): Promise<unknown> {
-  const { watchTimeoutMs, ...start } = body;
+  const { watchTimeoutMs, sourceGroup: _sourceGroup, ...start } = body;
   const result = await api.start(
     attachCallerAuth(start, callerAuth) as unknown as DelegationStartInput,
   );
@@ -145,6 +164,7 @@ async function startWithWatch(
     threadId: result.threadId,
     notifyThreadId: result.parentThreadId ?? "",
     timeoutMs: watchTimeoutMs as number,
+    ...watchGroupFields(groupContext, result.parentThreadId),
   });
   return { ...result, watch };
 }
@@ -156,12 +176,14 @@ async function sendWithWatch(
   body: Record<string, unknown>,
   callerAuth?: DelegationCallerAuthContext,
 ): Promise<unknown> {
-  const { watchTimeoutMs, notifyThreadId, ...send } = body;
+  const { watchTimeoutMs, notifyThreadId, sourceGroup: _sourceGroup, ...send } = body;
+  const groupFields = watchGroupFields(watchGroupSource(api, body, callerAuth), notifyThreadId);
   const result = await api.send(attachCallerAuth(send, callerAuth) as unknown as ThreadSendInput);
   const watch = await watchStartedTurn(watches, {
     threadId: result.threadId,
     notifyThreadId: (notifyThreadId ?? "") as string,
     timeoutMs: watchTimeoutMs as number,
+    ...groupFields,
   });
   return { ...result, watch };
 }
@@ -171,6 +193,7 @@ async function sendWithWatch(
  * notified Thread already resolved for the caller, so no other entry can choose a target.
  */
 function sendToMailbox(
+  api: DelegationControlApi,
   watches: DelegationWatchApi | undefined,
   body: Record<string, unknown>,
   callerAuth?: DelegationCallerAuthContext,
@@ -188,7 +211,13 @@ function sendToMailbox(
     message,
     ...(callerThreadId !== undefined ? { callerThreadId } : {}),
     ...(watchTimeoutMs !== undefined
-      ? { watch: { notifyThreadId: notifyThreadId ?? "", timeoutMs: watchTimeoutMs } }
+      ? {
+          watch: {
+            notifyThreadId: notifyThreadId ?? "",
+            timeoutMs: watchTimeoutMs,
+            ...watchGroupFields(watchGroupSource(api, body, callerAuth), notifyThreadId),
+          },
+        }
       : {}),
   };
   return watchApi(watches).mail(attachCallerAuth(input, callerAuth) as unknown as ThreadMailInput);
@@ -247,12 +276,22 @@ export async function routeDelegationRequest(
           attachCallerAuth(body, callerAuth) as unknown as DelegationStartInput,
         );
       }
+      const groupContext =
+        body.watchTimeoutMs === undefined
+          ? undefined
+          : watchGroupSource(handlers.api, body, callerAuth);
       const dispatch = (input: Record<string, unknown>) =>
         input.watchTimeoutMs === undefined
           ? handlers.api.start(
               attachCallerAuth(input, callerAuth) as unknown as DelegationStartInput,
             )
-          : startWithWatch(handlers.api, watchApi(handlers.watchApi), input, callerAuth);
+          : startWithWatch(
+              handlers.api,
+              watchApi(handlers.watchApi),
+              input,
+              callerAuth,
+              groupContext,
+            );
       // The Host must resolve a Role before it can create the worktree.
       if (body.roleSlug !== undefined) return dispatch(body);
       const { worktree, base, ...start } = body;
@@ -279,7 +318,7 @@ export async function routeDelegationRequest(
       if (normalized.mailbox !== undefined && typeof normalized.mailbox !== "boolean")
         throw new DelegationControlError("INVALID_ARGUMENT", "mailbox must be a boolean");
       if (normalized.mailbox === true)
-        return sendToMailbox(handlers.watchApi, normalized, callerAuth);
+        return sendToMailbox(handlers.api, handlers.watchApi, normalized, callerAuth);
       return normalized.watchTimeoutMs === undefined
         ? handlers.api.send(attachCallerAuth(normalized, callerAuth) as unknown as ThreadSendInput)
         : sendWithWatch(handlers.api, watchApi(handlers.watchApi), normalized, callerAuth);
@@ -339,7 +378,15 @@ export async function routeDelegationRequest(
           "Cross-host thread watch is not supported yet",
         );
       }
-      return watchApi(handlers.watchApi).watch(normalized as unknown as ThreadWatchInput);
+      const { threadId, notifyThreadId, timeoutMs, hostId } =
+        normalized as unknown as ThreadWatchInput;
+      return watchApi(handlers.watchApi).watch({
+        threadId,
+        notifyThreadId,
+        timeoutMs,
+        ...(hostId !== undefined ? { hostId } : {}),
+        ...watchGroupFields(watchGroupSource(handlers.api, normalized, callerAuth), notifyThreadId),
+      });
     }
     case "/v1/thread/watches":
       return watchApi(handlers.watchApi).watches();

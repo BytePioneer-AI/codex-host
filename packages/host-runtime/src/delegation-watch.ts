@@ -14,6 +14,7 @@ import {
   type ThreadWatchInput,
   type ThreadWatchListResult,
   type ThreadWatchOutcome,
+  type ThreadWatchSubscription,
   type ThreadWatchResult,
 } from "./delegation-types.js";
 import type { DelegationWatchStore, PersistedWatch } from "./delegation-watch-store.js";
@@ -77,6 +78,7 @@ function persisted(watch: Watch): PersistedWatch {
     title,
     harnessId,
     refs,
+    sourceGroup,
     message,
     from,
     watchAfterDelivery,
@@ -99,6 +101,7 @@ function persisted(watch: Watch): PersistedWatch {
     ...(title ? { title } : {}),
     ...(harnessId ? { harnessId } : {}),
     ...(refs?.length ? { refs } : {}),
+    ...(sourceGroup ? { sourceGroup } : {}),
     ...(message !== undefined ? { message } : {}),
     ...(from ? { from } : {}),
     ...(watchAfterDelivery ? { watchAfterDelivery } : {}),
@@ -165,6 +168,31 @@ function noticeNote(watch: Watch): string | undefined {
   }
 }
 
+function matchesWatch(
+  watch: Watch,
+  threadId: string,
+  subscription: ThreadWatchSubscription,
+): boolean {
+  return (
+    watch.state === "watching" &&
+    watch.threadId === threadId &&
+    watch.notifyThreadId === subscription.notifyThreadId &&
+    watch.sourceGroup?.roomId === subscription.sourceGroup?.roomId
+  );
+}
+
+function groupReplyNote(watch: Watch): string | undefined {
+  const source = watch.sourceGroup;
+  if (!source) return undefined;
+  return (
+    `Run 'codexhost thread read <threadId>' with this entry's Thread ID and verify the result belongs to this delegation. ` +
+    `Post one public summary for this entry with 'codexhost group post ${source.roomId} --message "<summary>"'. ` +
+    `Do not forward private Thread text, tool output, or other entries; do not @mention members. ` +
+    `If posting is rejected, report the failure in this Thread; do not use another room or identity. ` +
+    `Group origin: ${JSON.stringify(source.roomTitle)}, source message #${source.sourceSeq}.`
+  );
+}
+
 /** How a mailbox sender is named in the delivered Turn. */
 function senderLabel({ from, senderTitle }: Watch): string {
   if (!from) return "an unidentified sender";
@@ -193,7 +221,8 @@ function deliveryText(pending: readonly Watch[]): string {
 function notification(watches: readonly Watch[]): string {
   return formatThreadWatchNotice(
     watches.map((watch) => {
-      const note = noticeNote(watch);
+      const note =
+        [noticeNote(watch), groupReplyNote(watch)].filter(Boolean).join(" ") || undefined;
       return {
         threadId: watch.threadId,
         label: threadWatchLabel(watch.title, watch.threadId),
@@ -266,12 +295,7 @@ export class DelegationWatchService {
     // instead of registering a notification the caller would get anyway.
     if (target.pendingQuestions?.length) {
       for (const watch of [...this.#watches]) {
-        if (
-          watch.state === "watching" &&
-          watch.threadId === input.threadId &&
-          watch.notifyThreadId === input.notifyThreadId
-        )
-          this.#remove(watch);
+        if (matchesWatch(watch, input.threadId, input)) this.#remove(watch);
       }
       await this.#writes;
       return {
@@ -280,7 +304,7 @@ export class DelegationWatchService {
         pendingQuestions: target.pendingQuestions,
       };
     }
-    const existing = this.#watching(input.threadId, input.notifyThreadId);
+    const existing = this.#watching(input.threadId, input);
     if (existing) return { ...result, state: "watching", timeoutMs: existing.timeoutMs };
     await this.#add(
       {
@@ -292,6 +316,7 @@ export class DelegationWatchService {
         timeoutMs: input.timeoutMs,
         deadline: Date.now() + input.timeoutMs,
         ...(target.title ? { title: target.title } : {}),
+        ...(input.sourceGroup ? { sourceGroup: input.sourceGroup } : {}),
       },
       "Could not persist Thread watch",
     );
@@ -308,7 +333,7 @@ export class DelegationWatchService {
     threadId: string;
     message: string;
     from?: string;
-    watch?: { notifyThreadId: string; timeoutMs: number };
+    watch?: ThreadWatchSubscription;
   }): Promise<ThreadSendResult | ThreadSendMailboxResult> {
     await this.#ready;
     if (this.#closed) throw new DelegationControlError("INTERNAL_ERROR", "Host Runtime is closing");
@@ -369,7 +394,13 @@ export class DelegationWatchService {
       "Could not keep the message",
     );
     this.nudge(threadId);
-    const deferred = watch ? { state: "afterDelivery" as const, ...watch } : refused;
+    const deferred = watch
+      ? {
+          state: "afterDelivery" as const,
+          notifyThreadId: watch.notifyThreadId,
+          timeoutMs: watch.timeoutMs,
+        }
+      : refused;
     return {
       threadId,
       harnessId: recipient.harnessId,
@@ -783,9 +814,10 @@ export class DelegationWatchService {
    */
   async #watchDelivered(
     threadId: string,
-    { notifyThreadId, timeoutMs }: { notifyThreadId: string; timeoutMs: number },
+    subscription: ThreadWatchSubscription,
     required = true,
   ): Promise<ThreadWatchResult> {
+    const { notifyThreadId, timeoutMs, sourceGroup } = subscription;
     const result: ThreadWatchResult = {
       threadId,
       notifyThreadId,
@@ -793,7 +825,7 @@ export class DelegationWatchService {
       status: "running",
       timeoutMs,
     };
-    const existing = this.#watching(threadId, notifyThreadId);
+    const existing = this.#watching(threadId, subscription);
     if (existing) return { ...result, timeoutMs: existing.timeoutMs };
     const now = Date.now();
     const watch: Watch = {
@@ -804,6 +836,7 @@ export class DelegationWatchService {
       registeredAt: new Date(now).toISOString(),
       timeoutMs,
       deadline: now + timeoutMs,
+      ...(sourceGroup ? { sourceGroup } : {}),
     };
     if (required) {
       await this.#add(watch, "Could not persist Thread watch");
@@ -820,13 +853,8 @@ export class DelegationWatchService {
     return result;
   }
 
-  #watching(threadId: string, notifyThreadId: string): Watch | undefined {
-    return this.#watches.find(
-      (watch) =>
-        watch.state === "watching" &&
-        watch.threadId === threadId &&
-        watch.notifyThreadId === notifyThreadId,
-    );
+  #watching(threadId: string, subscription: ThreadWatchSubscription): Watch | undefined {
+    return this.#watches.find((watch) => matchesWatch(watch, threadId, subscription));
   }
 
   /** A sending Thread's title for the delivered text; read once, when the message is kept. */

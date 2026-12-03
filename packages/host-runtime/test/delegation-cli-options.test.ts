@@ -18,12 +18,15 @@ function outputText(stream: PassThrough): string {
   return stream.read()?.toString() ?? "";
 }
 
-async function sentBody(arguments_: string[]): Promise<Record<string, unknown>> {
+async function sentBody(
+  arguments_: string[],
+  environmentOverride: NodeJS.ProcessEnv = environment,
+): Promise<Record<string, unknown>> {
   const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}", { status: 200 }));
   const diagnosticOutput = new PassThrough();
   const exitCode = await runDelegationCli({
     arguments: arguments_,
-    environment,
+    environment: environmentOverride,
     output: new PassThrough(),
     diagnosticOutput,
     fetchImpl,
@@ -160,6 +163,16 @@ describe("delegation CLI option values", () => {
       }
     },
   );
+
+  it("forwards the caller identity for watched sends and explicit watches", async () => {
+    const withCaller = { ...environment, CODEXHOST_THREAD_ID: "lead" };
+    await expect(
+      sentBody(["thread", "send", "child", "--message", "work", "--watch", "true"], withCaller),
+    ).resolves.toMatchObject({ callerThreadId: "lead", notifyThreadId: "lead" });
+    await expect(
+      sentBody(["thread", "watch", "child", "--notify", "other"], withCaller),
+    ).resolves.toMatchObject({ callerThreadId: "lead", notifyThreadId: "other" });
+  });
 
   it("rejects non-decimal timeouts", async () => {
     await expect(rejection(["thread", "wait", "abc", "--timeout-ms", "1e3"])).resolves.toEqual({

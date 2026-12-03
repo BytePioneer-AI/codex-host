@@ -81,13 +81,28 @@ describe("FileDelegationWatchStore", () => {
   });
 
   it.each([
-    { title: "审查最近PR · 委派" },
+    {
+      title: "审查最近PR · 委派",
+      sourceGroup: {
+        roomId: "42fcd762-8f2e-4357-8c43-3568fc14fc84",
+        roomTitle: "Group A",
+        sourceSeq: 3,
+      },
+    },
     {},
     {
       state: "pendingDelivery" as const,
       message: "合入了\n第二行",
       from: "line",
-      watchAfterDelivery: { notifyThreadId: "line", timeoutMs: 60_000 },
+      watchAfterDelivery: {
+        notifyThreadId: "line",
+        timeoutMs: 60_000,
+        sourceGroup: {
+          roomId: "42fcd762-8f2e-4357-8c43-3568fc14fc84",
+          roomTitle: "Group A",
+          sourceSeq: 3,
+        },
+      },
     },
   ])(
     "adopts records of an exited Runtime, including titles and mailbox messages (%o)",

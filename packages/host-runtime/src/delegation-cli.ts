@@ -712,8 +712,7 @@ export async function runDelegationCli(input: {
           path: "/v1/thread/send",
           body: {
             ...target,
-            // A mailbox message names its sender when it is delivered later.
-            ...((remote || mailbox === "true") && caller
+            ...((remote || mailbox === "true" || watch === "true") && caller
               ? { callerThreadId: normalizeThreadId(caller) }
               : {}),
             message,
@@ -910,7 +909,8 @@ export async function runDelegationCli(input: {
           "UNSUPPORTED",
           "Cross-host thread watch is not supported yet",
         );
-      const notifyThread = value(parsed, "--notify") ?? callerThreadId(environment);
+      const caller = callerThreadId(environment);
+      const notifyThread = value(parsed, "--notify") ?? caller;
       // An external client is notified itself; the Runtime fills that in.
       const external = await usesExternalClient(environment);
       if (!notifyThread && !external)
@@ -926,6 +926,7 @@ export async function runDelegationCli(input: {
           body: {
             threadId: target.threadId,
             ...(notifyThread ? { notifyThreadId: normalizeNotifyTarget(notifyThread) } : {}),
+            ...(caller ? { callerThreadId: normalizeThreadId(caller) } : {}),
             timeoutMs: value(parsed, "--timeout-ms")
               ? positiveInteger(value(parsed, "--timeout-ms"), "--timeout-ms")
               : DEFAULT_WATCH_TIMEOUT_MS,

@@ -14,7 +14,7 @@ import {
   type GroupsUpdateMemberParams,
   type GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
-import { DelegationControlError } from "./delegation-types.js";
+import { DelegationControlError, type ThreadWatchGroupSource } from "./delegation-types.js";
 import { packGroupContextWithImages } from "./group-context-packer.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import {
@@ -47,6 +47,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
 }
 interface Wake {
   roomId: string;
+  sourceSeq: number;
   memberId: string;
   originMemberId: string;
   epoch: number;
@@ -55,6 +56,7 @@ interface Wake {
 type FinalText = () => string | undefined | Promise<string | undefined>;
 interface Flight {
   wake: Wake;
+  roomTitle: string;
   turnId?: string;
   early: Map<string, FinalText>;
   completing?: boolean;
@@ -282,6 +284,17 @@ export class GroupRoomHost {
     );
   }
 
+  watchSource(threadId: string): ThreadWatchGroupSource | undefined {
+    const flight = this.#flights.get(threadId);
+    if (!flight?.turnId || flight.completing || this.options.activeTurn(threadId) !== flight.turnId)
+      return undefined;
+    return {
+      roomId: flight.wake.roomId,
+      roomTitle: flight.roomTitle,
+      sourceSeq: flight.wake.sourceSeq,
+    };
+  }
+
   postFromCli(input: GroupsPostMessageParams, handles: readonly string[], threadId?: string) {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
@@ -436,6 +449,7 @@ export class GroupRoomHost {
     for (const member of targets)
       this.#enqueue(member.threadId, {
         roomId: room.roomId,
+        sourceSeq: message.seq,
         memberId: member.memberId,
         originMemberId: sender ? originMemberId : member.memberId,
         epoch,
@@ -527,6 +541,7 @@ export class GroupRoomHost {
       if (wakes.get(key) !== wake || this.#closed) continue;
       const flight: Flight = {
         wake: { ...wake },
+        roomTitle: prepared.room.title,
         early: new Map(),
       };
       this.#flights.set(threadId, flight);

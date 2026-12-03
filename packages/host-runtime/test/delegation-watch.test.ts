@@ -756,6 +756,44 @@ describe("DelegationWatchService", () => {
     ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
   });
 
+  it("keeps Group reply instructions on their own entries in a mixed notification", async () => {
+    const fake = runtime({
+      child: { status: "running" },
+      parent: { status: "completed" },
+    });
+    const service = new DelegationWatchService(fake, { pollIntervalMs: POLL_MS });
+    const sourceA = { roomId: "room-a", roomTitle: "Group A\nTitle", sourceSeq: 3 };
+    const sourceB = { roomId: "room-b", roomTitle: "Group B", sourceSeq: 7 };
+    await service.watch({
+      threadId: "child",
+      notifyThreadId: "parent",
+      timeoutMs: 60_000,
+      sourceGroup: sourceA,
+    });
+    await service.watch({
+      threadId: "child",
+      notifyThreadId: "parent",
+      timeoutMs: 60_000,
+      sourceGroup: sourceB,
+    });
+    await service.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
+    fake.update("child", { status: "completed" });
+
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    const message = fake.sent[0]?.message ?? "";
+    const entries = parseThreadWatchNotice(message);
+    expect(entries).toHaveLength(3);
+    const [entryA, entryB, privateEntry] = entries ?? [];
+    expect(entryA?.note).toContain('Group origin: "Group A\\nTitle", source message #3');
+    expect(entryA?.note).toContain("codexhost thread read");
+    expect(entryA?.note).toContain("codexhost group post room-a");
+    expect(entryA?.note).not.toContain("room-b");
+    expect(entryB?.note).toContain('Group origin: "Group B", source message #7');
+    expect(entryB?.note).toContain("codexhost group post room-b");
+    expect(entryB?.note).not.toContain("room-a");
+    expect(privateEntry?.note).toBeUndefined();
+  });
+
   it("nudges observation and delivery immediately when a watched or notified Thread becomes idle", async () => {
     const fake = runtime({ child: { status: "running" }, parent: { status: "running" } });
     const service = new DelegationWatchService(fake, { pollIntervalMs: 30_000 });

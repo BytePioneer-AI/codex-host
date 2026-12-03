@@ -1642,6 +1642,7 @@ export class AppServerHost {
                     this.#hasLiveActiveOfficialTurn(id),
                   ),
               },
+              groupWatchSource: (threadId) => this.#groups.watchSource(threadId),
             }
           : {}),
         wait: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.wait(input)),

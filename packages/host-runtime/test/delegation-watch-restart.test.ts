@@ -464,24 +464,45 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
 
   it("keeps a mailbox message across a restart and delivers it with its sender", async () => {
     const store = memoryStore();
-    const before = runtime({ coord: { status: "running" } });
+    const before = runtime({ coord: { status: "running" }, line: { status: "completed" } });
     before.send.mockRejectedValue(
       new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn"),
     );
     const first = service(before, store);
-    await first.mail({ threadId: "coord", message: "合入了", from: "line" });
+    const sourceGroup = { roomId: "room-a", roomTitle: "Group A", sourceSeq: 3 };
+    const watch = { notifyThreadId: "line", timeoutMs: 60_000, sourceGroup };
+    await first.mail({ threadId: "coord", message: "合入了", from: "line", watch });
     expect([...store.records.values()]).toMatchObject([
-      { threadId: "coord", state: "pendingDelivery", message: "合入了", from: "line" },
+      {
+        threadId: "coord",
+        state: "pendingDelivery",
+        message: "合入了",
+        from: "line",
+        watchAfterDelivery: watch,
+      },
     ]);
     first.close();
 
     const after = runtime({ coord: { status: "completed" }, line: { status: "completed" } });
-    service(after, store);
+    const second = service(after, store);
     await vi.advanceTimersByTimeAsync(POLL_MS);
     expect(after.sent).toHaveLength(1);
     expect(after.sent[0]?.message).toContain("--- From [line](thread://line), sent ");
     expect(after.sent[0]?.message).toContain("合入了");
+    expect([...store.records.values()]).toMatchObject([
+      { threadId: "coord", state: "watching", sourceGroup },
+    ]);
+    second.close();
+
+    const final = runtime({ coord: { status: "completed" }, line: { status: "completed" } });
+    const third = service(final, store);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(final.sent).toHaveLength(1);
+    expect(parseThreadWatchNotice(final.sent[0]?.message ?? "")?.[0]?.note).toContain(
+      "codexhost group post room-a",
+    );
     expect(store.records.size).toBe(0);
+    third.close();
   });
 
   it("holds a restored notification until the notified Thread is reachable", async () => {

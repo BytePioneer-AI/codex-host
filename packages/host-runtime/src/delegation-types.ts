@@ -259,7 +259,7 @@ export interface ThreadMailInput {
   threadId: string;
   message: string;
   /** Watch the Turn that delivers this message, notifying this Thread or client. */
-  watch?: { notifyThreadId: string; timeoutMs: number };
+  watch?: ThreadWatchSubscription;
 }
 
 /** A mailbox send to a busy Thread: the message waits and is delivered when the Thread is free. */
@@ -379,13 +379,29 @@ export interface DelegationThreadListResult {
   nextCursor: string | null;
 }
 
-export interface ThreadWatchInput {
-  hostId?: string;
-  /** Thread observed until it stops. */
-  threadId: string;
+export interface ThreadWatchGroupSource {
+  roomId: string;
+  roomTitle: string;
+  sourceSeq: number;
+}
+
+export interface ThreadWatchSubscription {
+  /** Host-captured Group origin; JSON callers cannot supply it directly. */
+  sourceGroup?: ThreadWatchGroupSource;
   /** Thread that receives the single notification. */
   notifyThreadId: string;
   timeoutMs: number;
+}
+
+export interface ThreadWatchInput extends ThreadWatchSubscription {
+  hostId?: string;
+  /** Thread observed until it stops. */
+  threadId: string;
+}
+
+export interface GroupWatchContext {
+  callerThreadId: string;
+  sourceGroup: ThreadWatchGroupSource;
 }
 
 export type ThreadWatchOutcome =
@@ -458,6 +474,10 @@ export interface DelegationWatchApi {
 
 export interface DelegationControlApi {
   groups?: GroupCliApi | undefined;
+  groupWatchContext?(
+    callerThreadId: string | undefined,
+    auth: DelegationCallerAuthContext | undefined,
+  ): GroupWatchContext | undefined;
   listHosts?(): Promise<PeerDelegationHostsResult>;
   listHarnesses(input?: HarnessListInput): Promise<HarnessListResult>;
   inspect(input: HarnessInspectInput): Promise<HarnessInspectResult>;
@@ -473,6 +493,7 @@ export interface DelegationControlApi {
 }
 
 export interface DelegationControlRegistration extends DelegationControlApi {
+  groupWatchSource?(threadId: string): ThreadWatchGroupSource | undefined;
   roleHarness?(slug: string): Promise<RoutedHarnessId | undefined>;
   executionHostId?(threadId: string): string | undefined;
   nativeExecutionHostId?(threadId: string): string | undefined;

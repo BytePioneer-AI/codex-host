@@ -978,6 +978,40 @@ describe("Antigravity ACP Session", () => {
     expect(nativeTurnRefSchema.safeParse(terminal?.nativeTurnRef).success).toBe(true);
     expect(stream.filter((event) => event.type === "turn.started")).toHaveLength(1);
   });
+  it("phases every completed agent text reply in one Turn as a final answer", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "agy-multi-reply-"));
+    directories.push(home);
+    const { adapter, transports } = fixture({ environment: { HOME: home, USERPROFILE: home } });
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    const transport = await start(session, transports);
+    const db = await createNativeHistoryDatabase(home, required(transport.sessionId));
+    try {
+      userStep(db, 0, "hello", "prompt");
+      answerStep(db, 1, "hello", "prompt");
+    } finally {
+      db.close();
+    }
+    const handler = required(transport.handler);
+    handler.onEvent({ type: "agent.text", text: "first" });
+    handler.onEvent({ type: "agent.thought", text: "note" });
+    handler.onEvent({ type: "agent.text", text: "second" });
+    transport.result.resolve({
+      stopReason: "end_turn",
+      usage: { inputTokens: 10, outputTokens: 2 },
+    });
+    await completed(outputs);
+    const replies = events(outputs)
+      .filter((event) => event.type === "item.completed")
+      .map((event) => event.snapshot.item)
+      .filter((item) => item.type === "agentMessage");
+    // A long Turn with background work or steered prompts yields several
+    // complete replies; each must keep its own final answer phase so Desktop
+    // does not fold the earlier ones behind the Turn's last message.
+    expect(replies).toMatchObject([
+      { type: "agentMessage", text: "first", phase: "final_answer" },
+      { type: "agentMessage", text: "second", phase: "final_answer" },
+    ]);
+  });
   it("rejects busy/empty turns and foreign cancellation without extra lifecycle events", async () => {
     const { adapter, transports } = fixture();
     const { session, outputs } = await sessionOf(

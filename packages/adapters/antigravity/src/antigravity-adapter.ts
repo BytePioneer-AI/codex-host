@@ -1753,10 +1753,21 @@ export class AntigravitySession implements HarnessSession {
   }
   #completeText(turn: ActiveTurn, outcome: HostItemOutcome): void {
     if (!turn.textItem) return;
+    // Antigravity streams each user-facing reply as its own agent text Item; a
+    // long Turn with background tasks or steered prompts produces several of
+    // them. Phase every succeeded reply as its final answer so Codex Desktop
+    // keeps it visible instead of folding it behind the Turn's last message
+    // (phase inference in protocol-core only promotes the last Item).
+    const snapshot =
+      turn.textItem.type === "agentMessage" &&
+      outcome.status === "succeeded" &&
+      turn.textItem.text.trim().length > 0
+        ? { item: { ...turn.textItem, phase: "final_answer" as const }, outcome }
+        : { item: { ...turn.textItem }, outcome };
     this.#emit({
       type: "item.completed",
       turnId: turn.turnId,
-      snapshot: { item: { ...turn.textItem }, outcome },
+      snapshot,
     });
     turn.textItem = undefined;
   }

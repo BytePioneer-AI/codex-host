@@ -6,6 +6,7 @@ import {
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -15,7 +16,10 @@ import {
   groupsGetResultSchema,
   groupsPostMessageResultSchema,
   groupsReadMessagesResultSchema,
+  groupsRebindMemberResultSchema,
   groupsUpdateMemberResultSchema,
+  harnessIdSchema,
+  hostThreadIdSchema,
   rolesSaveResultSchema,
   type ClientChannelEvent,
   type JsonObject,
@@ -27,6 +31,7 @@ import {
   readJsonLine,
   requestId,
   requiredMessageId,
+  startExternalThread,
   startPiThread,
   startPiTurn,
   stopFixture,
@@ -467,4 +472,265 @@ it("rejects duplicate display names on rename and isolates private pendingInject
   expect((await fixture.mappingStore.getThread(a!.threadId))?.pendingInjectedText).toEqual([
     "TOP SECRET 1:1 NOTE",
   ]);
+});
+
+it("rebinds a member seat while preserving identity, clearing old queued wakes, optionally redelivering, and validating targets", async () => {
+  const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
+    await setup();
+  await nativeInitialize();
+  const role = rolesSaveResultSchema.parse(
+    await call(ROLES_SAVE_METHOD, {
+      slug: "reviewer",
+      name: "Reviewer",
+      description: "Checks diffs",
+      instructions: "Review carefully",
+      harnessId: "pi",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+    }),
+  ).role;
+  const {
+    roomId,
+    members: [reviewer, peer],
+    rosterVersion: initialRosterVersion,
+  } = await create([
+    { kind: "role", roleSlug: role.slug },
+    { kind: "harness", harnessId: "pi", handle: "peer" },
+  ]);
+  const events: ClientChannelEvent[] = [];
+  fixture.host.clientEvents.subscribe((event) => events.push(event));
+
+  await post(roomId, "Context message 1");
+  await post(roomId, "Context message 2");
+  const busyPrivate = await startPiTurn(fixture, reviewer!.threadId);
+  await post(roomId, `${formatGroupMemberMentionLink("Reviewer", reviewer!.memberId)} queued task`);
+
+  // Rebind without redeliverFrom to an existing official Codex Thread:
+  // changes threadId & harnessId, clears the old Thread's pending wake, and does not wake the new Thread.
+  const rebindingToCodex = call(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId,
+    memberId: reviewer!.memberId,
+    threadId: "replacement-codex-thread",
+  });
+  expect(
+    await nativeReply("thread/read", {
+      thread: { id: "replacement-codex-thread", preview: "fresh codex thread", cwd: "/synthetic" },
+    }),
+  ).toEqual({ threadId: "replacement-codex-thread", includeTurns: false });
+  const reboundCodex = groupsRebindMemberResultSchema.parse(await rebindingToCodex);
+  expect(reboundCodex).toMatchObject({
+    previousThreadId: reviewer!.threadId,
+    awakened: false,
+    room: { rosterVersion: initialRosterVersion + 1 },
+    member: {
+      memberId: reviewer!.memberId,
+      handle: reviewer!.handle,
+      displayName: reviewer!.displayName,
+      roleSlug: role.slug,
+      roleSnapshot: { slug: role.slug, name: role.name },
+      joinedAtSeq: reviewer!.joinedAtSeq,
+      threadId: "replacement-codex-thread",
+      harnessId: "codex",
+      lastRosterVersion: 0,
+      lastDeliveredSeq: 3,
+      note: "Checks diffs",
+    },
+  });
+  expect(events).toContainEqual(expect.objectContaining({ type: "groups-changed", roomId }));
+
+  // Finish the old Thread's private Turn: its queued room wake MUST have been cleared.
+  await answer(busyPrivate, 0, "private finish");
+  await vi.waitFor(() => expect(fixture.host.runningThreadIds()).not.toContain(reviewer!.threadId));
+  const oldSnapshot = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!oldSnapshot.ok) throw new Error(oldSnapshot.error.message);
+  expect(oldSnapshot.value.turns).toHaveLength(1);
+  expect(await fixture.mappingStore.getThread(reviewer!.threadId)).toMatchObject({
+    archived: false,
+  });
+
+  // Rebind again with redeliverFrom=2 and updated note to a fresh Pi Thread:
+  // wakes the new Thread with <roster> and public messages starting at seq 2.
+  const replacementPiThread = await startExternalThread(fixture, "codexhost/pi-native", 11);
+  const replacementSessionIndex = fixture.adapter.sessions.length - 1;
+  const reboundPi = groupsRebindMemberResultSchema.parse(
+    await call(GROUPS_REBIND_MEMBER_METHOD, {
+      roomId,
+      memberId: reviewer!.memberId,
+      threadId: replacementPiThread,
+      redeliverFrom: 2,
+      note: "Backup reviewer",
+    }),
+  );
+  expect(reboundPi).toMatchObject({
+    previousThreadId: "replacement-codex-thread",
+    awakened: true,
+    room: { rosterVersion: initialRosterVersion + 2 },
+    member: {
+      memberId: reviewer!.memberId,
+      handle: reviewer!.handle,
+      displayName: reviewer!.displayName,
+      roleSlug: role.slug,
+      roleSnapshot: { slug: role.slug, name: role.name },
+      joinedAtSeq: reviewer!.joinedAtSeq,
+      threadId: replacementPiThread,
+      harnessId: "pi",
+      lastRosterVersion: 0,
+      lastDeliveredSeq: 1,
+      note: "Backup reviewer",
+    },
+  });
+  const redeliverTurn = await started(replacementPiThread);
+  await answer(redeliverTurn, replacementSessionIndex, "Picked up from seq 2");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)).toMatchObject({
+      senderType: "agent",
+      senderMemberId: reviewer!.memberId,
+      senderHandle: reviewer!.handle,
+      senderName: reviewer!.displayName,
+      senderThreadId: replacementPiThread,
+      content: "Picked up from seq 2",
+    }),
+  );
+  const newSnapshot = await fixture.adapter.sessions[replacementSessionIndex]!.readSnapshot();
+  if (!newSnapshot.ok) throw new Error(newSnapshot.error.message);
+  const deliveredText = newSnapshot.value.turns[0]?.input[0]?.text ?? "";
+  expect(deliveredText).toContain(`<roster version="${initialRosterVersion + 2}">`);
+  expect(deliveredText).not.toContain("Context message 1");
+  expect(deliveredText).toContain("Context message 2");
+  expect(deliveredText).toContain("queued task");
+
+  // Reject ineligible targets: already-bound Thread, subagent, ephemeral, archived, and out-of-range seq.
+  const alreadyBound = await fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId,
+    memberId: reviewer!.memberId,
+    threadId: peer!.threadId,
+  });
+  expect("error" in alreadyBound).toBe(true);
+
+  const subagentThread = hostThreadIdSchema.parse("subagent-thread-1");
+  await fixture.mappingStore.createProvisional({
+    hostThreadId: subagentThread,
+    createRequestId: "subagent-req-1",
+    harnessId: harnessIdSchema.parse("pi"),
+    cwd: "/synthetic",
+    transportModelId: "codexhost/pi-native",
+    ephemeral: false,
+    historyMode: "paginated",
+    subagent: { parentHostThreadId: peer!.threadId, nativeSubagentId: "native-sub-1" },
+  });
+  const subagentResult = await fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId,
+    memberId: reviewer!.memberId,
+    threadId: subagentThread,
+  });
+  expect("error" in subagentResult).toBe(true);
+
+  const ephemeralThread = await startExternalThread(fixture, "codexhost/pi-native", 13, {
+    ephemeral: true,
+  });
+  const ephemeralResult = await fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId,
+    memberId: reviewer!.memberId,
+    threadId: ephemeralThread,
+  });
+  expect("error" in ephemeralResult).toBe(true);
+
+  const archivedThread = await startExternalThread(fixture, "codexhost/pi-native", 14);
+  await fixture.mappingStore.setArchived(hostThreadIdSchema.parse(archivedThread), true);
+  const archivedResult = await fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId,
+    memberId: reviewer!.memberId,
+    threadId: archivedThread,
+  });
+  expect("error" in archivedResult).toBe(true);
+
+  const missingRebind = fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId,
+    memberId: reviewer!.memberId,
+    threadId: "missing-thread-id",
+  });
+  expect(
+    await nativeReply("thread/read", {
+      thread: null,
+    }),
+  ).toEqual({ threadId: "missing-thread-id", includeTurns: false });
+  expect("error" in (await missingRebind)).toBe(true);
+
+  const outOfRange = await fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId,
+    memberId: reviewer!.memberId,
+    threadId: reviewer!.threadId,
+    redeliverFrom: 99,
+  });
+  expect("error" in outOfRange).toBe(true);
+
+  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: peer!.memberId });
+  const removedMemberResult = await fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId,
+    memberId: peer!.memberId,
+    threadId: reviewer!.threadId,
+  });
+  expect("error" in removedMemberResult).toBe(true);
+});
+
+it("appends system notices without waking members, changing humanEpoch/relayPaused, or cancelling queued relays", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [a, b],
+  } = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "a" },
+      { kind: "harness", harnessId: "pi", handle: "b" },
+    ],
+    { unmentionedPolicy: "all" },
+  );
+
+  // Queue an automatic relay from @a to busy @b.
+  const busy = await startPiTurn(fixture, b!.threadId);
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} pass to b`);
+  const aTurn = await started(a!.threadId);
+  await answer(aTurn, 0, `${formatGroupMemberMentionLink("b", b!.memberId)} queued handoff`);
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toContain("queued handoff"),
+  );
+
+  // Post a system notice even with unmentionedPolicy="all" and explicit @mentions in text.
+  const notice = await post(
+    roomId,
+    `Notice mentioning ${formatGroupMemberMentionLink("a", a!.memberId)} @b @all`,
+    { notice: true },
+  );
+  expect(notice).toMatchObject({
+    awakenedMemberIds: [],
+    room: { humanEpoch: 1, relayPaused: false },
+    message: {
+      senderType: "system",
+      mentionedMemberIds: [],
+      hopCount: 0,
+      content: `Notice mentioning ${formatGroupMemberMentionLink("a", a!.memberId)} @b @all`,
+    },
+  });
+
+  // Complete @b's private turn: the queued automatic relay MUST still run, while @a stays idle.
+  await answer(busy, 1, "private done");
+  const relayTurn = await started(b!.threadId, busy);
+  await answer(relayTurn, 1, "relay completed");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)).toMatchObject({
+      senderType: "agent",
+      senderHandle: "b",
+      content: "relay completed",
+    }),
+  );
+
+  const aSnapshot = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!aSnapshot.ok) throw new Error(aSnapshot.error.message);
+  expect(aSnapshot.value.turns).toHaveLength(1);
+
+  // System notice also preserves relayPaused=true without unpausing.
+  await call(GROUPS_UPDATE_METHOD, { roomId, relayPaused: true });
+  const pausedNotice = await post(roomId, "Still paused notice", { notice: true });
+  expect(pausedNotice.room).toMatchObject({ humanEpoch: 1, relayPaused: true });
+  expect(pausedNotice.awakenedMemberIds).toEqual([]);
 });

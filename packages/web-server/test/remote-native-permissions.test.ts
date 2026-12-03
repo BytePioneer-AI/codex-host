@@ -15,7 +15,7 @@ import {
   remoteSessionId,
   type RemotePeerProvider,
 } from "../src/remote-sessions.ts";
-import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { EventHub, RpcRegistry, StreamRegistry, type StreamSink } from "../src/transport.ts";
 
 const permissionModes = {
   modes: [
@@ -59,7 +59,7 @@ function fixture(options: { inspection?: unknown; desktop?: boolean } = {}) {
   const listeners = new Set<(event: HostClientUpdate) => void>();
   const writes: RemoteSessionOperation[] = [];
   let seq = 1;
-  let permissionModeId = ":read-only";
+  let permissionModeId: string | undefined = ":read-only";
   let partialSnapshot = false;
   const ownership = { owner: "codex", locked: true };
   const native = { model: "gpt-5.4", reasoningEffort: "high" };
@@ -72,7 +72,10 @@ function fixture(options: { inspection?: unknown; desktop?: boolean } = {}) {
           turnsPage: { data: [], nextCursor: null },
           configuration: partialSnapshot
             ? { native }
-            : { ...settings, effectivePermissionModeId: permissionModeId },
+            : {
+                ...settings,
+                ...(permissionModeId ? { effectivePermissionModeId: permissionModeId } : {}),
+              },
           interactions: [],
         } as T;
       }
@@ -123,8 +126,9 @@ function fixture(options: { inspection?: unknown; desktop?: boolean } = {}) {
       peers.onThreadConfigurationChanged?.(hostId, id);
     },
   });
+  const events = new EventHub("remote-native-permissions");
   const remote = new RemoteSessions(
-    new EventHub("remote-native-permissions"),
+    events,
     async (op) => {
       switch (op.kind) {
         case "hosts":
@@ -169,7 +173,8 @@ function fixture(options: { inspection?: unknown; desktop?: boolean } = {}) {
     source,
     writes,
     invalidated,
-    updateMode(mode: string, notify = false) {
+    events,
+    updateMode(mode: string | undefined, notify = false) {
       permissionModeId = mode;
       seq++;
       if (notify)
@@ -236,6 +241,50 @@ it("projects and switches a Peer Codex permission without changing Model, Thinki
   ]);
   assert.deepEqual(log.projections.permissions, { currentValue: ":workspace" });
   assert.deepEqual(log.projections.modelSelection, expectedModel);
+});
+
+it("waits for a confirmed native mode before exposing the Peer permission command", async (t) => {
+  const f = fixture();
+  t.after(() => f.close());
+  f.updateMode(undefined);
+  const { log } = await f.remote.read(f.sessionId);
+  assert.equal(log.projections.nativePermissions, null);
+  assert.deepEqual(await f.call("commands/list"), { ok: true, value: [] });
+  const rejected = await f.call("commands/execute", { line: "/permission :workspace" });
+  assert.ok(!rejected.ok);
+  assert.equal(rejected.error.code, "session/permission-unavailable");
+  assert.deepEqual(f.writes, []);
+
+  const eventFrames: unknown[] = [];
+  const sink: StreamSink = {
+    id: "permission-command-observer",
+    closed: false,
+    push: (frame) => eventFrames.push(frame),
+    end() {},
+    fail() {},
+    onClose() {},
+  };
+  f.events.handler({}, sink);
+  f.updateMode(":custom-profile");
+  await f.remote.read(f.sessionId, true);
+  assert.ok(
+    eventFrames.some((frame) => {
+      const event = frame as { type?: string; event?: string; args?: unknown[] };
+      return (
+        event.type === "emit" &&
+        event.event === "commands/change" &&
+        event.args?.[0] === f.sessionId
+      );
+    }),
+  );
+  assert.deepEqual(log.projections.permissions, { currentValue: ":custom-profile" });
+  assert.equal((log.projections.nativePermissions as { selectable: boolean }).selectable, true);
+  const commands = await f.call("commands/list");
+  assert.ok(commands.ok);
+  assert.deepEqual(
+    (commands.value as { name: string }[]).map(({ name }) => name),
+    ["permission"],
+  );
 });
 
 it("refreshes Peer Codex permissions from snapshots and from another client's native settings event", async (t) => {

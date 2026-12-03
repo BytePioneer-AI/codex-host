@@ -2589,6 +2589,7 @@ export class RemoteSessions {
             current.viewOrigin !== startOrigin;
           break;
         }
+        const hadPermissionCommand = selectableRemotePermissionModes(current) !== undefined;
         const snapshot = history.ownerSnapshot;
         const snapshotEpoch =
           snapshot?.cursor.epoch ?? this.hosts.get(current.identity.hostId)?.epoch ?? current.epoch;
@@ -2728,6 +2729,8 @@ export class RemoteSessions {
           }
         }
         applyRemoteControls(current, history);
+        if (hadPermissionCommand !== (selectableRemotePermissionModes(current) !== undefined))
+          this.events.emit("commands/change", id);
         if (current.epoch) this.loadUsage(id, current, history, current.epoch);
         if (
           snapshot &&
@@ -3200,7 +3203,12 @@ export class RemoteSessions {
       if (method === "fileReferences/list") return next();
       const draft = this.drafts.get(id);
       if (method === "commands/list") {
-        const entry = this.entries.get(draft?.canonicalId ?? id);
+        const threadId = draft?.canonicalId ?? id;
+        let entry = this.entries.get(threadId);
+        if (entry?.reading && !entry.controls) {
+          await entry.reading.catch(() => undefined);
+          entry = this.entries.get(threadId);
+        }
         return entry && selectableRemotePermissionModes(entry) ? [permissionCommand] : [];
       }
       if (method === "session/openWorkspacePath") {

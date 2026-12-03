@@ -161,13 +161,20 @@ export function mergeRemoteControls(
     external && next.harness?.id === external.harnessId ? next.harness : undefined;
   const merged: RemoteControls = { configuration };
   if (configuration.owner === "codex" && previousConfiguration?.owner === "codex") {
+    const {
+      effectiveModel: model,
+      effectiveThinkingOptionId: thinking,
+      effectivePermissionModeId: permission,
+      ...owner
+    } = configuration;
+    const effectiveModel = model ?? previousConfiguration.effectiveModel;
+    const effectiveThinkingOptionId = thinking ?? previousConfiguration.effectiveThinkingOptionId;
+    const effectivePermissionModeId = permission ?? previousConfiguration.effectivePermissionModeId;
     merged.configuration = {
-      ...configuration,
-      effectiveModel: configuration.effectiveModel ?? previousConfiguration.effectiveModel,
-      effectiveThinkingOptionId:
-        configuration.effectiveThinkingOptionId ?? previousConfiguration.effectiveThinkingOptionId,
-      effectivePermissionModeId:
-        configuration.effectivePermissionModeId ?? previousConfiguration.effectivePermissionModeId,
+      ...owner,
+      ...(effectiveModel !== undefined ? { effectiveModel } : {}),
+      ...(effectiveThinkingOptionId !== undefined ? { effectiveThinkingOptionId } : {}),
+      ...(effectivePermissionModeId !== undefined ? { effectivePermissionModeId } : {}),
     };
   }
   const nativeModelWithoutTier =
@@ -225,7 +232,8 @@ function remotePermissionView(entry: RemoteControlsEntry) {
     inspection?.status !== "ready" ||
     !inspection.permissionModes?.modes.length ||
     (configuration.owner === "codex" &&
-      !entry.identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX))
+      (!configuration.effectivePermissionModeId ||
+        !entry.identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)))
   )
     return null;
   return nativePermissionView(

@@ -164,12 +164,13 @@ function findSidebarScroll(doc: Document): HTMLElement | null {
   return null;
 }
 
-function readColorScheme(doc: Document): "light" | "dark" {
-  const root = doc.documentElement;
-  const theme = root.getAttribute("data-theme");
+function readColorScheme(doc: Document | undefined): "light" | "dark" {
+  const root = doc?.documentElement;
+  if (!root) return "light";
+  const theme = root.getAttribute?.("data-theme");
   if (theme === "dark" || theme === "light") return theme;
-  if (root.classList.contains("dark")) return "dark";
-  if (root.classList.contains("light")) return "light";
+  if (root.classList?.contains("dark")) return "dark";
+  if (root.classList?.contains("light")) return "light";
   const computed = doc.defaultView?.getComputedStyle?.(root).colorScheme;
   if (computed === "dark" || computed === "light") return computed;
   return doc.defaultView?.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
@@ -317,7 +318,20 @@ export function installDesktopSurfacesLifecycle(
   ownerWindow: Window = window,
   options: DesktopSurfacesLifecycleOptions,
 ): DesktopSurfacesLifecycleControl {
-  const doc = ownerWindow.document;
+  const doc = ownerWindow?.document;
+  if (!doc || typeof doc.querySelector !== "function") {
+    return {
+      get activeKind() {
+        return null;
+      },
+      open: () => false,
+      startRoleThread: async () => undefined,
+      close: () => {},
+      setLocale: () => {},
+      refresh: () => false,
+      dispose: () => {},
+    };
+  }
   let locale: RendererSettingsLocale = options.getLocale();
   let scheme: "light" | "dark" = readColorScheme(doc);
   let activeKind: DesktopSurfaceKind | null = null;

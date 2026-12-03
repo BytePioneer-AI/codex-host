@@ -66,7 +66,7 @@ function transformCssForShadowDom(rawCss) {
     .replace(/html\[[^\]]+\](?::not\([^)]+\))?\s+body\b/gu, ":host")
     .replace(/body\[data-ds-dark-theme\]/gu, ":host([data-ds-dark-theme])")
     .replace(/:root\b/gu, ":host")
-    .replace(/(^|[{},;\n\r\t ])body(?=[\s{,:.\[])/gu, "$1:host");
+    .replace(/(^|[{},;\n\r\t ])body(?=[\s{,:.[])/gu, "$1:host");
 }
 
 const SHADOW_BASE_RESET = `
@@ -150,7 +150,7 @@ export async function buildDesktopSurfaces(packageRoot) {
   const themeCssParts = await Promise.all(
     themeFiles.map((file) => readFile(path.resolve(themeStylesDir, file), "utf8")),
   );
-  let componentCss = "";
+  let componentCss;
   try {
     componentCss = await readFile(path.resolve(tempOutDir, "style.css"), "utf8");
   } catch {

@@ -1634,9 +1634,12 @@ export class AppServerHost {
         ...(!groupProxy
           ? {
               groups: {
+                listForThread: (threadId, callerThreadId) =>
+                  this.#groups.listForThread(threadId, callerThreadId),
                 read: (input) => this.#groups.read(input),
                 postFromCli: (input, handles, threadId) =>
                   this.#groups.postFromCli(input, handles, threadId),
+                rebindMemberFromCli: (input) => this.#groups.rebindMemberFromCli(input),
                 activeNativeThreadIds: () =>
                   [...this.#activeOfficialTurns.keys()].filter((id) =>
                     this.#hasLiveActiveOfficialTurn(id),

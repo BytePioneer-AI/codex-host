@@ -1,25 +1,83 @@
 import type { Readable } from "node:stream";
 import {
+  GROUP_NOTICE_MAX_LENGTH,
+  groupCliListParamsSchema,
+  groupCliListResultSchema,
+  groupCliRebindMemberParamsSchema,
   groupMemberHandleSchema,
+  groupMemberIdSchema,
   groupRoomIdSchema,
   groupsPostMessageParamsSchema,
   groupsPostMessageResultSchema,
   groupsReadMessagesParamsSchema,
   groupsReadMessagesResultSchema,
+  groupsRebindMemberResultSchema,
+  hostThreadIdSchema,
+  type GroupCliListEntry,
   type GroupMessage,
+  type GroupsRebindMemberResult,
+  type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { parseDelegationArguments, parseDelegationTurnRange } from "./delegation-cli-options.js";
 import { resolveCliTextInput } from "./delegation-cli-text-input.js";
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
 import type { GroupRoomHost } from "./group-room-host.js";
 
+export const GROUP_CLI_LIST = "/v1/group/list";
 export const GROUP_CLI_READ = "/v1/group/read";
 export const GROUP_CLI_POST = "/v1/group/post";
-export type GroupCliApi = Pick<GroupRoomHost, "read" | "postFromCli"> & {
+export const GROUP_CLI_MEMBER_REBIND = "/v1/group/member/rebind";
+export type GroupCliApi = Pick<
+  GroupRoomHost,
+  "listForThread" | "read" | "postFromCli" | "rebindMemberFromCli"
+> & {
   activeNativeThreadIds(): readonly string[];
 };
 
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
+
+function normalizeGroupThreadId(raw: string): HostThreadId {
+  const prefix = "codex://threads/";
+  const normalized = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
+  if (!normalized || normalized.includes("/") || normalized.includes("?")) {
+    throw invalid("Thread identifier is invalid");
+  }
+  const parsed = hostThreadIdSchema.safeParse(normalized);
+  if (!parsed.success) throw invalid("Thread identifier is invalid");
+  return parsed.data;
+}
+
+function resolveAgentThreadId(
+  api: Pick<GroupCliApi, "activeNativeThreadIds">,
+  auth: Extract<DelegationCallerAuthContext, { kind: "agent" }>,
+  callerThreadId: unknown,
+  action: "list" | "post",
+): string {
+  let threadId = auth.boundThreadId;
+  if (!threadId && typeof callerThreadId === "string") {
+    const activeNative = api.activeNativeThreadIds();
+    if (activeNative.length > 1) {
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        action === "post"
+          ? "Multiple native Codex Threads are active; reply normally in your turn instead of calling group post"
+          : "Multiple native Codex Threads are active; group list requires an unambiguous Thread identity",
+      );
+    }
+    if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
+      threadId = callerThreadId;
+    }
+  }
+  if (!threadId) {
+    throw new DelegationControlError(
+      "FORBIDDEN",
+      action === "post"
+        ? "Group posting from a managed session requires an active Thread identity"
+        : "Group listing from a managed session requires an active Thread identity",
+    );
+  }
+  return threadId;
+}
 
 export function routeGroupCliRequest(
   api: GroupCliApi | undefined,
@@ -29,46 +87,94 @@ export function routeGroupCliRequest(
 ) {
   if (!api)
     throw new DelegationControlError("UNSUPPORTED", "Group Rooms are unavailable on this Host");
+  if (route === GROUP_CLI_LIST) {
+    const { callerThreadId, ...list } = body;
+    const parsed = groupCliListParamsSchema.safeParse(list);
+    if (!parsed.success) throw invalid("Invalid group list parameters");
+    const agentThreadId =
+      auth?.kind === "agent" ? resolveAgentThreadId(api, auth, callerThreadId, "list") : undefined;
+    return api.listForThread(parsed.data.threadId, agentThreadId);
+  }
   if (route === GROUP_CLI_READ) {
     const parsed = groupsReadMessagesParamsSchema.safeParse(body);
     if (!parsed.success) throw invalid("Invalid group read parameters");
     return api.read(parsed.data);
   }
+  if (route === GROUP_CLI_MEMBER_REBIND) {
+    if (auth?.kind === "agent") {
+      throw new DelegationControlError("FORBIDDEN", "Group members cannot rebind room seats");
+    }
+    const parsed = groupCliRebindMemberParamsSchema.safeParse(body);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member rebind parameters");
+    }
+    return api.rebindMemberFromCli(parsed.data);
+  }
+  if (route !== GROUP_CLI_POST) {
+    throw invalid("Unknown group route");
+  }
   const { handles = [], callerThreadId, ...post } = body;
+  if (auth?.kind === "agent" && post.notice === true) {
+    throw new DelegationControlError("FORBIDDEN", "Group members cannot post system notices");
+  }
   const parsed = groupsPostMessageParamsSchema.safeParse(post);
   if (
     !parsed.success ||
     !Array.isArray(handles) ||
     !handles.every((handle): handle is string => groupMemberHandleSchema.safeParse(handle).success)
-  )
-    throw invalid("Invalid group post parameters");
-  let threadId: string | undefined;
-  if (auth?.kind === "agent") {
-    threadId = auth.boundThreadId;
-    if (!threadId && typeof callerThreadId === "string") {
-      const activeNative = api.activeNativeThreadIds();
-      if (activeNative.length > 1) {
-        throw new DelegationControlError(
-          "FORBIDDEN",
-          "Multiple native Codex Threads are active; reply normally in your turn instead of calling group post",
-        );
-      }
-      if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
-        threadId = callerThreadId;
-      }
-    }
-    if (!threadId)
-      throw new DelegationControlError(
-        "FORBIDDEN",
-        "Group posting from a managed session requires an active Thread identity",
-      );
+  ) {
+    throw invalid(
+      !parsed.success
+        ? (parsed.error.issues[0]?.message ?? "Invalid group post parameters")
+        : "Invalid group post parameters",
+    );
   }
+  if (parsed.data.notice === true && handles.length > 0) {
+    throw invalid("--notice cannot be combined with --to");
+  }
+  const threadId =
+    auth?.kind === "agent" ? resolveAgentThreadId(api, auth, callerThreadId, "post") : undefined;
   return api.postFromCli(parsed.data, handles, threadId);
 }
 
 function formatMessage(message: GroupMessage): string {
   const sender = message.senderHandle ? `@${message.senderHandle}` : message.senderType;
   return `[${message.seq}] ${sender} (${message.senderType}): ${message.content}`;
+}
+
+function formatRoomEntry(entry: GroupCliListEntry): string {
+  const base = `${entry.roomId} ${entry.title} (members=${entry.memberCount}, updatedAt=${entry.updatedAt})`;
+  if (!entry.member) return base;
+  const role = entry.member.roleName ? `, role=${entry.member.roleName}` : "";
+  return `${base} -> @${entry.member.handle} [${entry.member.memberId}] (${entry.member.displayName}, ${entry.member.status}, ${entry.member.harnessId}${role})`;
+}
+
+function formatRebind(result: GroupsRebindMemberResult): string {
+  const { member, previousThreadId, awakened, room } = result;
+  return `Rebound @${member.handle} [${member.memberId}] in ${room.roomId}: ${previousThreadId} -> ${member.threadId} (${member.harnessId}, rosterVersion=${room.rosterVersion}, lastDeliveredSeq=${member.lastDeliveredSeq}, awakened=${awakened})`;
+}
+
+function parseFormat(options: ReadonlyMap<string, string>): "json" | "compact" | "text" {
+  const format = options.get("--format") ?? "json";
+  if (format !== "json" && format !== "compact" && format !== "text") {
+    throw invalid("--format must be json, compact or text");
+  }
+  return format;
+}
+
+function assertAllowedOptions(
+  options: ReadonlyMap<string, string>,
+  allowed: ReadonlySet<string>,
+): void {
+  for (const option of options.keys()) {
+    if (option !== "--format" && !allowed.has(option)) {
+      throw invalid(`Unknown option '${option}'`);
+    }
+  }
+}
+
+function renderOutput(format: "json" | "compact" | "text", output: unknown, text: string): string {
+  return `${format === "text" ? text : JSON.stringify(output, null, format === "json" ? 2 : 0)}\n`;
 }
 
 export async function runGroupCli(input: {
@@ -78,30 +184,105 @@ export async function runGroupCli(input: {
   callerThreadId: string | undefined;
   request(route: string, body: Record<string, unknown>): Promise<unknown>;
 }): Promise<string> {
+  if (input.command === "list") {
+    const { positionals, options } = parseDelegationArguments(input.arguments);
+    if (positionals.length > 0) throw invalid("group list accepts no positional arguments");
+    const format = parseFormat(options);
+    assertAllowedOptions(options, new Set(["--thread"]));
+    const rawThread = options.get("--thread");
+    const threadId = rawThread !== undefined ? normalizeGroupThreadId(rawThread) : undefined;
+    const result = groupCliListResultSchema.parse(
+      await input.request(GROUP_CLI_LIST, {
+        ...(threadId !== undefined ? { threadId } : {}),
+        ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+      }),
+    );
+    return renderOutput(format, result, result.rooms.map(formatRoomEntry).join("\n"));
+  }
+
+  if (input.command === "member") {
+    const [subcommand, ...subArgs] = input.arguments;
+    if (subcommand !== "rebind") {
+      throw invalid("Use group member rebind; see group member --help");
+    }
+    const { positionals, options } = parseDelegationArguments(subArgs);
+    const roomId = groupRoomIdSchema.safeParse(positionals[0]);
+    if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
+    const format = parseFormat(options);
+    assertAllowedOptions(options, new Set(["--member", "--thread", "--redeliver-from", "--note"]));
+    const rawMember = options.get("--member");
+    const rawThread = options.get("--thread");
+    if (!rawMember || !rawThread) {
+      throw invalid("group member rebind requires --member and --thread");
+    }
+    let memberTarget: { memberId: string } | { memberHandle: string };
+    if (rawMember.startsWith("@")) {
+      const handle = groupMemberHandleSchema.safeParse(rawMember.slice(1).toLowerCase());
+      if (!handle.success) throw invalid("--member requires @handle or member UUID");
+      memberTarget = { memberHandle: handle.data };
+    } else {
+      const id = groupMemberIdSchema.safeParse(rawMember);
+      if (!id.success) throw invalid("--member requires @handle or member UUID");
+      memberTarget = { memberId: id.data };
+    }
+    const threadId = normalizeGroupThreadId(rawThread);
+    const rawRedeliver = options.get("--redeliver-from");
+    let redeliverFrom: number | undefined;
+    if (rawRedeliver !== undefined) {
+      const value = /^[0-9]+$/u.test(rawRedeliver) ? Number(rawRedeliver) : Number.NaN;
+      if (!Number.isSafeInteger(value) || value < 1) {
+        throw invalid("--redeliver-from must be a positive integer");
+      }
+      redeliverFrom = value;
+    }
+    const note = options.get("--note");
+    const result = groupsRebindMemberResultSchema.parse(
+      await input.request(GROUP_CLI_MEMBER_REBIND, {
+        roomId: roomId.data,
+        ...memberTarget,
+        threadId,
+        ...(redeliverFrom !== undefined ? { redeliverFrom } : {}),
+        ...(note !== undefined ? { note } : {}),
+      }),
+    );
+    return renderOutput(format, result, formatRebind(result));
+  }
+
   const post = input.command === "post";
   if (!post && input.command !== "read")
-    throw invalid("Use group read or group post; see group --help");
+    throw invalid(
+      "Use group list, group read, group post or group member rebind; see group --help",
+    );
   const { positionals, options, repeated } = parseDelegationArguments(
     input.arguments,
     post ? ["--to"] : [],
   );
   const roomId = groupRoomIdSchema.safeParse(positionals[0]);
   if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
-  const format = options.get("--format") ?? "json";
-  if (!["json", "compact", "text"].includes(format))
-    throw invalid("--format must be json, compact or text");
-  const allowed = new Set(
-    post ? ["--to", "--message", "--message-file"] : ["--from", "--to", "--limit"],
+  const format = parseFormat(options);
+  assertAllowedOptions(
+    options,
+    new Set(
+      post ? ["--to", "--notice", "--message", "--message-file"] : ["--from", "--to", "--limit"],
+    ),
   );
-  for (const option of options.keys())
-    if (option !== "--format" && !allowed.has(option)) throw invalid(`Unknown option '${option}'`);
 
-  let output: unknown;
-  let text: string;
   if (post) {
+    const rawNotice = options.get("--notice");
+    if (rawNotice !== undefined && rawNotice !== "true" && rawNotice !== "false") {
+      throw invalid("--notice must be true or false");
+    }
+    const notice = rawNotice === "true";
+    const rawTargets = repeated.get("--to") ?? [];
+    if (notice && rawTargets.length > 0) {
+      throw invalid("--notice cannot be combined with --to");
+    }
     const content = await resolveCliTextInput(options, "--message", input.stdin);
     if (!content?.trim()) throw invalid("group post requires --message or --message-file");
-    const handles = (repeated.get("--to") ?? []).map((raw) => {
+    if (notice && content.length > GROUP_NOTICE_MAX_LENGTH) {
+      throw invalid(`Notice content must be at most ${GROUP_NOTICE_MAX_LENGTH} characters`);
+    }
+    const handles = rawTargets.map((raw) => {
       const handle = groupMemberHandleSchema.safeParse(raw.slice(1).toLowerCase());
       if (!raw.startsWith("@") || !handle.success) throw invalid("--to requires @handle");
       return handle.data;
@@ -111,29 +292,27 @@ export async function runGroupCli(input: {
         roomId: roomId.data,
         content,
         handles,
+        ...(notice ? { notice: true } : {}),
         ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
       }),
     );
-    output = result;
-    text = formatMessage(result.message);
-  } else {
-    const { from, to } = parseDelegationTurnRange(options);
-    const limit = options.get("--limit");
-    const params = groupsReadMessagesParamsSchema.safeParse({
-      roomId: roomId.data,
-      fromSeq: from,
-      toSeq: to,
-      limit:
-        limit !== undefined && /^[0-9]+$/u.test(limit)
-          ? Number(limit)
-          : (limit ?? (from === undefined && to === undefined ? 50 : undefined)),
-    });
-    if (!params.success) throw invalid("--limit must be a positive integer");
-    const result = groupsReadMessagesResultSchema.parse(
-      await input.request(GROUP_CLI_READ, params.data),
-    );
-    output = result;
-    text = result.messages.map(formatMessage).join("\n");
+    return renderOutput(format, result, formatMessage(result.message));
   }
-  return `${format === "text" ? text : JSON.stringify(output, null, format === "json" ? 2 : 0)}\n`;
+
+  const { from, to } = parseDelegationTurnRange(options);
+  const limit = options.get("--limit");
+  const params = groupsReadMessagesParamsSchema.safeParse({
+    roomId: roomId.data,
+    fromSeq: from,
+    toSeq: to,
+    limit:
+      limit !== undefined && /^[0-9]+$/u.test(limit)
+        ? Number(limit)
+        : (limit ?? (from === undefined && to === undefined ? 50 : undefined)),
+  });
+  if (!params.success) throw invalid("--limit must be a positive integer");
+  const result = groupsReadMessagesResultSchema.parse(
+    await input.request(GROUP_CLI_READ, params.data),
+  );
+  return renderOutput(format, result, result.messages.map(formatMessage).join("\n"));
 }

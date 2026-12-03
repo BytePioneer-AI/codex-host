@@ -217,6 +217,7 @@ const USAGE: &str = "usage:
   codexhost delegate start ...
   codexhost thread send|cancel|read|wait|answer|watch|watches|list|file ...
   codexhost thread export <thread> (rarely needed)
+  codexhost group list|read|post|member ...
   codexhost client add|list|set|remove ...
   codexhost events ...";
 
@@ -268,16 +269,27 @@ fn read_bounded_loopback_url(reader: impl Read) -> Result<String, Box<dyn Error>
     Ok(value)
 }
 
+fn delegation_cli_command(
+    node: &Path,
+    host_runtime: &Path,
+    executable: &Path,
+    arguments: &[String],
+) -> Command {
+    let mut command = Command::new(node);
+    command
+        .arg(node_entrypoint_path(host_runtime))
+        .arg("--codexhost-delegation-cli")
+        .args(arguments)
+        .env(CODEXHOST_CLI_PATH_ENV, executable);
+    command
+}
+
 fn run_delegation_cli(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let executable = env::current_exe()?.canonicalize()?;
     let resources = InstalledResources::from_executable(&executable)?;
     let node = delegation_node(&resources.node, env::var_os(CODEXHOST_CLI_NODE_PATH_ENV))?;
-    let status = Command::new(&node)
-        .arg(node_entrypoint_path(&resources.host_runtime))
-        .arg("--codexhost-delegation-cli")
-        .args(arguments)
-        .env(CODEXHOST_CLI_PATH_ENV, &executable)
-        .status()?;
+    let status =
+        delegation_cli_command(&node, &resources.host_runtime, &executable, arguments).status()?;
     if status.success() {
         Ok(())
     } else {

@@ -192,6 +192,14 @@ export function GroupTimeline({
     lastScrollHeightRef.current = el.scrollHeight;
   }, [room.roomId, messages, groupStore]);
 
+  // Keep the bottom "working…" status strip in view when the reader is already following the tail.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || runningMembers.length === 0 || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+    lastScrollHeightRef.current = el.scrollHeight;
+  }, [runningMembers.length]);
+
   const handleScroll = (): void => {
     const el = scrollRef.current;
     if (!el) return;
@@ -299,7 +307,19 @@ export function GroupTimeline({
                           title={item.name}
                           onClick={() => setPreviewImage({ url, name: item.name })}
                         >
-                          <img src={url} alt={item.name} className={css.msgImage} loading="lazy" />
+                          <img
+                            src={url}
+                            alt={item.name}
+                            className={css.msgImage}
+                            loading="lazy"
+                            onLoad={() => {
+                              const el = scrollRef.current;
+                              if (el && stickToBottomRef.current) {
+                                el.scrollTop = el.scrollHeight;
+                                lastScrollHeightRef.current = el.scrollHeight;
+                              }
+                            }}
+                          />
                         </button>
                       );
                     })}

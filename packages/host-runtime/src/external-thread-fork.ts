@@ -212,36 +212,16 @@ export async function executeExternalThreadFork(input: {
     }
     // Persist the derived Session's confirmed configuration while provisional so a
     // persistence failure still removes the entire Fork.
-    const state = snapshot.value.state;
-    const effectiveModel = state?.effectiveModel;
-    const selection = decodeExternalTransportSelection(
+    const transportModelId = confirmedForkTransport(
       source.harnessId,
       provisional.transportModelId,
+      snapshot.value.state,
     );
-    if (effectiveModel && selection) {
-      const confirmed = {
-        ...selection,
-        model: effectiveModel,
-        contextWindowTokens: state.contextWindow?.currentValue,
-      };
-      if (state.effectiveThinkingOptionId) {
-        confirmed.thinkingOptionId = state.effectiveThinkingOptionId;
-      } else if (
-        state.availableThinkingOptions !== undefined ||
-        !sameHarnessModelRef(selection.model, effectiveModel)
-      ) {
-        delete confirmed.thinkingOptionId;
-      }
-      if (state.effectivePermissionModeId) {
-        confirmed.permissionModeId = state.effectivePermissionModeId;
-      }
-      const transportModelId = encodeExternalTransportSelection(source.harnessId, confirmed);
-      if (transportModelId !== provisional.transportModelId) {
-        provisional = await repository.setTransportModelId(
-          provisional.hostThreadId,
-          transportModelId,
-        );
-      }
+    if (transportModelId !== provisional.transportModelId) {
+      provisional = await repository.setTransportModelId(
+        provisional.hostThreadId,
+        transportModelId,
+      );
     }
     const aligned = await repository.commitDerivedSnapshot(
       provisional,
@@ -315,8 +295,10 @@ async function forkWithoutHistory(input: {
   const model = state.effectiveModel ?? source.requestedModel ?? persisted?.model;
   const thinkingOptionId =
     state.effectiveThinkingOptionId ??
-    source.requestedThinkingOptionId ??
-    persisted?.thinkingOptionId;
+    (state.availableThinkingOptions === undefined &&
+    sameHarnessModelRef(model, source.requestedModel ?? persisted?.model)
+      ? (source.requestedThinkingOptionId ?? persisted?.thinkingOptionId)
+      : undefined);
   const permissionModeId =
     state.effectivePermissionModeId ??
     source.requestedPermissionModeId ??
@@ -399,9 +381,18 @@ async function forkWithoutHistory(input: {
     };
   }
   try {
+    const transportModelId = confirmedForkTransport(
+      source.harnessId,
+      record.transportModelId,
+      session.initialState,
+    );
+    if (transportModelId !== record.transportModelId) {
+      record = await repository.setTransportModelId(record.hostThreadId, transportModelId);
+    }
     if (session.initialState.nativeRef) {
       record = await repository.commitNative(record.hostThreadId, session.initialState.nativeRef);
     }
+    const confirmed = decodeExternalTransportSelection(source.harnessId, record.transportModelId);
     const thread = externalThreadValue({ record, turns: [], sessionId: record.hostThreadId });
     const derived = runtime.register({
       record,
@@ -409,9 +400,13 @@ async function forkWithoutHistory(input: {
       sessionId: record.hostThreadId,
       thread,
       turns: [],
-      ...(model ? { requestedModel: model } : {}),
-      ...(thinkingOptionId ? { requestedThinkingOptionId: thinkingOptionId } : {}),
-      ...(permissionModeId ? { requestedPermissionModeId: permissionModeId } : {}),
+      ...(confirmed?.model ? { requestedModel: confirmed.model } : {}),
+      ...(confirmed?.thinkingOptionId
+        ? { requestedThinkingOptionId: confirmed.thinkingOptionId }
+        : {}),
+      ...(confirmed?.permissionModeId
+        ? { requestedPermissionModeId: confirmed.permissionModeId }
+        : {}),
     });
     return { ok: true, derived, thread, responseThread: thread };
   } catch {
@@ -423,6 +418,34 @@ async function forkWithoutHistory(input: {
       error: { code: -32081, message: "External Fork could not be persisted" },
     };
   }
+}
+
+function confirmedForkTransport(
+  harnessId: ExternalHarnessId,
+  transportModelId: string,
+  state: HarnessSession["initialState"] | undefined,
+): string {
+  const selection = decodeExternalTransportSelection(harnessId, transportModelId);
+  if (!state?.effectiveModel || !selection) {
+    return transportModelId;
+  }
+  const confirmed = {
+    ...selection,
+    model: state.effectiveModel,
+    contextWindowTokens: state.contextWindow?.currentValue,
+  };
+  if (state.effectiveThinkingOptionId) {
+    confirmed.thinkingOptionId = state.effectiveThinkingOptionId;
+  } else if (
+    state.availableThinkingOptions !== undefined ||
+    !sameHarnessModelRef(selection.model, state.effectiveModel)
+  ) {
+    delete confirmed.thinkingOptionId;
+  }
+  if (state.effectivePermissionModeId) {
+    confirmed.permissionModeId = state.effectivePermissionModeId;
+  }
+  return encodeExternalTransportSelection(harnessId, confirmed);
 }
 
 /**

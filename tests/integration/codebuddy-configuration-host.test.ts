@@ -120,14 +120,34 @@ it.each([false, true])(
   "removes withdrawn Thinking from live and saved configuration (save failure=%s)",
   async (saveFailure) => {
     const native = nativeFixture();
-    const adapter = new CodeBuddyAdapter({ ...native, profile, readHistory: async () => "" });
+    let withdrawn = false;
+    const adapter = new CodeBuddyAdapter({
+      ...native,
+      profile,
+      readHistory: async () => "",
+      clientFactory: (input) => {
+        const client = native.clientFactory(input);
+        if (withdrawn) {
+          client.options = configOptions().map((option) =>
+            option.id === "thought_level" ? { ...option, currentValue: "", options: [] } : option,
+          );
+        }
+        const open = client.open.bind(client);
+        const sessionId =
+          native.clients.length === 1 ? "native-session" : `fork-${native.clients.length}`;
+        client.open = async (...args) => ({ ...(await open(...args)), sessionId });
+        return client;
+      },
+    });
     const directory = mkdtempSync(join(tmpdir(), "codebuddy-thinking-configuration-"));
     let rejectSave = false;
+    let sourceId: string | undefined;
     const store = new MappingStore({
       directory,
       beforeReplace(record) {
         if (
           rejectSave &&
+          record.hostThreadId === sourceId &&
           decodeExternalTransportSelection("workbuddy", record.transportModelId)
             ?.thinkingOptionId === undefined
         ) {
@@ -151,7 +171,9 @@ it.each([false, true])(
         1,
         { cwd: process.cwd() },
       );
+      sourceId = threadId;
       rejectSave = saveFailure;
+      withdrawn = true;
       const update = {
         sessionUpdate: "config_option_update",
         configOptions: configOptions().map((option) =>
@@ -170,6 +192,17 @@ it.each([false, true])(
       expect(inspection.result).not.toHaveProperty("effectiveThinkingOptionId");
       expect(
         (await host.host.clientSnapshot(threadId)).configuration.effectiveThinkingOptionId,
+      ).toBeUndefined();
+      const fork = await host.host.handleClientRequest("thread/fork", {
+        threadId,
+        ephemeral: true,
+      });
+      expect(fork).toHaveProperty("result");
+      const childId = (fork.result as { thread: { id: string } }).thread.id;
+      const child = await store.getThread(hostThreadIdSchema.parse(childId));
+      expect(child).toBeDefined();
+      expect(
+        decodeExternalTransportSelection("workbuddy", child!.transportModelId)?.thinkingOptionId,
       ).toBeUndefined();
       rejectSave = false;
       native.clients[0]!.update(update);

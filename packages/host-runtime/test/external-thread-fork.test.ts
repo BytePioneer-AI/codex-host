@@ -82,21 +82,23 @@ class NativeForkDefaultsAdapter extends FakeHarnessAdapter {
 
 describe("External Fork Model persistence", () => {
   it.each([
-    { model: normal, tokens: 300000 },
-    { model: fast, tokens: 300000 },
-    { model: normal, tokens: undefined },
+    { model: normal, tokens: 300000, empty: false },
+    { model: fast, tokens: 300000, empty: false },
+    { model: normal, tokens: undefined, empty: false },
+    { model: normal, tokens: 600000, empty: true },
   ])(
-    "saves the confirmed configuration of a history Fork ($model.id, $tokens)",
-    async ({ model, tokens }) => {
+    "saves the confirmed configuration of a Fork ($model.id, $tokens, empty=$empty)",
+    async ({ model, tokens, empty }) => {
       class Adapter extends FakeHarnessAdapter {
         override async open(input: OpenSessionInput) {
           const result = await super.open(input);
           if (result.ok && result.value instanceof FakeHarnessSession) {
+            const derived = input.kind === "fork" || this.sessions.length > 1;
             const state = {
               ...result.value.state,
-              effectiveModel: input.kind === "fork" ? model : fast,
+              effectiveModel: derived ? model : fast,
             };
-            const value = input.kind === "create" ? 600000 : tokens;
+            const value = derived ? tokens : 600000;
             if (value !== undefined) {
               state.contextWindow = {
                 currentValue: value,
@@ -104,7 +106,10 @@ describe("External Fork Model persistence", () => {
               };
             } else {
               delete state.contextWindow;
+            }
+            if (derived && (tokens === undefined || empty)) {
               delete state.effectiveThinkingOptionId;
+              delete result.value.initialState.effectiveThinkingOptionId;
               state.availableThinkingOptions = [];
             }
             Object.assign(result.value.initialState, state);
@@ -124,11 +129,13 @@ describe("External Fork Model persistence", () => {
             contextWindowTokens: 600000,
           }),
         );
-        await completePiTurn(fixture, sourceId, 2);
+        if (!empty) {
+          await completePiTurn(fixture, sourceId, 2);
+        }
         writeRequest(fixture.desktopInput, {
           id: 3,
           method: "thread/fork",
-          params: { threadId: sourceId },
+          params: { threadId: sourceId, ...(empty ? { ephemeral: true } : {}) },
         });
         const response = await fixture.collector.waitFor((message) => requestId(message, 3));
         expect(response).toHaveProperty("result");
@@ -138,7 +145,7 @@ describe("External Fork Model persistence", () => {
         const saved = decodeExternalTransportSelection("pi", record!.transportModelId);
         expect(saved?.model).toEqual(model);
         expect(saved?.contextWindowTokens).toBe(tokens);
-        expect(saved?.thinkingOptionId).toBe(tokens === undefined ? undefined : "high");
+        expect(saved?.thinkingOptionId).toBe(tokens === undefined || empty ? undefined : "high");
       } finally {
         await stopFixture(fixture);
       }

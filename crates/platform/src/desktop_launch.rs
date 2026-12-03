@@ -34,6 +34,7 @@ pub type DesktopProcess = Child;
 const CODEXHOST_RELEASES_LATEST_URL: &str =
     "https://github.com/BytePioneer-AI/codex-host/releases/latest";
 const REMOTE_SSH_MANAGED_ENV: &str = "CODEXHOST_REMOTE_SSH_MANAGED";
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const DESKTOP_PRELAUNCH_EXIT_GRACE: Duration = Duration::from_secs(2);
 const REMOTE_PROFILE_ONLY_ENVIRONMENT: [&str; 3] = [
     "CODEX_INSTALL_DIR",

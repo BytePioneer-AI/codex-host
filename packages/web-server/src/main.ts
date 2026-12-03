@@ -576,6 +576,7 @@ const peerManager = new PeerHostManager(
   {
     allowLoopback: allowLoopbackPeers,
     localNodeId: localPeerNodeId,
+    launcherPath: launcher,
     projector: (threadId) => peerAttachments.projector(threadId),
     onPeerRealtime: (hostId, realtime) => {
       const peerNotifications = new ChPushNotifications(realtime, push, {

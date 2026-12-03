@@ -174,8 +174,13 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
   assert.equal(home.headers["x-content-type-options"], "nosniff");
   const status = await send(base, "/api/auth/status", { headers: { ...cookieHeader, ...remote } });
   assert.deepEqual(JSON.parse(status.body), { authenticated: true, local: false });
+  // A remote access token never gains local management privileges, even over loopback (e.g. SSH -L tunnel).
   assert.deepEqual(
     JSON.parse((await send(base, "/api/auth/status", { headers: bearer(secret) })).body),
+    { authenticated: true, local: false },
+  );
+  assert.deepEqual(
+    JSON.parse((await send(base, "/api/auth/status", { headers: bearer(LOCAL_TOKEN) })).body),
     { authenticated: true, local: true },
   );
 

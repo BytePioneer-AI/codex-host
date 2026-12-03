@@ -15,6 +15,7 @@ mod desktop_shell;
 mod host_service;
 mod installation_layout;
 mod launch_preferences;
+mod loopback_http;
 mod macos_signing;
 mod native_harness_broker;
 mod runtime_instance;
@@ -23,6 +24,8 @@ mod secure_storage;
 mod service_update;
 mod services;
 mod shortcut;
+mod ssh_askpass;
+mod ssh_handshake;
 mod startup_record;
 mod system_proxy_environment;
 mod web_service;
@@ -200,6 +203,7 @@ const USAGE: &str = "usage:
   codexhost launch-prefs set --surface <native-shell|codex-desktop> [--onboarding-completed true|false]
   codexhost web [--background] [--connect-devices] [--host <address>] [--port <port>] [--public-url <url>] [--trusted-proxy <addresses>] [--relay <control-host>]
   codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]
+  codexhost web ssh-handshake [--data <dir>] [--json]
   codexhost stop
   codexhost status
   codexhost autostart on|off|status
@@ -1995,6 +1999,7 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         Some("host") if is_delegation_host_command(arguments) => run_delegation_cli(arguments),
         Some("host") => host_service::run(&arguments[1..]),
         Some("web-service") => web_service::run(&arguments[1..]),
+        Some("internal") => run_internal(&arguments[1..]),
         Some("proxy-environment") if arguments.len() == 1 => {
             system_proxy_environment::print_proxy_environment()
         }
@@ -2073,6 +2078,13 @@ fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         Ok(())
     } else {
         std::process::exit(status.code().unwrap_or(1));
+    }
+}
+
+fn run_internal(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    match arguments.first().map(String::as_str) {
+        Some("ssh-askpass") => ssh_askpass::run(&arguments[1..]),
+        _ => Err("usage: codexhost internal ssh-askpass [prompt...]".into()),
     }
 }
 

@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { PeerChTransport } from "./peer-ch-host-client.ts";
 import {
   classifyPeerTransport,
+  isSshPeerRecord,
   parsePeerUrl,
   PeerHostPolicyError,
   resolveAndValidatePeerHost,
@@ -14,6 +15,7 @@ import {
 import {
   createPinnedLookup,
   isDnsResolutionError,
+  isManagedLoopbackTarget,
   openPeerHttpRequest,
   peerOutboundFetch,
   PeerProxyConfigError,
@@ -37,8 +39,21 @@ export interface PeerFetchInit {
   /** Bound only the initial response handshake by timeoutMs (used for streaming endpoints). */
   stream?: boolean;
   allowLoopback?: boolean | undefined;
+  managedLoopbackPort?: (() => number | undefined) | undefined;
   dnsLookup?: PeerDnsLookup | undefined;
   resolvedAddresses?: readonly PeerResolvedAddress[] | undefined;
+}
+
+function resolvePeerHttpOrigin(
+  record: PeerRecord,
+  managedLoopbackPort?: () => number | undefined,
+): string {
+  if (!isSshPeerRecord(record)) return record.origin;
+  const port = managedLoopbackPort?.();
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new RpcError("remote/offline", "SSH tunnel is not connected");
+  }
+  return `http://127.0.0.1:${String(port)}`;
 }
 
 function isRawBodyInit(body: BodyInit | object): body is BodyInit {
@@ -88,6 +103,7 @@ export async function peerFetch(
   }
   const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
   try {
+    const targetOrigin = resolvePeerHttpOrigin(record, init.managedLoopbackPort);
     const requestInit: PeerOutboundFetchInit = {
       method: init.method ?? "GET",
       redirect: "error",
@@ -96,12 +112,15 @@ export async function peerFetch(
       ...(init.duplex === undefined ? {} : { duplex: init.duplex }),
       ...(signal === undefined ? {} : { signal }),
       ...(init.allowLoopback === undefined ? {} : { allowLoopback: init.allowLoopback }),
+      ...(init.managedLoopbackPort === undefined
+        ? {}
+        : { managedLoopbackPort: init.managedLoopbackPort }),
       ...(init.dnsLookup === undefined ? {} : { dnsLookup: init.dnsLookup }),
       ...(init.resolvedAddresses === undefined
         ? {}
         : { resolvedAddresses: init.resolvedAddresses }),
     };
-    const res = await peerOutboundFetch(record.origin + path, requestInit);
+    const res = await peerOutboundFetch(targetOrigin + path, requestInit);
     if (res.ok || (res.status === 304 && headers.has("if-none-match"))) return res;
     const failure = await res
       .json()
@@ -169,6 +188,7 @@ async function pinnedPeerGetJson(
   path: PeerFetchPath,
   options: {
     allowLoopback?: boolean;
+    managedLoopbackPort?: (() => number | undefined) | undefined;
     dnsLookup?: PeerDnsLookup | undefined;
     signal?: AbortSignal;
     timeoutMs?: number;
@@ -176,34 +196,44 @@ async function pinnedPeerGetJson(
   } = {},
 ): Promise<unknown> {
   if (!record.enabled) throw new RpcError("remote/offline", "Remote peer is disabled");
-  const url = parsePeerUrl(record.origin + path, {
-    allowLoopback: options.allowLoopback === true,
-  });
-  const candidateProxy = resolvePeerProxyUrl(url);
-  let verified: readonly PeerResolvedAddress[] | undefined;
-  try {
-    verified = await resolveAndValidatePeerHost(url, {
-      allowLoopback: options.allowLoopback === true,
-      dnsLookup: options.dnsLookup,
-    });
-  } catch (err) {
-    if (
-      err instanceof PeerHostPolicyError ||
-      !candidateProxy ||
-      options.dnsLookup !== undefined ||
-      !isDnsResolutionError(err)
-    ) {
-      throw err;
+  let url: URL;
+  let proxy: URL | undefined;
+  let pinnedLookup: ReturnType<typeof createPinnedLookup> | undefined;
+  if (isSshPeerRecord(record)) {
+    const targetOrigin = resolvePeerHttpOrigin(record, options.managedLoopbackPort);
+    url = new URL(targetOrigin + path);
+    if (!isManagedLoopbackTarget(url, options.managedLoopbackPort)) {
+      throw new PeerHostPolicyError("Loopback peer addresses are not allowed");
     }
+    options.onResolved?.(undefined);
+  } else {
+    url = parsePeerUrl(record.origin + path, {
+      allowLoopback: options.allowLoopback === true,
+    });
+    const candidateProxy = resolvePeerProxyUrl(url);
+    let verified: readonly PeerResolvedAddress[] | undefined;
+    try {
+      verified = await resolveAndValidatePeerHost(url, {
+        allowLoopback: options.allowLoopback === true,
+        dnsLookup: options.dnsLookup,
+      });
+    } catch (err) {
+      if (
+        err instanceof PeerHostPolicyError ||
+        !candidateProxy ||
+        options.dnsLookup !== undefined ||
+        !isDnsResolutionError(err)
+      ) {
+        throw err;
+      }
+    }
+    options.onResolved?.(verified);
+    proxy = verified ? resolvePeerProxyUrl(url, { resolvedAddresses: verified }) : candidateProxy;
+    pinnedLookup = verified ? createPinnedLookup(verified) : undefined;
   }
-  options.onResolved?.(verified);
-  const proxy = verified
-    ? resolvePeerProxyUrl(url, { resolvedAddresses: verified })
-    : candidateProxy;
 
   const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? 8_000);
   const signal = options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
-  const pinnedLookup = verified ? createPinnedLookup(verified) : undefined;
 
   return await new Promise<unknown>((resolve, reject) => {
     let settled = false;
@@ -328,6 +358,9 @@ export class PeerHostClient {
   private readonly streamIdleTimeoutMs: number;
   private readonly rejectNodeId: string | undefined;
   private readonly allowLoopback: boolean;
+  private readonly managedLoopbackPort: (() => number | undefined) | undefined;
+  private readonly prepareConnection: ((signal: AbortSignal) => Promise<void>) | undefined;
+  private readonly stopOnAuthError: boolean;
   private readonly dnsLookup: PeerDnsLookup | undefined;
   private probedAddresses: readonly PeerResolvedAddress[] | undefined;
   private readonly fullKnownTurns = new Map<string, Map<string, string>>();
@@ -358,6 +391,9 @@ export class PeerHostClient {
       initialManifest?: c.RemotePeerManifest;
       rejectNodeId?: string;
       allowLoopback?: boolean;
+      managedLoopbackPort?: () => number | undefined;
+      prepareConnection?: (signal: AbortSignal) => Promise<void>;
+      stopOnAuthError?: boolean;
       dnsLookup?: PeerDnsLookup;
     } = {},
   ) {
@@ -365,10 +401,17 @@ export class PeerHostClient {
     this.streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
     this.rejectNodeId = options.rejectNodeId;
     this.allowLoopback = options.allowLoopback === true;
+    this.managedLoopbackPort = options.managedLoopbackPort;
+    this.prepareConnection = options.prepareConnection;
+    this.stopOnAuthError = options.stopOnAuthError === true;
     this.dnsLookup = options.dnsLookup;
     if (options.initialManifest !== undefined) {
       this.manifest = options.initialManifest;
     }
+  }
+
+  httpOrigin(): string {
+    return resolvePeerHttpOrigin(this.record, this.managedLoopbackPort);
   }
 
   private rememberSnapshotTurns(body: object, result: unknown): void {
@@ -428,7 +471,18 @@ export class PeerHostClient {
 
   summary(): c.RemotePeerSummary {
     const { peerId, name, color, origin, enabled, createdAt, updatedAt } = this.record;
-    const { encrypted, transportKind } = classifyPeerTransport(origin);
+    const { encrypted, transportKind } = isSshPeerRecord(this.record)
+      ? { encrypted: true, transportKind: "ssh" as const }
+      : classifyPeerTransport(origin);
+    const sshSummary: c.RemotePeerSshSummary | undefined = this.record.ssh
+      ? {
+          host: this.record.ssh.host,
+          ...(this.record.ssh.port !== undefined ? { port: this.record.ssh.port } : {}),
+          ...(this.record.ssh.user !== undefined ? { user: this.record.ssh.user } : {}),
+          authMode: this.record.ssh.authMode,
+          ...(this.record.sshKeyPath !== undefined ? { keyInstalled: true } : {}),
+        }
+      : undefined;
     const { version, platform, hostname, homeDir, projects, nodeId, peerNodes, capabilities } =
       this.manifest ?? {};
     const pairedBack =
@@ -450,6 +504,7 @@ export class PeerHostClient {
       ...(pairedBack === undefined ? {} : { pairedBack }),
       encrypted,
       transportKind,
+      ...(sshSummary !== undefined ? { ssh: sshSummary } : {}),
       version,
       platform,
       hostname,
@@ -513,8 +568,14 @@ export class PeerHostClient {
 
   outboundFetchOptions(): Pick<
     PeerOutboundFetchInit,
-    "allowLoopback" | "dnsLookup" | "resolvedAddresses"
+    "allowLoopback" | "managedLoopbackPort" | "dnsLookup" | "resolvedAddresses"
   > {
+    if (this.managedLoopbackPort !== undefined) {
+      return {
+        allowLoopback: false,
+        managedLoopbackPort: this.managedLoopbackPort,
+      };
+    }
     return {
       allowLoopback: this.allowLoopback,
       ...(this.probedAddresses !== undefined
@@ -556,6 +617,7 @@ export class PeerHostClient {
       const manifest = c.remotePeerManifestSchema.parse(
         await pinnedPeerGetJson(this.record, "/api/peer/v1/manifest", {
           allowLoopback: this.allowLoopback,
+          managedLoopbackPort: this.managedLoopbackPort,
           dnsLookup: this.dnsLookup,
           signal: this.life.signal,
           onResolved: (addresses) => {
@@ -614,6 +676,10 @@ export class PeerHostClient {
         idleTimer.unref();
       };
       try {
+        if (this.prepareConnection) {
+          await this.prepareConnection(this.life.signal);
+          if (this.life.signal.aborted) return;
+        }
         if (!this.manifestVerified) {
           await this.probe();
           if (this.life.signal.aborted) return;
@@ -711,6 +777,7 @@ export class PeerHostClient {
       if (this.life.signal.aborted) return;
       this.initialConnection.resolve(undefined);
       this.changed(this.hostId);
+      if (this.state === "auth-error" && this.stopOnAuthError) return;
       await sleep(delay, undefined, { signal: this.life.signal }).catch(() => {});
       delay = Math.min(delay * 2, 30000);
     }

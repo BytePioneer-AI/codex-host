@@ -26,12 +26,18 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
                 ]),
             )
         }
+        "web" if is_web_ssh_handshake_options(options) => (
+            "codexhost web ssh-handshake [--data <dir>] [--json]\n\
+             Ensures background Web and Shared Host are running on loopback, retrieves the remote access token, verifies it against /api/peer/v1/manifest, and emits a single delimited JSON line.",
+            Some(&["ssh-handshake", "--json"]),
+        ),
         "web" => (
             "codexhost web [--background] [--connect-devices] [--host <address>] [--port <port>]\n    \
              [--public-url <url>] [--trusted-proxy <addresses>] [--relay <control-host>]\n    \
              [--node <absolute-file>] [--host-runtime <absolute-file>]\n    \
              [--web-runtime <absolute-file>] [--data <absolute-directory>]\n  \
-             codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive] (alias: web --pair)",
+             codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive] (alias: web --pair)\n  \
+             codexhost web ssh-handshake [--data <dir>] [--json]",
             Some(&["--background", "--connect-devices", "--update-recovery"]),
         ),
         "launch" => (
@@ -103,6 +109,18 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
     help_requested.then_some(synopsis)
 }
 
+fn is_web_ssh_handshake_options(options: &[String]) -> bool {
+    let mut index = 0;
+    while index < options.len() {
+        match options[index].as_str() {
+            "ssh-handshake" => return true,
+            "--node" | "--host-runtime" | "--web-runtime" => index += 2,
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn is_help_flag(option: &str) -> bool {
     matches!(option, "--help" | "-h")
 }
@@ -131,13 +149,22 @@ mod tests {
     #[test]
     fn help_options_do_not_override_values_or_delegated_help() {
         for arguments in [
-            ["web", "--host", "--help"],
-            ["inspect", "--custom-install", "-h"],
-            ["launch", "--pi", "--help"],
-            ["desktop-screenshot", "--display", "--help"],
-            ["host", "info", "--help"],
+            ["web", "--host", "--help"].as_slice(),
+            ["inspect", "--custom-install", "-h"].as_slice(),
+            ["launch", "--pi", "--help"].as_slice(),
+            ["desktop-screenshot", "--display", "--help"].as_slice(),
+            ["host", "info", "--help"].as_slice(),
+            ["internal", "ssh-askpass", "--help"].as_slice(),
         ] {
-            assert!(subcommand_usage(&arguments.map(String::from)).is_none());
+            assert!(
+                subcommand_usage(
+                    &arguments
+                        .iter()
+                        .map(|arg| (*arg).to_owned())
+                        .collect::<Vec<_>>()
+                )
+                .is_none()
+            );
         }
     }
 }

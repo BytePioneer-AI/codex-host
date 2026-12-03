@@ -70,6 +70,41 @@ export function UnlockIcon(): ReactNode {
   );
 }
 
+export function LockIcon({
+  size = 11,
+  className,
+}: {
+  size?: number;
+  className?: string;
+}): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <rect
+        x="3.25"
+        y="7.25"
+        width="9.5"
+        height="6.5"
+        rx="1.75"
+        stroke="currentColor"
+        strokeWidth="1.4"
+      />
+      <path
+        d="M5.5 7.25V5.25a2.5 2.5 0 0 1 5 0v2"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export function CheckMarkIcon({ className }: { className?: string }): ReactNode {
   return (
     <svg

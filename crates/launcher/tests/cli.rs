@@ -1,5 +1,6 @@
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::thread;
@@ -515,5 +516,123 @@ fn unknown_commands_remain_errors() {
             .expect("run launcher");
         assert_eq!(output.status.code(), Some(1), "{arguments:?}");
         assert!(output.stdout.is_empty(), "{arguments:?}");
+    }
+}
+
+#[test]
+fn internal_ssh_askpass_handles_success_cancellation_and_ssrf_rejection() {
+    // 1. Success path (even when HTTP_PROXY is set and prompt looks like "--help").
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
+    let addr = listener.local_addr().expect("local addr");
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept askpass");
+        let mut req = [0_u8; 4096];
+        let count = stream.read(&mut req).expect("read request");
+        let text = String::from_utf8_lossy(&req[..count]);
+        assert!(text.contains("Authorization: Bearer askpass-secret-token\r\n"));
+        assert!(text.ends_with(r#"{"prompt":"--help"}"#));
+        let body = r#"{"ok":true,"response":"yes"}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream
+            .write_all(response.as_bytes())
+            .expect("write response");
+    });
+
+    let output = Command::new(launcher_path())
+        .args(["internal", "ssh-askpass", "--help"])
+        .env(
+            "CODEXHOST_SSH_ASKPASS_URL",
+            format!("http://{addr}/askpass"),
+        )
+        .env("CODEXHOST_SSH_ASKPASS_TOKEN", "askpass-secret-token")
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("ALL_PROXY", "http://127.0.0.1:1")
+        .output()
+        .expect("run ssh-askpass");
+    server.join().expect("join server");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"yes\n");
+    assert!(output.stderr.is_empty());
+
+    // 2. Cancellation path: empty stdout, non-zero exit, no secret in stderr.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind cancel listener");
+    let addr = listener.local_addr().expect("local addr");
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept cancel");
+        let mut req = [0_u8; 4096];
+        let _ = stream.read(&mut req);
+        let body = r#"{"ok":false}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(response.as_bytes());
+    });
+
+    let cancelled = Command::new(launcher_path())
+        .args(["internal", "ssh-askpass", "Password: "])
+        .env(
+            "CODEXHOST_SSH_ASKPASS_URL",
+            format!("http://{addr}/askpass"),
+        )
+        .env("CODEXHOST_SSH_ASKPASS_TOKEN", "cancel-secret-token")
+        .output()
+        .expect("run cancelled ssh-askpass");
+    server.join().expect("join cancel server");
+    assert!(!cancelled.status.success());
+    assert!(cancelled.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&cancelled.stderr).contains("cancel-secret-token"));
+
+    // 3. Non-loopback URL rejected (SSRF guard).
+    let rejected = Command::new(launcher_path())
+        .args(["internal", "ssh-askpass", "Password: "])
+        .env(
+            "CODEXHOST_SSH_ASKPASS_URL",
+            "http://example.com:4400/askpass",
+        )
+        .env("CODEXHOST_SSH_ASKPASS_TOKEN", "ssrf-secret-token")
+        .output()
+        .expect("run rejected ssh-askpass");
+    assert!(!rejected.status.success());
+    assert!(rejected.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&rejected.stderr).contains("ssrf-secret-token"));
+}
+
+#[test]
+fn web_ssh_handshake_help_supports_direct_and_npm_injected_options() {
+    for args in [
+        &["web", "ssh-handshake", "--help"][..],
+        &[
+            "web",
+            "--node",
+            "/usr/bin/node",
+            "--host-runtime",
+            "/opt/host.mjs",
+            "--web-runtime",
+            "/opt/web.mjs",
+            "ssh-handshake",
+            "--help",
+        ],
+    ] {
+        let output = Command::new(launcher_path())
+            .args(args)
+            .output()
+            .expect("run ssh-handshake help");
+        assert!(output.status.success(), "{args:?}");
+        assert!(output.stderr.is_empty(), "{args:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.starts_with("usage: codexhost web ssh-handshake [--data <dir>] [--json]"),
+            "{stdout}"
+        );
     }
 }

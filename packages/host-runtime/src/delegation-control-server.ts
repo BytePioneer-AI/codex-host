@@ -176,11 +176,15 @@ async function startWithWatch(
   const notifyThreadId = remoteHostId
     ? resolveRemoteStartNotifyThreadId(start, callerAuth)
     : (result.parentThreadId ?? "");
+  const remoteCallerThreadId =
+    typeof start.callerThreadId === "string" && start.callerThreadId
+      ? start.callerThreadId
+      : typeof start.parentThreadId === "string" && start.parentThreadId
+        ? start.parentThreadId
+        : undefined;
   const watchInput: ThreadWatchInput = {
     ...(remoteHostId ? { hostId: remoteHostId } : {}),
-    ...(remoteHostId && typeof start.callerThreadId === "string"
-      ? { callerThreadId: start.callerThreadId }
-      : {}),
+    ...(remoteHostId && remoteCallerThreadId ? { callerThreadId: remoteCallerThreadId } : {}),
     threadId: result.threadId,
     notifyThreadId,
     timeoutMs: watchTimeoutMs as number,

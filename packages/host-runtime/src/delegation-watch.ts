@@ -693,6 +693,10 @@ export class DelegationWatchService {
 
   #schedule(delayMs?: number): void {
     if (this.#closed) return;
+    if (this.#ticking) {
+      if (delayMs === 0) this.#nudgePending = true;
+      return;
+    }
     const resolvedDelay = delayMs ?? this.#nextScheduleDelayMs();
     if (resolvedDelay === undefined) return;
     const clamped = Math.max(0, resolvedDelay);
@@ -798,6 +802,7 @@ export class DelegationWatchService {
         nudgeEpoch: watch.nudgeEpoch ?? 0,
       }));
     if (snapshotWatches.length === 0) return;
+    const readStartedAt = Date.now();
     const task = (async () => {
       let snapshot: DelegationThreadSnapshot | undefined;
       let readError: unknown;
@@ -822,13 +827,15 @@ export class DelegationWatchService {
         ) {
           continue;
         }
+        const supersededByNudge = (watch.nudgeEpoch ?? 0) !== nudgeEpoch;
+        const allowTimeout = readStartedAt >= watch.deadline && !supersededByNudge;
         const observed = hasError
-          ? this.#evaluateReadError(watch, readError)
-          : this.#evaluateSnapshot(watch, snapshot as DelegationThreadSnapshot);
+          ? this.#evaluateReadError(watch, readError, { allowTimeout })
+          : this.#evaluateSnapshot(watch, snapshot as DelegationThreadSnapshot, { allowTimeout });
         if (observed) {
           await this.#applyObservedOutcome(watch, observed);
           transitioned = true;
-        } else if ((watch.nudgeEpoch ?? 0) !== nudgeEpoch) {
+        } else if (supersededByNudge || completedAt >= watch.deadline) {
           watch.nextObserveAt = 0;
           renudged = true;
         } else {
@@ -903,9 +910,11 @@ export class DelegationWatchService {
   #evaluateSnapshot(
     watch: Watch,
     snapshot: DelegationThreadSnapshot,
+    options: { allowTimeout?: boolean } = {},
   ):
     | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
     | undefined {
+    const allowTimeout = options.allowTimeout ?? true;
     delete watch.observeGraceUntil;
     const turnId = snapshot.turn?.turnId;
     const crossedRestart = watch.crossedRestart === true && !watch.hostId;
@@ -939,15 +948,17 @@ export class DelegationWatchService {
       };
     }
     delete watch.unreadableSince;
-    return Date.now() >= watch.deadline ? { outcome: "timedOut" } : undefined;
+    return allowTimeout && Date.now() >= watch.deadline ? { outcome: "timedOut" } : undefined;
   }
 
   #evaluateReadError(
     watch: Watch,
     error: unknown,
+    options: { allowTimeout?: boolean } = {},
   ):
     | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
     | undefined {
+    const allowTimeout = options.allowTimeout ?? true;
     if (watch.observeGraceUntil !== undefined) {
       // Until the session that owns the Thread registers again, a failed read says nothing.
       if (Date.now() < watch.observeGraceUntil) return undefined;
@@ -967,7 +978,7 @@ export class DelegationWatchService {
     watch.lastReadError = error instanceof Error ? error.message : String(error);
     const graceMs = watch.hostId ? this.#remoteUnreadableGraceMs : this.#unreadableGraceMs;
     if (Date.now() - watch.unreadableSince >= graceMs) return { outcome: "unreadable" };
-    return Date.now() >= watch.deadline ? { outcome: "timedOut" } : undefined;
+    return allowTimeout && Date.now() >= watch.deadline ? { outcome: "timedOut" } : undefined;
   }
 
   /** All notifications pending for one subscriber start a single Turn. */

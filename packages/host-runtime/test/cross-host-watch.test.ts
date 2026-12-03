@@ -43,6 +43,7 @@ function createLocalRegistration(options: {
   threads: Map<string, DelegationThreadSnapshot>;
   sent?: Array<{ threadId: string; message: string }>;
   delegationParents?: Map<string, string>;
+  activeNativeThreadIds?: () => string[];
 }): DelegationControlRegistration {
   const sent = options.sent ?? [];
   return {
@@ -79,6 +80,9 @@ function createLocalRegistration(options: {
     canHandleStart: () => true,
     ownsThread: (threadId) => options.threads.has(threadId),
     delegationParent: async (threadId) => options.delegationParents?.get(threadId),
+    ...(options.activeNativeThreadIds
+      ? { activeNativeThreadIds: options.activeNativeThreadIds }
+      : {}),
   };
 }
 
@@ -718,5 +722,216 @@ describe("cross-host thread watch", () => {
     );
     expect(conflictCli.code).toBe(1);
     expect(JSON.parse(conflictCli.stderr).error.code).toBe("INVALID_ARGUMENT");
+  });
+
+  it("falls back to parentThreadId as callerThreadId in remote startWithWatch under shared native token with multiple active threads", async () => {
+    const remoteHostId = "remote-peer:peer-b";
+    const localThreads = new Map<string, DelegationThreadSnapshot>([
+      ["native-1", snapshot("native-1", "completed", { title: "Native One" })],
+      ["native-2", snapshot("native-2", "running", { title: "Native Two" })],
+    ]);
+    const remotePeer: RemotePeerDelegationClient = {
+      listHosts: async () => ({ hosts: [] }),
+      call: vi.fn(async (req) => {
+        if (req.operation === "start") {
+          return {
+            delegationId: "del-shared",
+            threadId: "remote-shared-1",
+            turnId: "turn-1",
+            harnessId: "pi",
+            deepLink: "codex://threads/remote-shared-1",
+            status: "running",
+            parentThreadId: "peer:opaque-from-b",
+            next: { read: "", wait: "" },
+          };
+        }
+        if (req.operation === "read") {
+          return snapshot(req.input.threadId as string, "running");
+        }
+        throw new Error(`Unexpected op ${req.operation}`);
+      }),
+    };
+
+    const registry = new DelegationControlRegistry({
+      remotePeer,
+      watchOptions: { pollIntervalMs: 30, remotePollIntervalMs: 60_000 },
+    });
+    cleanups.push(() => registry.close());
+    registry.register(
+      createLocalRegistration({
+        threads: localThreads,
+        activeNativeThreadIds: () => ["native-1", "native-2"],
+      }),
+    );
+
+    const started = (await routeDelegationRequest(
+      { api: registry, watchApi: registry },
+      "/v1/delegate/start",
+      {
+        hostId: remoteHostId,
+        harnessId: "pi",
+        cwd: "/remote/repo",
+        task: "shared native start",
+        parentThreadId: "native-1",
+        watchTimeoutMs: 5_000,
+      },
+      { kind: "agent" },
+    )) as { watch?: unknown };
+
+    expect(started.watch).toMatchObject({
+      hostId: remoteHostId,
+      threadId: "remote-shared-1",
+      notifyThreadId: "native-1",
+      state: "watching",
+    });
+  });
+
+  it("re-reads instead of emitting timedOut when a pre-deadline remote read resolves after deadline", async () => {
+    const remoteHostId = "remote-peer:peer-b";
+    const localThreads = new Map<string, DelegationThreadSnapshot>([
+      ["local-parent", snapshot("local-parent", "completed")],
+    ]);
+    const sent: Array<{ threadId: string; message: string }> = [];
+    let readCount = 0;
+    let releasePreDeadlineRead!: () => void;
+
+    const remotePeer: RemotePeerDelegationClient = {
+      listHosts: async () => ({ hosts: [] }),
+      call: vi.fn(async (req) => {
+        if (req.operation !== "read") throw new Error(`Unexpected op ${req.operation}`);
+        readCount += 1;
+        if (readCount === 1) {
+          // Registration read.
+          return snapshot("remote-race", "running", { title: "Race Task" });
+        }
+        if (readCount === 2) {
+          // Pre-deadline observation that resolves only after the deadline has passed.
+          await new Promise<void>((resolve) => {
+            releasePreDeadlineRead = resolve;
+          });
+          return snapshot("remote-race", "running", { title: "Race Task" });
+        }
+        // Fresh post-deadline read sees the real completion.
+        return snapshot("remote-race", "completed", { title: "Race Task" });
+      }),
+    };
+
+    const registry = new DelegationControlRegistry({
+      remotePeer,
+      watchOptions: { pollIntervalMs: 15, remotePollIntervalMs: 60_000 },
+    });
+    cleanups.push(() => registry.close());
+    registry.register(createLocalRegistration({ threads: localThreads, sent }));
+
+    await registry.watch({
+      hostId: remoteHostId,
+      threadId: "remote-race",
+      notifyThreadId: "local-parent",
+      timeoutMs: 120,
+    });
+
+    // Launch a read before deadline, wait until after deadline, nudge, then release the stale running reply.
+    registry.nudgeRemoteWatch(remoteHostId, "remote-race");
+    await waitFor(() => typeof releasePreDeadlineRead === "function");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    registry.nudgeRemoteWatch(remoteHostId, "remote-race");
+    releasePreDeadlineRead();
+
+    await waitFor(() => sent.length === 1);
+    const parsed = parseThreadWatchNotice(sent[0]!.message);
+    expect(parsed).toEqual([
+      {
+        hostId: remoteHostId,
+        threadId: "remote-race",
+        label: "Race Task",
+        outcome: "completed",
+      },
+    ]);
+    expect(readCount).toBeGreaterThanOrEqual(3);
+  });
+
+  it("does not schedule overlapping ticks while async client event delivery is in progress", async () => {
+    const remoteHostId = "remote-peer:peer-b";
+    const remoteStatus = new Map<string, DelegationThreadSnapshot["status"]>([
+      ["remote-1", "running"],
+      ["remote-2", "running"],
+    ]);
+    let releaseFirstAppend!: () => void;
+    let releaseSecondRead!: () => void;
+    let secondReadCount = 0;
+    const appended: Array<{ client: string; events: readonly { threadId: string }[] }> = [];
+
+    const slowClientEvents = {
+      append: vi.fn(async (client: string, events: readonly { threadId: string }[]) => {
+        appended.push({ client, events: [...events] });
+        if (appended.length === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstAppend = resolve;
+          });
+        }
+      }),
+    };
+
+    const remotePeer: RemotePeerDelegationClient = {
+      listHosts: async () => ({ hosts: [] }),
+      call: vi.fn(async (req) => {
+        if (req.operation !== "read") throw new Error(`Unexpected op ${req.operation}`);
+        const id = req.input.threadId as string;
+        if (id === "remote-2") {
+          secondReadCount += 1;
+          if (secondReadCount === 2) {
+            await new Promise<void>((resolve) => {
+              releaseSecondRead = resolve;
+            });
+          }
+        }
+        return snapshot(id, remoteStatus.get(id) ?? "running");
+      }),
+    };
+
+    const registry = new DelegationControlRegistry({
+      remotePeer,
+      clientEvents: slowClientEvents,
+      watchOptions: { pollIntervalMs: 15, remotePollIntervalMs: 60_000 },
+    });
+    cleanups.push(() => registry.close());
+
+    await registry.watch({
+      hostId: remoteHostId,
+      threadId: "remote-1",
+      notifyThreadId: "client:slow-bot",
+      timeoutMs: 60_000,
+    });
+    await registry.watch({
+      hostId: remoteHostId,
+      threadId: "remote-2",
+      notifyThreadId: "client:slow-bot",
+      timeoutMs: 60_000,
+    });
+
+    // Complete remote-1 so #tick() enters slowClientEvents.append (staying in #ticking === true).
+    remoteStatus.set("remote-1", "completed");
+    registry.nudgeRemoteWatch(remoteHostId, "remote-1");
+    registry.nudgeRemoteWatch(remoteHostId, "remote-2");
+    await waitFor(
+      () => typeof releaseFirstAppend === "function" && typeof releaseSecondRead === "function",
+    );
+
+    // While #ticking is still true, finish remote-2's background read (which invokes #schedule() in finally)
+    // and send a nudge for remote-2.
+    releaseSecondRead();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // Must not have started a concurrent tick that re-delivers remote-1!
+    expect(slowClientEvents.append).toHaveBeenCalledTimes(1);
+
+    // Now finish remote-2, nudge while still ticking, and release the first append.
+    remoteStatus.set("remote-2", "completed");
+    registry.nudgeRemoteWatch(remoteHostId, "remote-2");
+    releaseFirstAppend();
+
+    await waitFor(() => appended.length === 2);
+    expect(appended[0]?.events.map((e) => e.threadId)).toEqual(["remote-1"]);
+    expect(appended[1]?.events.map((e) => e.threadId)).toEqual(["remote-2"]);
   });
 });

@@ -254,6 +254,57 @@ function __codexhostDesktopShellInit(config) {
         await invoke("open_codex_desktop");
       },
     });
+
+    const downloadListeners = new Set();
+    const pendingDownloadEvents = [];
+
+    const dispatchDownloadEvent = (payload) => {
+      if (!payload || typeof payload !== "object" || typeof payload.id !== "string") return;
+      if (downloadListeners.size === 0) {
+        pendingDownloadEvents.push(payload);
+        if (pendingDownloadEvents.length > 32) pendingDownloadEvents.shift();
+        return;
+      }
+      for (const listener of [...downloadListeners]) {
+        try {
+          listener(payload);
+        } catch {}
+      }
+    };
+
+    window.__codexhostDispatchDownloadEvent = dispatchDownloadEvent;
+    window.__codexhostDownloads = Object.freeze({
+      start: async (params) => {
+        await invoke("download_start", {
+          id: String(params?.id ?? ""),
+          sessionId: String(params?.sessionId ?? ""),
+          path: String(params?.path ?? ""),
+          suggestedName:
+            typeof params?.suggestedName === "string" && params.suggestedName.length > 0
+              ? params.suggestedName
+              : null,
+        });
+      },
+      cancel: async (id) => Boolean(await invoke("download_cancel", { id: String(id ?? "") })),
+      reveal: async (id) => {
+        await invoke("download_reveal", { id: String(id ?? "") });
+      },
+      subscribe: (listener) => {
+        if (typeof listener !== "function") return () => {};
+        downloadListeners.add(listener);
+        if (pendingDownloadEvents.length > 0) {
+          const queued = pendingDownloadEvents.splice(0, pendingDownloadEvents.length);
+          for (const event of queued) {
+            try {
+              listener(event);
+            } catch {}
+          }
+        }
+        return () => {
+          downloadListeners.delete(listener);
+        };
+      },
+    });
   }
 
   if (isEmbeddedPage) {

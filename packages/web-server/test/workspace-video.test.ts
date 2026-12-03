@@ -129,7 +129,7 @@ test("workspace media requires authentication and a local workspace, and support
   assert.equal(download.headers.get("content-type"), "application/octet-stream");
   assert.equal(
     download.headers.get("content-disposition"),
-    `attachment; filename="download"; filename*=UTF-8''${encodeURIComponent(audioName)}`,
+    `attachment; filename="#1.MP3"; filename*=UTF-8''${encodeURIComponent(audioName)}`,
   );
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
 });

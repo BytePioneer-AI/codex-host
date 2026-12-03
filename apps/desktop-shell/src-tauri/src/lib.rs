@@ -106,6 +106,7 @@ struct Shell {
     zoom_persist: Arc<Mutex<Option<u16>>>,
     notifications: Arc<Mutex<NotificationController>>,
     notifications_persist: Arc<Mutex<Option<bool>>>,
+    downloads: Arc<download::DownloadManager>,
 }
 
 fn navigation_for(app: &AppHandle, url: &Url) -> Navigation {
@@ -948,6 +949,60 @@ async fn notification_open_settings(
     .map_err(|error| format!("Notification settings task failed: {error}"))?
 }
 
+#[tauri::command]
+async fn download_start(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    shell: State<'_, Shell>,
+    id: String,
+    session_id: String,
+    path: String,
+    suggested_name: Option<String>,
+) -> Result<(), String> {
+    require_live_web_window(&window, &shell)?;
+    let login_url = shell
+        .view
+        .lock()
+        .unwrap()
+        .last_login
+        .clone()
+        .ok_or_else(|| "Downloads require an authenticated Web origin".to_owned())?;
+    download::start_workspace_download(
+        app,
+        shell.downloads.clone(),
+        login_url,
+        id,
+        session_id,
+        path,
+        suggested_name,
+    )
+}
+
+#[tauri::command]
+async fn download_cancel(
+    window: tauri::WebviewWindow,
+    shell: State<'_, Shell>,
+    id: String,
+) -> Result<bool, String> {
+    require_live_web_window(&window, &shell)?;
+    Ok(shell.downloads.cancel(&id))
+}
+
+#[tauri::command]
+async fn download_reveal(
+    window: tauri::WebviewWindow,
+    shell: State<'_, Shell>,
+    id: String,
+) -> Result<(), String> {
+    require_live_web_window(&window, &shell)?;
+    let downloads = shell.downloads.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        download::reveal_completed_download(&downloads, &id)
+    })
+    .await
+    .map_err(|error| format!("Reveal download task failed: {error}"))?
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--extension-window")) {
         return extension_window::run();
@@ -1028,6 +1083,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             zoom_persist,
             notifications,
             notifications_persist,
+            downloads: Arc::new(download::DownloadManager::new()),
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
@@ -1051,6 +1107,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             notification_set_enabled,
             notification_send,
             notification_open_settings,
+            download_start,
+            download_cancel,
+            download_reveal,
             codex_desktop_installed,
             open_codex_desktop
         ])

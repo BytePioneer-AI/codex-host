@@ -13,7 +13,11 @@ import {
 } from "./peer-workspace-files-http.ts";
 import { remoteSessionIdentity } from "./remote-sessions.ts";
 import { RpcError, type StreamSink } from "./transport.ts";
-import type { WorkspaceDownloadGrant, WorkspaceDownloadTickets } from "./workspace-file-actions.ts";
+import {
+  formatAttachmentContentDisposition,
+  type WorkspaceDownloadGrant,
+  type WorkspaceDownloadTickets,
+} from "./workspace-file-actions.ts";
 import type { FileReferenceCandidate } from "./workspace-file-search.ts";
 
 export type PeerWorkspaceFileEndpoint = Pick<PeerHostClient, "record" | "state" | "manifest"> &
@@ -92,14 +96,6 @@ function isNestedRemoteThreadId(threadId: string): boolean {
     threadId.startsWith(REMOTE_CONTROL_PREFIX) ||
     threadId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)
   );
-}
-
-function encodeContentDisposition(fileName: string): string {
-  const encoded = encodeURIComponent(fileName).replace(
-    /[!'()*]/gu,
-    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-  return `attachment; filename="download"; filename*=UTF-8''${encoded}`;
 }
 
 function fileBaseName(rawPath: string): string {
@@ -1066,7 +1062,7 @@ export class RemotePeerWorkspaceFiles {
       const parsedLength = rawLength !== null ? Number(rawLength) : undefined;
       const headers: Record<string, string> = {
         "Content-Type": "application/octet-stream",
-        "Content-Disposition": encodeContentDisposition(fileBaseName(path)),
+        "Content-Disposition": formatAttachmentContentDisposition(fileBaseName(path)),
         ...(parsedLength !== undefined && Number.isSafeInteger(parsedLength) && parsedLength >= 0
           ? { "Content-Length": String(parsedLength) }
           : {}),

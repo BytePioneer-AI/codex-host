@@ -1,0 +1,10 @@
+{
+  "identifier": "desktop-downloads",
+  "description": "Controlled native streaming download commands for the main desktop shell window on the local loopback Web UI only.",
+  "webviews": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"]
+  },
+  "permissions": ["allow-download-start", "allow-download-cancel", "allow-download-reveal"]
+}

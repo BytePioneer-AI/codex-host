@@ -215,8 +215,17 @@
   gap: 5px;
 }
 
-.row:hover .metaCluster,
-.row.menuOpen .metaCluster {
+.statusCluster {
+  justify-content: center;
+  min-width: 16px;
+  height: 20px;
+}
+
+.statusCluster [data-state="done"] {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster {
   display: none;
 }
 
@@ -225,43 +234,6 @@
   line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
-}
-
-.dotRunning {
-  width: 6.5px;
-  height: 6.5px;
-  border-radius: 999px;
-  background: #22c55e;
-  box-shadow: 0 0 0 2px color-mix(in srgb, #22c55e 22%, transparent);
-  animation: groupPulse 1.8s ease-in-out infinite;
-}
-
-.dotNeedsYou {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: #f59e0b;
-  box-shadow: 0 0 0 2.5px color-mix(in srgb, #f59e0b 26%, transparent);
-  animation: groupPulse 1.5s ease-in-out infinite;
-}
-
-.dotUnread {
-  width: 6.5px;
-  height: 6.5px;
-  border-radius: 999px;
-  background: var(--dsw-alias-state-business-primary);
-}
-
-@keyframes groupPulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.55;
-    transform: scale(0.88);
-  }
 }
 
 .menuTrigger {
@@ -277,9 +249,7 @@
   cursor: pointer;
 }
 
-.row:hover .menuTrigger,
-.row.menuOpen .menuTrigger,
-.row:focus-within .menuTrigger {
+.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .menuTrigger {
   display: grid;
 }
 
@@ -312,7 +282,7 @@
     height: 34px;
   }
 
-  .row:hover .metaCluster {
+  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster {
     display: inline-flex;
   }
 }
@@ -336,9 +306,13 @@
   height: 34px;
 }
 
+:global([data-phone-drawer])
+  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+  .metaCluster {
+  display: inline-flex;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .dotRunning,
-  .dotNeedsYou,
   .chevron {
     animation: none;
     transition: none;

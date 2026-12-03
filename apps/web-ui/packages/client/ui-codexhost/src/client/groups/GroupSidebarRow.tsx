@@ -12,6 +12,8 @@ import {
   IconTrashOutlineRegular,
   Menu,
   MenuItemButton,
+  StateDot,
+  type StateDotState,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { GroupRoom } from "@codexhost/shared-contracts";
@@ -65,6 +67,23 @@ export function GroupSidebarRowView({
   const hasUnread = !selected && lastReadSeq !== undefined && room.lastSeq > lastReadSeq;
   const timeText =
     placement === "recent" ? formatGroupRelativeTime(room.updatedAt, Date.now(), t) : null;
+  const statusIndicator: { state: StateDotState; label: string } | null =
+    activity.needsYouCount > 0
+      ? {
+          state: "warning",
+          label: t("row.needsYou", { count: String(activity.needsYouCount) }),
+        }
+      : activity.runningCount > 0
+        ? {
+            state: "ongoing",
+            label: t("row.running", { count: String(activity.runningCount) }),
+          }
+        : hasUnread
+          ? {
+              state: "done",
+              label: t("row.unread"),
+            }
+          : null;
 
   const openRoom = (): void => {
     phoneSidebar?.close();
@@ -110,24 +129,23 @@ export function GroupSidebarRowView({
           event.stopPropagation();
         }}
       >
-        <span className={css.metaCluster}>
-          {activity.needsYouCount > 0 ? (
-            <span
-              className={css.dotNeedsYou}
-              title={t("row.needsYou", { count: String(activity.needsYouCount) })}
-              aria-label={t("row.needsYou", { count: String(activity.needsYouCount) })}
+        {statusIndicator !== null ? (
+          <span
+            className={clsx(css.metaCluster, css.statusCluster)}
+            data-group-status={statusIndicator.state}
+            title={statusIndicator.label}
+            aria-label={statusIndicator.label}
+          >
+            <StateDot
+              state={statusIndicator.state}
+              size={statusIndicator.state === "ongoing" ? 16 : undefined}
             />
-          ) : activity.runningCount > 0 ? (
-            <span
-              className={css.dotRunning}
-              title={t("row.running", { count: String(activity.runningCount) })}
-              aria-label={t("row.running", { count: String(activity.runningCount) })}
-            />
-          ) : hasUnread ? (
-            <span className={css.dotUnread} title={t("row.unread")} aria-label={t("row.unread")} />
-          ) : null}
-          <span className={css.memberCount}>{timeText ?? String(activity.activeCount)}</span>
-        </span>
+          </span>
+        ) : (
+          <span className={css.metaCluster}>
+            <span className={css.memberCount}>{timeText ?? String(activity.activeCount)}</span>
+          </span>
+        )}
         <Menu
           open={menuOpen}
           onClose={() => setMenuOpen(false)}

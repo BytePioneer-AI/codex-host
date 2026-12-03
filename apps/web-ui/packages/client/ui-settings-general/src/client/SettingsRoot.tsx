@@ -10,23 +10,40 @@
  * sessions-derived empty-Hero fact is active. Visible dialog chrome belongs
  * to the step, so a mounted-but-deciding step paints nothing here.
  */
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
   ConnectionIndicator,
   Tooltip,
   useModalLayer,
-  IconAgentPresetOutlineMedium,
-  IconArchiveOutlineMedium,
   IconCloseOutlineRegular,
-  IconDataOutlineMedium,
-  IconPersonalizationOutlineMedium,
+  IconSettingsAboutOutline,
+  IconSettingsAccountsOutline,
+  IconSettingsAgentsOutline,
+  IconSettingsAppearanceOutline,
+  IconSettingsDelegationOutline,
+  IconSettingsExtensionsOutline,
   IconSettingsOutlineMedium,
-  IconUserOutlineMedium,
+  IconSettingsRemoteOutline,
+  IconSettingsResourcesOutline,
+  IconSettingsUpdatesOutline,
+  IconSettingsUsageOutline,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ConnectionIndicatorState } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { SlotBadge } from "@deepseek-ai/dsh-client-ui-slots";
+import type { SettingsKey } from "./locales.ts";
 import type { SettingsRootComponentProps, SettingsSectionRow } from "./shell-contract.ts";
+import { GeneralItemRenderProvider } from "./general-item-context.ts";
 import css from "./SettingsRoot.module.css";
 import { DesktopUpdateIndicator } from "./DesktopUpdateIndicator.tsx";
 
@@ -35,23 +52,104 @@ const RECOVERY_CONFIRMATION_MS = 2_000;
 /** Minimum visible time for the connecting pill; shorter attempts read as flicker. */
 const CONNECTING_MIN_VISIBLE_MS = 800;
 
-/** Nav glyph by section id; unknown ids fall back to the settings gear. */
-function navIcon(id: string) {
-  if (id === "account" || id === "codexhost-accounts")
-    return <IconUserOutlineMedium className={css.navIcon} size={16} />;
-  if (id === "models" || id === "codexhost-usage-statistics")
-    return <IconDataOutlineMedium className={css.navIcon} size={16} />;
-  if (id === "agent-presets")
-    return <IconAgentPresetOutlineMedium className={css.navIcon} size={16} />;
-  if (id === "plugins" || id === "codexhost-connections")
-    return <IconPersonalizationOutlineMedium className={css.navIcon} size={16} />;
-  if (id === "archived-sessions")
-    return <IconArchiveOutlineMedium className={css.navIcon} size={16} />;
-  return <IconSettingsOutlineMedium className={css.navIcon} size={16} />;
+const NAV_GROUP_ORDER = ["preferences", "agents", "connectivity", "system", "extensions"] as const;
+
+type NavGroupKey = (typeof NAV_GROUP_ORDER)[number];
+
+const NAV_GROUP_LABELS: Record<NavGroupKey, SettingsKey> = {
+  preferences: "group.preferences",
+  agents: "group.agents",
+  connectivity: "group.connectivity",
+  system: "group.system",
+  extensions: "group.extensions",
+};
+
+const noopSubscribe = () => () => {};
+const getFalse = () => false;
+
+function isNavGroupKey(value: string): value is NavGroupKey {
+  return Object.hasOwn(NAV_GROUP_LABELS, value);
+}
+
+/** Resolve the section icon from slot metadata. */
+function renderNavIcon(row: SettingsSectionRow) {
+  const icon = row.icon ?? (row.id.startsWith("cx-ext-settings:") ? "extensions" : "settings");
+  switch (icon) {
+    case "appearance":
+      return <IconSettingsAppearanceOutline className={css.navIcon} size={16} />;
+    case "agents":
+      return <IconSettingsAgentsOutline className={css.navIcon} size={16} />;
+    case "delegation":
+      return <IconSettingsDelegationOutline className={css.navIcon} size={16} />;
+    case "accounts":
+      return <IconSettingsAccountsOutline className={css.navIcon} size={16} />;
+    case "usage":
+      return <IconSettingsUsageOutline className={css.navIcon} size={16} />;
+    case "resources":
+      return <IconSettingsResourcesOutline className={css.navIcon} size={16} />;
+    case "remote":
+      return <IconSettingsRemoteOutline className={css.navIcon} size={16} />;
+    case "updates":
+      return <IconSettingsUpdatesOutline className={css.navIcon} size={16} />;
+    case "about":
+      return <IconSettingsAboutOutline className={css.navIcon} size={16} />;
+    case "extensions":
+      return <IconSettingsExtensionsOutline className={css.navIcon} size={16} />;
+    default:
+      return <IconSettingsOutlineMedium className={css.navIcon} size={16} />;
+  }
+}
+
+function NavBadge({ badge, label }: { badge: SlotBadge | undefined; label: string }) {
+  const observable = typeof badge === "object" && badge !== null ? badge : undefined;
+  const observed = useSyncExternalStore(
+    observable ? observable.subscribe : noopSubscribe,
+    observable ? observable.getSnapshot : getFalse,
+  );
+  const visible = typeof badge === "boolean" ? badge : observed;
+  if (!visible) return null;
+  return (
+    <>
+      <span className={css.navBadge} aria-hidden="true" />
+      <span className={css.hiddenLabel}>{label}</span>
+    </>
+  );
+}
+
+interface NavGroupBucket {
+  readonly key: string;
+  readonly label: string | undefined;
+  readonly rows: readonly SettingsSectionRow[];
+}
+
+function groupSections(
+  rows: readonly SettingsSectionRow[],
+  t: SettingsRootComponentProps["t"],
+): readonly NavGroupBucket[] {
+  const buckets = new Map<string, SettingsSectionRow[]>();
+  for (const row of rows) {
+    const groupKey = row.group ?? (row.id.startsWith("cx-ext-settings:") ? "extensions" : "other");
+    const list = buckets.get(groupKey);
+    if (list) list.push(row);
+    else buckets.set(groupKey, [row]);
+  }
+  const orderedKeys: string[] = [];
+  for (const key of NAV_GROUP_ORDER) {
+    if (buckets.has(key)) orderedKeys.push(key);
+  }
+  for (const key of buckets.keys()) {
+    if (!orderedKeys.includes(key)) orderedKeys.push(key);
+  }
+  return orderedKeys.map((key) => ({
+    key,
+    label: isNavGroupKey(key) ? t(NAV_GROUP_LABELS[key]) : undefined,
+    rows: buckets.get(key) ?? [],
+  }));
 }
 
 type PanelProps = {
   rows: readonly SettingsSectionRow[];
+  t: SettingsRootComponentProps["t"];
   renderSlot: SettingsRootComponentProps["renderSlot"];
   activeId: string | undefined;
   onSelect: (id: string) => void;
@@ -63,11 +161,17 @@ type PanelProps = {
  * header button, a mask click, and document-level Escape (mounted only while
  * open, so the listener lifetime is the panel's).
  */
-function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose }: PanelProps) {
+function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: PanelProps) {
   // Entries can unmount underneath the requested id, so the render-time
   // projection falls back to the first row when the id is gone.
-  const active = rows.find((r) => r.id === activeId)?.id ?? rows[0]?.id;
+  const groups = useMemo(() => groupSections(rows, t), [rows, t]);
+  const orderedRows = useMemo(() => groups.flatMap((group) => group.rows), [groups]);
+  const active = orderedRows.find((r) => r.id === activeId)?.id ?? orderedRows[0]?.id;
   const titleId = useId();
+  const renderGeneralItem = useCallback(
+    (id: string) => renderSlot("settings.general.item", {}, { only: id }),
+    [renderSlot],
+  );
 
   const panel = useRef<HTMLDivElement>(null);
   const navList = useRef<HTMLDivElement>(null);
@@ -104,20 +208,30 @@ function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose }: PanelP
             {renderSlot("settings.header", {})}
           </div>
           <div ref={navList} className={css.navList}>
-            {rows.map((row) => (
-              <button
-                key={row.id}
-                type="button"
-                className={clsx(css.navCell, row.id === active && css.active)}
-                aria-current={row.id === active ? "true" : undefined}
-                data-modal-autofocus={row.id === active ? "" : undefined}
-                onClick={() => {
-                  onSelect(row.id);
-                }}
-              >
-                {navIcon(row.id)}
-                <span className={css.navLabel}>{row.label}</span>
-              </button>
+            {groups.map((group) => (
+              <div key={group.key} className={css.navGroup}>
+                {group.label !== undefined && (
+                  <div className={css.navGroupLabel} aria-hidden="true">
+                    {group.label}
+                  </div>
+                )}
+                {group.rows.map((row) => (
+                  <button
+                    key={row.id}
+                    type="button"
+                    className={clsx(css.navCell, row.id === active && css.active)}
+                    aria-current={row.id === active ? "true" : undefined}
+                    data-modal-autofocus={row.id === active ? "" : undefined}
+                    onClick={() => {
+                      onSelect(row.id);
+                    }}
+                  >
+                    {renderNavIcon(row)}
+                    <span className={css.navLabel}>{row.label}</span>
+                    <NavBadge badge={row.badge} label={t("nav.updateAvailable")} />
+                  </button>
+                ))}
+              </div>
             ))}
           </div>
         </nav>
@@ -130,8 +244,10 @@ function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose }: PanelP
             </button>
           </div>
           <div className={css.options}>
-            {active !== undefined &&
-              renderSlot("settings.section", { close: onClose }, { only: active })}
+            <GeneralItemRenderProvider value={renderGeneralItem}>
+              {active !== undefined &&
+                renderSlot("settings.section", { close: onClose }, { only: active })}
+            </GeneralItemRenderProvider>
           </div>
         </div>
       </div>
@@ -338,6 +454,7 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
       {open && (
         <SettingsPanel
           rows={rows}
+          t={t}
           renderSlot={renderSlot}
           activeId={activeId}
           onSelect={actions.select}

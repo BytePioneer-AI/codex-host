@@ -1,74 +1,106 @@
-/** The General section groups feature-owned preferences by purpose. */
+/**
+ * General and Appearance settings sections share the `settings.general.item`
+ * preference ledger and group rows by domain so each page stays focused and
+ * scannable.
+ */
 import { useId } from "react";
 import type {
   HostObservable,
   InjectFace,
   PropsLocale,
-  PropsRenderSlots,
   PropsRuntime,
 } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SettingsKey } from "./locales.ts";
+import { useRenderGeneralItem } from "./general-item-context.ts";
 import css from "./GeneralSection.module.css";
 
-const GROUPS: readonly { title: SettingsKey; items: readonly string[] }[] = [
+interface PreferenceGroupSpec {
+  readonly title: SettingsKey;
+  readonly items: readonly string[];
+}
+
+const GENERAL_GROUPS: readonly PreferenceGroupSpec[] = [
   {
     title: "general.appAndNotifications",
     items: ["codexhost.notifications", "codexhost.pwa-install", "codexhost.codex-desktop"],
-  },
-  {
-    title: "general.display",
-    items: [
-      "language",
-      "appearance",
-      "codexhost.wallpaper",
-      "font-size",
-      "codexhost.shell-zoom",
-      "workspace.thread-tree-style",
-      "workspace.recent-navigation",
-    ],
   },
   {
     title: "general.interaction",
     items: ["transcript-view", "developer-tools", "shortcuts", "link-opening", "composer-enter"],
   },
 ];
-const GROUPED_ITEMS = new Set(GROUPS.flatMap((group) => group.items));
 
-/** Registered row identities, supplied by this section's slot ledger. */
+const APPEARANCE_GROUPS: readonly PreferenceGroupSpec[] = [
+  {
+    title: "appearance.languageAndTheme",
+    items: ["language", "appearance", "codexhost.wallpaper"],
+  },
+  {
+    title: "appearance.typographyAndZoom",
+    items: ["font-size", "codexhost.shell-zoom"],
+  },
+  {
+    title: "appearance.sidebarAndSessions",
+    items: [
+      "workspace.thread-tree-style",
+      "workspace.recent-navigation",
+      "codexhost.group-chats-visibility",
+    ],
+  },
+];
+
+const KNOWN_ITEMS = new Set([
+  ...GENERAL_GROUPS.flatMap((group) => group.items),
+  ...APPEARANCE_GROUPS.flatMap((group) => group.items),
+  "current-version",
+]);
+
+/** Registered row identities, supplied by the settings.general.item slot ledger. */
 export interface GeneralSectionInjected {
   hooks: { items: HostObservable<readonly string[]> };
 }
 
-/** Full component props: section owner share plus item render share. */
+/** Full component props: section owner share plus the preference ledger hook. */
 export type GeneralSectionComponentProps = PropsRuntime<"settings.section"> &
   PropsLocale<"settings"> &
-  InjectFace<GeneralSectionInjected> &
-  PropsRenderSlots<"settings.general.item">;
+  InjectFace<GeneralSectionInjected>;
 
-/**
- * Render the General section content column.
- * @param props - composed slot props (contract/slots.ts).
- * @returns the section element tree.
- */
-export function GeneralSection({ renderSlot, t, useItems }: GeneralSectionComponentProps) {
+function GroupedPreferencesSection({
+  titleKey,
+  descriptionKey,
+  groups,
+  includeUnknown,
+  t,
+  useItems,
+}: {
+  titleKey: SettingsKey;
+  descriptionKey: SettingsKey;
+  groups: readonly PreferenceGroupSpec[];
+  includeUnknown: boolean;
+  t: GeneralSectionComponentProps["t"];
+  useItems: GeneralSectionComponentProps["useItems"];
+}) {
   const headingId = useId();
+  const renderItem = useRenderGeneralItem();
   const items = useItems((value) => value);
-  const groups = GROUPS.map((group) => ({
+  const resolvedGroups = groups.map((group) => ({
     title: group.title,
     items: items.filter((id) => group.items.includes(id)),
   }));
-  groups.push({
-    title: "general.other",
-    items: items.filter((id) => id !== "current-version" && !GROUPED_ITEMS.has(id)),
-  });
+  if (includeUnknown) {
+    resolvedGroups.push({
+      title: "general.other",
+      items: items.filter((id) => !KNOWN_ITEMS.has(id)),
+    });
+  }
 
   return (
     <div className={css.section}>
       <header className={css.heading}>
-        <h2 className={css.title}>{t("general.nav")}</h2>
-        <p className={css.description}>{t("general.description")}</p>
+        <h2 className={css.title}>{t(titleKey)}</h2>
+        <p className={css.description}>{t(descriptionKey)}</p>
       </header>
-      {groups
+      {resolvedGroups
         .filter((group) => group.items.length > 0)
         .map((group) => (
           <section
@@ -82,17 +114,48 @@ export function GeneralSection({ renderSlot, t, useItems }: GeneralSectionCompon
             <div className={css.card}>
               {group.items.map((id) => (
                 <div className={css.item} key={id}>
-                  {renderSlot("settings.general.item", {}, { only: id })}
+                  {renderItem(id)}
                 </div>
               ))}
             </div>
           </section>
         ))}
-      {items.includes("current-version") && (
-        <div className={css.footer}>
-          {renderSlot("settings.general.item", {}, { only: "current-version" })}
-        </div>
-      )}
     </div>
+  );
+}
+
+/**
+ * Render the General section content column (notifications, app integration, interaction).
+ * @param props - composed slot props (contract/slots.ts).
+ * @returns the section element tree.
+ */
+export function GeneralSection({ t, useItems }: GeneralSectionComponentProps) {
+  return (
+    <GroupedPreferencesSection
+      titleKey="general.nav"
+      descriptionKey="general.description"
+      groups={GENERAL_GROUPS}
+      includeUnknown
+      t={t}
+      useItems={useItems}
+    />
+  );
+}
+
+/**
+ * Render the Appearance & display section content column (language, theme, typography, sidebar).
+ * @param props - composed slot props (contract/slots.ts).
+ * @returns the section element tree.
+ */
+export function AppearanceSection({ t, useItems }: GeneralSectionComponentProps) {
+  return (
+    <GroupedPreferencesSection
+      titleKey="appearance.nav"
+      descriptionKey="appearance.description"
+      groups={APPEARANCE_GROUPS}
+      includeUnknown={false}
+      t={t}
+      useItems={useItems}
+    />
   );
 }

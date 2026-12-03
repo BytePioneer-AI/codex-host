@@ -1,10 +1,30 @@
-.page,
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: 100%;
+  max-width: 720px;
+  min-width: 0;
+}
 .shareContent,
 .tabPanel {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
   min-width: 0;
+}
+.pageHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pageTitle {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 .tabBar {
   display: flex;
@@ -26,10 +46,18 @@
   flex: 1 1 240px;
 }
 .title {
-  margin: 0 0 6px;
+  margin: 0 0 4px;
   color: var(--dsw-alias-label-primary);
-  font-size: 22px;
-  line-height: 30px;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.subTitle {
+  margin: 0 0 2px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 15px;
+  line-height: 22px;
   font-weight: 600;
 }
 .description,

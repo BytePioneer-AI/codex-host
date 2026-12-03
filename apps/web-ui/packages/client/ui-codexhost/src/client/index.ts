@@ -104,7 +104,7 @@ import {
 } from "./remote-peers-events.ts";
 import { PluginsSection, type PluginsSectionFace } from "./PluginsSection.tsx";
 import { PluginsAction, type PluginsActionFace } from "./PluginsIcon.tsx";
-import { PluginsSettingsEntry } from "./PluginsSettingsEntry.tsx";
+import { hostUpdateBadge } from "./update-badge-store.ts";
 import { createPluginsNavigation, PLUGINS_PANEL_ID } from "./plugins-navigation.ts";
 import { webExtensionAppearance } from "./native-extensions/surface.ts";
 import { watchAuthentication } from "./auth-watch.ts";
@@ -185,15 +185,58 @@ export const inject = [
   "connection",
 ];
 
-/** Console settings pages shown in Web settings, after General. */
+/** Console settings pages shown in Web settings, grouped and ordered with dedicated icons. */
 const HOST_SETTINGS_PAGES = [
-  ["accounts", "settings.accounts", 2],
-  ["connections", "settings.connections", 3],
-  ["delegation", "settings.delegation", 3.5],
-  ["usage-statistics", "settings.usage", 4],
-  ["resources", "settings.resources", 5],
-  ["updates", "settings.updates", 7],
-  ["about", "settings.about", 8],
+  {
+    pageId: "connections",
+    label: "settings.connections",
+    order: 10,
+    group: "agents",
+    icon: "agents",
+  },
+  {
+    pageId: "delegation",
+    label: "settings.delegation",
+    order: 11,
+    group: "agents",
+    icon: "delegation",
+  },
+  {
+    pageId: "accounts",
+    label: "settings.accounts",
+    order: 12,
+    group: "agents",
+    icon: "accounts",
+  },
+  {
+    pageId: "usage-statistics",
+    label: "settings.usage",
+    order: 13,
+    group: "agents",
+    icon: "usage",
+  },
+  {
+    pageId: "resources",
+    label: "settings.resources",
+    order: 14,
+    group: "agents",
+    icon: "resources",
+  },
+  {
+    pageId: "updates",
+    label: "settings.updates",
+    order: 30,
+    group: "system",
+    icon: "updates",
+    badge: hostUpdateBadge,
+  },
+  {
+    pageId: "about",
+    label: "settings.about",
+    order: 31,
+    group: "system",
+    icon: "about",
+  },
 ] as const;
 
 /**
@@ -838,6 +881,13 @@ export function apply(ctx: ClientContext): void {
         RemoteAccessAction,
       ),
     );
+    scope.effect(
+      () =>
+        scope.settingsNavigation.registerSectionRedirect?.("codexhost-ui-extensions", () => {
+          plugins.open();
+        }) ?? (() => {}),
+      "ui-codexhost: plugins section redirect",
+    );
     scope.effect(() => {
       const onOpenRemotePeersSettings = (): void => {
         setConnectDevicesTab("peers");
@@ -961,37 +1011,33 @@ export function apply(ctx: ClientContext): void {
     ctx.slots.register(
       {
         name: "settings.section",
-        id: "codexhost-ui-extensions",
-        order: 6,
-        label: () => t("settings.extensions"),
-        locale: NS,
-        inject: () => ({ openWorkspace: () => plugins.open() }),
-      },
-      PluginsSettingsEntry,
-    ),
-  );
-  ctx.slots.inject("settings.section", () =>
-    ctx.slots.register(
-      {
-        name: "settings.section",
         id: "codexhost-connect-devices",
-        order: 1,
+        order: 20,
+        group: "connectivity",
+        icon: "remote",
         label: () => t("remoteAccess"),
         locale: NS,
       },
       ConnectDevicesSection,
     ),
   );
-  HOST_SETTINGS_PAGES.forEach(([pageId, label, order]) => {
+  HOST_SETTINGS_PAGES.forEach((entry) => {
     ctx.slots.inject("settings.section", () =>
       ctx.slots.register(
         {
           name: "settings.section",
-          id: `codexhost-${pageId}`,
-          order,
-          label: () => t(label),
+          id: `codexhost-${entry.pageId}`,
+          order: entry.order,
+          group: entry.group,
+          icon: entry.icon,
+          ...("badge" in entry ? { badge: entry.badge } : {}),
+          label: () => t(entry.label),
           locale: NS,
-          inject: (): HostSettingsSectionFace => ({ pageId, locale, colorScheme }),
+          inject: (): HostSettingsSectionFace => ({
+            pageId: entry.pageId,
+            locale,
+            colorScheme,
+          }),
         },
         HostSettingsSection,
       ),

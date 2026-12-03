@@ -2,38 +2,39 @@
   display: flex;
   flex-direction: column;
   width: 100%;
+  max-width: 720px;
 }
 
 .heading {
-  margin-bottom: 28px;
+  margin-bottom: 20px;
 }
 
 .title {
   margin: 0;
   color: var(--dsw-alias-label-primary);
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
-  line-height: 32px;
-  letter-spacing: -0.5px;
+  line-height: 28px;
+  letter-spacing: -0.02em;
 }
 
 .description {
-  margin: 8px 0 0;
+  margin: 4px 0 0;
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;
   line-height: 20px;
 }
 
 .group + .group {
-  margin-top: 28px;
+  margin-top: 22px;
 }
 
 .groupTitle {
-  margin: 0 0 10px;
-  color: var(--dsw-alias-label-primary);
-  font-size: 13px;
+  margin: 0 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
   font-weight: 600;
-  line-height: 20px;
+  line-height: 18px;
 }
 
 .card {
@@ -44,7 +45,7 @@
 
 .item {
   min-width: 0;
-  margin: 0 20px;
+  margin: 0 18px;
 }
 
 .item + .item {
@@ -56,11 +57,11 @@
   border-bottom: none;
 }
 
-.footer {
-  margin-top: 8px;
-}
-
 @media (max-width: 640px) {
+  .section {
+    max-width: none;
+  }
+
   .heading {
     margin-bottom: 16px;
     padding: 0 4px;
@@ -69,7 +70,7 @@
   .title {
     font-size: 19px;
     line-height: 26px;
-    letter-spacing: -0.3px;
+    letter-spacing: -0.02em;
   }
 
   .description {

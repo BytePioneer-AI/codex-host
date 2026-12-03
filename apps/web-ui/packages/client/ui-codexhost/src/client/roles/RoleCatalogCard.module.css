@@ -386,6 +386,42 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.authorLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 520;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  text-decoration: none;
+  transition: color 140ms ease;
+}
+
+.authorLink:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.authorIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  opacity: 0.78;
+}
+
+.authorLink:hover .authorIcon {
+  opacity: 1;
+}
+
+.authorText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .footerActions {
   flex: none;
   display: inline-flex;

@@ -556,6 +556,7 @@ it("rebinds a member seat while preserving identity, clearing old queued wakes, 
 
   // Finish the old Thread's private Turn: its queued room wake MUST have been cleared.
   await answer(busyPrivate, 0, "private finish");
+  await new Promise((resolve) => setTimeout(resolve, 100));
   await vi.waitFor(() => expect(fixture.host.runningThreadIds()).not.toContain(reviewer!.threadId));
   const oldSnapshot = await fixture.adapter.sessions[0]!.readSnapshot();
   if (!oldSnapshot.ok) throw new Error(oldSnapshot.error.message);

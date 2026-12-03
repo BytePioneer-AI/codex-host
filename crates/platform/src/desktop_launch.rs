@@ -655,7 +655,7 @@ fn cleanup_failed_desktop_launch_preserving_conflict(
 #[cfg(all(test, target_os = "linux"))]
 thread_local! {
     static STARTUP_POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static TIMEOUT_WHEN_READY: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    static ROLLBACK_FIXTURE_READY: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(target_os = "linux")]
@@ -1023,6 +1023,25 @@ pub fn launch_desktop_session_with_removed_environment(
         let mut launch_tree =
             ObservedProcessTree::new_following_root_exec(launcher_instance.clone());
         launch_tree.set_desktop_instance_id(desktop_instance_id.clone());
+        #[cfg(test)]
+        let force_rollback = if let Some(ready) = ROLLBACK_FIXTURE_READY.with_borrow(Clone::clone) {
+            // Observing the compatibility mirror alone starts the v1 ambiguity window.
+            // This fixture exercises rollback after the service has finished registering.
+            let deadline = Instant::now() + start_timeout;
+            while !ready.exists() {
+                if Instant::now() >= deadline {
+                    return Err(rollback_desktop_launch(
+                        &mut launch_process,
+                        &mut launch_tree,
+                        PlatformError::NotFound("rollback fixture did not become ready".into()),
+                    ));
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            true
+        } else {
+            false
+        };
         let started = Instant::now();
         let mut observed_descendants = Vec::new();
         loop {
@@ -1076,11 +1095,8 @@ pub fn launch_desktop_session_with_removed_environment(
             );
             let before_timeout = started.elapsed() < start_timeout;
             #[cfg(test)]
-            let before_timeout = before_timeout
-                && !TIMEOUT_WHEN_READY.with_borrow(|ready| {
-                    STARTUP_POLLS.with(|polls| polls.get() > 1)
-                        && ready.as_ref().is_some_and(|p| p.exists())
-                });
+            let before_timeout =
+                before_timeout && !(force_rollback && STARTUP_POLLS.with(|polls| polls.get() > 1));
             match managed_root {
                 Ok(Some(root)) => {
                     if !owned.iter().any(|p| same_process_instance(p, &root)) {
@@ -1596,7 +1612,8 @@ mod tests {
                 let _reap = ReapFixture;
                 super::super::process::take_proc_enumerations();
                 STARTUP_POLLS.with(|count| count.set(0));
-                super::TIMEOUT_WHEN_READY.with_borrow_mut(|ready| *ready = Some(pid_file.clone()));
+                super::ROLLBACK_FIXTURE_READY
+                    .with_borrow_mut(|ready| *ready = Some(pid_file.clone()));
                 let failure = launch_desktop_session(
                     &installation,
                     Path::new("/bin/true"),
@@ -1608,9 +1625,14 @@ mod tests {
                     ],
                     Duration::from_secs(15),
                 );
-                super::TIMEOUT_WHEN_READY.with_borrow_mut(|ready| *ready = None);
+                super::ROLLBACK_FIXTURE_READY.with_borrow_mut(|ready| *ready = None);
                 let polls = STARTUP_POLLS.with(|count| count.replace(0));
                 let enumerations = super::super::process::take_proc_enumerations();
+                let error = failure.err().expect("expected Desktop launch to time out");
+                assert!(
+                    matches!(&error, PlatformError::NotFound(message) if message.contains("before timeout")),
+                    "{error}"
+                );
                 assert!(polls > 1);
                 // One preflight, each startup poll, one rollback scan, and exact cleanup.
                 assert_eq!(enumerations, polls + 3);
@@ -1624,8 +1646,6 @@ mod tests {
                 };
                 let helper_pid = Pid::from_raw(helper.try_into().unwrap());
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    assert!(matches!(failure, Err(PlatformError::NotFound(message))
-                        if message.contains("before timeout")));
                     let deadline = Instant::now() + Duration::from_secs(2);
                     loop {
                         use nix::sys::wait::{WaitPidFlag, WaitStatus};

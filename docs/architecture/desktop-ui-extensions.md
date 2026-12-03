@@ -33,11 +33,10 @@ $CODEXHOST_DATA_DIR/                       # 默认 ~/.codexhost/
 - `host-extensions/` 独立于 Harness 插件目录，发现阶段不执行任何扩展代码。通过 `codexhost/extensions/install` 首次安装扩展后，共享 Host 会在无 Desktop 槽位冲突且可选 `backend` 正常启动的前提下自动写入 `enabled.json` 并激活；若存在 Desktop 槽位冲突或 `backend` 启动失败，则保留为已安装未启用状态并记录诊断。
 - 安装、更新与卸载都在代次目录上原子完成；覆盖重装与更新生成新的 `activationId` 与 `digest`，保留已有启停状态与 `host-extension-data/<id>/` 中的独立设置和数据。
 - 路径穿越、`..`、符号链接越界和 POSIX 组/他用户可写权限均会被发现和安装校验拒绝。
-- **Codex Desktop 默认目录扩展一次性种子安装**：本机 Codex Desktop 首次连接或启动 Host 时，Host 在后台非阻塞地下载并校验经审核锁定的发布包（固定版本号与 SHA-256，当前为 `sidebar-thread-tree` `0.1.5`；安装来源仍记录为 `source: { type: "catalog", id }` 以便用户后续主动在市场中手动升级），安装并启用后发布变更通知供运行中的 Desktop 窗口即时热注入，并把已处理 ID 记录在 `$CODEXHOST_DATA_DIR/host-extensions/.default-extensions.json`。该流程遵循以下约束：
-  - 仅在已记录标记前执行一次；用户手动禁用、卸载、恢复（`disableAll`）或磁盘已存在同名安装时，记录为已处理且不覆写、不强启。
-  - 若目标扩展声明的 `manifest.slots` 与当前已启用的 Desktop 扩展冲突，保留为已安装未启用状态并记录已处理，不抢占已有槽位。
-  - 下载或网络失败仅记诊断日志，不写已处理标记，等待下次启动重试；Host 关闭时会中止在途下载。
-  - 纯 Web 模式与远端 SSH 托管 Host 不触发该流程；设置环境变量 `CODEXHOST_DISABLE_DEFAULT_EXTENSIONS=1` 可显式关闭自动种子安装。
+- **Codex Desktop 默认目录扩展一次性种子安装与内置侧栏子会话树**：
+  - `HostExtensionManager.seedDefaultDesktopExtensions(seeds)` 保留了经审核锁定的目录扩展一次性种子安装机制（固定版本号与 SHA-256，安装来源记录为 `source: { type: "catalog", id }`，已处理 ID 持久化在 `$CODEXHOST_DATA_DIR/host-extensions/.default-extensions.json`），当前默认种子清单 `DEFAULT_DESKTOP_CATALOG_EXTENSIONS` 为空，不预装任何第三方目录扩展。
+  - 若配置了种子条目，该流程遵循以下约束：仅在已记录标记前执行一次（用户手动禁用、卸载、恢复 `disableAll` 或磁盘已存在同名安装时记录为已处理且不覆写、不强启）；目标扩展与已启用 Desktop 扩展发生槽位冲突时仅安装不启用；网络/下载失败仅记诊断日志等待下次重试并在 Host 关闭时中止；纯 Web 模式与远端 SSH 托管 Host 不触发，且可通过 `CODEXHOST_DISABLE_DEFAULT_EXTENSIONS=1` 显式关闭。
+  - Codex Desktop 的极简侧栏子会话树现由 `packages/renderer-extension` 直接内置（基于 `sduhantao-maker/codexhost-sidebar-thread-tree` `v0.1.5` LGPL-3.0 适配，内置 ID 为 `codexhost-builtin-sidebar-thread-tree`），可在 Codex Desktop 外观设置中随时开关，且在用户启用任意占用 `sidebar.thread-layout` 或 `sidebar.thread-badge` 槽位的 Desktop 扩展时自动让位并回收，不产生槽位冲突报告。
 
 ## 清单格式（`manifestVersion: 2`）
 

@@ -33,7 +33,10 @@ import {
   validateGroupRoster,
   type GroupMemberThreads,
 } from "./group-room-members.js";
-import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
+import {
+  allocateProjectlessWorkspace,
+  type ProjectlessWorkspace,
+} from "./projectless-workspace.js";
 
 export type GroupRoomStore = Pick<
   MappingStore,
@@ -47,7 +50,7 @@ export type GroupRoomStore = Pick<
 
 interface GroupRoomHostOptions extends GroupMemberThreads {
   store: GroupRoomStore;
-  allocateDefaultCwd?: (prompt: string) => Promise<string>;
+  allocateDefaultCwd?: (prompt: string) => Promise<ProjectlessWorkspace>;
   startTurn(
     threadId: string,
     context: string,
@@ -223,9 +226,19 @@ export class GroupRoomHost {
     validateGroupRoster(room);
     if (input.defaultCwd === undefined) {
       const prompt = input.title?.trim() || "group-chat";
-      room.defaultCwd = this.options.allocateDefaultCwd
+      const allocated = this.options.allocateDefaultCwd
         ? await this.options.allocateDefaultCwd(prompt)
-        : (await allocateProjectlessWorkspace(process.env, prompt)).cwd;
+        : await allocateProjectlessWorkspace(process.env, prompt);
+      room.defaultCwd = allocated.cwd;
+      room.projectlessWorkspace = {
+        workspaceRoot: allocated.workspaceRoot,
+        outputDirectory: allocated.outputDirectory,
+      };
+      for (const [index, plan] of plans.entries()) {
+        if (input.members[index]?.kind !== "existing") {
+          plan.member.projectless = true;
+        }
+      }
     }
     const createdThreads: Array<{ memberIndex: number; displayName: string; threadId: string }> =
       [];

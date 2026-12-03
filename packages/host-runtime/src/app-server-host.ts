@@ -1276,6 +1276,16 @@ export class AppServerHost {
       listRecords: () => this.#repository.listSummaries(),
       listSectionPlacements: async () =>
         this.#sectionDefinitions.project(await this.#repository.listSectionPlacements()),
+      listProjectlessThreadIds: async () => {
+        const rooms = await this.#repository.listGroupRooms();
+        const ids: string[] = [];
+        for (const room of rooms) {
+          for (const member of room.members) {
+            if (member.projectless === true) ids.push(member.threadId);
+          }
+        }
+        return ids;
+      },
       locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
       loadedThread: (threadId) => this.#externalRuntime?.get(threadId),
       readColdExternalThread: (threadId) =>
@@ -1570,8 +1580,8 @@ export class AppServerHost {
       : undefined;
     this.#groups = new GroupRoomHost({
       store: this.#repository,
-      allocateDefaultCwd: async (prompt) =>
-        (await allocateProjectlessWorkspace(this.#options.environment ?? process.env, prompt)).cwd,
+      allocateDefaultCwd: (prompt) =>
+        allocateProjectlessWorkspace(this.#options.environment ?? process.env, prompt),
       getRole: (slug) => this.#roles.get(slug),
       getThread: (id) => this.#getGroupThread(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
@@ -3800,6 +3810,9 @@ export class AppServerHost {
         role,
         {
           title,
+          ...(input.projectlessWorkspace
+            ? { projectlessWorkspace: input.projectlessWorkspace }
+            : {}),
           reply: async (value) => {
             reply = value;
           },
@@ -7281,7 +7294,11 @@ export class AppServerHost {
     request: JsonRpcRequest,
     harnessId: ExternalHarnessId,
     role?: AgentRole,
-    group?: { title: string; reply: (value: JsonObject) => Promise<void> },
+    group?: {
+      title: string;
+      projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
+      reply: (value: JsonObject) => Promise<void>;
+    },
   ): Promise<void> {
     const write = group?.reply ?? ((value) => this.#writer.json(value));
     await this.#waitForPlugins();
@@ -7317,7 +7334,8 @@ export class AppServerHost {
     }
     const projectId = project.data;
     let cwd = params.cwd;
-    let projectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"];
+    let projectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"] =
+      group?.projectlessWorkspace;
     if (params.projectlessWorkspace !== undefined) {
       const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
       if (!choice.success || cwd !== undefined || params.ephemeral === true) {

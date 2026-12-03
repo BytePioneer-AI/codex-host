@@ -35,10 +35,16 @@ export const groupMemberSchema = z.object({
   roleSnapshot: threadRoleSnapshotSchema.optional(),
   harnessId: harnessIdSchema,
   status: groupMemberStatusSchema,
+  projectless: z.boolean().optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
   lastRosterVersion: nonnegativeInteger,
   createdAt: timestamp,
+});
+
+export const groupProjectlessWorkspaceSchema = z.object({
+  workspaceRoot: nonblankString,
+  outputDirectory: nonblankString,
 });
 
 export const groupRoomRemoteHostSchema = z.object({
@@ -54,6 +60,7 @@ export const groupRoomSchema = z
     roomId: groupRoomIdSchema,
     title: nonblankString,
     defaultCwd: nonblankString,
+    projectlessWorkspace: groupProjectlessWorkspaceSchema.optional(),
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
@@ -324,6 +331,7 @@ export type GroupMemberHandle = z.infer<typeof groupMemberHandleSchema>;
 export type GroupUnmentionedPolicy = z.infer<typeof groupUnmentionedPolicySchema>;
 export type GroupMemberStatus = z.infer<typeof groupMemberStatusSchema>;
 export type GroupMember = z.infer<typeof groupMemberSchema>;
+export type GroupProjectlessWorkspace = z.infer<typeof groupProjectlessWorkspaceSchema>;
 export type GroupRoomRemoteHost = z.infer<typeof groupRoomRemoteHostSchema>;
 export type GroupRoom = z.infer<typeof groupRoomSchema>;
 export type GroupRoomSummary = z.infer<typeof groupRoomSummarySchema>;

@@ -1,26 +1,9 @@
 import "./renderer-schema-config.js";
-import {
-  BUILTIN_SIDEBAR_THREAD_TREE_CHANGE_EVENT,
-  BUILTIN_SIDEBAR_THREAD_TREE_STORAGE_KEY,
-  createBuiltinSidebarThreadTreeEntry,
-} from "./builtin-sidebar-thread-tree/index.js";
 import { installRendererBinding } from "./install-renderer-binding.js";
 import { installRendererRpcSteering } from "./renderer-rpc-steering.js";
 import { installDesktopExtensionHost } from "./desktop-extension-host.js";
 
-if (window.top === window) {
-  const host = installDesktopExtensionHost();
-  void host.setBuiltins([createBuiltinSidebarThreadTreeEntry(window)]);
-  const refreshBuiltins = (): void => {
-    void host.refreshBuiltins();
-  };
-  window.addEventListener(BUILTIN_SIDEBAR_THREAD_TREE_CHANGE_EVENT, refreshBuiltins);
-  window.addEventListener("storage", (event: StorageEvent) => {
-    if (event.key === BUILTIN_SIDEBAR_THREAD_TREE_STORAGE_KEY || event.key === null) {
-      refreshBuiltins();
-    }
-  });
-}
+if (window.top === window) installDesktopExtensionHost();
 
 Object.defineProperty(window, "__codexhostInstallRpcSteeringV1", {
   configurable: true,

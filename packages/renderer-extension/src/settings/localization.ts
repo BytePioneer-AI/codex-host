@@ -95,8 +95,6 @@ export interface RendererSettingsMessages {
   readonly idleReleaseFailed: string;
   readonly reasoningSoftWrapTitle: string;
   readonly reasoningSoftWrapDescription: string;
-  readonly builtinSidebarThreadTreeTitle: string;
-  readonly builtinSidebarThreadTreeDescription: string;
   readonly showGroupChatsInSidebarTitle: string;
   readonly showGroupChatsInSidebarDescription: string;
   readonly pageUnavailable: string;
@@ -434,9 +432,6 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseFailed: "Sync failed, try again",
   reasoningSoftWrapTitle: "Wrap thinking text",
   reasoningSoftWrapDescription: "Wrap long lines in thinking blocks. Shell output is unaffected.",
-  builtinSidebarThreadTreeTitle: "Built-in sidebar thread tree",
-  builtinSidebarThreadTreeDescription:
-    "Fold delegated child Threads under their parent in the Codex Desktop sidebar (lightweight built-in adapted from sduhantao-maker/codexhost-sidebar-thread-tree v0.1.5). Yields automatically when a sidebar tree extension is enabled.",
   showGroupChatsInSidebarTitle: "Show Group Chats in sidebar",
   showGroupChatsInSidebarDescription:
     "Display the Group Chats section in the left sidebar (synced with Web).",
@@ -830,9 +825,6 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseFailed: "同步失败，请重试",
   reasoningSoftWrapTitle: "换行显示思考文本",
   reasoningSoftWrapDescription: "思考块中的长行自动换行，不影响 Shell 输出。",
-  builtinSidebarThreadTreeTitle: "侧栏子会话树（内置极简版）",
-  builtinSidebarThreadTreeDescription:
-    "在 Codex Desktop 侧栏将委派子会话折叠到父会话下方（基于 sduhantao-maker/codexhost-sidebar-thread-tree v0.1.5 裁剪）。启用同类侧栏扩展时自动让位。",
   showGroupChatsInSidebarTitle: "在侧边栏显示群聊",
   showGroupChatsInSidebarDescription: "在左侧会话列表中显示「群聊」分组（与 Web 端同步）。",
   pageUnavailable: "页面不可用",

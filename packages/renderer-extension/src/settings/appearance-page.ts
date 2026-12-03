@@ -1,10 +1,4 @@
 import {
-  BUILTIN_SIDEBAR_THREAD_TREE_CHANGE_EVENT,
-  BUILTIN_SIDEBAR_THREAD_TREE_STORAGE_KEY,
-  readBuiltinSidebarThreadTreeEnabled,
-  setBuiltinSidebarThreadTreeEnabled,
-} from "../builtin-sidebar-thread-tree/preference.js";
-import {
   HARNESS_PREFERENCES_UPDATED_EVENT,
   rendererHarnessPreferenceStatus,
   rendererHarnessPreferences,
@@ -111,34 +105,6 @@ export function createAppearanceSettingsPage(
       row.item.append(toggle);
       card.append(row.item);
 
-      const builtinTreeId = preferenceId("builtin-sidebar-thread-tree");
-      const builtinTreeRow = createPreferenceItem(document, {
-        title: messages.builtinSidebarThreadTreeTitle,
-        description: messages.builtinSidebarThreadTreeDescription,
-        controlId: builtinTreeId,
-      });
-      const builtinTreeToggle = createPreferenceSwitch(
-        document,
-        builtinTreeId,
-        builtinTreeRow.description.id,
-      );
-      builtinTreeToggle.checked = readBuiltinSidebarThreadTreeEnabled(ownerWindow);
-      builtinTreeToggle.addEventListener("change", () => {
-        setBuiltinSidebarThreadTreeEnabled(ownerWindow, builtinTreeToggle.checked);
-      });
-      const syncBuiltinTree = (): void => {
-        builtinTreeToggle.checked = readBuiltinSidebarThreadTreeEnabled(ownerWindow);
-      };
-      const syncBuiltinTreeStorage = (event: StorageEvent): void => {
-        if (event.key === BUILTIN_SIDEBAR_THREAD_TREE_STORAGE_KEY || event.key === null) {
-          syncBuiltinTree();
-        }
-      };
-      ownerWindow.addEventListener(BUILTIN_SIDEBAR_THREAD_TREE_CHANGE_EVENT, syncBuiltinTree);
-      ownerWindow.addEventListener("storage", syncBuiltinTreeStorage);
-      builtinTreeRow.item.append(builtinTreeToggle);
-      card.append(builtinTreeRow.item);
-
       const groupChatsId = preferenceId("show-group-chats-sidebar");
       const groupChatsRow = createPreferenceItem(document, {
         title: messages.showGroupChatsInSidebarTitle,
@@ -177,8 +143,6 @@ export function createAppearanceSettingsPage(
       );
       return () => {
         ownerWindow.removeEventListener(REASONING_SOFT_WRAP_CHANGE_EVENT, sync);
-        ownerWindow.removeEventListener(BUILTIN_SIDEBAR_THREAD_TREE_CHANGE_EVENT, syncBuiltinTree);
-        ownerWindow.removeEventListener("storage", syncBuiltinTreeStorage);
         ownerWindow.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, syncGroupChats);
         disposeIdleRelease();
       };

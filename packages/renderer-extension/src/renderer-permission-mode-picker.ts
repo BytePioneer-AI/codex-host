@@ -49,6 +49,7 @@ interface PermissionModeOptionControl {
 }
 
 export interface RendererPermissionModePickerControl {
+  renderedView?: RendererPermissionModeControlView | null;
   root: HTMLElement;
   trigger: HTMLButtonElement;
   label: HTMLElement;
@@ -404,6 +405,23 @@ export function renderRendererPermissionModePicker(
   visible: boolean,
   locale: RendererSettingsLocale = control.locale,
 ): void {
+  const presentedView = visible ? view : null;
+  const previous = control.renderedView;
+  if (
+    control.locale === locale &&
+    (presentedView === previous ||
+      (previous &&
+        presentedView &&
+        previous.catalog === view.catalog &&
+        previous.selected === view.selected &&
+        previous.status === view.status &&
+        previous.error === view.error &&
+        previous.selectionRejected === view.selectionRejected &&
+        previous.selectionLocked === view.selectionLocked &&
+        previous.selectionLockedReason === view.selectionLockedReason))
+  )
+    return;
+  control.renderedView = presentedView;
   control.locale = locale;
   const messages = rendererHarnessMessages(locale);
   control.menu.setAttribute("aria-label", messages.permissionMode);

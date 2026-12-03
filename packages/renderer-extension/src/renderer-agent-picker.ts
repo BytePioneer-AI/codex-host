@@ -97,6 +97,7 @@ interface AgentOptionControl {
 }
 
 export interface RendererAgentPickerControl {
+  rendered?: { signature: string; view: RendererAgentPickerView };
   root: HTMLElement;
   trigger: HTMLButtonElement;
   iconSlot: HTMLElement;
@@ -914,6 +915,18 @@ export function renderRendererAgentPicker(
   handoffAvailable = false,
 ): RendererAgentPickerView {
   const effectiveHandoff = handoffAvailable && !ownershipError;
+  const signature = JSON.stringify([
+    state.agent,
+    state.phase,
+    adapterState,
+    switching,
+    ownershipError,
+    effectiveHandoff,
+    state.agent === "codex" ? (currentCodexAccount?.email ?? currentCodexAccount?.label) : null,
+    typeof navigator === "undefined" ? [] : navigator.languages,
+    control.agents.map((agent) => (agent === "codex" ? null : availability[agent])),
+  ]);
+  if (control.rendered?.signature === signature) return control.rendered.view;
   const view = rendererAgentPickerView(
     state,
     adapterState,
@@ -1017,5 +1030,6 @@ export function renderRendererAgentPicker(
       option.action.setAttribute("aria-hidden", String(!visible));
     }
   }
+  control.rendered = { signature, view };
   return view;
 }

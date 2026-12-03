@@ -33,7 +33,6 @@ import {
   type ThreadPermissionModeSelectParams,
   type ThreadThinkingSelectParams,
   type ThreadOwnershipListParams,
-  type ThreadUsageInspection,
   type ThreadUsageInspectionParams,
 } from "@codexhost/shared-contracts";
 
@@ -854,8 +853,7 @@ export function installCurrentRendererAdapter(): {
       currentModelClient().executeThreadCommand(input),
     inspectThreadUsage: (input: ThreadUsageInspectionParams) =>
       currentModelClient().inspectThreadUsage(input),
-    subscribeThreadUsage: (listener: (update: ThreadUsageInspection) => void) =>
-      usageSubscription.subscribe(listener),
+    subscribeThreadUsage: usageSubscription.subscribe,
     listThreadOwnership: (input: ThreadOwnershipListParams) =>
       currentModelClient().listThreadOwnership(input),
     selectThreadModel: (input: ThreadModelSelectParams) =>

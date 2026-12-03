@@ -350,7 +350,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   executeThreadCommand(input: ThreadCommandExecuteParams): Promise<ThreadCommandExecuteResult>;
   listThreadOwnership(input: ThreadOwnershipListParams): Promise<ThreadOwnershipListResult>;
   inspectThreadUsage(input: ThreadUsageInspectionParams): Promise<ThreadUsageInspection>;
-  subscribeThreadUsage?(listener: (update: ThreadUsageInspection) => void): () => void;
+  subscribeThreadUsage?: SubscribeThreadUsage;
   selectThreadModel(input: ThreadModelSelectParams): Promise<HarnessModelSelectionState>;
   selectThreadThinking(input: ThreadThinkingSelectParams): Promise<HarnessModelSelectionState>;
   selectThreadPermissionMode(
@@ -386,12 +386,18 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
 }
 
+type UsageInterest = (threadId: ThreadUsageInspection["threadId"]) => boolean;
+type SubscribeThreadUsage = (
+  listener: (update: ThreadUsageInspection) => void,
+  shouldInspect?: UsageInterest,
+) => () => void;
+
 export function createThreadUsageSubscriptionRelay(): {
   connect(client: Pick<RendererModelClient, "subscribeThreadUsage"> | null): void;
-  subscribe(listener: (update: ThreadUsageInspection) => void): () => void;
+  subscribe: SubscribeThreadUsage;
   dispose(): void;
 } {
-  const listeners = new Set<(update: ThreadUsageInspection) => void>();
+  const listeners = new Map<(update: ThreadUsageInspection) => void, UsageInterest | undefined>();
   let removeNotificationCallback: (() => void) | null = null;
   let connectedClient: Pick<RendererModelClient, "subscribeThreadUsage"> | null = null;
   let generation = 0;
@@ -410,16 +416,26 @@ export function createThreadUsageSubscriptionRelay(): {
       const subscriptionGeneration = generation;
       try {
         removeNotificationCallback =
-          client.subscribeThreadUsage?.((update) => {
-            if (subscriptionGeneration !== generation) return;
-            for (const listener of listeners) listener(update);
-          }) ?? null;
+          client.subscribeThreadUsage?.(
+            (update) => {
+              if (subscriptionGeneration !== generation) return;
+              for (const [listener, interested] of listeners) {
+                if (!interested || interested(update.threadId)) listener(update);
+              }
+            },
+            (threadId) => {
+              for (const interested of listeners.values()) {
+                if (!interested || interested(threadId)) return true;
+              }
+              return false;
+            },
+          ) ?? null;
       } catch {
         disconnect();
       }
     },
-    subscribe(listener) {
-      listeners.add(listener);
+    subscribe(listener, shouldInspect) {
+      listeners.set(listener, shouldInspect);
       return () => {
         listeners.delete(listener);
         if (listeners.size > 0) return;
@@ -763,31 +779,52 @@ export function createRendererModelClient(
       return result;
     },
     inspectThreadUsage,
-    subscribeThreadUsage(listener: (update: ThreadUsageInspection) => void): () => void {
+    subscribeThreadUsage(
+      listener: (update: ThreadUsageInspection) => void,
+      shouldInspect: UsageInterest = () => true,
+    ) {
       const notifications = notificationTarget(source);
       if (!notifications?.addNotificationCallback) {
         throw new Error("Renderer Usage notification callback is unavailable");
       }
       let disposed = false;
-      const generations = new Map<ThreadUsageInspectionParams["threadId"], number>();
+      const active = new Set<ThreadUsageInspection["threadId"]>();
+      const changedDuringRead = new Set<ThreadUsageInspection["threadId"]>();
+      const refresh = async (threadId: ThreadUsageInspection["threadId"]): Promise<void> => {
+        if (disposed || !shouldInspect(threadId)) return;
+        if (active.has(threadId)) {
+          changedDuringRead.add(threadId);
+          return;
+        }
+        active.add(threadId);
+        try {
+          do {
+            changedDuringRead.delete(threadId);
+            let update: ThreadUsageInspection | undefined;
+            try {
+              update = await inspectThreadUsage({ threadId });
+            } catch {
+              // A notification received during a failed request still earns a new read.
+            }
+            if (disposed || !shouldInspect(threadId)) return;
+            if (update && !changedDuringRead.has(threadId)) listener(update);
+          } while (changedDuringRead.has(threadId));
+        } finally {
+          active.delete(threadId);
+          changedDuringRead.delete(threadId);
+        }
+      };
       const removeNotificationCallback = notifications.addNotificationCallback(
         THREAD_USAGE_REFRESH_METHODS,
         (notification) => {
           const threadId = notifiedThreadId(notification);
-          if (!threadId) return;
-          const generation = (generations.get(threadId) ?? 0) + 1;
-          generations.set(threadId, generation);
-          void inspectThreadUsage({ threadId })
-            .then((update) => {
-              if (!disposed && generations.get(threadId) === generation) listener(update);
-            })
-            .catch(() => undefined);
+          if (threadId) void refresh(threadId).catch(() => undefined);
         },
       );
       return () => {
         if (disposed) return;
         disposed = true;
-        generations.clear();
+        changedDuringRead.clear();
         removeNotificationCallback();
       };
     },

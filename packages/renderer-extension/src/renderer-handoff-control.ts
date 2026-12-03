@@ -616,10 +616,9 @@ export function installRendererHandoffControl(
     // Native running Turns expose Stop in place of, or alongside, Send.
     const hasStop = [...composer.querySelectorAll("button")].some(
       (button) =>
-        isComposerVisible(button, ownerWindow) &&
         /^(stop|stop generating|stop streaming|停止|停止生成|停止响应)$/iu.test(
           button.getAttribute("aria-label")?.trim() || button.getAttribute("title")?.trim() || "",
-        ),
+        ) && isComposerVisible(button, ownerWindow),
     );
     return !hasStop && clientForHost(options.getHostId?.(composer) ?? null) !== null;
   };

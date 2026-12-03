@@ -581,6 +581,24 @@ describe("delegation control server", () => {
     });
     expect(watch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceGroup }));
 
+    // A second proxy registration without `groups` still counts toward active native Threads.
+    let proxyActiveNativeThreadIds = ["desktop-other"];
+    const unregisterProxy = registry.register({
+      activeNativeThreadIds: async () => proxyActiveNativeThreadIds,
+    } as DelegationControlRegistration);
+    await routeDelegationRequest({ api, watchApi }, "/v1/thread/watch", explicitWatch, {
+      kind: "agent",
+    });
+    expect(watch).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ sourceGroup: expect.anything() }),
+    );
+    proxyActiveNativeThreadIds = [];
+    await routeDelegationRequest({ api, watchApi }, "/v1/thread/watch", explicitWatch, {
+      kind: "agent",
+    });
+    expect(watch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceGroup }));
+    unregisterProxy();
+
     resolvedParent = "someone-else";
     await routeDelegationRequest({ api, watchApi }, "/v1/delegate/start", startBody, auth);
     expect(watch).toHaveBeenLastCalledWith({

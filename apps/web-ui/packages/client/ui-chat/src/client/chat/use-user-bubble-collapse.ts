@@ -50,6 +50,10 @@ export interface UserBubbleCollapseState {
  * Measure a user message bubble body and manage its collapsed/expanded state.
  * Preserves manual expansion across resizes and prevents abrupt viewport jumps
  * when collapsing a tall bubble whose top edge has scrolled above the viewport.
+ *
+ * The body stays capped until its first measurement so a tall bubble never
+ * lays out expanded before collapsing. Scroll anchoring for the settled size
+ * is left to native `overflow-anchor` and `ChatViewport`.
  */
 export function useUserBubbleCollapse(
   enabled: boolean,
@@ -58,7 +62,8 @@ export function useUserBubbleCollapse(
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const restoreTopOnCollapseRef = useRef(false);
-  const [collapsible, setCollapsible] = useState(false);
+  // null until the first measurement decides.
+  const [collapsible, setCollapsible] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState(false);
 
   useLayoutEffect(() => {
@@ -71,7 +76,7 @@ export function useUserBubbleCollapse(
 
     const measure = () => {
       const height = contentEl.scrollHeight;
-      setCollapsible((current) => nextUserBubbleCollapsible(height, current));
+      setCollapsible((current) => nextUserBubbleCollapsible(height, current === true));
     };
 
     measure();
@@ -118,13 +123,13 @@ export function useUserBubbleCollapse(
     });
   }, []);
 
-  const effectiveCollapsible = enabled && collapsible;
   return {
     bubbleRef,
     contentRef,
-    collapsible: effectiveCollapsible,
+    collapsible: enabled && collapsible === true,
     expanded,
-    collapsed: effectiveCollapsible && !expanded,
+    // An unmeasured body stays capped; the decision lands before paint.
+    collapsed: enabled && collapsible !== false && !expanded,
     toggle,
   };
 }

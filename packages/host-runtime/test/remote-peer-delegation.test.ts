@@ -554,11 +554,12 @@ describe("Peer remote delegation routing & security boundaries", () => {
       }),
     ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
 
-    // Direct HTTP rejects remote thread:// on file, export, watch with UNSUPPORTED without touching local thread.
+    // Direct HTTP rejects remote thread:// on file, export, and non-peer watch with UNSUPPORTED without touching local thread.
+    const sshLink = "thread://shared-id?hostId=remote-ssh%3Abox";
     for (const [routePath, body] of [
       ["/v1/thread/file", { threadId: remoteLink, path: "out.txt" }],
       ["/v1/thread/export", { threadId: remoteLink }],
-      ["/v1/thread/watch", { threadId: remoteLink, notifyThreadId: "caller", timeoutMs: 1000 }],
+      ["/v1/thread/watch", { threadId: sshLink, notifyThreadId: "caller", timeoutMs: 1000 }],
     ] as const) {
       await expect(
         routeDelegationRequest({ api: registry, watchApi: registry }, routePath, { ...body }),
@@ -567,7 +568,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
     expect(local.read).not.toHaveBeenCalled();
     expect(local.exportThread).not.toHaveBeenCalled();
 
-    // MCP thread_watch, thread_export, thread_file_read reject remote thread:// with UNSUPPORTED without touching local.
+    // MCP thread_export, thread_file_read, and non-peer thread_watch reject remote thread:// with UNSUPPORTED without touching local.
     const extRoute = externalClientRouter({ api: registry, watchApi: registry });
     const mcpHandler = externalClientMcp(extRoute);
     async function callMcpTool(name: string, args: Record<string, unknown>) {
@@ -612,7 +613,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
     }
 
     for (const [tool, args] of [
-      ["thread_watch", { thread: remoteLink }],
+      ["thread_watch", { thread: sshLink }],
       ["thread_export", { thread: remoteLink }],
       ["thread_file_read", { thread: remoteLink, path: "out.txt" }],
     ] as const) {
@@ -945,7 +946,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
     registry.close();
   });
 
-  it("allows read-scoped external clients to list hosts and blocks cross-host watch and peer origin forgery", async () => {
+  it("allows read-scoped external clients to list hosts and blocks non-peer watch and peer origin forgery", async () => {
     const registry = new DelegationControlRegistry({
       remotePeer: {
         listHosts: async () => ({
@@ -986,7 +987,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
 
     await expect(
       routeDelegationRequest({ api: registry, watchApi: registry }, "/v1/thread/watch", {
-        hostId: "remote-peer:b",
+        hostId: "remote-ssh:b",
         threadId: "t1",
         notifyThreadId: "caller",
         timeoutMs: 1000,

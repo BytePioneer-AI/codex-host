@@ -57,7 +57,10 @@ export function createAccountsSettingsPage(
       const heading = document.createElement("h1");
       heading.className = "settings-section-label";
       heading.textContent = messages.pageLabels.accounts;
-      copy.append(heading);
+      const description = document.createElement("p");
+      description.className = "settings-page-description";
+      description.textContent = messages.accountsDescription;
+      copy.append(heading, description);
       header.append(copy);
 
       const status = document.createElement("p");

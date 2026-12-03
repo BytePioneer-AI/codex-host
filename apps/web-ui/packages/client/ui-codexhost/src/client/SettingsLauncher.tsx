@@ -5,6 +5,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { IconSettingsOutlineMedium, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import { checkHostUpdate } from "./api.ts";
 import { preloadHostSettings } from "./HostSettingsSection.tsx";
+import { setHostUpdateAvailable } from "./update-badge-store.ts";
 import css from "./SettingsLauncher.module.css";
 
 export interface SettingsLauncherFace {
@@ -57,6 +58,7 @@ export function SettingsLauncher({
                 ? result.stagedVersion
                 : null;
             setUpdateAvailable(available);
+            setHostUpdateAvailable(available);
             setReadyVersion(staged);
           }
         })

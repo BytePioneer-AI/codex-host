@@ -169,25 +169,6 @@ export class ChatViewport {
   }
 
   /**
-   * Shift the scroll attribution baseline after geometric scroll compensation
-   * (such as transcript virtualization) so the adjustment is not misread as reader motion.
-   * @param delta - signed change applied to `scroller.scrollTop`.
-   */
-  shiftObservation(delta: number): void {
-    if (!Number.isFinite(delta) || delta === 0) return;
-    this.observation = { top: Math.max(0, this.observation.top + delta), landing: null };
-    if (this.paging !== null) {
-      this.paging = {
-        ...this.paging,
-        position: {
-          ...this.paging.position,
-          scrollTop: Math.max(0, this.paging.position.scrollTop + delta),
-        },
-      };
-    }
-  }
-
-  /**
    * Compare the current scroll geometry with the last acknowledged position.
    * @returns current metrics and movement attribution, or null while detached.
    */
@@ -253,7 +234,7 @@ export class ChatViewport {
             row.dataset.chatGroupKey === undefined
               ? row
               : (row.querySelector<HTMLElement>(
-                  "[data-step-process-content] > [data-chat-anchor-key]:not(:empty:not([data-chat-virtualized])):not([hidden]):not([hidden] *)",
+                  "[data-step-process-content] > [data-chat-anchor-key]:not(:empty):not([hidden]):not([hidden] *)",
                 ) ?? row);
           break;
         }
@@ -262,7 +243,7 @@ export class ChatViewport {
     if (anchor === null) {
       const rows = list.querySelectorAll<HTMLElement>(
         '[data-chat-flow-key]:not([data-chat-group-key]):not([data-chat-flow-kind="turn-process"])' +
-          ":not(:empty:not([data-chat-virtualized])):not([hidden]):not([hidden] *)",
+          ":not(:empty):not([hidden]):not([hidden] *)",
       );
       let low = 0;
       let high = rows.length;
@@ -394,7 +375,7 @@ export class ChatViewport {
   beginPaging(): void {
     this.stopPreserving();
     const row = this.elements?.list.querySelector<HTMLElement>(
-      "[data-chat-paging-anchor]:not(:empty:not([data-chat-virtualized])):not([hidden]):not([hidden] *)",
+      "[data-chat-paging-anchor]:not(:empty):not([hidden]):not([hidden] *)",
     );
     if (row != null) this.retain(row);
   }
@@ -508,7 +489,7 @@ export class ChatViewport {
       if (paging === null) return null;
     }
     const { row, group, position } = paging;
-    if (row.closest("[hidden]") !== null || row.matches(":empty:not([data-chat-virtualized])")) {
+    if (row.closest("[hidden]") !== null || row.matches(":empty")) {
       this.stopPreserving();
       return null;
     }

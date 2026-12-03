@@ -405,6 +405,10 @@ const CHANGED_METHODS = new Set([
 const EMPTY_ROLLOUT_ERROR =
   /^failed to read thread: thread-store internal error: failed to read session metadata ([\s\S]+): rollout at \1 is empty$/u;
 const LIST_TURNS_UNSUPPORTED_ERROR = "list_turns is not supported yet";
+const HISTORY_MATERIALIZATION_UNSUPPORTED_ERRORS = new Set([
+  LIST_TURNS_UNSUPPORTED_ERROR,
+  "paginated_threads is not supported yet",
+]);
 
 /** Native Codex side of the Host client channel. It is attached to the shared
  * service's existing official session; it never creates an app-server. */
@@ -819,7 +823,7 @@ export class NativeClientChannel {
         threadId !== undefined &&
         this.#startedThreads.has(threadId) &&
         current.error.code === -32601 &&
-        current.error.message === LIST_TURNS_UNSUPPORTED_ERROR
+        HISTORY_MATERIALIZATION_UNSUPPORTED_ERRORS.has(current.error.message)
       );
     };
     // Codex can expose a newly started Thread's rollout path before its session

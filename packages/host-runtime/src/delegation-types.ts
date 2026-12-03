@@ -394,6 +394,8 @@ export interface ThreadWatchSubscription {
 }
 
 export interface ThreadWatchInput extends ThreadWatchSubscription {
+  /** Internal caller context for 1-hop verification on remote Peer watches. */
+  callerThreadId?: string;
   hostId?: string;
   /** Thread observed until it stops. */
   threadId: string;
@@ -417,6 +419,7 @@ export type ThreadWatchOutcome =
   | "notFound";
 
 export interface ThreadWatchResult {
+  hostId?: string;
   threadId: string;
   notifyThreadId: string;
   /**
@@ -431,6 +434,7 @@ export interface ThreadWatchResult {
 }
 
 export interface ThreadWatchEntry {
+  hostId?: string;
   threadId: string;
   notifyThreadId: string;
   state: "watching" | "pendingDelivery" | "undeliverable";
@@ -477,7 +481,7 @@ export interface DelegationControlApi {
   groupWatchContext?(
     callerThreadId: string | undefined,
     auth: DelegationCallerAuthContext | undefined,
-  ): GroupWatchContext | undefined;
+  ): Promise<GroupWatchContext | undefined> | GroupWatchContext | undefined;
   listHosts?(): Promise<PeerDelegationHostsResult>;
   listHarnesses(input?: HarnessListInput): Promise<HarnessListResult>;
   inspect(input: HarnessInspectInput): Promise<HarnessInspectResult>;

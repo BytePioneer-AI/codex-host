@@ -102,6 +102,7 @@ Each computer shows its own available actions. Operations run only when you clic
 - **Match local version** appears for older remote versions. Click to update and restart immediately.
 - **Update remote service** appears when the remote end is too old to report its version. Click to install the local version over SSH, then reconfigure and start the remote service.
 - **Restart and connect** appears when a newer build is installed but an older build is running. Click to restart immediately.
+- **Restart remote service** is available for an installed SSH connection, including when the installed and running versions match. It uses a fresh SSH login to restart the managed listener and its existing Shared Host. It keeps the installation and history. Use it after changing network or shell configuration that long-running processes may still hold.
 - **Reconnect** appears when a connection fails. It disconnects and connects again right away.
 - **Repair remote service** appears only when remote status is unavailable, the connection failed, or an update failed. It stops the service, removes its connection setup, configures it again and starts it. It does not uninstall or update the codexhost package; if the remote platform package is missing, repair reports the missing package without modifying npm packages.
 - **Check again** retries an unavailable remote status. A failed check does not mean the service is missing.
@@ -109,6 +110,8 @@ Each computer shows its own available actions. Operations run only when you clic
 Installations and updates first download both the target CLI package and the matching platform package into npm's cache on the remote computer. If either package is not yet available on npm or fails to download, the existing installation and running service stay untouched.
 
 Once ready, updates, restarts and repairs run immediately and may interrupt active conversations. There is no task-completion wait.
+
+Restarting a Shared Host may also interrupt work from Desktop, Web, or other SSH connections to the same server. The standalone restart requires a remote CLI that supports `codexhost remote restart`. If the Shared Host belongs to a different codexhost installation, restart it from that installation.
 
 The page does not install or update in the background. These actions update codexhost software, not project files or conversation history.
 

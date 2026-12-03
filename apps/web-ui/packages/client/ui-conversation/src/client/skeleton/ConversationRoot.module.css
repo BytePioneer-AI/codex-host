@@ -857,14 +857,20 @@ button.crumb:hover {
   margin-top: auto;
   position: sticky;
   bottom: 0;
-  /* Above markdown CodeBlock sticky banners (z-index 6) so the footer never
-     paints under a sticking code header while scrolling. The pinned compaction
-     header (MessageItem.module.css, ui-chat) and the turn-navigation rail slot
-     (TurnNavigator.module.css, ui-chat) also take 7 to clear the same banners.
-     Among elements of equal rank the later one in DOM order wins, so the
-     composer stays above the pinned header on the extreme small-viewport
-     overlap and the pinned header stays above the rail. */
-  z-index: 7;
+  /* One fixed rank across all states: above markdown CodeBlock sticky banners
+     (z-index 6), the pinned compaction header (7, MessageItem.module.css), the
+     turn-navigation rail slot (7, TurnNavigator.module.css), and the
+     back-to-bottom control (8, ChatView.module.css), so upward menus opened
+     from the composer cover that control. At rest the back-to-bottom control
+     sits 16px above the seat and does not overlap the input card. */
+  z-index: 9;
+  /* A direct compositing reason keeps the sticky footer on a stable layer
+     while composited transcript rows scroll beneath it. Because `will-change:
+     transform` makes the seat the containing block for fixed descendants,
+     fixed overlays and tooltips inside the composer portal to document.body. */
+  will-change: transform;
+  /* Scroll anchoring never selects composer content as its anchor. */
+  overflow-anchor: none;
   /* Default input mask (figma 1205:27463): transcript fades out under a FIXED 36px
      band at the seat's top (the figma 24% of the resting ~150px composer),
      solid below — px stops, not %, so a growing draft only widens the solid
@@ -912,15 +918,6 @@ button.crumb:hover {
 :global(body[data-codexhost-wallpaper]) .root[data-phase="active"] .composerSeat,
 :global(body[data-codexhost-wallpaper]) .embeddedBody[data-content-phase="active"] .composerSeat {
   background: transparent;
-}
-
-/* An open @/slash menu (data-trigger-menu, ui-input-trigger) renders inside
-   the input card, so the seat's stacking context caps its z-index; lift the
-   seat above the back-to-bottom control (z-index 8, ui-chat ChatView) while
-   the menu is open. The steady state stays 7 so the control keeps painting
-   over the card. */
-.root[data-phase="active"] .composerSeat:has([data-trigger-menu]) {
-  z-index: 9;
 }
 
 /* A mouse selection dragged from the transcript (transcript-selection-drag.ts).

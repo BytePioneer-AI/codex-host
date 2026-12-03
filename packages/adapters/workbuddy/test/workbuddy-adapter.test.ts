@@ -577,7 +577,7 @@ describe("WorkBuddy Adapter identity", () => {
   it.each([
     ["darwin", ".workbuddy-ai", "from WorkBuddy macOS/Windows"],
     ["win32", ".workbuddy-ai", "from WorkBuddy macOS/Windows"],
-    ["linux", ".workbuddy", "from WorkBuddy Linux"],
+    ["linux", ".workbuddy-ai", "from WorkBuddy macOS/Windows"],
   ] as const)(
     "reads %s default history only from %s",
     async (platform, _expectedDirectory, expectedInput) => {

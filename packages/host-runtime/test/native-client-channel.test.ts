@@ -26,6 +26,10 @@ const listTurnsUnsupportedError = {
   code: -32601,
   message: "list_turns is not supported yet",
 };
+const paginatedThreadsUnsupportedError = {
+  code: -32601,
+  message: "paginated_threads is not supported yet",
+};
 
 it.each([
   ["auto_review", "on-request", true, false],
@@ -376,7 +380,7 @@ it("does not carry a pending metadata read retry into a new Host generation", as
   expect(request).toHaveBeenCalledTimes(1);
 });
 
-it("retries newly started initial turns reads across empty-rollout and list_turns materialization errors", async () => {
+it("retries newly started initial turns reads across native history materialization errors", async () => {
   const { channel, request } = snapshotChannel();
   const implementation = request.getMockImplementation();
   if (!implementation) throw new Error("Missing native fixture");
@@ -387,14 +391,15 @@ it("retries newly started initial turns reads across empty-rollout and list_turn
       turnsCalls += 1;
       if (turnsCalls === 1) return { error: emptyRolloutError };
       if (turnsCalls === 2) return { error: listTurnsUnsupportedError };
-      if (turnsCalls === 3)
+      if (turnsCalls === 3) return { error: paginatedThreadsUnsupportedError };
+      if (turnsCalls === 4)
         return {
           result: {
             data: [{ id: "turn-1", status: "completed", items: [] }],
             nextCursor: null,
           },
         };
-      return { error: listTurnsUnsupportedError };
+      return { error: paginatedThreadsUnsupportedError };
     }
     return implementation(method);
   });
@@ -402,13 +407,13 @@ it("retries newly started initial turns reads across empty-rollout and list_turn
   await channel.request("thread/start", { historyMode: "paginated" });
   const snapshot = await channel.snapshot("native-thread", {});
   expect(snapshot.turnsPage.data[0]?.id).toBe("turn-1");
-  expect(turnsCalls).toBe(3);
+  expect(turnsCalls).toBe(4);
 
   // Once the Thread has succeeded on thread/turns/list, later -32601 errors are not retried.
   expect(
     await channel.request("thread/turns/list", { threadId: "native-thread", cursor: null }),
-  ).toEqual({ error: listTurnsUnsupportedError });
-  expect(turnsCalls).toBe(4);
+  ).toEqual({ error: paginatedThreadsUnsupportedError });
+  expect(turnsCalls).toBe(5);
 });
 
 it("does not retry list_turns unsupported for existing Threads or paged cursors", async () => {

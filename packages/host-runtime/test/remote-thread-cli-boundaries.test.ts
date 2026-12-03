@@ -16,12 +16,28 @@ it.each([
   ["read", "thread://t?hostId=%ZZ"],
   ["send", "thread://t?hostId=mac", "--message", "hello"],
   ["send", "thread://t?hostId=remote-ssh%3Amac", "--message", "hello", "--watch", "true"],
-  ["send", "thread://t?hostId=remote-peer%3Apeer-b", "--message", "hello", "--watch", "true"],
+  [
+    "send",
+    "thread://t?hostId=remote-ssh-discovered%3Amac",
+    "--message",
+    "hello",
+    "--watch",
+    "true",
+  ],
   ["wait", "t", "--host", "mac"],
   ["wait", "thread://t?hostId=remote-control%3Adesktop"],
   ["cancel", "thread://t?hostId=remote-ssh-discovered%3Amac"],
-  ["watch", "thread://t?hostId=remote-peer%3Apeer-b"],
-  ["watch", "t", "--host", "remote-peer:peer-b"],
+  ["watch", "thread://t?hostId=remote-ssh%3Amac"],
+  ["watch", "t", "--host", "remote-ssh-discovered:mac"],
+  ["watch", "thread://t?hostId=remote-control%3Adesktop"],
+  [
+    "watch",
+    "t",
+    "--host",
+    "remote-peer:peer-b",
+    "--notify",
+    "thread://n?hostId=remote-peer%3Apeer-b",
+  ],
   ["list", "--host", "remote-ssh-discovered:mac"],
 ])("does not dispatch invalid or unsupported remote arguments: %s %s", async (...args) => {
   const fetchImpl = vi.fn<typeof fetch>();
@@ -37,14 +53,15 @@ it.each([
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
-it("rejects remote --watch on delegate start and non-peer remote hosts without dispatching", async () => {
+it("rejects non-peer remote hosts on delegate start and harness commands without dispatching", async () => {
   const fetchImpl = vi.fn<typeof fetch>();
   for (const args of [
+    ["delegate", "start", "--host", "remote-ssh-discovered:mac", "--harness", "pi", "--task", "hi"],
     [
       "delegate",
       "start",
       "--host",
-      "remote-peer:peer-b",
+      "remote-ssh:mac",
       "--harness",
       "pi",
       "--task",
@@ -52,7 +69,6 @@ it("rejects remote --watch on delegate start and non-peer remote hosts without d
       "--watch",
       "true",
     ],
-    ["delegate", "start", "--host", "remote-ssh-discovered:mac", "--harness", "pi", "--task", "hi"],
     ["harness", "list", "--host", "remote-ssh-discovered:mac"],
     ["harness", "inspect", "pi", "--host", "remote-ssh-discovered:mac"],
   ]) {
@@ -191,6 +207,131 @@ it("dispatches remote-peer operations without local worktree/cwd rewriting and f
       callerThreadId: "caller-thread-1",
       view: "result",
       timeoutMs: 1500,
+    },
+  });
+
+  // Remote-peer delegate start --watch, thread send --watch, and thread watch dispatch with hostId and callerThreadId.
+  expect(
+    await runDelegationCli({
+      arguments: [
+        "delegate",
+        "start",
+        "--host",
+        "remote-peer:peer-b",
+        "--harness",
+        "pi",
+        "--task",
+        "build",
+        "--cwd",
+        "/remote/b/repo",
+        "--watch",
+        "true",
+        "--watch-timeout-ms",
+        "45000",
+      ],
+      environment: cliEnv,
+      output: new PassThrough(),
+      diagnosticOutput: new PassThrough(),
+      fetchImpl,
+    }),
+  ).toBe(0);
+  expect(calls.at(-1)).toEqual({
+    path: "/v1/delegate/start",
+    body: {
+      harnessId: "pi",
+      task: "build",
+      hostId: "remote-peer:peer-b",
+      cwd: "/remote/b/repo",
+      parentThreadId: "caller-thread-1",
+      callerThreadId: "caller-thread-1",
+      watchTimeoutMs: 45000,
+    },
+  });
+
+  expect(
+    await runDelegationCli({
+      arguments: [
+        "thread",
+        "send",
+        "thread://t-b?hostId=remote-peer%3Apeer-b",
+        "--message",
+        "go",
+        "--watch",
+        "true",
+        "--watch-timeout-ms",
+        "30000",
+      ],
+      environment: cliEnv,
+      output: new PassThrough(),
+      diagnosticOutput: new PassThrough(),
+      fetchImpl,
+    }),
+  ).toBe(0);
+  expect(calls.at(-1)).toEqual({
+    path: "/v1/thread/send",
+    body: {
+      threadId: "t-b",
+      hostId: "remote-peer:peer-b",
+      callerThreadId: "caller-thread-1",
+      message: "go",
+      notifyThreadId: "caller-thread-1",
+      watchTimeoutMs: 30000,
+    },
+  });
+
+  expect(
+    await runDelegationCli({
+      arguments: [
+        "thread",
+        "watch",
+        "thread://t-b?hostId=remote-peer%3Apeer-b",
+        "--timeout-ms",
+        "25000",
+      ],
+      environment: cliEnv,
+      output: new PassThrough(),
+      diagnosticOutput: new PassThrough(),
+      fetchImpl,
+    }),
+  ).toBe(0);
+  expect(calls.at(-1)).toEqual({
+    path: "/v1/thread/watch",
+    body: {
+      threadId: "t-b",
+      hostId: "remote-peer:peer-b",
+      callerThreadId: "caller-thread-1",
+      notifyThreadId: "caller-thread-1",
+      timeoutMs: 25000,
+    },
+  });
+
+  expect(
+    await runDelegationCli({
+      arguments: [
+        "thread",
+        "watch",
+        "t-b",
+        "--host",
+        "remote-peer:peer-b",
+        "--notify",
+        "local-parent",
+        "--timeout-ms",
+        "25000",
+      ],
+      environment: cliEnv,
+      output: new PassThrough(),
+      diagnosticOutput: new PassThrough(),
+      fetchImpl,
+    }),
+  ).toBe(0);
+  expect(calls.at(-1)).toEqual({
+    path: "/v1/thread/watch",
+    body: {
+      threadId: "t-b",
+      hostId: "remote-peer:peer-b",
+      callerThreadId: "caller-thread-1",
+      notifyThreadId: "local-parent",
+      timeoutMs: 25000,
     },
   });
 });

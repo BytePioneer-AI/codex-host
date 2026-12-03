@@ -76,6 +76,34 @@ fn ready_identity_ignores_the_image_and_cleanup_preserves_another_owner() {
 }
 
 #[test]
+fn restart_existing_leaves_an_absent_owner_and_other_installation_untouched() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = env::temp_dir().join(format!("codexhost-restart-{}-{nonce}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let requested = root.join("requested-runtime");
+    fs::write(&requested, "").unwrap();
+    let args = [
+        "restart-existing".into(),
+        "--node".into(),
+        env::current_exe().unwrap().display().to_string(),
+        "--host-runtime".into(),
+        requested.display().to_string(),
+        "--data".into(),
+        root.display().to_string(),
+    ];
+    super::run(&args).unwrap();
+    let other = root.join("other-runtime");
+    publish_ready(&root, std::process::id(), &other).unwrap();
+    let error = super::run(&args).unwrap_err();
+    assert!(error.to_string().contains("another codexhost installation"));
+    assert_eq!(super::current_runtime(&root).unwrap().0, other);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn service_environment_preserves_opt_in_settings() {
     const TEST: &str = "host_service::tests::service_environment_preserves_opt_in_settings";
     if env::var_os("CODEXHOST_TRACE_ENV_TEST").is_some() {

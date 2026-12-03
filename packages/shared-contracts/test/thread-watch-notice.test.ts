@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  PEER_WATCH_NUDGE_METHOD,
   THREAD_WATCH_NOTICE_HEADER,
   formatThreadWatchNotice,
   parseThreadWatchNotice,
+  peerWatchNudgeParamsSchema,
   type ThreadWatchNoticeEntry,
 } from "../src/index.js";
 
@@ -63,5 +65,68 @@ describe("thread watch notice", () => {
         `${THREAD_WATCH_NOTICE_HEADER}\n\n- [a](thread://t): completed\nextra text`,
       ),
     ).toBeUndefined();
+  });
+
+  it("formats and round-trips cross-host watch notices with encoded hostId", () => {
+    const remoteEntries: ThreadWatchNoticeEntry[] = [
+      {
+        hostId: "remote-peer:gpu-box_1",
+        threadId: "t-remote-1",
+        label: "构建检查",
+        outcome: "completed",
+      },
+      {
+        hostId: "remote-peer:node-b",
+        threadId: "t-remote-2",
+        label: "t-remote-2",
+        outcome: "needsInput",
+        note: "Waiting for an answer.",
+      },
+    ];
+    const formatted = formatThreadWatchNotice(remoteEntries);
+    expect(formatted).toBe(
+      [
+        THREAD_WATCH_NOTICE_HEADER,
+        "",
+        "- [构建检查](thread://t-remote-1?hostId=remote-peer%3Agpu-box_1): completed",
+        "- [t-remote-2](thread://t-remote-2?hostId=remote-peer%3Anode-b): needsInput. Waiting for an answer.",
+      ].join("\n"),
+    );
+    expect(parseThreadWatchNotice(formatted)).toEqual(remoteEntries);
+  });
+
+  it("rejects malformed or extraneous query parameters in thread watch notices", () => {
+    for (const bad of [
+      `${THREAD_WATCH_NOTICE_HEADER}\n\n- [a](thread://t?foo=bar): completed`,
+      `${THREAD_WATCH_NOTICE_HEADER}\n\n- [a](thread://t?hostId=remote-peer%3Ab&extra=1): completed`,
+      `${THREAD_WATCH_NOTICE_HEADER}\n\n- [a](thread://t?hostId=): completed`,
+      `${THREAD_WATCH_NOTICE_HEADER}\n\n- [a](thread://t?hostId=%E0%A4%A): completed`,
+      `${THREAD_WATCH_NOTICE_HEADER}\n\n- [a](thread://t?hostId=%20): completed`,
+    ]) {
+      expect(parseThreadWatchNotice(bad)).toBeUndefined();
+    }
+  });
+});
+
+describe("peer watch nudge contract", () => {
+  it("validates remote-peer hostId and optional threadId strictly", () => {
+    expect(PEER_WATCH_NUDGE_METHOD).toBe("codexhost/peer/watch-nudge");
+    expect(peerWatchNudgeParamsSchema.parse({ hostId: "remote-peer:peer-b" })).toEqual({
+      hostId: "remote-peer:peer-b",
+    });
+    expect(
+      peerWatchNudgeParamsSchema.parse({ hostId: "remote-peer:peer-b", threadId: "t-1" }),
+    ).toEqual({
+      hostId: "remote-peer:peer-b",
+      threadId: "t-1",
+    });
+    expect(peerWatchNudgeParamsSchema.safeParse({ hostId: "local" }).success).toBe(false);
+    expect(peerWatchNudgeParamsSchema.safeParse({ hostId: "remote-ssh:box" }).success).toBe(false);
+    expect(
+      peerWatchNudgeParamsSchema.safeParse({ hostId: "remote-peer:peer-b", threadId: "" }).success,
+    ).toBe(false);
+    expect(
+      peerWatchNudgeParamsSchema.safeParse({ hostId: "remote-peer:peer-b", extra: true }).success,
+    ).toBe(false);
   });
 });

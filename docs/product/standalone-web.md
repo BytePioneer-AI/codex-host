@@ -4,6 +4,8 @@ Web 与 Codex Desktop 在同一仓库开发，浏览器通过 `packages/web-serv
 
 ### 本机原生 Codex 会话
 
+原生 Codex 自动化的有效 heartbeat 回执在聊天中显示可读正文：优先保留回执外的说明，否则显示 `message` 内容。协议包装在流式接收时暂缓展示，完成后统一解析；原始 Thread 记录保持不变。此规则仅用于原生 Codex 的最终回复，不影响其他 Harness、用户消息、代码示例或格式不完整的已结束回复，也不改变系统通知和调度器的决策。
+
 已有原生 Codex 会话不需要“导入”即可查看历史、续聊、停止当前 Turn、重命名和归档。浏览器只是同一运行时的客户端，不为每个原生会话启动新的 `codex app-server`，也不把原生 ID 转成外部 Harness ID。消息、任务状态和待处理交互通过共享通道重新同步；断线后不自动重发结果未知的写请求。模型、Thinking 和权限可在 Web 切换，仅在官方 `thread/settings/updated` 确认后显示已生效；权限选项来自官方档案列表。官方 Thread 支持共享队列、`/compact`、`/review`、Skill 菜单、同目录 Fork、置顶和用量，Web 不开放其历史回退。
 
 在支持原生计划模式的本地 Codex 会话中，可以在斜杠菜单选择「计划」，或直接输入 `/plan` 并提交来切换模式。`/plan on` 和 `/plan off` 分别开启和退出计划模式。计划态的「计划」芯片也可退出。新会话在首条消息前应用草稿选择。已有会话切换后等待 Codex 确认，已有消息队列或运行中的 Turn 结束后才能切换。刷新会恢复 Codex 已确认的模式。如果 Codex 已创建会话但尚未写入历史，且模式更新的结果未知，刷新后可按 Codex 当前设置发送首条消息，随后从原生会话恢复模式和命令菜单。查看方案后，关闭计划模式并发送下一条指令即可开始执行。规划中的提问继续使用会话内的提问卡片。
@@ -74,6 +76,13 @@ Web「设置 → 通用设置 → 应用与通知」为当前浏览器或原生�
 
 独立原生桌面壳（`apps/desktop-shell/src-tauri`）仅在实时 Web 页注入 `window.__codexhostNotifications` 桥接（不注入内置引导／加载页，并跳过浏览器 Service Worker 与 Web Push 订阅流程），将开启状态原子持久化到数据目录下的 `desktop-shell-notifications-v1.json`（Unix 权限 `0600`）。通知相关 Tauri 命令仅允许在已认证的本机回环 Web 源（`Page::Web` 且严格匹配 `last_login` origin、无 userinfo）调用，并对标题／正文／标识截断及按 5 秒最多 10 条限流。原生桌面壳在窗口可见、获得焦点且主视图正停留在同一会话时抑制弹窗，后台、失焦或停留在其他会话时弹出系统原生通知；点击通知后将主窗口置前并跳转到对应会话。macOS 使用 `CFBundleIdentifier = com.codexhost.shell` 的事件驱动原生通知实现（零常驻等待线程与主线程轮询），并在通知开启期间持有 `NSProcessInfo` 后台活动令牌以减轻 App Nap 延迟：打包 `.app` 包通过 `UNUserNotificationCenter` 解析与请求真实系统权限（`prompt`／`granted`／`denied`）并启用前台横幅展示；带内嵌 `Info.plist` 的未打包开发二进制回退至事件驱动 `NSUserNotificationCenter` delegate（`granted`）；无 Bundle ID 的裸二进制降级为 `unsupported`。Windows 登记进程与 HKCU `AppUserModelId` 及安装包开始菜单快捷方式 `com.codexhost.shell`，沿用 `tauri-plugin-notification` 将权限直接解析为 `granted`，系统通知开关与专注模式仍由操作系统控制；若原生壳返回 `denied` 且提供系统设置入口，设置行展示「打开系统通知设置」按钮。原生壳登出时保留本机壳层通知开关。macOS WKWebView 渲染进程（`WebContent`）意外终止或被系统回收时，主窗口按当前活跃页面自动重载恢复（`Dormant` 休眠态不误触发显示），并在 60 秒窗口内连续触发超过 3 次自动恢复时熔断切回错误提示页等待手动重试，防止崩溃死循环。
 
+## 侧栏文件下载进度托盘与桌面壳原生流式下载
+
+右侧文档预览顶栏下载按钮与不可预览文件空态主按钮统一接入 `WorkspaceDownloadManager`，按文件实际所属会话 `sessionId` 请求 `/api/workspace-file/download`（本机与远端 Peer 响应均附带 ASCII 安全回退文件名与 RFC 5987 `filename*` 及 `Content-Length`）。下载中按钮原位切换为环形进度环并在右下角 `shell.overlay` 展示轻量化悬浮下载托盘（支持多文件并发、汇总折叠、实时百分比、EMA 平滑瞬时速率与剩余时间、随时取消、错误原因展示与一键重试、成功后自动收起且悬停/聚焦暂停，存在失败项或待保存项时不自动收起）；同文件进行中或大文件移交短窗内再次点击聚焦高亮托盘中已有任务，不重复发起请求。
+
+- **Web 浏览器与 iOS PWA**：桌面浏览器（`≤ 200 MiB`）与移动浏览器（`≤ 50 MiB`）使用 `fetch` + `ReadableStream` 汇报实时进度与速度并通过 `AbortController` 支持取消；超过安全内存阈值的大文件直接交由浏览器原生下载并展示明确接管状态，不撑爆浏览器内存。iOS 主屏幕独立窗口保持 Web Share 与一次性下载票据回退兼容，分享取消保留「保存 / 分享」入口不误标完成。
+- **Tauri 独立原生桌面壳**：在实时 Web 页注入 `window.__codexhostDownloads` 桥接并仅授权本机回环 Web 源调用 `download_start` / `download_cancel` / `download_reveal`。下载线程携带本机回环 Bearer Token 直连本机 `web-server`，先校验 HTTP `200`（`4xx/5xx` 直接返回错误且不落盘），按 RFC 5987 清洗文件名后流式写入 `.part` 临时文件并每 ~100ms 节流推送进度事件；完成后以不覆盖冲突的方式原子提交为最终文件（冲突自动递增 `name (n).ext` 后缀），取消或异常即刻断流并清理 `.part` 残留；完成后托盘提供「在访达 / 资源管理器中显示」（仅放行已登记落盘路径并调用 `codexhost_platform::reveal_file`）。WebView 原生 `on_download` 仍作为非工作区 `<a download>`（如导出图片）的兜底并回传完成/失败状态。
+
 ## 安装版后台 Web
 
 安装包和 npm 包均包含 Web，无须源码或运行中的 Codex Desktop。npm 用户可直接运行以下命令；macOS 安装包将 `codexhost` 替换为 `/Applications/codexhost.app/Contents/MacOS/codexhost`（按实际安装位置调整），Windows PowerShell 使用 `& "$env:LOCALAPPDATA\Programs\codexhost\bin\codexhost.exe"`。
@@ -124,7 +133,7 @@ Linux 的 Web 与 Desktop 环境不同时，发现过程还检查当前用户标
 
 本机列表立即返回，远程目录在后台刷新并发布列表差量。侧栏归档/撤销使用原生远程归档操作，确认后合并本机与远程归档集合并广播给其他浏览器；已确认的远程归档行保留到本次 Web 进程结束，以便目录刷新后仍能撤销。远程归档状态不写入本机历史；完整远程归档目录的重新发现尚不提供。消息文本 `prompt.text` 最多为 8000 个 UTF-16 代码单元；发送前还会按完整 JSON 请求的 UTF-8 字节数（含转义、nonce 和分隔符）校验 16 KiB Controller 上限，两项限制均适用。超限提示缩短消息，不报告为已派发后的未知结果。
 
-支持读取会话、文本续聊、停止当前 Turn、改名、归档，以及 manager 提供原生 pending request 和 responder 时的命令/文件变更审批（允许一次、拒绝）。请求携带原生 ID，owner 和鉴权由所属远端连接的原生 manager 保持。缺少原生审批方法的旧 manager 或其他交互类型会提示回 Desktop 操作。远程原生 Codex Thread 支持模型与思考等级切换，权限切换仍不可用。远程 external Thread 的配置支持取决于所属 Harness 的原生能力。远程文件面板、文件上传、终端、本机路径打开、fork 和编辑历史仍需在 Desktop 处理。远程项目来自 Desktop 保存的 remote-projects，按 hostId+项目 ID 隔离；归属优先使用原生项目分配，其次在该主机已登记项目的路径范围内匹配，未匹配的会话保留在对应主机分组。已登记的项目支持在所属 Host 新建会话，未匹配项目的主机分组仅用于导航。远程路径始终由远端处理。
+支持读取会话、文本续聊、停止当前 Turn、改名、归档，以及 manager 提供原生 pending request 和 responder 时的命令/文件变更审批（允许一次、拒绝）。请求携带原生 ID，owner 和鉴权由所属远端连接的原生 manager 保持。缺少原生审批方法的旧 manager 或其他交互类型会提示回 Desktop 操作。此 Desktop SSH 路径的原生 Codex Thread 支持模型与思考等级切换；Web 无法确认其原生权限状态与写入能力，因此隐藏权限切换入口。通过 [远端 Peer](multi-remote-peers.md) 连接的已有原生 Codex Thread 则可在所属 Host 提供可选权限档案并确认当前权限模式后切换。远程 external Thread 的配置支持取决于所属 Harness 的原生能力。远程文件面板、文件上传、终端、本机路径打开、fork 和编辑历史仍需在 Desktop 处理。远程项目来自 Desktop 保存的 remote-projects，按 hostId+项目 ID 隔离；归属优先使用原生项目分配，其次在该主机已登记项目的路径范围内匹配，未匹配的会话保留在对应主机分组。已登记的项目支持在所属 Host 新建会话，未匹配项目的主机分组仅用于导航。远程路径始终由远端处理。
 
 Web 在「设置 → 通用 → 繁忙时的发送行为」保存自己的发送偏好。运行中点击发送或按 `Enter` 使用该偏好，`Ctrl+Enter`（macOS 为 `⌘+Enter`）仅为当前消息选择另一种方式。Desktop 的发送偏好由 Desktop 使用。
 
@@ -475,7 +484,7 @@ Mermaid 按需从本地静态资源加载，不依赖 CDN；使用严格安全�
 
 ### 长对话渲染、PDF 缓冲与窗口资源控制
 
-- **长对话行壳内容虚拟化与图片/模糊门控**：综合加权条目数（展开过程组按成员数计权）不超过 48 时保持全量挂载；超过阈值后，外层顶级行壳保留全部 `data-chat-*` 属性与实测占位高度（隐藏的折叠成员/组不施加占位高度、不参与视口模糊观察）。会话首次打开或切换在 `IntersectionObserver` 首次回调结算前，仅同步挂载有界首屏窗口（按已保存/跳转锚点含组内成员归属组、贴底尾部或顶部取 24 加权预算），结算后仅在视口 ± 1.5 倍容器像素高度缓冲区内挂载正文子树。尾部常驻挂载上限为最新 10 条顶级条目且受 20 加权预算约束（至少保留最新 2 条），跨行文本选区闭区间、包含焦点或正在内联编辑的行、以及批注/Turn 跳转与恢复锚点始终保持挂载。按下 `Cmd+F` / `Ctrl+F` 不阻止浏览器原生查找：总加权条目数不超过 160 时临时全量挂载，超过 160 时激活围绕当前视口或焦点的有界滑动挂载租约（含实际常驻尾部共 160 加权预算），并在 `Escape`、切会话、聚焦可编辑输入框、15 秒空闲或 60 秒硬上限后自动释放恢复虚拟化。近视口背景模糊属性按容器高度夹紧的像素缓冲区（240px–720px）同步判定并仅对仍注册的活跃行更新；历史消息中的图片附件在进入滚动视口 ± 600px 前延迟拉取数据，已命中内存缓存或首屏可见图片立即渲染。
+- **长对话原生文档流与图片/模糊门控**：已加载的消息正文保持原生文档流渲染，不卸载离屏行壳；阅读历史时保持浏览器原生 `overflow-anchor: auto`（仅跟底态、顶部历史提示 `.older` 与底部输入栏 `.composerSeat` 排除锚定），原生 `Cmd+F` / 跨行选区与滚动定位始终立即可用。近视口背景模糊属性按容器高度夹紧的像素缓冲区（240px–720px）同步判定并仅对活跃行更新，避免开启自定义壁纸时离屏 `backdrop-filter` 持续占用显存；历史消息中的图片附件在进入滚动视口 ± 600px 前延迟拉取数据，已命中内存缓存或首屏可见图片立即渲染。
 - **代码块折叠与高亮保护**：超过 60,000 字符或 1,500 行的代码块跳过 Shiki 分词直接渲染为等宽纯文本，`highlightToHtml` 维护有界 HTML LRU（240 条 / 24 MiB 估算上限）。会话流中超过 20 行的已结算代码块默认折叠展示前 8 行并提供展开/收起按钮，正在流式输出的代码块不折叠且结算后保持展开；无论折叠与否，复制按钮始终写入完整源码。独立文件代码查看器不自动折叠。
 - **侧栏 PDF 离屏回收**：单页光栅像素上限为 8,388,608（约 32 MiB RGBA），保持 CSS 显示尺寸不变；页面离开 `rootMargin: "100% 0px"` 预取窗口或卸载时中止在途渲染并将主 `<canvas>` 宽高归零释放显存，外层容器以固定 `aspect-ratio` 维持占位防跳动，滚回预取窗口时自动重绘并复用文本层。
 - **隐藏窗口动画暂停**：桌面壳主窗口隐藏或最小化，或浏览器标签页处于 `document.hidden` 时，在根元素设置 `data-codexhost-window-hidden` 暂停无限循环 CSS 装饰动画，恢复可见时立即清除；普通窗口失焦（例如副屏仍可见）不触发暂停。

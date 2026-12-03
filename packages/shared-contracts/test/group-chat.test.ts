@@ -156,6 +156,14 @@ describe("Group Chat contracts", () => {
       { room },
     ],
     [
+      "member/rebind",
+      contracts.GROUPS_REBIND_MEMBER_METHOD,
+      contracts.groupsRebindMemberParamsSchema,
+      { roomId, memberId, threadId: "thread-2", redeliverFrom: 1, note: "Replacement" },
+      contracts.groupsRebindMemberResultSchema,
+      { room, member, previousThreadId: "thread-1", awakened: true },
+    ],
+    [
       "message/post",
       contracts.GROUPS_POST_MESSAGE_METHOD,
       contracts.groupsPostMessageParamsSchema,
@@ -196,6 +204,88 @@ describe("Group Chat contracts", () => {
       expect(contracts.groupsUpdateParamsSchema.safeParse({ roomId, maxAgentHops }).success).toBe(
         false,
       );
+    }
+  });
+
+  it("validates CLI list, CLI rebind, and system notice schemas", () => {
+    expect(contracts.groupCliListParamsSchema.parse({})).toEqual({});
+    expect(contracts.groupCliListParamsSchema.parse({ threadId: "thread-1" })).toEqual({
+      threadId: "thread-1",
+    });
+    expect(
+      contracts.groupCliListParamsSchema.safeParse({ threadId: "thread-1", extra: true }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupCliListResultSchema.parse({
+        rooms: [
+          {
+            roomId,
+            title: "Review",
+            memberCount: 2,
+            updatedAt: createdAt,
+            member: {
+              memberId,
+              threadId: "thread-1",
+              handle: "reviewer",
+              displayName: "Reviewer",
+              status: "active",
+              harnessId: "pi",
+              roleSlug: "reviewer",
+              roleName: "Reviewer",
+            },
+          },
+        ],
+      }),
+    ).toMatchObject({ rooms: [{ roomId, memberCount: 2, member: { roleName: "Reviewer" } }] });
+
+    expect(
+      contracts.groupCliRebindMemberParamsSchema.parse({
+        roomId,
+        memberHandle: "reviewer",
+        threadId: "thread-2",
+      }),
+    ).toEqual({ roomId, memberHandle: "reviewer", threadId: "thread-2" });
+    expect(
+      contracts.groupCliRebindMemberParamsSchema.parse({
+        roomId,
+        memberId,
+        threadId: "thread-2",
+        redeliverFrom: 2,
+        note: "",
+      }),
+    ).toEqual({ roomId, memberId, threadId: "thread-2", redeliverFrom: 2, note: "" });
+    for (const bad of [
+      { roomId, threadId: "thread-2" },
+      { roomId, memberId, memberHandle: "reviewer", threadId: "thread-2" },
+      { roomId, memberId, threadId: "thread-2", redeliverFrom: 0 },
+      { roomId, memberId, threadId: "thread-2", extra: true },
+    ]) {
+      expect(contracts.groupCliRebindMemberParamsSchema.safeParse(bad).success).toBe(false);
+    }
+
+    const maxNotice = "x".repeat(contracts.GROUP_NOTICE_MAX_LENGTH);
+    expect(
+      contracts.groupsPostMessageParamsSchema.parse({
+        roomId,
+        content: maxNotice,
+        notice: true,
+      }),
+    ).toEqual({ roomId, content: maxNotice, notice: true });
+    for (const badNotice of [
+      { roomId, content: "   ", notice: true },
+      { roomId, content: "x".repeat(contracts.GROUP_NOTICE_MAX_LENGTH + 1), notice: true },
+      { roomId, content: "hello", notice: true, targetMemberIds: [memberId] },
+      { roomId, content: "hello", notice: true, mentionAll: true },
+      {
+        roomId,
+        content: "hello",
+        notice: true,
+        attachments: [
+          { kind: "file", attachmentId: "a1", name: "a.txt", path: "/tmp/a.txt", bytes: 1 },
+        ],
+      },
+    ]) {
+      expect(contracts.groupsPostMessageParamsSchema.safeParse(badNotice).success).toBe(false);
     }
   });
 

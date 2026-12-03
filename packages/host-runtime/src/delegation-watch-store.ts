@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { link, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { groupRoomIdSchema } from "@codexhost/shared-contracts";
+import { groupRoomIdSchema, peerIdFromRemoteHostId } from "@codexhost/shared-contracts";
 
 import type {
   ThreadWatchEntry,
@@ -128,6 +128,8 @@ function parseWatchFile(text: string): WatchFile {
     !watch ||
     typeof watch.id !== "string" ||
     !WATCH_ID.test(watch.id) ||
+    (watch.hostId !== undefined &&
+      (typeof watch.hostId !== "string" || peerIdFromRemoteHostId(watch.hostId) === undefined)) ||
     typeof watch.threadId !== "string" ||
     typeof watch.notifyThreadId !== "string" ||
     typeof watch.registeredAt !== "string" ||

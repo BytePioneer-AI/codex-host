@@ -607,6 +607,13 @@
   gap: 2px;
 }
 
+.titleGroup {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
 .title {
   min-width: 0;
   overflow: hidden;
@@ -888,11 +895,39 @@
   align-self: center;
 }
 
-:global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .title {
+:global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .titleGroup {
   grid-column: 2;
   grid-row: 1;
   align-self: center;
+}
+
+:global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .title {
   margin: 0 calc(-1 * var(--dsh-title-ink-bleed)) 0 0;
+}
+
+:global([data-phone-drawer])
+  .sessionRow:has(> [data-thread-summary]):has([data-role-badge])
+  .title {
+  margin-inline-start: 5px;
+}
+
+:global([data-phone-drawer])
+  .sessionRow:has(> [data-thread-summary]):has([data-group-prefix]):not(:has([data-role-badge]))
+  .title {
+  margin-inline-start: 4px;
+}
+
+:global([data-phone-drawer])
+  .sessionRow:has(> [data-thread-summary])
+  :is([data-role-badge], [data-group-prefix]) {
+  margin-inline-start: 0;
+}
+
+:global([data-phone-drawer])
+  .sessionRow:has(> [data-thread-summary])
+  [data-group-prefix]
+  + [data-role-badge] {
+  margin-inline-start: 4px;
 }
 
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .trailing {

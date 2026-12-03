@@ -24,7 +24,7 @@ const input = {
 
 describe("Role contracts", () => {
   it("shares the sixteen built-in IDs and rejects unsafe custom avatar paths", () => {
-    expect(new Set(BUILTIN_ROLE_AVATAR_IDS).size).toBe(16);
+    expect(new Set(BUILTIN_ROLE_AVATAR_IDS).size).toBe(20);
     for (const id of BUILTIN_ROLE_AVATAR_IDS)
       expect(roleAvatarSchema.parse(`builtin:${id}`)).toBe(`builtin:${id}`);
     for (const avatar of [

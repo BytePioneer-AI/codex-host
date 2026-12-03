@@ -3,6 +3,7 @@
  * workspace scope filter. Keeps storage parsing defensive and preserves saved
  * per-host workspace subsets when a remote host disconnects or disappears.
  */
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
 
 export const HOST_SCOPE_FILTER_STORAGE_KEY = "codexhost.sidebar.hostScopeFilter.v1";
@@ -336,6 +337,71 @@ export function filterSessionsByHostScope<T extends SessionFilterInput>(
       return hostIncluded && effective.perHost[hostKey]?.mode !== "selected";
     }
     return false;
+  });
+}
+
+/**
+ * Hide custom Thread sections that have no visible rows under the active host
+ * & workspace scope. Sections normally stay rendered while empty so they keep
+ * accepting drag-in drops, but that exemption must not apply once the scope is
+ * actually narrowed: pointing at a remote host, or trimming a host's workspace
+ * subset (`mode: "selected"`). Un-narrowed scopes — `all` without any per-host
+ * subset, and `local` without a local subset — keep every section rendered so
+ * freshly created sections stay manageable. Sections that contain visible
+ * Workspaces (via `workspaceIds`) stay rendered too, matching how the sidebar
+ * keeps their Workspace rows under the section.
+ */
+export function filterThreadSectionsByHostScope<
+  T extends {
+    readonly id: string;
+    readonly threadIds: readonly SessionId[];
+    readonly workspaceIds?: readonly string[];
+  },
+>(
+  sections: readonly T[],
+  state: HostScopeFilterState,
+  workspaces: readonly WorkspaceView[],
+  visibleSessionIds: ReadonlySet<SessionId> | null,
+  options?: {
+    readonly pinnedSessionIds?: ReadonlySet<SessionId>;
+    readonly archivedSessionIds?: ReadonlySet<SessionId>;
+    readonly archivedFilter?: "default" | "show" | "only";
+    /** Workspaces visible under the active scope (from `filterWorkspacesByHostScope`). */
+    readonly visibleWorkspaceIds?: ReadonlySet<string>;
+  },
+): T[] {
+  const effective = reconcileHostScopeFilter(state, workspaces);
+  if (visibleSessionIds === null) return [...sections];
+  const narrowed =
+    effective.selectedHost !== "all" && effective.selectedHost !== "local"
+      ? true
+      : effective.selectedHost === "local"
+        ? effective.perHost["local"]?.mode === "selected"
+        : deriveAvailableHosts(workspaces).some(
+            (host) => effective.perHost[host.key]?.mode === "selected",
+          );
+  if (!narrowed) return [...sections];
+  const pinned = options?.pinnedSessionIds;
+  const archived = options?.archivedSessionIds;
+  const archivedFilter = options?.archivedFilter;
+  const visibleWorkspaces = options?.visibleWorkspaceIds;
+  return sections.filter((section) => {
+    if (
+      visibleWorkspaces !== undefined &&
+      (section.workspaceIds ?? []).some((id) => visibleWorkspaces.has(id))
+    ) {
+      return true;
+    }
+    return section.threadIds.some((id) => {
+      if (!visibleSessionIds.has(id)) return false;
+      const isArchived = archived?.has(id) === true;
+      // Mirrors `nativeSectionLayout`: archived sessions stay section rows when
+      // the archived filter shows them (pinned-archived nodes are unpinned in
+      // `tree.ts`), while unarchived pinned rows lead the Pinned section instead.
+      if (isArchived) return archivedFilter === "show" || archivedFilter === "only";
+      if (pinned?.has(id) === true) return false;
+      return true;
+    });
   });
 }
 

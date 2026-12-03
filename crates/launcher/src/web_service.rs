@@ -241,7 +241,7 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
         .ready
         .as_ref()
         .ok_or("Internal Web startup requires --ready-file")?;
-    let _independent = codexhost_platform::register_independent_service()?;
+    let independent = codexhost_platform::register_independent_service()?;
     let supervisor = codexhost_platform::process_snapshot(std::process::id())?;
     let node_ready = options.data.join("web-service-node-ready.json");
     let stop = options.data.join(STOP);
@@ -253,7 +253,9 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
         loop {
             remove_file(&node_ready)?;
             let mut command = serve_command(options, &node_ready)?;
+            independent.configure_managed_child_command(&mut command);
             let mut child = spawn_supervised(&mut command)?;
+            child.bind_to_service(&independent)?;
             let mut stderr = child.take_stderr().expect("piped Web stderr");
             let diagnostics = thread::spawn(move || {
                 let mut tail = Vec::new();
@@ -315,6 +317,22 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
                     child.wait_for_tree_exit(Duration::from_secs(5))?
                 }
             };
+            // Publish the removal before binding a replacement. A transient
+            // registry I/O failure need not end an otherwise healthy supervisor.
+            let mut retries = 3;
+            loop {
+                match independent.remove_child_pid(child.id()) {
+                    Ok(()) => break,
+                    Err(codexhost_platform::PlatformError::Io(error)) if retries > 0 => {
+                        if retries == 3 {
+                            eprintln!("Retrying Web child registry cleanup: {error}");
+                        }
+                        retries -= 1;
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
             let diagnostic = diagnostics.join().expect("Web stderr reader")?;
             remove_file(&node_ready)?;
             if stop.exists() {

@@ -21,6 +21,7 @@ import {
   deriveAvailableHosts,
   ensureWorkspaceVisibleInHostScope,
   filterSessionsByHostScope,
+  filterThreadSectionsByHostScope,
   filterWorkspacesByHostScope,
   hasRemotePeerWorkspaces,
   hasRemoteWorkspaces,
@@ -972,6 +973,183 @@ describe("host scope filter with delegation thread trees", () => {
     assert.equal(
       emptyRemoteGroups.some((g) => g.key === UNGROUPED_KEY),
       false,
+    );
+  });
+});
+
+describe("filterThreadSectionsByHostScope", () => {
+  const sections = [
+    { id: "sec-local-1", threadIds: ["t1" as SessionId, "t2" as SessionId] },
+    { id: "sec-local-2", threadIds: ["t3" as SessionId] },
+  ];
+  const remoteWorkspaces = [
+    makeWorkspace({
+      id: "ws-r1",
+      remote: { hostId: "remote-a", displayName: "A", state: "connected" },
+    }),
+  ];
+  const remoteScope: HostScopeFilterState = {
+    selectedHost: "remote-a",
+    perHost: {},
+  };
+
+  it("keeps sections unchanged when scope covers all hosts", () => {
+    const result = filterThreadSectionsByHostScope(
+      sections,
+      DEFAULT_HOST_SCOPE_FILTER_STATE,
+      remoteWorkspaces,
+      new Set<SessionId>([]),
+    );
+    assert.deepEqual(
+      result.map((s) => s.id),
+      ["sec-local-1", "sec-local-2"],
+    );
+  });
+
+  it("hides sections whose sessions are all outside a narrowed host scope", () => {
+    const result = filterThreadSectionsByHostScope(
+      sections,
+      remoteScope,
+      remoteWorkspaces,
+      new Set<SessionId>(["r1" as SessionId]),
+    );
+    assert.deepEqual(
+      result.map((s) => s.id),
+      [],
+    );
+  });
+
+  it("keeps sections with at least one visible session under the scope", () => {
+    const result = filterThreadSectionsByHostScope(
+      sections,
+      remoteScope,
+      remoteWorkspaces,
+      new Set<SessionId>(["t1" as SessionId]),
+    );
+    assert.deepEqual(
+      result.map((s) => s.id),
+      ["sec-local-1"],
+    );
+  });
+
+  it("treats pinned sessions as not keeping a section visible", () => {
+    const result = filterThreadSectionsByHostScope(
+      sections,
+      remoteScope,
+      remoteWorkspaces,
+      new Set<SessionId>(["t3" as SessionId]),
+      { pinnedSessionIds: new Set<SessionId>(["t3" as SessionId]) },
+    );
+    assert.deepEqual(
+      result.map((s) => s.id),
+      [],
+    );
+  });
+
+  it("hides sections whose only sessions are archived unless the archive filter shows them", () => {
+    const hidden = filterThreadSectionsByHostScope(
+      sections,
+      remoteScope,
+      remoteWorkspaces,
+      new Set<SessionId>(["t3" as SessionId]),
+      { archivedSessionIds: new Set<SessionId>(["t3" as SessionId]) },
+    );
+    assert.deepEqual(
+      hidden.map((s) => s.id),
+      [],
+    );
+    const shown = filterThreadSectionsByHostScope(
+      sections,
+      remoteScope,
+      remoteWorkspaces,
+      new Set<SessionId>(["t3" as SessionId]),
+      {
+        archivedSessionIds: new Set<SessionId>(["t3" as SessionId]),
+        archivedFilter: "show",
+      },
+    );
+    assert.deepEqual(
+      shown.map((s) => s.id),
+      ["sec-local-2"],
+    );
+  });
+
+  it("keeps sections that contain a workspace visible under the narrowed scope", () => {
+    const localWorkspaces = [makeWorkspace({ id: "ws-l1" })];
+    const withWorkspaces = [
+      { id: "sec-ws", threadIds: [] as SessionId[], workspaceIds: ["ws-l1"] },
+      { id: "sec-empty", threadIds: [] as SessionId[], workspaceIds: [] },
+    ];
+    const localSelected: HostScopeFilterState = {
+      selectedHost: "local",
+      perHost: { local: { mode: "selected", workspaceIds: ["ws-l1"] } },
+    };
+    const result = filterThreadSectionsByHostScope(
+      withWorkspaces,
+      localSelected,
+      localWorkspaces,
+      new Set<SessionId>([]),
+      { visibleWorkspaceIds: new Set(["ws-l1"]) },
+    );
+    assert.deepEqual(
+      result.map((s) => s.id),
+      ["sec-ws"],
+    );
+  });
+
+  it("keeps empty sections under an un-narrowed local scope but hides them under a subset", () => {
+    const localWorkspaces = [makeWorkspace({ id: "ws-l1" })];
+    const result = filterThreadSectionsByHostScope(
+      sections,
+      { selectedHost: "local", perHost: {} },
+      localWorkspaces,
+      new Set<SessionId>([]),
+    );
+    assert.deepEqual(
+      result.map((s) => s.id),
+      ["sec-local-1", "sec-local-2"],
+    );
+    const narrowed = filterThreadSectionsByHostScope(
+      sections,
+      { selectedHost: "local", perHost: { local: { mode: "selected", workspaceIds: ["ws-l1"] } } },
+      localWorkspaces,
+      new Set<SessionId>([]),
+    );
+    assert.deepEqual(
+      narrowed.map((s) => s.id),
+      [],
+    );
+  });
+
+  it("hides empty sections under all + a local workspace subset", () => {
+    const localWorkspaces = [makeWorkspace({ id: "ws-l1" })];
+    const result = filterThreadSectionsByHostScope(
+      sections,
+      { selectedHost: "all", perHost: { local: { mode: "selected", workspaceIds: ["ws-l1"] } } },
+      localWorkspaces,
+      new Set<SessionId>([]),
+    );
+    assert.deepEqual(
+      result.map((s) => s.id),
+      [],
+    );
+  });
+
+  it("keeps pinned-and-archived sections visible when the archive filter shows them", () => {
+    const result = filterThreadSectionsByHostScope(
+      sections,
+      remoteScope,
+      remoteWorkspaces,
+      new Set<SessionId>(["t3" as SessionId]),
+      {
+        pinnedSessionIds: new Set<SessionId>(["t3" as SessionId]),
+        archivedSessionIds: new Set<SessionId>(["t3" as SessionId]),
+        archivedFilter: "show",
+      },
+    );
+    assert.deepEqual(
+      result.map((s) => s.id),
+      ["sec-local-2"],
     );
   });
 });

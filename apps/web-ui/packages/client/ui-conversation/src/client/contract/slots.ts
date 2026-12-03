@@ -81,6 +81,7 @@ declare module "@deepseek-ai/cordis" {
         itemId: string,
         revision: string,
       ): Promise<RestoredQueuedMessage>;
+      reorder(sessionId: string, itemIds: readonly string[]): Promise<void>;
     };
   }
 }

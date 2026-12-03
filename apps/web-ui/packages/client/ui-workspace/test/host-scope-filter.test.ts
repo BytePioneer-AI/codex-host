@@ -1091,7 +1091,10 @@ describe("filterThreadSectionsByHostScope", () => {
       new Set<SessionId>([]),
       { visibleWorkspaceIds: new Set(["ws-l1"]) },
     );
-    assert.deepEqual(result.map((s) => s.id), ["sec-ws"]);
+    assert.deepEqual(
+      result.map((s) => s.id),
+      ["sec-ws"],
+    );
   });
 
   it("keeps empty sections under an un-narrowed local scope but hides them under a subset", () => {
@@ -1102,14 +1105,20 @@ describe("filterThreadSectionsByHostScope", () => {
       localWorkspaces,
       new Set<SessionId>([]),
     );
-    assert.deepEqual(result.map((s) => s.id), ["sec-local-1", "sec-local-2"]);
+    assert.deepEqual(
+      result.map((s) => s.id),
+      ["sec-local-1", "sec-local-2"],
+    );
     const narrowed = filterThreadSectionsByHostScope(
       sections,
       { selectedHost: "local", perHost: { local: { mode: "selected", workspaceIds: ["ws-l1"] } } },
       localWorkspaces,
       new Set<SessionId>([]),
     );
-    assert.deepEqual(narrowed.map((s) => s.id), []);
+    assert.deepEqual(
+      narrowed.map((s) => s.id),
+      [],
+    );
   });
 
   it("hides empty sections under all + a local workspace subset", () => {
@@ -1120,7 +1129,10 @@ describe("filterThreadSectionsByHostScope", () => {
       localWorkspaces,
       new Set<SessionId>([]),
     );
-    assert.deepEqual(result.map((s) => s.id), []);
+    assert.deepEqual(
+      result.map((s) => s.id),
+      [],
+    );
   });
 
   it("keeps pinned-and-archived sections visible when the archive filter shows them", () => {
@@ -1135,6 +1147,9 @@ describe("filterThreadSectionsByHostScope", () => {
         archivedFilter: "show",
       },
     );
-    assert.deepEqual(result.map((s) => s.id), ["sec-local-2"]);
+    assert.deepEqual(
+      result.map((s) => s.id),
+      ["sec-local-2"],
+    );
   });
 });

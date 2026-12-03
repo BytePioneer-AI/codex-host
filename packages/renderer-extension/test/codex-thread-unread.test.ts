@@ -110,6 +110,7 @@ function fixture() {
   cleanups.push(stop);
   return {
     received,
+    entries,
     owner,
     state,
     nativeUnread,
@@ -190,4 +191,30 @@ it("does not attach native listeners after unloading during discovery or guess w
   await new Promise((resolve) => setTimeout(resolve));
   expect(f.stateListeners.size).toBe(0);
   expect(f.scopeListeners.size).toBe(0);
+});
+
+it("uses the requested SSH marker bucket independently of local readiness, collisions and previous accounts", async () => {
+  const f = fixture();
+  const remote = "remote-ssh:fixture";
+  const values: DesktopThreadUnreadSnapshot[] = [];
+  const stop = f.watch(["read"], (value) => values.push(value), remote);
+  cleanups.push(stop);
+  await new Promise((r) => setTimeout(r));
+  f.change({ [remote]: ["read"] });
+  expect(values.at(-1)).toEqual({ read: true });
+  expect(f.received.at(-1)?.read).toBeNull();
+  f.entries.set("local:read", {
+    summary: { conversationId: "read", hostId: remote, hasUnreadTurn: true },
+  });
+  f.change({ local: [], [remote]: ["read"] });
+  expect(f.received.at(-1)?.read).toBe(false);
+  expect(values.at(-1)).toEqual({ read: true });
+  f.change({ local: ["read"] }, "another-account");
+  expect(values.at(-1)).toEqual({ read: null });
+  f.change({ [remote]: [] }, "another-account");
+  expect(values.at(-1)).toEqual({ read: false });
+  stop();
+  const n = values.length;
+  f.change({ [remote]: ["read"] });
+  expect(values).toHaveLength(n);
 });

@@ -415,10 +415,16 @@ export interface DesktopExtensionApiV1 {
     watchUnread?(
       threadIds: readonly string[],
       cb: (snapshot: DesktopThreadUnreadSnapshot) => void,
+      options?: { hostId?: string },
     ): () => void;
   };
-  navigate: { openThread(threadId: string): Promise<void> };
-  harnesses: { describe(harnessId: string): { name: string; icon?: string } | undefined };
+  navigate: { openThread(threadId: string, options?: { hostId?: string }): Promise<void> };
+  harnesses: {
+    describe(
+      harnessId: string,
+      options?: { hostId?: string },
+    ): { name: string; icon?: string } | undefined;
+  };
   dom: {
     mount(
       node: Element,

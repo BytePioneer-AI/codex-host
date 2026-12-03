@@ -3,7 +3,11 @@ import { loadCodexNativeServices } from "./codex-native-services.js";
 
 interface NativeNavigationBus {
   handlers: Map<string, unknown>;
-  dispatchHostMessage(message: { type: "navigate-to-route"; path: string }): void;
+  dispatchHostMessage(message: {
+    type: "navigate-to-route";
+    path: string;
+    state?: { preserveSidebarScroll: true };
+  }): void;
 }
 
 function isNavigationBus(value: unknown): value is NativeNavigationBus {
@@ -16,19 +20,24 @@ function isNavigationBus(value: unknown): value is NativeNavigationBus {
   );
 }
 
-/** Opens a local Thread through the same native route as the Desktop sidebar. */
+/** Opens a Thread through the same native route as the Desktop sidebar. */
 export async function openCodexThread(
   threadId: string,
   signal: AbortSignal,
   ownerWindow: Window = window,
+  remote?: { hostId: string; isCurrent(): boolean },
 ): Promise<void> {
   signal.throwIfAborted();
   const bus = await loadCodexNativeServices(ownerWindow, isNavigationBus);
   signal.throwIfAborted();
   if (!bus) throw new Error("Codex navigation is unavailable");
+  if (remote && !remote.isCurrent()) throw new Error("SSH Host disconnected");
   bus.dispatchHostMessage({
     type: "navigate-to-route",
-    path: `/local/${encodeURIComponent(threadId)}`,
+    path:
+      `/local/${encodeURIComponent(threadId)}` +
+      (remote ? "?hostId=" + encodeURIComponent(remote.hostId) : ""),
+    ...(remote ? { state: { preserveSidebarScroll: true } } : {}),
   });
 }
 

@@ -57,12 +57,17 @@ export class ThreadTree {
     return { parents: Object.fromEntries(parents), delegations: Object.fromEntries(metadata) };
   }
 
-  async read(): Promise<ClientThreadTree> {
-    const { parents } = await this.readWithDelegations();
+  async read(extraParents?: Readonly<Record<string, string>>): Promise<ClientThreadTree> {
+    const { parents } = await this.readWithDelegations(
+      extraParents ? { parents: extraParents } : undefined,
+    );
     return { parents };
   }
 
-  async handle(request: JsonRpcRequest): Promise<JsonObject> {
+  async handle(
+    request: JsonRpcRequest,
+    sharedParents?: () => Promise<Readonly<Record<string, string>> | undefined>,
+  ): Promise<JsonObject> {
     const parsed = clientThreadTreeReadParamsSchema.safeParse(request.params ?? {});
     if (!parsed.success)
       return rpcEnvelope(request, {
@@ -73,7 +78,7 @@ export class ThreadTree {
         },
       });
     try {
-      return rpcEnvelope(request, { result: await this.read() });
+      return rpcEnvelope(request, { result: await this.read(await sharedParents?.()) });
     } catch (error) {
       return rpcEnvelope(request, {
         error: {

@@ -53,26 +53,27 @@ export function createDesktopThreadUnreadWatcher(
   ownerWindow: Window,
   importModule?: (url: string) => Promise<Record<string, unknown>>,
 ) {
-  let loading:
-    Promise<readonly [NativeThreadReadState | null, NativeSidebarUnread | null]> | undefined;
-  const load = () =>
-    (loading ??= Promise.all([
-      loadCodexNativeServices(ownerWindow, isNativeThreadReadState, importModule),
-      loadCodexNativeServices(ownerWindow, isNativeSidebarUnread, importModule),
-    ]).then(
-      (services) => {
-        if (services.some((service) => !service)) loading = undefined;
-        return services;
-      },
-      () => {
-        loading = undefined;
-        return [null, null] as const;
-      },
-    ));
+  function cachedService<T>(match: (value: unknown) => value is T) {
+    let loading: Promise<T | null> | undefined;
+    return () =>
+      (loading ??= loadCodexNativeServices(ownerWindow, match, importModule).then(
+        (service) => {
+          if (!service) loading = undefined;
+          return service;
+        },
+        () => {
+          loading = undefined;
+          return null;
+        },
+      ));
+  }
+  const loadState = cachedService(isNativeThreadReadState);
+  const loadReader = cachedService(isNativeSidebarUnread);
 
   return (
     threadIds: readonly string[],
     receive: (snapshot: DesktopThreadUnreadSnapshot) => void,
+    hostId = "local",
   ): (() => void) => {
     const ids = [...new Set(threadIds)];
     let disposed = false;
@@ -89,52 +90,112 @@ export function createDesktopThreadUnreadWatcher(
 
     publish(unknown());
     if (ids.length) {
-      void load().then(([state, unread]) => {
-        if (disposed || !state || !unread) return;
-        const refresh = () => {
-          const current = ++revision;
-          stopScope();
-          stopScope = () => {};
-          if (disposed) return;
-          const scope = readRendererAppScope(ownerWindow.document);
-          if (!scope) return publish(unknown());
-          try {
-            const ready = () => {
-              const saved = state.read();
-              return state.isReady() && record(saved) && Array.isArray(saved.local);
-            };
-            if (!ready()) return publish(unknown());
-            const identity = state.identityKey();
-            const closeScope = scope.watch(({ get }) => {
-              if (disposed || current !== revision) return;
+      void Promise.all([loadState(), hostId === "local" ? loadReader() : null]).then(
+        ([state, unread]) => {
+          if (disposed || !state || (!unread && hostId === "local")) return;
+          const refresh = () => {
+            const current = ++revision;
+            stopScope();
+            stopScope = () => {};
+            if (disposed) return;
+            // Desktop persists unread UUIDs per execution Host. Its live sidebar selector,
+            // in contrast, is keyed by "local:<uuid>" even for SSH rows.
+            if (hostId !== "local") {
               try {
-                if (!ready() || identity !== state.identityKey()) return publish(unknown());
-                const snapshot = Object.fromEntries(
-                  ids.map((id) => {
-                    const value = unread(get, `local:${id}`);
-                    return [id, typeof value === "boolean" ? value : null];
-                  }),
-                );
-                publish(snapshot);
+                const saved = state.read();
+                const bucket =
+                  record(saved) && Object.hasOwn(saved, hostId) ? saved[hostId] : undefined;
+                if (
+                  !state.isReady() ||
+                  !Array.isArray(bucket) ||
+                  !bucket.every((id) => typeof id === "string")
+                )
+                  return publish(unknown());
+                const marked = new Set(bucket);
+                return publish(Object.fromEntries(ids.map((id) => [id, marked.has(id)])));
               } catch {
-                publish(unknown());
+                return publish(unknown());
               }
-            });
-            if (disposed || current !== revision) closeScope();
-            else stopScope = closeScope;
+            }
+            if (!unread) return publish(unknown());
+            const scope = readRendererAppScope(ownerWindow.document);
+            if (!scope) return publish(unknown());
+            try {
+              const ready = () => {
+                const saved = state.read();
+                return state.isReady() && record(saved) && Array.isArray(saved.local);
+              };
+              if (!ready()) return publish(unknown());
+              const identity = state.identityKey();
+              const closeScope = scope.watch(({ get }) => {
+                if (disposed || current !== revision) return;
+                try {
+                  if (!ready() || identity !== state.identityKey()) return publish(unknown());
+                  const saved = state.read();
+                  let otherHostIds: Set<string> | undefined;
+                  const markedElsewhere = (id: string) => {
+                    if (!otherHostIds) {
+                      otherHostIds = new Set<string>();
+                      if (record(saved))
+                        for (const [host, markers] of Object.entries(saved)) {
+                          if (host !== hostId && Array.isArray(markers))
+                            for (const marker of markers) {
+                              if (typeof marker === "string") otherHostIds.add(marker);
+                            }
+                        }
+                    }
+                    return otherHostIds.has(id);
+                  };
+                  const snapshot = Object.fromEntries(
+                    ids.map((id) => {
+                      const key = `local:${id}`;
+                      let catalogHost: unknown;
+                      const value = unread((...args) => {
+                        const dependency = get(...args);
+                        if (record(dependency) && dependency.byKey instanceof Map) {
+                          const entry: unknown = dependency.byKey.get(key);
+                          if (
+                            record(entry) &&
+                            record(entry.summary) &&
+                            entry.summary.conversationId === id
+                          )
+                            catalogHost = entry.summary.hostId;
+                        }
+                        return dependency;
+                      }, key);
+                      if (typeof catalogHost === "string" && catalogHost !== hostId) {
+                        return [
+                          id,
+                          record(saved) && Array.isArray(saved[hostId])
+                            ? saved[hostId].includes(id)
+                            : null,
+                        ];
+                      }
+                      if (catalogHost === undefined && markedElsewhere(id)) return [id, null];
+                      return [id, typeof value === "boolean" ? value : null];
+                    }),
+                  );
+                  publish(snapshot);
+                } catch {
+                  publish(unknown());
+                }
+              });
+              if (disposed || current !== revision) closeScope();
+              else stopScope = closeScope;
+            } catch {
+              publish(unknown());
+            }
+          };
+          try {
+            stopState = state.subscribe({ type: "snapshot", listener: refresh });
+            refresh();
           } catch {
+            stopScope();
+            stopState();
             publish(unknown());
           }
-        };
-        try {
-          stopState = state.subscribe({ type: "snapshot", listener: refresh });
-          refresh();
-        } catch {
-          stopScope();
-          stopState();
-          publish(unknown());
-        }
-      });
+        },
+      );
     }
     return () => {
       disposed = true;

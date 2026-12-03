@@ -150,7 +150,11 @@ import {
 } from "./remote-sidebar-history.js";
 import { openCodexSchedules, openCodexThread } from "./codex-schedule-navigation.js";
 import { createSshTreeWatches } from "./ssh-tree-watches.js";
-import { createDesktopTreeRelay, openLocalExtensionThread } from "./desktop-extension-api.js";
+import {
+  createDesktopTreeRelay,
+  openLocalExtensionThread,
+  openSshExtensionThread,
+} from "./desktop-extension-api.js";
 import { installDesktopExtensionHost } from "./desktop-extension-host.js";
 import { createDesktopExtensionWidgetHost } from "./desktop-extension-widget-host.js";
 import { openRendererThread } from "./renderer-fork-control.js";
@@ -966,22 +970,7 @@ export function installRendererBindingProbe(
       );
     },
     getClient: (hostId) => modelClientForHost(hostId),
-    getPlugins: (hostId) => {
-      if (hostId === "durable") return undefined;
-      const state = hostHarnessAvailabilityState(hostId);
-      const client = modelClientForHost(hostId);
-      // Sidebar ownership is enough to discover this Host's artwork; opening a Composer
-      // must not be required. Keep directory requests deduplicated and client-scoped.
-      if (
-        client &&
-        (state.directoryClient !== client || (!state.plugins && !state.directoryError))
-      ) {
-        void refreshHarnessAvailabilityForHost(hostId);
-      }
-      return state.directoryClient === client
-        ? state.plugins?.map((plugin) => pluginForHost(hostId, plugin.id) ?? plugin)
-        : undefined;
-    },
+    getPlugins: sidebarPluginsForHost,
     getLocalAgent: localAgentForSidebarThread,
   });
   const stopSidebarClosures = observeRemoteSidebarClosures(
@@ -1063,6 +1052,19 @@ export function installRendererBindingProbe(
     }
     return state;
   };
+  function sidebarPluginsForHost(hostId: string) {
+    if (hostId === "durable") return undefined;
+    const state = hostHarnessAvailabilityState(hostId);
+    const client = modelClientForHost(hostId);
+    // Sidebar ownership is enough to discover this Host's artwork; opening a Composer
+    // must not be required. Keep directory requests deduplicated and client-scoped.
+    if (client && (state.directoryClient !== client || (!state.plugins && !state.directoryError))) {
+      void refreshHarnessAvailabilityForHost(hostId);
+    }
+    return state.directoryClient === client
+      ? state.plugins?.map((plugin) => pluginForHost(hostId, plugin.id) ?? plugin)
+      : undefined;
+  }
   function pluginForHost(hostId: string, agent: string): HarnessPluginDescriptor | undefined {
     const plugin = hostHarnessAvailabilityState(hostId).plugins?.find(({ id }) => id === agent);
     const reference =
@@ -4137,25 +4139,41 @@ export function installRendererBindingProbe(
       !disposed && window.__codexhostRendererBindingProbeV1?.status().adapter.state === "ready",
     sidebar: sidebarDom,
     watchTree: treeRelay.subscribe,
-    watchHostTree: sshTreeWatches.subscribe,
+    watchHostTree: (host, receive) =>
+      host === "local" ? treeRelay.subscribe(receive) : sshTreeWatches.subscribe(host, receive),
     watchUnread: createDesktopThreadUnreadWatcher(window),
-    describe: (id) => {
-      const plugin = pluginForHost("local", id);
+    describe: (id, host = "local") => {
+      if (host !== "local" && !modelClientForHost(host)) return undefined;
+      const plugin =
+        host === "local"
+          ? pluginForHost(host, id)
+          : sidebarPluginsForHost(host)?.find((p) => p.id === id);
       return plugin
         ? { name: plugin.name, ...(plugin.icon ? { icon: plugin.icon } : {}) }
         : id === "codex"
           ? { name: "Codex" }
           : undefined;
     },
-    openThread: (id, signal) =>
-      openLocalExtensionThread(
+    openThread: (id, signal, host = "local") => {
+      if (host !== "local") {
+        return openSshExtensionThread(
+          id,
+          host,
+          signal,
+          modelClientForHost,
+          (target, hostId, abort, isCurrent) =>
+            openCodexThread(target, abort, window, { hostId, isCurrent }),
+        );
+      }
+      return openLocalExtensionThread(
         id,
         signal,
         sidebarDom.rows(),
         async (threadId) =>
           (await modelClientForHost("local")?.hasDesktopThread?.(threadId)) === true,
         openCodexThread,
-      ),
+      );
+    },
     readAsset: async (id, path) => {
       const client = modelClientForHost("local");
       if (!client?.readHostExtensionAsset)

@@ -70,9 +70,10 @@ export interface DesktopExtensionBridge {
   watchUnread?(
     threadIds: readonly string[],
     receive: (snapshot: DesktopThreadUnreadSnapshot) => void,
+    hostId?: string,
   ): () => void;
-  describe(harnessId: string): { name: string; icon?: string } | undefined;
-  openThread(id: string, signal: AbortSignal): Promise<void>;
+  describe(harnessId: string, hostId?: string): { name: string; icon?: string } | undefined;
+  openThread(id: string, signal: AbortSignal, hostId?: string): Promise<void>;
   readAsset?(id: string, relativePath: string): Promise<{ mimeType: string; dataUrl: string }>;
   getSettings?(id: string): Promise<Record<string, unknown>>;
   setSettings?(id: string, values: Record<string, unknown>): Promise<Record<string, unknown>>;
@@ -152,6 +153,38 @@ export async function openLocalExtensionThread(
     throw new Error("Unknown local Desktop Thread");
   signal.throwIfAborted();
   await navigate(id, signal);
+}
+
+function checkedHost(host: string | undefined) {
+  if (
+    host !== undefined &&
+    host !== "local" &&
+    (typeof host !== "string" || !/^remote-ssh(?:-[a-z0-9-]+)?:[^\s]{1,256}$/u.test(host))
+  )
+    throw new Error("Unknown Desktop Host");
+  return host;
+}
+
+export async function openSshExtensionThread<
+  T extends { hasDesktopThread?(id: string): Promise<boolean> },
+>(
+  id: string,
+  host: string,
+  signal: AbortSignal,
+  resolve: (host: string) => T | null,
+  navigate: (
+    id: string,
+    host: string,
+    signal: AbortSignal,
+    isCurrent: () => boolean,
+  ) => Promise<void>,
+) {
+  signal.throwIfAborted();
+  const client = resolve(host);
+  if (!id.trim() || !client || !(await client.hasDesktopThread?.(id)) || resolve(host) !== client)
+    throw new Error("Unknown or disconnected SSH Thread");
+  signal.throwIfAborted();
+  await navigate(id, host, signal, () => resolve(host) === client);
 }
 
 export function createDesktopExtensionApi(
@@ -267,6 +300,7 @@ export function createDesktopExtensionApi(
             watchUnread(
               threadIds: readonly string[],
               callback: (snapshot: DesktopThreadUnreadSnapshot) => void,
+              options?: { hostId?: string },
             ) {
               guard();
               if (
@@ -276,8 +310,10 @@ export function createDesktopExtensionApi(
               )
                 throw new Error("Invalid Desktop unread Thread ids");
               return track(
-                bridge.watchUnread!([...new Set(threadIds)], (snapshot) =>
-                  delivery(callback, Object.freeze({ ...snapshot })),
+                bridge.watchUnread!(
+                  [...new Set(threadIds)],
+                  (snapshot) => delivery(callback, Object.freeze({ ...snapshot })),
+                  checkedHost(options?.hostId),
                 ),
               );
             },
@@ -285,15 +321,15 @@ export function createDesktopExtensionApi(
         : {}),
     },
     navigate: {
-      async openThread(threadId) {
+      async openThread(threadId, options) {
         guard();
-        await bridge.openThread(threadId, navigation.signal);
+        await bridge.openThread(threadId, navigation.signal, checkedHost(options?.hostId));
       },
     },
     harnesses: {
-      describe(harnessId) {
+      describe(harnessId, options) {
         guard();
-        return bridge.describe(harnessId);
+        return bridge.describe(harnessId, checkedHost(options?.hostId));
       },
     },
     dom: {

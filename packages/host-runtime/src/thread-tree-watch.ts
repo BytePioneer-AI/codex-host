@@ -346,6 +346,10 @@ export class ThreadTreeWatch {
     this.#stopEvents();
   }
 
+  ownerParents(): Readonly<Record<string, string>> | undefined {
+    return this.#owner && !this.#owner.truncated ? this.#owner.parents : undefined;
+  }
+
   /** On-demand read for Web extension clients without creating a long-lived desktop subscription. */
   async readSnapshot(): Promise<ThreadTreeSnapshot> {
     if (this.#closed) {
@@ -519,7 +523,7 @@ export class ThreadTreeWatch {
       ...(Object.keys(bounded.delegations).length ? { delegations: bounded.delegations } : {}),
       handoffs: bounded.handoffs,
       nodes,
-      truncated: bounded.truncated,
+      truncated: bounded.truncated || ownerTree?.truncated === true,
     };
   }
 

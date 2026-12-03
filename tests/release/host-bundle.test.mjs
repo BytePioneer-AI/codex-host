@@ -7,6 +7,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  auditDesktopMcpClientMetafile,
   auditHostBundleMetafile,
   auditHostBundleSource,
   buildReleaseHostBundle,
@@ -164,6 +165,38 @@ describe("release Host and independent plugin Bundles", () => {
     }
   });
 
+  it("enforces zero third-party packages in the Desktop MCP client helper bundle", () => {
+    expect(
+      auditDesktopMcpClientMetafile({
+        inputs: {
+          "packages/host-runtime/src/desktop-mcp-client-main.ts": {},
+          "packages/host-runtime/src/desktop-mcp-client.ts": {},
+        },
+      }),
+    ).toMatchObject({ runtimePackages: [] });
+    expect(() =>
+      auditDesktopMcpClientMetafile({
+        inputs: {
+          "packages/host-runtime/src/desktop-mcp-client-main.ts": {},
+          "node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js": {},
+        },
+      }),
+    ).toThrow("must not bundle third-party packages");
+    expect(() =>
+      auditDesktopMcpClientMetafile({
+        inputs: {
+          "packages/host-runtime/src/desktop-mcp-client-main.ts": {},
+          "packages/host-runtime/src/app-server-host.ts": {},
+        },
+      }),
+    ).toThrow("forbidden inputs");
+    expect(() =>
+      auditDesktopMcpClientMetafile({
+        inputs: { "packages/host-runtime/src/desktop-mcp-client.ts": {} },
+      }),
+    ).toThrow("missing required input");
+  });
+
   it("runs relocated release artifacts with the preinstalled set, an unknown plugin, and no plugins", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-plugin-release-"));
     const app = path.join(directory, "build", "app");
@@ -181,11 +214,9 @@ describe("release Host and independent plugin Bundles", () => {
         "content-type",
         "cross-spawn",
         "diff",
-        "eventsource-parser",
         "graceful-fs",
         "isexe",
         "path-key",
-        "pkce-challenge",
         "proper-lockfile",
         "retry",
         "shebang-command",
@@ -196,6 +227,9 @@ describe("release Host and independent plugin Bundles", () => {
         "yaml",
         "zod",
       ]);
+      expect(hostAudit.desktopMcpClient.runtimePackages).toEqual([]);
+      const clientHelperSource = await readFile(path.join(app, "desktop-mcp-client.mjs"), "utf8");
+      expect(clientHelperSource).toContain("runDesktopMcpClient");
       const pluginAudits = await buildPreinstalledHarnessPlugins({
         repositoryRoot,
         outputDirectory: path.join(app, "plugins"),
@@ -294,6 +328,37 @@ describe("release Host and independent plugin Bundles", () => {
       expect(coreOnly.lines.find(({ id }) => id === 2)).toMatchObject({
         result: { official: true },
       });
+
+      // Verify the relocated standalone Desktop MCP client helper bundle runs and rejects invalid args cleanly.
+      const runClient = (entryPath) =>
+        new Promise((resolve, reject) => {
+          const child = spawn(
+            process.execPath,
+            [
+              entryPath,
+              "--codexhost-desktop-mcp-client",
+              "https://127.0.0.1:1/mcp",
+              "Bearer synthetic",
+            ],
+            { stdio: ["pipe", "pipe", "pipe"] },
+          );
+          let stderr = "";
+          child.stderr.on("data", (chunk) => {
+            stderr += String(chunk);
+          });
+          child.on("error", reject);
+          child.on("close", (code) => resolve({ code, stderr }));
+          child.stdin.end();
+        });
+      const clientHelperRun = await runClient(path.join(relocated, "desktop-mcp-client.mjs"));
+      expect(clientHelperRun.code).toBe(1);
+      expect(clientHelperRun.stderr).toContain("loopback HTTP endpoint");
+
+      // Removing the sibling helper leaves host-runtime.mjs able to handle the fallback CLI mode directly.
+      await rm(path.join(relocated, "desktop-mcp-client.mjs"));
+      const fallbackClientRun = await runClient(path.join(relocated, "host-runtime.mjs"));
+      expect(fallbackClientRun.code).toBe(1);
+      expect(fallbackClientRun.stderr).toContain("loopback HTTP endpoint");
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

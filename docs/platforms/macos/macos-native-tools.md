@@ -36,12 +36,15 @@ from the current Desktop process. The macOS Desktop frontend therefore starts th
 Desktop-provided first-party browser `node_repl` MCP servers and the bundled
 `codex-app-tools` (`codex_app`) MCP server in its own process tree. It reads the
 effective native and plugin server definitions through the official CLI's
-`mcp list --json`. Native stdio command overrides connect through a Host
-transport client to standard Streamable HTTP MCP on an authenticated loopback
-listener. Each MCP session owns a separate stdio process beneath a signed Desktop
-Node tool host. This keeps the peer and its two checked ancestors on the selected
-signed runtime. Requests, metadata, notifications, elicitation, cancellation and
-responses pass through the MCP SDK transports. The native configuration supplies
+`mcp list --json`. Native stdio command overrides connect through a lightweight Host Streamable HTTP
+transport client (`desktop-mcp-client.mjs`, falling back to `host-runtime.mjs`) to
+standard Streamable HTTP MCP on an authenticated loopback listener; when the sibling
+helper is present, each MCP client wrapper stays zero-dependency and avoids parsing the
+full Host Runtime bundle. Each MCP session owns a separate stdio process beneath a
+signed Desktop Node tool host running an inline zero-dependency stdio wrapper. This
+keeps the peer and its two checked ancestors on the selected signed runtime. Requests,
+metadata, notifications, elicitation, cancellation and responses pass through standard
+Streamable HTTP MCP and the Desktop bridge's MCP SDK server transports. The native configuration supplies
 tool approvals, tool selection, output limits and timeouts, while preserving the
 effective enabled state when a plugin manifest defaults `enabled` to `false`.
 Authenticated MCP POST bodies are limited to 16 MiB before parsing. The stdio

@@ -116,13 +116,13 @@
   outline: none;
 }
 
-/* Nav rail: 208px wide on a soft secondary neutral surface separated by a 1px hairline. */
+/* Nav rail: 196px wide on a soft secondary neutral surface separated by a 1px hairline. */
 .nav {
   flex: none;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  width: 208px;
+  width: 196px;
   padding: 18px 10px 14px;
   box-sizing: border-box;
   background: var(--dsw-alias-bg-module-platform);
@@ -299,7 +299,7 @@
 .options {
   flex: 1;
   min-height: 0;
-  padding: 4px 28px 28px;
+  padding: 0 24px 28px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }

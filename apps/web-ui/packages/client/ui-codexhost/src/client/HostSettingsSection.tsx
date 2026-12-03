@@ -66,9 +66,9 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 .settings-section-label,
 .settings-account-header .settings-section-label,
 .settings-delegation__head .settings-section-label {
-  font-size: 20px;
+  font-size: 24px;
   font-weight: 600;
-  line-height: 28px;
+  line-height: 32px;
   letter-spacing: -0.02em;
   padding: 0;
 }
@@ -76,7 +76,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 .settings-page-description,
 .settings-account-header .settings-page-description,
 .settings-delegation__head .settings-page-description {
-  margin: 4px 0 20px;
+  margin: 6px 0 24px;
   font-size: 13px;
   line-height: 20px;
   color: var(--settings-muted);
@@ -91,11 +91,11 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px 16px;
-  margin-bottom: 20px;
+  margin-bottom: 24px;
 }
 
 .settings-delegation__head {
-  margin-bottom: 20px;
+  margin-bottom: 24px;
 }
 
 .settings-connection-page-header .settings-page-description,
@@ -114,6 +114,15 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   border-radius: 8px;
   font-size: 12.5px;
   font-weight: 500;
+}
+
+@media (max-width: 640px) {
+  .settings-section-label,
+  .settings-account-header .settings-section-label,
+  .settings-delegation__head .settings-section-label {
+    font-size: 20px;
+    line-height: 28px;
+  }
 }
 `;
 

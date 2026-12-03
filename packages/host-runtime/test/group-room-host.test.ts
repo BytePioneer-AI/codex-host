@@ -619,7 +619,8 @@ it("rebinds a member seat while preserving identity, clearing old queued wakes, 
   const newSnapshot = await fixture.adapter.sessions[replacementSessionIndex]!.readSnapshot();
   if (!newSnapshot.ok) throw new Error(newSnapshot.error.message);
   const deliveredText = newSnapshot.value.turns[0]?.input[0]?.text ?? "";
-  expect(deliveredText).toContain(`<roster version="${initialRosterVersion + 3}">`);
+  expect(deliveredText).toContain("<roster>\n");
+  expect(deliveredText).toContain('<member name="Reviewer" note="Backup reviewer"/>');
   expect(deliveredText).not.toContain("Context message 1");
   expect(deliveredText).toContain("Context message 2");
   expect(deliveredText).toContain("queued task");

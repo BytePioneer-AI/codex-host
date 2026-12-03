@@ -1,6 +1,5 @@
 import {
   GROUP_CONTEXT_MAX_BYTES,
-  formatGroupMemberMentionLink,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
@@ -19,30 +18,29 @@ const attribute = (name: string, value: string) =>
 const suffix = "</messages>\n</codexhost_group>";
 
 function omission(room: GroupRoom, seq: number | string): string {
-  return `<![CDATA[Earlier messages (seq 1..${seq}) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from 1 --to ${seq} --format text to inspect, or "$CODEXHOST_CLI_PATH" thread read <threadId> for a member's execution details.]]>\n`;
+  return `<![CDATA[Earlier messages (seq 1..${seq}) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from 1 --to ${seq} --format text to inspect.]]>\n`;
 }
 
 function header(
   room: GroupRoom,
-  self: Pick<GroupMember, "handle" | "displayName"> & { memberId?: string },
+  self: Pick<GroupMember, "displayName">,
   includeRules: boolean,
   includeRoster: boolean,
 ): string {
   let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", `@${self.displayName}`)}>\n`;
   if (includeRules) {
     result +=
-      "Public group chat: reply publicly without leaking private Thread history or tool traces; to ask a teammate to reply, include their exact mention token from <roster>.\n";
+      "Public group chat: reply directly to the group. Write @Name to wake a teammate. Everyone you @mention in one message starts immediately in parallel. For ordered steps (such as fix then review), only @mention the person who should act now, and write later teammates' names without @.\n";
   }
   if (!includeRoster) return result;
-  result += `<roster version="${room.rosterVersion}">\n`;
+  result += "<roster>\n";
   for (const member of room.members) {
     if (member.status === "removed") continue;
-    const mention = formatGroupMemberMentionLink(member.displayName, member.handle);
+    const note = member.note?.trim();
     result +=
-      `<member${attribute("mention", mention)}${attribute("displayName", member.displayName)}` +
-      `${member.note === undefined ? "" : attribute("note", member.note)}${attribute("harnessId", member.harnessId)}` +
-      `${attribute("threadId", member.threadId)}${attribute("status", member.status)}` +
-      `${member.memberId === self.memberId ? ' self="true"' : ""}/>\n`;
+      `<member${attribute("name", member.displayName)}` +
+      `${note ? attribute("note", member.note!) : ""}` +
+      `${member.status === "muted" ? ' muted="true"' : ""}/>\n`;
   }
   return `${result}</roster>\n`;
 }
@@ -50,8 +48,8 @@ function header(
 // Leave room for an omission index and the XML envelope even with a full roster.
 export function groupRosterFits(room: GroupRoom): boolean {
   const activeMembers = room.members.filter((member) => member.status !== "removed");
-  const candidates: Array<Pick<GroupMember, "handle" | "displayName"> & { memberId?: string }> =
-    activeMembers.length > 0 ? activeMembers : [{ handle: "member", displayName: "member" }];
+  const candidates: Array<Pick<GroupMember, "displayName">> =
+    activeMembers.length > 0 ? activeMembers : [{ displayName: "member" }];
   let maxHeaderBytes = 0;
   for (const self of candidates) {
     const headerBytes = bytes(header(room, self, true, true));

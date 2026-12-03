@@ -6,6 +6,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import {
   PEER_DELEGATION_CHANNEL_METHOD,
+  PEER_WATCH_NUDGE_METHOD,
   clientChannelCursorSchema,
   clientChannelResponseSchema,
   clientSnapshotRequestSchema,
@@ -54,6 +55,8 @@ export async function startClientChannelServer(options: {
   shutdown?: { runningTasks(): number; stop(): void; isStopping?(): boolean };
   /** When provided, advertises `capabilities.peerDelegation=1` and routes internal peer delegation exclusively here. */
   peerDelegation?: (params: unknown) => Promise<{ result: JsonValue }>;
+  /** When provided, routes internal remote-peer watch nudges from A-side Web server exclusively here. */
+  peerWatchNudge?: (params: unknown) => Promise<{ result: JsonValue }> | { result: JsonValue };
   nativeSession?: (streams: RemoteAppServerSessionStreams) => RemoteAppServerSession;
   externalSession?: (streams: RemoteAppServerSessionStreams) => RemoteAppServerSession;
   desktopSession?: (
@@ -133,6 +136,12 @@ export async function startClientChannelServer(options: {
         if (input.method === PEER_DELEGATION_CHANNEL_METHOD) {
           if (options.peerDelegation) {
             reply(200, await options.peerDelegation(input.params));
+          } else {
+            reply(200, { error: { code: -32601, message: "Client method is not available" } });
+          }
+        } else if (input.method === PEER_WATCH_NUDGE_METHOD) {
+          if (options.peerWatchNudge) {
+            reply(200, await options.peerWatchNudge(input.params));
           } else {
             reply(200, { error: { code: -32601, message: "Client method is not available" } });
           }

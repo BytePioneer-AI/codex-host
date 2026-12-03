@@ -26,6 +26,7 @@ export const THREAD_WATCH_NOTICE_OUTCOMES = [
 export type ThreadWatchNoticeOutcome = (typeof THREAD_WATCH_NOTICE_OUTCOMES)[number];
 
 export interface ThreadWatchNoticeEntry {
+  hostId?: string;
   threadId: string;
   /** Link label: the Thread title when known, otherwise the Thread id. */
   label: string;
@@ -35,7 +36,7 @@ export interface ThreadWatchNoticeEntry {
 }
 
 const ENTRY_PATTERN = new RegExp(
-  String.raw`^- \[([^\]\n]+)\]\(thread://([^\s()<>"?#/]+)\): ` +
+  String.raw`^- \[([^\]\n]+)\]\(thread://([^\s()<>"?#/]+)(?:\?hostId=([^\s()<>"?#/&]+))?\): ` +
     `(${THREAD_WATCH_NOTICE_OUTCOMES.join("|")})(?:\. (.+))?$`,
   "u",
 );
@@ -47,7 +48,8 @@ function oneLine(value: string, forbidden: RegExp): string {
 function formatEntry(entry: ThreadWatchNoticeEntry): string {
   const label = oneLine(entry.label, /[[\]]/gu) || entry.threadId;
   const note = entry.note ? oneLine(entry.note, /\n/gu) : "";
-  return `- [${label}](thread://${entry.threadId}): ${entry.outcome}${note ? `. ${note}` : ""}`;
+  const query = entry.hostId ? `?hostId=${encodeURIComponent(entry.hostId)}` : "";
+  return `- [${label}](thread://${entry.threadId}${query}): ${entry.outcome}${note ? `. ${note}` : ""}`;
 }
 
 export function formatThreadWatchNotice(entries: readonly ThreadWatchNoticeEntry[]): string {
@@ -63,8 +65,18 @@ export function parseThreadWatchNotice(text: string): ThreadWatchNoticeEntry[] |
     if (!line.trim()) continue;
     const match = ENTRY_PATTERN.exec(line);
     if (!match) return undefined;
-    const [, label = "", threadId = "", outcome, note] = match;
+    const [, label = "", threadId = "", rawHostId, outcome, note] = match;
+    let hostId: string | undefined;
+    if (rawHostId !== undefined) {
+      try {
+        hostId = decodeURIComponent(rawHostId);
+      } catch {
+        return undefined;
+      }
+      if (!hostId.trim() || /[\u0000-\u001f\u007f]/u.test(hostId)) return undefined;
+    }
     entries.push({
+      ...(hostId ? { hostId } : {}),
       threadId,
       label,
       outcome: outcome as ThreadWatchNoticeOutcome,

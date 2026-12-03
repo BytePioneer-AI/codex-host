@@ -6,9 +6,11 @@ import {
   isDesktopSshHostId,
   PEER_DELEGATION_MAX_HOPS,
   jsonValueSchema,
+  peerWatchNudgeParamsSchema,
   type PeerDelegationHostsResult,
   type PeerDelegationOperation,
 } from "@codexhost/shared-contracts";
+import { ClientChannelRequestError } from "./client-channel-error.js";
 
 import {
   getCallerAuthContext,
@@ -56,6 +58,7 @@ import {
   dispatchPeerDelegationRequest,
   isRemoteHostId,
   isRemotePeerHostId,
+  parseThreadReferenceInput,
   raceWithAbort,
   remoteNextHints,
   remoteThreadLink,
@@ -159,6 +162,13 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       peerStartStore?: PeerStartIdempotencyStore;
       remoteWaitPollIntervalsMs?: readonly number[];
       watchStore?: DelegationWatchStore;
+      watchOptions?: {
+        pollIntervalMs?: number;
+        remotePollIntervalMs?: number;
+        remoteReadTimeoutMs?: number;
+        unreadableGraceMs?: number;
+        remoteUnreadableGraceMs?: number;
+      };
       refs?: ThreadRefsStore;
       clientEvents?: ClientEventSink;
     } = {},
@@ -170,6 +180,9 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     this.#remoteWaitPollIntervalsMs = options.remoteWaitPollIntervalsMs;
     this.#refs = options.refs;
     this.#watchService = new DelegationWatchService(this, {
+      ...(options.watchOptions ?? {}),
+      readRemote: (hostId, threadId, callOptions) =>
+        this.#readRemotePeerVerified(hostId, threadId, callOptions),
       ...(options.diagnose ? { diagnose: options.diagnose } : {}),
       ...(options.watchStore ? { store: options.watchStore } : {}),
       ...(options.clientEvents ? { clientEvents: options.clientEvents } : {}),
@@ -484,6 +497,42 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       : this.#remotePeer.call(request))) as T;
   }
 
+  async #readRemotePeerVerified(
+    hostId: string,
+    threadId: string,
+    callOptions?: RemotePeerCallOptions,
+  ): Promise<DelegationThreadSnapshot> {
+    const snapshot = await this.#callRemotePeerVerified<DelegationThreadSnapshot>(
+      hostId,
+      "read",
+      { threadId, view: "result" },
+      callOptions,
+    );
+    if (!snapshot || typeof snapshot !== "object" || snapshot.threadId !== threadId) {
+      throw new DelegationControlError(
+        "INTERNAL_ERROR",
+        "Remote Peer returned an invalid Thread snapshot",
+      );
+    }
+    return { ...snapshot, hostId };
+  }
+
+  /** Wake active watches targeting a paired remote Peer (or one Thread on it). */
+  nudgeRemoteWatch(hostId: string, threadId?: string): void {
+    if (!isRemotePeerHostId(hostId)) return;
+    this.#watchService.nudge(threadId, hostId);
+  }
+
+  /** Handle an internal Peer watch nudge arriving over the local Client Channel. */
+  handlePeerWatchNudgeChannelRequest(params: unknown): { result: JsonValue } {
+    const parsed = peerWatchNudgeParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new ClientChannelRequestError(-32602, "Invalid peer watch nudge parameters");
+    }
+    this.nudgeRemoteWatch(parsed.data.hostId, parsed.data.threadId);
+    return { result: { ok: true } };
+  }
+
   async #callRemotePeer<T>(
     hostId: string,
     operation: PeerDelegationOperation,
@@ -676,18 +725,18 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       isDesktopSshHostId(hostId) &&
       (await this.#callerRunsOnHost(hostId, callerThreadId, authContext, true));
     if (isRemoteHostId(hostId) && !sameSshHost) {
-      const result = await this.#callRemotePeer<ThreadSendResult>(
-        hostId,
-        "send",
-        local,
-        authContext,
-        callerThreadId,
-      );
-      return {
-        ...result,
-        hostId,
-        next: remoteNextHints(result.threadId, hostId),
+      await this.#verifyRemoteCaller(authContext, callerThreadId, hostId);
+      const sendRemote = async (): Promise<ThreadSendResult> => {
+        const result = await this.#callRemotePeerVerified<ThreadSendResult>(hostId, "send", local);
+        return {
+          ...result,
+          hostId,
+          next: remoteNextHints(result.threadId, hostId),
+        };
       };
+      return local.interrupt
+        ? this.#watchService.holdNotifications(local.threadId, sendRemote, hostId)
+        : sendRemote();
     }
     const registration = await this.#registrationForThread(local.threadId);
     const send = sameSshHost ? { ...local, sourceHostId: hostId } : local;
@@ -702,14 +751,19 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     const authContext = getCallerAuthContext(input);
     const { hostId, callerThreadId, ...local } = input;
     if (isRemoteHostId(hostId)) {
-      const result = await this.#callRemotePeer<ThreadCancelResult>(
+      await this.#verifyRemoteCaller(authContext, callerThreadId, hostId);
+      return this.#watchService.cancel(
+        local.threadId,
+        async () => {
+          const result = await this.#callRemotePeerVerified<ThreadCancelResult>(
+            hostId,
+            "cancel",
+            local,
+          );
+          return { ...result, hostId };
+        },
         hostId,
-        "cancel",
-        local,
-        authContext,
-        callerThreadId,
       );
-      return { ...result, hostId };
     }
     return this.#watchService.cancel(local.threadId, async () =>
       (await this.#registrationForThread(local.threadId)).cancel(local),
@@ -900,15 +954,30 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   }
 
   async watch(input: ThreadWatchInput) {
-    if (isRemoteHostId(input.hostId)) {
-      throw new DelegationControlError(
-        "UNSUPPORTED",
-        "Cross-host thread watch is not supported yet",
-      );
+    const authContext = getCallerAuthContext(input);
+    const { hostId, callerThreadId, ...rest } = input;
+    let notifyThreadId = rest.notifyThreadId;
+    if (typeof notifyThreadId === "string" && notifyThreadId.startsWith("thread://")) {
+      const parsed = parseThreadReferenceInput(notifyThreadId);
+      if (isRemoteHostId(parsed.hostId)) {
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Cross-host notify target is not supported; notify target must be a local Thread or local client",
+        );
+      }
+      notifyThreadId = parsed.threadId;
     }
-    const { hostId: localHostId, ...local } = input;
-    void localHostId;
-    return this.#watchService.watch(local);
+    if (isRemoteHostId(hostId)) {
+      if (!isRemotePeerHostId(hostId)) {
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Cross-host thread watch is only supported for paired remote-peer:<id> Hosts",
+        );
+      }
+      await this.#verifyRemoteCaller(authContext, callerThreadId, hostId);
+      return this.#watchService.watch({ ...rest, notifyThreadId, hostId });
+    }
+    return this.#watchService.watch({ ...rest, notifyThreadId });
   }
 
   async watches() {

@@ -123,6 +123,7 @@ import {
   APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT,
   ensureWorkspaceVisibleInHostScope,
   filterSessionsByHostScope,
+  filterThreadSectionsByHostScope,
   filterWorkspacesByHostScope,
   hasRemotePeerWorkspaces,
   hasRemoteWorkspaces,
@@ -2800,7 +2801,14 @@ function WorkspaceBrowserContent({
         orderedWorkspaces,
         effectiveHostScopeFilter,
         threadOrder.rootOf,
-      ).map((entry) => entry.id),
+      )
+        // Blank drafts and subagent children never render as sidebar rows
+        // (`tree.ts` `sessionVisible`), so they cannot keep a section visible.
+        .filter((entry) => {
+          const summary = list.byId[entry.id];
+          return summary === undefined || (summary.blank !== true && summary.origin !== "subagent");
+        })
+        .map((entry) => entry.id),
     );
   }, [
     hostScopeFiltered,
@@ -2811,6 +2819,31 @@ function WorkspaceBrowserContent({
     effectiveHostScopeFilter,
     threadOrder.rootOf,
   ]);
+  const scopedNativeSections = useMemo(
+    () =>
+      filterThreadSectionsByHostScope(
+        nativeSections,
+        effectiveHostScopeFilter,
+        orderedWorkspaces,
+        scopedSessionIds,
+        {
+          pinnedSessionIds: new Set(pinnedSessionIds),
+          archivedSessionIds: new Set(archivedSessionIds),
+          archivedFilter,
+          visibleWorkspaceIds: visibleWorkspaceIdSet,
+        },
+      ),
+    [
+      nativeSections,
+      effectiveHostScopeFilter,
+      orderedWorkspaces,
+      scopedSessionIds,
+      pinnedSessionIds,
+      archivedSessionIds,
+      archivedFilter,
+      visibleWorkspaceIdSet,
+    ],
+  );
   const scopedList = useMemo(
     () =>
       scopedSessionIds === null
@@ -3539,7 +3572,7 @@ function WorkspaceBrowserContent({
               showGroupsSection={showGroupsSection}
               sessionIds={scopedFlatSessionIds}
               rowState={rowState}
-              nativeSections={nativeSections}
+              nativeSections={scopedNativeSections}
               nativeThreadIds={nativeThreadIds}
               useMovingSectionSessions={useMovingSectionSessions}
               moveSessionToSection={moveSessionToSection}
@@ -3594,7 +3627,7 @@ function WorkspaceBrowserContent({
               pinnedWorkspaceIds={pinnedWorkspaceIds}
               setWorkspacePinned={setWorkspacePinned}
               rowState={rowState}
-              nativeSections={nativeSections}
+              nativeSections={scopedNativeSections}
               nativeThreadIds={nativeThreadIds}
               useMovingSectionSessions={useMovingSectionSessions}
               moveSessionToSection={moveSessionToSection}

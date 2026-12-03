@@ -120,6 +120,7 @@ export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGro
     title: room.title,
     pinned: room.pinned,
     updatedAt: roomTimestampMs(room.updatedAt),
+    ...(room.remote !== undefined ? { remote: room.remote } : {}),
   }));
 }
 

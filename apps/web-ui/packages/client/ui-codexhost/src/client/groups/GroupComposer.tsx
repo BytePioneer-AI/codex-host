@@ -421,8 +421,10 @@ export function GroupComposer({
     });
   };
 
+  const attachmentsSupported = room.remote === undefined;
+
   const enqueueFiles = (fileList: readonly File[]): void => {
-    if (fileList.length === 0 || sending) return;
+    if (!attachmentsSupported || fileList.length === 0 || sending) return;
     setError(null);
     const roomId = room.roomId;
     const remainingSlots = Math.max(0, MAX_ATTACHMENTS - attachments.length);
@@ -865,29 +867,33 @@ export function GroupComposer({
 
           <div className={css.composerToolbar}>
             <div className={css.composerToolbarLeft}>
-              <Tooltip label={t("composer.attachImage")} side="top">
-                <button
-                  type="button"
-                  className={css.attachBtn}
-                  aria-label={t("composer.attachImage")}
-                  disabled={sending || attachments.length >= MAX_ATTACHMENTS}
-                  onClick={() => imageInputRef.current?.click()}
-                >
-                  <ImageUploadIcon size={15} />
-                </button>
-              </Tooltip>
+              {attachmentsSupported && (
+                <>
+                  <Tooltip label={t("composer.attachImage")} side="top">
+                    <button
+                      type="button"
+                      className={css.attachBtn}
+                      aria-label={t("composer.attachImage")}
+                      disabled={sending || attachments.length >= MAX_ATTACHMENTS}
+                      onClick={() => imageInputRef.current?.click()}
+                    >
+                      <ImageUploadIcon size={15} />
+                    </button>
+                  </Tooltip>
 
-              <Tooltip label={t("composer.attach")} side="top">
-                <button
-                  type="button"
-                  className={css.attachBtn}
-                  aria-label={t("composer.attach")}
-                  disabled={sending || attachments.length >= MAX_ATTACHMENTS}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <PaperclipIcon size={15} />
-                </button>
-              </Tooltip>
+                  <Tooltip label={t("composer.attach")} side="top">
+                    <button
+                      type="button"
+                      className={css.attachBtn}
+                      aria-label={t("composer.attach")}
+                      disabled={sending || attachments.length >= MAX_ATTACHMENTS}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <PaperclipIcon size={15} />
+                    </button>
+                  </Tooltip>
+                </>
+              )}
 
               <Menu
                 open={policyMenuOpen}

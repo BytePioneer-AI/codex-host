@@ -6,7 +6,8 @@ export const GROUP_CONTEXT_MAX_BYTES = 16_384;
 export const DEFAULT_GROUP_MAX_AGENT_HOPS = 5;
 export const MAX_GROUP_AGENT_HOPS = 20;
 
-export const groupRoomIdSchema = z.uuidv4();
+export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8,512}$/u);
+export const groupRoomIdSchema = z.union([z.uuidv4(), remoteGroupRoomIdSchema]);
 export const groupMemberIdSchema = z.uuidv4();
 export const groupMemberHandleSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/u);
 export const groupUnmentionedPolicySchema = z.enum(["none", "last_speaker", "all"]);
@@ -39,6 +40,14 @@ export const groupMemberSchema = z.object({
   createdAt: timestamp,
 });
 
+export const groupRoomRemoteHostSchema = z.object({
+  hostId: nonblankString,
+  displayName: nonblankString,
+  state: nonblankString.optional(),
+  color: z.string().optional(),
+  filePreview: z.boolean().optional(),
+});
+
 export const groupRoomSchema = z
   .object({
     roomId: groupRoomIdSchema,
@@ -56,6 +65,7 @@ export const groupRoomSchema = z
     createdAt: timestamp,
     updatedAt: timestamp,
     members: z.array(groupMemberSchema),
+    remote: groupRoomRemoteHostSchema.optional(),
   })
   .superRefine(({ members }, context) => {
     const handles = new Set<string>();
@@ -222,6 +232,7 @@ export type GroupMemberHandle = z.infer<typeof groupMemberHandleSchema>;
 export type GroupUnmentionedPolicy = z.infer<typeof groupUnmentionedPolicySchema>;
 export type GroupMemberStatus = z.infer<typeof groupMemberStatusSchema>;
 export type GroupMember = z.infer<typeof groupMemberSchema>;
+export type GroupRoomRemoteHost = z.infer<typeof groupRoomRemoteHostSchema>;
 export type GroupRoom = z.infer<typeof groupRoomSchema>;
 export type GroupRoomSummary = z.infer<typeof groupRoomSummarySchema>;
 export type GroupAttachment = z.infer<typeof groupAttachmentSchema>;

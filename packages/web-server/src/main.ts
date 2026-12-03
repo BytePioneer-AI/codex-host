@@ -576,7 +576,11 @@ streams.setFallback((endpoint, args, sink) => {
 });
 preferences.register(rpc);
 new WebRoles(chHost, events).register(rpc);
-const groups = new WebGroups(chHost, events);
+const groups = new WebGroups(chHost, events, {
+  peers: () => peerManager.groupPeers(),
+  peer: (hostId) => peerManager.groupPeer(hostId),
+  subscribe: (listener) => peerManager.onGroupChange(listener),
+});
 groups.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);

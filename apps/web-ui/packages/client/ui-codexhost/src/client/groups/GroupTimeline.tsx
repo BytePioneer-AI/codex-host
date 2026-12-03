@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
+  REMOTE_PEER_FILE_PROXY_PATH,
   splitGroupMentionSegments,
   stripGroupMentionLinks,
   type GroupAttachment,
@@ -52,6 +53,20 @@ export interface GroupTimelineProps {
 }
 
 const FOLLOW_TAIL_THRESHOLD_PX = 48;
+
+function remotePeerFileMediaUrl(
+  base: string,
+  sessionId: string,
+  rawPath: string,
+): string | undefined {
+  if (!/^https?:/u.test(base) || rawPath === "" || /[\u0000-\u001f\u007f]/u.test(rawPath)) {
+    return undefined;
+  }
+  return new URL(
+    `${REMOTE_PEER_FILE_PROXY_PATH}?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(rawPath)}`,
+    base,
+  ).href;
+}
 
 function TimelineFileIcon(): ReactNode {
   return (
@@ -129,12 +144,20 @@ export function GroupTimeline({
   const lastScrollHeightRef = useRef<number>(0);
 
   const mdLabels = useMemo(() => groupMarkdownLabels(t), [t]);
+  const remoteProxySessionId =
+    room.remote !== undefined ? (room.members[0]?.threadId ?? undefined) : undefined;
   const fileImages = useMemo(
     () => ({
-      resolve: (path: string) =>
-        typeof document === "undefined"
-          ? undefined
-          : fileMediaUrl(document.baseURI, resolveWorkspacePath(room.defaultCwd, path)),
+      resolve: (path: string) => {
+        if (typeof document === "undefined") return undefined;
+        if (room.remote !== undefined) {
+          if (room.remote.filePreview !== true || remoteProxySessionId === undefined) {
+            return undefined;
+          }
+          return remotePeerFileMediaUrl(document.baseURI, remoteProxySessionId, path);
+        }
+        return fileMediaUrl(document.baseURI, resolveWorkspacePath(room.defaultCwd, path));
+      },
       labels: {
         open: t("markdown.image.open"),
         loading: t("markdown.image.loading"),
@@ -143,7 +166,7 @@ export function GroupTimeline({
         close: t("markdown.image.close"),
       },
     }),
-    [room.defaultCwd, t],
+    [room.defaultCwd, room.remote, remoteProxySessionId, t],
   );
   const pathImages = useMemo<MarkdownPathImages>(
     () => ({
@@ -332,7 +355,37 @@ export function GroupTimeline({
                   {imageAttachments.length > 0 && (
                     <div className={css.msgImageGrid}>
                       {imageAttachments.map((item) => {
-                        const url = groupAttachmentImageUrl(item.attachmentId);
+                        const url =
+                          room.remote !== undefined
+                            ? room.remote.filePreview === true &&
+                              remoteProxySessionId !== undefined &&
+                              typeof document !== "undefined"
+                              ? remotePeerFileMediaUrl(
+                                  document.baseURI,
+                                  remoteProxySessionId,
+                                  item.path,
+                                )
+                              : undefined
+                            : groupAttachmentImageUrl(item.attachmentId);
+                        if (url === undefined) {
+                          return (
+                            <div
+                              key={item.attachmentId}
+                              className={css.msgFileCard}
+                              title={item.path}
+                            >
+                              <span className={css.msgFileIcon}>
+                                <TimelineFileIcon />
+                              </span>
+                              <span className={css.msgFileMeta}>
+                                <span className={css.msgFileName}>{item.name}</span>
+                                <span className={css.msgFileSize}>
+                                  {formatAttachmentBytes(item.bytes)}
+                                </span>
+                              </span>
+                            </div>
+                          );
+                        }
                         return (
                           <button
                             key={item.attachmentId}

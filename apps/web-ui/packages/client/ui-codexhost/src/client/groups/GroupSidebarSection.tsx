@@ -29,6 +29,9 @@ export function GroupSidebarSection({
   expanded,
   onToggle,
   rowKey,
+  roomIds,
+  showHost = true,
+  allowCreate = true,
   groupStore,
   sessionsList,
   sessionStatus,
@@ -46,6 +49,12 @@ export function GroupSidebarSection({
   const activePanelId = usePanelInfo((info) => info.activePanelId);
 
   if (!state.showInSidebar) return null;
+
+  const visibleRoomIdSet = roomIds === undefined ? null : new Set(roomIds);
+  const visibleRooms =
+    visibleRoomIdSet === null
+      ? state.rooms
+      : state.rooms.filter((room) => visibleRoomIdSet.has(room.roomId));
 
   const handleOpenCreate = (): void => {
     phoneSidebar?.close();
@@ -100,19 +109,21 @@ export function GroupSidebarSection({
               <EyeOffIcon />
             </button>
           </Tooltip>
-          <Tooltip label={t("section.new")} portal>
-            <button
-              type="button"
-              className={css.addButton}
-              aria-label={t("section.new")}
-              onClick={(event) => {
-                event.stopPropagation();
-                handleOpenCreate();
-              }}
-            >
-              <IconPlusOutlineRegular size={14} />
-            </button>
-          </Tooltip>
+          {allowCreate && (
+            <Tooltip label={t("section.new")} portal>
+              <button
+                type="button"
+                className={css.addButton}
+                aria-label={t("section.new")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleOpenCreate();
+                }}
+              >
+                <IconPlusOutlineRegular size={14} />
+              </button>
+            </Tooltip>
+          )}
         </span>
       </div>
       {expanded && (
@@ -131,18 +142,19 @@ export function GroupSidebarSection({
               {t("list.retry")}
             </button>
           )}
-          {state.rooms.length === 0 && state.listStatus === "ready" && (
+          {allowCreate && visibleRooms.length === 0 && state.listStatus === "ready" && (
             <button type="button" className={css.emptyAction} onClick={handleOpenCreate}>
               <IconPlusOutlineRegular size={13} />
               <span>{t("section.createHint")}</span>
             </button>
           )}
-          {state.rooms.map((room) => (
+          {visibleRooms.map((room) => (
             <GroupSidebarRowView
               key={room.roomId}
               room={room}
               rowKey={`group:${room.roomId}`}
               placement="section"
+              showHost={showHost}
               selected={activePanelId === groupPanelId && state.activeRoomId === room.roomId}
               groupStore={groupStore}
               sessionsList={sessionsList}

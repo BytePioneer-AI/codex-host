@@ -201,6 +201,83 @@
   white-space: nowrap;
 }
 
+.remoteHostBadge {
+  --ch-peer-dot-color: #3b76cc;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  max-width: 72px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ch-peer-dot-color) 11%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.remoteHostBadge[data-color="blue"] {
+  --ch-peer-dot-color: #3b76cc;
+}
+.remoteHostBadge[data-color="purple"] {
+  --ch-peer-dot-color: #7460cc;
+}
+.remoteHostBadge[data-color="cyan"] {
+  --ch-peer-dot-color: #0e8fa8;
+}
+.remoteHostBadge[data-color="green"] {
+  --ch-peer-dot-color: #2f8c70;
+}
+.remoteHostBadge[data-color="amber"] {
+  --ch-peer-dot-color: #c27803;
+}
+.remoteHostBadge[data-color="rose"] {
+  --ch-peer-dot-color: #c94a6a;
+}
+.remoteHostBadge[data-color="slate"] {
+  --ch-peer-dot-color: #64748b;
+}
+
+:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="blue"] {
+  --ch-peer-dot-color: #7bb0f8;
+}
+:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="purple"] {
+  --ch-peer-dot-color: #a899f2;
+}
+:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="cyan"] {
+  --ch-peer-dot-color: #4dd0e1;
+}
+:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="green"] {
+  --ch-peer-dot-color: #5fd0a8;
+}
+:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="amber"] {
+  --ch-peer-dot-color: #e8b55d;
+}
+:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="rose"] {
+  --ch-peer-dot-color: #ee829d;
+}
+
+.remoteHostDot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ch-peer-dot-color);
+}
+
+.remoteHostName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .remoteHostBadge {
+  display: none;
+}
+
 .trailing {
   display: inline-flex;
   align-items: center;
@@ -282,7 +359,8 @@
     height: 34px;
   }
 
-  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster {
+  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster,
+  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .remoteHostBadge {
     display: inline-flex;
   }
 }
@@ -308,7 +386,7 @@
 
 :global([data-phone-drawer])
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
-  .metaCluster {
+  :is(.metaCluster, .remoteHostBadge) {
   display: inline-flex;
 }
 

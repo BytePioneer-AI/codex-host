@@ -142,6 +142,14 @@ export interface SidebarGroupRoomItem {
   readonly title: string;
   readonly pinned: boolean;
   readonly updatedAt: number;
+  readonly remote?:
+    | {
+        readonly hostId: string;
+        readonly displayName: string;
+        readonly state?: string | undefined;
+        readonly color?: string | undefined;
+      }
+    | undefined;
 }
 
 /** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
@@ -149,6 +157,9 @@ export interface SidebarGroupSectionOwnerProps {
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly rowKey: string;
+  readonly roomIds?: readonly string[] | undefined;
+  readonly showHost?: boolean | undefined;
+  readonly allowCreate?: boolean | undefined;
 }
 
 /** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
@@ -156,6 +167,7 @@ export interface SidebarGroupRowOwnerProps {
   readonly roomId: string;
   readonly rowKey: string;
   readonly placement: "pinned" | "recent";
+  readonly showHost?: boolean | undefined;
 }
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {

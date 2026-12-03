@@ -16,7 +16,7 @@ import {
   type StateDotState,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { GroupRoom } from "@codexhost/shared-contracts";
+import { resolveRemotePeerColor, type GroupRoom } from "@codexhost/shared-contracts";
 import type { GroupStore } from "./store.ts";
 import { deriveRoomActivity, formatGroupRelativeTime } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
@@ -34,6 +34,7 @@ export interface GroupSidebarRowViewProps
   readonly room: GroupRoom;
   readonly rowKey: string;
   readonly placement: "section" | "pinned" | "recent";
+  readonly showHost?: boolean | undefined;
   readonly selected: boolean;
 }
 
@@ -41,6 +42,7 @@ export function GroupSidebarRowView({
   room,
   rowKey,
   placement,
+  showHost = true,
   selected,
   groupStore,
   sessionsList,
@@ -120,9 +122,22 @@ export function GroupSidebarRowView({
       <span className={css.avatarSlot}>
         <GroupAvatarStack members={room.members} size="xs" />
       </span>
-      <span className={css.title} title={room.title}>
+      <span
+        className={css.title}
+        title={room.remote ? `${room.title} · ${room.remote.displayName}` : room.title}
+      >
         {room.title}
       </span>
+      {showHost && room.remote !== undefined && (
+        <span
+          className={css.remoteHostBadge}
+          data-color={resolveRemotePeerColor(room.remote.hostId, room.remote.color)}
+          title={room.remote.displayName}
+        >
+          <span className={css.remoteHostDot} aria-hidden="true" />
+          <span className={css.remoteHostName}>{room.remote.displayName}</span>
+        </span>
+      )}
       <span
         className={css.trailing}
         onClick={(event) => {
@@ -206,6 +221,7 @@ export function GroupSidebarRowSlot({
   roomId,
   rowKey,
   placement,
+  showHost = true,
   groupStore,
   sessionsList,
   sessionStatus,
@@ -228,6 +244,7 @@ export function GroupSidebarRowSlot({
       room={room}
       rowKey={rowKey}
       placement={placement}
+      showHost={showHost}
       selected={selected}
       groupStore={groupStore}
       sessionsList={sessionsList}

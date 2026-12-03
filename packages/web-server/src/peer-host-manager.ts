@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as c from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
+import type { RemoteGroupPeer } from "./groups.ts";
 import { PeerChHostClient } from "./peer-ch-host-client.ts";
 import { PeerHostClient } from "./peer-host-client.ts";
 import {
@@ -49,7 +50,10 @@ export interface PeerHostRegisterOptions {
 export class PeerHostManager {
   private clients = new Map<string, PeerHostClient>();
   private sources = new Map<string, PeerThreadSource>();
+  private peerHosts = new Map<string, PeerChHostClient>();
   private peerRealtimeCleanups = new Map<string, () => void>();
+  private peerGroupCleanups = new Map<string, () => void>();
+  private groupChangeListeners = new Set<(event: { hostId: string; roomId?: string }) => void>();
   private readonly allowLoopback: boolean;
   private readonly localNodeId: string | undefined;
   private readonly streamIdleTimeoutMs: number | undefined;
@@ -110,12 +114,16 @@ export class PeerHostManager {
     const next = client ?? this.createClient(record, inheritedManifest);
     this.peerRealtimeCleanups.get(record.peerId)?.();
     this.peerRealtimeCleanups.delete(record.peerId);
+    this.peerGroupCleanups.get(record.peerId)?.();
+    this.peerGroupCleanups.delete(record.peerId);
     this.sources.get(record.peerId)?.close();
     this.sources.delete(record.peerId);
+    this.peerHosts.delete(record.peerId);
     previous?.close();
     this.clients.set(record.peerId, next);
     if (record.enabled) {
       const host = new PeerChHostClient(next.chTransport());
+      this.peerHosts.set(record.peerId, host);
       const translateInbound = (text: string) =>
         translateThreadLinksFromPeer(text, {
           sourcePeerNodes: next.manifest?.peerNodes,
@@ -132,7 +140,10 @@ export class PeerHostManager {
         onUsageChanged: (threadId) => this.onUsageChanged?.(next.hostId, threadId),
         onCatalogInspectionChanged: () => this.onCatalogInspectionChanged?.(next.hostId),
         onSkillsChanged: () => this.onSkillsChanged?.(next.hostId),
-        onConnection: (online) => this.onConnection?.(next.hostId, online),
+        onConnection: (online) => {
+          this.emitGroupChange({ hostId: next.hostId });
+          this.onConnection?.(next.hostId, online);
+        },
         onReset: (epoch, full) => this.onReset?.(next.hostId, epoch, full),
         projector: (threadId) => {
           const base = this.projector?.(threadId);
@@ -150,6 +161,19 @@ export class PeerHostManager {
         },
       });
       this.sources.set(record.peerId, source);
+      this.peerGroupCleanups.set(
+        record.peerId,
+        host.realtime.subscribe((event) => {
+          if (event.type === "groups-changed") {
+            this.emitGroupChange({
+              hostId: next.hostId,
+              ...(event.roomId !== undefined ? { roomId: event.roomId } : {}),
+            });
+          } else if (event.type === "hello") {
+            this.emitGroupChange({ hostId: next.hostId });
+          }
+        }),
+      );
       if (this.onPeerRealtime) {
         this.peerRealtimeCleanups.set(
           record.peerId,
@@ -157,8 +181,51 @@ export class PeerHostManager {
         );
       }
     }
+    this.emitGroupChange({ hostId: next.hostId });
     void next.start();
     return next;
+  }
+
+  private emitGroupChange(event: { hostId: string; roomId?: string }): void {
+    for (const listener of this.groupChangeListeners) {
+      listener(event);
+    }
+  }
+
+  onGroupChange(listener: (event: { hostId: string; roomId?: string }) => void): () => void {
+    this.groupChangeListeners.add(listener);
+    return () => {
+      this.groupChangeListeners.delete(listener);
+    };
+  }
+
+  groupPeers(): RemoteGroupPeer[] {
+    const peers: RemoteGroupPeer[] = [];
+    for (const client of this.clients.values()) {
+      const peer = this.toGroupPeer(client);
+      if (peer !== undefined) peers.push(peer);
+    }
+    return peers;
+  }
+
+  groupPeer(hostId: string): RemoteGroupPeer | undefined {
+    const client = this.client(hostId);
+    return client === undefined ? undefined : this.toGroupPeer(client);
+  }
+
+  private toGroupPeer(client: PeerHostClient): RemoteGroupPeer | undefined {
+    if (!client.record.enabled) return undefined;
+    const host = this.peerHosts.get(client.record.peerId);
+    if (!host) return undefined;
+    return {
+      hostId: client.hostId,
+      displayName: client.record.name,
+      state: client.state,
+      ...(client.record.color !== undefined ? { color: client.record.color } : {}),
+      online: client.state === "connected" && client.isStreamOnline,
+      filePreview: client.manifest?.capabilities?.attachments === 1,
+      host,
+    };
   }
 
   selfNodeId(): string | undefined {
@@ -645,10 +712,14 @@ export class PeerHostManager {
             this.store.save(this.records().filter((r) => r.peerId !== peerId));
             this.peerRealtimeCleanups.get(peerId)?.();
             this.peerRealtimeCleanups.delete(peerId);
+            this.peerGroupCleanups.get(peerId)?.();
+            this.peerGroupCleanups.delete(peerId);
             this.sources.get(peerId)?.close();
             this.sources.delete(peerId);
+            this.peerHosts.delete(peerId);
             client.close();
             this.clients.delete(peerId);
+            this.emitGroupChange({ hostId: client.hostId });
             this.onPeerRemoved?.(client.hostId);
             this.changed(client.hostId);
             return { removed: true };
@@ -720,6 +791,7 @@ export class PeerHostManager {
               record.token === old.token
             ) {
               client.record = record;
+              this.emitGroupChange({ hostId: client.hostId });
               this.changed(client.hostId);
               return { peer: this.summarize(client) };
             }
@@ -755,8 +827,12 @@ export class PeerHostManager {
   close() {
     for (const stop of this.peerRealtimeCleanups.values()) stop();
     this.peerRealtimeCleanups.clear();
+    for (const stop of this.peerGroupCleanups.values()) stop();
+    this.peerGroupCleanups.clear();
+    this.groupChangeListeners.clear();
     for (const s of this.sources.values()) s.close();
     this.sources.clear();
+    this.peerHosts.clear();
     for (const p of this.clients.values()) p.close();
   }
 }

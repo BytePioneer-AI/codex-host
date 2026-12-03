@@ -3,6 +3,7 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   MAX_GROUP_AGENT_HOPS,
+  resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
   type GroupUnmentionedPolicy,
@@ -175,6 +176,16 @@ export function GroupChatHeader({
             <h1 className={css.roomTitle} title={room.title}>
               {room.title}
             </h1>
+            {room.remote !== undefined && (
+              <span
+                className={css.remoteHostPill}
+                data-color={resolveRemotePeerColor(room.remote.hostId, room.remote.color)}
+                title={room.remote.displayName}
+              >
+                <span className={css.remoteHostPillDot} aria-hidden="true" />
+                <span className={css.remoteHostPillName}>{room.remote.displayName}</span>
+              </span>
+            )}
             <span
               className={css.workspacePill}
               title={t("header.workspace", { name: room.defaultCwd })}
@@ -200,17 +211,19 @@ export function GroupChatHeader({
         </div>
 
         <div className={css.headerActions}>
-          <Tooltip label={t("header.addMember")} side="bottom">
-            <button
-              type="button"
-              className={clsx(css.headerActionBtn, css.headerPrimaryBtn)}
-              aria-label={t("header.addMember")}
-              onClick={onOpenAddMember}
-            >
-              <IconPlusOutlineRegular size={13} />
-              <span className={css.actionBtnLabel}>{t("header.addMember")}</span>
-            </button>
-          </Tooltip>
+          {room.remote === undefined && (
+            <Tooltip label={t("header.addMember")} side="bottom">
+              <button
+                type="button"
+                className={clsx(css.headerActionBtn, css.headerPrimaryBtn)}
+                aria-label={t("header.addMember")}
+                onClick={onOpenAddMember}
+              >
+                <IconPlusOutlineRegular size={13} />
+                <span className={css.actionBtnLabel}>{t("header.addMember")}</span>
+              </button>
+            </Tooltip>
+          )}
 
           <Menu
             open={settingsOpen}

@@ -65,7 +65,14 @@ import {
 } from "./VoiceInput.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
-import { DocumentDownload, DocumentDownloadAction } from "./DocumentDownload.tsx";
+import {
+  DocumentDownload,
+  DocumentDownloadAction,
+  type DocumentDownloadActionFace,
+  type DocumentDownloadFace,
+} from "./DocumentDownload.tsx";
+import { DownloadTray, type DownloadTrayFace } from "./DownloadTray.tsx";
+import { WorkspaceDownloadManager } from "./workspace-downloads.ts";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
@@ -255,27 +262,33 @@ export function apply(ctx: ClientContext): void {
   );
   const t = ctx.locale.bind(NS);
   registerMediaPreview(ctx);
+  const downloads = new WorkspaceDownloadManager();
+  ctx.effect(() => () => downloads.dispose(), "ui-codexhost: workspace downloads");
+  ctx.slots.inject("shell.overlay", () =>
+    ctx.slots.register(
+      {
+        name: "shell.overlay",
+        id: "codexhost.download-tray",
+        locale: NS,
+        inject: (): DownloadTrayFace => ({ downloads }),
+      },
+      DownloadTray,
+    ),
+  );
   ctx.slots.inject("sidebar.right.tab.document.actions", () =>
     ctx.slots.register(
       {
         name: "sidebar.right.tab.document.actions",
         id: "codexhost-download",
-        inject: (sessionId) => ({
-          sessionId,
-          label: t("file.download"),
-          downloadFailedLabel: t("file.download.failed"),
-          downloadReadyLabel: (name: string) => t("file.download.ready", { name }),
-          downloadSaveLabel: t("file.download.saveAction"),
-          downloadOpenLabel: t("file.download.openAction"),
-          downloadDismissLabel: t("file.download.dismiss"),
-          openFolderLabel: t("file.openFolder"),
-          openFolderFailedLabel: t("file.openFolder.failed"),
-          ...(sessionId.startsWith("web-remote:")
-            ? {}
-            : {
-                revealFolder: (path: string) =>
-                  ctx.remote.session.openWorkspacePath({ sessionId, path, action: "reveal" }),
-              }),
+        locale: NS,
+        inject: (): DocumentDownloadFace => ({
+          downloads,
+          revealFolder: (sessionId: string, path: string) =>
+            ctx.remote.session.openWorkspacePath({
+              sessionId: sessionId as SessionId,
+              path,
+              action: "reveal",
+            }),
         }),
       },
       DocumentDownload,
@@ -286,16 +299,8 @@ export function apply(ctx: ClientContext): void {
       {
         name: "sidebar.right.tab.document.unpreviewable",
         id: "codexhost-download-action",
-        inject: (sessionId) => ({
-          sessionId,
-          ctaLabel: t("file.download.cta"),
-          preparingLabel: t("file.download.preparing"),
-          downloadFailedLabel: t("file.download.failed"),
-          downloadReadyLabel: (name: string) => t("file.download.ready", { name }),
-          downloadSaveLabel: t("file.download.saveAction"),
-          downloadOpenLabel: t("file.download.openAction"),
-          downloadDismissLabel: t("file.download.dismiss"),
-        }),
+        locale: NS,
+        inject: (): DocumentDownloadActionFace => ({ downloads }),
       },
       DocumentDownloadAction,
     ),

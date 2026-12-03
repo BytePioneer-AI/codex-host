@@ -150,6 +150,15 @@ fn entry_metadata(dir: &File, name: &OsStr) -> io::Result<Option<fs::Metadata>> 
 }
 
 fn read_bytes(dir: &File, name: &OsStr, limit: u64) -> io::Result<Option<(Vec<u8>, SystemTime)>> {
+    read_record_bytes(dir, name, limit, true)
+}
+
+fn read_record_bytes(
+    dir: &File,
+    name: &OsStr,
+    limit: u64,
+    skip_inaccessible: bool,
+) -> io::Result<Option<(Vec<u8>, SystemTime)>> {
     let file = match openat(
         dir,
         name,
@@ -157,7 +166,8 @@ fn read_bytes(dir: &File, name: &OsStr, limit: u64) -> io::Result<Option<(Vec<u8
         Mode::empty(),
     ) {
         Ok(fd) => File::from(fd),
-        Err(nix::errno::Errno::ENOENT | nix::errno::Errno::EACCES | nix::errno::Errno::ELOOP) => {
+        Err(nix::errno::Errno::EACCES) if skip_inaccessible => return Ok(None),
+        Err(nix::errno::Errno::ENOENT | nix::errno::Errno::ELOOP) => {
             return Ok(None);
         }
         Err(error) => return Err(error.into()),
@@ -569,34 +579,29 @@ fn nonce() -> io::Result<String> {
     ))
 }
 
-fn publish_exclusive(dir: &File, tmp: &str, name: &str) -> nix::Result<File> {
-    let pin = File::from(openat(
-        dir,
-        tmp,
-        OFlag::O_PATH | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
-        Mode::empty(),
-    )?);
-    #[cfg(target_env = "gnu")]
-    {
-        use nix::errno::Errno;
-        use nix::fcntl::{RenameFlags, renameat2};
-        match renameat2(dir, tmp, dir, name, RenameFlags::RENAME_NOREPLACE) {
-            Err(Errno::EOPNOTSUPP | Errno::ENOSYS | Errno::EINVAL) => {}
-            result => return result.map(|()| pin),
-        }
-    }
-    linkat(dir, tmp, dir, name, AtFlags::empty())?;
-    // The complete mirror is visible. GC can reclaim a leftover staging link.
-    let _ = unlinkat(dir, tmp, UnlinkatFlags::NoRemoveDir);
-    Ok(pin)
+fn names_file(dir: &File, name: &str, file: &File) -> io::Result<bool> {
+    let Some(entry) = entry_metadata(dir, OsStr::new(name))? else {
+        return Ok(false);
+    };
+    let owned = file.metadata()?;
+    Ok((entry.dev(), entry.ino()) == (owned.dev(), owned.ino()))
 }
 
-fn publish<T>(
+fn confirm_install(dir: &File, name: &str, pin: &File, result: nix::Result<()>) -> io::Result<()> {
+    if let Err(error) = result {
+        // A replayed NFS request can fail after the server installed this inode.
+        if !matches!(names_file(dir, name, pin), Ok(true)) {
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
+fn publish(
     dir: &File,
-    name: &str,
     bytes: &[u8],
-    install: impl FnOnce(&File, &str, &str) -> nix::Result<T>,
-) -> io::Result<T> {
+    install: impl FnOnce(&str, &File) -> io::Result<()>,
+) -> io::Result<File> {
     if bytes.len() as u64 > MAX_RECORD_BYTES {
         return Err(ErrorKind::InvalidData.into());
     }
@@ -607,15 +612,21 @@ fn publish<T>(
         OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
         PRIVATE_FILE,
     )?);
-    let result = (|| -> io::Result<T> {
+    let result = (|| -> io::Result<File> {
         fchmod(&file, PRIVATE_FILE)?;
         let meta = file.metadata()?;
         if !private_regular(&meta) || meta.mode() & 0o7777 != 0o600 {
             return Err(ErrorKind::PermissionDenied.into());
         }
         file.write_all(bytes)?;
+        let pin = File::from(open(
+            format!("/proc/self/fd/{}", file.as_raw_fd()).as_str(),
+            OFlag::O_PATH | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )?);
         close(file)?;
-        Ok(install(dir, &tmp, name)?)
+        install(&tmp, &pin)?;
+        Ok(pin)
     })();
     if result.is_err() {
         let _ = unlinkat(dir, tmp.as_str(), UnlinkatFlags::NoRemoveDir);
@@ -624,8 +635,32 @@ fn publish<T>(
 }
 
 fn publish_record(dir: &File, name: &str, record: &ServiceRecord) -> io::Result<()> {
-    publish(dir, name, &record.encode()?, |dir, tmp, name| {
-        renameat(dir, tmp, dir, name)
+    publish(dir, &record.encode()?, |tmp, pin| {
+        confirm_install(dir, name, pin, renameat(dir, tmp, dir, name))
+    })
+    .map(drop)
+}
+
+fn publish_mirror(dir: &File, name: &str, bytes: &[u8]) -> io::Result<File> {
+    publish(dir, bytes, |tmp, pin| {
+        #[cfg(target_env = "gnu")]
+        {
+            use nix::errno::Errno;
+            use nix::fcntl::{RenameFlags, renameat2};
+            match renameat2(dir, tmp, dir, name, RenameFlags::RENAME_NOREPLACE) {
+                Err(Errno::EOPNOTSUPP | Errno::ENOSYS | Errno::EINVAL) => {}
+                result => return confirm_install(dir, name, pin, result),
+            }
+        }
+        confirm_install(
+            dir,
+            name,
+            pin,
+            linkat(dir, tmp, dir, name, AtFlags::empty()),
+        )?;
+        // GC can reclaim a leftover staging link after publication.
+        let _ = unlinkat(dir, tmp, UnlinkatFlags::NoRemoveDir);
+        Ok(())
     })
 }
 
@@ -705,7 +740,7 @@ impl LinuxRegistrationHandle {
             stat_inode: None,
         })
         .map_err(io::Error::other)?;
-        let legacy_file = publish(&legacy_directory, &legacy_name, &bytes, publish_exclusive)?;
+        let legacy_file = publish_mirror(&legacy_directory, &legacy_name, &bytes)?;
         let authoritative = (|| -> io::Result<()> {
             // A legacy reader can remove the mirror while its v2 writer still owns children.
             for entry in record_names(&directory)? {
@@ -764,7 +799,10 @@ impl LinuxRegistrationHandle {
             ));
         }
         let name = format!("{}.json", self.id);
-        if !matches!(parse_authoritative(&self.directory, OsStr::new(&name))?, Some((ParsedRecord::Known(record), _)) if record.supervisor == self.supervisor && record.generation == writer.record.generation)
+        let baseline =
+            read_record_bytes(&self.directory, OsStr::new(&name), MAX_RECORD_BYTES, false)?
+                .and_then(|(bytes, _)| ServiceRecord::parse(&bytes, &self.id));
+        if !matches!(baseline, Some(ParsedRecord::Known(record)) if record.supervisor == self.supervisor && record.generation == writer.record.generation)
         {
             return Err(PlatformError::Invalid(
                 "service registry baseline generation changed".into(),
@@ -910,11 +948,7 @@ impl LinuxRegistrationHandle {
 }
 
 fn remove_mirror(dir: &File, name: &str, published: &File) -> io::Result<()> {
-    let Some(entry) = entry_metadata(dir, OsStr::new(name))? else {
-        return Ok(());
-    };
-    let owned = published.metadata()?;
-    if (entry.dev(), entry.ino()) == (owned.dev(), owned.ino()) {
+    if names_file(dir, name, published)? {
         match unlinkat(dir, name, UnlinkatFlags::NoRemoveDir) {
             Ok(()) | Err(nix::errno::Errno::ENOENT) => {}
             Err(error) => return Err(error.into()),

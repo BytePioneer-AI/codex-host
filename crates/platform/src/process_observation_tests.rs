@@ -638,6 +638,7 @@ fn pending_parent_cannot_relay_desktop_ownership_to_its_group_member() {
     .unwrap();
     scan.set_ownership_markers(parent.id, Some("desktop"), None);
     scan.set_ownership_markers(child.id, None, None);
+    scan.set_ownership_markers(known.id, None, None);
     scan.set_unknown_schema_fixture("/fixture/future.json".into(), 99);
     assert_eq!(tree.observe_linux_scan(scan).unwrap(), [root, known]);
     assert_eq!(
@@ -664,6 +665,7 @@ fn same_group_startup_sibling_with_unbound_service_marker_is_pending() {
         Ok(ProcessImage::Live(format!("/fixture/{}", p.id).into()))
     })
     .unwrap();
+    scan.set_ownership_markers(launcher.id, None, None);
     scan.set_ownership_markers(sibling.id, None, Some("unbound"));
     let owned = tree.observe_linux_scan(scan).unwrap();
     assert!(owned.contains(&launcher) && owned.contains(&root));
@@ -675,6 +677,21 @@ fn same_group_startup_sibling_with_unbound_service_marker_is_pending() {
             reason: super::PendingReason::UnverifiedEnvOnly
         }]
     );
+    for readable in [false, true] {
+        let mut scan = fixture_scan(&tree, &frame, &frame, |p, ()| {
+            Ok(ProcessImage::Live(format!("/fixture/{}", p.id).into()))
+        })
+        .unwrap();
+        scan.set_ownership_markers(launcher.id, None, None);
+        if readable {
+            scan.set_ownership_markers(sibling.id, None, None);
+        } else {
+            assert!(scan.ownership_markers(sibling.id).is_none());
+        }
+        let owned = tree.observe_linux_scan(scan).unwrap();
+        assert_eq!(owned.contains(&sibling), readable);
+        assert_eq!(tree.last_pending.is_empty(), readable);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -696,6 +713,7 @@ fn future_schema_guards_residual_candidates_without_disabling_live_lineage() {
         Ok(ProcessImage::Live(format!("/fixture/{}", p.id).into()))
     })
     .unwrap();
+    scan.set_ownership_markers(ordinary.id, None, None);
     scan.set_ownership_markers(descendant.id, Some("desktop"), None);
     scan.set_ownership_markers(residual.id, Some("desktop"), None);
     scan.set_unknown_schema_fixture("/fixture/service-registry/future.json".into(), 99);
@@ -1241,18 +1259,27 @@ fn late_lockless_legacy_transfer_requires_matching_leader_and_parent_instances()
     }
     drop(leader.stdin.take());
     assert!(leader.wait().unwrap().success());
+    fs::remove_file(stale).unwrap();
+    let mut session = ObservedProcessTree::new_with_process_group(
+        d.clone(),
+        Some(root.id),
+        Some(root.started_at_micros),
+    );
+    session.set_desktop_instance_id("desktop".into());
+    session.take_transfers_from(&mut tree);
     let c = ProcessSnapshot {
-        parent_id: root.id,
+        parent_id: d.id,
         ..c
     };
-    let owned = tree
-        .observe_linux_scan(scan(&[
-            (root.clone(), fixture_inode(&root), None),
-            (c.clone(), fixture_inode(&c), Some(fixture_inode(&root))),
-        ]))
-        .unwrap();
+    let frame = [d, c.clone()];
+    let mut adopted = fixture_scan(&session, &frame, &frame, |p, ()| {
+        Ok(ProcessImage::Live(format!("/fixture/{}", p.id).into()))
+    })
+    .unwrap();
+    adopted.set_ownership_markers(c.id, Some("desktop"), None);
+    let owned = session.observe_linux_scan(adopted).unwrap();
     assert!(!owned.iter().any(|p| p.id == c.id));
-    assert!(tree.test_is_transferred(c.id));
+    assert!(session.test_is_transferred(c.id));
 }
 
 #[cfg(target_os = "linux")]
@@ -1301,6 +1328,7 @@ fn in_tree_cross_group_child_without_parseable_env_is_pending_without_independen
     })
     .unwrap();
     assert!(scan.ownership_markers(ambiguous.id).is_none());
+    scan.set_ownership_markers(parent.id, None, None);
     scan.set_ownership_markers(desktop.id, Some("desktop"), None);
     assert_eq!(
         tree.observe_linux_scan(scan).unwrap(),

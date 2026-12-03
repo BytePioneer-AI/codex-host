@@ -227,6 +227,34 @@ impl SupervisedChild {
         self.child.try_wait()
     }
 
+    /// Bind a newly spawned service child before publishing readiness. Its direct
+    /// child handle remains usable even if the registry cannot be scanned.
+    pub fn bind_to_service(
+        &mut self,
+        registration: &crate::IndependentServiceRegistration,
+    ) -> Result<(), PlatformError> {
+        registration
+            .register_child_pid(self.id())
+            .map(drop)
+            .map_err(|error| {
+                let cleanup = self.child.try_wait().and_then(|status| {
+                    if status.is_none() {
+                        self.child.kill()?;
+                        self.child.wait()?;
+                    }
+                    Ok(())
+                });
+                let detail = match cleanup {
+                    Ok(()) => "direct child reaped, descendant cleanup unconfirmed".to_owned(),
+                    Err(failure) => format!("direct child cleanup failed: {failure}"),
+                };
+                PlatformError::Invalid(format!(
+                    "binding service child PID {}: {error}; {detail}",
+                    self.id()
+                ))
+            })
+    }
+
     pub fn terminate(&mut self) -> Result<(), PlatformError> {
         #[cfg(target_os = "windows")]
         if let Some(guard) = &self.guard {

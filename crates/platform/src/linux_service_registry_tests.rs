@@ -214,12 +214,46 @@ fn duplicate_registration_preserves_the_winner_and_older_records() {
 }
 
 #[test]
+fn replayed_publication_errors_require_the_staged_inode() {
+    use nix::errno::Errno;
+    let fixture = Fixture::new();
+    let dir = open_directory(&fixture.0, false).unwrap();
+    let tmp = fixture.0.join("staged");
+    fs::write(&tmp, b"same bytes").unwrap();
+    let pin = File::open(&tmp).unwrap();
+    for (name, error) in [
+        ("mirror.json", Errno::EEXIST),
+        ("record.json", Errno::ENOENT),
+    ] {
+        let target = fixture.0.join(name);
+        fs::write(&target, b"same bytes").unwrap();
+        assert_eq!(
+            confirm_install(&dir, name, &pin, Err(error))
+                .unwrap_err()
+                .raw_os_error(),
+            Some(error as i32)
+        );
+        if error == Errno::EEXIST {
+            fs::remove_file(&target).unwrap();
+            fs::hard_link(&tmp, &target).unwrap();
+        } else {
+            fs::rename(&tmp, &target).unwrap();
+        }
+        confirm_install(&dir, name, &pin, Err(error)).unwrap();
+    }
+}
+
+#[test]
 fn failed_mirror_removal_retries_only_the_owned_file() {
     if !isolated("failed_mirror_removal_retries_only_the_owned_file") {
         return;
     }
     if getuid().is_root() {
-        nix::unistd::setuid(nix::unistd::Uid::from_raw(65534)).unwrap();
+        // Enforce the directory's write bits even in a single-UID namespace.
+        use rustix::thread::{CapabilitySet, capabilities, set_capabilities};
+        let mut caps = capabilities(None).expect("permission fixture requires capget");
+        caps.effective.remove(CapabilitySet::DAC_OVERRIDE);
+        set_capabilities(None, caps).expect("permission fixture could not drop DAC override");
     }
     for replace in [false, true] {
         let fixture = Fixture::new();
@@ -370,6 +404,47 @@ fn concurrent_writers_merge_children_and_reader_observes_complete_generations() 
     handle.handoff_on_exit().unwrap();
     assert_eq!(record(&handle).state, RecordState::HandoffOnly);
     assert!(handle.register_child_pid(a.0.id()).is_err());
+}
+
+#[test]
+fn child_removal_preserves_baseline_read_errors_for_retry() {
+    if !isolated("child_removal_preserves_baseline_read_errors_for_retry") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let handle = fixture.register();
+    let mut child = worker();
+    let pid = child.0.id();
+    handle.register_child_pid(pid).unwrap().unwrap();
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
+    let path = fixture
+        .authoritative()
+        .join(format!("{}.json", handle.id()));
+    let saved = path.with_extension("saved");
+    fs::rename(&path, &saved).unwrap();
+    assert!(matches!(
+        handle.remove_child_pid(pid),
+        Err(PlatformError::Invalid(_))
+    ));
+    if !getuid().is_root() {
+        fs::set_permissions(&saved, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::rename(&saved, &path).unwrap();
+        assert!(
+            matches!(handle.remove_child_pid(pid), Err(PlatformError::Io(e)) if e.kind() == ErrorKind::PermissionDenied)
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    } else {
+        // Opening a Unix socket as a record fails even with DAC override.
+        let socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(
+            matches!(handle.remove_child_pid(pid), Err(PlatformError::Io(e)) if e.raw_os_error() == Some(nix::libc::ENXIO))
+        );
+        drop(socket);
+        fs::rename(&saved, &path).unwrap();
+    }
+    handle.remove_child_pid(pid).unwrap();
+    assert!(record(&handle).children.is_empty());
 }
 
 #[test]

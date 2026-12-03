@@ -507,6 +507,11 @@ impl ObservedProcessTree {
     }
 
     #[cfg(target_os = "linux")]
+    pub(super) fn take_transfers_from(&mut self, previous: &mut Self) {
+        self.transferred = std::mem::take(&mut previous.transferred);
+    }
+
+    #[cfg(target_os = "linux")]
     pub(super) fn cleanup_skipped_pending_count(&self) -> usize {
         self.last_pending.len()
     }
@@ -794,16 +799,19 @@ impl ObservedProcessTree {
                     OwnershipDecision::UnknownPending(PendingReason::IdentityUncertain)
                 } else if let Some(desktop_id) =
                     desktop_id.filter(|_| p.process_group_id == group && in_tree.contains(&p.id))
-                    && let Some(markers) = scan.ownership_markers(p.id)
-                    && markers.service.is_some()
                 {
-                    classify_residual(
-                        Some(markers),
-                        desktop_id,
-                        v1_ambiguity_active,
-                        !unknown.is_empty(),
-                        has_prepared,
-                    )
+                    match scan.ownership_markers(p.id) {
+                        Some(markers) if markers.service.is_none() => {
+                            OwnershipDecision::DesktopManaged
+                        }
+                        markers => classify_residual(
+                            markers,
+                            desktop_id,
+                            v1_ambiguity_active,
+                            !unknown.is_empty(),
+                            has_prepared,
+                        ),
+                    }
                 } else if let Some(desktop_id) = desktop_id.filter(|_| !is_known(p)) {
                     let direct_residual = p.parent_id == self.root.id
                         && p.process_group_id != group

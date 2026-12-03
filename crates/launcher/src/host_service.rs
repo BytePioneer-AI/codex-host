@@ -296,7 +296,7 @@ fn serve(mut options: Options) -> Result<(), Box<dyn Error>> {
     let mut command = serve_command(&options, &node_ready)?;
     independent.configure_managed_child_command(&mut command);
     let mut child = spawn_supervised(&mut command)?;
-    independent.register_child_pid(child.id())?;
+    child.bind_to_service(&independent)?;
     let result = (|| -> Result<(), Box<dyn Error>> {
         let mut published = false;
         let mut started_update = None;

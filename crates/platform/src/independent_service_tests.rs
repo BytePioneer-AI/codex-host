@@ -322,6 +322,46 @@ fn registration_scan_reports_fd_exhaustion() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn binding_failure_reaps_the_supervised_child() {
+    use nix::sys::wait::{WaitPidFlag, waitpid};
+    use nix::unistd::Pid;
+    const TEST: &str = "independent_service::tests::binding_failure_reaps_the_supervised_child";
+    const ROLE: &str = "CODEXHOST_FAILED_BINDING_TEST";
+    if env::var_os(ROLE).is_none() {
+        run_linux_registry_test(TEST, ROLE, Some("service"));
+        return;
+    }
+    let registration = register_independent_service().unwrap();
+    let mut command = Command::new("/bin/sleep");
+    command.arg("30");
+    registration.configure_managed_child_command(&mut command);
+    let mut child = spawn_supervised(&mut command).unwrap();
+    let id = child.id();
+    let records = super::directory()
+        .unwrap()
+        .with_file_name("service-registry");
+    let record = records.join(format!(
+        "{}.json",
+        registration.service_instance_id().unwrap()
+    ));
+    fs::remove_file(record).unwrap();
+    let error = child.bind_to_service(&registration).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("direct child reaped, descendant cleanup unconfirmed")
+    );
+    assert_eq!(
+        waitpid(
+            Pid::from_raw(id.try_into().unwrap()),
+            Some(WaitPidFlag::WNOHANG)
+        ),
+        Err(nix::errno::Errno::ECHILD)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn registration_scan_without_home_is_empty() {
     use super::LinuxRegistrationScan;
 

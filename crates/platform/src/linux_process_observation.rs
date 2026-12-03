@@ -304,6 +304,8 @@ fn inspect_image(
     executable: Option<PathBuf>,
 ) -> Result<ProcessImage, PlatformError> {
     // Rewind the original fd: after PID reuse it still refers to the old instance.
+    #[cfg(test)]
+    tests::before_stat_reread(process.id);
     stat_file.rewind()?;
     match read_linux_stat(process.id, stat_file) {
         Err(PlatformError::NotFound(_)) => Ok(ProcessImage::Exited),

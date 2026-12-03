@@ -41,6 +41,22 @@ fn adopted_group_member_stays_transferred_after_failed_tree_validation() {
 }
 
 #[test]
+fn adopted_service_worker_in_own_process_group() {
+    run_case(
+        "adopted_service_worker_in_own_process_group",
+        Case::OwnGroup,
+    );
+}
+
+#[test]
+fn adoption_between_stat_reads_preserves_the_service_edge() {
+    run_case(
+        "adoption_between_stat_reads_preserves_the_service_edge",
+        Case::DuringReread,
+    );
+}
+
+#[test]
 fn child_witnesses_an_unenumerated_registered_leader() {
     run_case(
         "child_witnesses_an_unenumerated_registered_leader",
@@ -66,6 +82,8 @@ enum Case {
     Ordinary,
     Registered,
     LeaderFirst,
+    OwnGroup,
+    DuringReread,
     OmitLeader,
     Lockless,
     NonLeader,
@@ -192,6 +210,33 @@ fn run_leader(test: &str, case: Case, home: &Path) {
     // Leave the leaf running so the observer adopts it and can validate the sampled edge.
 }
 
+thread_local! {
+    static RELEASE_BEFORE_REREAD: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+}
+
+fn release_leader(home: &Path, leader: u32) {
+    fs::write(home.join("exit"), []).unwrap();
+    poll(|| {
+        let status = fs::read_to_string(format!("/proc/{leader}/status")).unwrap();
+        status
+            .lines()
+            .any(|line| line.starts_with("State:\tZ"))
+            .then_some(())
+    })
+    .expect("leader did not become a zombie");
+}
+
+pub(super) fn before_stat_reread(pid: u32) {
+    RELEASE_BEFORE_REREAD.with(|hook| {
+        if let Some((leaf, leader)) = hook.get()
+            && pid == leaf
+        {
+            hook.set(None);
+            release_leader(&test_home(), leader);
+        }
+    });
+}
+
 fn observe_branch(test: &str, case: Case, home: &Path) {
     set_child_subreaper(true).unwrap();
     let root = process_snapshot(std::process::id()).unwrap();
@@ -232,7 +277,10 @@ fn observe_branch(test: &str, case: Case, home: &Path) {
         )
         .unwrap();
     }
-    let leader_first = matches!(case, Case::LeaderFirst | Case::Lockless | Case::NonLeader);
+    let leader_first = matches!(
+        case,
+        Case::LeaderFirst | Case::OwnGroup | Case::DuringReread | Case::Lockless | Case::NonLeader
+    );
     let mut leaf = None;
     let leaf_id = std::cell::Cell::new(None);
     let ids = std::iter::once(root.id)
@@ -264,16 +312,12 @@ fn observe_branch(test: &str, case: Case, home: &Path) {
                 if matches!(case, Case::Lockless | Case::NonLeader) {
                     return leaf_id.get();
                 }
-                // Reparent the leaf between the two samples.
-                fs::write(home.join("exit"), []).unwrap();
-                poll(|| {
-                    let status = fs::read_to_string(format!("/proc/{}/status", leader.id)).unwrap();
-                    status
-                        .lines()
-                        .any(|line| line.starts_with("State:\tZ"))
-                        .then_some(())
-                })
-                .expect("leader did not become a zombie");
+                if case == Case::DuringReread {
+                    RELEASE_BEFORE_REREAD
+                        .with(|hook| hook.set(Some((leaf_id.get().unwrap(), leader.id))));
+                } else {
+                    release_leader(home, leader.id);
+                }
                 if leader_first {
                     leaf_id.get()
                 } else if case == Case::OmitLeader {
@@ -293,6 +337,17 @@ fn observe_branch(test: &str, case: Case, home: &Path) {
     .unwrap();
 
     let leaf = leaf.expect("scan did not visit the leaf PID");
+    if case == Case::DuringReread {
+        assert!(!scan.samples[&leaf.id].inodes.parent_confirmed);
+        assert_eq!(
+            scan.snapshots
+                .iter()
+                .find(|p| p.id == leaf.id)
+                .unwrap()
+                .parent_id,
+            leader.id
+        );
+    }
     if matches!(case, Case::Lockless | Case::NonLeader) {
         let owned = tree.observe_linux_scan(scan).unwrap();
         if case == Case::Lockless {
@@ -329,6 +384,7 @@ fn observe_branch(test: &str, case: Case, home: &Path) {
             tree.observe_linux_scan(scan).is_err(),
             "root validation should fail"
         );
+        assert!(tree.test_is_transferred(leaf_id.get().unwrap()));
         tree.root = root.clone();
         let registry = home.join(".codexhost/service-registry");
         fs::rename(&registry, home.join("old-registry")).unwrap();

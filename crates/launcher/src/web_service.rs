@@ -251,7 +251,7 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
             let mut command = serve_command(options, &node_ready)?;
             independent.configure_managed_child_command(&mut command);
             let mut child = spawn_supervised(&mut command)?;
-            independent.register_child_pid(child.id())?;
+            child.bind_to_service(&independent)?;
             let mut stderr = child.take_stderr().expect("piped Web stderr");
             let diagnostics = thread::spawn(move || {
                 let mut tail = Vec::new();

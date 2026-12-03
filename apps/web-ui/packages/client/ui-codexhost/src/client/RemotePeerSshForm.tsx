@@ -260,7 +260,6 @@ export function RemotePeerSshForm({
                 onChange={(event) => onIdentityFileChange(event.target.value)}
               />
             </div>
-            <p className={css.hint}>{t("remotePeers.ssh.authAutoHint")}</p>
           </div>
         )}
       </div>

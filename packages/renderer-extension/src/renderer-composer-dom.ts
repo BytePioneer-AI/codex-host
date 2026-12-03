@@ -90,6 +90,17 @@ export interface RendererComposerContractInspection {
   trailingActionOwnerCount: number;
 }
 
+export type ComposerControlPart =
+  | "agent"
+  | "model"
+  | "permission"
+  | "usage"
+  | "credits"
+  | "handoff"
+  | "submission"
+  | "native"
+  | "commands";
+
 export interface ComposerAgentControl {
   composer: Element;
   root: HTMLElement;
@@ -618,7 +629,9 @@ function refreshCreditsPlacement(control: ComposerAgentControl): void {
 
 function refreshNativePermissionModeControl(control: ComposerAgentControl): void {
   const semanticCandidate = semanticNativePermissionModeControlForComposer(control.composer);
-  if (semanticCandidate !== control.nativePermissionModeControl?.element) {
+  const previousCandidate = control.nativePermissionModeControl?.element ?? null;
+  const wasVerified = control.nativePermissionModeControlVerified;
+  if (semanticCandidate !== previousCandidate) {
     restoreNativeControl(control.nativePermissionModeControl);
     control.nativePermissionModeControl = captureNativeControl(semanticCandidate);
   }
@@ -626,7 +639,9 @@ function refreshNativePermissionModeControl(control: ComposerAgentControl): void
   control.nativePermissionModeControlVerified =
     candidate === semanticCandidate && candidate !== null;
   if (!candidate) return;
-  syncRendererPermissionModeTriggerClass(control.permissionModePicker);
+  if (!wasVerified || previousCandidate !== candidate) {
+    syncRendererPermissionModeTriggerClass(control.permissionModePicker);
+  }
   const parent = candidate.parentElement;
   if (
     parent &&
@@ -766,11 +781,17 @@ export function mountComposerAgentControl(
       if (
         current === plugins ||
         (current.length === plugins.length &&
-          current.every(
-            (plugin, index) =>
-              plugin === plugins[index] ||
-              JSON.stringify(plugin) === JSON.stringify(plugins[index]),
-          ))
+          current.every((plugin, index) => {
+            const next = plugins[index];
+            return (
+              plugin === next ||
+              (next !== undefined &&
+                plugin.id === next.id &&
+                plugin.name === next.name &&
+                plugin.icon === next.icon &&
+                JSON.stringify(plugin.iconStyle) === JSON.stringify(next.iconStyle))
+            );
+          }))
       ) {
         return;
       }
@@ -820,6 +841,13 @@ function nativeSendDisabled(button: HTMLButtonElement, fallback: boolean): boole
     : fallback;
 }
 
+function isModelReadyForSubmission(view: ExternalModelControlView): boolean {
+  if (view.status === "selecting" || !catalogModelForRef(view.catalog, view.selected)) return false;
+  if (view.thinkingSelectionSupported === false) return true;
+  const options = thinkingOptionsForModel(view.catalog, view.selected);
+  return options.length === 0 || options.some(({ id }) => id === view.selectedThinkingOptionId);
+}
+
 /**
  * Returns whether this Composer is ready to submit to an external Harness:
  * not Codex, Adapter ready, and no codexhost submission blocker.
@@ -839,92 +867,94 @@ export function renderComposerAgentControl(
   ownershipError = false,
   accountBalance: AccountBalanceSnapshot | null = null,
   handoffAvailable = false,
+  parts?: Pick<ReadonlySet<ComposerControlPart>, "has">,
 ): boolean {
-  if (control.usage === null) {
-    control.usage = mountRendererUsageControl(control.composerId, locale);
-  }
-
-  const selectedModel = modelView.selected;
-  const selectedCatalogModel = catalogModelForRef(modelView.catalog, selectedModel);
-  const availableThinkingOptions =
-    modelView.thinkingSelectionSupported === false
-      ? []
-      : thinkingOptionsForModel(modelView.catalog, selectedModel);
-  const thinkingReady =
-    availableThinkingOptions.length === 0 ||
-    availableThinkingOptions.some(({ id }) => id === modelView.selectedThinkingOptionId);
-  const modelReady = selectedModel !== undefined && selectedCatalogModel !== undefined;
-  const modelBlocked =
-    state.agent !== "codex" && (modelView.status === "selecting" || !modelReady || !thinkingReady);
-  // Recording replaces the native footer, including its permission trigger.
-  // Submission depends on confirmed Harness configuration, not that UI slot;
-  // native ownership verification still guards picker visibility and placement.
-  const permissionModeBlocked =
-    state.agent !== "codex" && !isPermissionModeControlReady(permissionModeView);
+  const updates = (part: ComposerControlPart): boolean => parts === undefined || parts.has(part);
+  const external = state.agent !== "codex";
   const submissionBlocked =
     switching ||
     ownershipError ||
-    (state.agent !== "codex" && adapterState !== "ready") ||
-    modelBlocked ||
-    permissionModeBlocked;
-  if (submissionBlocked && control.sendDisabledBeforeSwitch === null) {
-    control.sendDisabledBeforeSwitch = control.sendButton.disabled;
-    control.sendButton.disabled = true;
-  } else if (!submissionBlocked && control.sendDisabledBeforeSwitch !== null) {
-    // Native blockers, including the Codex usage gate, may have changed while
-    // switching; restore from the latest native props rather than a stale flag.
-    control.sendButton.disabled = nativeSendDisabled(
-      control.sendButton,
-      control.sendDisabledBeforeSwitch,
-    );
-    control.sendDisabledBeforeSwitch = null;
+    (external &&
+      (adapterState !== "ready" ||
+        !isPermissionModeControlReady(permissionModeView) ||
+        !isModelReadyForSubmission(modelView)));
+  if (updates("submission")) {
+    if (submissionBlocked && control.sendDisabledBeforeSwitch === null) {
+      control.sendDisabledBeforeSwitch = control.sendButton.disabled;
+      control.sendButton.disabled = true;
+    } else if (!submissionBlocked && control.sendDisabledBeforeSwitch !== null) {
+      // Native blockers may have changed while switching. Restore the latest native props.
+      control.sendButton.disabled = nativeSendDisabled(
+        control.sendButton,
+        control.sendDisabledBeforeSwitch,
+      );
+      control.sendDisabledBeforeSwitch = null;
+    }
   }
-  const pickerView = renderRendererAgentPicker(
-    control.picker,
-    state,
-    adapterState,
-    switching,
-    availability,
-    currentCodexAccount,
-    ownershipError,
-    handoffAvailable,
-  );
-  reconcileComposerNativeControls(
-    control,
-    pickerView.nativeModelHidden,
-    switching || state.agent !== "codex",
-  );
-  renderRendererModelPicker(
-    control.modelPicker,
-    modelView,
-    state.agent !== "codex",
-    state.agent,
-    locale,
-  );
+  if (updates("agent") || updates("handoff")) {
+    renderRendererAgentPicker(
+      control.picker,
+      state,
+      adapterState,
+      switching,
+      availability,
+      currentCodexAccount,
+      ownershipError,
+      handoffAvailable,
+    );
+  }
+  if (updates("usage") && control.usage === null) {
+    control.usage = mountRendererUsageControl(control.composerId, locale);
+    if (!updates("native")) refreshUsagePlacement(control);
+  }
+  const previousPermissionVerified = control.nativePermissionModeControlVerified;
+  const previousCreditsAnchored = Boolean(control.credits.anchor?.parentElement);
+  if (updates("native")) {
+    const hideCodexControls = switching || external;
+    reconcileComposerNativeControls(control, hideCodexControls, hideCodexControls);
+  }
+  if (updates("model")) {
+    renderRendererModelPicker(control.modelPicker, modelView, external, state.agent, locale);
+  }
+  const permissionAnchorChanged =
+    previousPermissionVerified !== control.nativePermissionModeControlVerified;
   const permissionModeVisible =
-    state.agent !== "codex" &&
+    external &&
     permissionModeView.status !== "idle" &&
     permissionModeView.status !== "loading" &&
     permissionModeView.status !== "unsupported" &&
     control.nativePermissionModeControlVerified;
-  renderRendererPermissionModePicker(
-    control.permissionModePicker,
-    permissionModeView,
-    permissionModeVisible,
-    locale,
-  );
-  control.composerIndicators?.render(
-    permissionModeVisible ? (usage?.composerIndicators ?? []) : [],
-    locale,
-  );
-  if (control.usage) {
+  if (updates("permission") || permissionAnchorChanged) {
+    renderRendererPermissionModePicker(
+      control.permissionModePicker,
+      permissionModeView,
+      permissionModeVisible,
+      locale,
+    );
+  }
+  if (updates("usage") || updates("permission") || permissionAnchorChanged) {
+    control.composerIndicators?.render(
+      permissionModeVisible ? (usage?.composerIndicators ?? []) : [],
+      locale,
+    );
+  }
+  if (updates("usage") && control.usage) {
     renderRendererUsageControl(control.usage, usage, locale);
   }
-  control.harnessCommands.setLocale(locale);
-  control.harnessCommands.root.hidden = state.agent === "codex";
-  control.harnessCommands.root.style.display = state.agent === "codex" ? "none" : "inline-flex";
-  renderRendererCreditsControl(control.credits, accountCredits, locale, accountBalance);
-  return state.agent !== "codex" && adapterState === "ready" && !submissionBlocked;
+  if (updates("commands")) {
+    control.harnessCommands.setLocale(locale);
+    const root = control.harnessCommands.root;
+    if (root.hidden === external) root.hidden = !external;
+    const display = external ? "inline-flex" : "none";
+    if (root.style.display !== display) root.style.display = display;
+  }
+  if (
+    updates("credits") ||
+    previousCreditsAnchored !== Boolean(control.credits.anchor?.parentElement)
+  ) {
+    renderRendererCreditsControl(control.credits, accountCredits, locale, accountBalance);
+  }
+  return external && !submissionBlocked;
 }
 
 export function disposeComposerAgentControl(control: ComposerAgentControl): void {

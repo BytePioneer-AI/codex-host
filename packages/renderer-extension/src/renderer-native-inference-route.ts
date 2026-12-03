@@ -104,7 +104,7 @@ interface Route {
   draftCwd: string | null;
   independent: boolean;
   pending: boolean;
-  checkedAt: number;
+  checkedAt: number | null;
 }
 
 export interface RendererNativeInferenceRoute {
@@ -114,7 +114,9 @@ export interface RendererNativeInferenceRoute {
     eligible: boolean,
     /** Confirmed identity and workspace of a new draft; ignored when `threadId` names an existing Thread. */
     draft?: RendererNativeDraftScope | null,
+    requireFresh?: boolean,
   ): boolean;
+  suspend(): void;
   dispose(): void;
 }
 
@@ -134,6 +136,12 @@ export function createRendererNativeInferenceRoute(
     clearTimer();
     route = null;
   };
+  const schedule = (current: Route, delay: number): void => {
+    timer = setTimeout(() => {
+      timer = null;
+      if (!disposed && route === current) check(current);
+    }, delay);
+  };
   const check = (current: Route): void => {
     const generation = ++requestGeneration;
     clearTimer();
@@ -143,13 +151,11 @@ export function createRendererNativeInferenceRoute(
         return;
       clearTimer();
       current.pending = false;
+      const changed = current.independent !== independent;
       current.independent = independent;
       current.checkedAt = Date.now();
-      timer = setTimeout(() => {
-        timer = null;
-        if (!disposed && route === current) onChange();
-      }, REFRESH_MS);
-      onChange();
+      schedule(current, REFRESH_MS);
+      if (changed) onChange();
     };
     // Retain only a same-target proof during bounded revalidation, never after failure.
     timer = setTimeout(() => {
@@ -186,7 +192,7 @@ export function createRendererNativeInferenceRoute(
     })();
   };
   return {
-    update(client, threadId, eligible, draft = null) {
+    update(client, threadId, eligible, draft = null, requireFresh = false) {
       if (disposed || !eligible || !client) {
         invalidate();
         return false;
@@ -211,13 +217,26 @@ export function createRendererNativeInferenceRoute(
           draftCwd,
           independent: false,
           pending: false,
-          checkedAt: 0,
+          checkedAt: null,
         };
         check(route);
-      } else if (!route.pending && Date.now() - route.checkedAt >= REFRESH_MS) {
-        check(route);
+      } else {
+        const remaining =
+          route.checkedAt === null ? 0 : REFRESH_MS - (Date.now() - route.checkedAt);
+        if (remaining <= 0) {
+          // After suspension (or at submission) an expired proof cannot authorize this event.
+          if (timer === null || requireFresh) route.independent = false;
+          if (!route.pending) check(route);
+        } else if (timer === null && !route.pending) {
+          schedule(route, remaining);
+        }
       }
       return route.independent;
+    },
+    suspend() {
+      clearTimer();
+      requestGeneration++;
+      if (route) route.pending = false;
     },
     dispose() {
       disposed = true;

@@ -67,7 +67,7 @@ export function mountRendererComposerIndicators(composer: Element): RendererComp
     tip = el;
   };
 
-  const refresh = (): void => {
+  const refresh = (resized = false): void => {
     const now = Date.now() / 1000;
     const active = indicators.filter(
       (indicator) =>
@@ -77,7 +77,8 @@ export function mountRendererComposerIndicators(composer: Element): RendererComp
       locale,
       active.map((indicator) => [indicator, Math.ceil((indicator.expiresAtUnix - now) / 60)]),
     ]);
-    if (nextKey !== contentKey) {
+    const contentChanged = nextKey !== contentKey;
+    if (contentChanged) {
       contentKey = nextKey;
       hideTip();
       root.replaceChildren();
@@ -119,32 +120,38 @@ export function mountRendererComposerIndicators(composer: Element): RendererComp
       }
     }
     const visible = active.length > 0 && anchor !== null;
-    if (root.hidden === visible) root.hidden = !visible;
+    const visibilityChanged = root.hidden === visible;
+    if (visibilityChanged) root.hidden = !visible;
     const display = visible ? "inline-flex" : "none";
     if (root.style.display !== display) root.style.display = display;
     // This optional chip gives up its width before public controls and never shows a clipped clock.
-    const visibility = root.scrollWidth > root.clientWidth ? "hidden" : "visible";
-    if (root.style.visibility !== visibility) root.style.visibility = visibility;
+    if (visible && (resized || contentChanged || visibilityChanged)) {
+      const visibility = root.scrollWidth > root.clientWidth ? "hidden" : "visible";
+      if (root.style.visibility !== visibility) root.style.visibility = visibility;
+    }
     const pending = indicators.some(({ expiresAtUnix }) => expiresAtUnix > now);
     if (!pending && timer !== undefined) {
       clearInterval(timer);
       timer = undefined;
     }
   };
-  const observer = new ResizeObserver(refresh);
+  const observer = new ResizeObserver(() => refresh(true));
   observer.observe(root);
   refresh();
   return {
     root,
     place(next) {
-      anchor = next;
       if (!next?.parentElement) {
+        if (!anchor && !root.parentElement) return;
         anchor = null;
         root.remove();
-      } else if (next.nextElementSibling !== root) {
-        next.parentElement.insertBefore(root, next.nextSibling);
+      } else {
+        if (anchor === next && next.nextElementSibling === root) return;
+        anchor = next;
+        if (next.nextElementSibling !== root)
+          next.parentElement.insertBefore(root, next.nextSibling);
       }
-      refresh();
+      refresh(true);
     },
     render(next, nextLocale) {
       indicators = next;

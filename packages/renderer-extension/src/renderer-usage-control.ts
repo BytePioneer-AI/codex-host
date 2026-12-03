@@ -15,6 +15,7 @@ import {
 export { rendererUsageTriggerMaxWidth } from "./renderer-trigger-chip-style.js";
 
 export interface RendererUsageControl {
+  renderedSignature?: string;
   root: HTMLDivElement;
   trigger: HTMLButtonElement;
   popover: HTMLDivElement;
@@ -679,6 +680,33 @@ export function renderRendererUsageControl(
   usage: ThreadUsageSnapshot | null,
   locale: RendererSettingsLocale = control.locale,
 ): boolean {
+  const visible = rendererUsageHasDisplayData(usage);
+  const signature = JSON.stringify([
+    locale,
+    visible
+      ? [
+          usage?.inputTokens,
+          usage?.outputTokens,
+          usage?.cachedInputTokens,
+          usage?.cacheWriteInputTokens,
+          usage?.totalTokens,
+          usage?.outputTokensPerSecond,
+          usage?.apiOutputTokensPerSecond,
+          usage?.sessionOutputTokensPerSecond,
+          usage?.timeToFirstOutputMs,
+          usage?.cacheHitRatePercent,
+          usage?.sessionCacheHitRatePercent,
+          usage?.totalCostUsd,
+          usage?.unpricedModels,
+          usage?.totalCredits,
+          usage?.contextUsedTokens,
+          usage?.contextWindowTokens,
+          usage?.contextUsagePercent,
+        ]
+      : null,
+  ]);
+  if (control.renderedSignature === signature) return visible;
+  control.renderedSignature = signature;
   control.locale = locale;
   const messages = rendererUsageMessages(locale);
   control.popover.setAttribute("aria-label", messages.threadUsageDetails);
@@ -693,7 +721,6 @@ export function renderRendererUsageControl(
     usage?.cachedInputTokens !== undefined ||
     usage?.cacheWriteInputTokens !== undefined ||
     usage?.outputTokens !== undefined;
-  const visible = rendererUsageHasDisplayData(usage);
   control.root.style.display = visible ? "inline-flex" : "none";
   if (!visible) {
     closePopover(control);

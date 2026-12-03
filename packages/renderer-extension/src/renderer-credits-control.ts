@@ -23,6 +23,7 @@ import {
 } from "./renderer-trigger-chip-style.js";
 
 export interface RendererCreditsControl {
+  renderedSignature?: string;
   root: HTMLDivElement;
   trigger: HTMLButtonElement;
   popover: HTMLDivElement;
@@ -221,13 +222,12 @@ function refreshResetLines(popover: HTMLDivElement): void {
     const locale: RendererSettingsLocale =
       element.dataset.codexhostResetLocale === "zh-CN" ? "zh-CN" : "en";
     const exact = resetLabel(resetsAt, locale, rendererCreditsMessages(locale));
-    if (element.dataset.codexhostResetCompact === "1") {
-      const compact = formatAccountCreditsCompactCountdown(resetsAt, locale, nowMs);
-      element.textContent = `· ${compact ?? exact}`;
-    } else {
-      element.textContent = formatAccountCreditsResetCountdown(resetsAt, locale, nowMs) ?? exact;
-    }
-    element.title = exact;
+    const text =
+      element.dataset.codexhostResetCompact === "1"
+        ? `· ${formatAccountCreditsCompactCountdown(resetsAt, locale, nowMs) ?? exact}`
+        : (formatAccountCreditsResetCountdown(resetsAt, locale, nowMs) ?? exact);
+    if (element.textContent !== text) element.textContent = text;
+    if (element.title !== exact) element.title = exact;
   }
 }
 
@@ -724,6 +724,13 @@ export function renderRendererCreditsControl(
   locale: RendererSettingsLocale = "en",
   accountBalance: AccountBalanceSnapshot | null = null,
 ): boolean {
+  const visible = Boolean(control.anchor?.parentElement && (accountCredits || accountBalance));
+  const signature = JSON.stringify([locale, visible ? (accountCredits ?? accountBalance) : null]);
+  if (control.renderedSignature === signature) {
+    if (visible && accountCredits && !control.popover.hidden) refreshResetLines(control.popover);
+    return visible;
+  }
+  control.renderedSignature = signature;
   if (accountCredits === null && accountBalance !== null && control.anchor?.parentElement) {
     return renderRendererBalanceControl(control, accountBalance, locale);
   }

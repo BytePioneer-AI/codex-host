@@ -104,6 +104,11 @@ interface ThinkingOptionControl {
 }
 
 export interface RendererModelPickerControl {
+  rendered?: {
+    view: RendererModelControlView | null;
+    locale: RendererSettingsLocale;
+    keepOpenMenu: boolean;
+  };
   root: HTMLElement;
   fast: RendererModelFastControl;
   trigger: HTMLButtonElement;
@@ -947,6 +952,27 @@ function syncModelSelectionNotice(
   control.selectionNotice.show(content.heading, content.message);
 }
 
+function sameModelView(
+  a: RendererModelControlView | null,
+  b: RendererModelControlView | null,
+): boolean {
+  return (
+    a === b ||
+    (a !== null &&
+      b !== null &&
+      a.catalog === b.catalog &&
+      a.status === b.status &&
+      a.refreshing === b.refreshing &&
+      sameHarnessModelRef(a.selected, b.selected) &&
+      a.selectedThinkingOptionId === b.selectedThinkingOptionId &&
+      a.resolvedModelLabel === b.resolvedModelLabel &&
+      a.thinkingSelectionSupported === b.thinkingSelectionSupported &&
+      a.selectionRejected === b.selectionRejected &&
+      a.selectionErrorId === b.selectionErrorId &&
+      a.error === b.error)
+  );
+}
+
 export function renderRendererModelPicker(
   control: RendererModelPickerControl,
   view: RendererModelControlView,
@@ -954,6 +980,24 @@ export function renderRendererModelPicker(
   harnessId = "",
   locale: RendererSettingsLocale = "en",
 ): void {
+  const keepOpenMenu =
+    visible &&
+    control.harnessId === harnessId &&
+    isTransientPickerState(view) &&
+    popoverOpen(control.menu);
+  const presentedView = visible ? view : null;
+  const rendered = control.rendered;
+  if (
+    rendered &&
+    control.harnessId === harnessId &&
+    rendered.locale === locale &&
+    rendered.keepOpenMenu === keepOpenMenu &&
+    sameModelView(rendered.view, presentedView)
+  ) {
+    if (visible && rendererModelSelectionFailed(view)) control.selectionNotice.reposition();
+    return;
+  }
+  control.rendered = { view: presentedView, locale, keepOpenMenu };
   if (control.harnessId !== harnessId) {
     control.close();
     control.selectionNotice.hide();
@@ -996,7 +1040,6 @@ export function renderRendererModelPicker(
   // (conversation target rebind or catalog reload during turn renders), keep the
   // already-rendered menu stable: do not rebuild it to an empty list or
   // force-close it under the pointer. It refreshes once a real catalog returns.
-  const keepOpenMenu = popoverOpen(control.menu) && isTransientPickerState(view);
   if (control.root.dataset.catalogSignature !== catalogSignature && !keepOpenMenu) {
     rebuildOptions(control, view);
     control.root.dataset.catalogSignature = catalogSignature;

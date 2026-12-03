@@ -79,7 +79,7 @@ export async function rendererRemoteDelivery(
     });
     if (new Set(items.map((item) => item.id)).size !== items.length)
       throw new Error("Remote queue repeats a submission");
-    return { available: true, items };
+    return { available: true, canReorder: true, items };
   }
 
   const readHeader = async () => {
@@ -104,6 +104,10 @@ export async function rendererRemoteDelivery(
   if (header.readOnly) return readOnly();
 
   const { action } = operation;
+  if (action.kind === "reorder") {
+    await write("thread/queue/reorder", { threadId, queuedSubmissionIds: action.itemIds });
+    return { accepted: true };
+  }
   if (action.kind === "remove") {
     try {
       const result = record(

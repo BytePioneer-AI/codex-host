@@ -473,12 +473,15 @@ export const handoffApi = {
     }),
 };
 
-/** Takes a pending queued entry off the Shared Host and restores its text and Web-owned attachments. */
+/** Mutates admitted queue entries by their stable host IDs. */
 export const queueMessageEditApi = {
   takeForEdit: (sessionId: string, itemId: string, revision: string) =>
     call<RestoredQueuedMessage>("codexhost/editQueueItem", {
       request: { sessionId, itemId, revision },
     }),
+  reorder: async (sessionId: string, itemIds: readonly string[]) => {
+    await call("codexhost/reorderQueue", { request: { sessionId, itemIds } });
+  },
 };
 
 export const skillLibraryApi = {

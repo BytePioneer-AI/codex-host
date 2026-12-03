@@ -102,6 +102,12 @@ function nativeManager(legacy = false, external = false) {
           if (lostReply) throw new Error("Remote connection ended after admission");
           return { queuedSubmission };
         }
+        case "thread/queue/reorder": {
+          const ids = params.queuedSubmissionIds as string[];
+          assert.deepEqual([...ids].sort(), queue.map((item) => item.id).sort());
+          queue.splice(0, queue.length, ...ids.map((id) => queue.find((item) => item.id === id)!));
+          return {};
+        }
         case "thread/queue/start":
           assert.equal(active, false);
           assert.equal(params.queuedSubmissionId, queue[0]?.id);
@@ -128,7 +134,7 @@ function nativeManager(legacy = false, external = false) {
     writes: () =>
       calls.filter(
         ({ method }) =>
-          method.startsWith("turn/") || /^thread\/queue\/(add|delete|start)$/u.test(method),
+          method.startsWith("turn/") || /^thread\/queue\/(add|delete|reorder|start)$/u.test(method),
       ),
     idle: () => {
       active = false;
@@ -229,7 +235,7 @@ async function fixture(
   );
   t.onTestFinished(() => remote.close());
   const rpc = new RpcRegistry();
-  for (const method of ["session/prompt", "session/updateQueue"])
+  for (const method of ["session/prompt", "session/updateQueue", "codexhost/reorderQueue"])
     rpc.register(method, () => assert.fail(`Remote ${method} reached the local session`));
   const streams = new StreamRegistry();
   let route: Parameters<StreamRegistry["routeSessions"]>[0] | undefined;
@@ -242,6 +248,8 @@ async function fixture(
     native,
     legacy,
     operations,
+    reorder: (itemIds: string[]) =>
+      rpc.dispatch("codexhost/reorderQueue", { args: { request: { sessionId, itemIds } } }),
     prompt: (
       mode: "queue" | "steer",
       requestId: string,
@@ -333,6 +341,31 @@ it("routes a busy Web follow-up to the owning remote queue with the browser rece
     "session/queue-item-not-found",
   );
   assert.deepEqual(f.native.queue, []);
+});
+
+it("reorders pending remote submissions without starting or steering a Turn", async (t) => {
+  const f = await fixture(t);
+  for (const id of ["a", "b", "c"]) assert.deepEqual(await f.prompt("queue", id), applied);
+  const view = await f.remote.read(sessionId);
+  await observeProjection(view, "queueState", { previewOnly: true, canReorder: true });
+  const before = f.native.writes().length;
+  const itemIds = ["queued-b", "queued-a", "queued-c"];
+  assert.deepEqual(await f.reorder(itemIds), applied);
+  assert.deepEqual(f.native.writes().slice(before), [
+    {
+      method: "thread/queue/reorder",
+      params: { threadId: identity.threadId, queuedSubmissionIds: itemIds },
+    },
+  ]);
+  await observeProjection(view, "inbox", {
+    "next-turn": ["b", "a", "c"].map((id) => ({
+      id: `queued-${id}`,
+      role: "user",
+      content,
+      source: { kind: "user", rpcId: id },
+    })),
+    "next-step": [],
+  });
 });
 
 it("targets the current Turn independently of full history and never redirects a rejected steer", async (t) => {
@@ -548,7 +581,7 @@ it("rejects explicit queue on an old Host and never replays an unknown queue out
   );
 
   const view = await f.remote.read(sessionId);
-  await observeProjection(view, "queueState", { previewOnly: true });
+  await observeProjection(view, "queueState", { previewOnly: true, canReorder: true });
   f.native.idle();
   f.native.failHistory();
   f.native.loseReply();

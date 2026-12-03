@@ -20,6 +20,11 @@ const target = {
 const thread = { ...target, threadId: identity };
 const text = z.string().min(1).max(8000);
 const input = { text, requestId: identity };
+export const queueReorderItemIdsSchema = z
+  .array(identity)
+  .min(2)
+  .max(100)
+  .refine((ids) => new Set(ids).size === ids.length, "Queued submission IDs must be distinct");
 
 export const remoteDeliveryReplySchema = z.discriminatedUnion("accepted", [
   z.object({ accepted: z.literal(true), startQueuedItemId: identity.optional() }),
@@ -42,6 +47,7 @@ export const remoteQueueSnapshotSchema = z.discriminatedUnion("available", [
   z.object({ available: z.literal(false) }),
   z.object({
     available: z.literal(true),
+    canReorder: z.literal(true).optional(),
     items: z
       .array(
         z.object({ id: identity, clientUserMessageId: identity, preview: z.string().max(801) }),
@@ -138,6 +144,7 @@ export const remoteSessionOperationSchema = z.discriminatedUnion("kind", [
       z.strictObject({ kind: z.literal("enqueue"), ...input }),
       z.strictObject({ kind: z.literal("steer"), ...input, turnId: identity }),
       z.strictObject({ kind: z.literal("remove"), itemId: identity }),
+      z.strictObject({ kind: z.literal("reorder"), itemIds: queueReorderItemIdsSchema }),
       z.strictObject({
         kind: z.literal("start"),
         itemId: identity,

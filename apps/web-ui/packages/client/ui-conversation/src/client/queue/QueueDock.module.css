@@ -67,34 +67,6 @@
   font: var(--dsw-font-xs-13);
 }
 
-.header {
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  height: 36px;
-  /* Right inset 12px puts the chevron on the same vertical line as the Todo
-     header's chevron (12px body padding there). */
-  padding: 4px 12px;
-  border: none;
-  border-radius: var(--dsw-radius-md);
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-  text-align: left;
-  cursor: pointer;
-}
-
-.header:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid
-    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -2px;
-}
-
-.header:disabled {
-  cursor: default;
-}
-
 .lead {
   display: grid;
   flex: none;
@@ -102,26 +74,9 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.count {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-family: Inter, var(--dsw-font-family);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 24px;
-}
-
-.chevron {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 14px;
-  height: 14px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
 .list {
-  max-height: 180px;
+  max-height: 30dvh;
+  overflow-x: hidden;
   overflow-y: auto;
   margin: 0;
   padding: 0;
@@ -134,7 +89,6 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  /* Grows with the inline editor's content; the other rows stay 36px. */
   min-height: 36px;
   padding: 4px 5px 4px 12px;
   border-radius: var(--dsw-radius-md);
@@ -245,13 +199,54 @@
   gap: 10px;
 }
 
-.actionWrap {
-  display: inline-flex;
+.handle {
+  position: relative;
+  display: grid;
   flex: none;
+  place-items: center;
+  box-sizing: content-box;
+  min-height: 28px;
+  margin-inline-start: -10px;
+  padding: 0;
+  padding-inline-start: 10px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: grab;
+  touch-action: none;
 }
 
-.actionWrap > .action:disabled {
-  pointer-events: none;
+.grip {
+  position: absolute;
+  inset-inline-start: 0;
+  width: 7px;
+  height: 12px;
+  background: radial-gradient(circle, currentColor 1px, transparent 1.25px) 0 0 / 3.5px 4px;
+  opacity: 0;
+}
+
+.row:hover .grip,
+.handle:focus-visible .grip,
+.row[data-dragging] .grip {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .grip {
+    opacity: 1;
+  }
+}
+
+.row[data-dragging] {
+  position: relative;
+  z-index: 1;
+  background: var(--dsw-specific-menu);
+  opacity: 0.75;
+}
+
+.handle:active {
+  cursor: grabbing;
 }
 
 .status {
@@ -276,10 +271,20 @@
   cursor: pointer;
 }
 
+.actionWrap {
+  display: inline-flex;
+  flex: none;
+}
+
+.actionWrap > .action:disabled {
+  pointer-events: none;
+}
+
 .action:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+.handle:focus-visible,
 .action:focus-visible {
   outline: var(--dsw-focus-ring-width) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));

@@ -32,6 +32,7 @@ import {
   nativeCodexGoalResultSchema,
   nativeCodexGoalRequestSchema,
   nativeCodexGoalInvocation,
+  queueReorderItemIdsSchema,
   sameHarnessModelRef,
   threadInspectionSchema,
   threadOwnershipSchema,
@@ -341,6 +342,15 @@ export class ChSessions {
       });
     this.queueOperations.set(threadId, tracked);
     return current;
+  }
+  private async acknowledgeQueueMutation(threadId: string) {
+    try {
+      await this.view(threadId);
+    } catch {
+      // A failed projection read cannot undo an acknowledged queue mutation.
+      this.realtime?.invalidate(threadId);
+    }
+    return { accepted: true };
   }
   async refreshProjects(): Promise<void> {
     await this.refreshing?.catch(() => undefined);
@@ -2696,14 +2706,29 @@ export class ChSessions {
             itemId: request.itemId,
           });
         }
-        try {
-          await this.view(threadId, true);
-        } catch {
-          // The mutation was acknowledged. A failed projection read must not
-          // prevent a removed message from being restored to the local composer.
-          this.realtime?.invalidate(threadId);
-        }
-        return { accepted: true };
+        return this.acknowledgeQueueMutation(threadId);
+      });
+    });
+    rpc.register("codexhost/reorderQueue", async (args) => {
+      const request = requestOf<{ sessionId?: unknown; itemIds?: unknown } | null>(args);
+      const session = hostThreadIdSchema.safeParse(request?.sessionId);
+      const ids = queueReorderItemIdsSchema.safeParse(request?.itemIds);
+      if (!session.success || !ids.success)
+        throw new RpcError("session/queue-reorder-invalid", "Invalid queued message order.");
+      const threadId = this.id(session.data);
+      return this.runQueuedOperation(threadId, async () => {
+        await this.owner(threadId);
+        const view = await this.view(threadId, true);
+        if (view.thread.canAcceptDirectInput === false || !view.ownerSnapshot?.queue)
+          throw new RpcError(
+            "session/queue-reorder-unsupported",
+            "This queue cannot be reordered.",
+          );
+        await this.host.request("thread/queue/reorder", {
+          threadId,
+          queuedSubmissionIds: ids.data,
+        });
+        return this.acknowledgeQueueMutation(threadId);
       });
     });
     rpc.register("codexhost/editQueueItem", async (args) => {

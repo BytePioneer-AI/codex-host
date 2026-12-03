@@ -831,6 +831,13 @@ button.crumb:hover {
   scrollbar-gutter: stable;
 }
 
+/* Desktop shell: WKWebView rubber-bands this scroller at its ends, and the
+   sticky composer seat (with the to-bottom pill, Turn navigator and code block
+   banners) rides the bounce instead of staying pinned to the window. */
+:global(html[data-tauri-shell]) .scrollBody {
+  overscroll-behavior-y: none;
+}
+
 /* The bar also stops 2px short of the scroller's ends, matching its 2px edge
    offset. WebKit-only: the Firefox path has no track to inset. */
 .scrollBody::-webkit-scrollbar-track {

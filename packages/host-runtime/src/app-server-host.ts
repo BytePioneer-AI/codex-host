@@ -283,6 +283,7 @@ import {
   sameWorkspace,
 } from "./live-command-catalog-cache.js";
 import {
+  AUTOMATIC_THREAD_DELIVERY,
   DELEGATION_CLI_PATH_ENV,
   DELEGATION_RUNTIME_ENDPOINT_ENV,
   DELEGATION_RUNTIME_TOKEN_ENV,
@@ -804,6 +805,27 @@ function officialSendResult(threadId: string, turnId: string): ThreadSendResult 
       wait: `codexhost thread wait ${threadId} --timeout-ms 30000`,
     },
   };
+}
+
+const OFFICIAL_RETRYABLE_QUOTA_ERROR_INFO = new Set([
+  "usageLimitExceeded",
+  "sessionBudgetExceeded",
+  "apiKeySpendLimitExceeded",
+  "projectSpendLimitExceeded",
+  "organizationSpendLimitExceeded",
+  "rateLimitExceeded",
+]);
+
+function officialThreadHasRetryableQuotaError(thread: Record<string, unknown> | null): boolean {
+  const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
+  const latestTurn = turns.at(-1);
+  if (!isRecord(latestTurn) || !isRecord(latestTurn.error)) {
+    return false;
+  }
+  const codexErrorInfo = latestTurn.error.codexErrorInfo;
+  return (
+    typeof codexErrorInfo === "string" && OFFICIAL_RETRYABLE_QUOTA_ERROR_INFO.has(codexErrorInfo)
+  );
 }
 
 function officialThreadBusy(thread: Record<string, unknown> | null): boolean {
@@ -4314,7 +4336,14 @@ export class AppServerHost {
     if (officialThreadBusy(resumedThread)) {
       throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
     }
-    if (!isRecord(resumedThread.status) || resumedThread.status.type !== "idle") {
+    // Automatic delivery must stay queued: turn/start can accept before quota fails again.
+    const retryableQuotaError =
+      !input[AUTOMATIC_THREAD_DELIVERY] &&
+      isRecord(currentThread?.status) &&
+      currentThread.status.type === "systemError" &&
+      officialThreadHasRetryableQuotaError(currentThread);
+    const resumedStatus = isRecord(resumedThread.status) ? resumedThread.status.type : undefined;
+    if (resumedStatus !== "idle" && !(resumedStatus === "systemError" && retryableQuotaError)) {
       throw new DelegationControlError(
         "DELEGATION_FAILED",
         "Official Thread is not idle after resume",

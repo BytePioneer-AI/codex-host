@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { formatThreadWatchNotice } from "@codexhost/shared-contracts";
 
 import {
+  AUTOMATIC_THREAD_DELIVERY,
   DEFAULT_WATCH_TIMEOUT_MS,
   DelegationControlError,
   type DelegationControlApi,
@@ -1002,6 +1003,7 @@ export class DelegationWatchService {
     if (pending.length === 0) return;
     try {
       await this.#api.send({
+        [AUTOMATIC_THREAD_DELIVERY]: true,
         threadId: notifyThreadId,
         message: deliveryText(pending, {
           local: this.#unreadableGraceMs,

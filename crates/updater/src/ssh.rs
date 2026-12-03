@@ -19,6 +19,30 @@ struct Request {
     #[serde(default)]
     uninstall_package: bool,
 }
+
+const RESTART_ERROR_MARKER: &str = "__CODEXHOST_SSH_RESTART_ERROR__=";
+const MAX_RESTART_ERROR_CHARS: usize = 1_024;
+
+fn restart_failure_message(output: &[u8]) -> String {
+    let detail = String::from_utf8_lossy(output)
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(RESTART_ERROR_MARKER))
+        .map(|detail| {
+            detail
+                .chars()
+                .filter(|character| !character.is_control())
+                .take(MAX_RESTART_ERROR_CHARS)
+                .collect::<String>()
+        })
+        .map(|detail| detail.trim().to_owned())
+        .filter(|detail| !detail.is_empty());
+    detail.map_or_else(
+        || "Remote service restart failed; check the remote CLI and retry".to_owned(),
+        |detail| format!("Remote service restart failed: {detail}"),
+    )
+}
+
 /// Only published stable releases are installed over SSH; the value is interpolated into a script.
 fn release_version(request: &Request) -> Result<&str, Box<dyn Error>> {
     let version = request
@@ -121,6 +145,17 @@ codexhost remote start >/dev/null 2>&1 || {started} || exit 48
 printf '\n__CODEXHOST_SSH_STATE__=installed\n'"#
             ))
         }
+        "restart" => Ok(format!(
+            r#"{node}set -e; {lock}
+[ -f "$HOME/.codexhost/remote/manifest.json" ] || exit 52
+command -v codexhost >/dev/null 2>&1 || exit 58
+CH_RESTART_ERR=$(codexhost remote restart 2>&1) || {{
+  CH_RESTART_DETAIL=$(printf '%s\n' "$CH_RESTART_ERR" | tail -n 1 | tr -d '\r' | cut -c 1-1024)
+  printf '\n{RESTART_ERROR_MARKER}%s\n' "$CH_RESTART_DETAIL"
+  exit 64
+}}
+printf '\n__CODEXHOST_SSH_STATE__=installed\n'"#
+        )),
         // A damaged installation is exactly what the CLI refuses to stop, so the first stop is
         // best effort; once the installation is rewritten, the second one must succeed.
         // Missing or mismatched platform packages are detected explicitly so they do not masquerade
@@ -269,6 +304,10 @@ pub fn apply() -> Result<(), Box<dyn Error>> {
         thread::sleep(Duration::from_millis(50));
     };
     if !status.success() {
+        if request.action == "restart" && status.code() == Some(64) {
+            let output = output.join().map_err(|_| "SSH output reader failed")??;
+            return Err(restart_failure_message(&output).into());
+        }
         return Err(match status.code() {
             Some(43) => "Remote service is already installed. Connect and use its update button",
             Some(52) => "Remote service is not installed. Use Install and connect instead",

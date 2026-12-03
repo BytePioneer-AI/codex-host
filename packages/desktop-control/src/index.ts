@@ -4,6 +4,7 @@ export { createLocalPageOpener } from "./local-page-control.js";
 export {
   ensureHostService,
   isHostClientChannelOnline,
+  restartExistingHostService,
   type HostServiceLaunch,
 } from "./host-service-launch.js";
 export {

@@ -669,7 +669,7 @@ if (userArguments.length === 0) {
       "  codexhost console",
       "  codexhost update",
       "  codexhost launch [launcher options]",
-      "  codexhost remote install|start|stop|status|uninstall",
+      "  codexhost remote install|start|stop|restart|status|uninstall",
       "  codexhost broker install|status|stop|uninstall",
       "  codexhost host ensure|stop [--data directory]",
       "  codexhost host info [--refresh true|false]",
@@ -970,6 +970,7 @@ codexhost stop
 codexhost remote install
 codexhost remote start
 codexhost remote stop
+codexhost remote restart
 codexhost remote status
 codexhost remote uninstall
 codexhost broker status

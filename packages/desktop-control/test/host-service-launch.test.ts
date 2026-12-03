@@ -12,7 +12,11 @@ vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof ChildProcess>()),
   execFile: native,
 }));
-import { ensureHostService, isHostClientChannelOnline } from "../src/host-service-launch.js";
+import {
+  ensureHostService,
+  isHostClientChannelOnline,
+  restartExistingHostService,
+} from "../src/host-service-launch.js";
 import { HostClientChannel } from "../src/host-client-channel.js";
 
 const cleanup: Array<() => unknown> = [];
@@ -92,6 +96,21 @@ it("joins a healthy authenticated service without spawning another owner", async
   expect(await isHostClientChannelOnline(f.descriptor)).toBe(true);
   await ensureHostService(f.launch);
   expect(native).not.toHaveBeenCalled();
+});
+
+it("requires a new authenticated Shared Host generation after an explicit restart", async () => {
+  const f = await fixture();
+  await f.save({ ...f.descriptor, epoch: randomUUID() });
+  native.mockImplementationOnce((_file, _args, _options, callback) => callback(null, "", ""));
+  await expect(restartExistingHostService(f.launch)).rejects.toThrow(
+    "fresh authenticated endpoint",
+  );
+
+  native.mockImplementationOnce((_file, args, _options, callback) => {
+    expect(args.slice(0, 2)).toEqual(["host", "restart-existing"]);
+    void f.save(f.descriptor).then(() => callback(null, "", ""), callback);
+  });
+  await expect(restartExistingHostService(f.launch)).resolves.toBeUndefined();
 });
 
 it("ends a pending RPC when the event connection drops and does not replay it on reconnect", async () => {

@@ -276,3 +276,36 @@ export function openRemoteServiceUninstall(
   });
   dialog.show(t("卸载", "Uninstall"), t("卸载中…", "Uninstalling…"), true);
 }
+
+export function openRemoteServiceRestart(
+  options: RemoteDialogOptions & {
+    connection: CodexSshConnection;
+    restart(): Promise<void>;
+  },
+): void {
+  const { t, connection } = options;
+  const dialog = createRemoteDialog(
+    options,
+    t(
+      `重启“${connection.displayName}”的远程服务？`,
+      `Restart the remote service on "${connection.displayName}"?`,
+    ),
+  );
+  if (!dialog) return;
+  dialog.body.append(
+    remoteElement(
+      options.container.ownerDocument,
+      "p",
+      "",
+      t(
+        "重启可能中断这台电脑上通过 Desktop、Web 或 SSH 运行的 CodexHost 任务。",
+        "Restarting may interrupt CodexHost tasks running on this computer through Desktop, Web, or SSH.",
+      ),
+    ),
+  );
+  dialog.form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    dialog.submit(options.restart);
+  });
+  dialog.show(t("重启服务", "Restart service"), t("正在重启…", "Restarting…"), true);
+}

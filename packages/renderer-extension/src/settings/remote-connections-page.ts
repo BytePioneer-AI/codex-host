@@ -19,6 +19,7 @@ import { localizeRemoteFailure } from "./remote-failure-messages.js";
 import {
   openRemoteConnectionEditor,
   openRemoteConnectionRemoval,
+  openRemoteServiceRestart,
   openRemoteServiceUninstall,
 } from "./remote-connections-dialogs.js";
 
@@ -597,6 +598,54 @@ export function createRemoteConnectionsPage(
             );
             break;
           }
+          case "restart":
+            if (row.installation !== "installed" || remoteBusy(row.remote)) break;
+            openRemoteServiceRestart({
+              container: root,
+              signal,
+              t,
+              connection,
+              async restart() {
+                if (row.pending || row.installation !== "installed" || remoteBusy(row.remote))
+                  throw new Error(
+                    t(
+                      "远程服务正在执行其他操作，请刷新后重试。",
+                      "Another remote operation is active; refresh and retry.",
+                    ),
+                  );
+                await act(
+                  row,
+                  action,
+                  t("正在重启远程服务…", "Restarting remote service…"),
+                  async () => {
+                    let restartError: unknown;
+                    try {
+                      await setConnected(false);
+                      restarting.set(hostId, Date.now() + RESTART_GRACE_MS);
+                      await control.setup(connection, "restart");
+                    } catch (error) {
+                      restartError = error;
+                    }
+                    try {
+                      await setConnected(connection.autoConnect);
+                    } catch (restoreError) {
+                      if (restartError)
+                        throw new Error(
+                          t(
+                            `重启失败：${remoteErrorMessage(restartError)}；恢复连接状态也失败：${remoteErrorMessage(restoreError)}`,
+                            `Restart failed: ${remoteErrorMessage(restartError)}; restoring the connection state also failed: ${remoteErrorMessage(restoreError)}`,
+                          ),
+                        );
+                      throw restoreError;
+                    }
+                    if (restartError) throw restartError;
+                    return t("远程服务已重启", "Remote service restarted");
+                  },
+                  true,
+                );
+              },
+            });
+            break;
         }
       }
 

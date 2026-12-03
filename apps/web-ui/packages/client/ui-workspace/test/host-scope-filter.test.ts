@@ -1073,4 +1073,68 @@ describe("filterThreadSectionsByHostScope", () => {
       ["sec-local-2"],
     );
   });
+
+  it("keeps sections that contain a workspace visible under the narrowed scope", () => {
+    const localWorkspaces = [makeWorkspace({ id: "ws-l1" })];
+    const withWorkspaces = [
+      { id: "sec-ws", threadIds: [] as SessionId[], workspaceIds: ["ws-l1"] },
+      { id: "sec-empty", threadIds: [] as SessionId[], workspaceIds: [] },
+    ];
+    const localSelected: HostScopeFilterState = {
+      selectedHost: "local",
+      perHost: { local: { mode: "selected", workspaceIds: ["ws-l1"] } },
+    };
+    const result = filterThreadSectionsByHostScope(
+      withWorkspaces,
+      localSelected,
+      localWorkspaces,
+      new Set<SessionId>([]),
+      { visibleWorkspaceIds: new Set(["ws-l1"]) },
+    );
+    assert.deepEqual(result.map((s) => s.id), ["sec-ws"]);
+  });
+
+  it("keeps empty sections under an un-narrowed local scope but hides them under a subset", () => {
+    const localWorkspaces = [makeWorkspace({ id: "ws-l1" })];
+    const result = filterThreadSectionsByHostScope(
+      sections,
+      { selectedHost: "local", perHost: {} },
+      localWorkspaces,
+      new Set<SessionId>([]),
+    );
+    assert.deepEqual(result.map((s) => s.id), ["sec-local-1", "sec-local-2"]);
+    const narrowed = filterThreadSectionsByHostScope(
+      sections,
+      { selectedHost: "local", perHost: { local: { mode: "selected", workspaceIds: ["ws-l1"] } } },
+      localWorkspaces,
+      new Set<SessionId>([]),
+    );
+    assert.deepEqual(narrowed.map((s) => s.id), []);
+  });
+
+  it("hides empty sections under all + a local workspace subset", () => {
+    const localWorkspaces = [makeWorkspace({ id: "ws-l1" })];
+    const result = filterThreadSectionsByHostScope(
+      sections,
+      { selectedHost: "all", perHost: { local: { mode: "selected", workspaceIds: ["ws-l1"] } } },
+      localWorkspaces,
+      new Set<SessionId>([]),
+    );
+    assert.deepEqual(result.map((s) => s.id), []);
+  });
+
+  it("keeps pinned-and-archived sections visible when the archive filter shows them", () => {
+    const result = filterThreadSectionsByHostScope(
+      sections,
+      remoteScope,
+      remoteWorkspaces,
+      new Set<SessionId>(["t3" as SessionId]),
+      {
+        pinnedSessionIds: new Set<SessionId>(["t3" as SessionId]),
+        archivedSessionIds: new Set<SessionId>(["t3" as SessionId]),
+        archivedFilter: "show",
+      },
+    );
+    assert.deepEqual(result.map((s) => s.id), ["sec-local-2"]);
+  });
 });

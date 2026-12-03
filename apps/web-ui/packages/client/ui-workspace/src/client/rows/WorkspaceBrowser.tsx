@@ -2753,7 +2753,14 @@ function WorkspaceBrowserContent({
         orderedWorkspaces,
         effectiveHostScopeFilter,
         threadOrder.rootOf,
-      ).map((entry) => entry.id),
+      )
+        // Blank drafts and subagent children never render as sidebar rows
+        // (`tree.ts` `sessionVisible`), so they cannot keep a section visible.
+        .filter((entry) => {
+          const summary = list.byId[entry.id];
+          return summary === undefined || (summary.blank !== true && summary.origin !== "subagent");
+        })
+        .map((entry) => entry.id),
     );
   }, [
     hostScopeFiltered,
@@ -2775,6 +2782,7 @@ function WorkspaceBrowserContent({
           pinnedSessionIds: new Set(pinnedSessionIds),
           archivedSessionIds: new Set(archivedSessionIds),
           archivedFilter,
+          visibleWorkspaceIds: visibleWorkspaceIdSet,
         },
       ),
     [
@@ -2785,6 +2793,7 @@ function WorkspaceBrowserContent({
       pinnedSessionIds,
       archivedSessionIds,
       archivedFilter,
+      visibleWorkspaceIdSet,
     ],
   );
   const scopedList = useMemo(

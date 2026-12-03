@@ -867,6 +867,29 @@ pub fn launch_desktop_session(
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+fn wait_for_desktop_prelaunch_exit(
+    installation: &DesktopInstallation,
+    grace: Duration,
+) -> Result<(), PlatformError> {
+    // A Desktop that is finishing an external shutdown (e.g. the user just
+    // quit it) can still look alive for a moment. Wait a short grace window
+    // for it to exit on its own before refusing, so a legitimate restart is
+    // not blocked by a stale, terminating process (issue #1576).
+    let precheck_started = Instant::now();
+    loop {
+        if desktop_process_tree(installation)?.is_empty() {
+            return Ok(());
+        }
+        if precheck_started.elapsed() >= grace {
+            return Err(PlatformError::Invalid(
+                "Codex Desktop is already running; refusing to reuse or terminate it".into(),
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn launch_desktop_session_with_removed_environment(
     installation: &DesktopInstallation,
     shim_path: &Path,
@@ -876,22 +899,11 @@ pub fn launch_desktop_session_with_removed_environment(
     start_timeout: Duration,
     removed_environment: &[&str],
 ) -> Result<DesktopSession, PlatformError> {
-    // A Desktop that is finishing an external shutdown (e.g. the user just
-    // quit it) can still look alive for a moment. Wait a short grace window
-    // for it to exit on its own before refusing, so a legitimate restart is
-    // not blocked by a stale, terminating process (issue #1576).
-    let precheck_started = Instant::now();
-    loop {
-        if desktop_process_tree(installation)?.is_empty() {
-            break;
-        }
-        if precheck_started.elapsed() >= DESKTOP_PRELAUNCH_EXIT_GRACE {
-            return Err(PlatformError::Invalid(
-                "Codex Desktop is already running; refusing to reuse or terminate it".into(),
-            ));
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
+    // The grace window never outlives the launch budget: if the start timeout
+    // is shorter than the prelaunch grace, waiting that long would just
+    // convert a "refuse" into a guaranteed timeout later.
+    let grace = DESKTOP_PRELAUNCH_EXIT_GRACE.min(start_timeout);
+    wait_for_desktop_prelaunch_exit(installation, grace)?;
     #[cfg(target_os = "linux")]
     {
         let mut launch_process = desktop_launch_command_with_removed_environment(
@@ -1117,6 +1129,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     use std::path::Path;
     use std::process::{Command, Stdio};
+    use std::thread;
     use std::time::{Duration, Instant};
 
     #[cfg(target_os = "macos")]
@@ -1130,6 +1143,10 @@ mod tests {
         desktop_launch_command, is_managed_desktop_root, launch_desktop_session,
         select_managed_desktop_root, stock_desktop_command,
     };
+    #[cfg(target_os = "linux")]
+    use super::desktop_process_tree;
+    #[cfg(target_os = "linux")]
+    use super::wait_for_desktop_prelaunch_exit;
     use crate::process::{
         ObservedProcessTree, ProcessSnapshot, process_snapshot, same_process_instance,
         unix_process_snapshot,
@@ -1240,7 +1257,20 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn terminating fake Desktop");
-        let _ = exiting.wait();
+
+        // The fake process must actually be observed alive before the launch
+        // precheck runs; otherwise this test proves nothing about the grace
+        // wait (a process that already exited passes trivially).
+        let observed = desktop_process_tree(&installation).expect("scan fake Desktop");
+        assert!(
+            !observed.is_empty(),
+            "terminating fake Desktop must be visible to the precheck scan"
+        );
+
+        // Reap the fake Desktop from a background thread while the main
+        // thread enters the launch path concurrently, so the precheck genuinely
+        // observes a live process that exits inside the grace window.
+        let reaper = thread::spawn(move || exiting.wait().expect("reap fake Desktop"));
 
         let mut session = launch_desktop_session(
             &installation,
@@ -1251,9 +1281,48 @@ mod tests {
             Duration::from_secs(2),
         )
         .expect("launch proceeds once the terminating Desktop exits");
+        reaper.join().expect("reaper thread");
         session
             .shutdown(Duration::from_secs(2))
             .expect("stop fake Desktop");
+        fs::remove_dir_all(directory).expect("remove precheck fixture");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prelaunch_precheck_refuses_a_desktop_alive_past_the_grace_window() {
+        let directory = temporary_directory("codexhost-precheck-refuse");
+        let desktop = directory.join("ChatGPT");
+        fs::copy("/bin/sleep", &desktop).expect("copy fake Desktop");
+        fs::set_permissions(&desktop, fs::Permissions::from_mode(0o755))
+            .expect("make fake Desktop executable");
+        let desktop = desktop.canonicalize().expect("canonical fake Desktop");
+        let mut installation = linux_installation();
+        installation.install_root = directory.clone();
+        installation.desktop_launcher = desktop.clone();
+        installation.desktop_executable = desktop.clone();
+        installation.packaged_codex_cli = "/bin/true".into();
+        installation.executable_codex_cli = "/bin/true".into();
+
+        let mut alive = Command::new(&desktop)
+            .arg("10")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn surviving fake Desktop");
+        assert!(
+            !desktop_process_tree(&installation)
+                .expect("scan fake Desktop")
+                .is_empty(),
+            "surviving fake Desktop must be visible to the precheck scan"
+        );
+
+        let result = wait_for_desktop_prelaunch_exit(&installation, Duration::from_millis(200));
+        assert!(result.is_err(), "a Desktop alive past the grace is refused");
+        let _ = alive.kill();
+        let _ = alive.wait();
         fs::remove_dir_all(directory).expect("remove precheck fixture");
     }
 

@@ -148,7 +148,7 @@ fn console_url(command: &ConsoleCommand) -> Result<String, Box<dyn Error>> {
     parse_console_url(&output.stdout).ok_or_else(|| "codexhost console returned no address".into())
 }
 
-/// Presents terminal addresses or opens the overview for graphical launch failures.
+/// Presents the console address or browser overview only for launch failures.
 pub fn show_for_launch(reason: Option<&str>) -> bool {
     let shown = show(reason);
     crate::services::finish_launch(presentation() == Some(Presentation::Print));
@@ -268,7 +268,7 @@ fn show_with(reason: Option<&str>, open: impl FnOnce(&str) -> bool) -> bool {
         let Some(console) = slot.as_mut() else {
             return false;
         };
-        if console.presentation == Presentation::Browser && reason.is_none() {
+        if reason.is_none() {
             return false;
         }
         if console.shown && console.presentation == Presentation::Print {
@@ -510,7 +510,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn launch_prints_once_in_terminal_and_only_opens_the_browser_for_failures() {
+    fn launch_only_presents_console_for_failures_in_terminal_and_browser() {
         use std::os::unix::fs::PermissionsExt;
 
         let _gate = LAUNCH_TEST_GATE.lock().expect("launch test gate");
@@ -547,10 +547,10 @@ mod tests {
             .and_then(|console| console.ensure.take())
             .expect("ensure started");
         ensure.join().expect("ensure finished");
-        let shown_at_ready = show(None);
-        assert!(show(None));
+        assert!(!show(None));
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), "ensure\n");
         assert!(show(Some("startup-failure")));
-        assert!(shown_at_ready);
+        assert!(show(Some("startup-failure")));
         assert_eq!(std::fs::read_to_string(&calls).unwrap(), "ensure\nopen\n");
 
         std::fs::remove_file(&calls).unwrap();

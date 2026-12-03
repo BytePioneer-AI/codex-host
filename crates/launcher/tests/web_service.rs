@@ -854,7 +854,7 @@ fn missing_host_entry_reports_failure_but_still_stops_web_and_console() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn terminal_launch_prints_both_addresses_when_desktop_is_missing() {
+fn terminal_launch_prints_only_web_address_when_desktop_is_missing() {
     let fixture = Fixture::new();
     let launched = fixture
         .public_command("launch")
@@ -869,7 +869,7 @@ fn terminal_launch_prints_both_addresses_when_desktop_is_missing() {
     );
     assert!(String::from_utf8_lossy(&launched.stdout).contains("Codex Desktop is not installed"));
     let text = String::from_utf8_lossy(&launched.stderr);
-    assert_eq!(text.matches("codexhost console: ").count(), 1);
+    assert_eq!(text.matches("codexhost console: ").count(), 0);
     assert_eq!(text.matches("codexhost web: ").count(), 1);
     assert!(text.contains("codexhost web: http://127.0.0.1:4501/?token=fixture-secret"));
     assert!(fixture.root.join("console-calls").exists());

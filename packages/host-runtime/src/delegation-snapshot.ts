@@ -56,30 +56,91 @@ function agentItems(turn: JsonObject): JsonObject[] {
     : [];
 }
 
+function isFinalPhase(value: unknown): boolean {
+  return value === "final" || value === "final_answer";
+}
+
+function isUnmarkedPhase(value: unknown): boolean {
+  return value === undefined || value === null;
+}
+
+function agentText(item: JsonObject): string | null {
+  return typeof item.text === "string" && item.text.trim() ? item.text : null;
+}
+
+function isSynchronousTool(item: JsonObject): boolean {
+  return item.type !== "agentMessage" && item.type !== "userMessage" && item.type !== "reasoning";
+}
+
 function messageTurn(
   turn: JsonObject,
   turnNumber: number,
   running: boolean,
 ): DelegationMessageTurn {
   const status = running ? "running" : turnStatus(turn.status);
+  const items = Array.isArray(turn.items) ? turn.items : [];
+  const selectedReplies = new Set<number>();
+  let hasExplicitFinal = false;
+  let candidate: number | null = null;
+  let candidateBlocked = false;
+  let segmentHasFinal = false;
+  let lastReply: { index: number; item: JsonObject } | null = null;
+  let lastReplyBlocked = false;
+  if (status !== "running") {
+    for (const [index, item] of items.entries()) {
+      if (!isRecord(item)) {
+        if (candidate !== null) candidateBlocked = true;
+        if (lastReply) lastReplyBlocked = true;
+        continue;
+      }
+      if (item.type === "userMessage") {
+        if (!segmentHasFinal && candidate !== null && !candidateBlocked) {
+          selectedReplies.add(candidate);
+        }
+        candidate = null;
+        candidateBlocked = false;
+        segmentHasFinal = false;
+        continue;
+      }
+      if (item.type === "agentMessage") {
+        const text = agentText(item);
+        if (isFinalPhase(item.phase)) {
+          hasExplicitFinal = true;
+          segmentHasFinal = true;
+          if (text !== null && stringValue(item.id)) selectedReplies.add(index);
+        } else if (isUnmarkedPhase(item.phase)) {
+          if (text !== null) {
+            candidate = index;
+            candidateBlocked = false;
+            lastReply = { index, item };
+            lastReplyBlocked = false;
+          }
+        } else {
+          if (candidate !== null) candidateBlocked = true;
+          if (lastReply) lastReplyBlocked = true;
+        }
+        continue;
+      }
+      if (isSynchronousTool(item)) {
+        if (candidate !== null) candidateBlocked = true;
+        if (lastReply) lastReplyBlocked = true;
+      }
+    }
+    if (!hasExplicitFinal && lastReply && !lastReplyBlocked) {
+      selectedReplies.add(lastReply.index);
+    }
+  }
   const messages: DelegationMessage[] = [];
-  if (Array.isArray(turn.items)) {
-    for (const item of turn.items) {
-      if (!isRecord(item) || item.type !== "userMessage") continue;
+  for (const [index, item] of items.entries()) {
+    if (!isRecord(item)) continue;
+    if (item.type === "userMessage") {
       const id = stringValue(item.id);
       const text = textFromUserItem(item);
       if (id && text.trim()) messages.push({ id, role: "user", text });
-    }
-  }
-  if (status !== "running") {
-    const agents = agentItems(turn);
-    const finals = agents.filter((item) => item.phase === "final");
-    const final = (finals.length ? finals : agents)
-      .filter((item) => typeof item.text === "string" && item.text.trim())
-      .at(-1);
-    const id = final ? stringValue(final.id) : null;
-    if (final && id && typeof final.text === "string") {
-      messages.push({ id, role: "agent", phase: "final", text: final.text });
+    } else if (item.type === "agentMessage" && selectedReplies.has(index)) {
+      const id = stringValue(item.id);
+      const text = agentText(item);
+      if (id && text !== null) messages.push({ id, role: "agent", phase: "final", text });
     }
   }
   return { turnId: stringValue(turn.id), turnNumber, status, messages };
@@ -92,12 +153,11 @@ function latestAgentMessages(turn: JsonObject | null) {
   return agents.flatMap((item, index) => {
     const id = stringValue(item.id);
     if (!id || typeof item.text !== "string" || !item.text.trim()) return [];
-    const phase =
-      item.phase === "commentary" || item.phase === "final"
-        ? item.phase
-        : turn.status === "inProgress" || index < agents.length - 1
-          ? "commentary"
-          : "final";
+    const phase = isFinalPhase(item.phase)
+      ? "final"
+      : item.phase === "commentary" || turn.status === "inProgress" || index < agents.length - 1
+        ? "commentary"
+        : "final";
     return [{ id, turnId, phase, text: item.text }];
   });
 }

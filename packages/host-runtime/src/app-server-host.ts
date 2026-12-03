@@ -8799,12 +8799,9 @@ export class AppServerHost {
       ) {
         return {
           ...turn,
-          items: merged.map((item, index) => {
-            if (index === merged.length - 1) return { ...item, phase: "final_answer" };
-            return item.type === "agentMessage" && item.phase === "final_answer"
-              ? { ...item, phase: null }
-              : item;
-          }),
+          items: merged.map((item, index) =>
+            index === merged.length - 1 ? { ...item, phase: "final_answer" } : item,
+          ),
         };
       }
     }

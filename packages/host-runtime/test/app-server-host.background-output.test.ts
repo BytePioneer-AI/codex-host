@@ -1594,7 +1594,7 @@ describe("Host runtime idle background output on a completed Turn", () => {
     }
   });
 
-  it("promotes a trailing idle background agentMessage to final_answer and demotes the earlier answer", async () => {
+  it("promotes a trailing idle background agentMessage to final_answer and preserves the earlier answer", async () => {
     const fixture = createFixture();
     try {
       const threadId = await startPiThread(fixture);
@@ -1631,7 +1631,7 @@ describe("Host runtime idle background output on a completed Turn", () => {
       const afterItems = await readHistoryItems(fixture, threadId, 4);
       const agentMessages = afterItems.filter((item) => item.type === "agentMessage");
       expect(agentMessages).toHaveLength(2);
-      expect(agentMessages[0]).toMatchObject({ id: initialAnswer?.id, phase: null });
+      expect(agentMessages[0]).toMatchObject({ id: initialAnswer?.id, phase: "final_answer" });
       expect(agentMessages[1]).toMatchObject({
         id: bgId,
         text: "background task finished",

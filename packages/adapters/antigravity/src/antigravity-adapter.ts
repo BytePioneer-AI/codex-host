@@ -25,6 +25,7 @@ import {
   type HarnessSessionState,
   type HostCommand,
   type HostEvent,
+  type HostAgentMessageItem,
   type HostInteraction,
   type HostItemOutcome,
   type HostThreadSnapshot,
@@ -101,6 +102,7 @@ import {
   splitAntigravityModelAndEffort,
 } from "./model-catalog.js";
 import { AntigravityWakeObserver } from "./wake-observer.js";
+import { AntigravityReplyBoundaries } from "./reply-boundaries.js";
 import {
   readNativeHistory,
   readNativeStepWatermark,
@@ -350,9 +352,16 @@ interface ActiveTurn {
   readonly emittedCompactions: Set<number>;
   tracker?: AntigravityToolTracker;
   detachedToolCallIds: Map<string, DetachedToolCallActivity>;
+  replyBoundaries?: AntigravityReplyBoundaries;
+  readonly replyItems: HostAgentMessageItem[];
+  readonly openReplies: Set<HostAgentMessageItem>;
+  replyCursor: number;
+  nativeReplyCursor: number;
+  latestReply?: HostAgentMessageItem | undefined;
   textItem?:
+    | HostAgentMessageItem
     | {
-        type: "agentMessage" | "reasoning";
+        type: "reasoning";
         itemId: ReturnType<typeof hostItemIdSchema.parse>;
         text: string;
       }
@@ -1325,6 +1334,10 @@ export class AntigravitySession implements HarnessSession {
         accounting: new AbortController(),
         detachedToolCallIds: new Map(),
         emittedCompactions: new Set(),
+        replyItems: [],
+        openReplies: new Set(),
+        replyCursor: 0,
+        nativeReplyCursor: 0,
       };
       this.#active = turn;
       this.#emit({ type: "turn.started", turnId: turn.turnId });
@@ -1373,6 +1386,8 @@ export class AntigravitySession implements HarnessSession {
       // Absorb eager rejections until #runTurn drains the chain in order.
       void steered.catch(() => undefined);
       this.#closeInteractions("cancelled", turn);
+      this.#syncReplyBoundaries(turn);
+      if (turn.latestReply) this.#promoteReply(turn, turn.latestReply);
       this.#completeText(turn, { status: "succeeded" });
       turn.steered = true;
       turn.lastSubmittedAtMs = steerSubmittedAtMs;
@@ -1570,6 +1585,7 @@ export class AntigravitySession implements HarnessSession {
         emit: (event) => {
           if (this.#isCurrent(turn) || turn.detachedToolCallIds.size > 0) {
             if (event.type === "item.started" && this.#isCurrent(turn)) {
+              this.#syncReplyBoundaries(turn);
               this.#completeText(turn, { status: "succeeded" });
             }
             this.#emit(event);
@@ -1581,6 +1597,11 @@ export class AntigravitySession implements HarnessSession {
       turn.dbPath = file;
       turn.compactionAfterStep = await readNativeStepWatermark(file);
       if (!this.#isCurrent(turn)) return;
+      turn.replyBoundaries = new AntigravityReplyBoundaries(
+        file,
+        turn.compactionAfterStep,
+        this.#options.cwd,
+      );
       turn.submittedAtMs = Date.now();
       turn.lastSubmittedAtMs = turn.submittedAtMs;
       turn.expectedInputs = mayWriteInput ? 1 : 0;
@@ -1787,27 +1808,84 @@ export class AntigravitySession implements HarnessSession {
   }
   #appendText(turn: ActiveTurn, type: "agentMessage" | "reasoning", text: string): void {
     if (!text) return;
-    if (turn.textItem?.type !== type) this.#completeText(turn, { status: "succeeded" });
-    if (!turn.textItem) {
-      turn.textItem = { type, itemId: hostItemIdSchema.parse(randomUUID()), text: "" };
-      this.#emit({ type: "item.started", turnId: turn.turnId, item: { ...turn.textItem } });
+    this.#syncReplyBoundaries(turn);
+    let item = turn.textItem;
+    if (item?.type !== type) {
+      this.#completeText(turn, { status: "succeeded" }, true);
+      item = undefined;
     }
-    turn.textItem.text += text;
+    if (!item) {
+      const itemId = hostItemIdSchema.parse(randomUUID());
+      item =
+        type === "agentMessage"
+          ? { type: "agentMessage", itemId, text: "" }
+          : { type: "reasoning", itemId, text: "" };
+      turn.textItem = item;
+      if (item.type === "agentMessage") {
+        turn.replyItems.push(item);
+        turn.openReplies.add(item);
+        turn.latestReply = item;
+      }
+      this.#emit({ type: "item.started", turnId: turn.turnId, item: { ...item } });
+    }
+    item.text += text;
     this.#emit({
       type: "item.updated",
       turnId: turn.turnId,
-      itemId: turn.textItem.itemId,
+      itemId: item.itemId,
       update: { type: "text.append", text },
     });
   }
-  #completeText(turn: ActiveTurn, outcome: HostItemOutcome): void {
-    if (!turn.textItem) return;
+  #completeText(turn: ActiveTurn, outcome: HostItemOutcome, deferReplies = false): void {
+    // Reasoning may start before native evidence confirms the preceding reply's phase.
+    // Keep that reply open rather than sending a second terminal event later.
+    if (!deferReplies) {
+      for (const item of turn.openReplies) {
+        this.#emit({
+          type: "item.completed",
+          turnId: turn.turnId,
+          snapshot: { item: { ...item }, outcome },
+        });
+      }
+      turn.openReplies.clear();
+    }
+    if (turn.textItem?.type === "reasoning") {
+      this.#emit({
+        type: "item.completed",
+        turnId: turn.turnId,
+        snapshot: { item: { ...turn.textItem }, outcome },
+      });
+    }
+    turn.textItem = undefined;
+  }
+  #promoteReply(turn: ActiveTurn, item: HostAgentMessageItem): void {
+    if (!turn.openReplies.has(item) || item.phase !== undefined || !item.text.trim()) return;
+    item.phase = "final_answer";
+    turn.openReplies.delete(item);
     this.#emit({
       type: "item.completed",
       turnId: turn.turnId,
-      snapshot: { item: { ...turn.textItem }, outcome },
+      snapshot: { item: { ...item }, outcome: { status: "succeeded" } },
     });
-    turn.textItem = undefined;
+    if (turn.textItem === item) turn.textItem = undefined;
+  }
+  #syncReplyBoundaries(turn: ActiveTurn): void {
+    if (turn.cancelled || !turn.replyBoundaries) return;
+    const messages = turn.replyBoundaries.read(this.currentPromptWindows());
+    while (turn.nativeReplyCursor < messages.length) {
+      const native = messages[turn.nativeReplyCursor];
+      const live = turn.replyItems[turn.replyCursor];
+      if (!native || !live || !native.text.trim()) return;
+      if (live.text !== native.text && live.text.trim() !== native.text.trim()) {
+        // Already appended text cannot be shortened by item.completed. Preserve it until
+        // the native boundary matches; late-commit correction needs an explicit protocol operation.
+        return;
+      } else if (native.final) {
+        this.#promoteReply(turn, live);
+      }
+      turn.replyCursor++;
+      turn.nativeReplyCursor++;
+    }
   }
   #scheduleTurnCompactionSync(turn: ActiveTurn): void {
     if (!this.#isCurrent(turn) || turn.cancelled || this.#abort.signal.aborted) return;
@@ -1899,6 +1977,13 @@ export class AntigravitySession implements HarnessSession {
       clearTimeout(turn.compactionTimer);
       turn.compactionTimer = undefined;
     }
+    if (outcome.status === "succeeded") {
+      this.#syncReplyBoundaries(turn);
+      if (turn.textItem?.type === "agentMessage" && turn.textItem.phase === undefined) {
+        turn.textItem.phase = "final_answer";
+      }
+    }
+    turn.replyBoundaries?.close();
     this.#completeText(turn, outcome);
     const pendingToolCallIds = new Set(
       [...this.#pending.values()]

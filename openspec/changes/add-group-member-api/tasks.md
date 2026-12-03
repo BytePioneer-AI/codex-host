@@ -14,5 +14,5 @@
 
 ## 4. Documentation, OpenSpec, and Tests
 - [x] Update `docs/architecture/multi-harness-group-chat.md` and author OpenSpec change `add-group-member-api`.
-- [ ] Add focused unit and integration tests for shared-contracts, `GroupRoomHost`, `group-cli`, and launcher forwarding, then run build, lint, formatting, boundary checks, and mutation checks.
+- [x] Add focused unit and integration tests for shared-contracts, `GroupRoomHost`, `group-cli`, and launcher forwarding, then run build, lint, formatting, boundary checks, and mutation checks.
   - Verify: `npm run build:typescript && npx vitest run -c tests/vitest.config.js packages/shared-contracts/test/group-chat.test.ts packages/host-runtime/test/group-room-host.test.ts packages/host-runtime/test/group-cli.test.ts && node tools/check-boundaries.mjs`

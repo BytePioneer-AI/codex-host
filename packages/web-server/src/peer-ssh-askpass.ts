@@ -85,7 +85,7 @@ export interface SshAskpassSession {
 
 interface PendingPrompt {
   readonly sessionToken: string;
-  readonly sessionId: string | undefined;
+  readonly sessionId: string;
   readonly resolve: (outcome: { canceled: true } | { canceled: false; response: string }) => void;
   readonly timer: NodeJS.Timeout;
 }
@@ -94,7 +94,7 @@ interface ActiveSession {
   readonly token: string;
   readonly tokenBuffer: Buffer;
   readonly host: string;
-  readonly sessionId?: string | undefined;
+  readonly sessionId: string;
   readonly peerId?: string | undefined;
   initialPasswordBuffer: Buffer | undefined;
   initialPasswordConsumed: boolean;
@@ -446,7 +446,7 @@ export class SshAskpassBroker {
 
         const eventPayload: c.RemotePeerSshAuthPrompt = {
           promptId,
-          ...(session.sessionId !== undefined ? { sessionId: session.sessionId } : {}),
+          sessionId: session.sessionId,
           ...(session.peerId !== undefined ? { peerId: session.peerId } : {}),
           host: session.host,
           kind: classified.kind,
@@ -490,11 +490,12 @@ export class SshAskpassBroker {
     }
     const executablePath = this.ensureHelperExecutable();
     const token = randomBytes(32).toString("hex");
+    const sessionId = options.sessionId?.trim() || randomUUID();
     const session: ActiveSession = {
       token,
       tokenBuffer: Buffer.from(token, "utf8"),
       host: options.host,
-      sessionId: options.sessionId,
+      sessionId,
       peerId: options.peerId,
       initialPasswordBuffer:
         options.initialPassword !== undefined && options.initialPassword.length > 0
@@ -569,7 +570,8 @@ export class SshAskpassBroker {
         "SSH authentication prompt has expired or does not exist",
       );
     }
-    if (pending.sessionId !== undefined && params.sessionId !== pending.sessionId) {
+    const providedSessionId = params.sessionId?.trim();
+    if (!providedSessionId || providedSessionId !== pending.sessionId) {
       throw new RpcError(
         "remote/ssh-prompt-session-mismatch",
         "SSH authentication prompt belongs to a different session",

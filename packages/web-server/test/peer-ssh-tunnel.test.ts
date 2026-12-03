@@ -819,3 +819,100 @@ it("aborts in-flight SSH reconnect on remove and never writes the deleted peer b
   const rawAfter = readFileSync(data.path("remote-peers-v1.json"), "utf8");
   assert.equal(rawAfter.includes("ssh-tok-rotated-after-remove"), false);
 });
+
+it("keeps active SSH peer credentials untouched when candidate reconnect fails probe after handshake", async (t) => {
+  const remotePeer = await startFakePeerHttpServer(t, {
+    token: "ssh-tok-original",
+    nodeId: "node-ssh-original",
+    hostname: "gpu-stable",
+  });
+
+  const root = mkdtempSync(join(tmpdir(), "codexhost-ssh-reconnect-stage-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const data = new DataDir(root);
+  const store = new PeerHostStore(data);
+  const events = new EventHub(root);
+  const rpc = new RpcRegistry();
+
+  const now = new Date().toISOString();
+  store.save([
+    {
+      peerId: "peer-stage-only",
+      nodeId: "node-ssh-original",
+      name: "gpu-stable",
+      origin: "ssh://alice@gpu-stable.internal:22",
+      token: "ssh-tok-original",
+      enabled: true,
+      transportKind: "ssh",
+      ssh: { host: "gpu-stable.internal", user: "alice", port: 22, authMode: "password" },
+      createdAt: now,
+      updatedAt: now,
+    },
+  ]);
+
+  const manager = new PeerHostManager(store, async () => [], events, {
+    allowLoopback: false,
+    localNodeId: "local-hub-stage",
+    sshRuntime: {
+      spawnImpl: () => createFakeChild(() => {}),
+      allocatePortImpl: async () => remotePeer.port,
+      waitForReadyImpl: async () => true,
+      handshakeImpl: async (_cfg, opts) => {
+        if (!opts?.interactive) {
+          return {
+            ok: false,
+            codexhostInstalled: false,
+            errorCode: "remote/auth-error",
+            error: "Manual reconnect required",
+            latencyMs: 5,
+          };
+        }
+        // Return a candidate token/nodeId that the remote manifest endpoint rejects with 401.
+        return {
+          ok: true,
+          latencyMs: 12,
+          handshake: {
+            port: remotePeer.port,
+            token: "ssh-tok-unverified-candidate",
+            nodeId: "node-ssh-candidate",
+            version: "0.33.0",
+            platform: "linux",
+            hostname: "gpu-stable",
+          },
+        };
+      },
+    },
+  });
+  t.after(() => manager.close());
+  manager.register(rpc);
+
+  await manager.waitForInitialConnection("remote-peer:peer-stage-only");
+
+  const localAuth = { local: true, credential: "local", release() {} };
+  const reconnectResult = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.reconnect,
+    { args: { peerId: "peer-stage-only" } },
+    localAuth,
+  );
+  assert.equal(reconnectResult.ok, false);
+
+  const persisted = store.load();
+  assert.equal(persisted.length, 1);
+  assert.equal(persisted[0]?.token, "ssh-tok-original");
+  assert.equal(persisted[0]?.nodeId, "node-ssh-original");
+  assert.equal(manager.client("remote-peer:peer-stage-only")?.record.token, "ssh-tok-original");
+  assert.equal(manager.client("remote-peer:peer-stage-only")?.record.nodeId, "node-ssh-original");
+
+  const verboseFailure = classifySshExecFailure({
+    stdout: "",
+    stderr:
+      "OpenSSH_9.9p2, LibreSSL 3.3.6\ndebug1: Reading configuration data\nssh: connect to host gpu-stable.internal port 22: Connection refused\n",
+    code: 255,
+    signal: null,
+    timedOut: false,
+  });
+  assert.equal(verboseFailure.errorCode, "remote/ssh-unreachable");
+  assert.match(verboseFailure.error, /Connection refused/u);
+  assert.doesNotMatch(verboseFailure.error, /^OpenSSH_/u);
+});

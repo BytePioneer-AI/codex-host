@@ -201,8 +201,7 @@ export class PeerHostManager {
     if (!record.ssh) {
       throw new RpcError("remote/ssh-invalid-config", "SSH peer is missing SSH configuration");
     }
-    let created: SshTunnel | undefined;
-    created = new SshTunnel({
+    const created: SshTunnel = new SshTunnel({
       peerId: record.peerId,
       config: record.ssh,
       askpass: this.askpass,
@@ -1231,29 +1230,27 @@ export class PeerHostManager {
                 ? AbortSignal.any([ctx.signal, reconnectAbort.signal])
                 : reconnectAbort.signal;
               const nextRecord: PeerRecord = { ...client.record };
-              let nextTunnel: SshTunnel | undefined;
-              nextTunnel = new SshTunnel({
+              const nextTunnel: SshTunnel = new SshTunnel({
                 peerId: nextRecord.peerId,
                 config: nextRecord.ssh!,
                 askpass: this.askpass,
                 onHandshake: (handshake) => {
+                  if (this.tunnels.get(peerId) === nextTunnel) {
+                    this.applySshHandshakeToPeer(nextRecord.peerId, handshake, nextTunnel);
+                    return;
+                  }
                   const isActiveInFlight =
+                    !reconnectSignal.aborted &&
                     this.reconnectInFlight.get(peerId)?.tunnel === nextTunnel &&
                     this.peerGenerations.get(peerId) === reconnectGen &&
                     this.clients.get(peerId) === client;
-                  const isInstalledTunnel =
-                    nextTunnel !== undefined && this.tunnels.get(peerId) === nextTunnel;
-                  if (!isActiveInFlight && !isInstalledTunnel) {
+                  if (!isActiveInFlight) {
                     return;
                   }
+                  // Stage candidate credentials on nextRecord only; never mutate or persist the active peer before tunnel + probe succeed.
                   nextRecord.token = handshake.token;
                   if (handshake.nodeId !== undefined) nextRecord.nodeId = handshake.nodeId;
                   nextRecord.updatedAt = new Date().toISOString();
-                  if (isInstalledTunnel) {
-                    this.applySshHandshakeToPeer(nextRecord.peerId, handshake, nextTunnel);
-                  } else {
-                    this.applySshHandshakeToPeer(nextRecord.peerId, handshake);
-                  }
                 },
                 ...this.sshRuntime,
               });
@@ -1271,7 +1268,7 @@ export class PeerHostManager {
                   sessionId,
                 });
                 if (
-                  reconnectAbort.signal.aborted ||
+                  reconnectSignal.aborted ||
                   this.peerGenerations.get(peerId) !== reconnectGen ||
                   this.clients.get(peerId) !== client
                 ) {
@@ -1282,7 +1279,7 @@ export class PeerHostManager {
                   nextRecord.nodeId = nextClient.manifest.nodeId;
                 }
                 if (
-                  reconnectAbort.signal.aborted ||
+                  reconnectSignal.aborted ||
                   this.peerGenerations.get(peerId) !== reconnectGen ||
                   this.clients.get(peerId) !== client
                 ) {

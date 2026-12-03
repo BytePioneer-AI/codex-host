@@ -374,7 +374,7 @@ function firstSanitizedLine(text: string, fallback: string): string {
   for (const line of text.split(/\r?\n/u)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    if (/^debug[123]:/iu.test(trimmed)) continue;
+    if (/^(?:debug[123]:|OpenSSH_)/iu.test(trimmed)) continue;
     if (/password|passphrase|bearer\s+/iu.test(trimmed)) continue;
     return trimmed.slice(0, 300);
   }

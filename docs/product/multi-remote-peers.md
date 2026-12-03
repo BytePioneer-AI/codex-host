@@ -73,7 +73,7 @@
   - 默认支持 `auto` / `key`（复用 `~/.ssh/config`、`ssh-agent` 或指定私钥）与 `password`（密码登录），并统一经由本机 `SshAskpassBroker` + 原生 `codexhost internal ssh-askpass`（仅接受本机回环一次性 Token 请求）配合 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE=force` 处理交互式认证。
   - 若需要密码、私钥口令、2FA 验证码或首次连接主机指纹确认，后端经实时事件流下发 `codexhost/remote-peers/ssh/authPrompt`，前端全局浮层弹窗承接并通过 `codexhost/remote-peers/ssh/respondAuth` 一次性回传；单次连接中交互确认的新密码仅在内存中以可清零 `Buffer` 供本次握手后续步骤复用并在 `finally` 立即清零，绝不写入配置文件、命令行参数或日志。
   - 密码登录支持可选「连接成功后自动配置专用免密密钥」（`installAuthorizedKey`）：本地自动生成 `0600` 权限的专用 `ed25519` 密钥对并安全写入远端 `~/.ssh/authorized_keys`，后续重连自动切换为免密公钥模式；移除该 SSH 主机时自动停止托管隧道进程并清理其专用密钥对。
-- **权限边界**：`listConfigHosts`、`testSsh`、`addSsh` 与 `respondAuth` 均仅限本机已认证会话（`ctx.auth.local === true`）调用；`respondAuth` 同时校验 `promptId` 与 `sessionId` 归属。
+- **权限边界**：`listConfigHosts`、`testSsh`、`addSsh`、`installSsh` 与 `respondAuth` 均仅限本机已认证会话（`ctx.auth.local === true`）调用；`respondAuth` 同时校验 `promptId` 与 `sessionId` 归属。
 
 ## Web 界面入口
 

@@ -208,3 +208,54 @@ it("handles broker.close() racing with openSession() without leaking a listening
     (err: unknown) => err instanceof RpcError && err.code === "remote/offline",
   );
 });
+
+it("always assigns a non-empty sessionId and rejects respondAuth calls that omit it", async (t) => {
+  const received: Array<{ event: string; payload: unknown }> = [];
+  let wake: (() => void) | undefined;
+  const events = new EventHub("askpass-default-session");
+  events.handler(
+    {},
+    {
+      id: "local-default",
+      local: true,
+      closed: false,
+      push(value) {
+        const frame = value as { type?: string; event?: string; args?: unknown[] };
+        if (frame.type === "emit" && typeof frame.event === "string") {
+          received.push({ event: frame.event, payload: frame.args?.[0] });
+          wake?.();
+        }
+      },
+      end() {},
+      fail() {},
+      onClose() {},
+    },
+  );
+  const broker = new SshAskpassBroker(events, { promptTimeoutMs: 5_000 });
+  t.after(() => broker.close());
+
+  const session = await broker.openSession({ host: "gpu.internal" });
+  t.after(() => session.close());
+
+  const promptSeen = new Promise<void>((resolve) => {
+    wake = resolve;
+  });
+  const reqPromise = fetch(session.url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${session.token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ prompt: "Verification code:" }),
+  });
+  await promptSeen;
+  const prompt = c.remotePeerSshAuthPromptSchema.parse(received[0]?.payload);
+  assert.ok(typeof prompt.sessionId === "string" && prompt.sessionId.length > 0);
+  assert.throws(
+    () => broker.respond({ promptId: prompt.promptId, response: "123456" }),
+    (err: unknown) => err instanceof RpcError && err.code === "remote/ssh-prompt-session-mismatch",
+  );
+  broker.respond({ promptId: prompt.promptId, sessionId: prompt.sessionId, response: "123456" });
+  const res = await reqPromise;
+  assert.equal(res.status, 200);
+});

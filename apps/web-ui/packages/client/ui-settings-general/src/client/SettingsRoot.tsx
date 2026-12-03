@@ -68,7 +68,7 @@ const noopSubscribe = () => () => {};
 const getFalse = () => false;
 
 function isNavGroupKey(value: string): value is NavGroupKey {
-  return value in NAV_GROUP_LABELS;
+  return Object.hasOwn(NAV_GROUP_LABELS, value);
 }
 
 /** Resolve the section icon from slot metadata. */
@@ -100,7 +100,7 @@ function renderNavIcon(row: SettingsSectionRow) {
   }
 }
 
-function NavBadge({ badge }: { badge: SlotBadge | undefined }) {
+function NavBadge({ badge, label }: { badge: SlotBadge | undefined; label: string }) {
   const observable = typeof badge === "object" && badge !== null ? badge : undefined;
   const observed = useSyncExternalStore(
     observable ? observable.subscribe : noopSubscribe,
@@ -108,7 +108,12 @@ function NavBadge({ badge }: { badge: SlotBadge | undefined }) {
   );
   const visible = typeof badge === "boolean" ? badge : observed;
   if (!visible) return null;
-  return <span className={css.navBadge} aria-hidden="true" />;
+  return (
+    <>
+      <span className={css.navBadge} aria-hidden="true" />
+      <span className={css.hiddenLabel}>{label}</span>
+    </>
+  );
 }
 
 interface NavGroupBucket {
@@ -223,7 +228,7 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
                   >
                     {renderNavIcon(row)}
                     <span className={css.navLabel}>{row.label}</span>
-                    <NavBadge badge={row.badge} />
+                    <NavBadge badge={row.badge} label={t("nav.updateAvailable")} />
                   </button>
                 ))}
               </div>

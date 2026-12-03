@@ -537,6 +537,11 @@ function updatesPage(
         }
         checkButton.disabled = loadingState;
       };
+      const restoreMetadata = (): void => {
+        currentVersionValue.hidden = !currentVersionValue.textContent;
+        installationValue.hidden = !installationValue.textContent;
+        latestVersionValue.hidden = !latestVersionValue.textContent;
+      };
 
       const panel = document.createElement("section");
       panel.className = "settings-update-panel";
@@ -1069,29 +1074,44 @@ function updatesPage(
         }
       };
 
+      let loadToken = 0;
       const load = (): Promise<void> => {
         const client = getClient();
         if (!client) {
           renderUnavailable(messages.runtimeCapabilityNotInstalled);
           return Promise.resolve();
         }
+        statusPoll.stop();
+        const token = ++loadToken;
+        let settled = false;
         pending = true;
         setMetadataLoading(true);
         renderPendingStatus(null, messages.updateChecking);
-        return context.runLatest(
-          (signal) => runBoundedRendererUpdateRequest(() => client.checkUpdate(), signal),
-          {
-            success(result) {
-              pending = false;
-              renderCheck(result, client);
+        return context
+          .runLatest(
+            (signal) => runBoundedRendererUpdateRequest(() => client.checkUpdate(), signal),
+            {
+              success(result) {
+                settled = true;
+                pending = false;
+                renderCheck(result, client);
+              },
+              failure(error) {
+                settled = true;
+                pending = false;
+                setMetadataLoading(false);
+                restoreMetadata();
+                renderRequestFailure(error);
+              },
             },
-            failure(error) {
+          )
+          .finally(() => {
+            if (!settled && loadToken === token) {
               pending = false;
               setMetadataLoading(false);
-              renderRequestFailure(error);
-            },
-          },
-        );
+              restoreMetadata();
+            }
+          });
       };
 
       checkButton.addEventListener("click", () => {

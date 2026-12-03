@@ -17,6 +17,7 @@ import accountsCss from "./settings/accounts.css";
 import delegationCss from "./settings/delegation.css";
 import { RendererSettingsPageScope, type RendererSettingsPageDefinition } from "./settings/core.js";
 import { mountIdleReleaseControls } from "./settings/idle-release-controls.js";
+import { preferenceId } from "./settings/preference-ui.js";
 import {
   resolveRendererSettingsLocale,
   rendererSettingsMessages,
@@ -66,6 +67,7 @@ function resourcesPage(
       header.className = "settings-resources-header";
       const headerCopy = document.createElement("div");
       const heading = document.createElement("h1");
+      heading.id = preferenceId("resources-heading");
       heading.className = "settings-section-label";
       heading.textContent = messages.resourcesTitle;
       const description = document.createElement("p");
@@ -76,7 +78,9 @@ function resourcesPage(
       context.content.append(header);
 
       const idleRelease = installIdleReleasePreferenceSync(window);
-      const disposeControls = mountIdleReleaseControls(context, messages, () => client);
+      const disposeControls = mountIdleReleaseControls(context, messages, () => client, {
+        headingTarget: { header, headingId: heading.id },
+      });
       const preferences = installRendererHarnessPreferenceSync(window);
       preferences.connect("local", client);
       idleRelease.connect(client);

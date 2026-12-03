@@ -63,7 +63,9 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   font-family: inherit;
 }
 
-.settings-section-label {
+.settings-section-label,
+.settings-account-header .settings-section-label,
+.settings-delegation__head .settings-section-label {
   font-size: 20px;
   font-weight: 600;
   line-height: 28px;
@@ -71,7 +73,9 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   padding: 0;
 }
 
-.settings-page-description {
+.settings-page-description,
+.settings-account-header .settings-page-description,
+.settings-delegation__head .settings-page-description {
   margin: 4px 0 20px;
   font-size: 13px;
   line-height: 20px;
@@ -90,8 +94,13 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   margin-bottom: 20px;
 }
 
+.settings-delegation__head {
+  margin-bottom: 20px;
+}
+
 .settings-connection-page-header .settings-page-description,
 .settings-account-header .settings-page-description,
+.settings-delegation__head .settings-page-description,
 .settings-update-header .settings-page-description,
 .settings-about-header .settings-page-description,
 .settings-resources-header .settings-page-description {

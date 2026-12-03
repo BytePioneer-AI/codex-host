@@ -34,6 +34,14 @@ export interface DesktopExtensionEntry {
   error?: string;
 }
 
+export interface DesktopExtensionBuiltinEntry extends DesktopExtensionEntry {
+  readonly isEnabled?: () => boolean;
+}
+
+export interface DesktopExtensionHostOptions {
+  readonly builtins?: readonly DesktopExtensionBuiltinEntry[];
+}
+
 export interface RegisteredDesktopExtensionSettingsPage {
   readonly extensionId: string;
   readonly kind: "custom" | "schema";
@@ -47,6 +55,7 @@ interface Instance {
   hash: string;
   revision: number;
   state: DesktopExtensionStatus["state"];
+  builtin: boolean;
   error?: string;
   name?: string | { readonly en: string; readonly "zh-CN": string };
   settingsSchema?: readonly DesktopExtensionSettingField[];
@@ -61,6 +70,8 @@ export interface DesktopExtensionHost {
     entries: DesktopExtensionEntry[],
     modules?: DesktopExtensionModuleEntry[],
   ): Promise<void>;
+  setBuiltins(entries: readonly DesktopExtensionBuiltinEntry[]): Promise<void>;
+  refreshBuiltins(): Promise<void>;
   readonly modules: ReturnType<typeof createDesktopExtensionModules>;
   status(): Record<string, DesktopExtensionStatus>;
   disposeAll(): Promise<void>;
@@ -115,9 +126,13 @@ function installStyle(document: Document, css: string): () => void {
   };
 }
 
-export function createDesktopExtensionHost(document: Document): DesktopExtensionHost {
+export function createDesktopExtensionHost(
+  document: Document,
+  options: DesktopExtensionHostOptions = {},
+): DesktopExtensionHost {
   let bridge: DesktopExtensionBridge | undefined;
   let desired: DesktopExtensionEntry[] = [];
+  let builtins: DesktopExtensionBuiltinEntry[] = [...(options.builtins ?? [])];
   let queue = Promise.resolve();
   let pendingReady: ReturnType<typeof setTimeout> | undefined;
   const modules = createDesktopExtensionModules();
@@ -219,11 +234,16 @@ export function createDesktopExtensionHost(document: Document): DesktopExtension
     return error;
   }
 
-  async function start(entry: DesktopExtensionEntry, currentBridge: DesktopExtensionBridge) {
+  async function start(
+    entry: DesktopExtensionEntry,
+    currentBridge: DesktopExtensionBridge,
+    builtin: boolean,
+  ) {
     const instance: Instance = {
       hash: entry.hash,
       revision: ++settingsPageRevision,
       state: "waiting",
+      builtin,
       ...(entry.name !== undefined ? { name: entry.name } : {}),
       ...(entry.settingsSchema !== undefined ? { settingsSchema: entry.settingsSchema } : {}),
     };
@@ -295,17 +315,41 @@ export function createDesktopExtensionHost(document: Document): DesktopExtension
     settingsPageBatchDepth += 1;
     try {
       const entries = desired;
+      const builtinsSnapshot = builtins;
       const available = new Map(entries.map((entry) => [entry.id, entry]));
-      const { active, conflicts } = resolveDesktopExtensionSlots(
+      const { active: userActive, conflicts } = resolveDesktopExtensionSlots(
         entries.map((entry) => entry.id),
         entries,
       );
-      const activeIds = new Set(active);
+      const claimedSlots = new Set<DesktopExtensionSlot>();
+      for (const entry of entries) {
+        for (const slot of entry.slots) claimedSlots.add(slot);
+      }
+      const targetEntries = new Map<string, { entry: DesktopExtensionEntry; builtin: boolean }>();
+      const activeOrder: string[] = [];
+      for (const id of userActive) {
+        const entry = available.get(id);
+        if (!entry) continue;
+        targetEntries.set(id, { entry, builtin: false });
+        activeOrder.push(id);
+      }
+      for (const entry of builtinsSnapshot) {
+        if (available.has(entry.id)) continue;
+        if (entry.isEnabled && !entry.isEnabled()) continue;
+        if (entry.slots.some((slot) => claimedSlots.has(slot))) continue;
+        for (const slot of entry.slots) claimedSlots.add(slot);
+        targetEntries.set(entry.id, { entry, builtin: true });
+        activeOrder.push(entry.id);
+      }
       for (const [id, instance] of instances) {
-        if (activeIds.has(id) && available.get(id)?.hash === instance.hash) continue;
+        const target = targetEntries.get(id);
+        if (target && target.entry.hash === instance.hash && target.builtin === instance.builtin)
+          continue;
         const error = await reclaim(id, instance);
         instances.delete(id);
-        if (error) reports.set(id, { state: "disabled", hash: instance.hash, error });
+        if (error && !instance.builtin) {
+          reports.set(id, { state: "disabled", hash: instance.hash, error });
+        }
       }
       for (const [id, report] of reports) if (report.state === "conflict") reports.delete(id);
       for (const [id, owner] of conflicts) {
@@ -313,18 +357,19 @@ export function createDesktopExtensionHost(document: Document): DesktopExtension
         if (entry) reports.set(id, { state: "conflict", hash: entry.hash, conflictWith: owner });
       }
       const current = bridge;
-      for (const id of active) {
+      if (!current) return;
+      for (const id of activeOrder) {
         if (instances.has(id)) continue;
-        if (!current?.ready()) {
+        if (!current.ready()) {
           pendingReady = setTimeout(() => {
             void serialize(apply);
           }, 150);
           return;
         }
-        const entry = available.get(id);
-        if (!entry) continue;
-        await start(entry, current);
-        if (entries !== desired || bridge !== current) return;
+        const target = targetEntries.get(id);
+        if (!target) continue;
+        await start(target.entry, current, target.builtin);
+        if (entries !== desired || builtinsSnapshot !== builtins || bridge !== current) return;
       }
     } finally {
       settingsPageBatchDepth -= 1;
@@ -351,7 +396,7 @@ export function createDesktopExtensionHost(document: Document): DesktopExtension
       seen.add(extensionId);
     }
     for (const [extensionId, instance] of instances) {
-      if (seen.has(extensionId)) continue;
+      if (seen.has(extensionId) || instance.builtin) continue;
       if (instance.state !== "running") continue;
       if (!instance.settingsSchema || instance.settingsSchema.length === 0) continue;
       pages.push({
@@ -416,11 +461,19 @@ export function createDesktopExtensionHost(document: Document): DesktopExtension
       });
       return serialize(apply);
     },
+    setBuiltins(entries) {
+      builtins = [...entries];
+      return serialize(apply);
+    },
+    refreshBuiltins() {
+      return serialize(apply);
+    },
     status() {
       const status = new Map(reports);
       for (const { id, hash } of desired)
         if (!status.has(id)) status.set(id, { state: "waiting", hash });
-      for (const [id, { state, hash, error }] of instances) {
+      for (const [id, { state, hash, error, builtin }] of instances) {
+        if (builtin) continue;
         const cleanup = reports.get(id)?.state === "disabled" ? reports.get(id)?.error : undefined;
         status.set(id, { state, hash, ...(error || cleanup ? { error: error ?? cleanup } : {}) });
       }
@@ -430,10 +483,30 @@ export function createDesktopExtensionHost(document: Document): DesktopExtension
       modules.replace([]);
       desired = [];
       for (const instance of instances.values()) instance.resources?.stopDeliveries();
-      return serialize(apply);
+      return serialize(async () => {
+        clearTimeout(pendingReady);
+        settingsPageBatchDepth += 1;
+        try {
+          for (const [id, instance] of instances) {
+            const error = await reclaim(id, instance);
+            instances.delete(id);
+            if (error && !instance.builtin) {
+              reports.set(id, { state: "disabled", hash: instance.hash, error });
+            }
+          }
+          for (const [id, report] of reports) if (report.state === "conflict") reports.delete(id);
+        } finally {
+          settingsPageBatchDepth -= 1;
+          if (settingsPageBatchDepth === 0 && settingsPagesDirty) {
+            settingsPagesDirty = false;
+            notifySettingsPages();
+          }
+        }
+      });
     },
     bind(next) {
       bridge = next;
+      void serialize(apply);
       return () => {
         if (bridge !== next) return;
         bridge = undefined;

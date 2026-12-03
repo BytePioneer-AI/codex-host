@@ -46,17 +46,13 @@ export interface DefaultDesktopCatalogExtension {
   readonly downloadUrl: string;
 }
 
-/** Audited, pinned default Desktop extension seeds so unreviewed upstream releases are never auto-installed. */
+/**
+ * Audited, pinned default Desktop extension seeds.
+ * Currently empty: no third-party catalog extensions are preinstalled by default,
+ * as Codex Desktop ships a lightweight built-in sidebar thread tree inside renderer-extension.
+ */
 export const DEFAULT_DESKTOP_CATALOG_EXTENSIONS: readonly DefaultDesktopCatalogExtension[] =
-  Object.freeze([
-    Object.freeze({
-      id: "sidebar-thread-tree",
-      version: "0.1.5",
-      sha256: "d304ac624a9744492682de17ff9a1aad8cd96c228346bf9687a59b57984e15a0",
-      downloadUrl:
-        "https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree/releases/download/v0.1.5/sidebar-thread-tree.zip",
-    }),
-  ]);
+  Object.freeze([]);
 const DISABLE_DEFAULT_EXTENSIONS_ENV = "CODEXHOST_DISABLE_DEFAULT_EXTENSIONS";
 
 type Valid = Extract<HostExtensionListItem, { state: "valid" }>;

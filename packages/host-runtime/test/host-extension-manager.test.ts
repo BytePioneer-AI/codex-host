@@ -791,15 +791,7 @@ function stubPinnedSidebarDownload(
 }
 
 it("seeds pinned default Desktop extension once and respects subsequent disable, recover, and uninstall", async () => {
-  expect(DEFAULT_DESKTOP_CATALOG_EXTENSIONS).toEqual([
-    {
-      id: "sidebar-thread-tree",
-      version: "0.1.5",
-      sha256: "d304ac624a9744492682de17ff9a1aad8cd96c228346bf9687a59b57984e15a0",
-      downloadUrl:
-        "https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree/releases/download/v0.1.5/sidebar-thread-tree.zip",
-    },
-  ]);
+  expect(DEFAULT_DESKTOP_CATALOG_EXTENSIONS).toEqual([]);
   const zip = buildSidebarThreadTreeArchive();
   const seeds = pinnedSidebarSeeds(zip);
   const fetches: string[] = [];
@@ -808,6 +800,11 @@ it("seeds pinned default Desktop extension once and respects subsequent disable,
   const changes: number[] = [];
   const firstManager = new HostExtensionManager(dataDir, (revision) => changes.push(revision));
   cleanup.push(() => firstManager.close());
+
+  // Default seed list is empty: calling with no args does nothing and fetches nothing.
+  await firstManager.seedDefaultDesktopExtensions();
+  expect(fetches).toEqual([]);
+  expect(await readSeededDefaultHostExtensions(dataDir)).toEqual([]);
 
   // Concurrent calls within the same process share one seeding run.
   await Promise.all([
@@ -925,7 +922,7 @@ it("marks pre-existing local installs as seeded without overwriting or force-ena
 
   const manager = new HostExtensionManager(dataDir, () => undefined);
   cleanup.push(() => manager.close());
-  await manager.seedDefaultDesktopExtensions();
+  await manager.seedDefaultDesktopExtensions(pinnedSidebarSeeds(buildSidebarThreadTreeArchive()));
 
   expect(fetchSpy).not.toHaveBeenCalled();
   expect(await readSeededDefaultHostExtensions(dataDir)).toEqual(["sidebar-thread-tree"]);

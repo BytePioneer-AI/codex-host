@@ -31,29 +31,26 @@ function setup(root: string) {
       workspaces.setReferenceThreadSections(visible, projects, placement),
     move: (request: object) =>
       rpc.dispatch("workspace/moveWorkspaceToSection", { args: { request } }),
-    follow: async () => {
+    follow: async (supportsAppearance = false) => {
       const snapshots: ThreadSectionView[][] = [];
-      await follow(
-        {},
-        {
-          id: "fixture",
-          closed: false,
-          end() {},
-          onClose() {},
-          fail(code, message) {
-            throw new Error(code + " " + message);
-          },
-          push(frame) {
-            const msg = frame as {
-              type: string;
-              value?: { threadSections: ThreadSectionView[] };
-              threadSections?: ThreadSectionView[];
-            };
-            const sections = msg.value?.threadSections ?? msg.threadSections;
-            if (sections) snapshots.push(sections);
-          },
+      await follow(supportsAppearance ? { threadSectionsV1: true } : {}, {
+        id: "fixture",
+        closed: false,
+        end() {},
+        onClose() {},
+        fail(code, message) {
+          throw new Error(code + " " + message);
         },
-      );
+        push(frame) {
+          const msg = frame as {
+            type: string;
+            value?: { threadSections: ThreadSectionView[] };
+            threadSections?: ThreadSectionView[];
+          };
+          const sections = msg.value?.threadSections ?? msg.threadSections;
+          if (sections) snapshots.push(sections);
+        },
+      });
       return snapshots;
     },
   };
@@ -242,6 +239,19 @@ it("ignores section removal for non-Peer hosts", async (t) => {
 
   assert.doesNotThrow(() => workspaces.removeRemoteThreadSections("remote-ssh:desktop"));
   assert.doesNotThrow(() => workspaces.removeRemoteThreadSections("remote-control:desktop"));
+});
+
+it("passes Peer section appearance to capable viewers even when the local Host lacks it", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-section-appearance-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { workspaces, follow } = setup(root);
+  const hostId = "remote-peer:peer-1";
+  const section = { id: remoteThreadSectionId(hostId, "section"), name: "Peer", threadIds: [] };
+  const appearance = { icon: "star", color: "blue" };
+  workspaces.setRemoteThreadSections(hostId, [{ ...section, appearance }]);
+
+  assert.deepEqual((await follow(true)).at(-1), [{ ...section, hostId, appearance }]);
+  assert.deepEqual((await follow()).at(-1), [{ ...section, hostId }]);
 });
 
 it("allows moving a project into sections absent from Desktop renderer metadata", async (t) => {

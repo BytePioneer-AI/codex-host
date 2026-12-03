@@ -948,7 +948,11 @@ export class Workspaces {
           return legacySection;
         })
       : next;
-    const projected = threadSectionsV1 ? next : legacy;
+    const projected = threadSectionsV1
+      ? next
+      : legacy.map((section, index) =>
+          section.hostId === undefined ? section : (next[index] ?? section),
+        );
     if (
       threadSectionsV1 === this.referenceThreadSectionsV1 &&
       JSON.stringify(projected) === JSON.stringify(this.referenceThreadSections)

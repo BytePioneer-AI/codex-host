@@ -91,7 +91,7 @@ describe("External Fork Model persistence", () => {
       class Adapter extends FakeHarnessAdapter {
         override async open(input: OpenSessionInput) {
           const result = await super.open(input);
-          if (result.ok) {
+          if (result.ok && result.value instanceof FakeHarnessSession) {
             const state = {
               ...result.value.state,
               effectiveModel: input.kind === "fork" ? model : fast,
@@ -165,11 +165,20 @@ describe("External Fork Model persistence", () => {
       }
       const adapter = new Adapter(harnessIdSchema.parse("pi"), catalog);
       const directory = mkdtempSync(path.join(os.tmpdir(), "codexhost-empty-fork-"));
+      let sourceId: string | undefined;
+      let holdFork = false;
+      const persisting = Promise.withResolvers<void>();
+      const finishPersist = Promise.withResolvers<void>();
       const store = new MappingStore({
         directory,
-        beforeReplace(record) {
+        async beforeReplace(record) {
+          if (holdFork && record.hostThreadId !== sourceId) {
+            holdFork = false;
+            persisting.resolve();
+            await finishPersist.promise;
+          }
           if (
-            !record.forkSource &&
+            record.hostThreadId === sourceId &&
             decodeExternalTransportSelection("pi", record.transportModelId)?.contextWindowTokens ===
               undefined
           ) {
@@ -183,7 +192,7 @@ describe("External Fork Model persistence", () => {
         externalAdapters: new Map([["pi", adapter]]),
       });
       try {
-        const sourceId = await startExternalThread(
+        sourceId = await startExternalThread(
           fixture,
           encodeExternalTransportSelection("pi", {
             model: normal,
@@ -208,11 +217,30 @@ describe("External Fork Model persistence", () => {
               ).result,
           )
           .toMatchObject({ effectiveModel: sameModel ? normal : fast });
+        holdFork = !sameModel;
         writeRequest(fixture.desktopInput, {
           id: 3,
           method: "thread/fork",
           params: { threadId: sourceId, ephemeral: true },
         });
+        if (!sameModel) {
+          await persisting.promise;
+          const changed = {
+            ...session.state,
+            effectiveModel: normal,
+            contextWindow: { currentValue: 300000, options: [{ value: 300000, label: "300K" }] },
+          };
+          session.setStateForSnapshot(changed);
+          session.emitEvent({ type: "session.state.changed", state: changed });
+          expect(
+            (
+              await fixture.host.handleClientRequest("codexhost/thread/inspect", {
+                threadId: sourceId,
+              })
+            ).result,
+          ).toMatchObject({ effectiveModel: normal });
+          finishPersist.resolve();
+        }
         const response = await fixture.collector.waitFor((message) => requestId(message, 3));
         expect(response.error).toBeUndefined();
         expect(inputs.at(-1)).toMatchObject({ kind: "create", model: sameModel ? normal : fast });
@@ -220,7 +248,17 @@ describe("External Fork Model persistence", () => {
         expect(input?.kind === "create" ? input.contextWindowTokens : undefined).toBe(
           sameModel ? 600000 : undefined,
         );
+        const childId = ((response.result as JsonObject).thread as JsonObject).id as string;
+        const saved = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(childId));
+        expect(saved).toBeDefined();
+        expect(decodeExternalTransportSelection("pi", saved!.transportModelId)).toMatchObject({
+          model: sameModel ? normal : fast,
+        });
+        expect(
+          decodeExternalTransportSelection("pi", saved!.transportModelId)?.contextWindowTokens,
+        ).toBe(sameModel ? 600000 : undefined);
       } finally {
+        finishPersist.resolve();
         await stopFixture(fixture);
       }
     },

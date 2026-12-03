@@ -483,6 +483,7 @@ describe("Renderer binding Harness directory diagnostics", () => {
     "refresh-withdrawn-window-draft",
     "refresh-withdrawn-thinking-draft",
     "refresh-valid-thinking-draft",
+    "refresh-removed-model-draft",
     "active-model-thinking-draft",
     "failed-prewarm-window-draft",
   ] as const;
@@ -567,6 +568,16 @@ describe("Renderer binding Harness directory diagnostics", () => {
           async (params: { model?: unknown; cwd?: string; refresh?: boolean }) => {
             if (params.refresh) {
               await refreshPending;
+            }
+            if (
+              phase === "refresh-removed-model-draft" &&
+              modelRemoved &&
+              (params.model as { id?: string } | undefined)?.id === model.id
+            ) {
+              return {
+                status: "unavailable",
+                error: { code: "invalidRequest", message: "Model withdrawn", retryable: false },
+              };
             }
             return {
               ...inspection,
@@ -726,6 +737,19 @@ describe("Renderer binding Harness directory diagnostics", () => {
         }
       }
       await vi.waitFor(() => expect(latest()?.status).toBe("ready"));
+      if (phase === "refresh-removed-model-draft") {
+        modelRemoved = true;
+        testState.refreshModels?.();
+        await vi.waitFor(() =>
+          expect(latest()).toMatchObject({ status: "ready", selected: other }),
+        );
+        expect(latest()?.catalog?.models.map(({ ref }) => ref.id)).toEqual([other.id]);
+        expect(decodeHarnessPluginRoute(carrier)).toMatchObject({
+          model: other,
+          contextWindowTokens: 300000,
+        });
+        return;
+      }
       if (phase === "failed-prewarm-window-draft") {
         expect(decodeHarnessPluginRoute(carrier)?.contextWindowTokens).toBe(600000);
         testState.rejectPrewarmClear = true;

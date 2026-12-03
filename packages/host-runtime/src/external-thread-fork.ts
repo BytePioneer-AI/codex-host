@@ -305,24 +305,6 @@ async function forkWithoutHistory(input: {
       error: { code: -32070, message: `External Harness '${source.harnessId}' is unavailable` },
     };
   }
-  let record;
-  try {
-    record = await repository.createProvisional(
-      createExternalThreadRecordInput({
-        harnessId: source.record.harnessId,
-        cwd,
-        transportModelId: source.transportModelId,
-        ephemeral: fork.ephemeral ?? source.record.ephemeral,
-        historyMode: source.record.historyMode,
-        ...(fork.attachToSource ? { attachedToThreadId: source.id, inheritedTurnCount: 0 } : {}),
-      }),
-    );
-  } catch {
-    return {
-      ok: false,
-      error: { code: -32081, message: "External Fork could not be persisted" },
-    };
-  }
   let persisted;
   try {
     persisted = decodeExternalTransportSelection(source.harnessId, source.transportModelId);
@@ -342,6 +324,32 @@ async function forkWithoutHistory(input: {
   const contextWindowTokens =
     state.contextWindow?.currentValue ??
     (sameHarnessModelRef(model, persisted?.model) ? persisted?.contextWindowTokens : undefined);
+  const transportModelId = model
+    ? encodeExternalTransportSelection(source.harnessId, {
+        model,
+        ...(thinkingOptionId ? { thinkingOptionId } : {}),
+        ...(permissionModeId ? { permissionModeId } : {}),
+        ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
+      })
+    : source.transportModelId;
+  let record;
+  try {
+    record = await repository.createProvisional(
+      createExternalThreadRecordInput({
+        harnessId: source.record.harnessId,
+        cwd,
+        transportModelId,
+        ephemeral: fork.ephemeral ?? source.record.ephemeral,
+        historyMode: source.record.historyMode,
+        ...(fork.attachToSource ? { attachedToThreadId: source.id, inheritedTurnCount: 0 } : {}),
+      }),
+    );
+  } catch {
+    return {
+      ok: false,
+      error: { code: -32081, message: "External Fork could not be persisted" },
+    };
+  }
   let opened: Awaited<ReturnType<HarnessAdapter["open"]>>;
   try {
     opened = await adapter.open({

@@ -6926,23 +6926,29 @@ export class AppServerHost {
     }
     const previousTransportModelId = thread.transportModelId;
     const transportModelId = encodeExternalTransportSelection(thread.harnessId, nextSelection);
-    if (transportModelId === thread.record.transportModelId) {
+    if (
+      transportModelId === thread.record.transportModelId &&
+      transportModelId === thread.transportModelId
+    ) {
       return;
     }
-    try {
-      const record = await this.#repository.setTransportModelId(
-        thread.record.hostThreadId,
-        transportModelId,
-      );
-      if (
-        this.#externalRuntime.get(thread.id) !== thread ||
-        thread.transportModelId !== previousTransportModelId
-      )
+    if (transportModelId !== thread.record.transportModelId) {
+      try {
+        const record = await this.#repository.setTransportModelId(
+          thread.record.hostThreadId,
+          transportModelId,
+        );
+        if (
+          this.#externalRuntime.get(thread.id) !== thread ||
+          thread.transportModelId !== previousTransportModelId
+        ) {
+          return;
+        }
+        thread.record = record;
+      } catch (error) {
+        this.#diagnose(error);
         return;
-      thread.record = record;
-    } catch (error) {
-      this.#diagnose(error);
-      return;
+      }
     }
     thread.transportModelId = transportModelId;
     thread.requestedModel = effectiveModel;

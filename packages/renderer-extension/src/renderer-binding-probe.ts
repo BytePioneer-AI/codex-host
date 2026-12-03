@@ -2355,6 +2355,11 @@ export function installRendererBindingProbe(
             modelCatalog = sessionCatalog ?? modelCatalog;
           }
           const { selected, resolvedModelLabel } = candidate.modelView;
+          if (!locked && selected && !catalogModelForRef(modelCatalog, selected)) {
+            catalogRequests.delete(candidate);
+            await loadExternalCatalog(candidate);
+            return;
+          }
           let { selectedThinkingOptionId } = candidate.modelView;
           let { contextWindow } = candidate.modelView;
           if (!locked && selected && inspection.capabilities.configuration.selectContextWindow) {

@@ -44,6 +44,158 @@ afterEach(async () => {
 });
 
 describe("macOS Aqua Harness broker", () => {
+  it.each(["catalog", "retry-permission"])(
+    "commits reopened Thinking only with a successful Session (%s)",
+    async (scenario) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-thinking-"));
+      roots.push(root);
+      const harnessId = harnessIdSchema.parse("claude-code");
+      const fixture = new FakeHarnessAdapter(harnessId);
+      const inspection = await fixture.inspect();
+      if (inspection.status !== "ready") {
+        throw new Error("Fixture unavailable");
+      }
+      const nativeRef = {
+        harnessId,
+        nativeSessionId: "thinking-session",
+        formatVersion: 1 as const,
+      };
+      const sessions: Array<{
+        channel: HarnessOutputChannel<HarnessOutput>;
+        state: HarnessSession["initialState"];
+      }> = [];
+      const native: HarnessAdapter = {
+        harnessId,
+        inspect: (input) => fixture.inspect(input),
+        open: async () => {
+          const attempt = sessions.length;
+          const ids =
+            scenario === "catalog" && attempt > 0
+              ? ["high", "max"]
+              : scenario === "retry-permission" && attempt === 1
+                ? ["low"]
+                : ["low", "high"];
+          const state: HarnessSession["initialState"] = {
+            nativeRef,
+            effectiveModel: fixture.catalog.defaultModel!,
+            effectiveThinkingOptionId: harnessThinkingOptionIdSchema.parse(
+              ids.includes("high") ? "high" : "low",
+            ),
+            availableThinkingOptions: ids.map((id) => ({
+              id: harnessThinkingOptionIdSchema.parse(id),
+              label: id,
+            })),
+            effectivePermissionModeId: harnessPermissionModeIdSchema.parse("default"),
+          };
+          const channel = new HarnessOutputChannel<HarnessOutput>();
+          sessions.push({ channel, state });
+          return {
+            ok: true,
+            value: {
+              harnessId,
+              capabilities: {
+                ...inspection.capabilities,
+                configuration: {
+                  ...inspection.capabilities.configuration,
+                  selectThinkingOption: true,
+                  selectPermissionMode: true,
+                },
+              },
+              initialState: structuredClone(state),
+              initialUsage: null,
+              outputs: channel.outputs,
+              execute: async (command) => {
+                if (command.type === "thinking.select") {
+                  if (!ids.includes(command.thinkingOptionId)) {
+                    return {
+                      ok: false,
+                      error: {
+                        code: "invalidRequest",
+                        message: "Thinking withdrawn",
+                        retryable: false,
+                      },
+                    };
+                  }
+                  state.effectiveThinkingOptionId = command.thinkingOptionId;
+                }
+                if (
+                  command.type === "permissionMode.select" &&
+                  scenario === "retry-permission" &&
+                  attempt === 1
+                ) {
+                  return {
+                    ok: false,
+                    error: {
+                      code: "invalidRequest",
+                      message: "Permission rejected",
+                      retryable: false,
+                    },
+                  };
+                }
+                return {
+                  ok: true,
+                  value:
+                    command.type === "turn.start"
+                      ? { turnId: command.turnId }
+                      : { completed: true },
+                };
+              },
+              readSnapshot: async () => ({ ok: true, value: { turns: [], state } }),
+              close: async () => channel.end(),
+            },
+          };
+        },
+        close: async () => {},
+      };
+      const descriptorPath = path.join(root, "broker.json");
+      const socketPath =
+        process.platform === "win32"
+          ? "\\\\.\\pipe\\cx-thinking-" + randomUUID()
+          : path.join(root, "broker.sock");
+      const server = await startHarnessBrokerServer({
+        descriptorPath,
+        socketPath,
+        adapter: native,
+      });
+      const adapter = new BrokeredHarnessAdapter({ harnessId, descriptorPath });
+      try {
+        const opened = await adapter.open({ kind: "resume", cwd: root, nativeRef });
+        if (!opened.ok) {
+          throw new Error(opened.error.message);
+        }
+        const outputs = opened.value.outputs[Symbol.asyncIterator]();
+        sessions[0]!.channel.emit({
+          kind: "event",
+          event: {
+            type: "session.faulted",
+            error: { code: "unavailable", message: "Connection lost", retryable: true },
+          },
+        });
+        await outputs.next();
+        const command = {
+          type: "turn.start" as const,
+          turnId: hostTurnIdSchema.parse("reopen-thinking"),
+          input: [{ type: "text" as const, text: "resume" }],
+        };
+        const started = await opened.value.execute(command);
+        if (scenario === "retry-permission") {
+          expect(started).toMatchObject({ ok: false });
+          expect(await opened.value.execute(command)).toMatchObject({ ok: true });
+          expect(sessions[2]!.state.effectiveThinkingOptionId).toBe("high");
+          expect(opened.value.initialState.effectiveThinkingOptionId).toBe("high");
+        } else {
+          expect(started).toMatchObject({ ok: true });
+          expect(opened.value.initialState.availableThinkingOptions?.map(({ id }) => id)).toEqual([
+            "high",
+            "max",
+          ]);
+        }
+      } finally {
+        await adapter.close();
+        await server.close();
+      }
+    },
+  );
   it("explains how to restore a broker that is not running", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-missing-"));
     roots.push(root);

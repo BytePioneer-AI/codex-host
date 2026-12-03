@@ -178,24 +178,24 @@ async function publishDescriptor(
 }
 
 function updateSessionSelection(
-  record: ServerSession,
+  selection: ServerSession["selection"],
   state: HarnessSession["initialState"],
 ): void {
   const modelChanged =
     state.effectiveModel !== undefined &&
-    !sameHarnessModelRef(state.effectiveModel, record.selection.model);
-  record.selection.contextWindow = state.contextWindow;
-  record.selection.availableThinkingOptions = state.availableThinkingOptions;
+    !sameHarnessModelRef(state.effectiveModel, selection.model);
+  selection.contextWindow = state.contextWindow;
+  selection.availableThinkingOptions = state.availableThinkingOptions;
   if (state.effectiveModel) {
-    record.selection.model = state.effectiveModel;
+    selection.model = state.effectiveModel;
   }
   if (state.effectiveThinkingOptionId) {
-    record.selection.thinkingOptionId = state.effectiveThinkingOptionId;
+    selection.thinkingOptionId = state.effectiveThinkingOptionId;
   } else if (state.availableThinkingOptions !== undefined || modelChanged) {
-    delete record.selection.thinkingOptionId;
+    delete selection.thinkingOptionId;
   }
   if (state.effectivePermissionModeId) {
-    record.selection.permissionModeId = state.effectivePermissionModeId;
+    selection.permissionModeId = state.effectivePermissionModeId;
   }
 }
 
@@ -465,7 +465,7 @@ export async function startHarnessBrokerServer(input: {
               record.nativeRef = state.nativeRef;
               releaseProvisionalWriter(record);
             }
-            updateSessionSelection(record, state);
+            updateSessionSelection(record.selection, state);
           }
           const authenticationTerminal = isAuthenticationTerminal(output);
           if (output.kind === "event" && output.event.type === "session.faulted") {
@@ -1004,10 +1004,14 @@ export async function startHarnessBrokerServer(input: {
             },
           };
         }
-        if (record.selection.model && reopened.value.capabilities.configuration.selectModel) {
+        const selection = {
+          ...record.selection,
+          availableThinkingOptions: reopened.value.initialState.availableThinkingOptions,
+        };
+        if (selection.model && reopened.value.capabilities.configuration.selectModel) {
           const selected = await reopened.value.execute({
             type: "model.select",
-            model: record.selection.model,
+            model: selection.model,
           });
           if (!selected.ok) {
             await reopened.value.close().catch(() => undefined);
@@ -1016,14 +1020,14 @@ export async function startHarnessBrokerServer(input: {
         }
         let contextWindow = reopened.value.initialState.contextWindow;
         if (
-          record.selection.model &&
-          record.selection.contextWindow &&
+          selection.model &&
+          selection.contextWindow &&
           reopened.value.capabilities.configuration.selectContextWindow
         ) {
           const selected = await reopened.value.execute({
             type: "model.select",
-            model: record.selection.model,
-            contextWindowTokens: record.selection.contextWindow.currentValue,
+            model: selection.model,
+            contextWindowTokens: selection.contextWindow.currentValue,
           });
           if (!selected.ok) {
             // Native context selection may remain available after a saved tier is withdrawn.
@@ -1034,9 +1038,9 @@ export async function startHarnessBrokerServer(input: {
             const state = snapshot?.ok ? snapshot.value.state : undefined;
             if (
               !state ||
-              !sameHarnessModelRef(state.effectiveModel, record.selection.model) ||
+              !sameHarnessModelRef(state.effectiveModel, selection.model) ||
               state.contextWindow?.options.some(
-                (option) => option.value === record.selection.contextWindow?.currentValue,
+                (option) => option.value === selection.contextWindow?.currentValue,
               )
             ) {
               await reopened.value.close().catch(() => undefined);
@@ -1046,12 +1050,12 @@ export async function startHarnessBrokerServer(input: {
           }
         }
         if (
-          record.selection.thinkingOptionId &&
+          selection.thinkingOptionId &&
           reopened.value.capabilities.configuration.selectThinkingOption
         ) {
           const selected = await reopened.value.execute({
             type: "thinking.select",
-            thinkingOptionId: record.selection.thinkingOptionId,
+            thinkingOptionId: selection.thinkingOptionId,
           });
           if (!selected.ok) {
             const snapshot =
@@ -1061,33 +1065,37 @@ export async function startHarnessBrokerServer(input: {
             const state = snapshot?.ok ? snapshot.value.state : undefined;
             if (
               !state ||
-              !sameHarnessModelRef(state.effectiveModel, record.selection.model) ||
+              !sameHarnessModelRef(state.effectiveModel, selection.model) ||
               state.availableThinkingOptions === undefined ||
               state.availableThinkingOptions.some(
-                (option) => option.id === record.selection.thinkingOptionId,
+                (option) => option.id === selection.thinkingOptionId,
               )
             ) {
               await reopened.value.close().catch(() => undefined);
               return selected;
             }
-            record.selection.thinkingOptionId = state.effectiveThinkingOptionId;
-            record.selection.availableThinkingOptions = state.availableThinkingOptions;
+            selection.thinkingOptionId = state.effectiveThinkingOptionId;
+            selection.availableThinkingOptions = state.availableThinkingOptions;
           }
         }
         if (
-          record.selection.permissionModeId &&
+          selection.permissionModeId &&
           reopened.value.capabilities.configuration.selectPermissionMode
         ) {
           const selected = await reopened.value.execute({
             type: "permissionMode.select",
-            permissionModeId: record.selection.permissionModeId,
+            permissionModeId: selection.permissionModeId,
           });
           if (!selected.ok) {
             await reopened.value.close().catch(() => undefined);
             return selected;
           }
         }
-        if (contextWindow || reopened.value.capabilities.configuration.selectContextWindow) {
+        if (
+          contextWindow ||
+          reopened.value.capabilities.configuration.selectContextWindow ||
+          selection.availableThinkingOptions !== undefined
+        ) {
           const snapshot = await reopened.value.readSnapshot().catch((error: unknown) => ({
             ok: false as const,
             error: harnessError(
@@ -1100,10 +1108,11 @@ export async function startHarnessBrokerServer(input: {
           }
           contextWindow = snapshot.value.state?.contextWindow;
           if (snapshot.value.state) {
-            updateSessionSelection(record, snapshot.value.state);
+            updateSessionSelection(selection, snapshot.value.state);
           }
         }
-        record.selection.contextWindow = contextWindow;
+        selection.contextWindow = contextWindow;
+        record.selection = selection;
         record.session = reopened.value;
         record.generation += 1;
         record.faulted = false;

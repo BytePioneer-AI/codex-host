@@ -121,6 +121,7 @@ export class CodeBuddySession implements HarnessSession {
   #generation = 0;
   #needsResume = false;
   #selectingConfiguration = false;
+  #contextModelId: string | undefined;
   #replay: SessionReplay | undefined;
   readonly #interactions: CodeBuddyInteractions;
   #config: ReturnType<typeof configuration> | undefined;
@@ -364,6 +365,9 @@ export class CodeBuddySession implements HarnessSession {
   }
 
   #emitUsage() {
+    if (this.#selectingConfiguration) {
+      return;
+    }
     const usage = { ...this.#usage, ...this.#context };
     this.#emit({
       type: "session.usage.changed",
@@ -461,6 +465,7 @@ export class CodeBuddySession implements HarnessSession {
       typeof update.size === "number" &&
       update.size > 0
     ) {
+      this.#contextModelId = this.#config?.state.effectiveModel?.id;
       this.#context = {
         contextUsedTokens: update.used,
         contextWindowTokens: update.size,
@@ -537,18 +542,16 @@ export class CodeBuddySession implements HarnessSession {
   }
 
   #apply(config: ReturnType<typeof configuration>, emit = true) {
+    const clearedContext =
+      this.#contextModelId !== undefined &&
+      this.#contextModelId !== config.state.effectiveModel?.id;
+    if (clearedContext) {
+      this.#context = {};
+      this.#contextModelId = undefined;
+    }
     this.#config = config;
     if (this.#selectingConfiguration) {
       return;
-    }
-    // Context belongs to the last confirmed Model. Reconfirming that Model must
-    // preserve usage received after its config update but before the response.
-    if (
-      this.#state.effectiveModel &&
-      this.#state.effectiveModel.id !== config.state.effectiveModel?.id
-    ) {
-      this.#context = {};
-      this.#emitUsage();
     }
     if (this.#ref && record(this.#ref.locator).codebuddyDerived === 1)
       this.#ref = nativeSessionRefSchema.parse({
@@ -567,6 +570,9 @@ export class CodeBuddySession implements HarnessSession {
       });
     this.#state = { ...config.state, ...(this.#ref ? { nativeRef: this.#ref } : {}) };
     if (emit) this.#emit({ type: "session.state.changed", state: this.#state });
+    if (clearedContext) {
+      this.#emitUsage();
+    }
   }
 
   #configurationRequest() {
@@ -890,6 +896,7 @@ export class CodeBuddySession implements HarnessSession {
           await this.#configure("context_window", String(command.contextWindowTokens), request);
           this.#selectingConfiguration = false;
           this.#apply(this.#config!);
+          this.#emitUsage();
         } catch (error) {
           if (!requested || this.#closed) {
             throw error;
@@ -915,6 +922,7 @@ export class CodeBuddySession implements HarnessSession {
             this.#assertClient(generation);
             this.#selectingConfiguration = false;
             this.#apply(restored);
+            this.#emitUsage();
           } catch (restoreError) {
             this.#config = savedConfiguration;
             if (!this.#closed && generation === this.#generation) {

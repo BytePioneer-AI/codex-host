@@ -30,6 +30,71 @@ const window = (currentValue: unknown, options: unknown) => ({
 });
 const available = [{ value: "300000", name: "300K" }];
 
+it.each([true, false])(
+  "keeps context usage with its native Model during a joint selection (accepted=%s)",
+  async (accepted) => {
+    const native = fixture();
+    let model = "native/model";
+    let context = "300000";
+    const options = () => [
+      ...configOptions(model),
+      window(context, [...available, { value: "600000", name: "600K" }]),
+    ];
+    const session = new CodeBuddySession(
+      { kind: "create", cwd: process.cwd() },
+      {},
+      (input) => {
+        const client = native.clientFactory(input);
+        client.open = async () => ({ sessionId: "native-session", configOptions: options() });
+        client.configure = async (_sessionId, id, value) => {
+          if (id === "model") {
+            model = value;
+            context = "300000";
+          }
+          if (id === "context_window") {
+            client.update({ sessionUpdate: "usage_update", used: 222, size: 600000 });
+            if (!accepted) {
+              throw new Error("Window rejected");
+            }
+            context = value;
+          }
+          return { configOptions: options() };
+        };
+        return client;
+      },
+      async () => "",
+      () => {},
+      profile,
+    );
+    const usages: unknown[] = [];
+    const outputs = (async () => {
+      for await (const output of session.outputs) {
+        if (output.kind === "event" && output.event.type === "session.usage.changed") {
+          usages.push(output.event.usage);
+        }
+      }
+    })();
+    try {
+      await session.initialize();
+      expect(
+        await session.execute({
+          type: "model.select",
+          model: modelRef("other"),
+          contextWindowTokens: 600000,
+        }),
+      ).toHaveProperty("ok", accepted);
+    } finally {
+      await session.close();
+      await outputs;
+    }
+    if (accepted) {
+      expect(usages.at(-1)).toMatchObject({ contextUsedTokens: 222, contextWindowTokens: 600000 });
+    } else {
+      expect(usages.at(-1) ?? {}).not.toHaveProperty("contextUsedTokens");
+    }
+  },
+);
+
 it.each(["accepted", "removed-window", "removed-option", "unconfirmed", "cleanup-failed"])(
   "confirms an explicit creation budget before returning a Session (%s)",
   async (scenario) => {

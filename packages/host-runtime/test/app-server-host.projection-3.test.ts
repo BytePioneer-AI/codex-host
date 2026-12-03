@@ -49,65 +49,90 @@ import {
 } from "./app-server-host-fixture.js";
 
 describe("AppServerHost HarnessAdapter projection", () => {
-  it("retries saving a confirmed context after a transient storage failure", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "codexhost-context-save-"));
-    let failSave = false;
-    const mappingStore = new MappingStore({
-      directory,
-      beforeReplace(record) {
-        if (
-          failSave &&
-          decodeExternalTransportSelection("pi", record.transportModelId)?.contextWindowTokens ===
-            600000
-        ) {
-          throw new Error("synthetic context save failure");
-        }
-      },
-    });
-    const fixture = createFixture({ mappingStore, mappingStoreDirectory: directory });
-    try {
-      const threadId = await startPiThread(fixture);
-      const session = fixture.adapter.sessions[0]!;
-      session.capabilities.configuration.selectContextWindow = true;
-      session.setStateForSnapshot({
-        ...session.state,
-        contextWindow: { currentValue: 300000, options: [{ value: 300000, label: "300K" }] },
+  it.each([false, true])(
+    "reconciles a confirmed context after a transient storage failure (restore=%s)",
+    async (restore) => {
+      const directory = mkdtempSync(path.join(tmpdir(), "codexhost-context-save-"));
+      let failSave = false;
+      const mappingStore = new MappingStore({
+        directory,
+        beforeReplace(record) {
+          if (
+            failSave &&
+            decodeExternalTransportSelection("pi", record.transportModelId)?.contextWindowTokens ===
+              600000
+          ) {
+            throw new Error("synthetic context save failure");
+          }
+        },
       });
-      expect(
-        await fixture.host.handleClientRequest("codexhost/thread/model/select", {
+      const fixture = createFixture({ mappingStore, mappingStoreDirectory: directory });
+      try {
+        const threadId = await startPiThread(fixture);
+        const session = fixture.adapter.sessions[0]!;
+        session.capabilities.configuration.selectContextWindow = true;
+        session.setStateForSnapshot({
+          ...session.state,
+          contextWindow: { currentValue: 300000, options: [{ value: 300000, label: "300K" }] },
+        });
+        expect(
+          await fixture.host.handleClientRequest("codexhost/thread/model/select", {
+            threadId,
+            model: fixture.adapter.catalog.models[0]!.ref,
+            contextWindowTokens: 300000,
+          }),
+        ).toHaveProperty("result");
+        const originalState = { ...session.state };
+        session.setStateForSnapshot({
+          ...session.state,
+          contextWindow: { currentValue: 600000, options: [{ value: 600000, label: "600K" }] },
+        });
+        failSave = true;
+        const result = await fixture.host.handleClientRequest("codexhost/thread/model/select", {
           threadId,
-          model: fixture.adapter.catalog.models[0]!.ref,
-          contextWindowTokens: 300000,
-        }),
-      ).toHaveProperty("result");
-      session.setStateForSnapshot({
-        ...session.state,
-        contextWindow: { currentValue: 600000, options: [{ value: 600000, label: "600K" }] },
-      });
-      failSave = true;
-      const result = await fixture.host.handleClientRequest("codexhost/thread/model/select", {
-        threadId,
-        model: fixture.adapter.catalog.models[1]!.ref,
-        contextWindowTokens: 600000,
-      });
-      expect(result).toMatchObject({ error: { code: -32078 } });
-      const saved = await mappingStore.getThread(hostThreadIdSchema.parse(threadId));
-      expect(
-        decodeExternalTransportSelection("pi", saved?.transportModelId)?.contextWindowTokens,
-      ).toBe(300000);
-      failSave = false;
-      await session.execute({ type: "thinking.select", thinkingOptionId: "off" });
-      await expect
-        .poll(async () => {
-          const record = await mappingStore.getThread(hostThreadIdSchema.parse(threadId));
-          return decodeExternalTransportSelection("pi", record?.transportModelId)
-            ?.contextWindowTokens;
-        })
-        .toBe(600000);
-    } finally {
-      await stopFixture(fixture);
-    }
-  });
+          model: fixture.adapter.catalog.models[1]!.ref,
+          contextWindowTokens: 600000,
+        });
+        expect(result).toMatchObject({ error: { code: -32078 } });
+        const saved = await mappingStore.getThread(hostThreadIdSchema.parse(threadId));
+        expect(
+          decodeExternalTransportSelection("pi", saved?.transportModelId)?.contextWindowTokens,
+        ).toBe(300000);
+        failSave = false;
+        if (restore) {
+          session.setStateForSnapshot(originalState);
+          session.emitEvent({ type: "session.state.changed", state: originalState });
+        } else {
+          await session.execute({ type: "thinking.select", thinkingOptionId: "off" });
+        }
+        await expect
+          .poll(async () => {
+            const response = await fixture.host.handleClientRequest("codexhost/thread/inspect", {
+              threadId,
+            });
+            const inspected = response.result as {
+              transportModelId: string;
+              contextWindow: { currentValue: number };
+            };
+            return {
+              budget: decodeExternalTransportSelection("pi", inspected.transportModelId)
+                ?.contextWindowTokens,
+              current: inspected.contextWindow.currentValue,
+            };
+          })
+          .toEqual({ budget: restore ? 300000 : 600000, current: restore ? 300000 : 600000 });
+        await expect
+          .poll(async () => {
+            const record = await mappingStore.getThread(hostThreadIdSchema.parse(threadId));
+            return decodeExternalTransportSelection("pi", record?.transportModelId)
+              ?.contextWindowTokens;
+          })
+          .toBe(restore ? 300000 : 600000);
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
   it.each([
     { currentValue: undefined, closeFails: false },
     { currentValue: 300000, closeFails: false },

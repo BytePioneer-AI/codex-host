@@ -44,7 +44,7 @@ export const delegationDefaultsSchema = z.strictObject({
   byHarness: z.record(preferenceHarnessKey, harnessDelegationDefaultSchema),
 });
 const modelId = z.string().min(1).max(1024);
-export const harnessPreferenceValuesSchema = z.strictObject({
+export const harnessPreferenceValuesSchema = z.object({
   idleRelease: idleReleaseSettingsSchema.optional(),
   favorites: z.record(preferenceHarnessKey, z.array(modelId).max(2048)).default({}),
   newThread: newThreadDefaultsSchema.optional(),

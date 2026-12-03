@@ -58,7 +58,9 @@ export interface DesktopStores {
   likeRoleCatalog(slug: string): Promise<RolesLikeResult>;
   saveRole(input: SaveAgentRoleInput): Promise<AgentRole>;
   deleteRole(slug: string): Promise<void>;
+  refreshThreadsAndWorkspaces(): Promise<void>;
   refreshHostSnapshots(): Promise<void>;
+  enterInteractiveSurface(): () => void;
   dispose(): void;
 }
 
@@ -319,18 +321,33 @@ export function createDesktopStores(
     adapter.onRolesUpdated?.();
   };
 
+  const ACTIVE_POLL_INTERVAL_MS = 5_000;
+  const SIDEBAR_IDLE_POLL_INTERVAL_MS = 15_000;
+
   let disposed = false;
-  const refreshThreadsAndWorkspaces = async (): Promise<void> => {
-    try {
-      const threads = await adapter.listThreads();
-      if (disposed) return;
-      const { list, status } = buildSessionSnapshots(threads);
-      sessionsList.set(list);
-      sessionStatus.set(status);
-      workspacesList.set(buildWorkspaceSnapshot(adapter.getWorkspaceRoots(), threads));
-    } catch {
-      // Keep prior snapshot when thread/list is momentarily busy.
-    }
+  let interactiveSurfaceCount = 0;
+  let inFlightThreadRefresh: Promise<void> | null = null;
+  let pollTimer: number | null = null;
+
+  const refreshThreadsAndWorkspaces = (): Promise<void> => {
+    if (disposed) return Promise.resolve();
+    if (inFlightThreadRefresh) return inFlightThreadRefresh;
+    const work = (async (): Promise<void> => {
+      try {
+        const threads = await adapter.listThreads();
+        if (disposed) return;
+        const { list, status } = buildSessionSnapshots(threads);
+        sessionsList.set(list);
+        sessionStatus.set(status);
+        workspacesList.set(buildWorkspaceSnapshot(adapter.getWorkspaceRoots(), threads));
+      } catch {
+        // Keep prior snapshot when thread/list is momentarily busy.
+      }
+    })().finally(() => {
+      if (inFlightThreadRefresh === work) inFlightThreadRefresh = null;
+    });
+    inFlightThreadRefresh = work;
+    return work;
   };
 
   const refreshHarnesses = async (): Promise<void> => {
@@ -366,22 +383,97 @@ export function createDesktopStores(
     ]);
   };
 
+  const desiredPollIntervalMs = (): number | null => {
+    if (!options.enablePolling || disposed) return null;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return null;
+    const snap = groupStore.store.getSnapshot();
+    const hasOpenModal =
+      snap.createModalOpen || snap.renameRoomId !== null || snap.deleteRoomId !== null;
+    if (interactiveSurfaceCount > 0 || hasOpenModal) {
+      return ACTIVE_POLL_INTERVAL_MS;
+    }
+    if (snap.showInSidebar && snap.rooms.length > 0) {
+      return SIDEBAR_IDLE_POLL_INTERVAL_MS;
+    }
+    return null;
+  };
+
+  const clearPollTimer = (): void => {
+    if (pollTimer !== null) {
+      window.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  let scheduledIntervalMs: number | null = null;
+  const reschedulePoll = (): void => {
+    const nextInterval = desiredPollIntervalMs();
+    if (nextInterval === null) {
+      clearPollTimer();
+      scheduledIntervalMs = null;
+      return;
+    }
+    if (pollTimer !== null && scheduledIntervalMs === nextInterval) return;
+    clearPollTimer();
+    scheduledIntervalMs = nextInterval;
+    pollTimer = window.setTimeout(() => {
+      pollTimer = null;
+      scheduledIntervalMs = null;
+      if (disposed) return;
+      void refreshThreadsAndWorkspaces().finally(() => {
+        reschedulePoll();
+      });
+    }, nextInterval);
+  };
+
+  let hadRooms = groupStore.store.getSnapshot().rooms.length > 0;
+  const unsubPollState = groupStore.store.subscribe(() => {
+    const snap = groupStore.store.getSnapshot();
+    const hasRooms = snap.rooms.length > 0;
+    if (!hadRooms && hasRooms && snap.showInSidebar) {
+      void refreshThreadsAndWorkspaces();
+    }
+    hadRooms = hasRooms;
+    reschedulePoll();
+  });
+  const onVisibilityChange = (): void => {
+    if (disposed) return;
+    if (document.visibilityState === "visible" && desiredPollIntervalMs() !== null) {
+      void refreshThreadsAndWorkspaces();
+    }
+    reschedulePoll();
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+
   const unsubscribeGroups = adapter.subscribeGroupsChanged((event) => {
     if (disposed) return;
     groupStore.handleGroupsChanged(event.roomId);
-    void refreshThreadsAndWorkspaces();
+    const snap = groupStore.store.getSnapshot();
+    if (interactiveSurfaceCount > 0 || snap.rooms.length > 0) {
+      void refreshThreadsAndWorkspaces();
+    }
   });
   const unsubscribeLocale = adapter.subscribeLocale(() => {
     if (!disposed) void refreshRoles().catch(() => undefined);
   });
 
-  const pollTimer = options.enablePolling
-    ? window.setInterval(() => {
-        if (!disposed) void refreshThreadsAndWorkspaces();
-      }, 2500)
-    : null;
+  const enterInteractiveSurface = (): (() => void) => {
+    interactiveSurfaceCount += 1;
+    void refreshThreadsAndWorkspaces();
+    reschedulePoll();
+    let exited = false;
+    return () => {
+      if (exited) return;
+      exited = true;
+      interactiveSurfaceCount = Math.max(0, interactiveSurfaceCount - 1);
+      reschedulePoll();
+    };
+  };
 
-  void refreshHostSnapshots();
+  void Promise.all([refreshHarnesses(), loadRoles().catch(() => undefined)]);
+  reschedulePoll();
 
   return {
     groupStore,
@@ -396,10 +488,17 @@ export function createDesktopStores(
     likeRoleCatalog,
     saveRole,
     deleteRole,
+    refreshThreadsAndWorkspaces,
     refreshHostSnapshots,
+    enterInteractiveSurface,
     dispose(): void {
       disposed = true;
-      if (pollTimer !== null) window.clearInterval(pollTimer);
+      clearPollTimer();
+      scheduledIntervalMs = null;
+      unsubPollState();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
       unsubShowGroups();
       unsubModalWatch();
       unsubscribeGroups();

@@ -240,8 +240,12 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     emit2?.({ roomId: "room-b" });
     expect(received).toEqual([{ roomId: "room-a" }, {}, { roomId: "room-b" }]);
 
-    // Paginate thread/list across nextCursor and deduplicate IDs.
-    const threads = await capturedAdapter!.listThreads();
+    // Paginate thread/list across nextCursor, deduplicate IDs, and coalesce concurrent calls.
+    const [threads, concurrentThreads] = await Promise.all([
+      capturedAdapter!.listThreads(),
+      capturedAdapter!.listThreads(),
+    ]);
+    expect(concurrentThreads).toEqual(threads);
     expect(threads.map((t) => t.id)).toEqual(["t-1", "t-2", "t-3"]);
     expect(threads.map((t) => t.cwd)).toEqual(["/repo/a", "/repo/a", "/repo/b"]);
     expect(send2).toHaveBeenCalledTimes(2);

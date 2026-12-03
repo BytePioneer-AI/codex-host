@@ -111,11 +111,27 @@
 
 .sidebarRows :global([role="treeitem"]):hover {
   background: rgba(127, 127, 127, 0.1);
-  --dsh-row-surface: rgb(35, 35, 36);
+  --dsh-row-surface: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary, #1a1c1f) 6%,
+    var(--dsw-specific-sidebar-fill, #f7f7f8)
+  );
 }
 
 .sidebarRows :global([role="treeitem"][aria-selected="true"]) {
   background: rgba(127, 127, 127, 0.16);
+  --dsh-row-surface: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary, #1a1c1f) 10%,
+    var(--dsw-specific-sidebar-fill, #f7f7f8)
+  );
+}
+
+:global(body[data-ds-dark-theme]) .sidebarRows :global([role="treeitem"]):hover {
+  --dsh-row-surface: rgb(35, 35, 36);
+}
+
+:global(body[data-ds-dark-theme]) .sidebarRows :global([role="treeitem"][aria-selected="true"]) {
   --dsh-row-surface: rgb(44, 44, 46);
 }
 

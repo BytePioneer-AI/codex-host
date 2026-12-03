@@ -535,54 +535,76 @@ export function installDesktopSurfacesLifecycle(
   };
 
   const MAX_THREAD_LIST_PAGES = 20;
+  let inFlightThreads: {
+    readonly client: RendererModelClient;
+    readonly promise: Promise<
+      {
+        id: string;
+        title: string;
+        cwd: string;
+        updatedAt: number;
+        running: boolean;
+      }[]
+    >;
+  } | null = null;
   const listThreads = async () => {
     const client = options.getClient();
-    if (!client?.sendDesktopSurfaceRequest) return [];
-    const result: {
-      id: string;
-      title: string;
-      cwd: string;
-      updatedAt: number;
-      running: boolean;
-    }[] = [];
-    const seenIds = new Set<string>();
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined;
-    for (let page = 0; page < MAX_THREAD_LIST_PAGES; page += 1) {
-      const raw = await client.sendDesktopSurfaceRequest<{
-        data?: readonly Record<string, unknown>[];
-        nextCursor?: string | null;
-      }>("thread/list", cursor !== undefined ? { limit: 100, cursor } : { limit: 100 });
-      const rows = Array.isArray(raw?.data) ? raw.data : [];
-      for (const row of rows) {
-        if (!row || typeof row !== "object") continue;
-        const id = typeof row.id === "string" ? row.id : "";
-        if (!id || seenIds.has(id)) continue;
-        seenIds.add(id);
-        const title =
-          (typeof row.name === "string" && row.name.trim()) ||
-          (typeof row.title === "string" && row.title.trim()) ||
-          (typeof row.preview === "string" && row.preview.trim().slice(0, 80)) ||
-          id.slice(0, 8);
-        const cwd = typeof row.cwd === "string" ? row.cwd : "";
-        const status = row.status as { type?: unknown } | undefined;
-        result.push({
-          id,
-          title,
-          cwd,
-          updatedAt: normalizeTimestampMs(row.updatedAt ?? row.createdAt),
-          running: status?.type === "active",
-        });
-      }
-      const nextCursor =
-        typeof raw?.nextCursor === "string" && raw.nextCursor.length > 0
-          ? raw.nextCursor
-          : undefined;
-      if (!nextCursor || seenCursors.has(nextCursor)) break;
-      seenCursors.add(nextCursor);
-      cursor = nextCursor;
+    const sendRequest = client?.sendDesktopSurfaceRequest;
+    if (!client || !sendRequest) return [];
+    if (inFlightThreads && inFlightThreads.client === client) {
+      return inFlightThreads.promise;
     }
-    return result;
+    const work = (async () => {
+      const result: {
+        id: string;
+        title: string;
+        cwd: string;
+        updatedAt: number;
+        running: boolean;
+      }[] = [];
+      const seenIds = new Set<string>();
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_THREAD_LIST_PAGES; page += 1) {
+        const raw = await sendRequest<{
+          data?: readonly Record<string, unknown>[];
+          nextCursor?: string | null;
+        }>("thread/list", cursor !== undefined ? { limit: 100, cursor } : { limit: 100 });
+        const rows = Array.isArray(raw?.data) ? raw.data : [];
+        for (const row of rows) {
+          if (!row || typeof row !== "object") continue;
+          const id = typeof row.id === "string" ? row.id : "";
+          if (!id || seenIds.has(id)) continue;
+          seenIds.add(id);
+          const title =
+            (typeof row.name === "string" && row.name.trim()) ||
+            (typeof row.title === "string" && row.title.trim()) ||
+            (typeof row.preview === "string" && row.preview.trim().slice(0, 80)) ||
+            id.slice(0, 8);
+          const cwd = typeof row.cwd === "string" ? row.cwd : "";
+          const status = row.status as { type?: unknown } | undefined;
+          result.push({
+            id,
+            title,
+            cwd,
+            updatedAt: normalizeTimestampMs(row.updatedAt ?? row.createdAt),
+            running: status?.type === "active",
+          });
+        }
+        const nextCursor =
+          typeof raw?.nextCursor === "string" && raw.nextCursor.length > 0
+            ? raw.nextCursor
+            : undefined;
+        if (!nextCursor || seenCursors.has(nextCursor)) break;
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
+      }
+      return result;
+    })().finally(() => {
+      if (inFlightThreads?.client === client) inFlightThreads = null;
+    });
+    inFlightThreads = { client, promise: work };
+    return work;
   };
 
   let cachedHarnesses: {

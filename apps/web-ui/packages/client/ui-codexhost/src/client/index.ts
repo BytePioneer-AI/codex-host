@@ -4,6 +4,7 @@
  * native session into a Web session; its history is replayed when the conversation opens.
  */
 import { createElement } from "react";
+import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
@@ -512,23 +513,23 @@ export function apply(ctx: ClientContext): void {
         scope.uiSession.markCompletionsRead(threadIds as readonly SessionId[]);
       },
       onShowInSidebarChange: (visible) => {
-        void scope.remote
-          .$call("codexhost/preferences/patch", {
-            operation: { kind: "groupChatsSidebar", visible },
-          })
-          .catch(() => undefined);
+        void callCodexHostPreference("patch", {
+          operation: { kind: "groupChatsSidebar", visible },
+        }).catch(() => undefined);
       },
     });
     const syncShowGroupsFromHost = (): void => {
-      void scope.remote
-        .$call("codexhost/preferences/get", {})
-        .then((raw) => {
-          const prefs = raw as { showGroupChatsInSidebar?: unknown } | null | undefined;
-          if (typeof prefs?.showGroupChatsInSidebar === "boolean") {
-            groupStore.setShowInSidebar(prefs.showGroupChatsInSidebar, { fromSync: true });
-          }
-        })
-        .catch(() => undefined);
+      try {
+        void callCodexHostPreference<{ showGroupChatsInSidebar?: unknown }>("get", {})
+          .then((prefs) => {
+            if (typeof prefs?.showGroupChatsInSidebar === "boolean") {
+              groupStore.setShowInSidebar(prefs.showGroupChatsInSidebar, { fromSync: true });
+            }
+          })
+          .catch(() => undefined);
+      } catch {
+        // Never allow preference sync failures to block Group Chat slot registration.
+      }
     };
     syncShowGroupsFromHost();
     void groupStore.loadRooms().catch(() => {
@@ -1203,4 +1204,31 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: service worker messages",
     );
   }
+}
+
+async function callCodexHostPreference<T>(
+  method: "get" | "patch",
+  args: Record<string, unknown>,
+): Promise<T> {
+  const response = await fetch(`api/codexhost/preferences/${method}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      type: "client-request",
+      rpcId: randomUUID(),
+      method: `codexhost/preferences/${method}`,
+      payload: { args },
+    }),
+  });
+  if (!response.ok) throw new Error("Shared Harness preferences are unavailable.");
+  const envelope = (await response.json()) as {
+    result?: { ok?: boolean; value?: T; error?: { message?: string } };
+  };
+  if (!envelope.result?.ok) {
+    throw new Error(
+      envelope.result?.error?.message ?? "Shared Harness preferences could not be saved.",
+    );
+  }
+  return envelope.result.value as T;
 }

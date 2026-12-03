@@ -250,6 +250,8 @@ function DesktopGroupsMainApp({
     () => stores.groupStore.store.getSnapshot(),
   );
 
+  useEffect(() => stores.enterInteractiveSurface(), [stores]);
+
   useEffect(() => {
     if (modalOnly) return;
     void stores.groupStore.loadRooms().then((rooms) => {

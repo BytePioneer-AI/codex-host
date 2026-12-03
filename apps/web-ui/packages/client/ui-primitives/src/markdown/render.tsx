@@ -461,11 +461,12 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
               className={css.fileMention}
               title={mention.title}
               aria-label={mention.label}
+              aria-description={mention.title}
               onClick={mention.open}
             >
               {withLeadingGlyph(
                 <LinkIconMedium kind={classifyLinkPath(value)} className={css.linkIcon} />,
-                [value],
+                [mention.label],
               )}
             </button>
           </code>

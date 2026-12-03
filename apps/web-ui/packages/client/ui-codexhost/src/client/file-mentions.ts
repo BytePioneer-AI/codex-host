@@ -1,4 +1,4 @@
-import { isAbsoluteWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
+import { isAbsoluteWorkspacePath, pathPartsOf } from "@deepseek-ai/dsh-util-workspace-path";
 import type { ChatFileMentions } from "@deepseek-ai/dsh-client-ui-chat/client";
 
 /** Only standalone absolute file names are eligible; commands and glob patterns stay code. */
@@ -21,7 +21,7 @@ export const chatFileMentions: ChatFileMentions = {
     resolve: (value) => {
       const path = inlineFilePath(value);
       if (path === undefined) return undefined;
-      return { label: value, title: path, open: () => owner.openFile(path) };
+      return { label: pathPartsOf(path).name, title: path, open: () => owner.openFile(path) };
     },
   }),
 };

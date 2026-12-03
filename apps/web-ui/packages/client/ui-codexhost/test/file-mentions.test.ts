@@ -31,6 +31,9 @@ it("uses the viewed Thread's file opener without rewriting the path", () => {
     { openFile: (path) => paths.push(path) } as Parameters<typeof chatFileMentions.forClosing>[0],
     "example" as Parameters<typeof chatFileMentions.forClosing>[1],
   );
-  resolver?.resolve("Y:\\scratchpad\\样片 demo #1.mp4")?.open();
+  const mention = resolver?.resolve("Y:\\scratchpad\\样片 demo #1.mp4");
+  expect(mention?.label).toBe("样片 demo #1.mp4");
+  expect(mention?.title).toBe("Y:\\scratchpad\\样片 demo #1.mp4");
+  mention?.open();
   expect(paths).toEqual(["Y:\\scratchpad\\样片 demo #1.mp4"]);
 });

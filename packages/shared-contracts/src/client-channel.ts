@@ -488,7 +488,7 @@ export const clientThreadSnapshotSchema = z.object({
     effectiveModel: harnessModelRefSchema.optional(),
     effectiveThinkingOptionId: harnessThinkingOptionIdSchema.optional(),
     effectivePermissionModeId: harnessPermissionModeIdSchema.optional(),
-    contextWindow: harnessContextWindowSchema.optional(),
+    contextWindow: harnessContextWindowSchema.optional().catch(undefined),
   }),
   queue: z
     .object({

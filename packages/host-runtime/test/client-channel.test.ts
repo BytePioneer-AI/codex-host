@@ -1302,6 +1302,22 @@ describe("public authenticated owner channel", () => {
     });
   });
 
+  it("keeps a Thread snapshot readable when optional native context metadata is invalid", async () => {
+    const { fixture } = await setup();
+    const id = await startPiThread(fixture);
+    const session = current(fixture);
+    const state = {
+      ...session.state,
+      contextWindow: { currentValue: 600000, options: [{ value: 300000, label: "300K" }] },
+    };
+    session.setStateForSnapshot(state);
+    session.emitEvent({ type: "session.state.changed", state });
+    const snapshot = await fixture.host.clientSnapshot(id);
+    expect(snapshot.thread.id).toBe(id);
+    expect(snapshot.configuration.contextWindow).toBeUndefined();
+    expect(snapshot.turnsPage.data).toEqual([]);
+  });
+
   it("saves observed configurations in order and clears old thinking while a model save is pending", async () => {
     const { fixture, a } = await setup();
     const id = await startPiThread(fixture);

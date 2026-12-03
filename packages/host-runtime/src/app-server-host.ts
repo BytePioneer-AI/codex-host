@@ -7332,9 +7332,7 @@ export class AppServerHost {
       try {
         await this.#repository.removeProvisional(record.hostThreadId);
       } catch {
-        await this.#writer.json(
-          rpcError(request, -32081, "External Thread cleanup could not be confirmed"),
-        );
+        await write(rpcError(request, -32081, "External Thread cleanup could not be confirmed"));
         return;
       }
       const mapped = mapExternalThreadHarnessError(sessionResult.error, "create");
@@ -7355,7 +7353,7 @@ export class AppServerHost {
       await this.#repository.removeProvisional(record.hostThreadId).catch(() => {
         cleaned = false;
       });
-      await this.#writer.json(
+      await write(
         cleaned
           ? rpcError(
               request,

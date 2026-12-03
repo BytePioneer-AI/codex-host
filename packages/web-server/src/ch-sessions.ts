@@ -2,7 +2,12 @@ import {
   projectHarnessId as resolveProjectHarnessId,
   registerProjectHarnessDefault,
 } from "./project-harness-default.ts";
-import { draftPermissionMode, type DraftConfiguration } from "./draft-configuration.ts";
+import {
+  draftPermissionMode,
+  draftModelSelection,
+  normalizeDraftModelSelection,
+  type DraftConfiguration,
+} from "./draft-configuration.ts";
 /** CH-backed Web facade: canonical Threads are owned/persisted by CH, Web holds only rendering buffers. */
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -1480,22 +1485,9 @@ export class ChSessions {
     const { inspection, supportsPlan, name } = controls;
     const permissionInspection =
       inspection?.status === "ready" ? inspection : controls.baseInspection;
-    const contextWindow =
-      inspection?.status === "ready" ? inspection.configuration?.contextWindow : undefined;
-    if (
-      controls.inspectSelectedModel &&
-      inspection?.status === "ready" &&
-      draft.selection.contextWindowTokens !== undefined &&
-      !contextWindow?.options.some(({ value }) => value === draft.selection.contextWindowTokens)
-    ) {
-      // Normalizing this selection preserves the identity used to detect a competing request.
-      delete draft.selection.contextWindowTokens;
+    if (controls.inspectSelectedModel) {
+      normalizeDraftModelSelection(draft.selection, inspection);
     }
-    const thinkingOptionId =
-      draft.selection.reasoningEffort ??
-      (inspection?.status === "ready"
-        ? inspection.configuration?.effectiveThinkingOptionId
-        : undefined);
     return {
       sessionId: draft.id,
       cwd: draft.cwd,
@@ -1516,27 +1508,7 @@ export class ChSessions {
                       imageLimits: WEB_IMAGE_LIMITS,
                     }
                   : {}),
-                modelSelection: {
-                  lastUsed: null,
-                  ...(inspection?.status === "ready" &&
-                  inspection.capabilities.configuration.selectContextWindow === true
-                    ? { contextWindowSelectionSupported: true }
-                    : {}),
-                  next: {
-                    ...draft.selection,
-                    ...(thinkingOptionId ? { reasoningEffort: thinkingOptionId } : {}),
-                  },
-                  ...(inspection?.status === "ready" && inspection.configuration?.contextWindow
-                    ? {
-                        contextWindow: {
-                          ...inspection.configuration.contextWindow,
-                          currentValue:
-                            draft.selection.contextWindowTokens ??
-                            inspection.configuration.contextWindow.currentValue,
-                        },
-                      }
-                    : {}),
-                },
+                modelSelection: draftModelSelection(draft.selection, inspection),
                 codexPlanMode:
                   draft.selection.provider === "codex" && supportsPlan
                     ? draft.codexPlanMode === true
@@ -1750,7 +1722,7 @@ export class ChSessions {
           error.code === "host/rejected" &&
           (error.details as { hostCode?: unknown })?.hostCode === -32098
         ) {
-          await this.catalog
+          const inspection = await this.catalog
             .inspect(
               draft.selection.provider,
               draft.cwd,
@@ -1758,14 +1730,20 @@ export class ChSessions {
               harnessModelRefFromKey(draft.selection.model),
             )
             .catch(() => undefined);
-          const summary = await this.draftSummary(draft).catch(() => undefined);
+          if (inspection?.status === "ready") {
+            normalizeDraftModelSelection(draft.selection, inspection);
+          }
           if (!this.closed && this.drafts.get(draft.id) === draft && draft.creating === creating) {
             delete draft.creating;
-            if (summary) {
+            if (inspection?.status === "ready") {
               for (const sink of this.controls) {
-                for (const [key, value] of Object.entries(summary.projections.values)) {
-                  sink.push({ type: "projection", sessionId: draft.id, key, value, seq: 0 });
-                }
+                sink.push({
+                  type: "projection",
+                  sessionId: draft.id,
+                  key: "modelSelection",
+                  value: draftModelSelection(draft.selection, inspection),
+                  seq: 0,
+                });
               }
             }
           }

@@ -515,14 +515,110 @@ for (const withdrawn of ["none", "option", "window", "unavailable", "during-sele
   });
 }
 
-for (const known of [true, false]) {
-  it(`reopens a draft only after a confirmed context creation rejection (known=${known})`, async (t) => {
+for (const scenario of ["valid", "withdrawn", "unavailable"] as const) {
+  it(`reconciles scoped draft Thinking without discarding a valid budget (${scenario})`, async (t) => {
+    const f = await fixture(t);
+    let refreshed = false;
+    const request = f.host.request.bind(f.host);
+    f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (method !== "codexhost/harness/inspect") {
+        return request<T>(method, params);
+      }
+      if (refreshed && params.model && scenario === "unavailable") {
+        return {
+          status: "unavailable",
+          error: { code: "internalError", message: "Probe unavailable", retryable: true },
+        } as T;
+      }
+      const ids = refreshed && scenario === "withdrawn" ? ["high"] : ["low", "high"];
+      return {
+        ...f.host.inspection,
+        catalog: {
+          models: [{ ref: { id: "native" }, label: "Native", supportedThinkingOptionIds: ids }],
+          defaultModel: { id: "native" },
+          thinkingOptions: ids.map((id) => ({ id, label: id })),
+        },
+        capabilities: {
+          ...f.host.inspection.capabilities,
+          configuration: {
+            ...f.host.inspection.capabilities.configuration,
+            selectThinkingOption: true,
+            selectContextWindow: true,
+          },
+        },
+        ...(params.model
+          ? {
+              configuration: {
+                effectiveModel: { id: "native" },
+                effectiveThinkingOptionId: ids[0],
+                availableThinkingOptions: ids.map((id) => ({ id, label: id })),
+                contextWindow: {
+                  currentValue: 300000,
+                  options: [300000, 600000].map((value) => ({ value, label: String(value) })),
+                },
+              },
+            }
+          : {}),
+      } as T;
+    };
+    await f.sessions.catalog.inspect("fake", f.root, true);
+    const created = await f.rpc.dispatch("session/create", { args: { cwd: f.root } });
+    assert.ok(created.ok);
+    const { sessionId } = created.value as { sessionId: string };
+    assert.ok(
+      (
+        await f.rpc.dispatch("session/selectModel", {
+          args: {
+            sessionId,
+            provider: "fake",
+            model: "native",
+            reasoningEffort: "low",
+            contextWindowTokens: 600000,
+          },
+        })
+      ).ok,
+    );
+    refreshed = true;
+    await f.sessions.catalog.inspect("fake", f.root, true, { id: "native" });
+    const projection = await f.rpc.dispatch("session/projections", { args: { sessionId } });
+    assert.ok(projection.ok);
+    const value = (
+      projection.value as {
+        values: {
+          modelSelection: { next: { reasoningEffort: string; contextWindowTokens: number } };
+        };
+      }
+    ).values.modelSelection;
+    assert.equal(value.next.reasoningEffort, scenario === "withdrawn" ? "high" : "low");
+    assert.equal(value.next.contextWindowTokens, 600000);
+    assert.ok(
+      (
+        await f.rpc.dispatch("session/prompt", {
+          args: { sessionId, content: [{ type: "text", text: "hello" }] },
+        })
+      ).ok,
+    );
+    const start = f.host.requests.find(({ method }) => method === "thread/start");
+    const { decodeHarnessPluginRoute } = await import("@codexhost/shared-contracts");
+    assert.equal(
+      decodeHarnessPluginRoute(start?.params.model)?.thinkingOptionId,
+      scenario === "withdrawn" ? undefined : "low",
+    );
+  });
+}
+
+for (const scenario of ["known", "unknown", "base-unavailable"] as const) {
+  const known = scenario !== "unknown";
+  it(`reopens a draft only after a confirmed context creation rejection (${scenario})`, async (t) => {
     const f = await fixture(t);
     let withdrawn = false;
     let starts = 0;
     const request = f.host.request.bind(f.host);
     f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
       if (method === "codexhost/harness/inspect") {
+        if (withdrawn && !params.model && scenario === "base-unavailable") {
+          throw new Error("Base discovery unavailable");
+        }
         return {
           ...f.host.inspection,
           capabilities: {
@@ -589,6 +685,14 @@ for (const known of [true, false]) {
           .contextWindowTokens,
         undefined,
       );
+    }
+    if (scenario === "base-unavailable") {
+      assert.ok((await send()).ok);
+      assert.equal(starts, 2);
+      const { decodeHarnessPluginRoute } = await import("@codexhost/shared-contracts");
+      const start = f.host.requests.find(({ method }) => method === "thread/start");
+      assert.equal(decodeHarnessPluginRoute(start?.params.model)?.contextWindowTokens, undefined);
+      return;
     }
     const changed = await select(300000);
     if (known) {

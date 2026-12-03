@@ -21,6 +21,8 @@ import {
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import {
   createFixture,
   messageParams,
@@ -103,6 +105,34 @@ async function setup() {
   };
   return { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize };
 }
+
+it("returns Group creation cleanup errors to its caller without sending an internal Desktop reply", async () => {
+  const { fixture } = await setup();
+  fixture.adapter.open = async () => {
+    const directory = join(fixture.mappingStoreDirectory, "threads");
+    const record = readdirSync(directory).find((name) => name.endsWith(".json"));
+    expect(record).toBeDefined();
+    const path = join(directory, record!);
+    rmSync(path);
+    mkdirSync(path);
+    return {
+      ok: false,
+      error: { code: "unavailable", message: "Native open rejected", retryable: false },
+    };
+  };
+  const result = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+    defaultCwd: "/synthetic",
+    members: [{ kind: "harness", harnessId: "pi" }],
+  });
+  expect(result).toMatchObject({
+    error: { message: "External Thread cleanup could not be confirmed" },
+  });
+  expect(
+    fixture.collector.messages.some(
+      (message) => typeof message.id === "string" && message.id.startsWith("group:"),
+    ),
+  ).toBe(false);
+});
 
 it("serves mixed member CRUD over the client channel and preserves underlying Threads on removal/deletion", async () => {
   const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =

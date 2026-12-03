@@ -165,4 +165,91 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(column.querySelector(`[${ROLES_TRIGGER_ATTRIBUTE}]`)).toBeNull();
     expect(sidebarScroll.querySelector(`[${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`)).toBeNull();
   });
+
+  it("rebinds group notifications after Host client replacement and paginates thread/list", async () => {
+    setupCodexDesktopDom();
+    let capturedAdapter:
+      Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mount"]>[2] | null = null;
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: (_kind, _shadow, adapter) => {
+        capturedAdapter = adapter;
+        return { unmount: vi.fn() };
+      },
+      mountGroupsSidebar: (_shadow, adapter) => {
+        capturedAdapter = adapter;
+        return { setActive: vi.fn(), unmount: vi.fn() };
+      },
+    };
+
+    const unsub1 = vi.fn();
+    let emit1: ((event: { roomId?: string }) => void) | undefined;
+    const unsub2 = vi.fn();
+    let emit2: ((event: { roomId?: string }) => void) | undefined;
+    const send2 = vi.fn(async (_method: string, params?: Record<string, unknown>) => {
+      if (params?.cursor === "cursor-2") {
+        return {
+          data: [
+            { id: "t-2", name: "Duplicate", cwd: "/repo/a", updatedAt: 2 },
+            { id: "t-3", name: "Third", cwd: "/repo/b", updatedAt: 3 },
+          ],
+          nextCursor: null,
+        };
+      }
+      return {
+        data: [
+          { id: "t-1", name: "First", cwd: "/repo/a", updatedAt: 1 },
+          { id: "t-2", name: "Second", cwd: "/repo/a", updatedAt: 2 },
+        ],
+        nextCursor: "cursor-2",
+      };
+    });
+
+    type Client = ReturnType<Parameters<typeof installDesktopSurfacesLifecycle>[1]["getClient"]>;
+    let activeClient = {
+      sendDesktopSurfaceRequest: vi.fn(async () => ({ data: [] })),
+      subscribeGroupsChanged: vi.fn((cb: (event: { roomId?: string }) => void) => {
+        emit1 = cb;
+        return unsub1;
+      }),
+    } as unknown as Client;
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => activeClient,
+      getLocale: () => "en-US",
+      getWorkspaceRoots: () => [],
+      openThread: vi.fn(async () => undefined),
+    });
+
+    const received: Array<{ roomId?: string }> = [];
+    const stop = capturedAdapter!.subscribeGroupsChanged((event) => received.push(event));
+    emit1?.({ roomId: "room-a" });
+    expect(received).toEqual([{ roomId: "room-a" }]);
+
+    // Replace the local Host client and refresh; subscription should move to the new client.
+    activeClient = {
+      sendDesktopSurfaceRequest: send2,
+      subscribeGroupsChanged: vi.fn((cb: (event: { roomId?: string }) => void) => {
+        emit2 = cb;
+        return unsub2;
+      }),
+    } as unknown as Client;
+    lifecycle.refresh();
+    expect(unsub1).toHaveBeenCalledTimes(1);
+    expect(received).toEqual([{ roomId: "room-a" }, {}]);
+
+    emit2?.({ roomId: "room-b" });
+    expect(received).toEqual([{ roomId: "room-a" }, {}, { roomId: "room-b" }]);
+
+    // Paginate thread/list across nextCursor and deduplicate IDs.
+    const threads = await capturedAdapter!.listThreads();
+    expect(threads.map((t) => t.id)).toEqual(["t-1", "t-2", "t-3"]);
+    expect(threads.map((t) => t.cwd)).toEqual(["/repo/a", "/repo/a", "/repo/b"]);
+    expect(send2).toHaveBeenCalledTimes(2);
+    expect(send2).toHaveBeenNthCalledWith(1, "thread/list", { limit: 100 });
+    expect(send2).toHaveBeenNthCalledWith(2, "thread/list", { limit: 100, cursor: "cursor-2" });
+
+    stop();
+    expect(unsub2).toHaveBeenCalledTimes(1);
+    lifecycle.dispose();
+  });
 });

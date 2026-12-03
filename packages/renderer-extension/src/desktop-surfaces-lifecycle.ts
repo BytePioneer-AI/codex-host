@@ -520,13 +520,10 @@ export function installDesktopSurfacesLifecycle(
     updateSelectionState();
   };
 
+  const MAX_THREAD_LIST_PAGES = 20;
   const listThreads = async () => {
     const client = options.getClient();
     if (!client?.sendDesktopSurfaceRequest) return [];
-    const raw = await client.sendDesktopSurfaceRequest<{
-      data?: readonly Record<string, unknown>[];
-    }>("thread/list", { limit: 100 });
-    const rows = Array.isArray(raw?.data) ? raw.data : [];
     const result: {
       id: string;
       title: string;
@@ -534,24 +531,42 @@ export function installDesktopSurfacesLifecycle(
       updatedAt: number;
       running: boolean;
     }[] = [];
-    for (const row of rows) {
-      if (!row || typeof row !== "object") continue;
-      const id = typeof row.id === "string" ? row.id : "";
-      if (!id) continue;
-      const title =
-        (typeof row.name === "string" && row.name.trim()) ||
-        (typeof row.title === "string" && row.title.trim()) ||
-        (typeof row.preview === "string" && row.preview.trim().slice(0, 80)) ||
-        id.slice(0, 8);
-      const cwd = typeof row.cwd === "string" ? row.cwd : "";
-      const status = row.status as { type?: unknown } | undefined;
-      result.push({
-        id,
-        title,
-        cwd,
-        updatedAt: normalizeTimestampMs(row.updatedAt ?? row.createdAt),
-        running: status?.type === "active",
-      });
+    const seenIds = new Set<string>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_THREAD_LIST_PAGES; page += 1) {
+      const raw = await client.sendDesktopSurfaceRequest<{
+        data?: readonly Record<string, unknown>[];
+        nextCursor?: string | null;
+      }>("thread/list", cursor !== undefined ? { limit: 100, cursor } : { limit: 100 });
+      const rows = Array.isArray(raw?.data) ? raw.data : [];
+      for (const row of rows) {
+        if (!row || typeof row !== "object") continue;
+        const id = typeof row.id === "string" ? row.id : "";
+        if (!id || seenIds.has(id)) continue;
+        seenIds.add(id);
+        const title =
+          (typeof row.name === "string" && row.name.trim()) ||
+          (typeof row.title === "string" && row.title.trim()) ||
+          (typeof row.preview === "string" && row.preview.trim().slice(0, 80)) ||
+          id.slice(0, 8);
+        const cwd = typeof row.cwd === "string" ? row.cwd : "";
+        const status = row.status as { type?: unknown } | undefined;
+        result.push({
+          id,
+          title,
+          cwd,
+          updatedAt: normalizeTimestampMs(row.updatedAt ?? row.createdAt),
+          running: status?.type === "active",
+        });
+      }
+      const nextCursor =
+        typeof raw?.nextCursor === "string" && raw.nextCursor.length > 0
+          ? raw.nextCursor
+          : undefined;
+      if (!nextCursor || seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
     }
     return result;
   };
@@ -780,6 +795,31 @@ export function installDesktopSurfacesLifecycle(
 
   // Single stable adapter object shared by the embedded sidebar `群聊` list and Main pane surfaces
   // so `desktop-surfaces/entry.tsx` reuses one shared `DesktopStores` instance across both.
+  const groupChangeListeners = new Set<(event: { roomId?: string }) => void>();
+  let subscribedGroupsClient: RendererModelClient | null = null;
+  let unsubscribeGroupsClient: (() => void) | null = null;
+
+  const syncGroupsClientSubscription = (): void => {
+    if (disposed) return;
+    const client = options.getClient();
+    if (groupChangeListeners.size === 0 || !client?.subscribeGroupsChanged) {
+      unsubscribeGroupsClient?.();
+      unsubscribeGroupsClient = null;
+      subscribedGroupsClient = null;
+      return;
+    }
+    if (client === subscribedGroupsClient && unsubscribeGroupsClient) return;
+    const reconnected = subscribedGroupsClient !== null;
+    unsubscribeGroupsClient?.();
+    subscribedGroupsClient = client;
+    unsubscribeGroupsClient = client.subscribeGroupsChanged((event) => {
+      for (const listener of [...groupChangeListeners]) listener(event);
+    });
+    if (reconnected) {
+      for (const listener of [...groupChangeListeners]) listener({});
+    }
+  };
+
   const sharedAdapter: DesktopSurfacesAdapter = {
     get locale() {
       return locale;
@@ -809,6 +849,7 @@ export function installDesktopSurfacesLifecycle(
       ]);
     },
     async rpc<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+      syncGroupsClientSubscription();
       const client = options.getClient();
       if (!client?.sendDesktopSurfaceRequest) {
         throw new Error("Local Host client is unavailable");
@@ -816,8 +857,12 @@ export function installDesktopSurfacesLifecycle(
       return client.sendDesktopSurfaceRequest<T>(method, params);
     },
     subscribeGroupsChanged(listener) {
-      const client = options.getClient();
-      return client?.subscribeGroupsChanged?.(listener) ?? (() => {});
+      groupChangeListeners.add(listener);
+      syncGroupsClientSubscription();
+      return () => {
+        groupChangeListeners.delete(listener);
+        syncGroupsClientSubscription();
+      };
     },
     listThreads,
     listHarnesses,
@@ -936,6 +981,7 @@ export function installDesktopSurfacesLifecycle(
       mountedAny = true;
     }
     ensureSidebarGroupsMounted();
+    syncGroupsClientSubscription();
     if (hostContainer) syncHostBounds();
     updateSelectionState();
     return mountedAny || Boolean(sidebarHost?.isConnected);
@@ -980,6 +1026,10 @@ export function installDesktopSurfacesLifecycle(
       localeListeners.clear();
       schemeListeners.clear();
       showGroupsListeners.clear();
+      groupChangeListeners.clear();
+      unsubscribeGroupsClient?.();
+      unsubscribeGroupsClient = null;
+      subscribedGroupsClient = null;
     },
   };
 }

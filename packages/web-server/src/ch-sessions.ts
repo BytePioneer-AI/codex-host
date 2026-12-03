@@ -43,6 +43,9 @@ import {
   rolesGetResultSchema,
   threadRoleSnapshotSchema,
   type HarnessDisplayEntries,
+  type HarnessContextWindow,
+  type HarnessInspection,
+  type HarnessModelRef,
   type ThreadCatalogReadParams,
   type ThreadHandoffMetadata,
   type ThreadRoleSnapshot,
@@ -138,6 +141,15 @@ interface Draft {
   titleRequested?: boolean;
   /** Agent Role the first prompt starts with; its Model choices are already in `selection`. */
   roleSlug?: string;
+  /** True once the user explicitly selected a Role, Harness, or Model on this blank draft. */
+  explicitSelection?: boolean;
+}
+
+interface OwnerConfigurationSnapshot {
+  effectiveModel?: HarnessModelRef | undefined;
+  effectiveThinkingOptionId?: string | undefined;
+  effectivePermissionModeId?: string | undefined;
+  contextWindow?: HarnessContextWindow | undefined;
 }
 
 /** Absent and `null` both mean "no Role"; anything else must be a valid slug. */
@@ -161,6 +173,8 @@ export class ChSessions {
   private readonly handoffs = new Map<string, ThreadHandoffMetadata | null>();
   /** Role identities confirmed by owner inspection, for reads whose Thread object omits them. */
   private readonly roleSnapshots = new Map<string, ThreadRoleSnapshot>();
+  /** Latest confirmed Thread configuration, so initial views project modelSelection without waiting for Harness discovery. */
+  private readonly ownerConfigurations = new Map<string, OwnerConfigurationSnapshot>();
   /** Loaded rows accumulate across partial official pages; drafts are not Host Threads. */
   private readonly threads = new WebThreadStates();
   private readonly nativeGoals: ChNativeGoals;
@@ -990,6 +1004,7 @@ export class ChSessions {
         if (!this.rows.has(id)) {
           this.handoffs.delete(id);
           this.roleSnapshots.delete(id);
+          this.ownerConfigurations.delete(id);
           this.events.emit("api-session/removed", id);
         }
   }
@@ -1001,6 +1016,12 @@ export class ChSessions {
       await this.host.request("codexhost/thread/inspect", { threadId: resolved }),
     );
     this.handoffs.set(resolved, inspection.handoff ?? null);
+    this.ownerConfigurations.set(resolved, {
+      effectiveModel: inspection.effectiveModel,
+      effectiveThinkingOptionId: inspection.effectiveThinkingOptionId,
+      effectivePermissionModeId: inspection.effectivePermissionModeId,
+      contextWindow: "contextWindow" in inspection ? inspection.contextWindow : undefined,
+    });
     if (inspection.roleSnapshot) {
       this.roleSnapshots.set(resolved, inspection.roleSnapshot);
       const view = this.threads.view(resolved);
@@ -1156,6 +1177,18 @@ export class ChSessions {
           ? mode === "plan"
           : null,
       );
+      const ownerConfig = view.ownerSnapshot?.configuration ?? this.ownerConfigurations.get(id);
+      if (ownerConfig) {
+        if (view.ownerSnapshot) {
+          this.ownerConfigurations.set(id, {
+            effectiveModel: ownerConfig.effectiveModel,
+            effectiveThinkingOptionId: ownerConfig.effectiveThinkingOptionId,
+            effectivePermissionModeId: ownerConfig.effectivePermissionModeId,
+            contextWindow: ownerConfig.contextWindow,
+          });
+        }
+        this.projectOwnerConfiguration(view, harnessId, ownerConfig);
+      }
     }
     if (view.ownerSnapshot && this.hostOnline && !this.closed) {
       this.syncedRunningInteractions.add(id);
@@ -1219,6 +1252,34 @@ export class ChSessions {
       }
     })();
   }
+  private projectOwnerConfiguration(
+    view: ChThreadHistory,
+    harnessId: string,
+    owner: OwnerConfigurationSnapshot,
+  ): void {
+    view.log.setProjection("permissions", {
+      currentValue: owner.effectivePermissionModeId ?? "",
+    });
+    const selection = {
+      provider: harnessId,
+      ...(owner.contextWindow ? { contextWindowTokens: owner.contextWindow.currentValue } : {}),
+      model: owner.effectiveModel ? harnessModelRefKey(owner.effectiveModel) : "harness",
+      ...(owner.effectiveThinkingOptionId
+        ? { reasoningEffort: owner.effectiveThinkingOptionId }
+        : {}),
+    };
+    view.log.setProjection("modelSelection", {
+      lastUsed: selection,
+      next: selection,
+      ...((
+        view.log.projections.modelSelection as
+          { contextWindowSelectionSupported?: boolean } | undefined
+      )?.contextWindowSelectionSupported === true
+        ? { contextWindowSelectionSupported: true }
+        : {}),
+      ...(owner.contextWindow ? { contextWindow: owner.contextWindow } : {}),
+    });
+  }
   private loadControls(
     view: ChThreadHistory,
     harnessId: string,
@@ -1228,69 +1289,69 @@ export class ChSessions {
     const id = view.thread.id;
     if ((this.threads.get(id)?.configurationRevision ?? 0) !== configurationRevision) return;
     if (!force && this.threads.get(id)?.controls) return;
-    // Runtime inspection/config discovery must not gate the history snapshot.
-    const loading = Promise.all([
-      view.ownerSnapshot ? Promise.resolve(view.ownerSnapshot.configuration) : this.owner(id),
-      this.catalog.inspect(harnessId, view.thread.cwd),
-    ])
-      .then(([owner, inspection]) => {
-        if (
-          this.closed ||
-          this.threads.view(id) !== view ||
-          this.threads.get(id)?.controls !== loading ||
-          (this.threads.get(id)?.configurationRevision ?? 0) !== configurationRevision
-        )
-          return;
-        const target = view.editableMessage();
-        view.log.setProjection("sentMessageEdit", {
-          seq:
-            target &&
-            inspection.status === "ready" &&
-            inspection.capabilities.history.rollbackLastTurn &&
-            !view.thread.parentThreadId &&
-            view.thread.canAcceptDirectInput !== false &&
-            editedNativeInput(target.input, "")
-              ? target.seq
-              : null,
+    const loading: Promise<void> = (async () => {
+      const isCurrent = () =>
+        !this.closed &&
+        this.threads.view(id) === view &&
+        this.threads.get(id)?.controls === loading &&
+        (this.threads.get(id)?.configurationRevision ?? 0) === configurationRevision;
+      // Decouple confirmed Thread configuration from Harness discovery so slow or
+      // failing `catalog.inspect` never delays or hides modelSelection.
+      const ownerTask = view.ownerSnapshot
+        ? Promise.resolve()
+        : this.owner(id)
+            .then((owner) => {
+              if (!isCurrent()) return;
+              view.log.setProjection(WEB_HANDOFF_PROJECTION, owner.handoff ?? null);
+              this.projectOwnerConfiguration(view, harnessId, owner);
+            })
+            .catch(() => {
+              // Preserve confirmed configuration on failure; later reads retry.
+            });
+      const inspectTask = this.catalog
+        .inspect(harnessId, view.thread.cwd)
+        .then((inspection: HarnessInspection) => {
+          if (!isCurrent()) return;
+          const target = view.editableMessage();
+          view.log.setProjection("sentMessageEdit", {
+            seq:
+              target &&
+              inspection.status === "ready" &&
+              inspection.capabilities.history.rollbackLastTurn &&
+              !view.thread.parentThreadId &&
+              view.thread.canAcceptDirectInput !== false &&
+              editedNativeInput(target.input, "")
+                ? target.seq
+                : null,
+          });
+          view.log.setProjection(
+            "nativePermissions",
+            nativePermissionView(harnessId, inspection as Inspection, true),
+          );
+          return inspection;
+        })
+        .catch(() => {
+          // Controls remain absent on failure; history stays usable and later reads retry.
         });
-        view.log.setProjection("permissions", {
-          currentValue: owner.effectivePermissionModeId ?? "",
-        });
-        view.log.setProjection(
-          "nativePermissions",
-          nativePermissionView(harnessId, inspection as Inspection, true),
-        );
-        if ("handoff" in owner) {
-          view.log.setProjection(WEB_HANDOFF_PROJECTION, owner.handoff ?? null);
-        } else if (!view.ownerSnapshot) {
-          view.log.setProjection(WEB_HANDOFF_PROJECTION, null);
+      const [, inspection] = await Promise.all([ownerTask, inspectTask]);
+      if (isCurrent() && inspection?.status === "ready") {
+        const projection = view.log.projections.modelSelection as
+          Record<string, unknown> | undefined;
+        const supported = inspection.capabilities.configuration.selectContextWindow === true;
+        if (projection && (projection.contextWindowSelectionSupported === true) !== supported) {
+          const next = { ...projection };
+          if (supported) {
+            next.contextWindowSelectionSupported = true;
+          } else {
+            delete next.contextWindowSelectionSupported;
+          }
+          view.log.setProjection("modelSelection", next);
         }
-        const contextWindow = "contextWindow" in owner ? owner.contextWindow : undefined;
-        const selection = {
-          provider: harnessId,
-          ...(contextWindow ? { contextWindowTokens: contextWindow.currentValue } : {}),
-          model: owner.effectiveModel ? harnessModelRefKey(owner.effectiveModel) : "harness",
-          ...(owner.effectiveThinkingOptionId
-            ? { reasoningEffort: owner.effectiveThinkingOptionId }
-            : {}),
-        };
-        view.log.setProjection("modelSelection", {
-          lastUsed: selection,
-          next: selection,
-          ...(inspection.status === "ready" &&
-          inspection.capabilities.configuration.selectContextWindow === true
-            ? { contextWindowSelectionSupported: true }
-            : {}),
-          ...(contextWindow ? { contextWindow } : {}),
-        });
-      })
-      .catch(() => {
-        // Controls remain absent on failure; history stays usable and later reads retry.
-      })
-      .finally(() => {
-        const current = this.threads.get(id);
-        if (current?.controls === loading) delete current.controls;
-      });
+      }
+    })().finally(() => {
+      const current = this.threads.get(id);
+      if (current && current.controls === loading) delete current.controls;
+    });
     this.threads.ensure(id).controls = loading;
   }
   private async summary(row: ChThread, harnessId = this.threads.harnessId(row.id)) {
@@ -1481,6 +1542,7 @@ export class ChSessions {
                     ? draft.codexPlanMode === true
                     : null,
                 draftRoleSlug: draft.roleSlug ?? null,
+                draftSelectionExplicit: draft.explicitSelection === true,
               }
             : draft.roleSlug !== undefined || includeClearedRole
               ? { draftRoleSlug: draft.roleSlug ?? null }
@@ -1603,7 +1665,7 @@ export class ChSessions {
       ...(cwd ? { cwd } : {}),
       ...(projectId ? { projectId } : {}),
       ...(projectHarnessId ? { projectHarnessId } : {}),
-      ...(typeof roleSlug === "string" ? { roleSlug } : {}),
+      ...(typeof roleSlug === "string" ? { roleSlug, explicitSelection: true } : {}),
       selection,
       createdAt: Date.now(),
     };
@@ -2007,6 +2069,7 @@ export class ChSessions {
     this.rows.delete(id);
     this.handoffs.delete(id);
     this.roleSnapshots.delete(id);
+    this.ownerConfigurations.delete(id);
     this.threads.delete(id);
     this.tree.forget(id);
     const archived = this.workspaces.localArchivedSessionIds();
@@ -2496,6 +2559,7 @@ export class ChSessions {
         } else if (roleSlug === null || before.provider !== request.provider) {
           delete draft.roleSlug;
         }
+        draft.explicitSelection = true;
         if (before.provider !== request.provider) this.events.emit("commands/change");
         // A Role's Model choices must not overwrite the user's per-Harness new-thread defaults.
         if (!draft.roleSlug) {
@@ -2555,6 +2619,14 @@ export class ChSessions {
             ? { reasoningEffort: configuration.effectiveThinkingOptionId }
             : {}),
         };
+        const previousConfig = this.ownerConfigurations.get(id);
+        this.ownerConfigurations.set(id, {
+          effectiveModel: configuration.effectiveModel,
+          effectiveThinkingOptionId: configuration.effectiveThinkingOptionId,
+          effectivePermissionModeId:
+            configuration.effectivePermissionModeId ?? previousConfig?.effectivePermissionModeId,
+          contextWindow: configuration.contextWindow,
+        });
         state.view?.log.setProjection("modelSelection", {
           lastUsed: selection,
           next: selection,

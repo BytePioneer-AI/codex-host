@@ -1,12 +1,19 @@
 /** Strict per-session header/body content inserted into the resident conversation layout. */
 
+import { useSyncExternalStore } from "react";
 import clsx from "clsx";
 import type {
   SessionListState,
   SessionSummary,
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import { RoleAvatar, type RoleAvatarProps } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  knownRoleAvatar,
+  RoleAvatar,
+  roleAvatarsVersion,
+  subscribeRoleAvatars,
+  type RoleAvatarProps,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   ConversationSessionHeaderSlotProps,
   ConversationSessionSlotProps,
@@ -111,6 +118,7 @@ export function ConversationSessionHeader({
   const selectedId = useStore((s) => s.view);
   const active = resolveActiveView(tabs, selectedId);
   const ancestry = useSessions((s) => deriveAncestry(s, sessionId), equalBreadcrumbs);
+  useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
   const showTabs = !hideChrome && tabs.length > 1;
   return (
     <>
@@ -138,18 +146,22 @@ export function ConversationSessionHeader({
                     // rather than a disabled button: on darwin desktop a button
                     // would subtract itself from the header's drag row (ui-web
                     // base.css) and leave the title inert for dragging too.
-                    const roleTooltip =
+                    const liveRole =
                       summary.roleSnapshot === undefined
                         ? undefined
+                        : (knownRoleAvatar(summary.roleSnapshot.slug) ?? summary.roleSnapshot);
+                    const roleTooltip =
+                      liveRole === undefined
+                        ? undefined
                         : summary.harnessName
-                          ? `${summary.roleSnapshot.name} · ${summary.harnessName}`
-                          : summary.roleSnapshot.name;
+                          ? `${liveRole.name} · ${summary.harnessName}`
+                          : liveRole.name;
                     const roleBadge =
-                      summary.roleSnapshot === undefined ? null : (
+                      liveRole === undefined ? null : (
                         <RoleAvatar
-                          avatar={summary.roleSnapshot.avatar}
-                          accentColor={summary.roleSnapshot.accentColor}
-                          size={20}
+                          avatar={liveRole.avatar}
+                          accentColor={liveRole.accentColor}
+                          size={24}
                           title={roleTooltip}
                           label={roleTooltip}
                           className={css.crumbRoleAvatar}

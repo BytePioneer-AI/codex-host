@@ -13,7 +13,7 @@ export const ROLE_ACCENT_SWATCHES: Readonly<Record<RoleAccentColor, string>> = {
 
 /**
  * Resolve a Role avatar reference to the Web route that serves it.
- * @param avatar - `builtin:<id>` or `custom:<file>` from the Role contract.
+ * @param avatar - `builtin:<id>`, `custom:<file>`, or `catalog:<file>` from the Role contract.
  * @returns a page-relative URL, matching the other same-origin Web routes.
  */
 export function roleAvatarUrl(avatar: RoleAvatar | string): string {
@@ -21,6 +21,8 @@ export function roleAvatarUrl(avatar: RoleAvatar | string): string {
     return `role-avatars/builtin/${encodeURIComponent(avatar.slice("builtin:".length))}.webp`;
   if (avatar.startsWith("custom:"))
     return `role-avatars/custom/${encodeURIComponent(avatar.slice("custom:".length))}`;
+  if (avatar.startsWith("catalog:"))
+    return `role-avatars/catalog/${encodeURIComponent(avatar.slice("catalog:".length))}`;
   return "";
 }
 

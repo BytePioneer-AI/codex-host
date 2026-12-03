@@ -19,13 +19,12 @@ import {
   selectionKeyToRoleModel,
   type AgentRole,
   type RoleAccentColor,
-  type RoleAvatar as RoleAvatarRef,
   type SaveAgentRoleInput,
+  type SaveRoleAvatar,
 } from "@codexhost/shared-contracts";
 import type { ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import {
   Button,
-  IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
   IconPlusOutlineRegular,
   IconWarningOutlineRegular,
@@ -36,9 +35,10 @@ import {
   useModalLayer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import { SelectField } from "../SelectField.tsx";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
 import { RoleHarnessIcon } from "./RoleHarnessIcon.tsx";
-import { deriveRoleSlugPreview, RoleAvatarUploadError, uploadRoleAvatar } from "./api.ts";
+import { RoleAvatarUploadError, uploadRoleAvatar } from "./api.ts";
 import css from "./RoleEditorDrawer.module.css";
 
 const ACCENT_COLORS: readonly RoleAccentColor[] = roleAccentColorSchema.options;
@@ -51,9 +51,31 @@ export interface RoleEditorDrawerProps {
   readonly target: RoleEditorTarget | null;
   readonly harnesses: readonly ModelProviderGroup[];
   readonly defaultHarnessId: string;
+  readonly defaultModelLabelOf?: ((harnessId: string) => string | undefined) | undefined;
   readonly onSave: (input: SaveAgentRoleInput) => Promise<AgentRole>;
+  readonly onSaveAndSubmit?: ((role: AgentRole) => void) | undefined;
   readonly onClose: () => void;
   readonly t: TranslateNS<"codexhostRoles">;
+}
+
+function SubmitUpIcon({ size = 13 }: { size?: number }): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.45}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 10.5V2.75" />
+      <path d="M5.25 5.25 8 2.5l2.75 2.75" />
+      <path d="M3 9.75v2.5A1.25 1.25 0 0 0 4.25 13.5h7.5A1.25 1.25 0 0 0 13 12.25v-2.5" />
+    </svg>
+  );
 }
 
 function ExpandIcon({ expanded }: { expanded: boolean }): ReactNode {
@@ -101,15 +123,13 @@ function toEditorModelKey(model: string | undefined): string {
   }
 }
 
-function randomSlugSuffix(): string {
-  return Math.random().toString(36).slice(2, 10);
-}
-
 export function RoleEditorDrawer({
   target,
   harnesses,
   defaultHarnessId,
+  defaultModelLabelOf,
   onSave,
+  onSaveAndSubmit,
   onClose,
   t,
 }: RoleEditorDrawerProps): ReactNode {
@@ -131,11 +151,10 @@ export function RoleEditorDrawer({
   const [harnessId, setHarnessId] = useState(defaultHarnessId);
   const [model, setModel] = useState("");
   const [thinkingOptionId, setThinkingOptionId] = useState("");
-  const [avatar, setAvatar] = useState<RoleAvatarRef>(defaultAvatar());
-  const [customAvatar, setCustomAvatar] = useState<RoleAvatarRef | null>(null);
+  const [avatar, setAvatar] = useState<SaveRoleAvatar>(defaultAvatar());
+  const [customAvatar, setCustomAvatar] = useState<SaveRoleAvatar | null>(null);
   const [accentColor, setAccentColor] = useState<RoleAccentColor>("stone");
   const [instructions, setInstructions] = useState("");
-  const [fallbackSuffix, setFallbackSuffix] = useState(randomSlugSuffix);
   const [expandedInstructions, setExpandedInstructions] = useState(false);
 
   const [uploading, setUploading] = useState(false);
@@ -155,7 +174,6 @@ export function RoleEditorDrawer({
     setHarnessError(null);
     setSaving(false);
     setSaveError(null);
-    setFallbackSuffix(randomSlugSuffix());
     if (target.mode === "edit") {
       const { role } = target;
       setName(role.name);
@@ -177,7 +195,11 @@ export function RoleEditorDrawer({
     setModel(toEditorModelKey(seed?.model));
     setThinkingOptionId(seed?.thinkingOptionId ?? "");
     setAvatar(seededAvatar);
-    setCustomAvatar(seededAvatar.startsWith("custom:") ? seededAvatar : null);
+    setCustomAvatar(
+      seededAvatar.startsWith("custom:") || seededAvatar.startsWith("catalog:")
+        ? seededAvatar
+        : null,
+    );
     setAccentColor(seed?.accentColor ?? "stone");
     setInstructions(seed?.instructions ?? "");
   }, [target]);
@@ -224,7 +246,6 @@ export function RoleEditorDrawer({
   if (!open || target === null) return null;
 
   const isEdit = target.mode === "edit";
-  const displaySlug = isEdit ? target.role.slug : deriveRoleSlugPreview(name, fallbackSuffix);
   const harnessDisplayName = selectedHarness?.name ?? harnessId;
   const fallbackModelLabel =
     model.length > 0
@@ -239,7 +260,7 @@ export function RoleEditorDrawer({
   const modelDisplayName =
     model.length > 0
       ? (availableModels.find((candidate) => candidate.id === model)?.name ?? fallbackModelLabel)
-      : undefined;
+      : (defaultModelLabelOf?.(harnessId) ?? availableModels[0]?.name);
   const stageAccent = ROLE_ACCENT_SWATCHES[accentColor];
 
   const handleHarnessChange = (nextHarnessId: string) => {
@@ -295,7 +316,7 @@ export function RoleEditorDrawer({
     }
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (submitAfterSave = false) => {
     const trimmedName = name.trim();
     if (trimmedName.length === 0) {
       setNameError(t("editor.nameRequired"));
@@ -328,8 +349,11 @@ export function RoleEditorDrawer({
         accentColor,
         instructions,
       };
-      await onSave(payload);
+      const saved = await onSave(payload);
       onClose();
+      if (submitAfterSave) {
+        onSaveAndSubmit?.(saved);
+      }
     } catch (error: unknown) {
       setSaveError(
         t("editor.saveFailed", {
@@ -414,7 +438,7 @@ export function RoleEditorDrawer({
                     preview
                     t={t}
                     role={{
-                      slug: displaySlug,
+                      ...(isEdit ? { slug: target.role.slug } : {}),
                       name,
                       description,
                       avatar,
@@ -426,7 +450,6 @@ export function RoleEditorDrawer({
                     }}
                   />
                 </div>
-                <span className={css.stageHint}>{t("card.interactiveHint")}</span>
               </div>
 
               <section className={css.pickerBlock}>
@@ -546,14 +569,9 @@ export function RoleEditorDrawer({
               <section className={css.sectionCard}>
                 <h3 className={css.sectionTitle}>{t("editor.identity")}</h3>
                 <div className={css.field}>
-                  <div className={css.labelRow}>
-                    <label htmlFor={nameInputId} className={css.label}>
-                      {t("editor.name")}
-                    </label>
-                    <span className={css.slugBadge} title={t("editor.slug")}>
-                      {t("editor.slug")}: <code>@{displaySlug}</code>
-                    </span>
-                  </div>
+                  <label htmlFor={nameInputId} className={css.label}>
+                    {t("editor.name")}
+                  </label>
                   <input
                     id={nameInputId}
                     type="text"
@@ -597,38 +615,30 @@ export function RoleEditorDrawer({
                     <label htmlFor={harnessSelectId} className={css.label}>
                       {t("editor.harness")}
                     </label>
-                    <div
-                      className={clsx(
-                        css.selectWrap,
-                        css.selectWithIcon,
-                        harnessError !== null && css.selectWrapError,
-                      )}
-                    >
-                      <span className={css.selectLeadingIcon} aria-hidden="true">
-                        <RoleHarnessIcon harnessId={harnessId} size={14} />
-                      </span>
-                      <select
-                        id={harnessSelectId}
-                        className={css.select}
-                        value={harnessId}
-                        disabled={saving}
-                        onChange={(event) => handleHarnessChange(event.target.value)}
-                      >
-                        {harnessUnavailable && (
-                          <option value={harnessId}>
-                            {t("editor.harnessUnavailable", { harness: harnessId })}
-                          </option>
-                        )}
-                        {harnesses.map((group) => (
-                          <option key={group.id} value={group.id}>
-                            {group.name}
-                          </option>
-                        ))}
-                      </select>
-                      <span className={css.selectChevron} aria-hidden="true">
-                        <IconChevronDownOutlineRegular size={13} />
-                      </span>
-                    </div>
+                    <SelectField
+                      id={harnessSelectId}
+                      value={harnessId}
+                      disabled={saving}
+                      invalid={harnessError !== null}
+                      leadingIcon={<RoleHarnessIcon harnessId={harnessId} size={14} />}
+                      options={[
+                        ...(harnessUnavailable
+                          ? [
+                              {
+                                value: harnessId,
+                                label: t("editor.harnessUnavailable", { harness: harnessId }),
+                                icon: <RoleHarnessIcon harnessId={harnessId} size={14} />,
+                              },
+                            ]
+                          : []),
+                        ...harnesses.map((group) => ({
+                          value: group.id,
+                          label: group.name,
+                          icon: <RoleHarnessIcon harnessId={group.id} size={14} />,
+                        })),
+                      ]}
+                      onChange={handleHarnessChange}
+                    />
                     {harnessError !== null && (
                       <p role="alert" className={css.fieldError}>
                         {harnessError}
@@ -640,28 +650,22 @@ export function RoleEditorDrawer({
                     <label htmlFor={modelSelectId} className={css.label}>
                       {t("editor.model")}
                     </label>
-                    <div className={css.selectWrap}>
-                      <select
-                        id={modelSelectId}
-                        className={css.select}
-                        value={model}
-                        disabled={saving}
-                        onChange={(event) => handleModelChange(event.target.value)}
-                      >
-                        <option value="">{t("editor.default")}</option>
-                        {modelUnavailable && (
-                          <option value={model}>{fallbackModelLabel ?? model}</option>
-                        )}
-                        {availableModels.map((candidate) => (
-                          <option key={candidate.id} value={candidate.id}>
-                            {candidate.name}
-                          </option>
-                        ))}
-                      </select>
-                      <span className={css.selectChevron} aria-hidden="true">
-                        <IconChevronDownOutlineRegular size={13} />
-                      </span>
-                    </div>
+                    <SelectField
+                      id={modelSelectId}
+                      value={model}
+                      disabled={saving}
+                      options={[
+                        { value: "", label: t("editor.default") },
+                        ...(modelUnavailable
+                          ? [{ value: model, label: fallbackModelLabel ?? model }]
+                          : []),
+                        ...availableModels.map((candidate) => ({
+                          value: candidate.id,
+                          label: candidate.name,
+                        })),
+                      ]}
+                      onChange={handleModelChange}
+                    />
                   </div>
 
                   {showThinking && (
@@ -669,29 +673,23 @@ export function RoleEditorDrawer({
                       <label htmlFor={thinkingSelectId} className={css.label}>
                         {t("editor.thinking")}
                       </label>
-                      <div className={css.selectWrap}>
-                        <select
-                          id={thinkingSelectId}
-                          className={css.select}
-                          value={thinkingOptionId}
-                          disabled={saving}
-                          onChange={(event) => setThinkingOptionId(event.target.value)}
-                        >
-                          <option value="">{t("editor.default")}</option>
-                          {thinkingOptionId.length > 0 &&
-                            !thinkingEfforts.some((effort) => effort.id === thinkingOptionId) && (
-                              <option value={thinkingOptionId}>{thinkingOptionId}</option>
-                            )}
-                          {thinkingEfforts.map((effort) => (
-                            <option key={effort.id} value={effort.id}>
-                              {effort.name}
-                            </option>
-                          ))}
-                        </select>
-                        <span className={css.selectChevron} aria-hidden="true">
-                          <IconChevronDownOutlineRegular size={13} />
-                        </span>
-                      </div>
+                      <SelectField
+                        id={thinkingSelectId}
+                        value={thinkingOptionId}
+                        disabled={saving}
+                        options={[
+                          { value: "", label: t("editor.default") },
+                          ...(thinkingOptionId.length > 0 &&
+                          !thinkingEfforts.some((effort) => effort.id === thinkingOptionId)
+                            ? [{ value: thinkingOptionId, label: thinkingOptionId }]
+                            : []),
+                          ...thinkingEfforts.map((effort) => ({
+                            value: effort.id,
+                            label: effort.name,
+                          })),
+                        ]}
+                        onChange={setThinkingOptionId}
+                      />
                     </div>
                   )}
                 </div>
@@ -738,6 +736,20 @@ export function RoleEditorDrawer({
               <IconWarningOutlineRegular size={14} className={css.saveErrorIcon} />
               <span>{saveError}</span>
             </div>
+          ) : onSaveAndSubmit !== undefined ? (
+            <div className={css.footerSubmitGroup}>
+              <button
+                type="button"
+                className={css.submitShortcutButton}
+                data-role-editor-submit-shortcut=""
+                disabled={saving || uploading}
+                onClick={() => void handleSubmit(true)}
+              >
+                <SubmitUpIcon size={12.5} />
+                <span>{t("editor.saveAndSubmit")}</span>
+              </button>
+              <span className={css.submitPolishHint}>{t("editor.submitPolishHint")}</span>
+            </div>
           ) : (
             <span />
           )}
@@ -750,7 +762,7 @@ export function RoleEditorDrawer({
               size="sm"
               className={css.saveButton}
               disabled={saving || uploading}
-              onClick={() => void handleSubmit()}
+              onClick={() => void handleSubmit(false)}
             >
               {saving ? t("editor.saving") : isEdit ? t("editor.save") : t("editor.create")}
             </Button>

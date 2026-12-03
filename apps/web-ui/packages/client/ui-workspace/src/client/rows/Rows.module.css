@@ -530,21 +530,28 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.slot:has([data-harness-id]) {
+.slot:has([data-harness-id]),
+.slot:has([data-role-avatar]) {
   width: 14px;
   color: inherit;
 }
 
-.slot:has([data-role-avatar]) {
-  width: 20px;
-  color: inherit;
+.sessionRow:has([data-harness-id]) .title,
+.searchResultHeading:has([data-harness-id]) .searchResultTitle {
+  margin-left: 8px;
 }
 
-.sessionRow:has([data-harness-id]) .title,
-.searchResultHeading:has([data-harness-id]) .searchResultTitle,
 .sessionRow:has([data-role-avatar]) .title,
 .searchResultHeading:has([data-role-avatar]) .searchResultTitle {
-  margin-left: 8px;
+  margin-left: 10px;
+}
+
+.sessionRow:has([data-role-badge]) .title {
+  margin-left: 5px;
+}
+
+.sessionRow:has([data-group-prefix]) .title {
+  margin-left: 4px;
 }
 
 .statusOverlay {
@@ -560,6 +567,11 @@
   bottom: -3px;
   transform: scale(0.65);
   transform-origin: bottom right;
+}
+
+.slot:has([data-role-avatar]) .statusOverlay {
+  right: -5px;
+  bottom: -3px;
 }
 
 .visuallyHidden {

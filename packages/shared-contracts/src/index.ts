@@ -26,6 +26,7 @@ export * from "./thread-prewarm.js";
 export * from "./thread-questions.js";
 export * from "./thread-handoff.js";
 export * from "./agent-role.js";
+export * from "./group-chat.js";
 export * from "./web.js";
 export * from "./web-tool-output.js";
 export * from "./desktop-shell.js";

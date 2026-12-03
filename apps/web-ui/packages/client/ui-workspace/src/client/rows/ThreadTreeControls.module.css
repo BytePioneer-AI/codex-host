@@ -7,12 +7,18 @@
   min-width: 0;
 }
 
-.branch:has(> :first-child [data-harness-id]) {
+.branch:has(> :first-child [data-harness-id]),
+.branch:has(> :first-child [data-role-avatar]) {
   --dsh-thread-icon-size: 14px;
 }
 
-.branch:has(> :first-child [data-harness-id]) > .children {
+.branch:has(> :first-child [data-harness-id]) > .children,
+.branch:has(> :first-child [data-role-avatar]) > .children {
   --dsh-thread-parent-icon-size: 14px;
+}
+
+.branch:has(> :first-child [data-role-avatar]) > .children {
+  --dsh-thread-guide-parent-gap: 15px;
 }
 
 .children {

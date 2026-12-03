@@ -1,0 +1,353 @@
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import type { HostClientUpdate } from "@codexhost/desktop-control";
+import {
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CHANGED_EVENT,
+  GROUPS_CREATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_METHOD,
+  type GroupMember,
+  type GroupMessage,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
+import { DesktopChHostClient } from "../src/ch-host-client.ts";
+import { WebGroups } from "../src/groups.ts";
+import { EventHub, RpcRegistry, type StreamSink } from "../src/transport.ts";
+import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
+
+const ROOM_ID = "11111111-1111-4111-8111-111111111111";
+const MEMBER_ID = "22222222-2222-4222-8222-222222222222";
+const EPOCH = "44444444-4444-4444-8444-444444444444";
+const TIMESTAMP = "2026-12-02T00:00:00.000Z";
+
+const MEMBER: GroupMember = {
+  memberId: MEMBER_ID,
+  threadId: "thread-1",
+  handle: "reviewer",
+  displayName: "Reviewer",
+  note: "Reviews diffs",
+  roleSlug: "reviewer",
+  harnessId: "fake",
+  status: "active",
+  joinedAtSeq: 0,
+  lastDeliveredSeq: 0,
+  lastRosterVersion: 1,
+  createdAt: TIMESTAMP,
+};
+
+const ROOM: GroupRoom = {
+  roomId: ROOM_ID,
+  title: "Architecture Room",
+  defaultCwd: "/tmp/project",
+  unmentionedPolicy: "none",
+  allowAgentMentions: true,
+  maxAgentHops: 5,
+  lastSeq: 1,
+  lastSpeakerMemberId: MEMBER_ID,
+  rosterVersion: 1,
+  humanEpoch: 1,
+  relayPaused: false,
+  pinned: false,
+  createdAt: TIMESTAMP,
+  updatedAt: TIMESTAMP,
+  members: [MEMBER],
+};
+
+const MESSAGE: GroupMessage = {
+  roomId: ROOM_ID,
+  seq: 1,
+  messageId: "msg-1",
+  senderType: "user",
+  content: "@reviewer please inspect",
+  mentionedMemberIds: [MEMBER_ID],
+  hopCount: 0,
+  createdAt: TIMESTAMP,
+};
+
+const ALL_GROUP_METHODS = [
+  GROUPS_LIST_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_UPDATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+] as const;
+
+it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events on writes", async () => {
+  const forwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const emitted: Array<{ event: string; args: unknown[] }> = [];
+  const responses: Record<string, unknown> = {
+    [GROUPS_LIST_METHOD]: { rooms: [ROOM] },
+    [GROUPS_GET_METHOD]: { room: ROOM, messages: [MESSAGE], hasMore: false },
+    [GROUPS_CREATE_METHOD]: { room: ROOM },
+    [GROUPS_UPDATE_METHOD]: { room: { ...ROOM, title: "Updated Room", pinned: true } },
+    [GROUPS_DELETE_METHOD]: { deleted: true },
+    [GROUPS_ADD_MEMBER_METHOD]: { room: ROOM, member: MEMBER },
+    [GROUPS_UPDATE_MEMBER_METHOD]: { room: ROOM, member: { ...MEMBER, status: "muted" } },
+    [GROUPS_REMOVE_MEMBER_METHOD]: { room: ROOM },
+    [GROUPS_POST_MESSAGE_METHOD]: {
+      room: ROOM,
+      message: MESSAGE,
+      awakenedMemberIds: [MEMBER_ID],
+    },
+    [GROUPS_READ_MESSAGES_METHOD]: { roomId: ROOM_ID, messages: [MESSAGE], totalSeq: 1 },
+  };
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        forwarded.push({ method, params });
+        return responses[method] as T;
+      },
+    },
+    { emit: (event: string, ...args: unknown[]) => void emitted.push({ event, args }) },
+  );
+  groups.register(rpc);
+
+  const cases: Array<{ method: string; args: Record<string, unknown>; writes: boolean }> = [
+    { method: GROUPS_LIST_METHOD, args: {}, writes: false },
+    { method: GROUPS_GET_METHOD, args: { roomId: ROOM_ID, limit: 20 }, writes: false },
+    {
+      method: GROUPS_CREATE_METHOD,
+      args: {
+        title: "Architecture Room",
+        defaultCwd: "/tmp/project",
+        members: [
+          { kind: "role", roleSlug: "reviewer" },
+          { kind: "harness", harnessId: "fake", handle: "coder" },
+          { kind: "existing", threadId: "thread-2", includeRecentHistory: false },
+        ],
+      },
+      writes: true,
+    },
+    {
+      method: GROUPS_UPDATE_METHOD,
+      args: { roomId: ROOM_ID, title: "Updated Room", pinned: true, relayPaused: false },
+      writes: true,
+    },
+    { method: GROUPS_DELETE_METHOD, args: { roomId: ROOM_ID }, writes: true },
+    {
+      method: GROUPS_ADD_MEMBER_METHOD,
+      args: { roomId: ROOM_ID, member: { kind: "harness", harnessId: "fake" } },
+      writes: true,
+    },
+    {
+      method: GROUPS_UPDATE_MEMBER_METHOD,
+      args: { roomId: ROOM_ID, memberId: MEMBER_ID, status: "muted" },
+      writes: true,
+    },
+    {
+      method: GROUPS_REMOVE_MEMBER_METHOD,
+      args: { roomId: ROOM_ID, memberId: MEMBER_ID },
+      writes: true,
+    },
+    {
+      method: GROUPS_POST_MESSAGE_METHOD,
+      args: { roomId: ROOM_ID, content: "@reviewer please inspect", targetMemberIds: [MEMBER_ID] },
+      writes: true,
+    },
+    {
+      method: GROUPS_READ_MESSAGES_METHOD,
+      args: { roomId: ROOM_ID, fromSeq: 1, limit: 50 },
+      writes: false,
+    },
+  ];
+
+  let expectedEmits = 0;
+  for (const entry of cases) {
+    const result = await rpc.dispatch(entry.method, { args: entry.args });
+    assert.ok(result.ok, result.ok ? undefined : `${entry.method}: ${result.error.message}`);
+    assert.deepEqual(result.value, responses[entry.method]);
+    if (entry.writes) {
+      expectedEmits++;
+      assert.deepEqual(emitted.at(-1), {
+        event: GROUPS_CHANGED_EVENT,
+        args: [{ roomId: ROOM_ID }],
+      });
+    }
+    assert.equal(emitted.length, expectedEmits);
+  }
+
+  assert.deepEqual(
+    forwarded.map(({ method }) => method),
+    ALL_GROUP_METHODS,
+  );
+  assert.equal(forwarded.length, 10);
+});
+
+it("rejects invalid Group Chat RPC params with groups/invalid before calling Host", async () => {
+  const forwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const emitted: string[] = [];
+  const rpc = new RpcRegistry();
+  new WebGroups(
+    {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        forwarded.push({ method, params });
+        return {} as T;
+      },
+    },
+    { emit: (event: string) => void emitted.push(event) },
+  ).register(rpc);
+
+  const invalidCases: Array<{ method: string; args: Record<string, unknown> }> = [
+    { method: GROUPS_LIST_METHOD, args: { extra: true } },
+    { method: GROUPS_GET_METHOD, args: { roomId: "not-a-uuid" } },
+    { method: GROUPS_CREATE_METHOD, args: { defaultCwd: "   ", members: [] } },
+    { method: GROUPS_UPDATE_METHOD, args: { roomId: ROOM_ID, maxAgentHops: 25 } },
+    { method: GROUPS_DELETE_METHOD, args: {} },
+    {
+      method: GROUPS_ADD_MEMBER_METHOD,
+      args: {
+        roomId: ROOM_ID,
+        member: { kind: "harness", harnessId: "fake", handle: "Bad Handle" },
+      },
+    },
+    {
+      method: GROUPS_UPDATE_MEMBER_METHOD,
+      args: { roomId: ROOM_ID, memberId: MEMBER_ID, status: "unknown" },
+    },
+    { method: GROUPS_REMOVE_MEMBER_METHOD, args: { roomId: ROOM_ID, memberId: "bad-id" } },
+    { method: GROUPS_POST_MESSAGE_METHOD, args: { roomId: ROOM_ID, content: "   " } },
+    { method: GROUPS_READ_MESSAGES_METHOD, args: { roomId: ROOM_ID, limit: 0 } },
+  ];
+
+  for (const entry of invalidCases) {
+    const result = await rpc.dispatch(entry.method, { args: entry.args });
+    assert.equal(result.ok, false, `expected ${entry.method} to fail`);
+    if (!result.ok) {
+      assert.equal(result.error.code, "groups/invalid");
+      assert.equal(result.error.message, "Invalid Group Chat request.");
+    }
+  }
+  assert.equal(forwarded.length, 0);
+  assert.equal(emitted.length, 0);
+});
+
+it("fails when Host returns a malformed Group Chat result and does not emit a change event", async () => {
+  const emitted: string[] = [];
+  const rpc = new RpcRegistry();
+  new WebGroups(
+    {
+      request: async <T>() => ({ room: { invalid: true } }) as T,
+    },
+    { emit: (event: string) => void emitted.push(event) },
+  ).register(rpc);
+
+  const result = await rpc.dispatch(GROUPS_CREATE_METHOD, {
+    args: { defaultCwd: "/tmp/project", members: [] },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(emitted.length, 0);
+});
+
+it("bridges Host groups-changed and hello realtime events to EventHub and unsubscribes on close", () => {
+  const events = new EventHub("/tmp/home");
+  const pushed: unknown[] = [];
+  const sink: StreamSink = {
+    id: "events-1",
+    closed: false,
+    push(value) {
+      pushed.push(value);
+    },
+    end() {},
+    fail() {},
+    onClose() {},
+  };
+  events.handler({}, sink);
+  pushed.length = 0;
+
+  let listener: ((event: HostClientUpdate) => void) | undefined;
+  let unsubscribed = false;
+  const groups = new WebGroups(
+    {
+      request: async () => {
+        throw new Error("unexpected request");
+      },
+      realtime: {
+        subscribe(fn) {
+          listener = fn;
+          return () => {
+            unsubscribed = true;
+          };
+        },
+      },
+    },
+    events,
+  );
+
+  assert.ok(listener);
+  listener({
+    type: "groups-changed",
+    cursor: { epoch: EPOCH, sequence: 1 },
+    roomId: ROOM_ID,
+  });
+  listener({
+    type: "groups-changed",
+    cursor: { epoch: EPOCH, sequence: 2 },
+  });
+  listener({
+    type: "hello",
+    version: 1,
+    cursor: { epoch: EPOCH, sequence: 3 },
+    reset: false,
+  });
+  listener({
+    type: "projects-changed",
+    cursor: { epoch: EPOCH, sequence: 4 },
+  });
+  listener({ type: "connection", online: true });
+
+  assert.deepEqual(pushed, [
+    { type: "emit", event: GROUPS_CHANGED_EVENT, args: [{ roomId: ROOM_ID }] },
+    { type: "emit", event: GROUPS_CHANGED_EVENT, args: [] },
+    { type: "emit", event: GROUPS_CHANGED_EVENT, args: [] },
+  ]);
+
+  groups.close();
+  assert.equal(unsubscribed, true);
+  listener({
+    type: "groups-changed",
+    cursor: { epoch: EPOCH, sequence: 5 },
+    roomId: ROOM_ID,
+  });
+  assert.equal(pushed.length, 3);
+});
+
+it("allows all 10 Group Chat RPC methods through DesktopChHostClient allowlist", async (t) => {
+  const host = new FakeChHost();
+  const baseRequest = host.request.bind(host);
+  const groupSet = new Set<string>(ALL_GROUP_METHODS);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (groupSet.has(method)) {
+      host.requests.push({ method, params });
+      return { ok: true } as T;
+    }
+    return baseRequest<T>(method, params);
+  };
+  const debuggerServer = await startFakeChDebugger(host);
+  const client = new DesktopChHostClient(debuggerServer.endpoint);
+  t.after(async () => {
+    client.close();
+    await debuggerServer.close();
+  });
+
+  for (const method of ALL_GROUP_METHODS) {
+    const reply = await client.request<{ ok: boolean }>(method, { roomId: ROOM_ID });
+    assert.deepEqual(reply, { ok: true });
+  }
+  assert.deepEqual(
+    host.requests.map(({ method }) => method),
+    ALL_GROUP_METHODS,
+  );
+});

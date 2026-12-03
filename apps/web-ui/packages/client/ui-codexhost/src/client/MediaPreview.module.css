@@ -23,6 +23,13 @@
   object-fit: contain;
 }
 
+.audio {
+  display: block;
+  width: 100%;
+  max-width: 640px;
+  min-width: 0;
+}
+
 .failure {
   display: flex;
   flex-direction: column;

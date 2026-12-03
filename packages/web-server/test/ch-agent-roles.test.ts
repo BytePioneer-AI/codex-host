@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
   HARNESS_PREFERENCES_PATCH_METHOD,
+  ROLES_CATALOG_METHOD,
   ROLES_GET_METHOD,
+  ROLES_LIKE_METHOD,
   ROLES_SAVE_METHOD,
   decodeHarnessPluginRoute,
   harnessModelRefKey,
@@ -77,7 +79,14 @@ function fixture(t: TestContext) {
     rmSync(root, { recursive: true, force: true });
   });
   const rpc = new RpcRegistry();
-  sessions.register(rpc, new StreamRegistry());
+  const streams = new StreamRegistry();
+  const endpoints = new Map<string, Parameters<StreamRegistry["register"]>[1]>();
+  const registerStream = streams.register.bind(streams);
+  streams.register = (name, handler) => {
+    endpoints.set(name, handler);
+    registerStream(name, handler);
+  };
+  sessions.register(rpc, streams);
   sessions.registerCommands(rpc);
   const call = async <T>(method: string, args: object): Promise<T> => {
     const result = await rpc.dispatch(method, { args });
@@ -86,7 +95,7 @@ function fixture(t: TestContext) {
   };
   const projections = async (sessionId: string) =>
     (await call<{ values: Record<string, unknown> }>("session/projections", { sessionId })).values;
-  return { root, host, rpc, events, call, projections };
+  return { root, host, sessions, rpc, endpoints, events, call, projections };
 }
 
 it("starts a Role draft from the Role's Harness and Model and sends roleSlug with the explicit route", async (t) => {
@@ -257,4 +266,139 @@ it("validates Role RPCs before forwarding and announces saved changes", async ()
   const invalid = await rpc.dispatch(ROLES_SAVE_METHOD, { args: { ...input, slug: "Bad Slug" } });
   assert.equal(invalid.ok ? undefined : invalid.error.code, "roles/invalid");
   assert.equal(forwarded.length, 1);
+
+  const catalogRpc = new RpcRegistry();
+  const catalogForwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  new WebRoles(
+    {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        catalogForwarded.push({ method, params });
+        if (method === ROLES_LIKE_METHOD) {
+          return { slug: "reviewer", likes: 3, myLikes: 1, maxLikes: 5 } as T;
+        }
+        return {
+          roles: [
+            {
+              slug: "reviewer",
+              name: { en: "Code Reviewer", "zh-CN": "代码审查员" },
+              description: { en: "Static review.", "zh-CN": "静态代码审查。" },
+              avatar: "builtin:reviewer-otter",
+              accentColor: "sage",
+              recommendedHarnessId: "codex",
+              author: "codexhost",
+              official: true,
+              instructions: "# Review",
+              updatedAt: ROLE.updatedAt,
+            },
+          ],
+          fetchedAt: ROLE.updatedAt,
+          likes: { reviewer: 2 },
+          myLikes: {},
+        } as T;
+      },
+    },
+    { emit: () => undefined },
+  ).register(catalogRpc);
+  const catalogResult = await catalogRpc.dispatch(ROLES_CATALOG_METHOD, {
+    args: { refresh: true },
+  });
+  assert.ok(catalogResult.ok);
+  const likeResult = await catalogRpc.dispatch(ROLES_LIKE_METHOD, {
+    args: { slug: "reviewer" },
+  });
+  assert.ok(likeResult.ok);
+  assert.deepEqual(catalogForwarded, [
+    { method: ROLES_CATALOG_METHOD, params: { refresh: true } },
+    { method: ROLES_LIKE_METHOD, params: { slug: "reviewer" } },
+  ]);
+});
+
+it("projects confirmed Role modelSelection on the initial follow snapshot even while Harness inspect is slow", async (t) => {
+  const f = fixture(t);
+  const originalRequest = f.host.request.bind(f.host);
+  f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const result = await originalRequest<T>(method, params);
+    if (method === "codexhost/thread/inspect") {
+      return {
+        ...result,
+        effectiveModel: { id: "role-model" },
+        effectiveThinkingOptionId: "high",
+      } as T;
+    }
+    return result;
+  };
+
+  const { sessionId } = await f.call<{ sessionId: string }>("session/create", {
+    cwd: f.root,
+    roleSlug: ROLE.slug,
+  });
+  const boundPromise = new Promise<string>((resolve) => {
+    const originalEmit = f.events.emit.bind(f.events);
+    f.events.emit = (event, ...args) => {
+      if (event === "codexhost/session-bound" && args[0] === sessionId) {
+        resolve(String(args[1]));
+      }
+      originalEmit(event, ...args);
+    };
+  });
+
+  // Block Harness discovery for the new thread's cwd before submitting the first turn.
+  const inspectGate = Promise.withResolvers<never>();
+  const originalInspect = f.sessions.catalog.inspect.bind(f.sessions.catalog);
+  f.sessions.catalog.inspect = (harnessId, cwd, refresh) => {
+    if (harnessId === "fake" && cwd === f.root) return inspectGate.promise;
+    return originalInspect(harnessId, cwd, refresh);
+  };
+
+  await f.call("session/prompt", {
+    sessionId,
+    requestId: "send-role-first-turn",
+    content: [{ type: "text", text: "hello role" }],
+    mode: "queue",
+  });
+  const threadId = await boundPromise;
+
+  const frames: Array<Record<string, unknown>> = [];
+  const cleanups: Array<() => void> = [];
+  const sink = {
+    id: "follow-role",
+    closed: false,
+    push: (frame: unknown) => frames.push(structuredClone(frame) as Record<string, unknown>),
+    onClose: (cleanup: () => void) => cleanups.push(cleanup),
+    end: () => {
+      for (const cleanup of cleanups.splice(0)) cleanup();
+    },
+    fail: (code: string, message: string) => assert.fail(`${code}: ${message}`),
+  };
+  t.after(() => sink.end());
+  const follow = f.endpoints.get("session/follow");
+  assert.ok(follow);
+  await follow({ request: { address: { sessionId: threadId } } }, sink);
+
+  const snapshot = frames[0] as { projections?: { values?: Record<string, unknown> } } | undefined;
+  const expected = { provider: "fake", model: "role-model", reasoningEffort: "high" };
+  assert.deepEqual(snapshot?.projections?.values?.modelSelection, {
+    lastUsed: expected,
+    next: expected,
+  });
+  assert.deepEqual(snapshot?.projections?.values?.roleSnapshot, SNAPSHOT);
+});
+
+it("marks draftSelectionExplicit only for Role drafts or explicit selectModel choices", async (t) => {
+  const f = fixture(t);
+  const clean = await f.call<{ sessionId: string }>("session/create", { cwd: f.root });
+  assert.equal((await f.projections(clean.sessionId)).draftSelectionExplicit, false);
+
+  await f.call("session/selectModel", {
+    sessionId: clean.sessionId,
+    provider: "fake",
+    model: "native",
+  });
+  assert.equal((await f.projections(clean.sessionId)).draftSelectionExplicit, true);
+
+  const roleDraft = await f.call<{ sessionId: string }>("session/create", {
+    cwd: f.root,
+    roleSlug: ROLE.slug,
+  });
+  assert.equal((await f.projections(roleDraft.sessionId)).draftSelectionExplicit, true);
 });

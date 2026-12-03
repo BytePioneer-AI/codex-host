@@ -8,33 +8,6 @@ import type {
 /** Below this many Harnesses, hide the "Hide unused Agents" CTA (matches Desktop picker). */
 export const HARNESS_GROUP_CTA_THRESHOLD = 5;
 
-/** Above this many Role + Harness rows, the picker offers an inline search. */
-export const PICKER_SEARCH_THRESHOLD = 8;
-
-/**
- * Case-insensitive subsequence match across any of the given texts.
- * @param query - user text; blank matches everything.
- * @param texts - candidate labels (name, Harness, description).
- * @returns whether one text contains the query's characters in order.
- */
-export function fuzzyMatches(query: string, ...texts: readonly (string | undefined)[]): boolean {
-  const needle = query.trim().toLocaleLowerCase();
-  if (needle === "") return true;
-  return texts.some((text) => {
-    if (text === undefined) return false;
-    const haystack = text.toLocaleLowerCase();
-    if (haystack.includes(needle)) return true;
-    let from = 0;
-    for (const char of needle) {
-      if (char === " ") continue;
-      const found = haystack.indexOf(char, from);
-      if (found === -1) return false;
-      from = found + 1;
-    }
-    return true;
-  });
-}
-
 export type HarnessMenuEntry =
   | {
       readonly kind: "ready";

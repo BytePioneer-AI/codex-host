@@ -17,6 +17,7 @@ import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   HoverCard,
   IconArchiveOutlineRegular,
+  IconCopyOutlineRegular,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconFolderCloseRegular,
@@ -43,6 +44,7 @@ import {
   threadReferenceInsert,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { SessionRowContent } from "./SessionRowContent.tsx";
+import { InvertedClickGuard } from "./inverted-click.ts";
 import { sessionStatuses, SessionStatusDots } from "./session-status.tsx";
 import css from "./Rows.module.css";
 import { HostBadge } from "./HostBadge.tsx";
@@ -56,6 +58,24 @@ import {
   threadTreeSummary,
 } from "./thread-tree-presentation.ts";
 import { isSectionRowMoving } from "./section-dnd.ts";
+
+/**
+ * Whether a pointer event landed on an interactive in-row control (collapse
+ * tree button, `...` menu trigger, quick actions) or on portal-rendered
+ * content such as the context menu. Those controls own their clicks, and
+ * their onClick stopPropagation keeps the row's onClick from cancelling the
+ * inverted-click fallback — so a stray pointerup there must not schedule one.
+ * Portal content is not a DOM descendant of the row, so the containment
+ * check excludes it too.
+ */
+const rowInteractiveTarget = (target: EventTarget, row: Element | null): boolean => {
+  const el = target instanceof Element ? target : null;
+  if (el === null) return true;
+  if (row === null || !row.contains(el)) return true;
+  return (
+    el.closest("button, a, input, textarea, select, [role='menuitem'], [data-row-actions]") !== null
+  );
+};
 
 const EMPTY_MOVING_SECTION_SESSIONS: ReadonlySet<SessionId> = new Set();
 
@@ -76,6 +96,7 @@ type RowRenderSlots = PropsRenderSlots<
   | "sidebar.workspaces.session.menu.item"
   | "sidebar.workspaces.session.row.action"
   | "sidebar.session.row.identity"
+  | "sidebar.session.row.titlePrefix"
   | "sidebar.session.row.leading"
   | "sidebar.session.row.hover"
 >["renderSlot"];
@@ -205,6 +226,7 @@ export function ProjectRowItem({
   foldedActivity,
   onToggle,
   onCreate,
+  copyWorkingDirectory,
   pin,
   actions: suppliedActions,
   drag: suppliedDrag,
@@ -219,6 +241,7 @@ export function ProjectRowItem({
   newShortcut?: ShortcutCatalogEntry | undefined;
   onToggle: () => void;
   onCreate: () => void;
+  copyWorkingDirectory: (cwd: string) => void;
   pin?: { pinned: boolean; toggle: () => void } | undefined;
   /** Local Workspace actions; absent for the ungrouped bucket and remote Workspaces. */
   actions?:
@@ -268,6 +291,15 @@ export function ProjectRowItem({
   const PinIcon = pin?.pinned ? IconPinFillRegular : IconPinOutlineRegular;
   const workspaceMenuItems = [
     ...(pin ? [{ id: "pin", label: pinLabel, icon: <PinIcon /> }] : []),
+    ...(row.cwd !== undefined && row.cwd.trim() !== ""
+      ? [
+          {
+            id: "copy-working-directory",
+            label: t("menu.copyWorkingDirectory"),
+            icon: <IconCopyOutlineRegular />,
+          },
+        ]
+      : []),
     ...(actions
       ? [
           { id: "rename", label: t("rename"), icon: <IconEditOutlineRegular /> },
@@ -381,6 +413,8 @@ export function ProjectRowItem({
             onSelect={(id) => {
               setMenuOpen(false);
               if (id === "pin") pin?.toggle();
+              if (id === "copy-working-directory" && row.cwd !== undefined)
+                copyWorkingDirectory(row.cwd);
               if (id === "rename") actions?.rename();
               if (id === "defaultHarness") actions?.defaultHarness?.(menuTriggerRef.current);
               if (id === "move") actions?.moveToSection?.();
@@ -662,6 +696,7 @@ export function SessionNodeItem({
   | "sidebar.workspaces.session.menu.item"
   | "sidebar.workspaces.session.row.action"
   | "sidebar.session.row.identity"
+  | "sidebar.session.row.titlePrefix"
   | "sidebar.session.row.leading"
   | "sidebar.session.row.hover"
 >) {
@@ -703,6 +738,20 @@ export function SessionNodeItem({
   const reference = !row.blank ? row.reference : undefined;
   const draggable = reorderable || reference !== undefined;
   const dragged = useRef(false);
+  // See inverted-click.ts: recovers first presses whose events arrive in
+  // inverted order in the macOS desktop shell.
+  const clickGuard = useRef(new InvertedClickGuard());
+  const fallbackTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(fallbackTimer.current), []);
+  const activateRow = () => {
+    if (dragged.current) return;
+    if (selected && !row.archived && node.tree?.descendantCount) {
+      if (expanded) markCompletionsRead(node.tree.descendantIds);
+      toggle(node.id, !expanded, childGroupId);
+      return;
+    }
+    onOpen(node.id);
+  };
   const [menuOpen, setMenuOpen] = useState(false);
   const [contextPoint, setContextPoint] = useState<DOMRect | null>(null);
   // The menu's open state, bound into the row entries' `useMenuOpenState` hook.
@@ -759,17 +808,60 @@ export function SessionNodeItem({
         }
       }}
       aria-description={row.archived ? t("toast.archivedNotOpenable") : undefined}
-      onPointerDown={() => {
+      onPointerDown={(e) => {
         dragged.current = false;
+        if (!e.isPrimary || e.button !== 0) return;
+        if (rowInteractiveTarget(e.target, rowRef.current)) return;
+        clickGuard.current.down(e.pointerId);
       }}
-      onClick={() => {
-        if (dragged.current) return;
-        if (selected && !row.archived && node.tree?.descendantCount) {
-          if (expanded) markCompletionsRead(node.tree.descendantIds);
-          toggle(node.id, !expanded, childGroupId);
+      onPointerLeave={() => {
+        // A press released outside the row (its pointerup lands elsewhere)
+        // would otherwise leave `pendingDownId` set and swallow the next
+        // inverted click on this row. Drop the pending pairing when the
+        // pointer leaves; an in-flight orphan-up fallback is unaffected.
+        clickGuard.current.abandonPress();
+      }}
+      onPointerUp={(e) => {
+        // The macOS desktop shell can deliver pointerup before pointerdown
+        // (WebKit bug 219670), which suppresses the synthetic click and makes
+        // a single press look ignored. An orphaned pointerup schedules a
+        // short fallback so the row still activates once the same pointer's
+        // late pointerdown confirms the inverted order; a real click cancels
+        // it. Only primary-button releases count, and releases on in-row
+        // controls are skipped: those have their own onClick handling, whose
+        // stopPropagation would block the row's onClick from cancelling the
+        // fallback timer.
+        if (!e.isPrimary || e.button !== 0) return;
+        if (rowInteractiveTarget(e.target, rowRef.current)) {
+          // A primary release on an in-row control is handled by the control's
+          // own onClick, so no row fallback is scheduled. But a press released
+          // on a control (body down → control up) never leaves the row, so
+          // onPointerLeave won't fire and `clicked()` doesn't clear it — drop
+          // the pending pairing here or the next inverted click on this row is
+          // swallowed. The normal body down→up→click path is unaffected.
+          clickGuard.current.abandonPress();
           return;
         }
-        onOpen(node.id);
+        if (!clickGuard.current.orphanUp(e.pointerId)) return;
+        window.clearTimeout(fallbackTimer.current);
+        fallbackTimer.current = window.setTimeout(() => {
+          // Consume the pending orphan state unconditionally, even when the
+          // fallback is not allowed: a stale orphanUpId would make a later
+          // normal pointerdown be misread as the late down of an old press.
+          if (!clickGuard.current.takeFallback()) return;
+          activateRow();
+        }, 32);
+      }}
+      onPointerCancel={() => {
+        // Drags and touch scrolling dispatch pointercancel: drop any pending
+        // pairing so the state machine cannot wedge.
+        clickGuard.current.cancel();
+        window.clearTimeout(fallbackTimer.current);
+      }}
+      onClick={() => {
+        clickGuard.current.clicked();
+        window.clearTimeout(fallbackTimer.current);
+        activateRow();
       }}
       draggable={draggable}
       onDragStart={
@@ -777,6 +869,9 @@ export function SessionNodeItem({
           ? undefined
           : (e) => {
               dragged.current = true;
+              // A drag abandons the press: drop every pending pairing so the
+              // state machine cannot swallow the next inverted click.
+              clickGuard.current.cancel();
               e.dataTransfer.effectAllowed =
                 reference === undefined ? "move" : reorderable ? "copyMove" : "copy";
               e.dataTransfer.setData(
@@ -849,6 +944,7 @@ export function SessionNodeItem({
             !showStatus &&
             renderSlot("sidebar.session.row.leading", { sessionId: node.id })
           }
+          titlePrefix={renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })}
           title={title}
           onIdentityClick={
             node.tree?.descendantCount
@@ -890,6 +986,7 @@ export function SessionNodeItem({
             {!row.blank && (
               <span
                 className={css.rowActions}
+                data-row-actions=""
                 onClick={(e) => {
                   e.stopPropagation();
                 }}

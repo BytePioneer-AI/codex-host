@@ -1,0 +1,416 @@
+import { z } from "zod";
+import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./agent-role.js";
+import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } from "./ids.js";
+
+export const GROUP_CONTEXT_MAX_BYTES = 16_384;
+export const DEFAULT_GROUP_MAX_AGENT_HOPS = 5;
+export const MAX_GROUP_AGENT_HOPS = 20;
+
+export const groupRoomIdSchema = z.uuidv4();
+export const groupMemberIdSchema = z.uuidv4();
+export const groupMemberHandleSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/u);
+export const groupUnmentionedPolicySchema = z.enum(["none", "last_speaker", "all"]);
+export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
+
+const nonnegativeInteger = z.int().nonnegative();
+const positiveInteger = z.int().positive();
+const maxAgentHopsSchema = positiveInteger.max(MAX_GROUP_AGENT_HOPS);
+const nonblankString = z.string().refine((value) => value.trim().length > 0);
+const timestamp = z.iso.datetime();
+const optionalMemberEdits = {
+  handle: groupMemberHandleSchema.optional(),
+  displayName: nonblankString.optional(),
+  note: z.string().optional(),
+};
+
+export const groupMemberSchema = z.object({
+  memberId: groupMemberIdSchema,
+  threadId: hostThreadIdSchema,
+  handle: groupMemberHandleSchema,
+  displayName: nonblankString,
+  note: z.string().optional(),
+  roleSlug: roleSlugSchema.optional(),
+  roleSnapshot: threadRoleSnapshotSchema.optional(),
+  harnessId: harnessIdSchema,
+  status: groupMemberStatusSchema,
+  joinedAtSeq: nonnegativeInteger,
+  lastDeliveredSeq: nonnegativeInteger,
+  lastRosterVersion: nonnegativeInteger,
+  createdAt: timestamp,
+});
+
+export const groupRoomSchema = z
+  .object({
+    roomId: groupRoomIdSchema,
+    title: nonblankString,
+    defaultCwd: nonblankString,
+    unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
+    allowAgentMentions: z.boolean().default(true),
+    maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
+    lastSeq: nonnegativeInteger,
+    lastSpeakerMemberId: groupMemberIdSchema.optional(),
+    rosterVersion: nonnegativeInteger,
+    humanEpoch: nonnegativeInteger,
+    relayPaused: z.boolean(),
+    pinned: z.boolean(),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    members: z.array(groupMemberSchema),
+  })
+  .superRefine(({ members }, context) => {
+    const handles = new Set<string>();
+    for (const [index, { handle, status }] of members.entries()) {
+      if (status === "removed") continue;
+      if (handles.has(handle)) {
+        context.addIssue({
+          code: "custom",
+          path: ["members", index, "handle"],
+          message: "Handle must be unique among non-removed members",
+        });
+      }
+      handles.add(handle);
+    }
+  });
+
+export const groupRoomSummarySchema = groupRoomSchema;
+
+export const groupAttachmentSchema = z.object({
+  kind: z.enum(["image", "file"]),
+  attachmentId: nonblankString.max(256),
+  name: nonblankString.max(256),
+  path: nonblankString.max(4096),
+  bytes: nonnegativeInteger,
+  mediaType: nonblankString.max(128).optional(),
+  width: positiveInteger.optional(),
+  height: positiveInteger.optional(),
+});
+
+export const groupMessageSchema = z.object({
+  roomId: groupRoomIdSchema,
+  seq: positiveInteger,
+  messageId: nonblankString,
+  senderType: z.enum(["user", "agent", "system"]),
+  senderMemberId: groupMemberIdSchema.optional(),
+  senderHandle: groupMemberHandleSchema.optional(),
+  senderName: z.string().optional(),
+  senderThreadId: hostThreadIdSchema.optional(),
+  sourceTurnId: nonblankString.optional(),
+  replyToSeq: positiveInteger.optional(),
+  content: z.string(),
+  attachments: z.array(groupAttachmentSchema).max(12).optional(),
+  mentionedMemberIds: z.array(groupMemberIdSchema),
+  mentionAll: z.boolean().optional(),
+  hopCount: nonnegativeInteger,
+  createdAt: timestamp,
+});
+
+const newThreadOptions = {
+  ...optionalMemberEdits,
+  model: roleModelSchema.optional(),
+  thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+  worktree: z.boolean().optional(),
+};
+
+export const groupCreateMemberInputSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("role"), roleSlug: roleSlugSchema, ...newThreadOptions }),
+  z.strictObject({ kind: z.literal("harness"), harnessId: harnessIdSchema, ...newThreadOptions }),
+  z.strictObject({
+    kind: z.literal("existing"),
+    threadId: hostThreadIdSchema,
+    ...optionalMemberEdits,
+    includeRecentHistory: z.boolean().default(true).optional(),
+  }),
+]);
+
+export const GROUPS_LIST_METHOD = "codexhost/groups/list";
+export const GROUPS_GET_METHOD = "codexhost/groups/get";
+export const GROUPS_CREATE_METHOD = "codexhost/groups/create";
+export const GROUPS_UPDATE_METHOD = "codexhost/groups/update";
+export const GROUPS_DELETE_METHOD = "codexhost/groups/delete";
+export const GROUPS_ADD_MEMBER_METHOD = "codexhost/groups/member/add";
+export const GROUPS_UPDATE_MEMBER_METHOD = "codexhost/groups/member/update";
+export const GROUPS_REMOVE_MEMBER_METHOD = "codexhost/groups/member/remove";
+export const GROUPS_POST_MESSAGE_METHOD = "codexhost/groups/message/post";
+export const GROUPS_READ_MESSAGES_METHOD = "codexhost/groups/messages/read";
+export const GROUPS_CHANGED_EVENT = "codexhost/groups/changed";
+
+const roomIdentity = { roomId: groupRoomIdSchema };
+const memberIdentity = { ...roomIdentity, memberId: groupMemberIdSchema };
+const roomEdits = {
+  title: nonblankString.optional(),
+  unmentionedPolicy: groupUnmentionedPolicySchema.optional(),
+  allowAgentMentions: z.boolean().optional(),
+  maxAgentHops: maxAgentHopsSchema.optional(),
+};
+
+export const groupsListParamsSchema = z.strictObject({});
+export const groupsListResultSchema = z.object({ rooms: z.array(groupRoomSchema) });
+export const groupsGetParamsSchema = z.strictObject({
+  ...roomIdentity,
+  limit: positiveInteger.optional(),
+  beforeSeq: positiveInteger.optional(),
+});
+export const groupsGetResultSchema = z.object({
+  room: groupRoomSchema.nullable(),
+  messages: z.array(groupMessageSchema),
+  hasMore: z.boolean(),
+});
+export const groupsCreateParamsSchema = z.strictObject({
+  ...roomEdits,
+  defaultCwd: nonblankString,
+  members: z.array(groupCreateMemberInputSchema),
+});
+export const groupsCreateResultSchema = z.object({ room: groupRoomSchema });
+export const groupsUpdateParamsSchema = z.strictObject({
+  ...roomIdentity,
+  ...roomEdits,
+  pinned: z.boolean().optional(),
+  relayPaused: z.boolean().optional(),
+});
+export const groupsUpdateResultSchema = groupsCreateResultSchema;
+export const groupsDeleteParamsSchema = z.strictObject(roomIdentity);
+export const groupsDeleteResultSchema = z.object({ deleted: z.boolean() });
+export const groupsAddMemberParamsSchema = z.strictObject({
+  ...roomIdentity,
+  member: groupCreateMemberInputSchema,
+});
+export const groupsAddMemberResultSchema = z.object({
+  room: groupRoomSchema,
+  member: groupMemberSchema,
+});
+export const groupsUpdateMemberParamsSchema = z.strictObject({
+  ...memberIdentity,
+  ...optionalMemberEdits,
+  status: groupMemberStatusSchema.optional(),
+});
+export const groupsUpdateMemberResultSchema = groupsAddMemberResultSchema;
+export const groupsRemoveMemberParamsSchema = z.strictObject(memberIdentity);
+export const groupsRemoveMemberResultSchema = groupsCreateResultSchema;
+export const groupsPostMessageParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    content: z.string().max(64_000),
+    attachments: z.array(groupAttachmentSchema).max(12).optional(),
+    replyToSeq: positiveInteger.optional(),
+    targetMemberIds: z.array(groupMemberIdSchema).optional(),
+    mentionAll: z.boolean().optional(),
+  })
+  .refine(
+    (value) => value.content.trim().length > 0 || (value.attachments?.length ?? 0) > 0,
+    "Message content or at least one attachment is required",
+  );
+export const groupsPostMessageResultSchema = z.object({
+  room: groupRoomSchema,
+  message: groupMessageSchema,
+  awakenedMemberIds: z.array(groupMemberIdSchema),
+});
+export const groupsReadMessagesParamsSchema = z.strictObject({
+  ...roomIdentity,
+  fromSeq: positiveInteger.optional(),
+  toSeq: positiveInteger.optional(),
+  limit: positiveInteger.optional(),
+});
+export const groupsReadMessagesResultSchema = z.object({
+  ...roomIdentity,
+  messages: z.array(groupMessageSchema),
+  totalSeq: nonnegativeInteger,
+});
+
+export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
+export type GroupMemberId = z.infer<typeof groupMemberIdSchema>;
+export type GroupMemberHandle = z.infer<typeof groupMemberHandleSchema>;
+export type GroupUnmentionedPolicy = z.infer<typeof groupUnmentionedPolicySchema>;
+export type GroupMemberStatus = z.infer<typeof groupMemberStatusSchema>;
+export type GroupMember = z.infer<typeof groupMemberSchema>;
+export type GroupRoom = z.infer<typeof groupRoomSchema>;
+export type GroupRoomSummary = z.infer<typeof groupRoomSummarySchema>;
+export type GroupAttachment = z.infer<typeof groupAttachmentSchema>;
+export type GroupMessage = z.infer<typeof groupMessageSchema>;
+export type GroupCreateMemberInput = z.infer<typeof groupCreateMemberInputSchema>;
+export type GroupsListParams = z.infer<typeof groupsListParamsSchema>;
+export type GroupsListResult = z.infer<typeof groupsListResultSchema>;
+export type GroupsGetParams = z.infer<typeof groupsGetParamsSchema>;
+export type GroupsGetResult = z.infer<typeof groupsGetResultSchema>;
+export type GroupsCreateParams = z.infer<typeof groupsCreateParamsSchema>;
+export type GroupsCreateResult = z.infer<typeof groupsCreateResultSchema>;
+export type GroupsUpdateParams = z.infer<typeof groupsUpdateParamsSchema>;
+export type GroupsUpdateResult = z.infer<typeof groupsUpdateResultSchema>;
+export type GroupsDeleteParams = z.infer<typeof groupsDeleteParamsSchema>;
+export type GroupsDeleteResult = z.infer<typeof groupsDeleteResultSchema>;
+export type GroupsAddMemberParams = z.infer<typeof groupsAddMemberParamsSchema>;
+export type GroupsAddMemberResult = z.infer<typeof groupsAddMemberResultSchema>;
+export type GroupsUpdateMemberParams = z.infer<typeof groupsUpdateMemberParamsSchema>;
+export type GroupsUpdateMemberResult = z.infer<typeof groupsUpdateMemberResultSchema>;
+export type GroupsRemoveMemberParams = z.infer<typeof groupsRemoveMemberParamsSchema>;
+export type GroupsRemoveMemberResult = z.infer<typeof groupsRemoveMemberResultSchema>;
+export type GroupsPostMessageParams = z.infer<typeof groupsPostMessageParamsSchema>;
+export type GroupsPostMessageResult = z.infer<typeof groupsPostMessageResultSchema>;
+export type GroupsReadMessagesParams = z.infer<typeof groupsReadMessagesParamsSchema>;
+export type GroupsReadMessagesResult = z.infer<typeof groupsReadMessagesResultSchema>;
+
+export const GROUP_MEMBER_MENTION_SCHEME = "group-member://";
+export const GROUP_MEMBER_MENTION_ALL_TARGET = "all";
+
+const GROUP_MEMBER_MENTION_LINK_PATTERN =
+  /\[@([^\]\n]+)\]\(group-member:\/\/([A-Za-z0-9._:%-]+)\)/gu;
+
+function sanitizeGroupMentionLabel(label: string): string {
+  const cleaned = label
+    .trim()
+    .replace(/^@+/u, "")
+    .replace(/[[\]()\n\r]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return cleaned.length > 0 ? cleaned : "member";
+}
+
+function encodeGroupMentionTarget(target: string): string {
+  const trimmed = target.trim();
+  if (!trimmed) throw new Error("Group mention target must not be empty");
+  return encodeURIComponent(trimmed).replace(/%3A/giu, ":");
+}
+
+function decodeGroupMentionTarget(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw).trim();
+    return decoded.length > 0 ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Format an internal group mention carrier `[@displayName](group-member://<target>)`
+ * shared by the composer, Host mention parser, Agent roster, and message renderers.
+ */
+export function formatGroupMemberMentionLink(label: string, target: string): string {
+  return `[@${sanitizeGroupMentionLabel(label)}](${GROUP_MEMBER_MENTION_SCHEME}${encodeGroupMentionTarget(target)})`;
+}
+
+export type GroupMentionSegment =
+  | { readonly kind: "text"; readonly text: string }
+  | {
+      readonly kind: "mention";
+      readonly label: string;
+      readonly target: string;
+      readonly raw: string;
+    };
+
+/** Split plain text into prose runs and structured `group-member://` mentions. */
+export function splitGroupMentionSegments(text: string): GroupMentionSegment[] {
+  const segments: GroupMentionSegment[] = [];
+  let cursor = 0;
+  for (const match of text.matchAll(GROUP_MEMBER_MENTION_LINK_PATTERN)) {
+    const start = match.index ?? 0;
+    const raw = match[0];
+    const label = match[1]?.trim() ?? "";
+    const decoded = match[2] ? decodeGroupMentionTarget(match[2]) : null;
+    if (!label || decoded === null) continue;
+    if (start > cursor) segments.push({ kind: "text", text: text.slice(cursor, start) });
+    segments.push({ kind: "mention", label, target: decoded, raw });
+    cursor = start + raw.length;
+  }
+  if (cursor < text.length) segments.push({ kind: "text", text: text.slice(cursor) });
+  return segments;
+}
+
+/** Replace internal `group-member://` carriers with readable `@label` text for excerpts/previews. */
+export function stripGroupMentionLinks(text: string): string {
+  return text.replace(
+    GROUP_MEMBER_MENTION_LINK_PATTERN,
+    (full, label: string, rawTarget: string) =>
+      label.trim() && decodeGroupMentionTarget(rawTarget) !== null ? `@${label.trim()}` : full,
+  );
+}
+
+export interface ParsedGroupContextEntry {
+  readonly seq?: number;
+  readonly from: string;
+  readonly senderType?: "user" | "agent" | "system";
+  readonly content: string;
+}
+
+export interface ParsedGroupContextMessage {
+  readonly roomTitle: string;
+  readonly roomId?: string;
+  readonly you?: string;
+  readonly messages: readonly ParsedGroupContextEntry[];
+  readonly hasOmittedEarlier: boolean;
+}
+
+function unescapeGroupXml(text: string): string {
+  return text.replace(/&(amp|lt|gt|quot|#(\d+));/gu, (full, entity: string, digits?: string) => {
+    if (digits !== undefined) return String.fromCharCode(Number(digits));
+    switch (entity) {
+      case "amp":
+        return "&";
+      case "lt":
+        return "<";
+      case "gt":
+        return ">";
+      case "quot":
+        return '"';
+      default:
+        return full;
+    }
+  });
+}
+
+function readXmlAttribute(attrs: string, name: string): string | undefined {
+  const match = new RegExp(`(?:^|\\s)${name}="([^"]*)"`, "u").exec(attrs);
+  return match?.[1] === undefined ? undefined : unescapeGroupXml(match[1]);
+}
+
+/**
+ * Parse a `<codexhost_group ...>...</codexhost_group>` wake envelope sent to a member Thread
+ * into display-ready structured data, supporting both slim and legacy envelopes.
+ */
+export function parseGroupContextMessage(text: string): ParsedGroupContextMessage | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("<codexhost_group ") || !trimmed.endsWith("</codexhost_group>")) {
+    return null;
+  }
+  const openMatch = /^<codexhost_group(\s[^>]*)>/u.exec(trimmed);
+  if (!openMatch?.[1]) return null;
+  const openAttrs = openMatch[1];
+  const roomTitle = readXmlAttribute(openAttrs, "room");
+  if (roomTitle === undefined) return null;
+  const roomId = readXmlAttribute(openAttrs, "room_id");
+  const you = readXmlAttribute(openAttrs, "you");
+
+  const messagesOpen = trimmed.indexOf("<messages>");
+  const messagesClose = trimmed.lastIndexOf("</messages>");
+  if (messagesOpen < 0 || messagesClose < messagesOpen) return null;
+
+  const inner = trimmed.slice(messagesOpen + "<messages>".length, messagesClose);
+  const messages: ParsedGroupContextEntry[] = [];
+  const msgPattern = /<msg(\s[^>]*)>([\s\S]*?)<\/msg>/gu;
+  for (const match of inner.matchAll(msgPattern)) {
+    const attrs = match[1] ?? "";
+    const rawContent = match[2] ?? "";
+    const from = readXmlAttribute(attrs, "from") ?? "user";
+    const seqRaw = readXmlAttribute(attrs, "seq");
+    const seq = seqRaw !== undefined && /^\d+$/u.test(seqRaw) ? Number(seqRaw) : undefined;
+    const senderTypeRaw = readXmlAttribute(attrs, "sender_type");
+    const senderType =
+      senderTypeRaw === "user" || senderTypeRaw === "agent" || senderTypeRaw === "system"
+        ? senderTypeRaw
+        : from === "user"
+          ? "user"
+          : "agent";
+    messages.push({
+      ...(seq === undefined ? {} : { seq }),
+      from,
+      senderType,
+      content: unescapeGroupXml(rawContent),
+    });
+  }
+
+  return {
+    roomTitle,
+    ...(roomId === undefined ? {} : { roomId }),
+    ...(you === undefined ? {} : { you }),
+    messages,
+    hasOmittedEarlier: trimmed.slice(0, messagesOpen).includes("Earlier messages ("),
+  };
+}

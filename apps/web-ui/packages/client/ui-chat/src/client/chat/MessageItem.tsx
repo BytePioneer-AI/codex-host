@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   parseAnnotatedMessage,
+  parseGroupContextMessage,
   parseThreadWatchNotice,
   responseAnnotationsOf,
 } from "@codexhost/shared-contracts";
@@ -35,6 +36,7 @@ import type {
 } from "../contract/slots.ts";
 import { annotationLabels } from "../markdown-labels.ts";
 import type { ModelRetryNode, TurnErrorNode, UserMessageNode } from "../contract/snapshot.ts";
+import { GroupContextMessage } from "./GroupContextMessage.tsx";
 import { ThreadWatchNotice } from "./ThreadWatchNotice.tsx";
 import { CompactionItem } from "./CompactionItem.tsx";
 import { ContextInjectionRow } from "./ContextInjectionRow.tsx";
@@ -265,7 +267,8 @@ function UserStyleBubble({
   const truncated = (total: number): string => t("json.truncated", { total });
   const showBubble = text !== "" || rest.length > 0;
   const notice = parseThreadWatchNotice(text);
-  const canCollapse = !notice && !editor && showBubble;
+  const groupContext = notice ? null : parseGroupContextMessage(text);
+  const canCollapse = !notice && !groupContext && !editor && showBubble;
   const collapse = useUserBubbleCollapse(canCollapse, `${text}\0${String(rest.length)}`);
   return (
     <div
@@ -340,6 +343,22 @@ function UserStyleBubble({
                   />
                 ))}
               </div>
+            ) : groupContext ? (
+              <div
+                onClick={(event) => {
+                  if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
+                }}
+              >
+                <GroupContextMessage context={groupContext} t={t} />
+                {rest.map((block, i) => (
+                  <JsonBlock
+                    key={i}
+                    label={t("message.extraBlock")}
+                    payload={block}
+                    truncatedLabel={truncated}
+                  />
+                ))}
+              </div>
             ) : (
               <div
                 ref={collapse.bubbleRef}
@@ -359,7 +378,7 @@ function UserStyleBubble({
                     if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
                   }}
                 >
-                  {projectUserText(text, referenceLabels, skillNames, "skill", references)}
+                  {projectUserText(text, referenceLabels, skillNames, "skill", references, true)}
                   {rest.map((block, i) => (
                     <JsonBlock
                       key={i}

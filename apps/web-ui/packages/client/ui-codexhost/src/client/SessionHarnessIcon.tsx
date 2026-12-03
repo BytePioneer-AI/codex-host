@@ -9,14 +9,16 @@ import {
   IconDataOutlineRegular,
   knownRoleAvatar,
   RemotePluginIcon,
+  ROLE_ACCENT_SWATCHES,
   RoleAvatar,
   roleAvatarsVersion,
   RoleBadgeGlyph,
   subscribeRoleAvatars,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import roleBadgeCss from "./SessionRoleBadge.module.css";
 
 const SIDEBAR_ICON_SIZE = 14;
-const DEFAULT_ROLE_ICON_SIZE = 20;
+const DEFAULT_ROLE_ICON_SIZE = 22;
 
 declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {
@@ -27,6 +29,43 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     /** Frozen Role identity of a Role-created or `@role`-delegated Thread. */
     roleSnapshot: ThreadRoleSnapshot | null;
   }
+}
+
+function useSessionActiveRole(sessionId: SessionId, list: HostObservable<SessionListState>) {
+  const roleSnapshot = useSyncExternalStore(
+    (fn) => list.subscribe(fn),
+    () => list.getSnapshot().byId[sessionId]?.projectionValues?.roleSnapshot ?? null,
+  );
+  const draftRoleSlug = useSyncExternalStore(
+    (fn) => list.subscribe(fn),
+    () => list.getSnapshot().byId[sessionId]?.projectionValues?.draftRoleSlug ?? null,
+  );
+  useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
+  if (roleSnapshot !== null) return knownRoleAvatar(roleSnapshot.slug) ?? roleSnapshot;
+  return draftRoleSlug !== null ? knownRoleAvatar(draftRoleSlug) : undefined;
+}
+
+export function SessionRoleBadge({
+  sessionId,
+  list,
+}: {
+  sessionId: SessionId;
+  list: HostObservable<SessionListState>;
+}) {
+  const activeRole = useSessionActiveRole(sessionId, list);
+  const label = activeRole?.name.trim();
+  if (!activeRole || !label) return null;
+  const accent = ROLE_ACCENT_SWATCHES[activeRole.accentColor];
+  return (
+    <span
+      data-role-badge=""
+      className={roleBadgeCss.roleBadge}
+      style={{ ["--role-accent" as string]: accent }}
+      title={label}
+    >
+      {label}
+    </span>
+  );
 }
 
 export function SessionHarnessIcon({
@@ -46,15 +85,7 @@ export function SessionHarnessIcon({
     (fn) => list.subscribe(fn),
     () => list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost?.hostId,
   );
-  const roleSnapshot = useSyncExternalStore(
-    (fn) => list.subscribe(fn),
-    () => list.getSnapshot().byId[sessionId]?.projectionValues?.roleSnapshot ?? null,
-  );
-  const draftRoleSlug = useSyncExternalStore(
-    (fn) => list.subscribe(fn),
-    () => list.getSnapshot().byId[sessionId]?.projectionValues?.draftRoleSlug ?? null,
-  );
-  useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
+  const activeRole = useSessionActiveRole(sessionId, list);
 
   const icon = identity ? harnessIconSources(identity.id, hostId) : undefined;
   const harnessFallback =
@@ -79,10 +110,6 @@ export function SessionHarnessIcon({
     ) : (
       <RoleBadgeGlyph size={SIDEBAR_ICON_SIZE} />
     );
-
-  const draftRole =
-    roleSnapshot === null && draftRoleSlug !== null ? knownRoleAvatar(draftRoleSlug) : undefined;
-  const activeRole = roleSnapshot ?? draftRole;
 
   if (activeRole !== undefined) {
     const tooltip = identity?.name ? `${activeRole.name} · ${identity.name}` : activeRole.name;

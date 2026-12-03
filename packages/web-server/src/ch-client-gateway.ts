@@ -4,6 +4,7 @@ import {
   clientChannelResponseSchema,
   clientSnapshotRequestSchema,
   CLIENT_REQUEST_LIMIT_BYTES,
+  GROUP_ROOMS_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
@@ -59,6 +60,7 @@ export async function serveChClientGateway(
           })
         : undefined;
       const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
+      const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
       const stop = channel.subscribe((event) => {
         if (event.type === "connection") {
           if (!event.online && !response.writableEnded && !response.destroyed) {
@@ -83,11 +85,13 @@ export async function serveChClientGateway(
           response.destroy();
           return;
         }
-        // Legacy clients still need to advance the cursor for hidden section invalidations.
-        const frame =
-          event.type === "sections-changed" && !supportsSections
-            ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
-            : event;
+        // Legacy clients still need to advance the cursor for hidden capability-gated events.
+        const hidden =
+          (event.type === "sections-changed" && !supportsSections) ||
+          (event.type === "groups-changed" && !supportsGroups);
+        const frame = hidden
+          ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
+          : event;
         response.write(JSON.stringify(frame) + "\n");
       }, after);
       const heartbeat = setInterval(() => {

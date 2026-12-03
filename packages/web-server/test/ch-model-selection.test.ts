@@ -730,6 +730,30 @@ it("does not wait for slow Harness discovery to publish a Model", { timeout: 500
   assert.equal(f.selections().length, count, "an older controls load cannot restore the old Model");
 });
 
+it("retains confirmed context across history reads when Harness discovery is unavailable", async (t) => {
+  const f = await fixture(t, false, false, true);
+  f.behavior.context = true;
+  f.sessions.catalog.inspect = async () => {
+    throw new Error("Discovery unavailable");
+  };
+  assert.ok((await f.select("high", "requested-model", 600000)).ok);
+  assert.ok((await f.read()).ok);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const value = f.selections().at(-1)?.value as {
+    next: { model: string; reasoningEffort: string; contextWindowTokens: number };
+    contextWindow: { currentValue: number };
+    contextWindowSelectionSupported?: boolean;
+  };
+  assert.deepEqual(value.next, {
+    provider: "fake",
+    model: "confirmed-model",
+    reasoningEffort: "high",
+    contextWindowTokens: 600000,
+  });
+  assert.equal(value.contextWindow.currentValue, 600000);
+  assert.equal(value.contextWindowSelectionSupported, true);
+});
+
 it(
   "a snapshot started before selection cannot overwrite its acknowledgement",
   { timeout: 5000 },

@@ -21,6 +21,7 @@ import type { ReactNode } from "react";
 import clsx from "clsx";
 import { ReferenceIconRegular } from "./ReferenceIcon.tsx";
 import { planUserTextRanges } from "./user-text-ranges.ts";
+import { MarkdownAnchor } from "./markdown/MarkdownAnchor.tsx";
 import css from "./user-text.module.css";
 import markdownCss from "./markdown/MarkdownText.module.css";
 
@@ -41,6 +42,7 @@ export interface UserTextReferences {
  * (unsent queue rows pass none).
  * @param slashKind - the chip kind those tokens render as.
  * @param references - optional file and skill preview actions; session and command tokens stay labels.
+ * @param webLinks - enable HTTP(S) anchors in message bubbles; queue previews stay noninteractive.
  * @returns inline nodes covering the whole text.
  */
 export function projectUserText(
@@ -49,8 +51,9 @@ export function projectUserText(
   slashNames: readonly string[] = [],
   slashKind: "skill" | "command" = "skill",
   references?: UserTextReferences,
+  webLinks = false,
 ): ReactNode {
-  const ranges = planUserTextRanges(text, sessionLabels, slashNames);
+  const ranges = planUserTextRanges(text, sessionLabels, slashNames, webLinks);
   const parts: ReactNode[] = [];
   let cursor = 0;
   const pushPlain = (from: number, to: number): void => {
@@ -64,6 +67,17 @@ export function projectUserText(
     if (range.start < cursor) continue;
     const { start: tokenStart, end, label, kind } = range;
     if (tokenStart > cursor) pushPlain(cursor, tokenStart);
+    if (kind === "web" && range.href !== undefined) {
+      parts.push(
+        <span key={tokenStart} className={css.webLink}>
+          <MarkdownAnchor href={range.href} glyph={false}>
+            {[label]}
+          </MarkdownAnchor>
+        </span>,
+      );
+      cursor = end;
+      continue;
+    }
     const referenceKind =
       kind === "skill"
         ? "skill"

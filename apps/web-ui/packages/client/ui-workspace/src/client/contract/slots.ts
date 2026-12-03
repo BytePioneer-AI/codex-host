@@ -136,6 +136,28 @@ export interface SessionRowScheduleOwnerProps {
   readonly sessionId: SessionId;
 }
 
+/** Lightweight group-chat metadata projected into Pinned and Recent sidebar sections. */
+export interface SidebarGroupRoomItem {
+  readonly roomId: string;
+  readonly title: string;
+  readonly pinned: boolean;
+  readonly updatedAt: number;
+}
+
+/** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
+export interface SidebarGroupSectionOwnerProps {
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly rowKey: string;
+}
+
+/** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
+export interface SidebarGroupRowOwnerProps {
+  readonly roomId: string;
+  readonly rowKey: string;
+  readonly placement: "pinned" | "recent";
+}
+
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface SlotMap {
     /** Directory-flow hole under the conversation empty-state picker (declared by the WorkspacePicker entry). */
@@ -158,6 +180,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     };
     /** Persistent identity decoration, independent of transient activity and available on archived rows. */
     "sidebar.session.row.identity": {
+      kind: "list";
+      scope: "root";
+      owner: SessionRowScheduleOwnerProps;
+    };
+    /** Compact inline prefix rendered between the row identity cell and the session title. */
+    "sidebar.session.row.titlePrefix": {
       kind: "list";
       scope: "root";
       owner: SessionRowScheduleOwnerProps;
@@ -238,6 +266,18 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "root";
       owner: SessionRowOwnerProps;
     };
+    /** Collapsible Group Chats sidebar section between Pinned and Workspaces. */
+    "sidebar.workspaces.groups.section": {
+      kind: "single";
+      scope: "root";
+      owner: SidebarGroupSectionOwnerProps;
+    };
+    /** Single Group Chat row projected into Pinned or interleaved into Recent. */
+    "sidebar.workspaces.groups.row": {
+      kind: "single";
+      scope: "root";
+      owner: SidebarGroupRowOwnerProps;
+    };
   }
 }
 
@@ -284,6 +324,8 @@ export type WorkspaceBrowserInjected = {
     nativeThreads: HostObservable<ReadonlySet<SessionId>>;
     /** Session IDs that currently have an in-flight custom section move request. */
     movingSectionSessions: HostObservable<ReadonlySet<SessionId>>;
+    /** Active Group Chat rooms projected into Pinned and Recent sidebar sections. */
+    groupRooms: HostObservable<readonly SidebarGroupRoomItem[]>;
   };
   /** Open the browser search and focus its input. */
   requestSearch: () => void;
@@ -301,6 +343,8 @@ export type WorkspaceBrowserInjected = {
    * Workspace, then the recent Workspace, or clear into the New Session view.
    */
   startSession: (workspaceId?: WorkspaceId) => void;
+  /** Copy the source Host's exact directory path without opening its Workspace or Session. */
+  copyWorkingDirectory: (cwd: string) => void;
   /** Open a real Session. */
   open: (sessionId: SessionId) => void;
   /** Acknowledge unread completion reminders for the given Sessions without opening them. */
@@ -382,6 +426,8 @@ export type RowToast =
   | { kind: "defaultWorkspaceFailed" }
   | { kind: "sessionLinkCopied" }
   | { kind: "sessionLinkCopyFailed" }
+  | { kind: "workingDirectoryCopied" }
+  | { kind: "workingDirectoryCopyFailed" }
   | { kind: "sectionSyncPending" }
   /**
    * An explicit New Session request that failed. `message` is untranslated:
@@ -511,6 +557,11 @@ export interface CopySessionLinkInjected {
   copySessionLink: (sessionId: SessionId) => void;
 }
 
+/** Shared clipboard action for Workspace and Session directory menus. */
+export interface CopyWorkingDirectoryInjected {
+  copyWorkingDirectory: (cwd: string) => void;
+}
+
 /** A menu-local action bound to its source and the draft that was current on opening. */
 export interface SessionDraftReference extends HostObservable<boolean> {
   /** Synchronous, single-use insertion; false must not close the drawer or announce success. */
@@ -609,7 +660,10 @@ export type WorkspaceBrowserProps = PropsRuntime<"sidebar.workspaces"> &
     | "sidebar.workspaces.directoryFlow"
     | "sidebar.workspaces.session.menu.item"
     | "sidebar.workspaces.session.row.action"
+    | "sidebar.workspaces.groups.section"
+    | "sidebar.workspaces.groups.row"
     | "sidebar.session.row.identity"
+    | "sidebar.session.row.titlePrefix"
     | "sidebar.session.row.leading"
     | "sidebar.session.row.hover"
   > &

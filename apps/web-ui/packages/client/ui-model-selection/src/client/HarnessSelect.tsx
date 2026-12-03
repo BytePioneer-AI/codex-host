@@ -4,7 +4,6 @@ import {
   harnessIconSources,
   IconCheckOutlineRegular,
   IconDataOutlineRegular,
-  IconSearchOutlineRegular,
   RemotePluginIcon,
   RoleAvatar,
   IconWarningOutlineRegular,
@@ -15,12 +14,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ThreadRoleSnapshot } from "@codexhost/shared-contracts";
-import {
-  buildHarnessMenuLayout,
-  fuzzyMatches,
-  PICKER_SEARCH_THRESHOLD,
-  type HarnessMenuEntry,
-} from "./harness-menu.ts";
+import { buildHarnessMenuLayout, type HarnessMenuEntry } from "./harness-menu.ts";
 import { roleModelSelection, type AgentRole, type AgentRoleState } from "./roles.ts";
 import type { HarnessHandoffStatus, ModelSelectInjected } from "./slots.ts";
 import css from "./HarnessSelect.module.css";
@@ -123,10 +117,8 @@ export function HarnessSelect({
   const deferRemoteIcon = iconHost?.isRemoteSession === true && iconHostId === undefined;
   const [open, setOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [query, setQuery] = useState("");
   const [toast, setToast] = useState<{ text: string; seq: number } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const search = useRef<HTMLInputElement>(null);
   const currentId = state.current?.provider;
   const harnessName = (id: string | undefined) =>
     state.harnesses.find((group) => group.id === id)?.name ??
@@ -137,18 +129,22 @@ export function HarnessSelect({
   const busy = state.pending !== null;
   const boundHarnessId = state.boundHarnessId;
   const boundHandoffEnabled = boundHarnessId !== null && handoffStatus !== "unsupported";
-  const draftMode = boundHarnessId === null;
+  const draftMode = state.isBlank && boundHarnessId === null && roleSnapshot === null;
   const draftRole: AgentRole | undefined =
     draftMode && draftRoleSlug !== null
       ? roleState.roles.find((role) => role.slug === draftRoleSlug)
       : undefined;
+  const liveSnapshotRole: AgentRole | undefined =
+    !draftMode && roleSnapshot !== null
+      ? roleState.roles.find((role) => role.slug === roleSnapshot.slug)
+      : undefined;
   const shownRole: Pick<ThreadRoleSnapshot, "name" | "avatar" | "accentColor"> | undefined =
-    draftMode ? draftRole : (roleSnapshot ?? undefined);
+    draftMode ? draftRole : (liveSnapshotRole ?? roleSnapshot ?? undefined);
   const roleRows = draftMode && roles !== undefined ? roleState.roles : [];
 
   useEffect(() => {
-    if (draftMode) roles?.load();
-  }, [draftMode, roles]);
+    if (draftMode || roleSnapshot !== null) roles?.load();
+  }, [draftMode, roleSnapshot, roles]);
 
   const layout = useMemo(
     () =>
@@ -206,7 +202,6 @@ export function HarnessSelect({
   const close = () => {
     setOpen(false);
     setMoreOpen(false);
-    setQuery("");
   };
   const report = (text: string) =>
     setToast((previous) => ({ text, seq: (previous?.seq ?? 0) + 1 }));
@@ -315,8 +310,8 @@ export function HarnessSelect({
       entry.kind === "notInstalled" &&
       (entry.installUrl !== undefined || openConnections !== undefined);
     const showError = entry.kind === "error" && openConnections !== undefined;
-    const title = entry.kind === "error" ? entry.message : undefined;
     const displayLabel = labelOverride ?? entry.name;
+    const title = entry.kind === "error" ? entry.message : displayLabel;
 
     return (
       <div key={`${mode}:${entry.id}`} className={css.row}>
@@ -344,14 +339,16 @@ export function HarnessSelect({
               id={entry.id}
               hostId={iconHostId}
               deferRemote={deferRemoteIcon}
-              size={20}
+              size={16}
             />
           </span>
           <span className={css.harnessName}>{displayLabel}</span>
         </button>
         <span className={css.actionSlot}>
           {isCurrent ? (
-            <IconCheckOutlineRegular className={css.checkIcon} />
+            <span className={css.checkBadge} aria-hidden="true">
+              <IconCheckOutlineRegular className={css.checkIcon} />
+            </span>
           ) : showSwap ? (
             <HandoffSwapIcon className={css.handoffIcon} />
           ) : showInstall ? (
@@ -387,20 +384,12 @@ export function HarnessSelect({
   };
 
   const rowMode: "draft" | "handoff" = boundHandoffEnabled ? "handoff" : "draft";
-  const searchable =
-    draftMode &&
-    roleRows.length > 0 &&
-    roleRows.length + layout.main.length + layout.more.length > PICKER_SEARCH_THRESHOLD;
-  const filtering = searchable && query.trim() !== "";
-  const visibleRoles = roleRows.filter((role) =>
-    fuzzyMatches(query, role.name, harnessName(role.harnessId), role.description),
-  );
-  const matchesEntry = (entry: HarnessMenuEntry) => fuzzyMatches(query, entry.name, entry.id);
-  const visibleMain = filtering
-    ? [...layout.main, ...layout.more].filter(matchesEntry)
-    : layout.main;
-  const visibleMore = filtering ? [] : layout.more;
-  const showRoleGroup = visibleRoles.length > 0;
+  const showRoleGroup = roleRows.length > 0;
+  const hasHarnessColumnContent =
+    layout.main.length > 0 ||
+    layout.more.length > 0 ||
+    (layout.showHideUnusedCta && openConnections !== undefined);
+  const twoColumn = draftMode && showRoleGroup && hasHarnessColumnContent;
   const hasSecondaryContent =
     layout.showSameHarnessHandoff || layout.main.length > 0 || layout.more.length > 0;
   const hasHandoffTarget =
@@ -408,12 +397,74 @@ export function HarnessSelect({
     layout.main.some((entry) => entry.kind === "ready" && entry.hasModels) ||
     layout.more.some((entry) => entry.kind === "ready" && entry.hasModels);
 
+  const harnessListContent = (
+    <>
+      {(layout.showSameHarnessHandoff || layout.main.length > 0) && (
+        <div className={css.group}>
+          {layout.showSameHarnessHandoff &&
+            layout.boundEntry !== undefined &&
+            renderEntryRow(
+              layout.boundEntry,
+              "handoff",
+              t("harness.handoffSame", { name: layout.boundEntry.name }),
+            )}
+          {layout.main.map((entry) => renderEntryRow(entry, rowMode))}
+        </div>
+      )}
+      {layout.more.length > 0 && (
+        <>
+          <button
+            type="button"
+            className={css.moreToggle}
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((prev) => !prev)}
+          >
+            <span className={css.moreArrow} aria-hidden="true">
+              {moreOpen ? "▾" : "▸"}
+            </span>
+            <span>{t("harness.moreAgents", { count: layout.more.length })}</span>
+          </button>
+          {moreOpen && (
+            <div className={css.morePanel}>
+              <div className={css.group}>
+                {layout.more.map((entry) => renderEntryRow(entry, rowMode))}
+              </div>
+              {openConnections !== undefined && (
+                <button
+                  type="button"
+                  className={css.manageLink}
+                  onClick={() => {
+                    close();
+                    openConnections();
+                  }}
+                >
+                  {t("harness.manage")} →
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      )}
+      {layout.showHideUnusedCta && openConnections !== undefined && (
+        <button
+          type="button"
+          className={css.hideUnusedCta}
+          onClick={() => {
+            close();
+            openConnections();
+          }}
+        >
+          ⚙ {t("harness.hideUnusedCta")} →
+        </button>
+      )}
+    </>
+  );
+
   const renderRoleRow = (role: AgentRole) => {
     const isCurrent = role.slug === draftRoleSlug;
     const harness = harnessName(role.harnessId) ?? role.harnessId;
-    const ready = state.harnesses.some(
-      (group) => group.id === role.harnessId && group.models.length > 0,
-    );
+    const harnessGroup = state.harnesses.find((group) => group.id === role.harnessId);
+    const ready = harnessGroup !== undefined && harnessGroup.models.length > 0;
     return (
       <div key={`role:${role.slug}`} className={css.row}>
         <button
@@ -435,15 +486,19 @@ export function HarnessSelect({
             <RoleAvatar
               avatar={role.avatar}
               accentColor={role.accentColor}
-              size={22}
-              fallback={<HarnessIcon id={role.harnessId} size={18} />}
+              size={24}
+              fallback={<HarnessIcon id={role.harnessId} size={16} />}
             />
           </span>
-          <span className={css.harnessName}>{role.name}</span>
-          <span className={css.roleHarness}>{harness}</span>
+          <span className={css.roleName}>{role.name}</span>
+          {!isCurrent && <span className={css.roleHarness}>{harness}</span>}
         </button>
         <span className={css.actionSlot}>
-          {isCurrent ? <IconCheckOutlineRegular className={css.checkIcon} /> : null}
+          {isCurrent ? (
+            <span className={css.checkBadge} aria-hidden="true">
+              <IconCheckOutlineRegular className={css.checkIcon} />
+            </span>
+          ) : null}
         </span>
       </div>
     );
@@ -467,8 +522,13 @@ export function HarnessSelect({
         portal
         side="top"
         align="end"
-        autoFocus={!searchable}
-        listClassName={roleRows.length > 0 ? `${css.menu} ${css.menuWide}` : css.menu}
+        listClassName={
+          twoColumn
+            ? `${css.menu} ${css.menuTwoCol}`
+            : showRoleGroup
+              ? `${css.menu} ${css.menuWide}`
+              : css.menu
+        }
         onClose={close}
         footer={footer}
         anchor={
@@ -488,7 +548,6 @@ export function HarnessSelect({
                 setOpen(true);
                 load();
                 if (draftMode) roles?.load();
-                if (searchable) requestAnimationFrame(() => search.current?.focus());
               }
             }}
           >
@@ -499,7 +558,7 @@ export function HarnessSelect({
                 <RoleAvatar
                   avatar={shownRole.avatar}
                   accentColor={shownRole.accentColor}
-                  size={22}
+                  size={24}
                   fallback={
                     currentId === undefined ? undefined : (
                       <HarnessIcon id={currentId} hostId={iconHostId} size={16} />
@@ -522,116 +581,50 @@ export function HarnessSelect({
           </button>
         }
       >
-        {searchable && (
-          <label className={css.search}>
-            <IconSearchOutlineRegular size={14} className={css.searchIcon} />
-            <input
-              ref={search}
-              type="search"
-              value={query}
-              placeholder={t("roles.search")}
-              aria-label={t("roles.search")}
-              className={css.searchInput}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Home" || event.key === "End") event.stopPropagation();
-              }}
-            />
-          </label>
-        )}
-        {showRoleGroup && (
-          <>
-            <div className={css.sectionLabel} role="presentation">
-              {t("roles.section")}
+        {twoColumn ? (
+          <div className={css.columns}>
+            <div className={css.column}>
+              <div className={`${css.sectionLabel} ${css.columnTitle}`} role="presentation">
+                {t("roles.section")}
+              </div>
+              <div className={css.columnScroll}>
+                <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
+              </div>
             </div>
-            <div className={css.group}>{visibleRoles.map(renderRoleRow)}</div>
-            {(visibleMain.length > 0 || visibleMore.length > 0) && (
+            <div className={`${css.column} ${css.harnessColumn}`}>
+              <div className={`${css.sectionLabel} ${css.columnTitle}`} role="presentation">
+                {t("roles.harnessSection")}
+              </div>
+              <div className={css.columnScroll}>{harnessListContent}</div>
+            </div>
+          </div>
+        ) : (
+          <>
+            {showRoleGroup && (
               <>
-                <div className={css.separator} role="separator" />
                 <div className={css.sectionLabel} role="presentation">
-                  {t("roles.harnessSection")}
+                  {t("roles.section")}
                 </div>
+                <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
               </>
             )}
-          </>
-        )}
-        {filtering && visibleRoles.length === 0 && visibleMain.length === 0 && (
-          <div className={css.sectionLabel} role="presentation">
-            {t("roles.noMatch")}
-          </div>
-        )}
-        {boundHandoffEnabled && layout.boundEntry !== undefined && (
-          <div className={css.group}>{renderEntryRow(layout.boundEntry, "current")}</div>
-        )}
-        {boundHandoffEnabled && hasSecondaryContent && (
-          <>
-            {layout.boundEntry !== undefined && <div className={css.separator} role="separator" />}
-            {hasHandoffTarget && (
-              <div className={css.sectionLabel} role="presentation">
-                {t("harness.handoffSection")}
-              </div>
+            {boundHandoffEnabled && layout.boundEntry !== undefined && (
+              <div className={css.group}>{renderEntryRow(layout.boundEntry, "current")}</div>
             )}
-          </>
-        )}
-        {(layout.showSameHarnessHandoff || visibleMain.length > 0) && (
-          <div className={css.group}>
-            {layout.showSameHarnessHandoff &&
-              layout.boundEntry !== undefined &&
-              renderEntryRow(
-                layout.boundEntry,
-                "handoff",
-                t("harness.handoffSame", { name: layout.boundEntry.name }),
-              )}
-            {visibleMain.map((entry) => renderEntryRow(entry, rowMode))}
-          </div>
-        )}
-        {visibleMore.length > 0 && (
-          <>
-            <button
-              type="button"
-              className={css.moreToggle}
-              aria-expanded={moreOpen}
-              onClick={() => setMoreOpen((prev) => !prev)}
-            >
-              <span className={css.moreArrow} aria-hidden="true">
-                {moreOpen ? "▾" : "▸"}
-              </span>
-              <span>{t("harness.moreAgents", { count: visibleMore.length })}</span>
-            </button>
-            {moreOpen && (
-              <div className={css.morePanel}>
-                <div className={css.group}>
-                  {visibleMore.map((entry) => renderEntryRow(entry, rowMode))}
-                </div>
-                {openConnections !== undefined && (
-                  <button
-                    type="button"
-                    className={css.manageLink}
-                    onClick={() => {
-                      close();
-                      openConnections();
-                    }}
-                  >
-                    {t("harness.manage")} →
-                  </button>
+            {boundHandoffEnabled && hasSecondaryContent && (
+              <>
+                {layout.boundEntry !== undefined && (
+                  <div className={css.separator} role="separator" />
                 )}
-              </div>
+                {hasHandoffTarget && (
+                  <div className={css.sectionLabel} role="presentation">
+                    {t("harness.handoffSection")}
+                  </div>
+                )}
+              </>
             )}
+            {harnessListContent}
           </>
-        )}
-        {layout.showHideUnusedCta && openConnections !== undefined && (
-          <button
-            type="button"
-            className={css.hideUnusedCta}
-            onClick={() => {
-              close();
-              openConnections();
-            }}
-          >
-            ⚙ {t("harness.hideUnusedCta")} →
-          </button>
         )}
       </Menu>
       {toast !== null && (

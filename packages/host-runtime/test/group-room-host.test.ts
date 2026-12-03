@@ -1,0 +1,470 @@
+import {
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_METHOD,
+  ROLES_SAVE_METHOD,
+  formatGroupMemberMentionLink,
+  groupsCreateResultSchema,
+  groupsGetResultSchema,
+  groupsPostMessageResultSchema,
+  groupsReadMessagesResultSchema,
+  groupsUpdateMemberResultSchema,
+  rolesSaveResultSchema,
+  type ClientChannelEvent,
+  type JsonObject,
+} from "@codexhost/shared-contracts";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  createFixture,
+  messageParams,
+  readJsonLine,
+  requestId,
+  requiredMessageId,
+  startPiThread,
+  startPiTurn,
+  stopFixture,
+  turnEvent,
+  writeRequest,
+} from "./app-server-host-fixture.js";
+
+const fixtures: ReturnType<typeof createFixture>[] = [];
+afterEach(async () => {
+  for (const fixture of fixtures.splice(0)) await stopFixture(fixture);
+});
+
+async function setup() {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+  const call = async (method: string, params: JsonObject = {}) => {
+    const response = await fixture.host.handleClientRequest(method, params);
+    if ("error" in response) throw new Error(response.error.message);
+    return response.result;
+  };
+  const create = async (members: JsonObject[], extra: JsonObject = {}) =>
+    groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, { defaultCwd: "/synthetic", members, ...extra }),
+    ).room;
+  const post = async (roomId: string, content: string, extra: JsonObject = {}) =>
+    groupsPostMessageResultSchema.parse(
+      await call(GROUPS_POST_MESSAGE_METHOD, { roomId, content, ...extra }),
+    );
+  const read = async (roomId: string) =>
+    groupsReadMessagesResultSchema.parse(await call(GROUPS_READ_MESSAGES_METHOD, { roomId }))
+      .messages;
+  const answered = new Set<string>();
+  const started = async (threadId: string, excluded?: string) => {
+    const event = await fixture.collector.waitFor((message) => {
+      const params = messageParams(message);
+      const id = (params.turn as JsonObject | undefined)?.id;
+      return (
+        message.method === "turn/started" &&
+        params.threadId === threadId &&
+        typeof id === "string" &&
+        id !== excluded &&
+        !answered.has(id)
+      );
+    });
+    const id = String((messageParams(event).turn as JsonObject).id);
+    answered.add(id);
+    return id;
+  };
+  const answer = async (turnId: string, session: number, text: string) => {
+    const native = fixture.adapter.sessions[session]!;
+    native.appendText(text);
+    native.succeedTurn();
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+  };
+  const nativeReply = async (method: string, result: JsonObject) => {
+    const request = await readJsonLine(fixture.official.stdin);
+    expect(request.method).toBe(method);
+    writeRequest(fixture.official.stdout, { id: requiredMessageId(request), result });
+    return messageParams(request);
+  };
+  const nativeInitialize = async () => {
+    writeRequest(fixture.desktopInput, {
+      id: 300,
+      method: "initialize",
+      params: {
+        clientInfo: { name: "group-test", version: "1" },
+        capabilities: { experimentalApi: true },
+      },
+    });
+    await nativeReply("initialize", { userAgent: "fake-codex" });
+    await fixture.collector.waitFor((message) => requestId(message, 300));
+    expect((await readJsonLine(fixture.official.stdin)).method).toBe("initialized");
+  };
+  return { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize };
+}
+
+it("serves mixed member CRUD over the client channel and preserves underlying Threads on removal/deletion", async () => {
+  const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
+    await setup();
+  await nativeInitialize();
+  const role = rolesSaveResultSchema.parse(
+    await call(ROLES_SAVE_METHOD, {
+      slug: "reviewer",
+      name: "Reviewer",
+      description: "Review evidence",
+      instructions: "First-turn role instructions",
+      harnessId: "pi",
+      model: "fake-model-v1.primary",
+      thinkingOptionId: "high",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+    }),
+  ).role;
+  const events: ClientChannelEvent[] = [];
+  fixture.host.clientEvents.subscribe((event) => events.push(event));
+  const creating = create(
+    [
+      { kind: "role", roleSlug: role.slug },
+      { kind: "harness", harnessId: "pi" },
+      { kind: "existing", threadId: "existing-codex-thread" },
+    ],
+    { title: "Mixed" },
+  );
+  expect(
+    await nativeReply("thread/read", {
+      thread: { id: "existing-codex-thread", preview: "private first prompt", cwd: "/other" },
+    }),
+  ).toEqual({ threadId: "existing-codex-thread", includeTurns: false });
+  const {
+    roomId,
+    members: [reviewer, pi, codex],
+    rosterVersion,
+  } = await creating;
+  expect([reviewer?.handle, pi?.handle, codex?.handle]).toEqual(["reviewer", "pi", "codex"]);
+  expect(codex?.displayName).toBe("codex");
+  expect(reviewer).toMatchObject({
+    displayName: "Reviewer",
+    note: "Review evidence",
+    roleSnapshot: { slug: role.slug },
+  });
+  expect(pi).not.toHaveProperty("note");
+  expect(fixture.adapter.sessions[0]?.initialState).toMatchObject({
+    effectiveModel: { id: role.model },
+    effectiveThinkingOptionId: "high",
+  });
+  expect(await call(GROUPS_LIST_METHOD)).toMatchObject({ rooms: [{ roomId }] });
+  expect(
+    await call(GROUPS_UPDATE_METHOD, { roomId, title: "Renamed", pinned: true }),
+  ).toMatchObject({ room: { title: "Renamed", pinned: true, rosterVersion } });
+  await post(roomId, "Before joining");
+  const added = await call(GROUPS_ADD_MEMBER_METHOD, {
+    roomId,
+    member: { kind: "harness", harnessId: "pi" },
+  });
+  expect(added).toMatchObject({
+    member: { handle: "pi-2", lastDeliveredSeq: 1 },
+    room: { rosterVersion: rosterVersion + 1 },
+  });
+  expect(
+    groupsUpdateMemberResultSchema.parse(
+      await call(GROUPS_UPDATE_MEMBER_METHOD, {
+        roomId,
+        memberId: pi!.memberId,
+        status: "muted",
+        note: "Opted out",
+      }),
+    ),
+  ).toMatchObject({
+    member: { status: "muted", note: "Opted out" },
+    room: { rosterVersion: rosterVersion + 2 },
+  });
+  expect(
+    (await post(roomId, formatGroupMemberMentionLink("pi", pi!.memberId))).awakenedMemberIds,
+  ).toEqual([]);
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("Reviewer", reviewer!.memberId)} Please review`,
+  );
+  const turnId = await started(reviewer!.threadId);
+  await answer(turnId, 0, "Public review");
+  const snapshot = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  expect(snapshot.value.turns[0]?.input[0]?.text).toMatch(
+    /<codexhost_role [\s\S]*First-turn role instructions[\s\S]*<codexhost_group /u,
+  );
+  expect(await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: pi!.memberId })).toMatchObject(
+    {
+      room: {
+        members: expect.arrayContaining([
+          expect.objectContaining({ memberId: pi!.memberId, status: "removed" }),
+        ]),
+      },
+    },
+  );
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("Public review"));
+  expect(
+    await call(GROUPS_ADD_MEMBER_METHOD, {
+      roomId,
+      member: { kind: "existing", threadId: pi!.threadId, includeRecentHistory: false },
+    }),
+  ).toMatchObject({ member: { handle: "pi", joinedAtSeq: 4, lastDeliveredSeq: 4 } });
+  const page = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId, beforeSeq: 3, limit: 1 }),
+  );
+  expect(page.messages.map((message) => message.seq)).toEqual([2]);
+  expect(page.hasMore).toBe(true);
+  await call(GROUPS_UPDATE_METHOD, { roomId, unmentionedPolicy: "last_speaker" });
+  expect((await post(roomId, "Keep going")).awakenedMemberIds).toEqual([reviewer!.memberId]);
+  const next = await started(reviewer!.threadId);
+  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: reviewer!.memberId });
+  await answer(next, 0, "Reply from a removed member");
+  expect((await read(roomId)).at(-1)?.content).toBe("Keep going");
+  expect(await call(GROUPS_DELETE_METHOD, { roomId })).toEqual({ deleted: true });
+  expect(await call(GROUPS_GET_METHOD, { roomId })).toEqual({
+    room: null,
+    messages: [],
+    hasMore: false,
+  });
+  expect(await fixture.mappingStore.getThread(reviewer!.threadId)).toMatchObject({
+    archived: false,
+  });
+  expect(await fixture.mappingStore.getThread(pi!.threadId)).toMatchObject({ archived: false });
+  expect(events).toContainEqual(expect.objectContaining({ type: "groups-changed", roomId }));
+});
+
+it("coalesces while a private Turn is busy and never republishes that Turn", async () => {
+  const { fixture, create, post, read, started, answer } = await setup();
+  const threadId = await startPiThread(fixture);
+  const privateTurn = await startPiTurn(fixture, threadId);
+  const { roomId } = await create([{ kind: "existing", threadId }]);
+  await post(roomId, `${formatGroupMemberMentionLink("pi", "pi")} first request`);
+  await post(roomId, `${formatGroupMemberMentionLink("pi", "pi")} second request`);
+  await answer(privateTurn, 0, "private answer");
+  const turnId = await started(threadId, privateTurn);
+  await answer(turnId, 0, "public answer");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).map((message) => message.content)).toEqual([
+      `${formatGroupMemberMentionLink("pi", "pi")} first request`,
+      `${formatGroupMemberMentionLink("pi", "pi")} second request`,
+      "public answer",
+    ]),
+  );
+  const snapshot = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  expect(snapshot.value.turns).toHaveLength(2);
+  const text = snapshot.value.turns[1]?.input[0]?.text;
+  expect(text).toContain("first request");
+  expect(text).toContain("second request");
+  expect(text).not.toContain("private answer");
+});
+
+it("starts official Codex Turns natively and reads only the matching completed Turn's final assistant text", async () => {
+  const { fixture, create, post, read, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  const creating = create([
+    { kind: "harness", harnessId: "codex", model: "codex-test", thinkingOptionId: "high" },
+  ]);
+  expect(await nativeReply("thread/start", { thread: { id: "native-member" } })).toMatchObject({
+    cwd: "/synthetic",
+    model: "codex-test",
+    config: { model_reasoning_effort: "high" },
+    ephemeral: false,
+  });
+  await nativeReply("thread/name/set", {});
+  const { roomId } = await creating;
+  await post(roomId, `${formatGroupMemberMentionLink("codex", "codex")} hello`);
+  const start = await readJsonLine(fixture.official.stdin);
+  expect(start).toMatchObject({
+    method: "turn/start",
+    params: {
+      threadId: "native-member",
+      input: [{ type: "text", text: expect.stringContaining("<codexhost_group") }],
+    },
+  });
+  // A terminal can arrive before the turn/start response. Neither an unrelated turn nor its text becomes public.
+  for (const turn of [
+    {
+      id: "private-turn",
+      status: "completed",
+      items: [{ type: "agentMessage", text: "private output" }],
+    },
+    { id: "group-turn", status: "completed", items: [] },
+  ]) {
+    writeRequest(fixture.official.stdout, {
+      method: "turn/completed",
+      params: { threadId: "native-member", turn },
+    });
+  }
+  writeRequest(fixture.official.stdout, {
+    id: requiredMessageId(start),
+    result: { turn: { id: "group-turn" } },
+  });
+  expect(
+    await nativeReply("thread/items/list", {
+      data: [
+        { turnId: "group-turn", item: { type: "reasoning", text: "reasoning trace" } },
+        {
+          turnId: "group-turn",
+          item: { type: "agentMessage", phase: "commentary", text: "progress" },
+        },
+        {
+          turnId: "group-turn",
+          item: { type: "agentMessage", phase: "final_answer", text: "native public answer" },
+        },
+        { turnId: "group-turn", item: { type: "commandExecution", text: "tool trace" } },
+      ],
+    }),
+  ).toMatchObject({ threadId: "native-member", turnId: "group-turn" });
+  await vi.waitFor(async () =>
+    expect(await read(roomId)).toMatchObject([
+      { senderType: "user" },
+      { senderType: "agent", sourceTurnId: "group-turn", content: "native public answer" },
+    ]),
+  );
+});
+
+it("stops after five agent hops and clears the breaker on the next human post", async () => {
+  const { create, post, read, started, answer } = await setup();
+  const { roomId, members } = await create([
+    { kind: "harness", harnessId: "pi", handle: "a" },
+    { kind: "harness", harnessId: "pi", handle: "b" },
+  ]);
+  await post(roomId, `${formatGroupMemberMentionLink("a", "a")} start`);
+  for (let hop = 0; hop <= 5; hop++) {
+    const session = hop % 2;
+    const turn = await started(members[session]!.threadId);
+    await answer(
+      turn,
+      session,
+      session === 0
+        ? `${formatGroupMemberMentionLink("b", "b")} next`
+        : `${formatGroupMemberMentionLink("a", "a")} next`,
+    );
+  }
+  await vi.waitFor(async () => {
+    const messages = await read(roomId);
+    expect(messages.map(({ hopCount }) => hopCount)).toEqual([0, 0, 1, 2, 3, 4, 5, 5]);
+    expect(messages.at(-1)).toMatchObject({
+      senderType: "system",
+      content: expect.stringContaining("5-hop limit"),
+    });
+  });
+  const resumed = await post(roomId, `${formatGroupMemberMentionLink("a", "a")} resume`);
+  expect(resumed.room).toMatchObject({ humanEpoch: 2, relayPaused: false });
+  await started(members[0]!.threadId);
+});
+
+it("drops a queued relay and rejects stale replies as relay sources after new human input", async () => {
+  const { fixture, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [a, b],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "a" },
+    { kind: "harness", harnessId: "pi", handle: "b" },
+  ]);
+  const busy = await startPiTurn(fixture, b!.threadId);
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} first`);
+  await answer(
+    await started(a!.threadId),
+    0,
+    `${formatGroupMemberMentionLink("b", "b")} queued relay`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toBe(
+      `${formatGroupMemberMentionLink("b", "b")} queued relay`,
+    ),
+  );
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} second`);
+  const old = await started(a!.threadId);
+  await post(roomId, "Pause the conversation");
+  await answer(old, 0, `${formatGroupMemberMentionLink("b", "b")} stale reply`);
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toBe(
+      `${formatGroupMemberMentionLink("b", "b")} stale reply`,
+    ),
+  );
+  await answer(busy, 1, "private output");
+  await vi.waitFor(() => expect(fixture.host.runningThreadIds()).not.toContain(b!.threadId));
+  await post(roomId, `${formatGroupMemberMentionLink("b", b!.memberId)} resume only now`);
+  await answer(await started(b!.threadId, busy), 1, "Resumed");
+  const snapshot = await fixture.adapter.sessions[1]!.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  expect(snapshot.value.turns).toHaveLength(2);
+  expect(snapshot.value.turns[1]?.input[0]?.text).toContain("resume only now");
+});
+
+it("keeps an in-flight member's relay alive when the human delegates a parallel task to a different member", async () => {
+  const { create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, reviewer, worker],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "lead", displayName: "总控工程师" },
+    { kind: "harness", harnessId: "pi", handle: "reviewer", displayName: "代码审查员1" },
+    { kind: "harness", harnessId: "pi", handle: "worker", displayName: "Codex1" },
+  ]);
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("总控工程师", lead!.memberId)} 给其他人说你好`,
+  );
+  const leadTurn = await started(lead!.threadId);
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("代码审查员1", reviewer!.memberId)} 当前有几个群友`,
+  );
+  const reviewerTurn = await started(reviewer!.threadId);
+  await answer(leadTurn, 0, "大家好！@Codex1 你好");
+  const workerTurn = await started(worker!.threadId);
+  await answer(workerTurn, 2, "总控工程师，你好！");
+  await answer(reviewerTurn, 1, "当前有 3 位群友");
+  await vi.waitFor(async () => {
+    const contents = (await read(roomId)).map((message) => message.content);
+    expect(contents).toContain(
+      `大家好！${formatGroupMemberMentionLink("Codex1", worker!.memberId)} 你好`,
+    );
+    expect(contents).toContain("总控工程师，你好！");
+    expect(contents).toContain("当前有 3 位群友");
+  });
+});
+
+it("rejects duplicate display names on rename and isolates private pendingInjectedText from group wakes", async () => {
+  const { fixture, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [a, b],
+  } = await create([
+    { kind: "harness", harnessId: "pi", displayName: "Alice" },
+    { kind: "harness", harnessId: "pi", displayName: "Bob" },
+  ]);
+
+  const renameConflict = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: b!.memberId,
+    displayName: " alice ",
+  });
+  expect("error" in renameConflict).toBe(true);
+
+  await fixture.mappingStore.appendPendingInjectedText(a!.threadId, ["TOP SECRET 1:1 NOTE"]);
+
+  await post(roomId, `${formatGroupMemberMentionLink("Alice", a!.memberId)} please respond`);
+  const firstTurn = await started(a!.threadId);
+  await answer(firstTurn, 0, "public group reply");
+
+  await vi.waitFor(async () => {
+    expect((await read(roomId)).at(-1)).toMatchObject({
+      senderType: "agent",
+      content: "public group reply",
+    });
+  });
+
+  const finalSnapshot = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!finalSnapshot.ok) throw new Error(finalSnapshot.error.message);
+  expect(
+    finalSnapshot.value.turns.every((t) => !(t.input[0]?.text ?? "").includes("TOP SECRET")),
+  ).toBe(true);
+  expect((await fixture.mappingStore.getThread(a!.threadId))?.pendingInjectedText).toEqual([
+    "TOP SECRET 1:1 NOTE",
+  ]);
+});

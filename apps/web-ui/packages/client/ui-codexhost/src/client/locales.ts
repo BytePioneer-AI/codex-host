@@ -34,6 +34,11 @@ export const en = {
   "video.failed":
     "This video could not be played. The format or codec may not be supported by your browser. Download the file to play it in another app.",
   "video.retry": "Retry",
+  "audio.title": "Audio",
+  "audio.preview": "Audio preview: {name}",
+  "audio.loading": "Loading audio…",
+  "audio.failed":
+    "This MP3 file could not be played. The file may be damaged, or your browser may not support its encoding. Download the file to play it in another app.",
   "file.download": "Download",
   "file.download.cta": "Download file",
   "file.download.preparing": "Preparing…",
@@ -74,6 +79,9 @@ export const en = {
 
   remoteAccess: "Remote access",
   "android.switchHost": "Switch computer",
+  "codexDesktop.title": "Official Codex Desktop",
+  "codexDesktop.description":
+    "Launch or bring forward the installed official Codex Desktop with shared background services. This window keeps its page.",
   "codexDesktop.open": "Open official Codex Desktop",
   "codexDesktop.opening": "Opening Codex Desktop…",
   "codexDesktop.failed": "Codex Desktop could not be opened. {detail}",
@@ -1028,6 +1036,11 @@ export const zh: Record<ImportLocaleKey, string> = {
   "video.loading": "正在加载视频…",
   "video.failed": "无法播放此视频，文件格式或编码可能不受浏览器支持。可下载后使用其他应用播放。",
   "video.retry": "重试",
+  "audio.title": "音频",
+  "audio.preview": "音频预览：{name}",
+  "audio.loading": "正在加载音频…",
+  "audio.failed":
+    "无法播放此 MP3 文件，文件可能已损坏或浏览器不支持该编码。可下载后使用其他应用播放。",
   "file.download": "下载",
   "file.download.cta": "下载文件",
   "file.download.preparing": "正在准备…",
@@ -1067,6 +1080,9 @@ export const zh: Record<ImportLocaleKey, string> = {
 
   remoteAccess: "远程访问",
   "android.switchHost": "切换电脑",
+  "codexDesktop.title": "官方 Codex Desktop",
+  "codexDesktop.description":
+    "启动或唤回本机已安装的官方 Codex Desktop，与当前窗口共用后台服务，当前页面保持不变。",
   "codexDesktop.open": "打开官方 Codex Desktop",
   "codexDesktop.opening": "正在打开官方 Codex Desktop…",
   "codexDesktop.failed": "官方 Codex Desktop 打开失败。{detail}",

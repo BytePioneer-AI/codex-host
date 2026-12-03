@@ -37,8 +37,29 @@ export interface RoleBadgeCardProps {
   readonly busy?: boolean;
   readonly onEdit?: () => void;
   readonly onDuplicate?: () => void;
+  readonly onSubmit?: () => void;
   readonly onDelete?: () => void;
   readonly onStartChat?: () => void;
+}
+
+function SubmitShareIcon({ size = 14 }: { size?: number }): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.4}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 10.5V2.75" />
+      <path d="M5.25 5.25 8 2.5l2.75 2.75" />
+      <path d="M3 9.75v2.5A1.25 1.25 0 0 0 4.25 13.5h7.5A1.25 1.25 0 0 0 13 12.25v-2.5" />
+    </svg>
+  );
 }
 
 function FlipIcon({ size = 14 }: { size?: number }): ReactNode {
@@ -79,6 +100,7 @@ export function RoleBadgeCard({
   busy = false,
   onEdit,
   onDuplicate,
+  onSubmit,
   onDelete,
   onStartChat,
 }: RoleBadgeCardProps): ReactNode {
@@ -96,10 +118,11 @@ export function RoleBadgeCard({
   const displayDescription = role.description.trim() || (preview ? t("preview.description") : "");
   const isPlaceholderDesc = role.description.trim().length === 0;
   const trimmedInstructions = (role.instructions ?? "").trim();
-  const engineLine = role.modelLabel
-    ? `${role.modelLabel} · ${role.harnessLabel}`
+  const trimmedModelLabel = role.modelLabel?.trim();
+  const engineLine = trimmedModelLabel
+    ? `${trimmedModelLabel} · ${role.harnessLabel}`
     : role.harnessLabel;
-  const hudTag = role.slug ? `@${role.slug}` : role.harnessLabel;
+  const primaryEngineLabel = trimmedModelLabel || role.harnessLabel;
 
   const resetTilt = useCallback(() => {
     if (rafRef.current !== null) {
@@ -175,15 +198,12 @@ export function RoleBadgeCard({
       <div className={css.portraitStage}>
         <span className={css.portraitAura} aria-hidden="true" />
         <div className={css.medallion}>
-          <div className={css.medallionInner}>
-            <RoleAvatar
-              avatar={role.avatar}
-              accentColor={role.accentColor}
-              size={portraitSize}
-              shape="squircle"
-              fallback={<RoleBadgeGlyph size={32} />}
-            />
-          </div>
+          <RoleAvatar
+            avatar={role.avatar}
+            size={portraitSize}
+            shape="squircle"
+            fallback={<RoleBadgeGlyph size={32} />}
+          />
         </div>
       </div>
       <div className={css.copy}>
@@ -226,13 +246,8 @@ export function RoleBadgeCard({
               <div className={css.innerRim} />
             </div>
 
-            {/* Top HUD Strip: @slug / Harness pill + Flip & Overflow Menu */}
+            {/* Top HUD Strip: Flip & Overflow Menu */}
             <div className={css.topHud}>
-              <span className={css.slugPill} title={hudTag}>
-                <span className={css.accentDot} aria-hidden="true" />
-                <span className={css.slugText}>{hudTag}</span>
-              </span>
-
               <div className={css.hudActions} onClick={(event) => event.stopPropagation()}>
                 <button
                   ref={frontFlipRef}
@@ -295,6 +310,17 @@ export function RoleBadgeCard({
                         {t("card.duplicate")}
                       </MenuItemButton>
                     )}
+                    {onSubmit && (
+                      <MenuItemButton
+                        icon={<SubmitShareIcon size={14} />}
+                        onSelect={() => {
+                          setMenuOpen(false);
+                          onSubmit();
+                        }}
+                      >
+                        {t("card.submit")}
+                      </MenuItemButton>
+                    )}
                     {onDelete && (
                       <MenuItemButton
                         icon={<IconTrashOutlineRegular size={14} />}
@@ -329,39 +355,36 @@ export function RoleBadgeCard({
               </button>
             )}
 
-            {/* Frosted Glass Bottom HUD Dock */}
-            <footer className={css.dock}>
-              <div className={css.engineWrap} title={engineLine}>
-                <span className={css.harnessChip} aria-hidden="true">
-                  <RoleHarnessIcon harnessId={role.harnessId} size={13} />
-                </span>
-                <span className={css.engine}>{engineLine}</span>
-              </div>
-
-              {!preview && onStartChat ? (
-                <button
-                  type="button"
-                  className={css.startButton}
-                  aria-label={t("card.startAria", { name: displayName })}
-                  disabled={busy}
-                  tabIndex={flipped ? -1 : 0}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onStartChat();
-                  }}
-                >
-                  <span>{t("card.start")}</span>
-                  <span className={css.startArrow} aria-hidden="true">
-                    →
+            {/* Flush Full-Width Frosted Bottom Bar (gallery only; preview stays clean) */}
+            {!preview && (
+              <footer className={css.footerBar}>
+                <div className={css.engineWrap} title={engineLine}>
+                  <span className={css.harnessIcon} aria-hidden="true">
+                    <RoleHarnessIcon harnessId={role.harnessId} size={14} />
                   </span>
-                </button>
-              ) : (
-                <span className={clsx(css.startButton, css.startButtonPreview)} aria-hidden="true">
-                  <span>{t("card.start")}</span>
-                  <span className={css.startArrow}>→</span>
-                </span>
-              )}
-            </footer>
+                  <span className={css.engine}>{primaryEngineLabel}</span>
+                </div>
+
+                {onStartChat && (
+                  <button
+                    type="button"
+                    className={css.startAction}
+                    aria-label={t("card.startAria", { name: displayName })}
+                    disabled={busy}
+                    tabIndex={flipped ? -1 : 0}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onStartChat();
+                    }}
+                  >
+                    <span>{t("card.start")}</span>
+                    <span className={css.startArrow} aria-hidden="true">
+                      →
+                    </span>
+                  </button>
+                )}
+              </footer>
+            )}
           </div>
 
           {/* ===================== BACK FACE (DOSSIER) ===================== */}

@@ -208,9 +208,11 @@ export function RoleBadgeCard({
       </div>
       <div className={css.copy}>
         <h3 className={clsx(css.name, isPlaceholderName && css.placeholderText)}>{displayName}</h3>
-        <p className={clsx(css.description, isPlaceholderDesc && css.placeholderText)}>
-          {displayDescription}
-        </p>
+        {!preview && (
+          <p className={clsx(css.description, isPlaceholderDesc && css.placeholderText)}>
+            {displayDescription}
+          </p>
+        )}
       </div>
     </>
   );

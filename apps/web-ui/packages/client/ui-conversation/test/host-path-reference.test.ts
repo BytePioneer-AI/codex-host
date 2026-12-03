@@ -18,14 +18,12 @@ describe("host path references", () => {
       clipboardText: '@"/Users/me/Downloads/My Payload/"',
     });
     expect(serializeHostPathReference(insert!.ref)).toBe(
-      "(Look in the folder `/Users/me/Downloads/My Payload/` and read what you need from it.)",
+      "My Payload (`/Users/me/Downloads/My Payload/`)",
     );
   });
 
-  it("keeps the sentence intact for backticks and keeps files as mentions", () => {
-    expect(serializeHostPathReference("/tmp/a`b/")).toBe(
-      '(Look in the folder "/tmp/a`b/" and read what you need from it.)',
-    );
+  it("keeps the path intact for backticks and keeps files as mentions", () => {
+    expect(serializeHostPathReference("/tmp/a`b/")).toBe('a`b ("/tmp/a`b/")');
     expect(serializeHostPathReference("/work/app/src/main.ts")).toBe("@/work/app/src/main.ts");
     expect(hostPathReferenceInsert('/tmp/bad"name', "folder", undefined)).toBeUndefined();
   });

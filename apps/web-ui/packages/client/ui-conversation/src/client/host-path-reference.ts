@@ -1,8 +1,8 @@
 /**
  * Composer references to Host files and folders picked outside the `@` menu
  * (drag and drop). A chip shows the name; its ref is the absolute Host path,
- * with a trailing `/` for a folder, and the agent receives a plain request to
- * use that path.
+ * with a trailing `/` for a folder, and the agent receives the folder's name
+ * and absolute path.
  */
 import { formatFileMention } from "@deepseek-ai/dsh-file-reference/grammar";
 import { relativizeToCwd, workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
@@ -42,15 +42,17 @@ export function hostPathReferenceInsert(
 }
 
 /**
- * Model form of one Host path chip: a folder becomes an English request to
- * look in it; a file stays an `@path` mention.
+ * Model form of one Host path chip, read inline with the user's own words
+ * ("the notes are in Payload (`/Users/me/Downloads/Payload/`)"): a folder
+ * becomes its name and absolute path; a file stays an `@path` mention.
  * @param ref - the chip's ref (absolute path, trailing `/` for a folder).
  */
 export function serializeHostPathReference(ref: string): string {
   if (!/[/\\]$/u.test(ref)) return formatFileMention({ path: ref, kind: "file" }, false) ?? ref;
-  // JSON quoting keeps backticks and unusual characters from breaking the sentence.
+  const name = workspaceTitleOf(ref.replace(/[/\\]+$/u, "")) || ref;
+  // JSON quoting keeps backticks and unusual characters from breaking the code span.
   const quoted = /[`\u0000-\u001f\u007f]/u.test(ref) ? JSON.stringify(ref) : `\`${ref}\``;
-  return `(Look in the folder ${quoted} and read what you need from it.)`;
+  return `${name} (${quoted})`;
 }
 
 /** Most first-level names a dropped-folder description carries. */

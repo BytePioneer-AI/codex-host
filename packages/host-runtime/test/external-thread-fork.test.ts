@@ -81,6 +81,69 @@ class NativeForkDefaultsAdapter extends FakeHarnessAdapter {
 }
 
 describe("External Fork Model persistence", () => {
+  it.each([
+    { model: normal, tokens: 300000 },
+    { model: fast, tokens: 300000 },
+    { model: normal, tokens: undefined },
+  ])(
+    "saves the confirmed configuration of a history Fork ($model.id, $tokens)",
+    async ({ model, tokens }) => {
+      class Adapter extends FakeHarnessAdapter {
+        override async open(input: OpenSessionInput) {
+          const result = await super.open(input);
+          if (result.ok) {
+            const state = {
+              ...result.value.state,
+              effectiveModel: input.kind === "fork" ? model : fast,
+            };
+            const value = input.kind === "create" ? 600000 : tokens;
+            if (value !== undefined) {
+              state.contextWindow = {
+                currentValue: value,
+                options: [{ value: value, label: String(value) }],
+              };
+            } else {
+              delete state.contextWindow;
+              delete state.effectiveThinkingOptionId;
+              state.availableThinkingOptions = [];
+            }
+            Object.assign(result.value.initialState, state);
+            result.value.setStateForSnapshot(state);
+          }
+          return result;
+        }
+      }
+      const adapter = new Adapter(harnessIdSchema.parse("pi"), catalog);
+      const fixture = createFixture({ externalAdapters: new Map([["pi", adapter]]) });
+      try {
+        const sourceId = await startExternalThread(
+          fixture,
+          encodeExternalTransportSelection("pi", {
+            model: fast,
+            thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+            contextWindowTokens: 600000,
+          }),
+        );
+        await completePiTurn(fixture, sourceId, 2);
+        writeRequest(fixture.desktopInput, {
+          id: 3,
+          method: "thread/fork",
+          params: { threadId: sourceId },
+        });
+        const response = await fixture.collector.waitFor((message) => requestId(message, 3));
+        expect(response).toHaveProperty("result");
+        const childId = ((response.result as JsonObject).thread as JsonObject).id as string;
+        const record = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(childId));
+        expect(record).toBeDefined();
+        const saved = decodeExternalTransportSelection("pi", record!.transportModelId);
+        expect(saved?.model).toEqual(model);
+        expect(saved?.contextWindowTokens).toBe(tokens);
+        expect(saved?.thinkingOptionId).toBe(tokens === undefined ? undefined : "high");
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
   it.each([false, true])(
     "inherits an empty Fork budget only from the selected Model (same=%s)",
     async (sameModel) => {
@@ -88,7 +151,16 @@ describe("External Fork Model persistence", () => {
       class Adapter extends FakeHarnessAdapter {
         override async open(input: OpenSessionInput) {
           inputs.push(input);
-          return super.open(input);
+          const result = await super.open(input);
+          if (result.ok && input.kind === "create" && input.contextWindowTokens !== undefined) {
+            Object.assign(result.value.initialState, {
+              contextWindow: {
+                currentValue: input.contextWindowTokens,
+                options: [{ value: input.contextWindowTokens, label: "600K" }],
+              },
+            });
+          }
+          return result;
         }
       }
       const adapter = new Adapter(harnessIdSchema.parse("pi"), catalog);
@@ -119,10 +191,9 @@ describe("External Fork Model persistence", () => {
           }),
         );
         const session = adapter.sessions[0]!;
-        session.setStateForSnapshot({
-          ...session.state,
-          effectiveModel: sameModel ? normal : fast,
-        });
+        const state = { ...session.state, effectiveModel: sameModel ? normal : fast };
+        delete state.contextWindow;
+        session.setStateForSnapshot(state);
         await session.execute({
           type: "thinking.select",
           thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
@@ -149,6 +220,52 @@ describe("External Fork Model persistence", () => {
         expect(input?.kind === "create" ? input.contextWindowTokens : undefined).toBe(
           sameModel ? 600000 : undefined,
         );
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
+
+  it.each([undefined, 300000, 600000])(
+    "requires an empty Fork to confirm its creation budget (%s)",
+    async (confirmed) => {
+      class Adapter extends FakeHarnessAdapter {
+        override async open(input: OpenSessionInput) {
+          const result = await super.open(input);
+          const tokens = this.sessions.length === 1 ? 600000 : confirmed;
+          if (result.ok && tokens !== undefined) {
+            Object.assign(result.value.initialState, {
+              contextWindow: {
+                currentValue: tokens,
+                options: [{ value: tokens, label: String(tokens) }],
+              },
+            });
+          }
+          return result;
+        }
+      }
+      const adapter = new Adapter(harnessIdSchema.parse("pi"), catalog);
+      const fixture = createFixture({ externalAdapters: new Map([["pi", adapter]]) });
+      try {
+        const sourceId = await startExternalThread(
+          fixture,
+          encodeExternalTransportSelection("pi", { model: normal, contextWindowTokens: 600000 }),
+        );
+        const response = await fixture.host.handleClientRequest("thread/fork", {
+          threadId: sourceId,
+          ephemeral: true,
+        });
+        if (confirmed === 600000) {
+          expect(response).toHaveProperty("result");
+          expect(await fixture.mappingStore.listThreads()).toHaveLength(2);
+        } else {
+          expect(response).toMatchObject({ error: { code: -32098 } });
+          expect(await adapter.sessions[1]!.readSnapshot()).toMatchObject({
+            ok: false,
+            error: { code: "invalidState" },
+          });
+          expect(await fixture.mappingStore.listThreads()).toHaveLength(1);
+        }
       } finally {
         await stopFixture(fixture);
       }

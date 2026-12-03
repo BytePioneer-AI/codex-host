@@ -1956,7 +1956,7 @@ export function installRendererBindingProbe(
       }
       if (inspection.status !== "ready") throw new Error(inspection.error.message);
       const current = controller.get(mounted.composer);
-      const modelCatalog =
+      let modelCatalog =
         current.phase === "locked" && mounted.sessionCatalog
           ? mounted.sessionCatalog
           : inspection.catalog;
@@ -2076,6 +2076,7 @@ export function installRendererBindingProbe(
           throw new Error(modelInspection.error.message);
         }
         contextWindow = modelInspection.configuration?.contextWindow;
+        modelCatalog = modelInspection.catalog;
         const tokens = controller.contextWindowForAgent(mounted.composer, agent);
         if (
           sameHarnessModelRef(previousModel, selected) &&
@@ -2126,6 +2127,7 @@ export function installRendererBindingProbe(
               previousThinkingOptionId,
               previousPermissionModeId,
               mounted.composer,
+              controller.contextWindowForAgent(mounted.composer, agent),
             );
           }
           throw error;
@@ -2352,9 +2354,68 @@ export function installRendererBindingProbe(
             candidate.sessionCatalog = sessionCatalog;
             modelCatalog = sessionCatalog ?? modelCatalog;
           }
-          // A catalog refresh does not write the Composer's confirmed selection.
-          const { selected, selectedThinkingOptionId, resolvedModelLabel, contextWindow } =
-            candidate.modelView;
+          const { selected, resolvedModelLabel } = candidate.modelView;
+          let { selectedThinkingOptionId } = candidate.modelView;
+          let { contextWindow } = candidate.modelView;
+          if (!locked && selected && inspection.capabilities.configuration.selectContextWindow) {
+            const modelInspection = await client.inspectHarness({
+              harnessId: harnessIdSchema.parse(agent),
+              model: selected,
+              ...(request.cwd ? { cwd: request.cwd } : {}),
+              refresh: true,
+            });
+            if (!isCurrent() || modelInspection.status !== "ready") {
+              return;
+            }
+            contextWindow = modelInspection.configuration?.contextWindow;
+            modelCatalog = modelInspection.catalog;
+            const previousThinking = selectedThinkingOptionId;
+            selectedThinkingOptionId = inspection.capabilities.configuration.selectThinkingOption
+              ? draftThinkingOptionForModel(modelCatalog, selected, previousThinking)
+              : undefined;
+            const tokens = controller.contextWindowForAgent(candidate.composer, agent);
+            if (contextWindow?.options.some(({ value }) => value === tokens)) {
+              contextWindow = { ...contextWindow, currentValue: tokens! };
+            }
+            if (
+              tokens !== contextWindow?.currentValue ||
+              previousThinking !== selectedThinkingOptionId
+            ) {
+              if (
+                !applyExternalConfiguration(
+                  candidate,
+                  agent,
+                  selected,
+                  selectedThinkingOptionId,
+                  controller.permissionModeForAgent(candidate.composer, agent),
+                  contextWindow?.currentValue,
+                )
+              ) {
+                throw new Error("Refreshed context window could not be applied to the Composer");
+              }
+              try {
+                await clearDraftPrewarm(candidate.composer);
+              } catch (error) {
+                if (isCurrent()) {
+                  applyDraftAgentCarrier(candidate.composer, agent);
+                }
+                throw error;
+              }
+              if (!isCurrent()) {
+                return;
+              }
+              controller.setExternalContextWindow(
+                candidate.composer,
+                agent,
+                contextWindow?.currentValue,
+              );
+              controller.setExternalThinkingOption(
+                candidate.composer,
+                agent,
+                selectedThinkingOptionId,
+              );
+            }
+          }
           const missingModel = locked && selected && !catalogModelForRef(modelCatalog, selected);
           const catalog =
             selected && candidate.threadConfiguration
@@ -2439,6 +2500,7 @@ export function installRendererBindingProbe(
       let resolvedModelLabel: string | undefined;
       let contextWindow: HarnessModelSelectionState["contextWindow"];
       if (current.phase === "draft") {
+        effectiveCatalog = catalog;
         if (supportsContextWindowSelection) {
           if (!client) {
             throw new Error("Thread Host is unavailable");
@@ -2456,6 +2518,7 @@ export function installRendererBindingProbe(
             throw new Error(inspected.error.message);
           }
           contextWindow = inspected.configuration?.contextWindow;
+          effectiveCatalog = inspected.catalog;
           if (contextWindowTokens !== undefined) {
             if (!contextWindow?.options.some((option) => option.value === contextWindowTokens)) {
               throw new Error("Unavailable context window");
@@ -2465,9 +2528,8 @@ export function installRendererBindingProbe(
         }
         effectiveModel = selected;
         effectiveThinkingOptionId = supportsThinkingSelection
-          ? draftThinkingOptionForModel(catalog, selected, previousThinking)
+          ? draftThinkingOptionForModel(effectiveCatalog, selected, previousThinking)
           : undefined;
-        effectiveCatalog = catalog;
         if (
           !applyExternalConfiguration(
             mounted,
@@ -2543,6 +2605,7 @@ export function installRendererBindingProbe(
             effectiveModel,
             effectiveThinkingOptionId,
             effectivePermissionModeId,
+            contextWindow?.currentValue,
           )
         ) {
           throw new Error("Confirmed external Model could not be applied to the Composer");
@@ -2712,20 +2775,22 @@ export function installRendererBindingProbe(
             model,
             thinkingOptionId,
             effectivePermissionModeId,
-            state.contextWindow?.currentValue ??
-              controller.contextWindowForAgent(mounted.composer, agent),
+            state.contextWindow?.currentValue,
           )
         ) {
           throw new Error("Confirmed Permission Mode could not be applied to the Composer");
         }
         mounted.threadConfiguration = state;
+        controller.setExternalContextWindow(
+          mounted.composer,
+          agent,
+          state.contextWindow?.currentValue,
+        );
+        mounted.modelView = { ...mounted.modelView };
         if (state.contextWindow) {
-          controller.setExternalContextWindow(
-            mounted.composer,
-            agent,
-            state.contextWindow.currentValue,
-          );
-          mounted.modelView = { ...mounted.modelView, contextWindow: state.contextWindow };
+          mounted.modelView.contextWindow = state.contextWindow;
+        } else {
+          delete mounted.modelView.contextWindow;
         }
       }
       if (!isCurrentModelRequest(mounted, generation)) return;
@@ -2866,20 +2931,21 @@ export function installRendererBindingProbe(
             model,
             effectiveThinkingOptionId,
             state.effectivePermissionModeId ?? permissionModeId,
-            state.contextWindow?.currentValue ??
-              controller.contextWindowForAgent(mounted.composer, agent),
+            state.contextWindow?.currentValue,
           )
         ) {
           throw new Error("Confirmed external Thinking could not be applied to the Composer");
         }
         mounted.threadConfiguration = state;
+        controller.setExternalContextWindow(
+          mounted.composer,
+          agent,
+          state.contextWindow?.currentValue,
+        );
         if (state.contextWindow) {
-          controller.setExternalContextWindow(
-            mounted.composer,
-            agent,
-            state.contextWindow.currentValue,
-          );
           contextView.contextWindow = state.contextWindow;
+        } else {
+          delete contextView.contextWindow;
         }
       }
       if (!isCurrentModelRequest(mounted, generation)) return;

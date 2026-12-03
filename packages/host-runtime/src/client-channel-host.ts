@@ -608,7 +608,10 @@ export class ClientChannelHost {
     const effectiveModel = state.effectiveModel ?? thread.requestedModel ?? saved?.model;
     const effectiveThinkingOptionId =
       state.effectiveThinkingOptionId ??
-      (sameHarnessModelRef(effectiveModel, saved?.model) ? saved?.thinkingOptionId : undefined);
+      (state.availableThinkingOptions === undefined &&
+      sameHarnessModelRef(effectiveModel, saved?.model)
+        ? saved?.thinkingOptionId
+        : undefined);
     const effectivePermissionModeId = state.effectivePermissionModeId ?? saved?.permissionModeId;
     const snapshot = clientThreadSnapshotSchema.parse(
       copyAsJson({

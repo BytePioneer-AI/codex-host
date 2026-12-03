@@ -303,6 +303,7 @@ it("preserves Codex draft permissions and Plan Mode when a Model probe fails", a
           configuration: {
             ...f.host.inspection.capabilities.configuration,
             selectContextWindow: true,
+            selectPermissionMode: true,
           },
         },
       } as T;
@@ -327,19 +328,32 @@ it("preserves Codex draft permissions and Plan Mode when a Model probe fails", a
   assert.deepEqual(await read(), before);
 });
 
-for (const withdrawn of [false, true]) {
+for (const withdrawn of ["none", "option", "window", "unavailable", "during-selection"] as const) {
   it(`loads the selected Model context and validates its budget at creation (withdrawn: ${withdrawn})`, async (t) => {
-    const f = await fixture(t);
+    const f = await fixture(t, false, withdrawn === "during-selection");
     const inspected: string[] = [];
     let withdrawContext = false;
+    let holdPreferences = false;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const request = f.host.request.bind(f.host);
     f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (holdPreferences && method === HARNESS_PREFERENCES_PATCH_METHOD) {
+        entered.resolve();
+        await release.promise;
+      }
       if (method !== "codexhost/harness/inspect") {
         return request<T>(method, params);
       }
       const model = (params.model as { id: string } | undefined)?.id;
       if (model) {
         inspected.push(model);
+      }
+      if (model && withdrawContext && withdrawn === "unavailable") {
+        return {
+          status: "unavailable",
+          error: { code: "internalError", message: "Native unavailable", retryable: true },
+        } as T;
       }
       return {
         ...f.host.inspection,
@@ -358,20 +372,25 @@ for (const withdrawn of [false, true]) {
             selectContextWindow: true,
           },
         },
+        permissionModes: { modes: [{ id: "default", label: "Default" }], defaultModeId: "default" },
         ...(model
           ? {
               configuration: {
                 effectiveModel: { id: model },
                 effectiveThinkingOptionId: "enabled",
-                contextWindow: {
-                  currentValue: 300000,
-                  options: (withdrawContext
-                    ? [300000]
-                    : model === "other"
-                      ? [300000, 1000000]
-                      : [300000, 600000, 1000000]
-                  ).map((value) => ({ value, label: String(value / 1000) + "K" })),
-                },
+                ...(withdrawContext && withdrawn === "window"
+                  ? {}
+                  : {
+                      contextWindow: {
+                        currentValue: 300000,
+                        options: (withdrawContext
+                          ? [300000]
+                          : model === "other"
+                            ? [300000, 1000000]
+                            : [300000, 600000, 1000000]
+                        ).map((value) => ({ value, label: String(value / 1000) + "K" })),
+                      },
+                    }),
               },
             }
           : {}),
@@ -422,9 +441,23 @@ for (const withdrawn of [false, true]) {
     assert.ok(!(await select("other", 600000)).ok);
     assert.deepEqual(inspected, ["native", "other"]);
     assert.ok((await select("native", 600000)).ok);
-    if (withdrawn) {
+    if (withdrawn !== "none") {
+      holdPreferences = withdrawn === "during-selection";
+      const selecting = holdPreferences ? select("native", 600000) : undefined;
+      if (selecting) {
+        await entered.promise;
+      }
       withdrawContext = true;
       await f.sessions.catalog.inspect("fake", f.root, true, { id: "native" });
+      if (selecting) {
+        release.resolve();
+        assert.ok((await selecting).ok);
+        assert.equal(
+          (f.selections().at(-1)?.value as { next?: { contextWindowTokens?: number } })?.next
+            ?.contextWindowTokens,
+          undefined,
+        );
+      }
       const refreshed = await f.rpc.dispatch("session/projections", {
         args: { request: { sessionId } },
       });
@@ -434,13 +467,31 @@ for (const withdrawn of [false, true]) {
           values: {
             modelSelection: {
               next: { contextWindowTokens?: number };
-              contextWindow: { currentValue: number };
+              contextWindow?: { currentValue: number };
             };
           };
         }
       ).values.modelSelection;
-      assert.equal(selection.contextWindow.currentValue, 300000);
-      assert.equal(selection.next.contextWindowTokens, undefined);
+      if (withdrawn === "unavailable") {
+        assert.deepEqual(
+          (refreshed.value as { values: Record<string, unknown> }).values.nativePermissions,
+          {
+            harnessId: "fake",
+            catalog: { modes: [{ id: "default", label: "Default" }], defaultModeId: "default" },
+            scope: "live",
+            selectable: true,
+            locked: false,
+          },
+        );
+      }
+      assert.equal(
+        selection.contextWindow?.currentValue,
+        withdrawn === "window" || withdrawn === "unavailable" ? undefined : 300000,
+      );
+      assert.equal(
+        selection.next.contextWindowTokens,
+        withdrawn === "unavailable" ? 600000 : undefined,
+      );
     }
     assert.ok(
       (
@@ -459,8 +510,99 @@ for (const withdrawn of [false, true]) {
     const { decodeHarnessPluginRoute } = await import("@codexhost/shared-contracts");
     assert.equal(
       decodeHarnessPluginRoute(start!.params.model)?.contextWindowTokens,
-      withdrawn ? undefined : 600000,
+      withdrawn === "none" || withdrawn === "unavailable" ? 600000 : undefined,
     );
+  });
+}
+
+for (const known of [true, false]) {
+  it(`reopens a draft only after a confirmed context creation rejection (known=${known})`, async (t) => {
+    const f = await fixture(t);
+    let withdrawn = false;
+    let starts = 0;
+    const request = f.host.request.bind(f.host);
+    f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (method === "codexhost/harness/inspect") {
+        return {
+          ...f.host.inspection,
+          capabilities: {
+            ...f.host.inspection.capabilities,
+            configuration: {
+              ...f.host.inspection.capabilities.configuration,
+              selectContextWindow: true,
+            },
+          },
+          ...(params.model
+            ? {
+                configuration: {
+                  contextWindow: {
+                    currentValue: 300000,
+                    options: (withdrawn ? [300000] : [300000, 600000]).map((value) => ({
+                      value,
+                      label: String(value),
+                    })),
+                  },
+                },
+              }
+            : {}),
+        } as T;
+      }
+      if (method === "thread/start") {
+        starts += 1;
+        if (starts === 1) {
+          withdrawn = true;
+          throw known
+            ? new RpcError("host/rejected", "Context window unconfirmed; no Thread created", {
+                hostCode: -32098,
+              })
+            : new RpcError("host/disconnected", "Creation response lost");
+        }
+      }
+      return request<T>(method, params);
+    };
+    await f.sessions.catalog.inspect("fake", f.root, true);
+    const created = await f.rpc.dispatch("session/create", { args: { cwd: f.root } });
+    assert.ok(created.ok);
+    const { sessionId } = created.value as { sessionId: string };
+    const select = (contextWindowTokens: number) =>
+      f.rpc.dispatch("session/selectModel", {
+        args: { sessionId, provider: "fake", model: "native", contextWindowTokens },
+      });
+    const send = () =>
+      f.rpc.dispatch("session/prompt", {
+        args: { sessionId, content: [{ type: "text", text: "hello" }] },
+      });
+    assert.ok((await select(600000)).ok);
+    assert.equal((await send()).ok, false);
+    if (known) {
+      assert.deepEqual(
+        (
+          f.selections().at(-1)?.value as {
+            contextWindow: { currentValue: number };
+            next: { contextWindowTokens?: number };
+          }
+        ).contextWindow.currentValue,
+        300000,
+      );
+      assert.equal(
+        (f.selections().at(-1)?.value as { next: { contextWindowTokens?: number } }).next
+          .contextWindowTokens,
+        undefined,
+      );
+    }
+    const changed = await select(300000);
+    if (known) {
+      assert.ok(changed.ok);
+      assert.ok((await send()).ok);
+      assert.equal(starts, 2);
+      const { decodeHarnessPluginRoute } = await import("@codexhost/shared-contracts");
+      const start = f.host.requests.find(({ method }) => method === "thread/start");
+      assert.equal(decodeHarnessPluginRoute(start?.params.model)?.contextWindowTokens, 300000);
+    } else {
+      assert.equal(changed.ok ? undefined : changed.error.code, "session/busy");
+      assert.equal((await send()).ok, false);
+      assert.equal(starts, 1);
+    }
   });
 }
 
@@ -493,22 +635,39 @@ it(
   },
 );
 
-it("changes native Thinking without resubmitting the unchanged Model", async (t) => {
-  const f = await fixture(t, true);
-  const before = f.host.requests.length;
-  assert.ok((await f.select("high", "native")).ok);
-  assert.deepEqual(
-    f.host.requests.slice(before).map(({ method }) => method),
-    ["codexhost/thread/inspect", "codexhost/thread/thinking/select"],
-  );
-  assert.deepEqual(f.selections().at(-1)?.value, expectedSelection("native", "high", "codex"));
-  const confirmed = f.host.requests.length;
-  assert.ok((await f.select("high", "native")).ok);
-  assert.deepEqual(
-    f.host.requests.slice(confirmed).map(({ method }) => method),
-    ["codexhost/thread/inspect"],
-  );
-});
+for (const native of [true, false]) {
+  it(`changes Thinking without resubmitting the unchanged Model (native=${native})`, async (t) => {
+    const f = await fixture(t, native, false, true);
+    if (!native) {
+      f.behavior.context = true;
+      f.behavior.modelId = "native";
+      assert.ok((await f.select(undefined, "native", 600000)).ok);
+    }
+    const before = f.host.requests.length;
+    assert.ok((await f.select("high", "native")).ok);
+    assert.deepEqual(
+      f.host.requests.slice(before).map(({ method }) => method),
+      ["codexhost/thread/inspect", "codexhost/thread/thinking/select"],
+    );
+    if (native) {
+      assert.deepEqual(f.selections().at(-1)?.value, expectedSelection("native", "high", "codex"));
+    } else {
+      const value = f.selections().at(-1)?.value as {
+        next: { reasoningEffort: string; contextWindowTokens: number };
+        contextWindow: { currentValue: number };
+      };
+      assert.equal(value.next.reasoningEffort, "high");
+      assert.equal(value.next.contextWindowTokens, 600000);
+      assert.equal(value.contextWindow.currentValue, 600000);
+    }
+    const confirmed = f.host.requests.length;
+    assert.ok((await f.select("high", "native")).ok);
+    assert.deepEqual(
+      f.host.requests.slice(confirmed).map(({ method }) => method),
+      ["codexhost/thread/inspect"],
+    );
+  });
+}
 
 it("does not submit settings when native Model and Thinking are already selected", async (t) => {
   const f = await fixture(t, true);

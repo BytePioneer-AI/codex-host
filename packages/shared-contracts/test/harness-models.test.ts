@@ -61,6 +61,32 @@ function readyInspection() {
 }
 
 describe("Harness Model runtime contracts", () => {
+  it.each([undefined, false, true])(
+    "accepts a native context selection capability of %s",
+    (supported) => {
+      const inspection = readyInspection();
+      const result = harnessInspectionSchema.parse({
+        ...inspection,
+        capabilities: {
+          ...inspection.capabilities,
+          configuration: {
+            ...inspection.capabilities.configuration,
+            ...(supported === undefined ? {} : { selectContextWindow: supported }),
+          },
+        },
+        configuration: {
+          contextWindow: { currentValue: 300000, options: [{ value: 300000, label: "300K" }] },
+        },
+      });
+      expect(result).toMatchObject({
+        status: "ready",
+        configuration: { contextWindow: { currentValue: 300000 } },
+      });
+      if (result.status === "ready") {
+        expect(result.capabilities.configuration.selectContextWindow).toBe(supported);
+      }
+    },
+  );
   it("resolves an advertised Fast ref to the same Model without adding a menu row", () => {
     const fast = { ...firstRef, serviceTier: "priority" };
     const catalog = harnessModelCatalogSchema.parse({

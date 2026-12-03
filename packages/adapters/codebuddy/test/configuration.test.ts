@@ -12,6 +12,7 @@ import {
   restoreConfiguration,
 } from "../src/configuration.js";
 import { CodeBuddySession } from "../src/session.js";
+import { CodeBuddyAdapter } from "../src/codebuddy-adapter.js";
 import { configOptions, fixture } from "./fixtures.js";
 
 const profile = {
@@ -29,7 +30,68 @@ const window = (currentValue: unknown, options: unknown) => ({
 });
 const available = [{ value: "300000", name: "300K" }];
 
-it.each(["selection", "restoration"])(
+it.each(["accepted", "removed-window", "removed-option", "unconfirmed", "cleanup-failed"])(
+  "confirms an explicit creation budget before returning a Session (%s)",
+  async (scenario) => {
+    const native = fixture();
+    const adapter = new CodeBuddyAdapter({
+      ...native,
+      profile,
+      clientFactory: (input) => {
+        const client = native.clientFactory(input);
+        const options = (value: string) => [
+          ...configOptions(),
+          ...(scenario === "removed-window" || scenario === "cleanup-failed"
+            ? []
+            : [
+                window(
+                  value,
+                  scenario === "removed-option"
+                    ? available
+                    : [...available, { value: "600000", name: "600K" }],
+                ),
+              ]),
+        ];
+        client.open = async () => ({ sessionId: "created", configOptions: options("300000") });
+        client.configure = async (_sessionId, id, value) => ({
+          configOptions: options(
+            id === "context_window" && scenario !== "unconfirmed" ? value : "300000",
+          ),
+        });
+        if (scenario === "cleanup-failed") {
+          client.close = async () => {
+            throw new Error("Native cleanup could not be confirmed");
+          };
+        }
+        return client;
+      },
+    });
+    try {
+      const opened = await adapter.open({
+        kind: "create",
+        cwd: process.cwd(),
+        contextWindowTokens: 600000,
+      });
+      if (scenario === "accepted") {
+        expect(opened).toMatchObject({
+          ok: true,
+          value: { initialState: { contextWindow: { currentValue: 600000 } } },
+        });
+      } else {
+        expect(opened.ok).toBe(false);
+        if (scenario === "cleanup-failed") {
+          expect(opened).toMatchObject({ ok: false, error: { code: "nativeFailure" } });
+        } else {
+          expect(native.clients[0]?.closed).toBe(true);
+        }
+      }
+    } finally {
+      await adapter.close();
+    }
+  },
+);
+
+it.each(["selection", "restoration", "combined-selection", "resume-removed-thinking"])(
   "resumes after cancellation retires a client during context %s",
   async (stage) => {
     const native = fixture();
@@ -40,18 +102,38 @@ it.each(["selection", "restoration"])(
       {},
       (input) => {
         const client = native.clientFactory(input);
+        const resumedWithoutLow = stage === "resume-removed-thinking" && native.clients.length > 1;
+        const thinking = resumedWithoutLow ? "high" : "low";
+        const modelOptions = (model = "native/model") =>
+          configOptions(model, "default", thinking).map((option) =>
+            resumedWithoutLow && option.id === "thought_level"
+              ? { ...option, options: [{ value: "high", name: "High" }] }
+              : option,
+          );
         client.open = async () => ({
           sessionId: "native-session",
           configOptions: [
-            ...configOptions(),
+            ...modelOptions(),
             window("300000", [...available, { value: "600000", name: "600K" }]),
           ],
         });
-        client.configure = async () => ({
-          configOptions: [...configOptions(), window("300000", available)],
-        });
+        let model = "native/model";
+        client.configure = async (_sessionId, id, value) => {
+          if (id === "model") {
+            model = value;
+          }
+          return { configOptions: [...modelOptions(model), window("300000", available)] };
+        };
         if (native.clients.length === 1) {
           client.configure = async (_sessionId, id) => {
+            if (stage === "combined-selection" && id === "model") {
+              return {
+                configOptions: [
+                  ...configOptions("other"),
+                  window("300000", [...available, { value: "600000", name: "600K" }]),
+                ],
+              };
+            }
             if (stage === "restoration" && id === "context_window") {
               throw new Error("Native response lost");
             }
@@ -71,6 +153,14 @@ it.each(["selection", "restoration"])(
       profile,
     );
     const turnId = hostTurnIdSchema.parse("cancel-context");
+    const observedModels: string[] = [];
+    const outputs = (async () => {
+      for await (const output of session.outputs) {
+        if (output.kind === "event" && output.event.type === "session.state.changed") {
+          observedModels.push(output.event.state.effectiveModel?.id ?? "");
+        }
+      }
+    })();
     try {
       await session.initialize();
       expect(
@@ -82,24 +172,35 @@ it.each(["selection", "restoration"])(
       ).toMatchObject({ ok: true });
       const selection = session.execute({
         type: "model.select",
-        model: modelRef("native/model"),
+        model: modelRef(stage === "combined-selection" ? "other" : "native/model"),
         contextWindowTokens: 600000,
       });
       await entered.promise;
+      expect(observedModels).not.toContain("other");
       expect(await session.execute({ type: "turn.cancel", turnId })).toMatchObject({ ok: true });
       expect(await selection).toMatchObject({ ok: false });
       await vi.waitFor(async () =>
         expect(await session.readSnapshot()).toMatchObject({ ok: true }),
       );
       expect(
-        await session.execute({ type: "model.select", model: modelRef("native/model") }),
+        await session.execute({
+          type: "thinking.select",
+          thinkingOptionId: stage === "resume-removed-thinking" ? "high" : "low",
+        }),
       ).toMatchObject({ ok: true });
       expect(await session.readSnapshot()).toMatchObject({
         ok: true,
-        value: { state: { contextWindow: { currentValue: 300000 } } },
+        value: {
+          state: {
+            effectiveModel: modelRef("native/model"),
+            effectiveThinkingOptionId: stage === "resume-removed-thinking" ? "high" : "low",
+            contextWindow: { currentValue: 300000 },
+          },
+        },
       });
     } finally {
       await session.close();
+      await outputs;
     }
   },
 );
@@ -273,15 +374,24 @@ it.each([
   { kind: "resume", scenario: "removed-window" },
   { kind: "resume", scenario: "removed-option" },
   { kind: "resume", scenario: "different-model" },
+  { kind: "resume", scenario: "removed-thinking" },
+  { kind: "resume", scenario: "no-thinking" },
+  { kind: "create", scenario: "removed-thinking" },
   { kind: "create", scenario: "removed-window" },
   { kind: "create", scenario: "removed-option" },
 ] as const)(
-  "opens a $kind session using native context when the saved budget is stale ($scenario)",
+  "restores $kind configuration from current native options ($scenario)",
   async ({ kind, scenario }) => {
     const native = fixture();
     const selections: Array<{ id: string; value: string }> = [];
     let options: unknown[] = [
-      ...configOptions(),
+      ...configOptions().map((option) =>
+        scenario === "removed-thinking" && option.id === "thought_level"
+          ? { ...option, currentValue: "high", options: [{ value: "high", name: "High" }] }
+          : scenario === "no-thinking" && option.id === "thought_level"
+            ? { ...option, currentValue: "", options: [] }
+            : option,
+      ),
       ...(scenario === "removed-window"
         ? []
         : [
@@ -299,12 +409,21 @@ it.each([
       formatVersion: 1,
       locator: {
         codebuddyDerived: 1,
-        configuration: { model: "native/model", contextWindowTokens: 600000 },
+        configuration: {
+          model: "native/model",
+          contextWindowTokens: 600000,
+          ...(["removed-thinking", "no-thinking"].includes(scenario) ? { thinking: "low" } : {}),
+        },
       },
     });
     const session = new CodeBuddySession(
       kind === "create"
-        ? { kind, cwd: process.cwd(), contextWindowTokens: 600000 }
+        ? {
+            kind,
+            cwd: process.cwd(),
+            contextWindowTokens: 600000,
+            ...(scenario === "removed-thinking" ? { thinkingOptionId: "low" } : {}),
+          }
         : {
             kind: "resume",
             cwd: process.cwd(),
@@ -330,7 +449,17 @@ it.each([
       profile,
     );
     try {
+      if (kind === "create" && scenario === "removed-thinking") {
+        await expect(session.initialize()).rejects.toThrow("thought_level");
+        return;
+      }
       await session.initialize();
+      if (["removed-thinking", "no-thinking"].includes(scenario)) {
+        expect(session.initialState.effectiveThinkingOptionId).toBe(
+          scenario === "removed-thinking" ? "high" : undefined,
+        );
+        expect(selections).not.toContainEqual({ id: "thought_level", value: "low" });
+      }
       expect(session.initialState.contextWindow?.currentValue).toBe(
         scenario === "removed-window" ? undefined : 300000,
       );

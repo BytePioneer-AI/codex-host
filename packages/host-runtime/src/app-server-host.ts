@@ -5763,7 +5763,10 @@ export class AppServerHost {
         thread.stateObserver.state.effectiveModel ?? thread.requestedModel ?? saved?.model;
       const effectiveThinkingOptionId =
         thread.stateObserver.state.effectiveThinkingOptionId ??
-        (sameHarnessModelRef(effectiveModel, saved?.model) ? saved?.thinkingOptionId : undefined);
+        (thread.stateObserver.state.availableThinkingOptions === undefined &&
+        sameHarnessModelRef(effectiveModel, saved?.model)
+          ? saved?.thinkingOptionId
+          : undefined);
       const effectivePermissionModeId =
         thread.stateObserver.state.effectivePermissionModeId ?? saved?.permissionModeId;
       const inspection = threadInspectionSchema.parse({
@@ -6915,14 +6918,17 @@ export class AppServerHost {
       delete nextSelection.contextWindowTokens;
     }
     if (
-      !sameHarnessModelRef(effectiveModel, previousSelection?.model) &&
-      !state.effectiveThinkingOptionId
+      !state.effectiveThinkingOptionId &&
+      (state.availableThinkingOptions !== undefined ||
+        !sameHarnessModelRef(effectiveModel, previousSelection?.model))
     ) {
       delete nextSelection.thinkingOptionId;
     }
     const previousTransportModelId = thread.transportModelId;
     const transportModelId = encodeExternalTransportSelection(thread.harnessId, nextSelection);
-    if (transportModelId === previousTransportModelId) return;
+    if (transportModelId === thread.record.transportModelId) {
+      return;
+    }
     try {
       const record = await this.#repository.setTransportModelId(
         thread.record.hostThreadId,
@@ -7075,7 +7081,14 @@ export class AppServerHost {
     });
     if (!sessionResult.ok) {
       this.#routeObservationTracker.rejectCreate(request.id);
-      await this.#repository.removeProvisional(record.hostThreadId).catch(() => undefined);
+      try {
+        await this.#repository.removeProvisional(record.hostThreadId);
+      } catch {
+        await this.#writer.json(
+          rpcError(request, -32081, "External Thread cleanup could not be confirmed"),
+        );
+        return;
+      }
       const mapped = mapExternalThreadHarnessError(sessionResult.error, "create");
       await this.#writer.json(rpcError(request, mapped.code, mapped.message));
       return;
@@ -7087,10 +7100,21 @@ export class AppServerHost {
       session.initialState.contextWindow?.currentValue !== route.contextWindowTokens
     ) {
       this.#routeObservationTracker.rejectCreate(request.id);
-      await session.close().catch(() => undefined);
-      await this.#repository.removeProvisional(record.hostThreadId).catch(() => undefined);
+      let cleaned = true;
+      await session.close().catch(() => {
+        cleaned = false;
+      });
+      await this.#repository.removeProvisional(record.hostThreadId).catch(() => {
+        cleaned = false;
+      });
       await this.#writer.json(
-        rpcError(request, -32078, "External Harness did not confirm the requested context window"),
+        cleaned
+          ? rpcError(
+              request,
+              -32098,
+              "External Harness did not confirm the requested context window",
+            )
+          : rpcError(request, -32081, "External Thread cleanup could not be confirmed"),
       );
       return;
     }

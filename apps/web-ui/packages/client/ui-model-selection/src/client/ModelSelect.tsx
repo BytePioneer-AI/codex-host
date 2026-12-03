@@ -425,7 +425,9 @@ export function ModelSelect({
       pane === "model" &&
       (modelPanelRef.current?.contains(document.activeElement) === true ||
         document.activeElement === searchRef.current);
-    const items = (inModel ? modelRefs.current : itemRefs.current).filter((item) => item !== null);
+    const items = (inModel ? modelRefs.current : itemRefs.current).filter(
+      (item) => item !== null && !item.disabled,
+    );
     if (items.length === 0) return;
     const active = items.findIndex((item) => item === document.activeElement);
     // Focus outside the rows (the trigger, which keeps it while the menu
@@ -594,7 +596,9 @@ export function ModelSelect({
     const selection: ModelSelection = {
       provider: state.current.provider,
       model: state.current.model,
-      ...(state.current.contextWindowTokens
+      ...(state.boundHarnessId === null &&
+      state.contextWindowSelectionSupported === true &&
+      state.current.contextWindowTokens
         ? { contextWindowTokens: state.current.contextWindowTokens }
         : {}),
       ...(effort === undefined ? {} : { reasoningEffort: effort }),
@@ -630,8 +634,6 @@ export function ModelSelect({
       : effortLabel === undefined
         ? t("trigger.aria", { model: modelLabel })
         : t("trigger.ariaEffort", { model: modelLabel, effort: effortLabel });
-  itemRefs.current = [];
-  modelRefs.current = [];
   let itemIndex = 0;
   let modelIndex = 0;
   const itemRef = () => {

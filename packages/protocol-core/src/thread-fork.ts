@@ -152,6 +152,11 @@ export function mapExternalThreadHarnessError(
   operation: "create" | "read" | "resume" | "fork" | "turn",
 ): ExternalThreadRpcError {
   switch (error.code) {
+    case "contextWindowUnconfirmed":
+      return {
+        code: -32098,
+        message: "External Harness did not confirm the requested context window",
+      };
     case "invalidRequest":
       return { code: -32602, message: `External Thread ${operation} request is invalid` };
     case "sessionBusy":

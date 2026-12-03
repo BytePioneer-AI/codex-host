@@ -256,18 +256,32 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       );
       this.#sessions.add(session);
       await session.initialize();
+      if (
+        input.kind === "create" &&
+        input.contextWindowTokens !== undefined &&
+        session.initialState.contextWindow?.currentValue !== input.contextWindowTokens
+      ) {
+        throw new CodeBuddyError(
+          "contextWindowUnconfirmed",
+          "Native Session did not confirm the requested context window",
+        );
+      }
       if (this.#closed)
         throw new CodeBuddyError("invalidState", "Adapter closed while opening Session");
       return { ok: true, value: session };
     } catch (error) {
-      if (session) {
-        await session.close().catch(() => {});
-        this.#sessions.delete(session);
-      }
-      const issue =
+      let issue =
         record(error).code === "ENOENT"
           ? new CodeBuddyError("invalidRequest", "Working directory does not exist")
           : error;
+      if (session) {
+        await session.close().catch((closeError: unknown) => {
+          if (issue instanceof CodeBuddyError && issue.code === "contextWindowUnconfirmed") {
+            issue = closeError;
+          }
+        });
+        this.#sessions.delete(session);
+      }
       return { ok: false, error: nativeError(issue, this.#profile) };
     }
   }

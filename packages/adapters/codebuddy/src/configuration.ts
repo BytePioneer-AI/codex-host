@@ -233,8 +233,11 @@ export async function restoreConfiguration(
   ] as const;
   const matches = (id: string, value: string) => effectiveOptionValue(config, id) === value;
   const available = (id: string, value: string) =>
-    id !== "context_window" ||
-    config.state.contextWindow?.options.some((option) => String(option.value) === value);
+    id === "context_window"
+      ? config.state.contextWindow?.options.some((option) => String(option.value) === value)
+      : id === "thought_level"
+        ? config.state.availableThinkingOptions?.some((option) => option.id === value)
+        : true;
   for (const [id, value] of selections) {
     if (value && available(id, value) && !matches(id, value)) {
       config = await selectConfiguration(config, id, value, profile, request);

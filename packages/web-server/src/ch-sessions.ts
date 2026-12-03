@@ -1394,28 +1394,40 @@ export class ChSessions {
         includeControls && provider === "codex" ? this.supportsCodexPlanMode() : false,
         this.catalog.name(provider),
       ]);
-      const selectedInspection =
+      const inspectSelectedModel =
         includeControls &&
         inspection?.status === "ready" &&
-        inspection.capabilities.configuration.selectContextWindow
-          ? await this.catalog.inspect(
-              provider,
-              draft.cwd,
-              false,
-              harnessModelRefFromKey(selection.model),
-            )
-          : inspection;
-      controls = { provider, selection, inspection: selectedInspection, supportsPlan, name };
+        inspection.capabilities.configuration.selectContextWindow === true;
+      const selectedInspection = inspectSelectedModel
+        ? await this.catalog.inspect(
+            provider,
+            draft.cwd,
+            false,
+            harnessModelRefFromKey(selection.model),
+          )
+        : inspection;
+      controls = {
+        provider,
+        selection,
+        inspection: selectedInspection,
+        baseInspection: inspection,
+        inspectSelectedModel,
+        supportsPlan,
+        name,
+      };
     } while (controls.selection !== draft.selection);
     const { inspection, supportsPlan, name } = controls;
+    const permissionInspection =
+      inspection?.status === "ready" ? inspection : controls.baseInspection;
     const contextWindow =
       inspection?.status === "ready" ? inspection.configuration?.contextWindow : undefined;
     if (
-      contextWindow &&
+      controls.inspectSelectedModel &&
+      inspection?.status === "ready" &&
       draft.selection.contextWindowTokens !== undefined &&
-      !contextWindow.options.some(({ value }) => value === draft.selection.contextWindowTokens)
+      !contextWindow?.options.some(({ value }) => value === draft.selection.contextWindowTokens)
     ) {
-      draft.selection = { ...draft.selection };
+      // Normalizing this selection preserves the identity used to detect a competing request.
       delete draft.selection.contextWindowTokens;
     }
     const thinkingOptionId =
@@ -1477,11 +1489,11 @@ export class ChSessions {
             id: draft.selection.provider,
             name,
           },
-          ...(inspection
+          ...(permissionInspection
             ? {
                 nativePermissions: nativePermissionView(
                   draft.selection.provider,
-                  inspection as Inspection,
+                  permissionInspection as Inspection,
                   false,
                 ),
                 permissions: {
@@ -1669,14 +1681,42 @@ export class ChSessions {
   private async commit(draft: Draft, prompt: string): Promise<string> {
     if (draft.canonicalId) return draft.canonicalId;
     if (!draft.creating) {
-      const creating = this.startThread(draft, prompt);
+      const creating = this.startThread(draft, prompt).catch(async (error: unknown) => {
+        if (
+          !draft.started &&
+          error instanceof RpcError &&
+          error.code === "host/rejected" &&
+          (error.details as { hostCode?: unknown })?.hostCode === -32098
+        ) {
+          await this.catalog
+            .inspect(
+              draft.selection.provider,
+              draft.cwd,
+              true,
+              harnessModelRefFromKey(draft.selection.model),
+            )
+            .catch(() => undefined);
+          const summary = await this.draftSummary(draft).catch(() => undefined);
+          if (!this.closed && this.drafts.get(draft.id) === draft && draft.creating === creating) {
+            delete draft.creating;
+            if (summary) {
+              for (const sink of this.controls) {
+                for (const [key, value] of Object.entries(summary.projections.values)) {
+                  sink.push({ type: "projection", sessionId: draft.id, key, value, seq: 0 });
+                }
+              }
+            }
+          }
+        }
+        throw error;
+      });
       draft.creating = creating;
-      // Only a failed project assignment reopens the draft: the retry reuses the started Thread.
+      // A failed project assignment retries the already-started Thread.
       creating.catch(() => {
         if (draft.started && draft.creating === creating) delete draft.creating;
       });
     }
-    // No automatic retry after creation failure: the Host may already have allocated an identity.
+    // Unknown creation outcomes retain their promise because a native identity may exist.
     return draft.creating;
   }
 
@@ -2528,13 +2568,11 @@ export class ChSessions {
         });
         return configuration;
       };
-      // Unchanged native settings may not emit a confirmation notification.
+      // Reuse the confirmed configuration when neither Model nor context budget changes.
       const configuration = publish(
-        owner.owner === "codex" && sameHarnessModelRef(owner.effectiveModel, model)
-          ? {
-              effectiveModel: owner.effectiveModel,
-              effectiveThinkingOptionId: owner.effectiveThinkingOptionId,
-            }
+        sameHarnessModelRef(owner.effectiveModel, model) &&
+          request.contextWindowTokens === undefined
+          ? owner
           : await this.host.request("codexhost/thread/model/select", {
               threadId: id,
               model,

@@ -120,6 +120,7 @@ export class CodeBuddySession implements HarnessSession {
   #client: CodeBuddyClient;
   #generation = 0;
   #needsResume = false;
+  #selectingConfiguration = false;
   #replay: SessionReplay | undefined;
   readonly #interactions: CodeBuddyInteractions;
   #config: ReturnType<typeof configuration> | undefined;
@@ -328,8 +329,14 @@ export class CodeBuddySession implements HarnessSession {
         await this.#configure("mode", this.input.permissionModeId ?? text(saved.mode));
       if (this.input.model || text(saved.model))
         await this.#configure("model", this.input.model?.id ?? text(saved.model));
-      if (this.input.thinkingOptionId || text(saved.thinking))
-        await this.#configure("thought_level", this.input.thinkingOptionId ?? text(saved.thinking));
+      const thinkingOptionId = this.input.thinkingOptionId ?? text(saved.thinking);
+      if (
+        thinkingOptionId &&
+        (this.input.kind === "create" ||
+          this.#state.availableThinkingOptions?.some((option) => option.id === thinkingOptionId))
+      ) {
+        await this.#configure("thought_level", thinkingOptionId);
+      }
       const inheritedContext =
         this.input.model && this.input.model.id !== text(saved.model)
           ? undefined
@@ -530,6 +537,10 @@ export class CodeBuddySession implements HarnessSession {
   }
 
   #apply(config: ReturnType<typeof configuration>, emit = true) {
+    this.#config = config;
+    if (this.#selectingConfiguration) {
+      return;
+    }
     // Context belongs to the last confirmed Model. Reconfirming that Model must
     // preserve usage received after its config update but before the response.
     if (
@@ -539,7 +550,6 @@ export class CodeBuddySession implements HarnessSession {
       this.#context = {};
       this.#emitUsage();
     }
-    this.#config = config;
     if (this.#ref && record(this.#ref.locator).codebuddyDerived === 1)
       this.#ref = nativeSessionRefSchema.parse({
         ...this.#ref,
@@ -863,6 +873,8 @@ export class CodeBuddySession implements HarnessSession {
           return failure("unsupported", "Context window selection is unavailable", this.profile);
         }
         const saved = this.#state;
+        const savedConfiguration = this.#config;
+        this.#selectingConfiguration = true;
         const generation = this.#generation;
         const changedModel = saved.effectiveModel?.id !== command.model.id;
         let requested = false;
@@ -876,8 +888,14 @@ export class CodeBuddySession implements HarnessSession {
             await this.#configure("model", command.model.id, request);
           }
           await this.#configure("context_window", String(command.contextWindowTokens), request);
+          this.#selectingConfiguration = false;
+          this.#apply(this.#config!);
         } catch (error) {
-          if (!requested || this.#closed || generation !== this.#generation) {
+          if (!requested || this.#closed) {
+            throw error;
+          }
+          if (generation !== this.#generation) {
+            this.#config = savedConfiguration;
             throw error;
           }
           try {
@@ -895,13 +913,17 @@ export class CodeBuddySession implements HarnessSession {
             );
             const restored = await restoreConfiguration(reset, saved, this.profile, request);
             this.#assertClient(generation);
+            this.#selectingConfiguration = false;
             this.#apply(restored);
           } catch (restoreError) {
+            this.#config = savedConfiguration;
             if (!this.#closed && generation === this.#generation) {
               this.#onFault(restoreError);
             }
           }
           throw error;
+        } finally {
+          this.#selectingConfiguration = false;
         }
         return { ok: true, value: { completed: true } };
       }

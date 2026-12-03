@@ -49,13 +49,88 @@ import {
 } from "./app-server-host-fixture.js";
 
 describe("AppServerHost HarnessAdapter projection", () => {
-  it.each([undefined, 300000, 600000])(
+  it("retries saving a confirmed context after a transient storage failure", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "codexhost-context-save-"));
+    let failSave = false;
+    const mappingStore = new MappingStore({
+      directory,
+      beforeReplace(record) {
+        if (
+          failSave &&
+          decodeExternalTransportSelection("pi", record.transportModelId)?.contextWindowTokens ===
+            600000
+        ) {
+          throw new Error("synthetic context save failure");
+        }
+      },
+    });
+    const fixture = createFixture({ mappingStore, mappingStoreDirectory: directory });
+    try {
+      const threadId = await startPiThread(fixture);
+      const session = fixture.adapter.sessions[0]!;
+      session.capabilities.configuration.selectContextWindow = true;
+      session.setStateForSnapshot({
+        ...session.state,
+        contextWindow: { currentValue: 300000, options: [{ value: 300000, label: "300K" }] },
+      });
+      expect(
+        await fixture.host.handleClientRequest("codexhost/thread/model/select", {
+          threadId,
+          model: fixture.adapter.catalog.models[0]!.ref,
+          contextWindowTokens: 300000,
+        }),
+      ).toHaveProperty("result");
+      session.setStateForSnapshot({
+        ...session.state,
+        contextWindow: { currentValue: 600000, options: [{ value: 600000, label: "600K" }] },
+      });
+      failSave = true;
+      const result = await fixture.host.handleClientRequest("codexhost/thread/model/select", {
+        threadId,
+        model: fixture.adapter.catalog.models[1]!.ref,
+        contextWindowTokens: 600000,
+      });
+      expect(result).toMatchObject({ error: { code: -32078 } });
+      const saved = await mappingStore.getThread(hostThreadIdSchema.parse(threadId));
+      expect(
+        decodeExternalTransportSelection("pi", saved?.transportModelId)?.contextWindowTokens,
+      ).toBe(300000);
+      failSave = false;
+      await session.execute({ type: "thinking.select", thinkingOptionId: "off" });
+      await expect
+        .poll(async () => {
+          const record = await mappingStore.getThread(hostThreadIdSchema.parse(threadId));
+          return decodeExternalTransportSelection("pi", record?.transportModelId)
+            ?.contextWindowTokens;
+        })
+        .toBe(600000);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+  it.each([
+    { currentValue: undefined, closeFails: false },
+    { currentValue: 300000, closeFails: false },
+    { currentValue: 600000, closeFails: false },
+    { currentValue: 300000, closeFails: true },
+  ])(
     "confirms an explicit create budget against the native window (%s)",
-    async (currentValue) => {
+    async ({ currentValue, closeFails }) => {
       const fixture = createFixture();
       const open = fixture.adapter.open.bind(fixture.adapter);
       fixture.adapter.open = async (input) => {
         const result = await open(input);
+        if (result.ok && closeFails) {
+          const close = result.value.close.bind(result.value);
+          let fail = true;
+          result.value.close = async () => {
+            if (fail) {
+              fail = false;
+              throw new Error("Native cleanup response lost");
+            }
+            await close();
+          };
+        }
         if (result.ok && currentValue !== undefined) {
           Object.assign(result.value.initialState, {
             contextWindow: {
@@ -84,7 +159,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
         if (currentValue === 600000) {
           expect(response).toHaveProperty("result");
         } else {
-          expect(response).toMatchObject({ error: { code: -32078 } });
+          expect(response).toMatchObject({ error: { code: closeFails ? -32081 : -32098 } });
           expect((await fixture.mappingStore.listThreads()).length).toBe(0);
         }
       } finally {
@@ -273,9 +348,11 @@ describe("AppServerHost HarnessAdapter projection", () => {
         });
         expect(result).toHaveProperty("result");
         const record = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId));
-        expect(
-          decodeExternalTransportSelection("pi", record?.transportModelId)?.contextWindowTokens,
-        ).toBe(contextWindowTokens);
+        expect(record).toBeDefined();
+        const saved = decodeExternalTransportSelection("pi", record!.transportModelId);
+        expect(saved).not.toBeNull();
+        expect(saved?.model).toEqual(state.effectiveModel);
+        expect(saved?.contextWindowTokens).toBe(contextWindowTokens);
       } finally {
         await stopFixture(fixture);
       }

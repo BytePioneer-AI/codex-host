@@ -65,6 +65,7 @@ const testState = vi.hoisted(() => ({
   documentListeners: new Map<string, EventListener>(),
   modelTarget: ["conversation", "thread-a"] as readonly unknown[] | null,
   prewarmClears: 0,
+  rejectPrewarmClear: false,
   notifyMutations: null as null | ((records: MutationRecord[]) => void),
   animationFrames: [] as FrameRequestCallback[],
 }));
@@ -140,6 +141,9 @@ vi.mock("../src/versioned-renderer-adapter.js", async (importOriginal) => {
     waitForRendererDraftPrewarmPolicy: async () => ({
       clear: async () => {
         testState.prewarmClears += 1;
+        if (testState.rejectPrewarmClear) {
+          throw new Error("Draft prewarm cleanup failed");
+        }
       },
     }),
   };
@@ -276,6 +280,7 @@ function installFakeBrowser(): void {
   testState.documentListeners.clear();
   testState.modelTarget = ["conversation", "thread-a"];
   testState.prewarmClears = 0;
+  testState.rejectPrewarmClear = false;
   testState.notifyMutations = null;
   testState.animationFrames = [];
   const window_ = {
@@ -473,6 +478,13 @@ describe("Renderer binding Harness directory diagnostics", () => {
     "pending-draft-preferences",
     "removed-model-draft",
     "withdrawn-window-draft",
+    "refresh-valid-window-draft",
+    "refresh-removed-option-draft",
+    "refresh-withdrawn-window-draft",
+    "refresh-withdrawn-thinking-draft",
+    "refresh-valid-thinking-draft",
+    "active-model-thinking-draft",
+    "failed-prewarm-window-draft",
   ] as const;
   it.each(workBuddyComposerConfigurationPhases)(
     "preserves WorkBuddy context for a %s Composer",
@@ -493,8 +505,15 @@ describe("Renderer binding Harness directory diagnostics", () => {
         currentValue: 300000,
         options: [{ value: 300000, label: "300K" }],
       };
+      const otherContextWindow = {
+        currentValue: 1000000,
+        options: [{ value: 1000000, label: "1M" }],
+      };
       const configurationSelection =
-        phase.startsWith("locked-thinking") || phase.startsWith("locked-permission");
+        phase.includes("thinking-draft") ||
+        phase === "active-model-thinking-draft" ||
+        phase.startsWith("locked-thinking") ||
+        phase.startsWith("locked-permission");
       const inspection = {
         ...readyInspection(model.id),
         catalog: {
@@ -537,6 +556,8 @@ describe("Renderer binding Harness directory diagnostics", () => {
       let modelSelected = false;
       let modelRemoved = false;
       let windowWithdrawn = false;
+      let optionWithdrawn = false;
+      let thinkingRefreshed = false;
       let carrier: string | undefined;
       const host = {
         listHarnessPlugins: async () => ({
@@ -549,6 +570,41 @@ describe("Renderer binding Harness directory diagnostics", () => {
             }
             return {
               ...inspection,
+              ...(phase.startsWith("refresh-") && phase.includes("thinking-draft") && params.model
+                ? {
+                    catalog: {
+                      ...inspection.catalog,
+                      models: inspection.catalog.models.map((entry) => ({
+                        ...entry,
+                        supportedThinkingOptionIds:
+                          thinkingRefreshed && phase === "refresh-withdrawn-thinking-draft"
+                            ? ["high"]
+                            : ["low", "high"],
+                      })),
+                      thinkingOptionsScope: "activeModel",
+                      thinkingOptions: (thinkingRefreshed &&
+                      phase === "refresh-withdrawn-thinking-draft"
+                        ? ["high"]
+                        : ["low", "high"]
+                      ).map((id) => ({ id, label: id })),
+                      defaultThinkingOptionId: thinkingRefreshed ? "high" : "low",
+                    },
+                  }
+                : {}),
+              ...(phase === "active-model-thinking-draft" && params.model
+                ? {
+                    catalog: {
+                      ...inspection.catalog,
+                      thinkingOptionsScope: "activeModel",
+                      models: inspection.catalog.models.map((entry) => ({
+                        ...entry,
+                        supportedThinkingOptionIds: ["high"],
+                      })),
+                      thinkingOptions: [{ id: "high", label: "High" }],
+                      defaultThinkingOptionId: "high",
+                    },
+                  }
+                : {}),
               ...(modelRemoved
                 ? {
                     catalog: {
@@ -564,11 +620,15 @@ describe("Renderer binding Harness directory diagnostics", () => {
                       ...(windowWithdrawn
                         ? {}
                         : {
-                            contextWindow: modelRemoved
-                              ? { ...contextWindow, currentValue: 300000 }
-                              : params.cwd === "/repo/workbuddy-b"
-                                ? changedContextWindow
-                                : contextWindow,
+                            contextWindow: optionWithdrawn
+                              ? changedContextWindow
+                              : modelRemoved
+                                ? { ...contextWindow, currentValue: 300000 }
+                                : params.cwd === "/repo/workbuddy-b"
+                                  ? changedContextWindow
+                                  : (params.model as { id: string }).id === "other"
+                                    ? otherContextWindow
+                                    : contextWindow,
                           }),
                     },
                   }
@@ -582,10 +642,12 @@ describe("Renderer binding Harness directory diagnostics", () => {
               patchHarnessPreferences: () => preferences.promise,
             }
           : {}),
-        selectThreadModel: async ({ model }: { model: typeof other }) => {
-          modelSelected = true;
-          return { effectiveModel: model, contextWindow: changedContextWindow };
-        },
+        selectThreadModel: vi.fn(
+          async ({ model }: { model: typeof other; contextWindowTokens?: number }) => {
+            modelSelected = true;
+            return { effectiveModel: model, contextWindow: changedContextWindow };
+          },
+        ),
         selectThreadThinking: async () => ({
           effectiveModel: model,
           effectiveThinkingOptionId: "high",
@@ -633,11 +695,13 @@ describe("Renderer binding Harness directory diagnostics", () => {
       probe.setAdapter(
         { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
         undefined,
-        (agent, model, _thinking, _permission, _composer, contextWindowTokens) => {
+        (agent, model, thinkingOptionId, permissionModeId, _composer, contextWindowTokens) => {
           if (agent !== "codex") {
             carrier = encodeHarnessPluginRoute({
               harnessId: harnessIdSchema.parse(agent),
               ...(model ? { model } : {}),
+              ...(thinkingOptionId ? { thinkingOptionId } : {}),
+              ...(permissionModeId ? { permissionModeId } : {}),
               ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
             });
           }
@@ -662,6 +726,70 @@ describe("Renderer binding Harness directory diagnostics", () => {
         }
       }
       await vi.waitFor(() => expect(latest()?.status).toBe("ready"));
+      if (phase === "failed-prewarm-window-draft") {
+        expect(decodeHarnessPluginRoute(carrier)?.contextWindowTokens).toBe(600000);
+        testState.rejectPrewarmClear = true;
+        window.dispatchEvent(
+          new CustomEvent("codexhost:draft-workspace", {
+            detail: { hostId: "local", cwd: "/repo/workbuddy-b", draftId: "draft-a" },
+          }),
+        );
+        await vi.waitFor(() => expect(latest()?.status).toBe("error"));
+        expect(decodeHarnessPluginRoute(carrier)).toMatchObject({
+          model,
+          contextWindowTokens: 600000,
+        });
+        testState.rejectPrewarmClear = false;
+        testState.refreshModels?.();
+        await vi.waitFor(() =>
+          expect(latest()).toMatchObject({ status: "ready", contextWindow: changedContextWindow }),
+        );
+        expect(decodeHarnessPluginRoute(carrier)).toMatchObject({
+          model,
+          contextWindowTokens: 300000,
+        });
+        return;
+      }
+      if (phase === "active-model-thinking-draft") {
+        expect(latest()?.catalog?.defaultThinkingOptionId).toBe("high");
+        expect(latest()?.selectedThinkingOptionId).toBe("high");
+      }
+      if (phase.startsWith("refresh-")) {
+        thinkingRefreshed = true;
+        optionWithdrawn = phase === "refresh-removed-option-draft";
+        windowWithdrawn = phase === "refresh-withdrawn-window-draft";
+        const before = host.inspectHarness.mock.calls.length;
+        testState.refreshModels?.();
+        await vi.waitFor(() =>
+          expect(
+            host.inspectHarness.mock.calls.slice(before).map(([params]) => params),
+          ).toContainEqual({
+            harnessId: "workbuddy",
+            model,
+            cwd: "/repo/workbuddy-a",
+            refresh: true,
+          }),
+        );
+        const confirmed = windowWithdrawn
+          ? undefined
+          : optionWithdrawn
+            ? changedContextWindow
+            : contextWindow;
+        await vi.waitFor(() => expect(latest()?.contextWindow).toEqual(confirmed));
+        expect(decodeHarnessPluginRoute(carrier)?.contextWindowTokens).toBe(
+          confirmed?.currentValue,
+        );
+        if (phase.includes("thinking-draft")) {
+          const thinking = phase === "refresh-withdrawn-thinking-draft" ? "high" : "low";
+          expect(latest()?.selectedThinkingOptionId).toBe(thinking);
+          expect(decodeHarnessPluginRoute(carrier)).toMatchObject({
+            model,
+            thinkingOptionId: thinking,
+            contextWindowTokens: 600000,
+          });
+        }
+        return;
+      }
       if (phase === "withdrawn-window-draft") {
         expect(decodeHarnessPluginRoute(carrier)?.contextWindowTokens).toBe(600000);
         windowWithdrawn = true;
@@ -674,10 +802,11 @@ describe("Renderer binding Harness directory diagnostics", () => {
           expect(latest()).toMatchObject({ status: "ready", selected: model }),
         );
         expect(latest()?.contextWindow).toBeUndefined();
+        expect(decodeHarnessPluginRoute(carrier)).toMatchObject({ harnessId: "workbuddy", model });
         expect(decodeHarnessPluginRoute(carrier)?.contextWindowTokens).toBeUndefined();
         return;
       }
-      if (configurationSelection) {
+      if (configurationSelection && !isDraft) {
         if (phase.startsWith("locked-thinking")) {
           assert(testState.selectThinking);
           testState.selectThinking("high");
@@ -695,7 +824,7 @@ describe("Renderer binding Harness directory diagnostics", () => {
             }),
           );
         }
-        const confirmed = phase.endsWith("no-context") ? contextWindow : changedContextWindow;
+        const confirmed = phase.endsWith("no-context") ? undefined : changedContextWindow;
         expect(latest()?.contextWindow).toEqual(confirmed);
         return;
       }
@@ -737,6 +866,13 @@ describe("Renderer binding Harness directory diagnostics", () => {
         } else {
           assert(testState.selectContextWindow);
           testState.selectContextWindow(300000);
+          await vi.waitFor(() =>
+            expect(host.selectThreadModel).toHaveBeenCalledWith({
+              threadId: "thread-a",
+              model,
+              contextWindowTokens: 300000,
+            }),
+          );
         }
         await vi.waitFor(() => expect(latest()?.status).toBe("error"));
         expect(latest()).toMatchObject({
@@ -780,6 +916,17 @@ describe("Renderer binding Harness directory diagnostics", () => {
         await vi.waitFor(() =>
           expect(latest()).toMatchObject({ status: "ready", selected: other }),
         );
+        expect(latest()?.contextWindow).toEqual(otherContextWindow);
+        if (phase === "active-model-thinking-draft") {
+          expect(latest()?.catalog?.defaultThinkingOptionId).toBe("high");
+          expect(latest()?.selectedThinkingOptionId).toBe("high");
+          expect(decodeHarnessPluginRoute(carrier)).toMatchObject({
+            model: other,
+            thinkingOptionId: "high",
+            contextWindowTokens: 1000000,
+          });
+          return;
+        }
         expect(
           host.inspectHarness.mock.calls
             .filter(([params]) => params.model)

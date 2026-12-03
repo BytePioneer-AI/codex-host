@@ -210,22 +210,38 @@ export async function executeExternalThreadFork(input: {
       await repository.removeProvisional(provisional.hostThreadId).catch(() => undefined);
       return { ok: false, error: mapExternalThreadHarnessError(snapshot.error, "read") };
     }
-    // Persist the derived Session's actual Model, not a source-only runtime selection.
-    // Do this while provisional so a persistence failure still removes the entire Fork.
-    const effectiveModel = snapshot.value.state?.effectiveModel;
+    // Persist the derived Session's confirmed configuration while provisional so a
+    // persistence failure still removes the entire Fork.
+    const state = snapshot.value.state;
+    const effectiveModel = state?.effectiveModel;
     const selection = decodeExternalTransportSelection(
       source.harnessId,
       provisional.transportModelId,
     );
-    if (effectiveModel && selection && !sameHarnessModelRef(selection.model, effectiveModel)) {
-      const transportModelId = encodeExternalTransportSelection(source.harnessId, {
+    if (effectiveModel && selection) {
+      const confirmed = {
         ...selection,
         model: effectiveModel,
-      });
-      provisional = await repository.setTransportModelId(
-        provisional.hostThreadId,
-        transportModelId,
-      );
+        contextWindowTokens: state.contextWindow?.currentValue,
+      };
+      if (state.effectiveThinkingOptionId) {
+        confirmed.thinkingOptionId = state.effectiveThinkingOptionId;
+      } else if (
+        state.availableThinkingOptions !== undefined ||
+        !sameHarnessModelRef(selection.model, effectiveModel)
+      ) {
+        delete confirmed.thinkingOptionId;
+      }
+      if (state.effectivePermissionModeId) {
+        confirmed.permissionModeId = state.effectivePermissionModeId;
+      }
+      const transportModelId = encodeExternalTransportSelection(source.harnessId, confirmed);
+      if (transportModelId !== provisional.transportModelId) {
+        provisional = await repository.setTransportModelId(
+          provisional.hostThreadId,
+          transportModelId,
+        );
+      }
     }
     const aligned = await repository.commitDerivedSnapshot(
       provisional,
@@ -345,10 +361,35 @@ async function forkWithoutHistory(input: {
     return { ok: false, error: { code: -32076, message: "External Thread fork failed" } };
   }
   if (!opened.ok) {
-    await repository.removeProvisional(record.hostThreadId).catch(() => undefined);
+    try {
+      await repository.removeProvisional(record.hostThreadId);
+    } catch {
+      return {
+        ok: false,
+        error: { code: -32081, message: "External Fork cleanup could not be confirmed" },
+      };
+    }
     return { ok: false, error: mapExternalThreadHarnessError(opened.error, "create") };
   }
   const session = opened.value;
+  if (
+    contextWindowTokens !== undefined &&
+    session.initialState.contextWindow?.currentValue !== contextWindowTokens
+  ) {
+    let cleaned = true;
+    await session.close().catch(() => {
+      cleaned = false;
+    });
+    await repository.removeProvisional(record.hostThreadId).catch(() => {
+      cleaned = false;
+    });
+    return {
+      ok: false,
+      error: cleaned
+        ? { code: -32098, message: "External Harness did not confirm the requested context window" }
+        : { code: -32081, message: "External Fork cleanup could not be confirmed" },
+    };
+  }
   try {
     if (session.initialState.nativeRef) {
       record = await repository.commitNative(record.hostThreadId, session.initialState.nativeRef);

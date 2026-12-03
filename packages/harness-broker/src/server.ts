@@ -72,6 +72,7 @@ interface ServerSession {
     contextWindow?: HarnessSession["initialState"]["contextWindow"];
     model?: HarnessSession["initialState"]["effectiveModel"];
     thinkingOptionId?: HarnessSession["initialState"]["effectiveThinkingOptionId"];
+    availableThinkingOptions?: HarnessSession["initialState"]["availableThinkingOptions"];
     permissionModeId?: HarnessSession["initialState"]["effectivePermissionModeId"];
   };
 }
@@ -176,16 +177,32 @@ async function publishDescriptor(
   if (process.platform !== "win32") await chmod(descriptorPath, 0o600);
 }
 
+function updateSessionSelection(
+  record: ServerSession,
+  state: HarnessSession["initialState"],
+): void {
+  const modelChanged =
+    state.effectiveModel !== undefined &&
+    !sameHarnessModelRef(state.effectiveModel, record.selection.model);
+  record.selection.contextWindow = state.contextWindow;
+  record.selection.availableThinkingOptions = state.availableThinkingOptions;
+  if (state.effectiveModel) {
+    record.selection.model = state.effectiveModel;
+  }
+  if (state.effectiveThinkingOptionId) {
+    record.selection.thinkingOptionId = state.effectiveThinkingOptionId;
+  } else if (state.availableThinkingOptions !== undefined || modelChanged) {
+    delete record.selection.thinkingOptionId;
+  }
+  if (state.effectivePermissionModeId) {
+    record.selection.permissionModeId = state.effectivePermissionModeId;
+  }
+}
+
 function sessionMetadata(record: ServerSession): object {
   const initialState = { ...record.session.initialState };
   if (record.selection.model && initialState.effectiveModel?.id !== record.selection.model.id) {
     delete initialState.resolvedModelLabel;
-  }
-  if (
-    record.selection.thinkingOptionId &&
-    initialState.effectiveThinkingOptionId !== record.selection.thinkingOptionId
-  ) {
-    delete initialState.availableThinkingOptions;
   }
   return {
     sessionId: record.id,
@@ -195,11 +212,10 @@ function sessionMetadata(record: ServerSession): object {
     initialState: {
       ...initialState,
       contextWindow: record.selection.contextWindow,
+      effectiveThinkingOptionId: record.selection.thinkingOptionId,
+      availableThinkingOptions: record.selection.availableThinkingOptions,
       ...(record.nativeRef ? { nativeRef: record.nativeRef } : {}),
       ...(record.selection.model ? { effectiveModel: record.selection.model } : {}),
-      ...(record.selection.thinkingOptionId
-        ? { effectiveThinkingOptionId: record.selection.thinkingOptionId }
-        : {}),
       ...(record.selection.permissionModeId
         ? { effectivePermissionModeId: record.selection.permissionModeId }
         : {}),
@@ -449,14 +465,7 @@ export async function startHarnessBrokerServer(input: {
               record.nativeRef = state.nativeRef;
               releaseProvisionalWriter(record);
             }
-            record.selection.contextWindow = state.contextWindow;
-            if (state.effectiveModel) record.selection.model = state.effectiveModel;
-            if (state.effectiveThinkingOptionId) {
-              record.selection.thinkingOptionId = state.effectiveThinkingOptionId;
-            }
-            if (state.effectivePermissionModeId) {
-              record.selection.permissionModeId = state.effectivePermissionModeId;
-            }
+            updateSessionSelection(record, state);
           }
           const authenticationTerminal = isAuthenticationTerminal(output);
           if (output.kind === "event" && output.event.type === "session.faulted") {
@@ -799,6 +808,7 @@ export async function startHarnessBrokerServer(input: {
             forwarderEpoch: 1,
             faulted: false,
             selection: {
+              availableThinkingOptions: opened.value.initialState.availableThinkingOptions,
               ...(opened.value.initialState.contextWindow
                 ? { contextWindow: opened.value.initialState.contextWindow }
                 : {}),
@@ -1044,8 +1054,24 @@ export async function startHarnessBrokerServer(input: {
             thinkingOptionId: record.selection.thinkingOptionId,
           });
           if (!selected.ok) {
-            await reopened.value.close().catch(() => undefined);
-            return selected;
+            const snapshot =
+              selected.error.code === "invalidRequest" || selected.error.code === "unsupported"
+                ? await reopened.value.readSnapshot().catch(() => undefined)
+                : undefined;
+            const state = snapshot?.ok ? snapshot.value.state : undefined;
+            if (
+              !state ||
+              !sameHarnessModelRef(state.effectiveModel, record.selection.model) ||
+              state.availableThinkingOptions === undefined ||
+              state.availableThinkingOptions.some(
+                (option) => option.id === record.selection.thinkingOptionId,
+              )
+            ) {
+              await reopened.value.close().catch(() => undefined);
+              return selected;
+            }
+            record.selection.thinkingOptionId = state.effectiveThinkingOptionId;
+            record.selection.availableThinkingOptions = state.availableThinkingOptions;
           }
         }
         if (
@@ -1073,6 +1099,9 @@ export async function startHarnessBrokerServer(input: {
             return snapshot;
           }
           contextWindow = snapshot.value.state?.contextWindow;
+          if (snapshot.value.state) {
+            updateSessionSelection(record, snapshot.value.state);
+          }
         }
         record.selection.contextWindow = contextWindow;
         record.session = reopened.value;

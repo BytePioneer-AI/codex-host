@@ -78,9 +78,9 @@ WorkBuddy Profile 声明该目录编码；历史读取、跨目录 Fork 的临�
 
 ACP 模型选项的倍率描述显示为 `0.03x` 等后缀，明确为零时显示 `Free`，缺失倍率时不推断免费。同名但 ID 不同的 ACP 模型分别保留。思考强度来自 `models.availableModels` 的 `_meta.effortOptions`，按模型提供选择，并保留 ACP 的 `enabled` 默认选项；没有每模型元数据时沿用原生 `thought_level` 选项。选择通过原生 `set_config_option` 完成并等待确认。仅返回 `configOptions` 的配置响应和通知沿用已有模型元数据，创建、恢复及派生会话读取各自的 ACP 模型清单。
 
-Desktop 与本机 Web 的上下文窗口选项按当前模型加载，不遍历模型目录。新建聊天只在一次性 ACP Session 中切换到选中的模型，按 cwd 和模型缓存其配置；已有会话直接使用模型切换响应及 `config_option_update` 中的 `context_window`。选项名称、可选预算与默认预算均取自 ACP，缺少该配置项时隐藏入口，不以 `maxInputTokens` 或本地产品文件推断档位。草稿选择随模型路由传入新建会话；已有会话通过原生配置请求切换，等待 `currentValue` 确认后更新显示，并保存预算供会话恢复。思考强度和权限切换后保存原生确认的预算，原生撤回窗口时清除已保存值；更换模型重新读取该模型的预算和档位。Usage 继续以原生 `usage_update.size` 为准。
+Desktop 与本机 Web 的上下文窗口选项按当前模型加载，不遍历模型目录。新建聊天只在一次性 ACP Session 中切换到选中的模型，按 cwd 和模型缓存其配置；已有会话直接使用模型切换响应及 `config_option_update` 中的 `context_window`。选项名称和可选预算取自 ACP，`currentValue` 表示当前预算；ACP 未提供独立的默认预算。缺少该配置项时隐藏入口，不以 `maxInputTokens` 或本地产品文件推断档位。草稿选择随模型路由传入新建会话；已有会话通过原生配置请求切换，等待 `currentValue` 确认后更新显示，并保存预算供会话恢复。思考强度和权限切换后保存原生确认的预算，原生撤回窗口时清除已保存值；更换模型重新读取该模型的预算和档位。Usage 继续以原生 `usage_update.size` 为准。
 
-上下文配置是可选能力：ACP 返回空选项、非法预算或不在选项内的当前值时，保留模型和思考目录并隐藏窗口入口；未声明窗口选择能力时，Desktop 与 Web 的已有窗口信息仅供显示。新建会话显式指定的预算必须由原生确认，未确认时拒绝创建；恢复旧会话只应用仍可选的预算，已撤回的预算采用原生当前配置。Web 草稿刷新发现所选预算已撤回时，也清除该预算并显示原生当前值。预算只在同一模型间继承，目录回退、Fork 和修订不将其他模型的预算作为默认值。运行中选择非法预算仍会拒绝；窗口请求失败时重新确认并恢复原生配置，当前连接恢复失败则标记会话故障。取消执行关闭旧 ACP 进程后，由后续操作重建进程并恢复配置，不再对已关闭的连接执行配置恢复。模型定向检查的临时失败可重试；普通目录检查保持失败缓存，直到显式刷新。原生 `enabled` 默认项通过标准 `defaultThinkingOptionId` 投影，通用菜单无需按 WorkBuddy 身份判断。
+上下文配置是可选能力：ACP 返回空选项、非法预算或不在选项内的当前值时，保留模型和思考目录并隐藏窗口入口；未声明窗口选择能力时，Desktop 与 Web 的已有窗口信息仅供显示。新建会话显式指定的预算必须由原生确认，未确认时拒绝创建；恢复旧会话只应用仍可选的预算，已撤回的预算采用原生当前配置。Desktop 草稿手动刷新时按当前模型和工作目录重新检查窗口，保留仍有效的选择；Desktop 与 Web 的模型定向检查成功确认档位或整个窗口已撤回时，清除草稿旧预算，检查失败则保留选择。已有会话切换 Thinking 或权限后的成功响应为完整状态，未返回窗口时清除旧窗口；Web Thinking 请求只在草稿中附带有效的显式预算，已有会话等待原生确认新窗口。预算只在同一模型间继承，目录回退、Fork 和修订不将其他模型的预算作为默认值。运行中选择非法预算仍会拒绝；窗口请求失败时重新确认并恢复原生配置，当前连接恢复失败则标记会话故障。取消执行关闭旧 ACP 进程后，由后续操作重建进程并恢复配置，不再对已关闭的连接执行配置恢复。模型定向检查的临时失败可重试；普通目录检查保持失败缓存，直到显式刷新。原生 `enabled` 默认项通过标准 `defaultThinkingOptionId` 投影，通用菜单无需按 WorkBuddy 身份判断。
 
 WorkBuddy App 会把账号、版本和服务可用性共同解析出的产品快照交给其 Hosted CLI。小快照使用 `ACC_PRODUCT_CONFIG_V3`，较大的快照原子写入 WorkBuddy 配置根下的 `cache/acc-product-config-v3.json`，再通过 `ACC_PRODUCT_CONFIG_PATH` 传给子进程。若没有这份上下文，内置 CLI 会回退到随安装包发布的 `product.json`；WorkBuddy AI 5.5.2 内置的默认 `cli` Agent 在该回退配置中只暴露 Fast、Balanced、Primary 和 Deep。
 
@@ -89,6 +89,10 @@ WorkBuddy App 会把账号、版本和服务可用性共同解析出的产品快
 macOS 保持 ACP 原生目录和选择行为，不从产品文件追加 Model。Windows 独立启动的 CLI 可能因无法继承 WorkBuddy App 进程内快照而得到不完整的 ACP 目录，因此插件在 Windows 上读取传给当前 CLI 的产品配置作为补偿：以 resolved snapshot 中 `agents[name="cli"].models` 为目录，只关联顶层 `models` 中对应项的 `id`、`name` 和非空 `credits`，不会把供内部 Agent 使用的全部顶层 Model 当作 CLI 目录。结果仅按原生 ID 去重并追加到 ACP Session 的 `configOptions`，显示名称相同但 ID 不同的模型分别保留；ACP 已列出的模型保持在前。`credits` 仅用于展示倍率，明确为零时显示 `Free`，空值不推断为免费。插件不会读取或投影认证、Endpoint、功能配置等其他快照内容。
 
 WorkBuddy Windows ACP 配置接口允许把上述 CLI 目录中的 Model ID 设为 `currentValue`，即使该 ID 没有重复出现在 ACP option rows 中；因此只有 Windows WorkBuddy Profile 允许这条补偿选择路径。选择仍使用同一个原生 Model ID 并等待 ACP `currentValue` 确认；真正的模型请求、账号授权、服务可用性和计费由后续原生 Turn 决定，Host 不重写路由或模拟响应。`ACC_PRODUCT_CONFIG_PATH` 是 WorkBuddy 第一方 App 到 Hosted CLI 的实际兼容机制，但不是 ACP 标准或已公开承诺稳定的 WorkBuddy API，因此升级 WorkBuddy 后需要通过原生边界测试复核。小于 WorkBuddy 内联阈值的快照只存在于 App 进程环境且旧缓存会被删除，独立启动的 CodexHost 无法自动取得，这种情况下使用内置 `product.json` 作为回退，只能得到安装包内置 CLI 目录，不能复现 App 当前的完整动态目录。
+
+显式创建（包括空历史 Fork）的预算未获原生确认时，不注册 Thread。Adapter 通过 `contextWindowUnconfirmed` 报告预算不匹配；Host 确认资源和临时记录清理完成后返回 `-32098`。Web 收到该明确拒绝后重新检查模型配置，允许在原草稿中修改预算并重发。连接中断或清理结果未知时继续保留创建锁，避免重复创建。联合选择模型和预算只发布完整确认的配置；操作被取消时，持久化记录及进程恢复采用操作开始前已确认的整组配置。历史 Fork 保存派生会话实际确认的模型、思考强度和预算。
+
+原生明确撤回思考强度选项时，清除旧选择；即使持久化暂时失败，在线查询也不会回填已撤回的值。恢复会话只应用仍可选的思考强度，显式创建仍严格校验请求值。Broker 重连恢复被拒绝时，仅在快照确认同一模型已撤回该档位后采用原生当前配置，其他错误继续返回。Desktop 草稿刷新同时校正模型对应的思考强度和窗口，保留仍有效的选择；预热清理失败时恢复原有配置。Web 已有会话仅调整思考强度时直接执行原生思考强度切换，避免重复选择同一模型而重置窗口。
 
 ## Desktop 私有运行时边界
 
@@ -111,7 +115,7 @@ WorkBuddy 插件复用经过验证的 CodeBuddy ACP Session 语义，但保持�
 | 流式文本、Reasoning 与工具 | 按 ACP 事件投影为公共 Item；工具调用、结果和原生权限请求保持同一调用身份。 |
 | Cancel | 使用原生取消；取消后的连接恢复沿用 ACP Session 的进程重建与状态恢复约束，不能把仅收到取消回执当作新 Turn 已可用。 |
 | Model、Thinking、Permission Mode | macOS 与 Linux 使用 ACP 原生 Model List（Linux 的清单已包含 WorkBuddy `models.json` 中的自定义模型，原生 ID 带 `custom-local:` 前缀）；Windows 将 resolved snapshot 的 CLI Model 目录与 ACP 配置目录合并去重，并允许选择补充项，选择后等待 ACP `currentValue` 确认。Thinking 和 Permission Mode 仍只使用 ACP 原生选项。 |
-| 上下文窗口 | Desktop 与本机 Web 按选中模型的 ACP `context_window` 加载档位、默认值和当前值，支持原生确认后的预算切换及恢复。不预取全部模型，也不读取本地产品缓存补齐档位。 |
+| 上下文窗口 | Desktop 与本机 Web 按选中模型的 ACP `context_window` 加载档位和当前值，支持原生确认后的预算切换及恢复。不预取全部模型，也不读取本地产品缓存补齐档位。 |
 | Question | 使用原生 interruption/question 流程映射到 Host Question；只调用公开会话支持的扩展。 |
 | Usage | 读取原生模型请求用量，上下文窗口沿用 ACP 当前会话预算，不替换为模型最大支持值。确认模型改变时旧上下文失效，累计用量保留；重复确认同一模型不清除其新用量。未实现账号总额度，也不把 credits 推断为美元。 |
 | Native history | 从隔离的 WorkBuddy 原生历史读取当前父链，保留持久化用户消息 ID；缺失、歧义、损坏或不完整状态不会伪装成成功。 |

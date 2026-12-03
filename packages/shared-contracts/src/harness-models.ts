@@ -267,7 +267,7 @@ export const harnessSessionCapabilitiesSchema = z.object({
   configuration: z.object({
     selectModel: z.boolean(),
     selectThinkingOption: z.boolean(),
-    selectContextWindow: z.literal(true).optional(),
+    selectContextWindow: z.boolean().optional(),
     selectPermissionMode: z.boolean(),
     permissionModeScope: harnessPermissionModeScopeSchema.default("live"),
   }),

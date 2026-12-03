@@ -122,6 +122,15 @@ describe("Codex thread/fork protocol boundary", () => {
   it("maps Harness failures to bounded external errors", () => {
     expect(
       mapExternalThreadHarnessError(
+        { code: "contextWindowUnconfirmed", message: "native details", retryable: false },
+        "create",
+      ),
+    ).toEqual({
+      code: -32098,
+      message: "External Harness did not confirm the requested context window",
+    });
+    expect(
+      mapExternalThreadHarnessError(
         {
           code: "sessionNotFound",
           message: "D:/private/session.jsonl is missing",

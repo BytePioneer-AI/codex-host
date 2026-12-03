@@ -48,6 +48,7 @@ export type HarnessErrorCode =
   | "unavailable"
   | "authenticationRequired"
   | "configurationRequired"
+  | "contextWindowUnconfirmed"
   | "credentialAccessRequired"
   | "rateLimited"
   | "quotaExhausted"

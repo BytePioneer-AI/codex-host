@@ -911,6 +911,15 @@ describe("macOS Aqua Harness broker", () => {
     { derived: false, updated: true, nativeContext: "rejected" },
     { derived: false, updated: false, nativeContext: "refreshed" },
     { derived: true, updated: false, nativeContext: "withdrawn-on-thinking" },
+    { derived: true, updated: false, nativeContext: "thinking-withdrawn" },
+    { derived: true, updated: false, nativeContext: "thinking-withdrawn-on-model" },
+    { derived: true, updated: false, nativeContext: "thinking-withdrawn-on-resume" },
+    {
+      derived: true,
+      updated: false,
+      nativeContext: "thinking-withdrawn-on-resume",
+      thinkingRemainsSelectable: true,
+    },
     { derived: false, updated: false, nativeContext: "snapshot-unavailable" },
     {
       derived: false,
@@ -919,8 +928,14 @@ describe("macOS Aqua Harness broker", () => {
       snapshotRejects: true,
     },
   ])(
-    "restores native context after a fault derived=$derived updated=$updated nativeContext=$nativeContext",
-    async ({ derived, updated, nativeContext = "selectable", snapshotRejects = false }) => {
+    "restores native context after a fault derived=$derived updated=$updated nativeContext=$nativeContext thinkingRemainsSelectable=$thinkingRemainsSelectable",
+    async ({
+      derived,
+      updated,
+      nativeContext = "selectable",
+      snapshotRejects = false,
+      thinkingRemainsSelectable = false,
+    }) => {
       const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-context-"));
       roots.push(root);
       const descriptorPath = path.join(root, "broker.json");
@@ -960,6 +975,9 @@ describe("macOS Aqua Harness broker", () => {
               "rejected",
               "refreshed",
               "withdrawn-on-thinking",
+              "thinking-withdrawn",
+              "thinking-withdrawn-on-model",
+              "thinking-withdrawn-on-resume",
               "snapshot-unavailable",
             ].includes(nativeContext);
           let contextOptions = [300000, 600000, 1000000];
@@ -973,8 +991,20 @@ describe("macOS Aqua Harness broker", () => {
           const state: HarnessSession["initialState"] = {
             nativeRef,
             effectiveModel: reopening ? fixture.catalog.models[1]!.ref : model,
-            ...(nativeContext === "withdrawn-on-thinking"
+            ...(nativeContext === "withdrawn-on-thinking" ||
+            (nativeContext.startsWith("thinking-withdrawn") && !reopening) ||
+            nativeContext === "thinking-withdrawn-on-model"
               ? { effectiveThinkingOptionId: harnessThinkingOptionIdSchema.parse("high") }
+              : {}),
+            ...(nativeContext.startsWith("thinking-withdrawn")
+              ? {
+                  availableThinkingOptions:
+                    reopening &&
+                    !thinkingRemainsSelectable &&
+                    ["thinking-withdrawn", "thinking-withdrawn-on-resume"].includes(nativeContext)
+                      ? []
+                      : [{ id: harnessThinkingOptionIdSchema.parse("high"), label: "High" }],
+                }
               : {}),
             ...(reopening && ["missing", "missing-selectable"].includes(nativeContext)
               ? {}
@@ -987,6 +1017,19 @@ describe("macOS Aqua Harness broker", () => {
           };
           sessions.push({ state, channel });
           const execute = async (command: HostCommand) => {
+            if (
+              command.type === "thinking.select" &&
+              nativeContext.startsWith("thinking-withdrawn")
+            ) {
+              return {
+                ok: false as const,
+                error: {
+                  code: "invalidRequest" as const,
+                  message: "Thinking option withdrawn",
+                  retryable: false,
+                },
+              };
+            }
             if (command.type === "model.select") {
               if (
                 command.contextWindowTokens !== undefined &&
@@ -1007,6 +1050,10 @@ describe("macOS Aqua Harness broker", () => {
                 };
               }
               state.effectiveModel = command.model;
+              if (reopening && nativeContext === "thinking-withdrawn-on-model") {
+                delete state.effectiveThinkingOptionId;
+                state.availableThinkingOptions = [];
+              }
               if (state.contextWindow) {
                 state.contextWindow.currentValue = command.contextWindowTokens ?? 300000;
               }
@@ -1075,6 +1122,19 @@ describe("macOS Aqua Harness broker", () => {
           throw new Error(opened.error.message);
         }
         const outputs = opened.value.outputs[Symbol.asyncIterator]();
+        if (
+          nativeContext.startsWith("thinking-withdrawn") &&
+          nativeContext !== "thinking-withdrawn-on-resume"
+        ) {
+          const state = sessions[0]!.state;
+          delete state.effectiveThinkingOptionId;
+          state.availableThinkingOptions = [];
+          sessions[0]!.channel.emit({
+            kind: "event",
+            event: { type: "session.state.changed", state },
+          });
+          await outputs.next();
+        }
         if (updated) {
           await expect(
             opened.value.execute({
@@ -1098,7 +1158,7 @@ describe("macOS Aqua Harness broker", () => {
           turnId: hostTurnIdSchema.parse("context-reopened-turn"),
           input: [{ type: "text", text: "resume" }],
         });
-        if (nativeContext === "rejected") {
+        if (nativeContext === "rejected" || thinkingRemainsSelectable) {
           expect(started).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
           return;
         }
@@ -1108,7 +1168,13 @@ describe("macOS Aqua Harness broker", () => {
         }
         expect(started).toMatchObject({ ok: true });
         expect(sessions[1]?.state.effectiveModel).toEqual(model);
-        const expectedContextWindow = ["selectable", "refreshed"].includes(nativeContext)
+        const expectedContextWindow = [
+          "selectable",
+          "refreshed",
+          "thinking-withdrawn",
+          "thinking-withdrawn-on-model",
+          "thinking-withdrawn-on-resume",
+        ].includes(nativeContext)
           ? updated
             ? 1000000
             : 600000
@@ -1117,6 +1183,10 @@ describe("macOS Aqua Harness broker", () => {
             : 300000;
         expect(sessions[1]?.state.contextWindow?.currentValue).toBe(expectedContextWindow);
         expect(opened.value.initialState.contextWindow).toEqual(sessions[1]?.state.contextWindow);
+        if (nativeContext.startsWith("thinking-withdrawn")) {
+          expect(opened.value.initialState.effectiveThinkingOptionId).toBeUndefined();
+          expect(opened.value.initialState.availableThinkingOptions).toEqual([]);
+        }
         expect(await opened.value.readSnapshot()).toMatchObject({
           ok: true,
           value: { state: sessions[1]?.state },

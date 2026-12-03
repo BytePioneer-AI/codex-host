@@ -51,6 +51,10 @@
 <td width="160" align="center"><a href="https://vibeapi.cc/sign-up?aff=AOYp"><img src="docs/imgs/sponsors/vibeapi.jpg" alt="VibeAPI" width="145" /></a></td>
 <td>Thanks to <b>VibeAPI</b> for sponsoring CodexHost! Built for developers and teams, VibeAPI provides unified access to Codex, Claude, and leading AI models with a traceable self-managed account pool, 99.9% SLA, 95%+ cache hit rate, 24/7 human support, and enterprise invoicing. <a href="https://vibeapi.cc/sign-up?aff=AOYp">Learn more about VibeAPI →</a></td>
 </tr>
+<tr>
+<td width="160" align="center"><a href="https://mtnapi.com/r/chosde"><img src="docs/imgs/sponsors/mtnapi.png" alt="Mountains API" width="145" /></a></td>
+<td>Thanks to <b>Mountains API</b> for sponsoring CodexHost! Try Mountains API to access ChatGPT models at lower prices. Check in daily to earn credits, and look out for occasional top-up deals. Sign up now and submit a support ticket to claim 1.00 in API credit! <a href="https://mtnapi.com/r/chosde">Sign up for Mountains API →</a></td>
+</tr>
 </table>
 
 </details>

@@ -147,22 +147,27 @@ it(
   },
 );
 
-it("changes native Thinking without resubmitting the unchanged Model", async (t) => {
-  const f = await fixture(t, true);
-  const before = f.host.requests.length;
-  assert.ok((await f.select("high", "native")).ok);
-  assert.deepEqual(
-    f.host.requests.slice(before).map(({ method }) => method),
-    ["codexhost/thread/inspect", "codexhost/thread/thinking/select"],
-  );
-  assert.deepEqual(f.selections().at(-1)?.value, expectedSelection("native", "high", "codex"));
-  const confirmed = f.host.requests.length;
-  assert.ok((await f.select("high", "native")).ok);
-  assert.deepEqual(
-    f.host.requests.slice(confirmed).map(({ method }) => method),
-    ["codexhost/thread/inspect"],
-  );
-});
+for (const native of [false, true]) {
+  it(`changes ${native ? "native" : "external"} Thinking without resubmitting the unchanged Model`, async (t) => {
+    const f = await fixture(t, native);
+    const before = f.host.requests.length;
+    assert.ok((await f.select("high", "native")).ok);
+    assert.deepEqual(
+      f.host.requests.slice(before).map(({ method }) => method),
+      ["codexhost/thread/inspect", "codexhost/thread/thinking/select"],
+    );
+    assert.deepEqual(
+      f.selections().at(-1)?.value,
+      expectedSelection("native", "high", native ? "codex" : "fake"),
+    );
+    const confirmed = f.host.requests.length;
+    assert.ok((await f.select("high", "native")).ok);
+    assert.deepEqual(
+      f.host.requests.slice(confirmed).map(({ method }) => method),
+      ["codexhost/thread/inspect"],
+    );
+  });
+}
 
 it("does not submit settings when native Model and Thinking are already selected", async (t) => {
   const f = await fixture(t, true);

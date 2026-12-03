@@ -93,8 +93,10 @@ describe("WorkBuddy product Model metadata", () => {
       defaultModel: modelRef("auto"),
       models: [
         { ref: modelRef("auto"), label: "Auto" },
+        { ref: { id: "another-auto" }, label: " auto " },
         { ref: { id: "glm-5.2" }, label: "GLM-5.2 · 0.79x" },
-        { ref: { id: "hy3" }, label: "Hy3 · 0.00x" },
+        { ref: { id: "glm-5.2-alias" }, label: "GLM-5.2" },
+        { ref: { id: "hy3" }, label: "Hy3 · Free" },
       ],
     });
     const saved = harnessModelRefSchema.parse({ id: "cb.Z2xtLTUuMg" });

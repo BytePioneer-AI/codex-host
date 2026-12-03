@@ -1,12 +1,13 @@
 import { appendFile, chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { HarnessUsageSourceChangedError } from "@codexhost/harness-adapter/usage-statistics";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { AntigravityAdapter } from "../src/antigravity-adapter.js";
-import { createAntigravityUsageStatistics } from "../src/usage-statistics.js";
+import { createAntigravityUsageStatistics, readAntigravityUsage } from "../src/usage-statistics.js";
 
 let home: string;
 const signal = new AbortController().signal;
@@ -54,6 +55,33 @@ async function transcript(
   await mkdir(path.dirname(target), { recursive: true });
   await writeFile(target, `${lines.join("\n")}\n`);
   return target;
+}
+
+function summariesDbPath(): string {
+  return path.join(home, ".gemini", "antigravity-cli", "conversation_summaries.db");
+}
+
+async function writeSummaryWorkspaces(
+  rows: ReadonlyArray<{ conversationId: string; workspaceUris: string | null }>,
+): Promise<string> {
+  const dbPath = summariesDbPath();
+  await mkdir(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      workspace_uris TEXT
+    )`);
+    const upsert = db.prepare(
+      "INSERT OR REPLACE INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?, ?)",
+    );
+    for (const row of rows) {
+      upsert.run(row.conversationId, row.workspaceUris);
+    }
+  } finally {
+    db.close();
+  }
+  return dbPath;
 }
 
 describe("Antigravity usage statistics", () => {
@@ -340,5 +368,272 @@ describe("Antigravity usage statistics", () => {
     } finally {
       await adapter.close();
     }
+  });
+
+  it("extracts POSIX and Windows file:// workspace URIs from conversation_summaries.db", async () => {
+    const posixFile = await transcript("conv-posix", [
+      request(1, "2026-09-01T08:00:01Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    const localhostFile = await transcript("conv-localhost", [
+      request(1, "2026-09-01T08:00:02Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    const windowsFile = await transcript("conv-win", [
+      request(1, "2026-09-01T08:00:03Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    const windowsEncodedFile = await transcript("conv-win-encoded", [
+      request(1, "2026-09-01T08:00:04Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    await writeSummaryWorkspaces([
+      {
+        conversationId: "conv-posix",
+        workspaceUris: JSON.stringify(["file:///Users/alice/my%20repo/%E9%A1%B9%E7%9B%AE/"]),
+      },
+      {
+        conversationId: "conv-localhost",
+        workspaceUris: JSON.stringify(["file://localhost/workspace/app/"]),
+      },
+      {
+        conversationId: "conv-win",
+        workspaceUris: JSON.stringify(["file:///C:/Users/alice/Projects/demo/"]),
+      },
+      {
+        conversationId: "conv-win-encoded",
+        workspaceUris: JSON.stringify(["file:///d%3A/Work/my%20app/"]),
+      },
+    ]);
+
+    const statistics = createAntigravityUsageStatistics(environment());
+    const sources = await statistics.listSources(signal);
+    expect(sources).toHaveLength(4);
+    expect(await statistics.readSource(posixFile, signal)).toMatchObject([
+      { sessionId: "conv-posix", cwd: "/Users/alice/my repo/项目" },
+    ]);
+    expect(await statistics.readSource(localhostFile, signal)).toMatchObject([
+      { sessionId: "conv-localhost", cwd: "/workspace/app" },
+    ]);
+    expect(await statistics.readSource(windowsFile, signal)).toMatchObject([
+      { sessionId: "conv-win", cwd: "C:\\Users\\alice\\Projects\\demo" },
+    ]);
+    expect(await statistics.readSource(windowsEncodedFile, signal)).toMatchObject([
+      { sessionId: "conv-win-encoded", cwd: "d:\\Work\\my app" },
+    ]);
+
+    // Direct readSource without prior listSources resolves cwd as well.
+    const direct = await createAntigravityUsageStatistics(environment()).readSource(
+      posixFile,
+      signal,
+    );
+    expect(direct).toMatchObject([{ sessionId: "conv-posix", cwd: "/Users/alice/my repo/项目" }]);
+
+    // readAntigravityUsage keeps its 2-arg signature and accepts an optional cwd.
+    expect((await readAntigravityUsage(posixFile, signal))[0]?.cwd).toBeUndefined();
+    expect(
+      (await readAntigravityUsage(posixFile, signal, { cwd: "/workspace/override" }))[0]?.cwd,
+    ).toBe("/workspace/override");
+  });
+
+  it("filters hooks, temporary, invalid, and remote URIs when selecting a workspace", async () => {
+    const customTmp = "/custom-scratch-tmp";
+    const multiPosix = await transcript("conv-multi-posix", [
+      request(1, "2026-09-01T08:00:01Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    const multiWin = await transcript("conv-multi-win", [
+      request(1, "2026-09-01T08:00:02Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    const rootAndReal = await transcript("conv-root-real", [
+      request(1, "2026-09-01T08:00:03Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    const onlyIgnored = await transcript("conv-only-ignored", [
+      request(1, "2026-09-01T08:00:04Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    const tmpLikeReal = await transcript("conv-tmp-like", [
+      request(1, "2026-09-01T08:00:05Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    const osTmpUri = new URL(
+      `file://${os.tmpdir().replaceAll("\\", "/").startsWith("/") ? "" : "/"}${os.tmpdir().replaceAll("\\", "/")}/agy-ephemeral`,
+    ).href;
+    await writeSummaryWorkspaces([
+      {
+        conversationId: "conv-multi-posix",
+        workspaceUris: JSON.stringify([
+          "file:///Users/alice/.codexhost/antigravity-history/hooks/thread-1",
+          "file:///custom/data/antigravity-history/hooks/thread-2",
+          "file:///var/folders/ab/cdef/T/agy-temp",
+          "file:///private/var/folders/ab/cdef/T/agy-temp",
+          "file:///tmp/scratch",
+          "file:///private/tmp/scratch",
+          `file://${customTmp}/run-1`,
+          osTmpUri,
+          "file://remote-host/share/repo",
+          "https://example.com/repo",
+          "relative/path",
+          "file:///bad%00path",
+          "file:///Users/alice/Code/primary-repo",
+          "file:///Users/alice/Code/secondary-repo",
+        ]),
+      },
+      {
+        conversationId: "conv-multi-win",
+        workspaceUris: JSON.stringify([
+          "file:///C:/Users/alice/.codexhost/antigravity-history/hooks/thread-9",
+          "file:///C:/Users/alice/AppData/Local/Temp/agy-run",
+          "file:///C:/Windows/Temp/agy-run",
+          "file:///D:/Repos/codex-host",
+        ]),
+      },
+      {
+        conversationId: "conv-root-real",
+        workspaceUris: JSON.stringify(["file:///", "file:///Users/alice/Code/real-project"]),
+      },
+      {
+        conversationId: "conv-only-ignored",
+        workspaceUris: JSON.stringify([
+          "file:///Users/alice/.codexhost/antigravity-history/hooks/thread-only",
+          "file:///tmp/only-temp",
+          "file:///var/folders/xx/yy/T/only-temp",
+        ]),
+      },
+      {
+        conversationId: "conv-tmp-like",
+        workspaceUris: JSON.stringify([`file://${customTmp}-project`, "file:///tmp-project"]),
+      },
+    ]);
+
+    const statistics = createAntigravityUsageStatistics({ ...environment(), TMPDIR: customTmp });
+    await statistics.listSources(signal);
+    expect(await statistics.readSource(multiPosix, signal)).toMatchObject([
+      { sessionId: "conv-multi-posix", cwd: "/Users/alice/Code/primary-repo" },
+    ]);
+    expect(await statistics.readSource(multiWin, signal)).toMatchObject([
+      { sessionId: "conv-multi-win", cwd: "D:\\Repos\\codex-host" },
+    ]);
+    expect(await statistics.readSource(rootAndReal, signal)).toMatchObject([
+      { sessionId: "conv-root-real", cwd: "/Users/alice/Code/real-project" },
+    ]);
+    expect((await statistics.readSource(onlyIgnored, signal))[0]?.cwd).toBeUndefined();
+    expect(await statistics.readSource(tmpLikeReal, signal)).toMatchObject([
+      { sessionId: "conv-tmp-like", cwd: `${customTmp}-project` },
+    ]);
+  });
+
+  it("degrades gracefully when conversation_summaries.db is corrupt, schema-mismatched, or locked", async () => {
+    const file = await transcript("conv-degrade", [
+      request(1, "2026-09-01T08:00:01Z", { input_tokens: 100, output_tokens: 20 }),
+    ]);
+    const dbPath = summariesDbPath();
+    await mkdir(path.dirname(dbPath), { recursive: true });
+
+    // Corrupt database bytes
+    await writeFile(dbPath, "not a sqlite database");
+    const corruptStats = createAntigravityUsageStatistics(environment());
+    expect((await corruptStats.listSources(signal)).map(({ id }) => id)).toEqual([file]);
+    expect((await corruptStats.readSource(file, signal))[0]).toMatchObject({
+      sessionId: "conv-degrade",
+      inputTokens: 100,
+    });
+    expect((await corruptStats.readSource(file, signal))[0]?.cwd).toBeUndefined();
+
+    // Schema mismatch (missing workspace_uris column)
+    await rm(dbPath, { force: true });
+    const mismatched = new DatabaseSync(dbPath);
+    try {
+      mismatched.exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY)");
+    } finally {
+      mismatched.close();
+    }
+    const mismatchStats = createAntigravityUsageStatistics(environment());
+    expect((await mismatchStats.listSources(signal)).map(({ id }) => id)).toEqual([file]);
+    expect((await mismatchStats.readSource(file, signal))[0]?.cwd).toBeUndefined();
+
+    // Locked database degrades without failing, then recovers once unlocked
+    await rm(dbPath, { force: true });
+    await writeSummaryWorkspaces([
+      {
+        conversationId: "conv-degrade",
+        workspaceUris: JSON.stringify(["file:///Users/alice/Code/recovered"]),
+      },
+    ]);
+    const lockStats = createAntigravityUsageStatistics(environment());
+    const locker = new DatabaseSync(dbPath);
+    let lockedFingerprint: string | undefined;
+    try {
+      locker.exec("BEGIN EXCLUSIVE");
+      const [lockedSource] = await lockStats.listSources(signal);
+      lockedFingerprint = lockedSource?.fingerprint;
+      expect((await lockStats.readSource(file, signal))[0]?.cwd).toBeUndefined();
+    } finally {
+      locker.exec("ROLLBACK");
+      locker.close();
+    }
+    const [unlockedSource] = await lockStats.listSources(signal);
+    expect(unlockedSource?.fingerprint).not.toBe(lockedFingerprint);
+    expect(await lockStats.readSource(file, signal)).toMatchObject([
+      { sessionId: "conv-degrade", cwd: "/Users/alice/Code/recovered" },
+    ]);
+  });
+
+  it("updates source fingerprint on cwd changes and enforces readSource consistency", async () => {
+    const file = await transcript("conv-cwd-sync", [
+      request(1, "2026-09-01T08:00:01Z", { input_tokens: 50, output_tokens: 5 }),
+    ]);
+    const otherFile = await transcript("conv-other", [
+      request(1, "2026-09-01T08:00:02Z", { input_tokens: 60, output_tokens: 6 }),
+    ]);
+    const statistics = createAntigravityUsageStatistics(environment());
+
+    // Initially no conversation_summaries.db -> no cwd
+    const initialSources = await statistics.listSources(signal);
+    const initialFp = initialSources.find(({ id }) => id === file)?.fingerprint;
+    expect(initialFp).toBeDefined();
+    expect((await statistics.readSource(file, signal))[0]?.cwd).toBeUndefined();
+
+    // Populating cwd changes fingerprint and updates readSource output
+    await writeSummaryWorkspaces([
+      {
+        conversationId: "conv-cwd-sync",
+        workspaceUris: JSON.stringify(["file:///Users/alice/Code/project-a"]),
+      },
+      {
+        conversationId: "conv-other",
+        workspaceUris: JSON.stringify(["file:///Users/alice/Code/other-repo"]),
+      },
+    ]);
+    const populatedSources = await statistics.listSources(signal);
+    const populatedFp = populatedSources.find(({ id }) => id === file)?.fingerprint;
+    expect(populatedFp).not.toBe(initialFp);
+    expect(await statistics.readSource(file, signal)).toMatchObject([
+      { sessionId: "conv-cwd-sync", cwd: "/Users/alice/Code/project-a" },
+    ]);
+
+    // Changing another conversation's cwd does not invalidate an unchanged source
+    await writeSummaryWorkspaces([
+      {
+        conversationId: "conv-other",
+        workspaceUris: JSON.stringify(["file:///Users/alice/Code/other-repo-2"]),
+      },
+    ]);
+    expect(await statistics.readSource(file, signal)).toMatchObject([
+      { sessionId: "conv-cwd-sync", cwd: "/Users/alice/Code/project-a" },
+    ]);
+
+    // Changing this conversation's cwd after listing fails readSource with ChangedError until relisted
+    await writeSummaryWorkspaces([
+      {
+        conversationId: "conv-cwd-sync",
+        workspaceUris: JSON.stringify(["file:///Users/alice/Code/project-b"]),
+      },
+    ]);
+    await expect(statistics.readSource(file, signal)).rejects.toSatisfy(
+      HarnessUsageSourceChangedError.is,
+    );
+    const updatedSources = await statistics.listSources(signal);
+    const updatedFp = updatedSources.find(({ id }) => id === file)?.fingerprint;
+    expect(updatedFp).not.toBe(populatedFp);
+    expect(await statistics.readSource(file, signal)).toMatchObject([
+      { sessionId: "conv-cwd-sync", cwd: "/Users/alice/Code/project-b" },
+    ]);
+    expect(await statistics.readSource(otherFile, signal)).toMatchObject([
+      { sessionId: "conv-other", cwd: "/Users/alice/Code/other-repo-2" },
+    ]);
   });
 });

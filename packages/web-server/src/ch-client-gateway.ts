@@ -8,6 +8,7 @@ import {
   THREAD_SECTION_CAPABILITY,
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
+  PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
 } from "@codexhost/shared-contracts";
@@ -137,6 +138,15 @@ export async function serveChClientGateway(
           error: {
             code: -32601,
             message: "Peer delegation must use /api/peer/v1/delegation",
+          },
+        });
+        return;
+      }
+      if (input.method === PEER_WATCH_NUDGE_METHOD) {
+        await reply(403, {
+          error: {
+            code: -32601,
+            message: "Peer watch nudge is internal to the Web server",
           },
         });
         return;

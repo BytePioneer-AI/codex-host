@@ -180,6 +180,8 @@ export interface StreamSink {
   readonly id: string;
   /** Set by the accepted physical connection, never by a logical open payload. */
   readonly relay?: boolean;
+  /** True only when the accepted physical connection authenticated as a local session. */
+  readonly local?: boolean;
   readonly closed: boolean;
   /** Physical mux input; absent on output-only in-process test/application sinks. */
   readonly input?: DshStreamInput;
@@ -225,7 +227,7 @@ export class StreamRegistry {
   }
 
   /** Attach the mux protocol to one WebSocket. */
-  attach(socket: WebSocket, relay = false): void {
+  attach(socket: WebSocket, relay = false, local = false): void {
     const inputBytes = 256 * 1024;
     const streams = new Map<
       string,
@@ -281,6 +283,7 @@ export class StreamRegistry {
         const sink: StreamSink = {
           id: streamId,
           relay,
+          local,
           input: {
             items: inbox,
             window: {
@@ -391,6 +394,13 @@ export class EventHub {
 
   emit(event: string, ...args: unknown[]): void {
     for (const sink of this.sinks.values()) sink.push({ type: "emit", event, args });
+  }
+
+  /** Deliver an event strictly to local authenticated sessions (`sink.local === true`). */
+  emitLocal(event: string, ...args: unknown[]): void {
+    for (const sink of this.sinks.values()) {
+      if (sink.local === true) sink.push({ type: "emit", event, args });
+    }
   }
 
   private frameOf(waterfall: PendingWaterfall): unknown {

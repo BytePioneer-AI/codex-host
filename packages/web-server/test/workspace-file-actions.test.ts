@@ -46,10 +46,10 @@ test("downloads original binary, HTML and empty files with attachment headers; r
     const address = server.address();
     assert.ok(address && typeof address !== "string");
     const base = `http://127.0.0.1:${address.port}`;
-    for (const [name, bytes] of [
-      ["文档.docx", Buffer.from([0, 255, 1, 128])],
-      ["index.html", Buffer.from("<script>alert(1)</script>")],
-      ["empty.txt", Buffer.alloc(0)],
+    for (const [name, bytes, expectedFallback] of [
+      ["文档.docx", Buffer.from([0, 255, 1, 128]), "download.docx"],
+      ["index.html", Buffer.from("<script>alert(1)</script>"), "index.html"],
+      ["empty.txt", Buffer.alloc(0), "empty.txt"],
     ] as const) {
       await writeFile(join(root, name), bytes);
       const query = new URLSearchParams({ sessionId: "known", path: name });
@@ -57,8 +57,10 @@ test("downloads original binary, HTML and empty files with attachment headers; r
       assert.equal(response.status, 200);
       assert.equal(response.headers.get("content-type"), "application/octet-stream");
       const disposition = response.headers.get("content-disposition") ?? "";
-      assert.match(disposition, /^attachment;/u);
-      assert.ok(disposition.includes(encodeURIComponent(name)));
+      assert.equal(
+        disposition,
+        `attachment; filename="${expectedFallback}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+      );
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
       const head = await fetch(`${base}/?${query}`, { method: "HEAD" });
       assert.equal(head.headers.get("content-length"), String(bytes.length));

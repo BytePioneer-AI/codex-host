@@ -565,8 +565,10 @@ fn failed_supervisor_preserves_the_live_web_ready_record() {
     let original = fs::read(&record).unwrap();
     fs::write(fixture.root.join("fail"), "fail").unwrap();
     let failed_ready = fixture.root.join("failed.ready");
-    let output = fixture
-        .command("web-service", "serve")
+    let mut supervisor = fixture.command("web-service", "serve");
+    #[cfg(target_os = "linux")]
+    codexhost_platform::configure_detached_service_command(&mut supervisor).unwrap();
+    let output = supervisor
         .arg("--ready-file")
         .arg(&failed_ready)
         .output()
@@ -576,7 +578,11 @@ fn failed_supervisor_preserves_the_live_web_ready_record() {
         // Keep the original supervisor reachable for fixture teardown on regression.
         fs::write(&record, &original).unwrap();
     }
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(
         fs::read_to_string(failed_ready)
             .unwrap()

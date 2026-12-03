@@ -149,3 +149,40 @@ it("fetches, validates, caches, and serves curated catalog avatars with mirror f
   assert.equal((await fetch(`${base}/role-avatars/catalog/bad.png`)).status, 404);
   assert.equal((await fetch(`${base}/role-avatars/catalog/..%2Fsecret.png`)).status, 404);
 });
+
+it("races catalog avatar mirrors in parallel and aborts stalled sources", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "role-catalog-avatars-race-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  let stalledAborted = false;
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.startsWith("https://stalled.example/")) {
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          stalledAborted = true;
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    }
+    if (url === "https://fast.example/curated-otter.png") {
+      return new Response(PNG, { status: 200 });
+    }
+    return new Response("missing", { status: 404 });
+  };
+  const http = createServer((request, response) => {
+    const pathname = (request.url ?? "/").split("?")[0] ?? "/";
+    const filename = decodeURIComponent(pathname.slice("/role-avatars/catalog/".length));
+    void serveCatalogRoleAvatar(request, response, home, filename, {
+      baseUrls: ["https://stalled.example", "https://fast.example"],
+      fetchImpl,
+    });
+  });
+  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  t.after(() => http.close());
+  const base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+
+  const res = await fetch(`${base}/role-avatars/catalog/curated-otter.png`);
+  assert.equal(res.status, 200);
+  assert.deepEqual(Buffer.from(await res.arrayBuffer()), PNG);
+  assert.equal(stalledAborted, true);
+});

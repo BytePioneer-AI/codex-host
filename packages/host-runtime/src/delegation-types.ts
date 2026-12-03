@@ -219,7 +219,11 @@ export interface DelegationStartResult {
   next: { read: string; wait: string };
 }
 
+/** In-process marker for queued watch/mailbox delivery; never accepted from JSON requests. */
+export const AUTOMATIC_THREAD_DELIVERY = Symbol("automaticThreadDelivery");
+
 export interface ThreadSendInput {
+  [AUTOMATIC_THREAD_DELIVERY]?: true;
   callerThreadId?: string;
   hostId?: string;
   /** SSH execution Host assigned by the Registry for an authorized same-Host send. */
@@ -380,6 +384,8 @@ export interface DelegationThreadListResult {
 }
 
 export interface ThreadWatchInput {
+  /** Internal caller context for 1-hop verification on remote Peer watches. */
+  callerThreadId?: string;
   hostId?: string;
   /** Thread observed until it stops. */
   threadId: string;
@@ -401,6 +407,7 @@ export type ThreadWatchOutcome =
   | "notFound";
 
 export interface ThreadWatchResult {
+  hostId?: string;
   threadId: string;
   notifyThreadId: string;
   /**
@@ -415,6 +422,7 @@ export interface ThreadWatchResult {
 }
 
 export interface ThreadWatchEntry {
+  hostId?: string;
   threadId: string;
   notifyThreadId: string;
   state: "watching" | "pendingDelivery" | "undeliverable";

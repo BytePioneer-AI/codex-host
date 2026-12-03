@@ -1,6 +1,8 @@
 import { build } from "esbuild";
+import { appendFile } from "node:fs/promises";
 import path from "node:path";
 
+import { buildDesktopSurfaces } from "./build-desktop-surfaces.mjs";
 import { tailwindEsbuildPlugin } from "./tailwind-esbuild-plugin.mjs";
 
 const packageRoot = path.resolve(import.meta.dirname, "..");
@@ -32,3 +34,10 @@ for (const { entry, format, outfile, minify } of entries) {
     outfile,
   });
 }
+
+const desktopSurfacesBundle = await buildDesktopSurfaces(packageRoot);
+await appendFile(
+  path.resolve(packageRoot, "dist/production.js"),
+  `\n;\n${desktopSurfacesBundle}\n`,
+  "utf8",
+);

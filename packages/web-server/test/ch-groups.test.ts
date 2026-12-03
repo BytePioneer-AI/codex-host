@@ -7,6 +7,7 @@ import {
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
@@ -83,6 +84,7 @@ const ALL_GROUP_METHODS = [
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
 ] as const;
 
 it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events on writes", async () => {
@@ -103,6 +105,7 @@ it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events o
       awakenedMemberIds: [MEMBER_ID],
     },
     [GROUPS_READ_MESSAGES_METHOD]: { roomId: ROOM_ID, messages: [MESSAGE], totalSeq: 1 },
+    [GROUPS_INSPECT_CWD_METHOD]: { isGitRepo: true },
   };
   const rpc = new RpcRegistry();
   const groups = new WebGroups(
@@ -163,6 +166,11 @@ it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events o
       args: { roomId: ROOM_ID, fromSeq: 1, limit: 50 },
       writes: false,
     },
+    {
+      method: GROUPS_INSPECT_CWD_METHOD,
+      args: { cwd: "/tmp/project" },
+      writes: false,
+    },
   ];
 
   let expectedEmits = 0;
@@ -184,7 +192,7 @@ it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events o
     forwarded.map(({ method }) => method),
     ALL_GROUP_METHODS,
   );
-  assert.equal(forwarded.length, 10);
+  assert.equal(forwarded.length, 11);
 });
 
 it("rejects invalid Group Chat RPC params with groups/invalid before calling Host", async () => {
@@ -221,6 +229,7 @@ it("rejects invalid Group Chat RPC params with groups/invalid before calling Hos
     { method: GROUPS_REMOVE_MEMBER_METHOD, args: { roomId: ROOM_ID, memberId: "bad-id" } },
     { method: GROUPS_POST_MESSAGE_METHOD, args: { roomId: ROOM_ID, content: "   " } },
     { method: GROUPS_READ_MESSAGES_METHOD, args: { roomId: ROOM_ID, limit: 0 } },
+    { method: GROUPS_INSPECT_CWD_METHOD, args: { cwd: "   " } },
   ];
 
   for (const entry of invalidCases) {

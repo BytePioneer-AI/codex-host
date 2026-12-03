@@ -127,6 +127,7 @@ export interface GroupStoreCallbacks {
   readonly openNativeThread: (threadId: string) => void;
   readonly isGroupPanelActive: () => boolean;
   readonly markMemberSessionsRead: (threadIds: readonly string[]) => void;
+  readonly onShowInSidebarChange?: (visible: boolean) => void;
 }
 
 export class GroupStore {
@@ -552,7 +553,10 @@ export class GroupStore {
     });
   }
 
-  setShowInSidebar(visible: boolean, options?: { readonly notify?: boolean }): void {
+  setShowInSidebar(
+    visible: boolean,
+    options?: { readonly notify?: boolean; readonly fromSync?: boolean },
+  ): void {
     const prev = this.store.getSnapshot().showInSidebar;
     writePersistedShowInSidebar(visible);
     if (prev !== visible || (!visible && options?.notify)) {
@@ -569,6 +573,9 @@ export class GroupStore {
     this.syncSidebarRooms(this.store.getSnapshot().rooms, visible);
     if (!visible && this.callbacks.isGroupPanelActive()) {
       this.callbacks.closeGroupPanelIfActive();
+    }
+    if (!options?.fromSync && prev !== visible) {
+      this.callbacks.onShowInSidebarChange?.(visible);
     }
   }
 

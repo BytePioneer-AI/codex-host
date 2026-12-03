@@ -13,6 +13,7 @@ import type {
   PropsLocale,
   PropsRenderSlots,
   PropsRuntime,
+  SlotBadge,
 } from "@deepseek-ai/dsh-client-ui-slots";
 // Type-only: pulls ui-sidebar's SlotMap merge (the 'sidebar.settings' entry)
 // into every program that sees this contract.
@@ -29,6 +30,9 @@ export interface SettingsSectionRow {
   id: string;
   order: number;
   label: string;
+  group?: string | undefined;
+  icon?: string | undefined;
+  badge?: SlotBadge | undefined;
 }
 
 /** One ordered onboarding step projected from a slot registration. */
@@ -75,6 +79,7 @@ export type SettingsRootComponentProps = PropsRuntime<"sidebar.settings"> &
     | "settings.action"
     | "settings.close"
     | "settings.section"
+    | "settings.general.item"
     | "settings.onboarding"
   > &
   InjectFace<SettingsRootInjected> &

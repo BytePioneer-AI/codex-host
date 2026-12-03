@@ -137,6 +137,7 @@ export async function readExternalWorkspaceSnapshot(
   placements: readonly StoredSectionPlacementV1[],
   nativeThreadIds: readonly string[] = [],
   nativeProjects?: ClientWorkspaceSnapshot["projects"],
+  extraProjectlessThreadIds: readonly string[] = [],
 ): Promise<ClientWorkspaceSnapshot> {
   const snapshot = await readNativeWorkspaceSnapshot(environment, nativeProjects);
   const owned = new Set([
@@ -156,6 +157,11 @@ export async function readExternalWorkspaceSnapshot(
       projectless.delete(thread.hostThreadId);
     } else if (thread.projectlessWorkspace && !assignments[thread.hostThreadId]) {
       projectless.add(thread.hostThreadId);
+    }
+  }
+  for (const threadId of extraProjectlessThreadIds) {
+    if (!assignments[threadId]) {
+      projectless.add(threadId);
     }
   }
   return {

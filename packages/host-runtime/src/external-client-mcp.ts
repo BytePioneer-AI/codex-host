@@ -118,7 +118,7 @@ const TOOLS: Tool[] = [
   {
     name: "delegate_start",
     description:
-      "Start a task in a new Thread and return at once. Pass hostId (remote-peer:<id>) to delegate on a paired remote Peer (requires explicit cwd; worktree/base execute on the remote Host; watch is unsupported across hosts). Without parentThread the work belongs to this client and cwd is required. worktree creates a new branch and isolated Git checkout on the execution Host from the required absolute cwd; base defaults to its HEAD. Returns worktree {path, branch, base}; failures after creation retain it in error details.worktree. watch=true watches the Thread after starting and returns watch (including notRegistered if registration fails); without parentThread, notifications go to this client's event log (events_poll or SSE).",
+      "Start a task in a new Thread and return at once. Pass hostId (remote-peer:<id>) to delegate on a paired remote Peer (requires explicit cwd; worktree/base execute on the remote Host; watch=true watches from this Host and notifies the local parentThread or this client's event log). Without parentThread the work belongs to this client and cwd is required. worktree creates a new branch and isolated Git checkout on the execution Host from the required absolute cwd; base defaults to its HEAD. Returns worktree {path, branch, base}; failures after creation retain it in error details.worktree. watch=true watches the Thread after starting and returns watch (including notRegistered if registration fails); without parentThread, notifications go to this client's event log (events_poll or SSE).",
     inputSchema: {
       type: "object",
       properties: {
@@ -383,7 +383,8 @@ const TOOLS: Tool[] = [
   },
   {
     name: "thread_watch",
-    description: "Record one event for this client when the Thread stops or the watch expires.",
+    description:
+      "Record one event for this client when the Thread (local or paired remote-peer:<id>) stops or the watch expires.",
     inputSchema: {
       type: "object",
       properties: { thread, hostId: hostIdProp, timeoutMs: integer("Default 29 minutes") },

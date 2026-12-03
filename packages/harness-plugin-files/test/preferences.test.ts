@@ -235,4 +235,43 @@ describe("shared Harness preferences", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it("persists groupChatsSidebar outside scopes.external so v0.33.0 strict readers stay compatible", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "harness-pref-group-sidebar-"));
+    const store = new HarnessPreferencesStore(directory);
+    const patch = (input: unknown) => store.patch(harnessPreferencePatchSchema.parse(input));
+    try {
+      const hidden = await patch({
+        operations: [{ kind: "groupChatsSidebar", visible: false }],
+      });
+      expect(hidden.revision).toBe(1);
+      expect(hidden.values.showGroupChatsInSidebar).toBe(false);
+
+      // Persisted `scopes.external` must only carry keys known to v0.33.0's strictObject schema.
+      const saved = JSON.parse(await readFile(store.file, "utf8")) as {
+        version: number;
+        revision: number;
+        scopes: Record<string, Record<string, unknown>>;
+      };
+      expect(saved.scopes.external).not.toHaveProperty("showGroupChatsInSidebar");
+      expect(Object.keys(saved.scopes.external ?? {}).sort()).toEqual(["favorites"]);
+      expect(saved.scopes["group-chats-sidebar-v1"]).toEqual({ visible: false });
+
+      // initializeOnly must not overwrite an existing value.
+      const kept = await patch({
+        initializeOnly: true,
+        operations: [{ kind: "groupChatsSidebar", visible: true }],
+      });
+      expect(kept.revision).toBe(1);
+      expect(kept.values.showGroupChatsInSidebar).toBe(false);
+
+      await store.close();
+      const reopened = new HarnessPreferencesStore(directory);
+      expect((await reopened.get()).values.showGroupChatsInSidebar).toBe(false);
+      await reopened.close();
+    } finally {
+      await store.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

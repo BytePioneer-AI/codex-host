@@ -523,7 +523,19 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
         && arguments
             .first()
             .is_some_and(|option| matches!(option.as_str(), "pair" | "--pair"));
-    let arguments = if pairing { &arguments[1..] } else { arguments };
+    let ssh_handshake_args = if action == "web" {
+        extract_web_ssh_handshake_args(arguments)
+    } else {
+        None
+    };
+    let ssh_handshake = ssh_handshake_args.is_some();
+    let arguments = if pairing {
+        &arguments[1..]
+    } else if let Some(ref stripped) = ssh_handshake_args {
+        stripped.as_slice()
+    } else {
+        arguments
+    };
     let mut node = None;
     let mut host = None;
     let mut web = None;
@@ -593,6 +605,26 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
                 _ => return Err(format!("Unknown web pair option: {option}").into()),
             }
         }
+        if ssh_handshake {
+            match option.as_str() {
+                "--json" => continue,
+                "--data" => {
+                    let value = arguments
+                        .next()
+                        .filter(|value| !value.is_empty())
+                        .ok_or("--data requires a directory path")?;
+                    let path = PathBuf::from(value);
+                    data = Some(if path.is_absolute() {
+                        path
+                    } else {
+                        env::current_dir()?.join(path)
+                    });
+                    continue;
+                }
+                "--node" | "--host-runtime" | "--web-runtime" => {}
+                _ => return Err(format!("Unknown web ssh-handshake option: {option}").into()),
+            }
+        }
         if option == "--background" && action == "web" {
             background = true;
             continue;
@@ -657,6 +689,9 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
         }
         return pair_web(&options, &pairing_options);
     }
+    if ssh_handshake {
+        return crate::ssh_handshake::run(&options);
+    }
     if action == "web" {
         crate::autostart::refresh();
         if background {
@@ -673,6 +708,25 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
     } else {
         stop_all(&options)
     }
+}
+
+fn extract_web_ssh_handshake_args(arguments: &[String]) -> Option<Vec<String>> {
+    let mut index = 0;
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "ssh-handshake" => {
+                let mut rest = Vec::with_capacity(arguments.len() - 1);
+                rest.extend_from_slice(&arguments[..index]);
+                rest.extend_from_slice(&arguments[index + 1..]);
+                return Some(rest);
+            }
+            "--node" | "--host-runtime" | "--web-runtime" => {
+                index += 2;
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 static LOGIN_URL_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1290,6 +1344,46 @@ mod tests {
 
         let mut out = Vec::new();
         assert!(!prompt_headless_pair_wizard(&mut io::Cursor::new(b""), &mut out, false).unwrap());
+    }
+
+    #[test]
+    fn extract_web_ssh_handshake_args_handles_direct_and_npm_injected_options() {
+        let direct = ["ssh-handshake", "--data", "/srv/data", "--json"].map(String::from);
+        assert_eq!(
+            extract_web_ssh_handshake_args(&direct),
+            Some(["--data", "/srv/data", "--json"].map(String::from).to_vec())
+        );
+
+        let wrapped = [
+            "--node",
+            "/usr/bin/node",
+            "--host-runtime",
+            "/opt/host.mjs",
+            "--web-runtime",
+            "/opt/web.mjs",
+            "ssh-handshake",
+            "--json",
+        ]
+        .map(String::from);
+        assert_eq!(
+            extract_web_ssh_handshake_args(&wrapped),
+            Some(
+                [
+                    "--node",
+                    "/usr/bin/node",
+                    "--host-runtime",
+                    "/opt/host.mjs",
+                    "--web-runtime",
+                    "/opt/web.mjs",
+                    "--json",
+                ]
+                .map(String::from)
+                .to_vec()
+            )
+        );
+
+        let value_collision = ["--node", "ssh-handshake"].map(String::from);
+        assert_eq!(extract_web_ssh_handshake_args(&value_collision), None);
     }
 
     #[test]

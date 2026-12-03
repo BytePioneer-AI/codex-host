@@ -4,9 +4,11 @@ import {
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -14,9 +16,11 @@ import {
   groupsCreateParamsSchema,
   groupsDeleteParamsSchema,
   groupsGetParamsSchema,
+  groupsInspectCwdParamsSchema,
   groupsListParamsSchema,
   groupsPostMessageParamsSchema,
   groupsReadMessagesParamsSchema,
+  groupsRebindMemberParamsSchema,
   groupsRemoveMemberParamsSchema,
   groupsUpdateMemberParamsSchema,
   groupsUpdateParamsSchema,
@@ -36,8 +40,10 @@ export type GroupRoomRpc = Pick<
   | "addMember"
   | "removeMember"
   | "updateMember"
+  | "rebindMember"
   | "post"
   | "read"
+  | "inspectCwd"
 >;
 
 function endpoint<T>(
@@ -73,11 +79,17 @@ const handlers = {
   [GROUPS_REMOVE_MEMBER_METHOD]: endpoint(groupsRemoveMemberParamsSchema, (groups, params) =>
     groups.removeMember(params),
   ),
+  [GROUPS_REBIND_MEMBER_METHOD]: endpoint(groupsRebindMemberParamsSchema, (groups, params) =>
+    groups.rebindMember(params),
+  ),
   [GROUPS_POST_MESSAGE_METHOD]: endpoint(groupsPostMessageParamsSchema, (groups, params) =>
     groups.post(params),
   ),
   [GROUPS_READ_MESSAGES_METHOD]: endpoint(groupsReadMessagesParamsSchema, (groups, params) =>
     groups.read(params),
+  ),
+  [GROUPS_INSPECT_CWD_METHOD]: endpoint(groupsInspectCwdParamsSchema, (groups, params) =>
+    groups.inspectCwd(params),
   ),
 };
 

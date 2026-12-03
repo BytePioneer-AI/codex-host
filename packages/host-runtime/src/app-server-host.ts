@@ -78,7 +78,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
-import { HARNESS_DISPLAY_CHANGED_METHOD } from "@codexhost/shared-contracts";
+import { GROUPS_CHANGED_EVENT, HARNESS_DISPLAY_CHANGED_METHOD } from "@codexhost/shared-contracts";
 import {
   attachDelegationSkillInput,
   extractThreadReferencesFromInput,
@@ -283,6 +283,7 @@ import {
   sameWorkspace,
 } from "./live-command-catalog-cache.js";
 import {
+  AUTOMATIC_THREAD_DELIVERY,
   DELEGATION_CLI_PATH_ENV,
   DELEGATION_RUNTIME_ENDPOINT_ENV,
   DELEGATION_RUNTIME_TOKEN_ENV,
@@ -806,6 +807,27 @@ function officialSendResult(threadId: string, turnId: string): ThreadSendResult 
   };
 }
 
+const OFFICIAL_RETRYABLE_QUOTA_ERROR_INFO = new Set([
+  "usageLimitExceeded",
+  "sessionBudgetExceeded",
+  "apiKeySpendLimitExceeded",
+  "projectSpendLimitExceeded",
+  "organizationSpendLimitExceeded",
+  "rateLimitExceeded",
+]);
+
+function officialThreadHasRetryableQuotaError(thread: Record<string, unknown> | null): boolean {
+  const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
+  const latestTurn = turns.at(-1);
+  if (!isRecord(latestTurn) || !isRecord(latestTurn.error)) {
+    return false;
+  }
+  const codexErrorInfo = latestTurn.error.codexErrorInfo;
+  return (
+    typeof codexErrorInfo === "string" && OFFICIAL_RETRYABLE_QUOTA_ERROR_INFO.has(codexErrorInfo)
+  );
+}
+
 function officialThreadBusy(thread: Record<string, unknown> | null): boolean {
   if (thread && isRecord(thread.status) && thread.status.type === "active") return true;
   const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
@@ -1053,6 +1075,16 @@ function isPassiveTelemetryOutput(output: HarnessOutput): boolean {
   }
 }
 
+/** Native thread/read may omit `archived` and signal archive state via the rollout path. */
+function isArchivedOfficialThread(thread: Record<string, unknown>): boolean {
+  if (thread.archived === true) return true;
+  if (thread.archived === false) return false;
+  return (
+    typeof thread.path === "string" &&
+    /(?:^|[\\/])archived_sessions[\\/][^\\/]+(?:[\\/][^\\/]+)*$/u.test(thread.path)
+  );
+}
+
 export class AppServerHost {
   #extensionActivity: ExtensionActivity | undefined;
   readonly #options: Required<
@@ -1266,6 +1298,16 @@ export class AppServerHost {
       listRecords: () => this.#repository.listSummaries(),
       listSectionPlacements: async () =>
         this.#sectionDefinitions.project(await this.#repository.listSectionPlacements()),
+      listProjectlessThreadIds: async () => {
+        const rooms = await this.#repository.listGroupRooms();
+        const ids: string[] = [];
+        for (const room of rooms) {
+          for (const member of room.members) {
+            if (member.projectless === true) ids.push(member.threadId);
+          }
+        }
+        return ids;
+      },
       locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
       loadedThread: (threadId) => this.#externalRuntime?.get(threadId),
       readColdExternalThread: (threadId) =>
@@ -1560,6 +1602,8 @@ export class AppServerHost {
       : undefined;
     this.#groups = new GroupRoomHost({
       store: this.#repository,
+      allocateDefaultCwd: (prompt) =>
+        allocateProjectlessWorkspace(this.#options.environment ?? process.env, prompt),
       getRole: (slug) => this.#roles.get(slug),
       getThread: (id) => this.#getGroupThread(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
@@ -1567,7 +1611,15 @@ export class AppServerHost {
         maintenanceOperation(() => this.#startGroupTurn(id, context, claimWake, imagePaths)),
       activeTurn: (id) =>
         this.#externalRuntime.get(id)?.activeTurnId ?? this.#liveActiveOfficialTurnId(id),
-      changed: (roomId) => this.clientEvents.groupsChanged(roomId),
+      changed: (roomId) => {
+        this.clientEvents.groupsChanged(roomId);
+        void this.#writer
+          .json({
+            method: GROUPS_CHANGED_EVENT,
+            params: roomId !== undefined ? { roomId } : {},
+          })
+          .catch((error) => this.#diagnose(error));
+      },
       diagnose: (error) => this.#diagnose(error),
     });
     this.#unsubscribeGroupTurns = groupProxy
@@ -1634,9 +1686,12 @@ export class AppServerHost {
         ...(!groupProxy
           ? {
               groups: {
+                listForThread: (threadId, callerThreadId) =>
+                  this.#groups.listForThread(threadId, callerThreadId),
                 read: (input) => this.#groups.read(input),
                 postFromCli: (input, handles, threadId) =>
                   this.#groups.postFromCli(input, handles, threadId),
+                rebindMemberFromCli: (input) => this.#groups.rebindMemberFromCli(input),
                 activeNativeThreadIds: () =>
                   [...this.#activeOfficialTurns.keys()].filter((id) =>
                     this.#hasLiveActiveOfficialTurn(id),
@@ -2081,6 +2136,18 @@ export class AppServerHost {
     this.#options.sharedThreads?.start((message) => {
       if (message.method === SHARED_SECTIONS_CHANGED_METHOD) {
         this.clientEvents.sectionsChanged();
+        return;
+      }
+      if (message.method === GROUPS_CHANGED_EVENT) {
+        const roomId =
+          message.params &&
+          typeof message.params === "object" &&
+          "roomId" in message.params &&
+          typeof (message.params as { roomId?: unknown }).roomId === "string"
+            ? (message.params as { roomId: string }).roomId
+            : undefined;
+        this.clientEvents.groupsChanged(roomId);
+        void this.#writer.json(message).catch((error: unknown) => this.#diagnose(error));
         return;
       }
       if (!this.#shouldForwardSharedOfficialAnnouncement(message)) return;
@@ -3658,14 +3725,18 @@ export class AppServerHost {
     return this.#hasLocalNativeThread(threadId);
   }
 
-  async #hasLocalNativeThread(threadId: string): Promise<boolean> {
+  async #readLocalNativeThread(threadId: string): Promise<Record<string, unknown> | null> {
     try {
       const reply = await this.#requestOfficial("thread/read", { threadId, includeTurns: false });
       const thread = isRecord(reply.result) ? reply.result.thread : undefined;
-      return !reply.error && isRecord(thread) && thread.id === threadId;
+      return !reply.error && isRecord(thread) && thread.id === threadId ? thread : null;
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  async #hasLocalNativeThread(threadId: string): Promise<boolean> {
+    return (await this.#readLocalNativeThread(threadId)) !== null;
   }
 
   async #ownsDelegationThread(threadId: string): Promise<boolean> {
@@ -3722,13 +3793,13 @@ export class AppServerHost {
         roleSnapshot: record.roleSnapshot,
       };
     }
-    return (await this.#hasLocalNativeThread(threadId))
-      ? {
-          threadId,
-          harnessId: harnessIdSchema.parse("codex"),
-          roleSnapshot: (await this.#repository.getOfficialRoleSnapshot(threadId)) ?? undefined,
-        }
-      : null;
+    const nativeThread = await this.#readLocalNativeThread(threadId);
+    if (!nativeThread || isArchivedOfficialThread(nativeThread)) return null;
+    return {
+      threadId,
+      harnessId: harnessIdSchema.parse("codex"),
+      roleSnapshot: (await this.#repository.getOfficialRoleSnapshot(threadId)) ?? undefined,
+    };
   }
 
   async #createGroupThread(input: NewGroupThread) {
@@ -3763,6 +3834,9 @@ export class AppServerHost {
         role,
         {
           title,
+          ...(input.projectlessWorkspace
+            ? { projectlessWorkspace: input.projectlessWorkspace }
+            : {}),
           reply: async (value) => {
             reply = value;
           },
@@ -4299,7 +4373,14 @@ export class AppServerHost {
     if (officialThreadBusy(resumedThread)) {
       throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
     }
-    if (!isRecord(resumedThread.status) || resumedThread.status.type !== "idle") {
+    // Automatic delivery must stay queued: turn/start can accept before quota fails again.
+    const retryableQuotaError =
+      !input[AUTOMATIC_THREAD_DELIVERY] &&
+      isRecord(currentThread?.status) &&
+      currentThread.status.type === "systemError" &&
+      officialThreadHasRetryableQuotaError(currentThread);
+    const resumedStatus = isRecord(resumedThread.status) ? resumedThread.status.type : undefined;
+    if (resumedStatus !== "idle" && !(resumedStatus === "systemError" && retryableQuotaError)) {
       throw new DelegationControlError(
         "DELEGATION_FAILED",
         "Official Thread is not idle after resume",
@@ -7244,7 +7325,11 @@ export class AppServerHost {
     request: JsonRpcRequest,
     harnessId: ExternalHarnessId,
     role?: AgentRole,
-    group?: { title: string; reply: (value: JsonObject) => Promise<void> },
+    group?: {
+      title: string;
+      projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
+      reply: (value: JsonObject) => Promise<void>;
+    },
   ): Promise<void> {
     const write = group?.reply ?? ((value) => this.#writer.json(value));
     await this.#waitForPlugins();
@@ -7280,7 +7365,8 @@ export class AppServerHost {
     }
     const projectId = project.data;
     let cwd = params.cwd;
-    let projectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"];
+    let projectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"] =
+      group?.projectlessWorkspace;
     if (params.projectlessWorkspace !== undefined) {
       const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
       if (!choice.success || cwd !== undefined || params.ephemeral === true) {

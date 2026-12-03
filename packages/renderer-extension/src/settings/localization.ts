@@ -80,6 +80,8 @@ export interface RendererSettingsMessages {
     >;
   };
   readonly idleReleaseSection: string;
+  readonly resourcesTitle: string;
+  readonly resourcesDescription: string;
   readonly idleReleaseTitle: string;
   readonly idleReleaseDescription: string;
   readonly idleReleaseHelpLabel: string;
@@ -93,6 +95,8 @@ export interface RendererSettingsMessages {
   readonly idleReleaseFailed: string;
   readonly reasoningSoftWrapTitle: string;
   readonly reasoningSoftWrapDescription: string;
+  readonly showGroupChatsInSidebarTitle: string;
+  readonly showGroupChatsInSidebarDescription: string;
   readonly pageUnavailable: string;
   readonly inDevelopment: string;
   readonly notAvailable: string;
@@ -130,6 +134,7 @@ export interface RendererSettingsMessages {
   readonly sessionImportRetryOpen: string;
   readonly sessionImportRetrying: string;
   readonly connectionsDescription: string;
+  readonly accountsDescription: string;
   readonly accountColumnAccount: string;
   readonly accountConnected: string;
   readonly accountDefaultBadge: string;
@@ -291,6 +296,9 @@ export interface RendererSettingsMessages {
   readonly updateConfirmCancel: string;
   readonly updateConfirmProceed: string;
   readonly updateChecking: string;
+  readonly updatesDescription: string;
+  readonly updateCheckAction: string;
+  readonly updateLatestBadge: string;
   readonly updateDownloading: string;
   readonly updatePreparing: string;
   readonly updateWaitingForExit: string;
@@ -333,11 +341,19 @@ export interface RendererSettingsMessages {
   readonly macosSigningSettingUp: string;
   readonly macosSigningRemoveButton: string;
   readonly macosSigningRemoving: string;
+  readonly aboutDescription: string;
   readonly aboutTagline: string;
   readonly aboutParagraphs: readonly string[];
   readonly aboutOpenSource: string;
   readonly aboutStarCallout: string;
+  readonly aboutLinksTitle: string;
   readonly aboutRepository: string;
+  readonly aboutRepositoryDescription: string;
+  readonly aboutReleases: string;
+  readonly aboutReleasesDescription: string;
+  readonly aboutIssues: string;
+  readonly aboutIssuesDescription: string;
+  readonly aboutConsoleTitle: string;
   readonly aboutConsole: string;
   readonly aboutConsoleOpen: string;
   readonly aboutConsoleOpening: string;
@@ -396,6 +412,9 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     },
   },
   idleReleaseSection: "Resource management",
+  resourcesTitle: "Resources",
+  resourcesDescription:
+    "Configure automatic release for idle background sessions and inspect currently loaded sessions.",
   idleReleaseTitle: "Release idle sessions",
   idleReleaseDescription:
     "Close background instances after the idle timeout; they resume on next use.",
@@ -413,6 +432,9 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseFailed: "Sync failed, try again",
   reasoningSoftWrapTitle: "Wrap thinking text",
   reasoningSoftWrapDescription: "Wrap long lines in thinking blocks. Shell output is unaffected.",
+  showGroupChatsInSidebarTitle: "Show Group Chats in sidebar",
+  showGroupChatsInSidebarDescription:
+    "Display the Group Chats section in the left sidebar (synced with Web).",
   pageUnavailable: "Page unavailable",
   inDevelopment: "In development",
   notAvailable: "Not available",
@@ -457,6 +479,8 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   sessionImportRetrying: "Opening...",
   connectionsDescription:
     "View runtime status by Host. Select an item to inspect details or complete its setup.",
+  accountsDescription:
+    "Inspect signed-in Agent accounts, real-time quotas, and imported credentials.",
   accountConnected: "Accounts",
   accountDefaultBadge: "Current",
   accountColumnAccount: "Account",
@@ -641,6 +665,9 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateConfirmCancel: "Cancel",
   updateConfirmProceed: "Restart and update",
   updateChecking: "Checking for updates...",
+  updatesDescription: "Check for new releases, review changelogs, and manage installation.",
+  updateCheckAction: "Check for updates",
+  updateLatestBadge: "Latest v{version}",
   updateDownloading: "Downloading update...",
   updatePreparing: "Preparing update...",
   updateWaitingForExit: "Waiting for the application to close...",
@@ -692,6 +719,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   macosSigningSettingUp: "Verifying...",
   macosSigningRemoveButton: "Turn off",
   macosSigningRemoving: "Turning off...",
+  aboutDescription: "Product overview, open-source links, and local support tools.",
   aboutTagline: "Run Pi and other Harnesses in Codex Desktop",
   aboutParagraphs: Object.freeze([
     "We believe Codex Desktop offers the best desktop development experience available today.",
@@ -700,14 +728,21 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   ]),
   aboutOpenSource: "codexhost is an open-source project. The source code is available at:",
   aboutStarCallout: "⭐ If this project helps you, please give us a Star! ⭐",
-  aboutRepository: "Open-source repository",
+  aboutLinksTitle: "Links & tools",
+  aboutRepository: "GitHub repository",
+  aboutRepositoryDescription: "Browse source code, documentation, and community discussions.",
+  aboutReleases: "Release notes",
+  aboutReleasesDescription: "Review version history and recent improvements.",
+  aboutIssues: "Report an issue",
+  aboutIssuesDescription: "Report bugs or suggest features on GitHub Issues.",
+  aboutConsoleTitle: "Local console",
   aboutConsole:
-    "The codexhost console runs outside Codex Desktop. It shows startup diagnostics and logs, and can update codexhost even when Codex cannot start.",
+    "Runs independently to show startup diagnostics and logs, and can update CodexHost even if the main app cannot start.",
   aboutConsoleOpen: "Open console",
   aboutConsoleOpening: "Opening…",
   aboutConsoleFailed: "The console could not be opened",
   pageLabels: Object.freeze({
-    connections: "Connections",
+    connections: "Agents",
     "mobile-web": "Phone & browser",
     "remote-connections": "Other computers (SSH)",
     appearance: "General",
@@ -772,6 +807,8 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
     },
   },
   idleReleaseSection: "资源管理",
+  resourcesTitle: "资源管理",
+  resourcesDescription: "控制空闲后台会话的自动释放策略，并实时查看当前已加载的后台会话。",
   idleReleaseTitle: "自动释放空闲会话",
   idleReleaseDescription: "空闲超时后关闭后台实例，再次使用时自动恢复。",
   idleReleaseHelpLabel: "自动释放空闲会话说明",
@@ -788,6 +825,8 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseFailed: "同步失败，请重试",
   reasoningSoftWrapTitle: "换行显示思考文本",
   reasoningSoftWrapDescription: "思考块中的长行自动换行，不影响 Shell 输出。",
+  showGroupChatsInSidebarTitle: "在侧边栏显示群聊",
+  showGroupChatsInSidebarDescription: "在左侧会话列表中显示「群聊」分组（与 Web 端同步）。",
   pageUnavailable: "页面不可用",
   inDevelopment: "开发中",
   notAvailable: "暂不可用",
@@ -828,6 +867,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   sessionImportRetryOpen: "重试打开",
   sessionImportRetrying: "正在打开……",
   connectionsDescription: "按 Host 查看运行时状态。选择一项，在右侧检查详情或完成配置。",
+  accountsDescription: "查看已登录的 Agent 账号、实时配额与凭据导入状态。",
   accountConnected: "账号",
   accountDefaultBadge: "当前",
   accountColumnAccount: "账号",
@@ -1001,6 +1041,9 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateConfirmCancel: "取消",
   updateConfirmProceed: "确认重启并更新",
   updateChecking: "正在检查更新...",
+  updatesDescription: "检查版本更新、查看更新日志并管理安装方式。",
+  updateCheckAction: "检查更新",
+  updateLatestBadge: "最新 v{version}",
   updateDownloading: "正在下载更新...",
   updatePreparing: "正在准备更新...",
   updateWaitingForExit: "正在等待应用退出...",
@@ -1045,6 +1088,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   macosSigningSettingUp: "验证中…",
   macosSigningRemoveButton: "关闭",
   macosSigningRemoving: "关闭中…",
+  aboutDescription: "了解 CodexHost 的产品定位、开源仓库与本机工具入口。",
   aboutTagline: "在 Codex Desktop 中运行 Pi 和其他 Harness",
   aboutParagraphs: Object.freeze([
     "我们认为 Codex Desktop 提供了目前最好的桌面开发交互体验。",
@@ -1053,19 +1097,25 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   ]),
   aboutOpenSource: "codexhost 是一个开源项目，开源地址：",
   aboutStarCallout: "⭐ 如果这个项目对你有帮助，请给我们一个 Star！⭐",
-  aboutRepository: "开源仓库",
-  aboutConsole:
-    "codexhost 控制台独立于 Codex Desktop 运行，可以查看启动诊断和日志；即使 Codex 无法启动，也能在控制台更新 codexhost。",
+  aboutLinksTitle: "开源与支持",
+  aboutRepository: "GitHub 开源仓库",
+  aboutRepositoryDescription: "查看源码、架构文档与开源社区动态。",
+  aboutReleases: "发行说明",
+  aboutReleasesDescription: "浏览历史版本变更与近期功能更新。",
+  aboutIssues: "反馈问题",
+  aboutIssuesDescription: "提交 Bug 反馈或功能建议。",
+  aboutConsoleTitle: "本地控制台",
+  aboutConsole: "独立运行的本机诊断与更新控制台，可查看启动日志并在主应用异常时完成更新。",
   aboutConsoleOpen: "打开控制台",
   aboutConsoleOpening: "正在打开…",
   aboutConsoleFailed: "控制台打开失败",
   pageLabels: Object.freeze({
-    connections: "连接",
+    connections: "Agent 与引擎",
     "mobile-web": "手机与浏览器",
     "remote-connections": "其他电脑（SSH）",
     appearance: "通用",
     "desktop-extensions": "插件",
-    accounts: "账号",
+    accounts: "账号与额度",
     delegation: "多 Agent 协作",
     "session-import": "会话导入",
     "usage-statistics": "用量统计",

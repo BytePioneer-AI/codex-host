@@ -15,6 +15,7 @@ export {
   publishRoleAvatars,
   roleAvatarUrl,
   roleAvatarsVersion,
+  setRoleAvatarUrlResolver,
   subscribeRoleAvatars,
 } from "./role-avatars.ts";
 export type { RoleAvatarIdentity } from "./role-avatars.ts";
@@ -177,14 +178,8 @@ export type {
 export { CodeBlock } from "./markdown/CodeBlock.tsx";
 export type { CodeBlockProps } from "./markdown/CodeBlock.tsx";
 export { JsonBlock } from "./markdown/JsonBlock.tsx";
-export {
-  CodeBlockFoldMemoryProvider,
-  MarkdownDelegateProvider,
-  useCodeBlockFoldMemory,
-  useMarkdownDelegate,
-} from "./markdown/MarkdownDelegate.tsx";
+export { MarkdownDelegateProvider, useMarkdownDelegate } from "./markdown/MarkdownDelegate.tsx";
 export type {
-  CodeBlockFoldMemory,
   MarkdownDelegate,
   MarkdownDelegateProviderProps,
   MarkdownExternalLinkHandler,
@@ -204,6 +199,18 @@ export { extractMarkdownPlainText } from "./markdown/plain-text.ts";
 export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown/plain-text.ts";
 export * from "./icons/index.tsx";
 export {
+  IconSettingsAboutOutline,
+  IconSettingsAccountsOutline,
+  IconSettingsAgentsOutline,
+  IconSettingsAppearanceOutline,
+  IconSettingsDelegationOutline,
+  IconSettingsExtensionsOutline,
+  IconSettingsRemoteOutline,
+  IconSettingsResourcesOutline,
+  IconSettingsUpdatesOutline,
+  IconSettingsUsageOutline,
+} from "./icons/settings-nav.tsx";
+export {
   PluginArtworkTerminal,
   PluginArtworkLoop,
   PluginArtworkSubagent,
@@ -213,3 +220,5 @@ export {
 export { GuideArtworkBrowser, GuideArtworkFiles } from "./guide-artwork.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
 export type { ImageLightboxLabels } from "./ImageLightbox.tsx";
+export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
+export { setHarnessIconSourceResolver } from "./harness-icon-sources.ts";

@@ -231,7 +231,7 @@ export class AccessAuth {
     this.trust.authenticated(request);
     return {
       credential,
-      local: isLocalConnection(request),
+      local: credential === LOCAL_CREDENTIAL && isLocalConnection(request),
       release: this.connections.track(credential, response),
       ...(source === "cookie" && credential !== LOCAL_CREDENTIAL
         ? {

@@ -33,13 +33,14 @@ it("packs only unread public messages from other Threads and includes rules and 
   const context = packGroupContext(room, self, messages);
   expect(context).toContain('room="Room &quot;&lt;&amp;&gt;"');
   expect(context).not.toContain("room_id=");
-  expect(context).toContain("Public group chat:");
-  expect(context).toContain('<roster version="1">');
-  expect(context).toContain('mention="[@pi](group-member://pi)"');
-  expect(context).toContain(`threadId="${self.threadId}" status="active" self="true"`);
+  expect(context).toContain("Public group chat: reply directly to the group.");
+  expect(context).toContain("Everyone you @mention in one message starts immediately in parallel.");
+  expect(context).toContain("<roster>\n");
+  expect(context).toContain('<member name="pi"/>');
   expect(context).toContain(
-    'displayName="&lt;Other &amp; &quot;Co&quot;&gt;" note="line&#10;&quot;quote&quot;"',
+    '<member name="&lt;Other &amp; &quot;Co&quot;&gt;" note="line&#10;&quot;quote&quot;" muted="true"/>',
   );
+  expect(context).not.toMatch(/version=|mention=|harnessId=|threadId=|status=|self=/u);
   expect(context).toContain(
     '<msg seq="4" from="@other" sender_type="agent">&lt;answer&gt; &amp; more</msg>',
   );

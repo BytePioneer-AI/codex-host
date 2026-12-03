@@ -218,7 +218,7 @@ export function compactDelegationOutput(
     case "thread watch": {
       const result = body as ThreadWatchResult;
       return {
-        thread: threadLink(result.threadId),
+        thread: threadLink(result.threadId, result.hostId),
         notify: targetLink(result.notifyThreadId),
         state: result.state,
         status: result.status,
@@ -231,6 +231,7 @@ export function compactDelegationOutput(
       return {
         watches: result.watches.map(
           ({
+            hostId,
             threadId,
             notifyThreadId,
             state,
@@ -244,7 +245,7 @@ export function compactDelegationOutput(
             message,
             from,
           }) => ({
-            thread: threadLink(threadId),
+            thread: threadLink(threadId, hostId),
             notify: targetLink(notifyThreadId),
             state,
             ...(outcome ? { outcome } : {}),

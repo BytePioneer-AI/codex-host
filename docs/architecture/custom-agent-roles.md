@@ -37,7 +37,7 @@
 
 ## 精选角色库（Curated Role Catalog）
 
-- **数据源与镜像**：复用 `BytePioneer-AI/codexhost-extensions-registry` 仓库中的 `roles-catalog.json`，Host 端 `RoleCatalogService`（`packages/host-runtime/src/role-catalog.ts`）优先拉取 GitHub Raw，失败时自动回退至 jsDelivr 镜像，并用 `roleCatalogDocumentSchema` 严格校验（每条角色的 `name` 与 `description` 须同时提供 `en` 与 `zh-CN`，`avatar` 仅允许内置水獭 ID，支持可选 `recommendedHarnessId`，`instructions` 正文不限语种）。
+- **数据源与镜像**：复用 `BytePioneer-AI/codexhost-extensions-registry` 仓库中的 `roles-catalog.json` 与 `roles/assets/`，Host 端 `RoleCatalogService`（`packages/host-runtime/src/role-catalog.ts`）与 Web 端 `serveCatalogRoleAvatar`（`packages/web-server/src/role-avatars-http.ts`）并行竞速拉取 GitHub Raw 与多个 jsDelivr 节点（`cdn`、`fastly`、`gcore`），首个通过校验的响应胜出后立即中止其余请求，并用 `roleCatalogDocumentSchema` / 图片魔数严格校验（每条角色的 `name` 与 `description` 须同时提供 `en` 与 `zh-CN`，支持可选 `recommendedHarnessId`，`instructions` 正文不限语种）。
 - **点赞计数与额度保护**：复用现有插件统计服务 `https://ext-stats.chost.dev`（`GET /roles/likes.json` 走 D1 + 5 分钟 Cloudflare Edge Cache，`POST /roles/like` 仅存匿名聚合计数、无设备 ID/IP）；Host 端以 `<codexhost-data-dir>/roles/.likes.json` 记录当前用户对每个角色的已点次数（上限 5 次），并在拉取角色库时非阻塞并发附带点赞数。
 - **缓存与降级**：内存与磁盘缓存（`<codexhost-data-dir>/roles/.catalog-cache.json`）5 分钟内直接命中；网络不可用时回退至 7 天内的磁盘缓存并标记 `stale: true`。
 - **不静默覆盖与更新对比**：本地默认三角色仍仅在首次初始化时播种一次；精选角色库中的官方或社区角色由用户按需预览并手动添加（若作者指定了 `recommendedHarnessId` 且本机已安装则自动预选，未安装时回退至本机默认 Harness）。遇到本地已有同 `slug` 角色且线上存在较新改动时，卡片显示「有更新」提示，预览弹窗默认展示基础信息与指令正文的行级 Diff，由用户明确选择「更新覆盖」（保留当前绑定的 Harness/Model/Thinking）或「另存为副本」。

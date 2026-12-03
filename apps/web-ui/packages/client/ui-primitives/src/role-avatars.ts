@@ -13,12 +13,26 @@ export const ROLE_ACCENT_SWATCHES: Readonly<Record<RoleAccentColor, string>> = {
 
 const BUILTIN_ROLE_AVATAR_REV = "2";
 
+let roleAvatarUrlResolver: ((avatar: RoleAvatar | string) => string | undefined) | undefined;
+
+/**
+ * Override Role avatar URL resolution (used by Codex Desktop Shadow DOM surfaces to serve
+ * inlined builtin portrait data URLs without a same-origin Web HTTP server).
+ */
+export function setRoleAvatarUrlResolver(
+  resolver?: (avatar: RoleAvatar | string) => string | undefined,
+): void {
+  roleAvatarUrlResolver = resolver;
+}
+
 /**
  * Resolve a Role avatar reference to the Web route that serves it.
  * @param avatar - `builtin:<id>`, `custom:<file>`, or `catalog:<file>` from the Role contract.
  * @returns a page-relative URL, matching the other same-origin Web routes.
  */
 export function roleAvatarUrl(avatar: RoleAvatar | string): string {
+  const custom = roleAvatarUrlResolver?.(avatar);
+  if (custom !== undefined) return custom;
   if (avatar.startsWith("builtin:"))
     return `role-avatars/builtin/${encodeURIComponent(avatar.slice("builtin:".length))}.webp?v=${BUILTIN_ROLE_AVATAR_REV}`;
   if (avatar.startsWith("custom:"))

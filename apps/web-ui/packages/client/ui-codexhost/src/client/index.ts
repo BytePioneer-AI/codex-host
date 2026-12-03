@@ -4,6 +4,7 @@
  * native session into a Web session; its history is replayed when the conversation opens.
  */
 import { createElement } from "react";
+import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
@@ -65,7 +66,14 @@ import {
 } from "./VoiceInput.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
-import { DocumentDownload, DocumentDownloadAction } from "./DocumentDownload.tsx";
+import {
+  DocumentDownload,
+  DocumentDownloadAction,
+  type DocumentDownloadActionFace,
+  type DocumentDownloadFace,
+} from "./DocumentDownload.tsx";
+import { DownloadTray, type DownloadTrayFace } from "./DownloadTray.tsx";
+import { WorkspaceDownloadManager } from "./workspace-downloads.ts";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
@@ -93,6 +101,15 @@ import {
   type RemoteWorkspaceDialogFace,
 } from "./RemoteWorkspaceDialog.tsx";
 import {
+  RemotePeerSshAuthController,
+  RemotePeerSshAuthModal,
+  type RemotePeerSshAuthModalFace,
+} from "./RemotePeerSshAuthModal.tsx";
+import {
+  parseSshAuthPromptEvent,
+  REMOTE_PEER_SSH_AUTH_PROMPT_EVENT,
+} from "./ssh-peer-contracts.ts";
+import {
   RemoteSessionBanner,
   RemoteSessionChip,
   type RemoteSessionBannerFace,
@@ -104,7 +121,7 @@ import {
 } from "./remote-peers-events.ts";
 import { PluginsSection, type PluginsSectionFace } from "./PluginsSection.tsx";
 import { PluginsAction, type PluginsActionFace } from "./PluginsIcon.tsx";
-import { PluginsSettingsEntry } from "./PluginsSettingsEntry.tsx";
+import { hostUpdateBadge } from "./update-badge-store.ts";
 import { createPluginsNavigation, PLUGINS_PANEL_ID } from "./plugins-navigation.ts";
 import { webExtensionAppearance } from "./native-extensions/surface.ts";
 import { watchAuthentication } from "./auth-watch.ts";
@@ -185,15 +202,58 @@ export const inject = [
   "connection",
 ];
 
-/** Console settings pages shown in Web settings, after General. */
+/** Console settings pages shown in Web settings, grouped and ordered with dedicated icons. */
 const HOST_SETTINGS_PAGES = [
-  ["accounts", "settings.accounts", 2],
-  ["connections", "settings.connections", 3],
-  ["delegation", "settings.delegation", 3.5],
-  ["usage-statistics", "settings.usage", 4],
-  ["resources", "settings.resources", 5],
-  ["updates", "settings.updates", 7],
-  ["about", "settings.about", 8],
+  {
+    pageId: "connections",
+    label: "settings.connections",
+    order: 10,
+    group: "agents",
+    icon: "agents",
+  },
+  {
+    pageId: "delegation",
+    label: "settings.delegation",
+    order: 11,
+    group: "agents",
+    icon: "delegation",
+  },
+  {
+    pageId: "accounts",
+    label: "settings.accounts",
+    order: 12,
+    group: "agents",
+    icon: "accounts",
+  },
+  {
+    pageId: "usage-statistics",
+    label: "settings.usage",
+    order: 13,
+    group: "agents",
+    icon: "usage",
+  },
+  {
+    pageId: "resources",
+    label: "settings.resources",
+    order: 14,
+    group: "agents",
+    icon: "resources",
+  },
+  {
+    pageId: "updates",
+    label: "settings.updates",
+    order: 30,
+    group: "system",
+    icon: "updates",
+    badge: hostUpdateBadge,
+  },
+  {
+    pageId: "about",
+    label: "settings.about",
+    order: 31,
+    group: "system",
+    icon: "about",
+  },
 ] as const;
 
 /**
@@ -212,27 +272,33 @@ export function apply(ctx: ClientContext): void {
   );
   const t = ctx.locale.bind(NS);
   registerMediaPreview(ctx);
+  const downloads = new WorkspaceDownloadManager();
+  ctx.effect(() => () => downloads.dispose(), "ui-codexhost: workspace downloads");
+  ctx.slots.inject("shell.overlay", () =>
+    ctx.slots.register(
+      {
+        name: "shell.overlay",
+        id: "codexhost.download-tray",
+        locale: NS,
+        inject: (): DownloadTrayFace => ({ downloads }),
+      },
+      DownloadTray,
+    ),
+  );
   ctx.slots.inject("sidebar.right.tab.document.actions", () =>
     ctx.slots.register(
       {
         name: "sidebar.right.tab.document.actions",
         id: "codexhost-download",
-        inject: (sessionId) => ({
-          sessionId,
-          label: t("file.download"),
-          downloadFailedLabel: t("file.download.failed"),
-          downloadReadyLabel: (name: string) => t("file.download.ready", { name }),
-          downloadSaveLabel: t("file.download.saveAction"),
-          downloadOpenLabel: t("file.download.openAction"),
-          downloadDismissLabel: t("file.download.dismiss"),
-          openFolderLabel: t("file.openFolder"),
-          openFolderFailedLabel: t("file.openFolder.failed"),
-          ...(sessionId.startsWith("web-remote:")
-            ? {}
-            : {
-                revealFolder: (path: string) =>
-                  ctx.remote.session.openWorkspacePath({ sessionId, path, action: "reveal" }),
-              }),
+        locale: NS,
+        inject: (): DocumentDownloadFace => ({
+          downloads,
+          revealFolder: (sessionId: string, path: string) =>
+            ctx.remote.session.openWorkspacePath({
+              sessionId: sessionId as SessionId,
+              path,
+              action: "reveal",
+            }),
         }),
       },
       DocumentDownload,
@@ -243,16 +309,8 @@ export function apply(ctx: ClientContext): void {
       {
         name: "sidebar.right.tab.document.unpreviewable",
         id: "codexhost-download-action",
-        inject: (sessionId) => ({
-          sessionId,
-          ctaLabel: t("file.download.cta"),
-          preparingLabel: t("file.download.preparing"),
-          downloadFailedLabel: t("file.download.failed"),
-          downloadReadyLabel: (name: string) => t("file.download.ready", { name }),
-          downloadSaveLabel: t("file.download.saveAction"),
-          downloadOpenLabel: t("file.download.openAction"),
-          downloadDismissLabel: t("file.download.dismiss"),
-        }),
+        locale: NS,
+        inject: (): DocumentDownloadActionFace => ({ downloads }),
       },
       DocumentDownloadAction,
     ),
@@ -361,9 +419,44 @@ export function apply(ctx: ClientContext): void {
         DesktopScreenshotPreview,
       ),
     );
-    const voice = new VoiceInput(voiceApi.transcribe);
+    const voice = new VoiceInput(voiceApi.transcribe, {
+      retainSession: (sessionId) => {
+        const id = sessionId as SessionId;
+        const target = scope.sessions.subagentAddress(id) ?? id;
+        return scope.sessions.retain(target, { source: "controllerOperation" });
+      },
+      isSessionPresent: (sessionId) => {
+        const id = sessionId as SessionId;
+        if (scope.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) return false;
+        const binding = scope.sessions.binding(id);
+        if (binding?.session.getSnapshot().removed) return false;
+        const list = scope.sessions.list.getSnapshot();
+        if (list.phase === "ready" && list.byId[id] === undefined && binding === undefined) {
+          return false;
+        }
+        return true;
+      },
+      isSessionLocked: (sessionId) => {
+        const id = sessionId as SessionId;
+        if (scope.conversation.blocks.storeFor(id).getSnapshot() !== undefined) return true;
+        const binding = scope.sessions.binding(id);
+        const snap = binding?.session.getSnapshot();
+        if (snap === undefined || snap.removed) return true;
+        return (
+          snap.subagent?.address.mode === "continuable" && snap.subagent.parentAvailable !== true
+        );
+      },
+      subscribeSessions: (listener) => {
+        const offSessions = scope.sessions.list.subscribe(listener);
+        const offWorkspaces = scope.workspaces.list.subscribe(listener);
+        return () => {
+          offSessions();
+          offWorkspaces();
+        };
+      },
+    });
     const tray = new VoiceTray();
-    scope.effect(() => () => voice.discard(), "ui-codexhost: release microphone");
+    scope.effect(() => () => voice.dispose(), "ui-codexhost: release microphone");
     scope.slots.inject("conversation.input.right", () =>
       scope.slots.register(
         {
@@ -396,13 +489,27 @@ export function apply(ctx: ClientContext): void {
         VoiceNotice,
       ),
     );
+    const activeVoiceSessionId = (): string | undefined => {
+      const focused =
+        document.activeElement instanceof Element
+          ? document.activeElement.closest<HTMLElement>("[data-conversation-session]")?.dataset
+              .conversationSession
+          : undefined;
+      if (focused) return voice.resolveActiveSessionId(focused);
+      const mainSessionId = Object.values(scope.sessions.list.getSnapshot().byId).find(
+        (item) => (item.retainedBy.mainView ?? 0) > 0,
+      )?.id;
+      return voice.resolveActiveSessionId(mainSessionId);
+    };
     // Mod+Shift+Space starts or finishes; Escape cancels while recording or transcribing.
     scope.effect(() => {
       const onKey = (event: KeyboardEvent) => {
-        const { phase } = voice.getSnapshot();
+        const sessionId = activeVoiceSessionId();
+        if (!sessionId) return;
+        const { phase } = voice.getSnapshot(sessionId);
         if (event.key === "Escape" && (phase === "recording" || phase === "transcribing")) {
           event.preventDefault();
-          voice.cancel();
+          voice.cancel(sessionId);
         } else if (
           event.code === "Space" &&
           event.shiftKey &&
@@ -410,7 +517,7 @@ export function apply(ctx: ClientContext): void {
           !event.altKey
         ) {
           event.preventDefault();
-          voice.toggle();
+          voice.toggle(sessionId);
         }
       };
       document.addEventListener("keydown", onKey);
@@ -511,7 +618,26 @@ export function apply(ctx: ClientContext): void {
       markMemberSessionsRead: (threadIds) => {
         scope.uiSession.markCompletionsRead(threadIds as readonly SessionId[]);
       },
+      onShowInSidebarChange: (visible) => {
+        void callCodexHostPreference("patch", {
+          operation: { kind: "groupChatsSidebar", visible },
+        }).catch(() => undefined);
+      },
     });
+    const syncShowGroupsFromHost = (): void => {
+      try {
+        void callCodexHostPreference<{ showGroupChatsInSidebar?: unknown }>("get", {})
+          .then((prefs) => {
+            if (typeof prefs?.showGroupChatsInSidebar === "boolean") {
+              groupStore.setShowInSidebar(prefs.showGroupChatsInSidebar, { fromSync: true });
+            }
+          })
+          .catch(() => undefined);
+      } catch {
+        // Never allow preference sync failures to block Group Chat slot registration.
+      }
+    };
+    syncShowGroupsFromHost();
     void groupStore.loadRooms().catch(() => {
       /* surfaced on the Group Chat page when opened */
     });
@@ -541,7 +667,15 @@ export function apply(ctx: ClientContext): void {
     );
     scope.effect(
       () =>
+        scope.remote.$on("codexhost/preferences-changed", () => {
+          syncShowGroupsFromHost();
+        }),
+      "ui-codexhost: sync group sidebar visibility preference",
+    );
+    scope.effect(
+      () =>
         scope.on("connection/reset", () => {
+          syncShowGroupsFromHost();
           void groupStore.refreshRooms().catch(() => undefined);
         }),
       "ui-codexhost: refresh groups on reconnect",
@@ -717,8 +851,8 @@ export function apply(ctx: ClientContext): void {
         }),
       };
     },
-    watchTarget: (sessionId, threadId) => {
-      const hostId = hostIdOfSession(sessionId);
+    watchTarget: (sessionId, threadId, explicitHostId) => {
+      const hostId = explicitHostId || hostIdOfSession(sessionId);
       const href = threadReferenceUri({ threadId, hostId, title: "" });
       const resolved = localThreadId(href);
       if (resolved === undefined) return;
@@ -838,6 +972,13 @@ export function apply(ctx: ClientContext): void {
         RemoteAccessAction,
       ),
     );
+    scope.effect(
+      () =>
+        scope.settingsNavigation.registerSectionRedirect?.("codexhost-ui-extensions", () => {
+          plugins.open();
+        }) ?? (() => {}),
+      "ui-codexhost: plugins section redirect",
+    );
     scope.effect(() => {
       const onOpenRemotePeersSettings = (): void => {
         setConnectDevicesTab("peers");
@@ -869,6 +1010,35 @@ export function apply(ctx: ClientContext): void {
         inject: (): RemoteWorkspaceDialogFace => ({ controller: remoteWorkspaceDialog }),
       },
       RemoteWorkspaceDialog,
+    ),
+  );
+  const sshAuthController = new RemotePeerSshAuthController();
+  ctx.effect(
+    () =>
+      ctx.remote.$on(REMOTE_PEER_SSH_AUTH_PROMPT_EVENT, (payload) => {
+        const parsed = parseSshAuthPromptEvent(payload);
+        if (parsed !== null) {
+          sshAuthController.enqueue(parsed);
+        }
+      }),
+    "ui-codexhost: remote peer ssh auth prompt",
+  );
+  ctx.effect(
+    () =>
+      ctx.on("connection/reset", () => {
+        sshAuthController.clear();
+      }),
+    "ui-codexhost: clear stale ssh auth prompts on reconnect",
+  );
+  ctx.slots.inject("shell.overlay", () =>
+    ctx.slots.register(
+      {
+        name: "shell.overlay",
+        id: "codexhost.remote-peer-ssh-auth",
+        locale: NS,
+        inject: (): RemotePeerSshAuthModalFace => ({ controller: sshAuthController }),
+      },
+      RemotePeerSshAuthModal,
     ),
   );
   ctx.slots.inject("conversation.input.left", () =>
@@ -961,37 +1131,33 @@ export function apply(ctx: ClientContext): void {
     ctx.slots.register(
       {
         name: "settings.section",
-        id: "codexhost-ui-extensions",
-        order: 6,
-        label: () => t("settings.extensions"),
-        locale: NS,
-        inject: () => ({ openWorkspace: () => plugins.open() }),
-      },
-      PluginsSettingsEntry,
-    ),
-  );
-  ctx.slots.inject("settings.section", () =>
-    ctx.slots.register(
-      {
-        name: "settings.section",
         id: "codexhost-connect-devices",
-        order: 1,
+        order: 20,
+        group: "connectivity",
+        icon: "remote",
         label: () => t("remoteAccess"),
         locale: NS,
       },
       ConnectDevicesSection,
     ),
   );
-  HOST_SETTINGS_PAGES.forEach(([pageId, label, order]) => {
+  HOST_SETTINGS_PAGES.forEach((entry) => {
     ctx.slots.inject("settings.section", () =>
       ctx.slots.register(
         {
           name: "settings.section",
-          id: `codexhost-${pageId}`,
-          order,
-          label: () => t(label),
+          id: `codexhost-${entry.pageId}`,
+          order: entry.order,
+          group: entry.group,
+          icon: entry.icon,
+          ...("badge" in entry ? { badge: entry.badge } : {}),
+          label: () => t(entry.label),
           locale: NS,
-          inject: (): HostSettingsSectionFace => ({ pageId, locale, colorScheme }),
+          inject: (): HostSettingsSectionFace => ({
+            pageId: entry.pageId,
+            locale,
+            colorScheme,
+          }),
         },
         HostSettingsSection,
       ),
@@ -1176,4 +1342,31 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: service worker messages",
     );
   }
+}
+
+async function callCodexHostPreference<T>(
+  method: "get" | "patch",
+  args: Record<string, unknown>,
+): Promise<T> {
+  const response = await fetch(`api/codexhost/preferences/${method}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      type: "client-request",
+      rpcId: randomUUID(),
+      method: `codexhost/preferences/${method}`,
+      payload: { args },
+    }),
+  });
+  if (!response.ok) throw new Error("Shared Harness preferences are unavailable.");
+  const envelope = (await response.json()) as {
+    result?: { ok?: boolean; value?: T; error?: { message?: string } };
+  };
+  if (!envelope.result?.ok) {
+    throw new Error(
+      envelope.result?.error?.message ?? "Shared Harness preferences could not be saved.",
+    );
+  }
+  return envelope.result.value as T;
 }

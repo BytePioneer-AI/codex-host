@@ -195,7 +195,11 @@ export class PeerThreadSource {
       if (event.type === "harness-inspection-changed" || event.type === "hello") {
         options.onCatalogInspectionChanged?.();
       }
-      if (event.type === "changed" && event.method === "codexhost/thread/configuration/updated") {
+      if (
+        event.type === "changed" &&
+        (event.method === "codexhost/thread/configuration/updated" ||
+          event.method === "thread/settings/updated")
+      ) {
         options.onThreadConfigurationChanged?.(event.threadId);
       }
       if (event.type === "hello") {

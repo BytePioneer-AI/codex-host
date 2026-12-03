@@ -32,6 +32,7 @@ import {
 import { SelectField } from "../SelectField.tsx";
 import { deriveMemberRuntimeStatus, visibleRoomMembers } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -69,6 +70,10 @@ export function GroupChatHeader({
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [jumpHint, setJumpHint] = useState<string | null>(null);
+  const settingsIme = useImeGuard(
+    `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
+  );
+  const editMemberIme = useImeGuard(editingMember?.memberId ?? null);
 
   useEffect(() => {
     setNameDraft(room.title);
@@ -277,8 +282,11 @@ export function GroupChatHeader({
                     className={css.settingsInput}
                     value={nameDraft}
                     onChange={(e) => setNameDraft(e.target.value)}
+                    onCompositionStart={settingsIme.onCompositionStart}
+                    onCompositionEnd={settingsIme.onCompositionEnd}
+                    onBlur={settingsIme.onBlur}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") {
+                      if (e.key === "Enter" && !settingsIme.isComposing(e)) {
                         e.preventDefault();
                         saveRoomName();
                       }
@@ -337,9 +345,14 @@ export function GroupChatHeader({
                   className={css.hopsInput}
                   value={hopsDraft}
                   onChange={(e) => setHopsDraft(e.target.value)}
-                  onBlur={commitHops}
+                  onCompositionStart={settingsIme.onCompositionStart}
+                  onCompositionEnd={settingsIme.onCompositionEnd}
+                  onBlur={() => {
+                    settingsIme.onBlur();
+                    commitHops();
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") {
+                    if (e.key === "Enter" && !settingsIme.isComposing(e)) {
                       e.preventDefault();
                       commitHops();
                     }
@@ -393,8 +406,11 @@ export function GroupChatHeader({
                                 }));
                                 setMemberNameError(null);
                               }}
+                              onCompositionStart={settingsIme.onCompositionStart}
+                              onCompositionEnd={settingsIme.onCompositionEnd}
+                              onBlur={settingsIme.onBlur}
                               onKeyDown={(e) => {
-                                if (e.key === "Enter" && !e.nativeEvent.isComposing && dirty) {
+                                if (e.key === "Enter" && !settingsIme.isComposing(e) && dirty) {
                                   e.preventDefault();
                                   void saveInlineMemberName(member);
                                 }
@@ -631,8 +647,11 @@ export function GroupChatHeader({
                 setEditDisplayName(e.target.value);
                 setEditError(null);
               }}
+              onCompositionStart={editMemberIme.onCompositionStart}
+              onCompositionEnd={editMemberIme.onCompositionEnd}
+              onBlur={editMemberIme.onBlur}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                if (e.key === "Enter" && !editMemberIme.isComposing(e)) {
                   e.preventDefault();
                   void saveMemberEdits();
                 }

@@ -191,11 +191,16 @@ export function TextPreview({
       {openError !== undefined && <span role="alert">{openError}</span>}
     </>
   );
-  // Workspace-scoped actions can act on `file.path` immediately; Host-native actions wait for `absolutePath`.
+  // Workspace-scoped actions can act on `file.path` and `file.sessionId` immediately; Host-native actions wait for `absolutePath`.
+  const sizeBytes = meta.value?.bytes;
   const fileOwner = useMemo(
-    () =>
-      absolutePath === undefined ? { filePath: file.path } : { filePath: file.path, absolutePath },
-    [file.path, absolutePath],
+    () => ({
+      filePath: file.path,
+      sessionId: file.sessionId,
+      ...(absolutePath !== undefined ? { absolutePath } : {}),
+      ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+    }),
+    [file.path, file.sessionId, absolutePath, sizeBytes],
   );
   // Every tab of this type is a `file` resource address, so its params are the
   // `file` type's; the union is narrowed on the one field read, not validated.

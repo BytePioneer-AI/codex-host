@@ -4,10 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
-import {
-  ROLE_CATALOG_ASSET_BASE_URL,
-  ROLE_CATALOG_ASSET_MIRROR_BASE_URL,
-} from "@codexhost/shared-contracts";
+import { ROLE_CATALOG_ASSET_BASE_URLS } from "@codexhost/shared-contracts";
 
 export const CUSTOM_ROLE_AVATAR_FILE = /^[a-zA-Z0-9_-]{1,64}\.(png|jpg|jpeg|webp)$/u;
 export const ROLE_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
@@ -130,39 +127,77 @@ export async function serveCatalogRoleAvatar(
 
   if (body === undefined) {
     const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
-    const baseUrls = options?.baseUrls ?? [
-      ROLE_CATALOG_ASSET_BASE_URL,
-      ROLE_CATALOG_ASSET_MIRROR_BASE_URL,
-    ];
-    for (const base of baseUrls) {
-      try {
-        const upstream = await fetchImpl(
-          `${base.replace(/\/+$/u, "")}/${encodeURIComponent(filename)}`,
-          {
-            method: "GET",
-            headers: { "user-agent": "codexhost-role-catalog" },
-            signal: AbortSignal.timeout(CATALOG_AVATAR_FETCH_TIMEOUT_MS),
-          },
+    const baseUrls = options?.baseUrls ?? ROLE_CATALOG_ASSET_BASE_URLS;
+    const controllers = baseUrls.map(() => new AbortController());
+    const abortOthers = (winnerIndex?: number) => {
+      for (let i = 0; i < controllers.length; i += 1) {
+        if (i !== winnerIndex) {
+          controllers[i]!.abort();
+        }
+      }
+    };
+    const attempts = baseUrls.map((base, index) => {
+      const controller = controllers[index]!;
+      const timer = setTimeout(() => {
+        controller.abort(
+          new DOMException(
+            `Timed out after ${String(CATALOG_AVATAR_FETCH_TIMEOUT_MS)}ms`,
+            "TimeoutError",
+          ),
         );
-        if (!upstream.ok) continue;
-        const contentLength = Number(upstream.headers.get("content-length"));
-        if (Number.isFinite(contentLength) && contentLength > ROLE_AVATAR_MAX_BYTES) continue;
-        const candidate = Buffer.from(await upstream.arrayBuffer());
-        if (candidate.length === 0 || candidate.length > ROLE_AVATAR_MAX_BYTES) continue;
-        const detected = imageExtension(candidate);
-        if (detected === undefined || !extensionMatchesDetected(filename, detected)) continue;
-        body = candidate;
+      }, CATALOG_AVATAR_FETCH_TIMEOUT_MS);
+      timer.unref?.();
+      const promise = (async () => {
+        try {
+          const upstream = await fetchImpl(
+            `${base.replace(/\/+$/u, "")}/${encodeURIComponent(filename)}`,
+            {
+              method: "GET",
+              headers: { "user-agent": "codexhost-role-catalog" },
+              signal: controller.signal,
+            },
+          );
+          if (!upstream.ok) {
+            void upstream.body?.cancel().catch(() => undefined);
+            throw new Error(`HTTP ${String(upstream.status)}`);
+          }
+          const contentLength = Number(upstream.headers.get("content-length"));
+          if (Number.isFinite(contentLength) && contentLength > ROLE_AVATAR_MAX_BYTES) {
+            void upstream.body?.cancel().catch(() => undefined);
+            throw new Error("Avatar exceeds max bytes");
+          }
+          const candidate = Buffer.from(await upstream.arrayBuffer());
+          if (candidate.length === 0 || candidate.length > ROLE_AVATAR_MAX_BYTES) {
+            throw new Error("Invalid avatar size");
+          }
+          const detected = imageExtension(candidate);
+          if (detected === undefined || !extensionMatchesDetected(filename, detected)) {
+            throw new Error("Invalid avatar image content");
+          }
+          return { index, candidate };
+        } finally {
+          clearTimeout(timer);
+        }
+      })();
+      promise.catch(() => undefined);
+      return promise;
+    });
+
+    if (attempts.length > 0) {
+      try {
+        const winner = await Promise.any(attempts);
+        abortOthers(winner.index);
+        body = winner.candidate;
         await mkdir(cacheDir, { recursive: true });
         const temp = join(cacheDir, `.${filename}.${randomUUID()}.tmp`);
         try {
-          await writeFile(temp, candidate, { flag: "wx" });
+          await writeFile(temp, winner.candidate, { flag: "wx" });
           await rename(temp, cachePath);
         } catch {
           await rm(temp, { force: true }).catch(() => undefined);
         }
-        break;
       } catch {
-        /* try mirror fallback */
+        abortOthers();
       }
     }
   }

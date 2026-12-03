@@ -1170,6 +1170,76 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await stopFixture(fixture);
   });
 
+  it.each([
+    "usageLimitExceeded",
+    "sessionBudgetExceeded",
+    "apiKeySpendLimitExceeded",
+    "projectSpendLimitExceeded",
+    "organizationSpendLimitExceeded",
+    "rateLimitExceeded",
+  ])("starts a new Turn for a failed Thread with %s", async (codexErrorInfo) => {
+    const { fixture, api } = await nativeSendFixture();
+    const send = api.send({ threadId: "native-thread", message: "continue" });
+    const read = await readJsonLine(fixture.official.stdin);
+    fixture.official.stdout.write(
+      officialLine(read.id, {
+        result: {
+          thread: {
+            id: "native-thread",
+            status: { type: "systemError" },
+            turns: [{ id: "failed-turn", status: "failed", error: { codexErrorInfo } }],
+          },
+        },
+      }),
+    );
+    const resume = await readJsonLine(fixture.official.stdin);
+    expect(resume).toMatchObject({ method: "thread/resume" });
+    fixture.official.stdout.write(
+      officialLine(resume.id, {
+        result: { thread: { id: "native-thread", status: { type: "systemError" }, turns: [] } },
+      }),
+    );
+    const turnStart = await readJsonLine(fixture.official.stdin);
+    expect(turnStart).toMatchObject({ method: "turn/start" });
+    fixture.official.stdout.write(
+      officialLine(turnStart.id, { result: { turn: { id: "retry-turn" } } }),
+    );
+    await expect(send).resolves.toMatchObject({ turnId: "retry-turn", status: "running" });
+    await stopFixture(fixture);
+  });
+
+  it.each([
+    { label: "a different error", error: { codexErrorInfo: "unauthorized" } },
+    { label: "an unclassified error", error: { message: "request failed" } },
+  ])("does not retry a SystemError with $label", async ({ error }) => {
+    const { fixture, api } = await nativeSendFixture();
+    const send = api.send({ threadId: "native-thread", message: "continue" });
+    const read = await readJsonLine(fixture.official.stdin);
+    fixture.official.stdout.write(
+      officialLine(read.id, {
+        result: {
+          thread: {
+            id: "native-thread",
+            status: { type: "systemError" },
+            turns: [{ id: "failed-turn", status: "failed", error }],
+          },
+        },
+      }),
+    );
+    const resume = await readJsonLine(fixture.official.stdin);
+    fixture.official.stdout.write(
+      officialLine(resume.id, {
+        result: { thread: { id: "native-thread", status: { type: "systemError" }, turns: [] } },
+      }),
+    );
+    await expect(send).rejects.toMatchObject({
+      code: "DELEGATION_FAILED",
+      details: { notStarted: true },
+    });
+    await expectNoFurtherOfficialRequest(fixture.official.stdin);
+    await stopFixture(fixture);
+  });
+
   it("does not start a Turn when resume returns an active Thread", async () => {
     const { fixture, api } = await nativeSendFixture();
     const send = api.send({ threadId: "native-thread", message: "continue" });

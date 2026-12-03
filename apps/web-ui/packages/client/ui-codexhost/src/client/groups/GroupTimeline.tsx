@@ -28,10 +28,15 @@ import {
   MarkdownText,
   StateDot,
   Tooltip,
+  usePortalContainer,
   type MarkdownPathImages,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
-import { formatAttachmentBytes, groupAttachmentImageUrl } from "./api.ts";
+import {
+  formatAttachmentBytes,
+  groupAttachmentImageUrl,
+  isGroupAttachmentsEnabled,
+} from "./api.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { formatMessageClock } from "./derive.ts";
 import { groupMarkdownLabels } from "./locales.ts";
@@ -124,6 +129,7 @@ export function GroupTimeline({
   t,
 }: GroupTimelineProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const portalContainer = usePortalContainer();
   const [previewImage, setPreviewImage] = useState<{
     readonly url: string;
     readonly name: string;
@@ -141,7 +147,24 @@ export function GroupTimeline({
   const hydratedRoomRef = useRef<string | null>(null);
   const lastFirstSeqRef = useRef<number>(messages[0]?.seq ?? 0);
   const lastSeqRef = useRef<number>(messages[messages.length - 1]?.seq ?? 0);
-  const lastScrollHeightRef = useRef<number>(0);
+  const headAnchorRef = useRef<{ readonly seq: number; readonly top: number } | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+
+  const captureHeadAnchor = (el: HTMLDivElement, seq: number): void => {
+    if (seq <= 0) {
+      headAnchorRef.current = null;
+      return;
+    }
+    const row = el.querySelector<HTMLElement>(`[data-group-msg-seq="${String(seq)}"]`);
+    if (row === null) {
+      headAnchorRef.current = null;
+      return;
+    }
+    headAnchorRef.current = {
+      seq,
+      top: row.getBoundingClientRect().top - el.getBoundingClientRect().top,
+    };
+  };
 
   const mdLabels = useMemo(() => groupMarkdownLabels(t), [t]);
   const remoteProxySessionId =
@@ -149,7 +172,7 @@ export function GroupTimeline({
   const fileImages = useMemo(
     () => ({
       resolve: (path: string) => {
-        if (typeof document === "undefined") return undefined;
+        if (typeof document === "undefined" || !isGroupAttachmentsEnabled()) return undefined;
         if (room.remote !== undefined) {
           if (room.remote.filePreview !== true || remoteProxySessionId === undefined) {
             return undefined;
@@ -192,6 +215,10 @@ export function GroupTimeline({
   useLayoutEffect(() => {
     const roomId = room.roomId;
     return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
       const el = scrollRef.current;
       if (!el || hydratedRoomRef.current !== roomId) return;
       groupStore.saveScrollState(roomId, {
@@ -212,7 +239,7 @@ export function GroupTimeline({
       if (messages.length === 0) {
         lastFirstSeqRef.current = 0;
         lastSeqRef.current = 0;
-        lastScrollHeightRef.current = el.scrollHeight;
+        headAnchorRef.current = null;
         return;
       }
       hydratedRoomRef.current = room.roomId;
@@ -227,7 +254,7 @@ export function GroupTimeline({
       }
       lastFirstSeqRef.current = firstSeq;
       lastSeqRef.current = latestSeq;
-      lastScrollHeightRef.current = el.scrollHeight;
+      captureHeadAnchor(el, firstSeq);
       return;
     }
 
@@ -236,8 +263,18 @@ export function GroupTimeline({
     const appendedNew = latestSeq > lastSeqRef.current;
 
     if (prependedOlder) {
-      const delta = el.scrollHeight - lastScrollHeightRef.current;
-      if (delta > 0) el.scrollTop += delta;
+      const prevAnchor = headAnchorRef.current;
+      if (prevAnchor !== null && prevAnchor.seq === lastFirstSeqRef.current) {
+        const anchorRow = el.querySelector<HTMLElement>(
+          `[data-group-msg-seq="${String(prevAnchor.seq)}"]`,
+        );
+        if (anchorRow !== null) {
+          const currentTop = anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top;
+          const delta = currentTop - prevAnchor.top;
+          // Viewport-relative top compensation is idempotent with native overflow-anchor.
+          if (Math.abs(delta) > 0.5) el.scrollTop += delta;
+        }
+      }
     } else if (appendedNew && (stickToBottomRef.current || latestMessage?.senderType === "user")) {
       el.scrollTop = el.scrollHeight;
       stickToBottomRef.current = true;
@@ -245,7 +282,7 @@ export function GroupTimeline({
 
     lastFirstSeqRef.current = firstSeq;
     lastSeqRef.current = latestSeq;
-    lastScrollHeightRef.current = el.scrollHeight;
+    captureHeadAnchor(el, firstSeq);
   }, [room.roomId, messages, groupStore]);
 
   // Keep the bottom "working…" status strip in view when the reader is already following the tail.
@@ -253,7 +290,6 @@ export function GroupTimeline({
     const el = scrollRef.current;
     if (!el || runningMembers.length === 0 || !stickToBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
-    lastScrollHeightRef.current = el.scrollHeight;
   }, [runningMembers.length]);
 
   const handleScroll = (): void => {
@@ -262,9 +298,27 @@ export function GroupTimeline({
     const followingTail =
       el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_TAIL_THRESHOLD_PX;
     stickToBottomRef.current = followingTail;
-    if (hydratedRoomRef.current === room.roomId) {
-      groupStore.saveScrollState(room.roomId, { scrollTop: el.scrollTop, followingTail });
+    captureHeadAnchor(el, lastFirstSeqRef.current);
+    if (hydratedRoomRef.current === room.roomId && saveTimerRef.current === null) {
+      const roomId = room.roomId;
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        const current = scrollRef.current;
+        if (!current || hydratedRoomRef.current !== roomId) return;
+        groupStore.saveScrollState(roomId, {
+          scrollTop: current.scrollTop,
+          followingTail:
+            current.scrollHeight - current.scrollTop - current.clientHeight <
+            FOLLOW_TAIL_THRESHOLD_PX,
+        });
+      }, 150);
     }
+  };
+
+  const handleLoadEarlier = (): void => {
+    const el = scrollRef.current;
+    if (el) captureHeadAnchor(el, lastFirstSeqRef.current);
+    onLoadEarlier();
   };
 
   const renderReplyQuote = (replyToSeq: number | undefined): ReactNode => {
@@ -307,7 +361,7 @@ export function GroupTimeline({
                 type="button"
                 className={css.loadEarlierBtn}
                 disabled={loadingOlder}
-                onClick={onLoadEarlier}
+                onClick={handleLoadEarlier}
               >
                 {loadingOlder ? t("timeline.loadingEarlier") : t("timeline.loadEarlier")}
               </button>
@@ -366,7 +420,9 @@ export function GroupTimeline({
                                   item.path,
                                 )
                               : undefined
-                            : groupAttachmentImageUrl(item.attachmentId);
+                            : isGroupAttachmentsEnabled()
+                              ? groupAttachmentImageUrl(item.attachmentId)
+                              : undefined;
                         if (url === undefined) {
                           return (
                             <div
@@ -403,7 +459,6 @@ export function GroupTimeline({
                                 const el = scrollRef.current;
                                 if (el && stickToBottomRef.current) {
                                   el.scrollTop = el.scrollHeight;
-                                  lastScrollHeightRef.current = el.scrollHeight;
                                 }
                               }}
                             />
@@ -590,7 +645,7 @@ export function GroupTimeline({
                 onClick={(event) => event.stopPropagation()}
               />
             </div>,
-            document.body,
+            portalContainer,
           )}
       </div>
     </MarkdownDelegateProvider>

@@ -128,7 +128,13 @@ export function observeControlRow(
     if (!phone || scrollport.scrollWidth <= scrollport.clientWidth) scrollport.scrollLeft = 0;
     revealFocus();
   };
-  const resize = new ResizeObserver(measure);
+  let resizeFrame: number | undefined;
+  const resize = new ResizeObserver(() => {
+    resizeFrame ??= requestAnimationFrame(() => {
+      resizeFrame = undefined;
+      if (!disposed) measure();
+    });
+  });
   const watchControls = (): void => {
     const current = new Set<Element>([row, ...row.querySelectorAll("*")]);
     for (const node of observed) {
@@ -187,6 +193,7 @@ export function observeControlRow(
   measure();
   return () => {
     disposed = true;
+    if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
     resize.disconnect();
     mutation.disconnect();
     posture.disconnect();

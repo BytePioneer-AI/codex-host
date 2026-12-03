@@ -831,6 +831,7 @@ interface ExternalControlsFixtureOptions {
     remote: RemoteSessions,
     operation: Extract<RemoteSessionOperation, { kind: "configure" }>,
   ) => void;
+  permissionModeScope?: "live" | "atCreate";
   takeNextReadGate?: () => Promise<unknown> | undefined;
   onReadGate?: () => void;
 }
@@ -900,7 +901,7 @@ function externalControlsFixture(options: ExternalControlsFixtureOptions = {}) {
         selectModel: true,
         selectThinkingOption: true,
         selectPermissionMode: true,
-        permissionModeScope: "live" as const,
+        permissionModeScope: options.permissionModeScope ?? "live",
       },
       history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
     },
@@ -917,6 +918,7 @@ function externalControlsFixture(options: ExternalControlsFixtureOptions = {}) {
     "session/projections",
     "session/modelCatalog",
     "session/selectModel",
+    "commands/list",
     "commands/execute",
   ])
     rpc.register(method, () => {
@@ -1047,6 +1049,22 @@ it("projects remote Harness controls and derives its catalog from remote inspect
       ],
     },
   ]);
+});
+
+it("shows the locked remote external permission mode without offering a switch", async (t) => {
+  const fixture = externalControlsFixture({ permissionModeScope: "atCreate" });
+  t.after(() => fixture.remote.close());
+  const { log } = await fixture.remote.read(fixture.id);
+  assert.equal((log.projections.nativePermissions as { locked: boolean }).locked, true);
+  assert.deepEqual(log.projections.permissions, { currentValue: "default" });
+  assert.deepEqual(await fixture.call("commands/list"), { ok: true, value: [] });
+  const result = await fixture.call("commands/execute", { line: "/permission bypassPermissions" });
+  assert.ok(!result.ok);
+  assert.equal(result.error.code, "session/permission-unavailable");
+  assert.equal(
+    fixture.calls.some((operation) => operation.kind === "configure"),
+    false,
+  );
 });
 
 it("routes remote model and permission changes as single-setting configure operations", async (t) => {

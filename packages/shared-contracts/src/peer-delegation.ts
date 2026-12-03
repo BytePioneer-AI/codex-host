@@ -10,6 +10,15 @@ import {
 /** Internal loopback Client Channel method between B-side Web server and its local Host Runtime. */
 export const PEER_DELEGATION_CHANNEL_METHOD = "codexhost/peer/delegation";
 
+/** Internal loopback Client Channel method from A-side Web server to wake remote Peer watches. */
+export const PEER_WATCH_NUDGE_METHOD = "codexhost/peer/watch-nudge";
+
+export const peerWatchNudgeParamsSchema = z.strictObject({
+  hostId: remotePeerHostIdSchema,
+  threadId: z.string().min(1).max(1024).optional(),
+});
+export type PeerWatchNudgeParams = z.infer<typeof peerWatchNudgeParamsSchema>;
+
 /** Subdirectory under the codexhost data directory holding per-instance bridge descriptors. */
 export const PEER_DELEGATION_BRIDGE_DIR = "peer-delegation-bridges";
 export const PEER_DELEGATION_BRIDGE_VERSION = 1;

@@ -116,54 +116,83 @@
   outline: none;
 }
 
-/* Nav rail (figma .Setting-nav 501:29958): 188 wide, pad (12,22,12,0),
-   gap 18, no own fill — the panel white shows through. */
+/* Nav rail: 196px wide on a soft secondary neutral surface separated by a 1px hairline. */
 .nav {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  width: 188px;
-  padding: 22px 12px 0;
+  gap: 14px;
+  width: 196px;
+  padding: 18px 10px 14px;
   box-sizing: border-box;
+  background: var(--dsw-alias-bg-module-platform);
+  border-right: 1px solid var(--dsw-alias-border-l2);
 }
 
-/* Title row (figma 501:29959): 16/500 lh24, 12px side padding. */
+:global(body[data-ds-dark-theme]) .nav {
+  background: var(--dsw-alias-bg-layer-1);
+  border-right-color: var(--dsw-alias-border-l1);
+}
+
 .navTitle {
-  padding: 0 12px;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 500;
+  padding: 0 10px;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--dsw-alias-label-primary);
 }
 
-/* Cell stack (figma 501:29961): gap 4. */
 .navList {
   display: flex;
+  flex: 1;
+  min-height: 0;
   flex-direction: column;
-  gap: 4px;
+  padding-bottom: 4px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-/* Nav cell (figma .Setting-nav-cell 501:29962): 164x40, r12, pad
-   (12,9,16,9), gap 8; label 14/400 lh22; selected fill #EBEEF2. */
+.navGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.navGroup + .navGroup {
+  margin-top: 14px;
+}
+
+.navGroupLabel {
+  padding: 0 10px 4px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--dsw-alias-label-tertiary);
+  user-select: none;
+}
+
+:global(html[lang^="en"]) .navGroupLabel {
+  text-transform: uppercase;
+}
+
 .navCell {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 40px;
-  padding: 9px 16px 9px 12px;
+  gap: 9px;
+  height: 34px;
+  padding: 0 10px;
   box-sizing: border-box;
   border: none;
-  border-radius: var(--dsw-radius-md);
+  border-radius: 8px;
   background: transparent;
   cursor: pointer;
   font-family: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: 13.5px;
+  line-height: 20px;
   font-weight: 400;
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-secondary);
   text-align: left;
   touch-action: manipulation;
   user-select: none;
@@ -179,11 +208,22 @@
 
 .navCell.active {
   background: var(--dsw-specific-sidebar-nav-item-active);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
   transition: none;
 }
 
 .navIcon {
   flex: none;
+  opacity: 0.72;
+  transition:
+    opacity 120ms ease,
+    color 120ms ease;
+}
+
+.navCell.active .navIcon {
+  opacity: 1;
+  color: var(--dsw-alias-label-primary);
 }
 
 .navLabel {
@@ -194,7 +234,16 @@
   text-overflow: ellipsis;
 }
 
-/* Content column (figma Content 501:29980): header + options. */
+.navBadge {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-error-primary, #ef4444);
+}
+
+/* Content column: compact header + scrollable options body. */
 .content {
   flex: 1;
   min-width: 0;
@@ -202,15 +251,14 @@
   flex-direction: column;
 }
 
-/* Header (figma .Header 501:29981): h54, pad (10,20,14,8), close right. */
 .header {
   flex: none;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 54px;
-  padding: 20px 14px 8px 10px;
+  height: 40px;
+  padding: 10px 14px 0 24px;
   box-sizing: border-box;
 }
 
@@ -235,22 +283,23 @@
   border-radius: var(--dsw-radius-sm);
   background: transparent;
   cursor: pointer;
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-secondary);
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
-  transition: background-color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .close:active {
   background: var(--dsw-alias-interactive-bg-active);
 }
 
-/* Options area (figma Options 501:29983): pad (24,0,24,24), scrolls. */
 .options {
   flex: 1;
   min-height: 0;
-  padding: 0 24px 24px;
+  padding: 0 24px 28px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -262,10 +311,16 @@
 
   .navCell:hover:not(.active):not(:active) {
     background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+
+  .navCell:hover:not(.active):not(:active) .navIcon {
+    opacity: 0.92;
   }
 
   .close:hover:not(:active) {
     background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
   }
 }
 
@@ -306,7 +361,22 @@
     gap: 8px;
     padding: 8px 0 10px;
     background: var(--dsw-alias-bg-layer-2);
+    border-right: none;
     border-bottom: 1px solid var(--dsw-alias-border-l2);
+  }
+
+  :global(body[data-ds-dark-theme]) .nav {
+    background: var(--dsw-alias-bg-layer-2);
+    border-right: none;
+    border-bottom-color: var(--dsw-alias-border-l2);
+  }
+
+  .navGroup {
+    display: contents;
+  }
+
+  .navGroupLabel {
+    display: none;
   }
 
   .navTitle {
@@ -352,6 +422,10 @@
     background: var(--dsw-alias-label-primary);
     color: var(--dsw-alias-label-primary-foreground);
     font-weight: 600;
+  }
+
+  .navCell.active .navIcon {
+    color: var(--dsw-alias-label-primary-foreground);
   }
 
   .content {

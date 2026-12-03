@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { createHmac } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +13,7 @@ import {
   type OmpRpcProcessAdapter,
   type OmpTurnEvent,
 } from "../src/omp-rpc-session.js";
+import { hookStatus, ompHookSource } from "../src/omp-native-extension.js";
 import { OmpSubagentLifecycle } from "../src/omp-subagent-lifecycle.js";
 import type { HostEvent } from "@codexhost/harness-adapter";
 import { hostItemIdSchema, hostTurnIdSchema } from "@codexhost/shared-contracts";
@@ -28,6 +30,7 @@ class FakeOmpProcess extends EventEmitter {
   promptHandler: ((command: Record<string, unknown>) => void) | null = null;
   abortHandler: ((command: Record<string, unknown>) => void) | null = null;
   messages: unknown[] = [];
+  stateOverrides: Record<string, unknown> = {};
   #buffer = "";
   #sessionId = "omp-session";
 
@@ -97,6 +100,7 @@ class FakeOmpProcess extends EventEmitter {
       contextUsage: { tokens: 4, contextWindow: 100 },
       sessionId: this.#sessionId,
       ...(this.sessionFile ? { sessionFile: this.sessionFile } : {}),
+      ...this.stateOverrides,
     };
   }
 
@@ -338,7 +342,346 @@ class FakeOmpProcess extends EventEmitter {
   }
 }
 
+const codexModel = { provider: "openai-codex", api: "openai-codex-responses", id: "gpt-fixture" };
+
+/** Run the shipped extension against OMP's public event and RPC UI contracts. */
+function hookProcess(child: FakeOmpProcess, version = "19.4.1") {
+  type Handler = (event: Record<string, unknown>, context: object) => Promise<unknown> | void;
+  const handlers = new Map<string, Handler>();
+  let request = 0;
+  const context = {
+    mode: "rpc",
+    agent: { kind: "main" },
+    model: codexModel,
+    sessionManager: {
+      getSessionId: () => child.stateOverrides.sessionId ?? "omp-session",
+      getSessionFile: () => child.sessionFile,
+      ensureOnDisk: vi.fn(async () => {}),
+    },
+    ui: {
+      setStatus: (statusKey: string, statusText: string) =>
+        child.sendFrame({
+          type: "extension_ui_request",
+          method: "setStatus",
+          statusKey,
+          statusText,
+        }),
+      input: async (title: string, placeholder: string) => {
+        const id = `hook-${++request}`;
+        child.sendFrame({ type: "extension_ui_request", method: "input", title, placeholder, id });
+        const reply = child.commands.find((frame) => frame.id === id);
+        return reply?.value;
+      },
+    },
+  };
+  const adapter: OmpRpcProcessAdapter = {
+    spawn({ environment }) {
+      const install = new Function(
+        "createHmac",
+        "process",
+        ompHookSource
+          .replace('import { createHmac } from "node:crypto";', "")
+          .replace("export default function", "return function"),
+      )(createHmac, { env: environment });
+      install({
+        pi: { VERSION: version },
+        on: (name: string, handler: Handler) => handlers.set(name, handler),
+      });
+      queueMicrotask(() => handlers.get("session_start")?.({}, context));
+      return child as never;
+    },
+  };
+  return {
+    adapter,
+    context,
+    async payload(model: Record<string, unknown>, body: Record<string, unknown>, extra = {}) {
+      return (
+        (await handlers.get("before_provider_request")?.(
+          { payload: body },
+          { ...context, model, ...extra },
+        )) ?? body
+      );
+    },
+    beforePrompt: () => handlers.get("before_agent_start")?.({ reason: "prompt" }, context),
+  };
+}
+
 describe("OMP RPC session", () => {
+  async function duringStreamingTurn(
+    child: FakeOmpProcess,
+    session: OmpRpcSession,
+    inspect: () => Promise<void>,
+  ) {
+    child.promptHandler = (command) => {
+      child.stateOverrides.isStreaming = true;
+      child.sendFrame({ type: "response", id: command.id, command: "prompt", success: true });
+      child.sendFrame({ type: "agent_start" });
+    };
+    const turn = session.runTurn("work", () => undefined);
+    try {
+      await inspect();
+    } finally {
+      child.stateOverrides.isStreaming = false;
+      child.sendFrame({
+        type: "agent_end",
+        isTerminal: true,
+        messages: [{ role: "assistant", content: [{ type: "text", text: "Done" }] }],
+      });
+      await turn;
+    }
+  }
+
+  it("scopes explicit Fast to the actual main-agent route and restores native traffic on Off", async () => {
+    const child = new FakeOmpProcess();
+    child.stateOverrides = { model: codexModel, fastModeActive: true, fastModeEnabled: true };
+    const hook = hookProcess(child);
+    const session = new OmpRpcSession({ cwd: "/synthetic" }, hook.adapter);
+    const native = {
+      model: codexModel.id,
+      service_tier: "ultrafast",
+      reasoning: { effort: "high" },
+    };
+    try {
+      await session.start();
+      expect(session.speedAvailable).toBe(true);
+      expect(session.state.serviceTier).toBeUndefined();
+      expect(await hook.payload(codexModel, native)).toBe(native);
+      const selecting = session.selectSpeed("priority");
+      await expect(session.runTurn("too early", () => undefined)).rejects.toThrow(
+        "active operation",
+      );
+      await expect(selecting).resolves.toMatchObject({
+        fastModeEnabled: true,
+        serviceTier: "priority",
+      });
+      expect(await hook.payload(codexModel, native)).toEqual({
+        ...native,
+        service_tier: "priority",
+      });
+      for (const other of [
+        { provider: "openai" },
+        { api: "openai-responses" },
+        { baseUrl: "https://other.invalid" },
+        { providerType: "other" },
+        { transport: "pi-native" },
+        { serviceTiers: ["ultrafast"] },
+        { id: "not-gpt" },
+        { requestModelId: "other" },
+      ]) {
+        expect(await hook.payload({ ...codexModel, ...other }, native)).toBe(native);
+      }
+      expect(await hook.payload(codexModel, native, { agent: { kind: "sub" } })).toBe(native);
+      const rewired = { ...native, model: "another-wire-target" };
+      expect(await hook.payload(codexModel, rewired)).toBe(rewired);
+      await session.selectSpeed(null);
+      expect(session.state.serviceTier).toBeUndefined();
+      expect(await hook.payload(codexModel, native)).toBe(native);
+      expect(child.commands.some(({ type }) => type === "prompt" || type === "set_fast_mode")).toBe(
+        false,
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each([false, true])(
+    "pins requests to their Turn's admitted speed (Fast: %s)",
+    async (fast) => {
+      const child = new FakeOmpProcess();
+      child.stateOverrides = { model: codexModel };
+      const hook = hookProcess(child);
+      const session = new OmpRpcSession({ cwd: "/synthetic" }, hook.adapter);
+      const payload = { model: codexModel.id, service_tier: "default" };
+      const priorityPayload = { ...payload, service_tier: "priority" };
+      try {
+        await session.start();
+        if (fast) await session.selectSpeed("priority");
+        await duringStreamingTurn(child, session, async () => {
+          const admitted = fast ? priorityPayload : payload;
+          for (const next of [!fast, fast, !fast]) {
+            const state = await session.selectSpeed(next ? "priority" : null);
+            expect(state.serviceTier).toBe(next ? "priority" : undefined);
+            expect(await hook.payload(codexModel, payload)).toEqual(admitted);
+          }
+          const tool = { toolName: "read", toolCallId: "file" };
+          child.sendFrame({ type: "tool_execution_start", ...tool, args: {} });
+          child.sendFrame({ type: "tool_execution_end", ...tool, result: {}, isError: false });
+          await session.steer("also check the result");
+          expect(await hook.payload(codexModel, payload)).toEqual(admitted);
+        });
+        await duringStreamingTurn(child, session, async () => {
+          expect(await hook.payload(codexModel, payload)).toEqual(fast ? payload : priorityPayload);
+        });
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  it.each(["route", "native command"])(
+    "revokes Fast after a mid-Turn %s change",
+    async (change) => {
+      const child = new FakeOmpProcess();
+      child.stateOverrides = { model: codexModel };
+      const hook = hookProcess(child);
+      const session = new OmpRpcSession({ cwd: "/synthetic" }, hook.adapter);
+      const payload = { model: codexModel.id };
+      try {
+        await session.start();
+        await session.selectSpeed("priority");
+        await duringStreamingTurn(child, session, async () => {
+          if (change === "route") {
+            child.stateOverrides.model = { ...codexModel, baseUrl: "https://other.invalid" };
+            await expect(session.selectSpeed(null)).rejects.toThrow("target changed");
+          } else {
+            await session.steer("/fast off");
+            await expect(session.selectSpeed("priority")).rejects.toThrow("active operation");
+          }
+          expect(await hook.payload(codexModel, payload)).toBe(payload);
+          expect(session.state.serviceTier).toBeUndefined();
+        });
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  it("fails an owned Fast request on control timeout without faulting unrelated traffic", async () => {
+    const child = new FakeOmpProcess();
+    child.stateOverrides = { model: codexModel };
+    const hook = hookProcess(child);
+    const onFault = vi.fn();
+    const session = new OmpRpcSession({ cwd: "/synthetic", onFault }, hook.adapter);
+    const unresponsive = {
+      ui: {
+        ...hook.context.ui,
+        input: (
+          _title: string,
+          _scope: string,
+          options: { timeout: number; onTimeout(): void },
+        ) => {
+          expect(options.timeout).toBeGreaterThan(0);
+          expect(options.timeout).toBeLessThan(10_000);
+          options.onTimeout();
+        },
+      },
+    };
+    try {
+      await session.start();
+      await session.selectSpeed("priority");
+      const body = { model: codexModel.id };
+      expect(
+        await hook.payload({ ...codexModel, baseUrl: "https://other.invalid" }, body, unresponsive),
+      ).toBe(body);
+      expect(onFault).not.toHaveBeenCalled();
+      expect(await hook.payload(codexModel, body, unresponsive)).toBe(body);
+      expect(session.state.serviceTier).toBeUndefined();
+      expect(onFault).toHaveBeenCalledWith(expect.objectContaining({ kind: "protocolError" }));
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each([
+    ["old OMP", "19.4.0", codexModel],
+    ["no API", "19.4.1", { ...codexModel, api: undefined }],
+    ["non-GPT wire alias", "19.4.1", { ...codexModel, requestModelId: "foreign" }],
+    [
+      "tier unavailable to one account",
+      "19.4.1",
+      { ...codexModel, accountAccess: { a: { serviceTiers: ["default"] } } },
+    ],
+    ["non-Codex backend", "19.4.1", { ...codexModel, providerType: "other" }],
+  ] as const)("refuses an unprovable Fast selection: %s", async (_reason, version, model) => {
+    const child = new FakeOmpProcess();
+    child.stateOverrides = { model };
+    const hook = hookProcess(child, version);
+    const session = new OmpRpcSession({ cwd: "/synthetic" }, hook.adapter);
+    try {
+      await session.start();
+      child.sendFrame({
+        type: "extension_ui_request",
+        method: "setStatus",
+        statusKey: hookStatus,
+        statusText: "ready",
+      });
+      await expect(session.selectSpeed("priority")).rejects.toThrow();
+      expect(session.state.serviceTier).toBeUndefined();
+      expect(child.commands.some(({ type }) => type === "prompt" || type === "set_fast_mode")).toBe(
+        false,
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("publishes first real admission only after the native session is durable", async () => {
+    const child = new FakeOmpProcess("complete", "/reserved.jsonl");
+    const hook = hookProcess(child);
+    const session = new OmpRpcSession({ cwd: "/synthetic" }, hook.adapter);
+    try {
+      await session.start();
+      expect(hook.context.sessionManager.ensureOnDisk).not.toHaveBeenCalled();
+      child.promptHandler = (command) => {
+        void Promise.resolve(hook.beforePrompt()).then(() => {
+          child.sendFrame({ id: command.id, type: "response", command: "prompt", success: true });
+          child.sendFrame({ type: "agent_start" });
+          const message = {
+            role: "assistant",
+            responseId: "answer",
+            content: [{ type: "text", text: "OK" }],
+          };
+          child.sendFrame({ type: "message_start", message });
+          child.sendFrame({
+            type: "message_update",
+            message,
+            assistantMessageEvent: { type: "text_delta", delta: "OK" },
+          });
+          child.sendFrame({ type: "message_end", message: { ...message, stopReason: "stop" } });
+          child.sendFrame({ type: "agent_end", isTerminal: true });
+        });
+      };
+      const onEvent = vi.fn();
+      await session.runTurn("first real turn", onEvent);
+      expect(hook.context.sessionManager.ensureOnDisk).toHaveBeenCalledOnce();
+      expect(onEvent).toHaveBeenCalledWith({ type: "agent.started" });
+    } finally {
+      await session.close();
+    }
+  });
+  it("reads a user command's resulting state from settlement, never its output", async () => {
+    const process = new FakeOmpProcess();
+    process.stateOverrides = { model: codexModel };
+    const session = new OmpRpcSession({ cwd: "/synthetic" }, hookProcess(process).adapter);
+    process.promptHandler = (command) => {
+      Object.assign(process.stateOverrides, { fastModeEnabled: true, fastModeActive: true });
+      process.sendFrame({ type: "command_output", text: "Fast mode is off." });
+      process.sendFrame({
+        type: "response",
+        id: command.id,
+        command: "prompt",
+        success: true,
+        data: { agentInvoked: false },
+      });
+    };
+    try {
+      await session.start();
+      const turn = session.runTurn("/my-command", () => undefined);
+      await expect(turn).resolves.toMatchObject({ text: "Fast mode is off.", agentInvoked: false });
+      expect(session.state.serviceTier).toBeUndefined();
+      process.stateOverrides.hasPendingAsyncWork = true;
+      await expect(session.selectSpeed(null)).rejects.toThrow("not idle");
+      expect(process.commands.filter((c) => c.type === "prompt").map((c) => c.message)).toEqual([
+        "/my-command",
+      ]);
+      expect(
+        process.commands.some((c) => c.type === "get_entries" || c.type === "set_fast_mode"),
+      ).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
   it.each([
     { name: "tool block alone", events: [{ type: "toolcall_start" }], timed: false },
     {
@@ -1128,6 +1471,11 @@ describe("OMP RPC session", () => {
     "identity changed",
     "background survives",
     "queued messages",
+    "speed restored",
+    "speed rejected",
+    "speed previously unknown",
+    "speed changed by user",
+    "speed disabled",
     "compaction",
   ])(
     "cancels persisted background work through native lifecycle recovery: %s",
@@ -1144,6 +1492,23 @@ describe("OMP RPC session", () => {
       let resumed = false;
       let modelRestored = false;
       let thinkingRestored = false;
+      let speedEnabled = scenario === "speed previously unknown";
+      const recoverSpeed = scenario.startsWith("speed");
+      const knownFast = scenario === "speed restored" || scenario === "speed rejected";
+      const userChanged = scenario === "speed changed by user";
+      const localCommand = userChanged
+        ? "/fast:ultra"
+        : scenario === "speed restored"
+          ? "/fast:status"
+          : null;
+      const restoreDisabled = scenario === "speed disabled";
+      if (recoverSpeed) {
+        process.stateOverrides = {
+          model: codexModel,
+          fastModeEnabled: speedEnabled,
+          fastModeActive: speedEnabled,
+        };
+      }
       let nextTurn = false;
       process.handleCommand = (command) => {
         const respond = (data: Record<string, unknown> = {}) =>
@@ -1155,6 +1520,17 @@ describe("OMP RPC session", () => {
             data,
           });
         if (command.type === "prompt" && !nextTurn) {
+          if (localCommand && command.message === localCommand) {
+            if (userChanged) {
+              speedEnabled = true;
+              Object.assign(process.stateOverrides, {
+                fastModeEnabled: true,
+                fastModeActive: true,
+              });
+            }
+            respond({ agentInvoked: false });
+            return true;
+          }
           respond();
           process.sendFrame({ type: "agent_end", isTerminal: false, yielded: true });
           return true;
@@ -1171,6 +1547,7 @@ describe("OMP RPC session", () => {
         if (command.type === "switch_session") {
           expect(command.sessionPath).toBe(sessionFile);
           resumed = true;
+          if (scenario === "speed previously unknown") speedEnabled = false;
           respond({ cancelled: scenario === "resume refused" });
           return true;
         }
@@ -1179,6 +1556,15 @@ describe("OMP RPC session", () => {
           expect(command.modelId).toBe("omp-model");
           modelRestored = scenario !== "configuration rejected";
           respond();
+          return true;
+        }
+        if (resumed && scenario === "speed rejected" && command.type === "get_state") {
+          respond({
+            sessionId: "omp-session",
+            sessionFile,
+            model: { ...codexModel, api: "openai-responses" },
+            isStreaming: false,
+          });
           return true;
         }
         if (command.type === "set_thinking_level") {
@@ -1194,10 +1580,19 @@ describe("OMP RPC session", () => {
               resumed && scenario === "identity changed" ? "another-session" : "omp-session",
             sessionFile,
             model: {
-              provider: "synthetic",
-              id: changedConfiguration && !modelRestored ? "other-model" : "omp-model",
+              provider: recoverSpeed ? "openai-codex" : "synthetic",
+              id: recoverSpeed
+                ? codexModel.id
+                : changedConfiguration && !modelRestored
+                  ? "other-model"
+                  : "omp-model",
+              ...(recoverSpeed && { api: codexModel.api }),
               reasoning: true,
             },
+            ...(recoverSpeed && {
+              fastModeEnabled: speedEnabled,
+              fastModeActive: speedEnabled && !restoreDisabled,
+            }),
             thinkingLevel: changedConfiguration && !thinkingRestored ? "low" : "high",
             isStreaming: false,
             isSettled: resumed && scenario !== "background survives",
@@ -1211,22 +1606,35 @@ describe("OMP RPC session", () => {
       };
       const session = new OmpRpcSession(
         { cwd: directory, cancelTimeoutMs: 100, onFault },
-        { spawn: () => process as never },
+        hookProcess(process).adapter,
       );
       try {
         await session.start();
+        if (knownFast || userChanged) await session.selectSpeed("priority");
+        if (restoreDisabled) await session.selectSpeed(null);
+        if (localCommand) await session.runTurn(localCommand, () => undefined);
         const outcome = session
           .runTurn("wait for owned background work", () => undefined)
           .catch((error) => error);
         await session.abort();
-        if (scenario === "restored" || scenario === "configuration restored") {
+        if (
+          [
+            "restored",
+            "configuration restored",
+            "speed restored",
+            "speed disabled",
+            "speed changed by user",
+          ].includes(scenario)
+        ) {
           await expect(outcome).resolves.toEqual({ text: "", cancelled: true, agentInvoked: true });
           expect(onFault).not.toHaveBeenCalled();
           expect(session.state).toMatchObject({
             sessionId: "omp-session",
             sessionFile,
-            modelId: "omp-model",
+            modelId: recoverSpeed ? codexModel.id : "omp-model",
             thinkingLevel: "high",
+            ...(recoverSpeed && { fastModeEnabled: userChanged }),
+            ...(knownFast && { serviceTier: "priority" }),
           });
           nextTurn = true;
           cancelling = false;
@@ -1237,6 +1645,19 @@ describe("OMP RPC session", () => {
         } else {
           await expect(outcome).resolves.toBeInstanceOf(Error);
           expect(onFault).toHaveBeenCalledTimes(1);
+        }
+        if (recoverSpeed) {
+          const writes = process.commands.filter((c) => c.type === "set_fast_mode");
+          expect(writes).toEqual([]);
+          if (nextTurn) expect(session.state.serviceTier).toBe(knownFast ? "priority" : undefined);
+          expect(process.commands.some((c) => c.type === "get_entries")).toBe(false);
+          expect(process.commands.filter((c) => c.type === "prompt").map((c) => c.message)).toEqual(
+            [
+              ...(localCommand ? [localCommand] : []),
+              "wait for owned background work",
+              ...(nextTurn ? ["continue"] : []),
+            ],
+          );
         }
         expect(process.commands.filter((command) => command.type === "new_session")).toHaveLength(
           scenario === "queued messages" || scenario === "compaction" ? 0 : 1,

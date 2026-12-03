@@ -54,7 +54,10 @@ mod macos_shell_path;
 mod process;
 mod process_chain;
 mod process_identity;
-pub use independent_service::{IndependentServiceRegistration, register_independent_service};
+pub use independent_service::{
+    IndependentServiceRegistration, ProcessInstance, UnregisterOutcome,
+    register_independent_service,
+};
 pub use process_identity::{
     ProcessIdentity, observe_process_identity, process_identity, process_instance,
 };
@@ -159,6 +162,8 @@ pub use windows_ui::{hide_console_window, show_error_dialog};
 pub const CRATE_NAME: &str = "codexhost-platform";
 #[cfg(target_os = "windows")]
 pub const APPX_RESUME_ARGUMENT: &str = "--codexhost-resume-appx-thread";
+pub const CODEX_DESKTOP_MANAGED_ENV: &str = "CODEX_DESKTOP_MANAGED";
+pub const CODEX_SERVICE_OWNER_ENV: &str = "CODEX_SERVICE_OWNER";
 pub const CODEX_CLI_PATH_ENV: &str = "CODEX_CLI_PATH";
 pub const STOCK_CODEX_PATH_ENV: &str = "CODEXHOST_STOCK_CODEX_PATH";
 pub const PROBE_PACKAGE_NAME_ENV: &str = "CODEXHOST_PROBE_PACKAGE_NAME";

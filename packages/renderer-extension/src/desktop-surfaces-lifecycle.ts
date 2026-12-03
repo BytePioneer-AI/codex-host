@@ -1,0 +1,1071 @@
+/**
+ * Codex Desktop lifecycle for single-source React Group Chats & Roles surfaces.
+ * - Embeds the collapsible `群聊` section directly inside Codex Desktop's Thread sidebar
+ *   (`[data-app-action-sidebar-scroll]`), matching Web parity.
+ * - Mounts a native-matched `角色` icon button on Codex Desktop's left navigation rail.
+ * - Renders Roles, Group Chat, and Group Modals strictly inside the Main conversation pane
+ *   (`main[data-app-shell-main-surface]`), leaving Codex's left rail and Thread sidebar visible
+ *   and interactive.
+ */
+import { harnessModelRefKey, type HostThreadId } from "@codexhost/shared-contracts";
+import {
+  HARNESS_PREFERENCES_UPDATED_EVENT,
+  rendererHarnessPreferenceStatus,
+  rendererHarnessPreferences,
+  writeRendererHarnessPreferences,
+} from "./renderer-harness-preferences.js";
+import type { RendererModelClient } from "./renderer-model-client.js";
+import type { RendererSettingsLocale } from "./settings/localization.js";
+
+export const ROLES_TRIGGER_ATTRIBUTE = "data-codexhost-roles-trigger";
+export const SIDEBAR_GROUPS_HOST_ATTRIBUTE = "data-codexhost-sidebar-groups-host";
+export const DESKTOP_SURFACE_HOST_ATTRIBUTE = "data-codexhost-desktop-surface-host";
+export const RETURN_TO_GROUP_BANNER_ATTRIBUTE = "data-codexhost-return-group-banner";
+
+const NAVIGATION_RAIL_SELECTOR = "nav[data-app-navigation-rail]";
+const LEFT_PANEL_SELECTOR = "aside[data-app-shell-left-panel-appearance]";
+const SIDEBAR_SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
+const MAIN_SURFACE_SELECTOR = "main[data-app-shell-main-surface]";
+const RAIL_DESTINATION_SELECTOR = "[data-sidebar-destination]";
+const RAIL_ICON_COLOR = "var(--color-text-secondary-ghost, rgba(26, 28, 31, 0.5))";
+const RAIL_ICON_HOVER_COLOR = "var(--color-text-secondary-ghost-hover, #1a1c1f)";
+const RAIL_ICON_HOVER_BACKGROUND =
+  "var(--color-background-secondary-ghost-hover, rgba(26, 28, 31, 0.05))";
+
+type DesktopSurfaceKind = "groups" | "roles" | "group-modal";
+
+interface DesktopGroupReturnTarget {
+  readonly roomId: string;
+  readonly title: string;
+  readonly threadId: string;
+}
+
+interface DesktopSurfaceHandle {
+  openRoom?(roomId: string): void;
+  setActive?(active: boolean): void;
+  unmount(): void;
+}
+
+interface DesktopHarnessModelItem {
+  id: string;
+  label: string;
+  description?: string | undefined;
+  isDefault?: boolean | undefined;
+  supportsThinking?: boolean | undefined;
+  thinkingOptions?: { id: string; label: string; isDefault?: boolean | undefined }[] | undefined;
+}
+
+interface DesktopHarnessItem {
+  id: string;
+  name: string;
+  installed?: boolean | undefined;
+  iconDataUrl?: string | undefined;
+  models?: DesktopHarnessModelItem[] | undefined;
+}
+
+interface DesktopSurfacesAdapter {
+  readonly locale: string;
+  readonly colorScheme: "light" | "dark";
+  readonly showGroupsInSidebar?: boolean | undefined;
+  subscribeLocale(listener: (locale: string) => void): () => void;
+  subscribeColorScheme(listener: (scheme: "light" | "dark") => void): () => void;
+  subscribeShowGroupsInSidebar?(listener: (visible: boolean) => void): () => void;
+  setShowGroupsInSidebar?(visible: boolean): Promise<void>;
+  rpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
+  subscribeGroupsChanged(listener: (event: { roomId?: string }) => void): () => void;
+  listThreads(): Promise<
+    readonly {
+      readonly id: string;
+      readonly title: string;
+      readonly cwd: string;
+      readonly updatedAt: number;
+      readonly running: boolean;
+    }[]
+  >;
+  listHarnesses(): Promise<readonly DesktopHarnessItem[]>;
+  getWorkspaceRoots(): readonly string[];
+  openNativeThread(threadId: string, returnTarget?: DesktopGroupReturnTarget): Promise<void>;
+  startRoleThread(roleSlug: string): Promise<void>;
+  onOpenGroup?(roomId: string): void;
+  onOpenGroupModal?(): void;
+  onRolesUpdated?(): void;
+  onClose?(): void;
+}
+
+interface DesktopSurfacesRuntime {
+  mount(
+    kind: DesktopSurfaceKind,
+    shadowRoot: ShadowRoot,
+    adapter: DesktopSurfacesAdapter,
+    options?: { readonly initialRoomId?: string | undefined },
+  ): DesktopSurfaceHandle;
+  mountGroupsSidebar?(
+    shadowRoot: ShadowRoot,
+    adapter: DesktopSurfacesAdapter,
+    options?: { readonly isGroupMainActive?: () => boolean },
+  ): DesktopSurfaceHandle;
+  resolveRoleAvatarUrl?(avatar: string): string;
+}
+
+declare global {
+  interface Window {
+    __codexhostDesktopSurfacesV1?: DesktopSurfacesRuntime;
+    __codexhostDesktopRoleAvatarUrlV1?: (avatar: string) => string;
+  }
+}
+
+export interface DesktopSurfacesLifecycleOptions {
+  getClient(): RendererModelClient | null;
+  getLocale(): RendererSettingsLocale;
+  getWorkspaceRoots(): readonly string[];
+  openThread(threadId: HostThreadId, signal: AbortSignal): Promise<void>;
+  onBeforeOpen?(): void;
+  onRolesUpdated?(): void;
+}
+
+export interface DesktopSurfacesLifecycleControl {
+  readonly activeKind: DesktopSurfaceKind | null;
+  open(kind: DesktopSurfaceKind, roomId?: string): boolean;
+  startRoleThread(roleSlug: string): Promise<void>;
+  close(): void;
+  setLocale(locale: RendererSettingsLocale): void;
+  refresh(): boolean;
+  dispose(): void;
+}
+
+function isVisible(element: Element): boolean {
+  const bounds = element.getBoundingClientRect();
+  return bounds.width > 0 && bounds.height > 0;
+}
+
+function hasDestination(element: Element): boolean {
+  return (
+    element.matches(RAIL_DESTINATION_SELECTOR) ||
+    element.querySelector(RAIL_DESTINATION_SELECTOR) !== null
+  );
+}
+
+function findRailColumn(doc: Document): HTMLElement | null {
+  const rail = doc.querySelector<HTMLElement>(NAVIGATION_RAIL_SELECTOR);
+  if (!rail || !isVisible(rail)) return null;
+  return ([...rail.children].find(hasDestination) as HTMLElement | undefined) ?? null;
+}
+
+function findMainSurface(doc: Document): HTMLElement | null {
+  const main =
+    doc.querySelector<HTMLElement>(MAIN_SURFACE_SELECTOR) ?? doc.querySelector<HTMLElement>("main");
+  if (main && isVisible(main)) return main;
+  return null;
+}
+
+function findSidebarScroll(doc: Document): HTMLElement | null {
+  const scroll = doc.querySelector<HTMLElement>(SIDEBAR_SCROLL_SELECTOR);
+  if (scroll && isVisible(scroll)) return scroll;
+  return null;
+}
+
+function readColorScheme(doc: Document | undefined): "light" | "dark" {
+  const root = doc?.documentElement;
+  if (!root) return "light";
+  const theme = root.getAttribute?.("data-theme");
+  if (theme === "dark" || theme === "light") return theme;
+  if (root.classList?.contains("dark")) return "dark";
+  if (root.classList?.contains("light")) return "light";
+  const computed = doc.defaultView?.getComputedStyle?.(root).colorScheme;
+  if (computed === "dark" || computed === "light") return computed;
+  return doc.defaultView?.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function createRolesSvgIcon(doc: Document): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = doc.createElementNS(ns, "svg");
+  svg.setAttribute("width", "19");
+  svg.setAttribute("height", "19");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.75");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const c = doc.createElementNS(ns, "circle");
+  c.setAttribute("cx", "9");
+  c.setAttribute("cy", "7");
+  c.setAttribute("r", "4");
+  svg.append(c);
+  for (const d of [
+    "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2",
+    "M22 21v-2a4 4 0 0 0-3-3.87",
+    "M16 3.13a4 4 0 0 1 0 7.75",
+  ]) {
+    const p = doc.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    svg.append(p);
+  }
+  return svg;
+}
+
+function desktopLabels(locale: RendererSettingsLocale): {
+  readonly roles: string;
+  readonly returnToGroup: (title: string) => string;
+  readonly dismiss: string;
+} {
+  if (locale === "zh-CN") {
+    return {
+      roles: "角色",
+      returnToGroup: (title) => `← 返回群聊「${title}」`,
+      dismiss: "关闭返回条",
+    };
+  }
+  return {
+    roles: "Roles",
+    returnToGroup: (title) => `← Back to “${title}”`,
+    dismiss: "Dismiss return banner",
+  };
+}
+
+interface RailTriggerHandle {
+  readonly root: HTMLElement;
+  setSelected(selected: boolean): void;
+  setLabel(label: string): void;
+  dispose(): void;
+}
+
+function createRolesRailTrigger(
+  doc: Document,
+  label: string,
+  onClick: () => void,
+): RailTriggerHandle {
+  const root = doc.createElement("div");
+  root.setAttribute(ROLES_TRIGGER_ATTRIBUTE, "roles");
+  root.style.display = "flex";
+  root.style.alignItems = "center";
+  root.style.justifyContent = "center";
+  root.style.flex = "0 0 auto";
+
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.style.position = "relative";
+  button.style.display = "inline-flex";
+  button.style.alignItems = "center";
+  button.style.justifyContent = "center";
+  button.style.width = "36px";
+  button.style.height = "36px";
+  button.style.padding = "0";
+  button.style.border = "0";
+  button.style.borderRadius = "12.5px";
+  button.style.setProperty("corner-shape", "superellipse(1.5)");
+  button.style.background = "transparent";
+  button.style.color = RAIL_ICON_COLOR;
+  button.style.cursor = "pointer";
+  button.style.outlineOffset = "2px";
+  button.append(createRolesSvgIcon(doc));
+  root.append(button);
+
+  let selected = false;
+  let hovered = false;
+  const renderEmphasis = (): void => {
+    const emphasized = selected || hovered;
+    button.style.background = emphasized ? RAIL_ICON_HOVER_BACKGROUND : "transparent";
+    button.style.color = emphasized ? RAIL_ICON_HOVER_COLOR : RAIL_ICON_COLOR;
+    button.setAttribute("aria-pressed", String(selected));
+  };
+  const onEnter = (): void => {
+    hovered = true;
+    renderEmphasis();
+  };
+  const onLeave = (): void => {
+    hovered = false;
+    renderEmphasis();
+  };
+  button.addEventListener("pointerenter", onEnter);
+  button.addEventListener("pointerleave", onLeave);
+  button.addEventListener("click", onClick);
+
+  return {
+    root,
+    setSelected(next: boolean): void {
+      selected = next;
+      renderEmphasis();
+    },
+    setLabel(nextLabel: string): void {
+      button.setAttribute("aria-label", nextLabel);
+      button.title = nextLabel;
+    },
+    dispose(): void {
+      button.removeEventListener("pointerenter", onEnter);
+      button.removeEventListener("pointerleave", onLeave);
+      button.removeEventListener("click", onClick);
+      root.remove();
+    },
+  };
+}
+
+function normalizeTimestampMs(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return raw < 10_000_000_000 ? raw * 1000 : raw;
+  }
+  if (typeof raw === "string") {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Date.now();
+}
+
+export function installDesktopSurfacesLifecycle(
+  ownerWindow: Window = window,
+  options: DesktopSurfacesLifecycleOptions,
+): DesktopSurfacesLifecycleControl {
+  const doc = ownerWindow?.document;
+  if (!doc || typeof doc.querySelector !== "function") {
+    return {
+      get activeKind() {
+        return null;
+      },
+      open: () => false,
+      startRoleThread: async () => undefined,
+      close: () => {},
+      setLocale: () => {},
+      refresh: () => false,
+      dispose: () => {},
+    };
+  }
+  let locale: RendererSettingsLocale = options.getLocale();
+  let scheme: "light" | "dark" = readColorScheme(doc);
+  let activeKind: DesktopSurfaceKind | null = null;
+  let hostContainer: HTMLElement | null = null;
+  let mountedHandle: DesktopSurfaceHandle | null = null;
+  let sidebarHost: HTMLElement | null = null;
+  let sidebarHandle: DesktopSurfaceHandle | null = null;
+  let rolesTrigger: RailTriggerHandle | null = null;
+  let returnBannerEl: HTMLElement | null = null;
+  let returnTarget: DesktopGroupReturnTarget | null = null;
+  let openThreadController: AbortController | null = null;
+  let observedMain: HTMLElement | null = null;
+  let mainResizeObserver: ResizeObserver | null = null;
+  let disposed = false;
+
+  const localeListeners = new Set<(next: string) => void>();
+  const schemeListeners = new Set<(next: "light" | "dark") => void>();
+  const showGroupsListeners = new Set<(visible: boolean) => void>();
+  let showGroupsInSidebar: boolean =
+    rendererHarnessPreferences("local")?.values.showGroupChatsInSidebar ?? true;
+
+  const syncShowGroupsFromPrefs = (): void => {
+    if (rendererHarnessPreferenceStatus("local") === "pending") return;
+    const next = rendererHarnessPreferences("local")?.values.showGroupChatsInSidebar ?? true;
+    if (next === showGroupsInSidebar) return;
+    showGroupsInSidebar = next;
+    for (const listener of [...showGroupsListeners]) listener(showGroupsInSidebar);
+  };
+  ownerWindow.addEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, syncShowGroupsFromPrefs);
+
+  const syncColorScheme = (): void => {
+    const next = readColorScheme(doc);
+    if (next === scheme) return;
+    scheme = next;
+    for (const listener of [...schemeListeners]) listener(scheme);
+  };
+
+  const media = ownerWindow.matchMedia?.("(prefers-color-scheme: dark)");
+  media?.addEventListener?.("change", syncColorScheme);
+  const ObserverCtor = (ownerWindow as Window & typeof globalThis).MutationObserver;
+  const themeObserver = ObserverCtor ? new ObserverCtor(syncColorScheme) : null;
+  if (doc.documentElement) {
+    themeObserver?.observe(doc.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "class", "style"],
+    });
+  }
+
+  const syncHostBounds = (): void => {
+    if (!hostContainer) return;
+    const main = findMainSurface(doc);
+    if (main) {
+      const rect = main.getBoundingClientRect();
+      hostContainer.style.left = `${Math.round(rect.left)}px`;
+      hostContainer.style.top = `${Math.round(rect.top)}px`;
+      hostContainer.style.width = `${Math.round(rect.width)}px`;
+      hostContainer.style.height = `${Math.round(rect.height)}px`;
+      hostContainer.style.right = "auto";
+      hostContainer.style.bottom = "auto";
+      hostContainer.style.setProperty(
+        "--codexhost-surface-inset-left",
+        `${Math.round(rect.left)}px`,
+      );
+      hostContainer.style.setProperty("--codexhost-surface-inset-top", `${Math.round(rect.top)}px`);
+      if (observedMain !== main) {
+        mainResizeObserver?.disconnect();
+        const ResizeObsCtor = (ownerWindow as Window & typeof globalThis).ResizeObserver;
+        if (ResizeObsCtor) {
+          mainResizeObserver = new ResizeObsCtor(() => syncHostBounds());
+          mainResizeObserver.observe(main);
+          const aside = doc.querySelector<HTMLElement>(LEFT_PANEL_SELECTOR);
+          if (aside) mainResizeObserver.observe(aside);
+        }
+        observedMain = main;
+      }
+      return;
+    }
+    const rail = doc.querySelector<HTMLElement>(NAVIGATION_RAIL_SELECTOR);
+    const railRect = rail?.getBoundingClientRect();
+    const fallbackLeft = railRect ? Math.round(railRect.right) : 0;
+    const fallbackTop = railRect ? Math.round(railRect.top) : 0;
+    hostContainer.style.left = `${fallbackLeft}px`;
+    hostContainer.style.top = `${fallbackTop}px`;
+    hostContainer.style.right = "0";
+    hostContainer.style.bottom = "0";
+    hostContainer.style.width = "auto";
+    hostContainer.style.height = "auto";
+    hostContainer.style.setProperty("--codexhost-surface-inset-left", `${fallbackLeft}px`);
+    hostContainer.style.setProperty("--codexhost-surface-inset-top", `${fallbackTop}px`);
+  };
+
+  ownerWindow.addEventListener("resize", syncHostBounds);
+
+  // Clicking any native thread row, rail destination, or New Thread button in Codex's left panel
+  // dismisses our Main-pane surface so the user lands directly on the native destination.
+  const onDocumentClickCapture = (event: MouseEvent): void => {
+    if (activeKind === null) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    if (hostContainer?.contains(target)) return;
+    if (target.closest(`[${ROLES_TRIGGER_ATTRIBUTE}]`)) return;
+    if (target.closest(`[${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`)) return;
+    if (target.closest(`[${RETURN_TO_GROUP_BANNER_ATTRIBUTE}]`)) return;
+    if (target.closest("[data-codexhost-settings-trigger]")) return;
+    const leftPanel = target.closest(LEFT_PANEL_SELECTOR);
+    if (!leftPanel) return;
+    // Ignore pure collapse/toggle clicks that do not navigate (e.g., section fold headers);
+    // close on thread rows, rail destinations, links, or interactive buttons inside the sidebar.
+    if (
+      target.closest("[data-app-action-sidebar-thread-row]") ||
+      target.closest(RAIL_DESTINATION_SELECTOR) ||
+      target.closest("a[href]") ||
+      target.closest("button")
+    ) {
+      close();
+    }
+  };
+  doc.addEventListener("click", onDocumentClickCapture, true);
+
+  const removeReturnBanner = (): void => {
+    returnBannerEl?.remove();
+    returnBannerEl = null;
+    returnTarget = null;
+  };
+
+  const showReturnBanner = (target: DesktopGroupReturnTarget): void => {
+    removeReturnBanner();
+    if (disposed || !doc.body) return;
+    returnTarget = target;
+    const labels = desktopLabels(locale);
+    const wrap = doc.createElement("div");
+    wrap.setAttribute(RETURN_TO_GROUP_BANNER_ATTRIBUTE, target.roomId);
+    wrap.style.position = "fixed";
+    wrap.style.top = "12px";
+    wrap.style.right = "16px";
+    wrap.style.zIndex = "2147483000";
+    wrap.style.display = "inline-flex";
+    wrap.style.alignItems = "center";
+    wrap.style.gap = "4px";
+    wrap.style.padding = "4px 6px 4px 10px";
+    wrap.style.borderRadius = "999px";
+    wrap.style.background = "var(--color-background-surface, light-dark(#ffffff, #23262b))";
+    wrap.style.color = "var(--color-text-primary, light-dark(#1a1c1f, #f5f5f5))";
+    wrap.style.border =
+      "1px solid var(--color-border-default, light-dark(rgba(0,0,0,0.12), rgba(255,255,255,0.14)))";
+    wrap.style.boxShadow = "0 6px 20px rgba(0, 0, 0, 0.14)";
+    wrap.style.fontFamily = "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+    wrap.style.fontSize = "12.5px";
+    wrap.style.fontWeight = "500";
+
+    const backBtn = doc.createElement("button");
+    backBtn.type = "button";
+    backBtn.textContent = labels.returnToGroup(target.title);
+    backBtn.style.border = "0";
+    backBtn.style.background = "transparent";
+    backBtn.style.color = "inherit";
+    backBtn.style.font = "inherit";
+    backBtn.style.cursor = "pointer";
+    backBtn.style.padding = "2px 4px";
+    backBtn.addEventListener("click", () => {
+      const roomId = target.roomId;
+      removeReturnBanner();
+      open("groups", roomId);
+    });
+
+    const closeBtn = doc.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.textContent = "×";
+    closeBtn.setAttribute("aria-label", labels.dismiss);
+    closeBtn.style.border = "0";
+    closeBtn.style.background = "transparent";
+    closeBtn.style.color = "var(--color-text-secondary, light-dark(#666, #aaa))";
+    closeBtn.style.fontSize = "15px";
+    closeBtn.style.lineHeight = "1";
+    closeBtn.style.cursor = "pointer";
+    closeBtn.style.padding = "2px 6px";
+    closeBtn.style.borderRadius = "999px";
+    closeBtn.addEventListener("click", removeReturnBanner);
+
+    wrap.append(backBtn, closeBtn);
+    doc.body.append(wrap);
+    returnBannerEl = wrap;
+  };
+
+  const updateSelectionState = (): void => {
+    rolesTrigger?.setSelected(activeKind === "roles");
+    sidebarHandle?.setActive?.(activeKind === "groups");
+  };
+
+  const close = (): void => {
+    if (activeKind === null && !hostContainer) return;
+    activeKind = null;
+    mountedHandle?.unmount();
+    mountedHandle = null;
+    mainResizeObserver?.disconnect();
+    mainResizeObserver = null;
+    observedMain = null;
+    hostContainer?.remove();
+    hostContainer = null;
+    updateSelectionState();
+  };
+
+  const MAX_THREAD_LIST_PAGES = 20;
+  let inFlightThreads: {
+    readonly client: RendererModelClient;
+    readonly promise: Promise<
+      {
+        id: string;
+        title: string;
+        cwd: string;
+        updatedAt: number;
+        running: boolean;
+      }[]
+    >;
+  } | null = null;
+  const listThreads = async () => {
+    const client = options.getClient();
+    const sendRequest = client?.sendDesktopSurfaceRequest;
+    if (!client || !sendRequest) return [];
+    if (inFlightThreads && inFlightThreads.client === client) {
+      return inFlightThreads.promise;
+    }
+    const work = (async () => {
+      const result: {
+        id: string;
+        title: string;
+        cwd: string;
+        updatedAt: number;
+        running: boolean;
+      }[] = [];
+      const seenIds = new Set<string>();
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_THREAD_LIST_PAGES; page += 1) {
+        const raw = await sendRequest<{
+          data?: readonly Record<string, unknown>[];
+          nextCursor?: string | null;
+        }>("thread/list", cursor !== undefined ? { limit: 100, cursor } : { limit: 100 });
+        const rows = Array.isArray(raw?.data) ? raw.data : [];
+        for (const row of rows) {
+          if (!row || typeof row !== "object") continue;
+          const id = typeof row.id === "string" ? row.id : "";
+          if (!id || seenIds.has(id)) continue;
+          seenIds.add(id);
+          const title =
+            (typeof row.name === "string" && row.name.trim()) ||
+            (typeof row.title === "string" && row.title.trim()) ||
+            (typeof row.preview === "string" && row.preview.trim().slice(0, 80)) ||
+            id.slice(0, 8);
+          const cwd = typeof row.cwd === "string" ? row.cwd : "";
+          const status = row.status as { type?: unknown } | undefined;
+          result.push({
+            id,
+            title,
+            cwd,
+            updatedAt: normalizeTimestampMs(row.updatedAt ?? row.createdAt),
+            running: status?.type === "active",
+          });
+        }
+        const nextCursor =
+          typeof raw?.nextCursor === "string" && raw.nextCursor.length > 0
+            ? raw.nextCursor
+            : undefined;
+        if (!nextCursor || seenCursors.has(nextCursor)) break;
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
+      }
+      return result;
+    })().finally(() => {
+      if (inFlightThreads?.client === client) inFlightThreads = null;
+    });
+    inFlightThreads = { client, promise: work };
+    return work;
+  };
+
+  let cachedHarnesses: {
+    readonly client: RendererModelClient;
+    readonly items: DesktopHarnessItem[];
+    readonly expiresAt: number;
+  } | null = null;
+  let inFlightHarnesses: {
+    readonly client: RendererModelClient;
+    readonly promise: Promise<DesktopHarnessItem[]>;
+  } | null = null;
+
+  const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const timer = ownerWindow.setTimeout(() => reject(new Error("timed out")), ms);
+      promise.then(
+        (value) => {
+          ownerWindow.clearTimeout(timer);
+          resolve(value);
+        },
+        (error: unknown) => {
+          ownerWindow.clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
+
+  const listHarnesses = async (): Promise<DesktopHarnessItem[]> => {
+    const client = options.getClient();
+    const codexFallback: DesktopHarnessItem = {
+      id: "codex",
+      name: "Codex",
+      installed: true,
+    };
+    if (!client) return [codexFallback];
+    if (
+      cachedHarnesses &&
+      cachedHarnesses.client === client &&
+      Date.now() < cachedHarnesses.expiresAt
+    ) {
+      return cachedHarnesses.items;
+    }
+    if (inFlightHarnesses && inFlightHarnesses.client === client) {
+      return inFlightHarnesses.promise;
+    }
+
+    const work = (async (): Promise<DesktopHarnessItem[]> => {
+      const codexEntry: DesktopHarnessItem = { ...codexFallback };
+      const out: DesktopHarnessItem[] = [codexEntry];
+
+      const loadCodexModels = async (): Promise<void> => {
+        if (!client.sendDesktopSurfaceRequest) return;
+        try {
+          const raw = await withTimeout(
+            client.sendDesktopSurfaceRequest<{
+              data?: readonly Record<string, unknown>[];
+            }>("model/list", {}),
+            3_000,
+          );
+          const rows = Array.isArray(raw?.data) ? raw.data : [];
+          const models: DesktopHarnessModelItem[] = [];
+          for (const row of rows) {
+            if (!row || typeof row !== "object") continue;
+            const id =
+              typeof row.model === "string" ? row.model : typeof row.id === "string" ? row.id : "";
+            if (!id) continue;
+            const label =
+              (typeof row.displayName === "string" && row.displayName.trim()) ||
+              (typeof row.name === "string" && row.name.trim()) ||
+              id;
+            const effortsRaw = Array.isArray(row.supportedReasoningEfforts)
+              ? row.supportedReasoningEfforts
+              : [];
+            const defaultEffort =
+              typeof row.defaultReasoningEffort === "string"
+                ? row.defaultReasoningEffort
+                : undefined;
+            const thinkingOptions = effortsRaw
+              .map((entry: unknown) => {
+                if (!entry || typeof entry !== "object") return null;
+                const rec = entry as Record<string, unknown>;
+                const optId =
+                  typeof rec.reasoningEffort === "string"
+                    ? rec.reasoningEffort
+                    : typeof rec.id === "string"
+                      ? rec.id
+                      : "";
+                if (!optId) return null;
+                return {
+                  id: optId,
+                  label: optId,
+                  ...(optId === defaultEffort ? { isDefault: true } : {}),
+                };
+              })
+              .filter(
+                (
+                  item: { id: string; label: string; isDefault?: boolean } | null,
+                ): item is { id: string; label: string; isDefault?: boolean } => item !== null,
+              );
+            models.push({
+              id,
+              label,
+              ...(typeof row.description === "string" && row.description.trim()
+                ? { description: row.description.trim() }
+                : {}),
+              ...(row.isDefault === true ? { isDefault: true } : {}),
+              ...(thinkingOptions.length > 0 ? { supportsThinking: true, thinkingOptions } : {}),
+            });
+          }
+          if (models.length > 0) codexEntry.models = models;
+        } catch {
+          // Keep Codex entry even when model/list is unavailable.
+        }
+      };
+
+      const loadPluginHarnesses = async (): Promise<void> => {
+        if (!client.listHarnessPlugins) return;
+        try {
+          const plugins = await withTimeout(client.listHarnessPlugins(), 3_000);
+          const descriptors = plugins.plugins.filter(
+            (plugin) => plugin.kind !== "usage" && plugin.id !== "codex",
+          );
+          const inspected = await Promise.all(
+            descriptors.map(async (plugin): Promise<DesktopHarnessItem> => {
+              const iconDataUrl =
+                typeof plugin.icon === "string" && plugin.icon.startsWith("data:")
+                  ? plugin.icon
+                  : undefined;
+              const entry: DesktopHarnessItem = {
+                id: plugin.id,
+                name: plugin.name || plugin.id,
+                installed: false,
+                ...(iconDataUrl !== undefined ? { iconDataUrl } : {}),
+              };
+              try {
+                const inspection = await withTimeout(
+                  client.inspectHarness({ harnessId: plugin.id }),
+                  3_000,
+                );
+                if (inspection.status === "ready") {
+                  entry.installed = true;
+                  const { catalog } = inspection;
+                  const thinkingById = new Map(
+                    catalog.thinkingOptions.map((option) => [option.id, option]),
+                  );
+                  const defaultKey = catalog.defaultModel
+                    ? harnessModelRefKey(catalog.defaultModel)
+                    : undefined;
+                  entry.models = catalog.models.map((model) => {
+                    const key = harnessModelRefKey(model.ref);
+                    const supportedIds =
+                      model.supportedThinkingOptionIds ??
+                      (catalog.thinkingOptionsScope === "activeModel"
+                        ? catalog.thinkingOptions.map((o) => o.id)
+                        : []);
+                    const thinkingOptions = supportedIds
+                      .map((id) => thinkingById.get(id))
+                      .filter((o): o is NonNullable<typeof o> => o !== undefined)
+                      .map((o) => ({
+                        id: o.id,
+                        label: o.label,
+                        ...(o.id === catalog.defaultThinkingOptionId ? { isDefault: true } : {}),
+                      }));
+                    return {
+                      id: key,
+                      label: model.label,
+                      ...(key === defaultKey ? { isDefault: true } : {}),
+                      ...(thinkingOptions.length > 0
+                        ? { supportsThinking: true, thinkingOptions }
+                        : {}),
+                    };
+                  });
+                }
+              } catch {
+                // Treat timed-out or failed plugin inspections as unavailable so slow CLIs don't block the UI.
+              }
+              return entry;
+            }),
+          );
+          out.push(...inspected);
+        } catch {
+          // Keep Codex fallback when plugin listing is temporarily unavailable.
+        }
+      };
+
+      await Promise.all([loadCodexModels(), loadPluginHarnesses()]);
+      cachedHarnesses = { client, items: out, expiresAt: Date.now() + 60_000 };
+      return out;
+    })().finally(() => {
+      if (inFlightHarnesses?.client === client) inFlightHarnesses = null;
+    });
+
+    inFlightHarnesses = { client, promise: work };
+    return work;
+  };
+
+  const resolveDefaultCwd = async (): Promise<string | undefined> => {
+    const roots = options.getWorkspaceRoots();
+    const firstRoot = roots.find((r) => typeof r === "string" && r.trim().length > 0)?.trim();
+    if (firstRoot) return firstRoot;
+    try {
+      const threads = await listThreads();
+      const firstCwd = threads.find((t) => t.cwd.trim().length > 0)?.cwd.trim();
+      if (firstCwd) return firstCwd;
+    } catch {
+      // Fall back to Host default cwd.
+    }
+    return undefined;
+  };
+
+  const startRoleThread = async (roleSlug: string): Promise<void> => {
+    const client = options.getClient();
+    if (!client?.startRoleThread) {
+      throw new Error("Role Thread creation is unavailable on the local Host");
+    }
+    const cwd = await resolveDefaultCwd();
+    const { threadId } = await client.startRoleThread({ roleSlug, cwd });
+    close();
+    removeReturnBanner();
+    openThreadController?.abort();
+    openThreadController = new AbortController();
+    await options.openThread(threadId, openThreadController.signal);
+  };
+
+  // Single stable adapter object shared by the embedded sidebar `群聊` list and Main pane surfaces
+  // so `desktop-surfaces/entry.tsx` reuses one shared `DesktopStores` instance across both.
+  const groupChangeListeners = new Set<(event: { roomId?: string }) => void>();
+  let subscribedGroupsClient: RendererModelClient | null = null;
+  let unsubscribeGroupsClient: (() => void) | null = null;
+
+  const syncGroupsClientSubscription = (): void => {
+    if (disposed) return;
+    const client = options.getClient();
+    if (groupChangeListeners.size === 0 || !client?.subscribeGroupsChanged) {
+      unsubscribeGroupsClient?.();
+      unsubscribeGroupsClient = null;
+      subscribedGroupsClient = null;
+      return;
+    }
+    if (client === subscribedGroupsClient && unsubscribeGroupsClient) return;
+    const reconnected = subscribedGroupsClient !== null;
+    unsubscribeGroupsClient?.();
+    subscribedGroupsClient = client;
+    unsubscribeGroupsClient = client.subscribeGroupsChanged((event) => {
+      for (const listener of [...groupChangeListeners]) listener(event);
+    });
+    if (reconnected) {
+      for (const listener of [...groupChangeListeners]) listener({});
+    }
+  };
+
+  const sharedAdapter: DesktopSurfacesAdapter = {
+    get locale() {
+      return locale;
+    },
+    get colorScheme() {
+      return scheme;
+    },
+    get showGroupsInSidebar() {
+      return showGroupsInSidebar;
+    },
+    subscribeLocale(listener) {
+      localeListeners.add(listener);
+      return () => localeListeners.delete(listener);
+    },
+    subscribeColorScheme(listener) {
+      schemeListeners.add(listener);
+      return () => schemeListeners.delete(listener);
+    },
+    subscribeShowGroupsInSidebar(listener) {
+      showGroupsListeners.add(listener);
+      return () => showGroupsListeners.delete(listener);
+    },
+    async setShowGroupsInSidebar(visible: boolean): Promise<void> {
+      showGroupsInSidebar = visible;
+      await writeRendererHarnessPreferences(ownerWindow, "local", [
+        { kind: "groupChatsSidebar", visible },
+      ]);
+    },
+    async rpc<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+      syncGroupsClientSubscription();
+      const client = options.getClient();
+      if (!client?.sendDesktopSurfaceRequest) {
+        throw new Error("Local Host client is unavailable");
+      }
+      return client.sendDesktopSurfaceRequest<T>(method, params);
+    },
+    subscribeGroupsChanged(listener) {
+      groupChangeListeners.add(listener);
+      syncGroupsClientSubscription();
+      return () => {
+        groupChangeListeners.delete(listener);
+        syncGroupsClientSubscription();
+      };
+    },
+    listThreads,
+    listHarnesses,
+    getWorkspaceRoots: () => options.getWorkspaceRoots(),
+    async openNativeThread(threadId, target) {
+      close();
+      if (target) showReturnBanner(target);
+      openThreadController?.abort();
+      openThreadController = new AbortController();
+      await options.openThread(threadId as HostThreadId, openThreadController.signal);
+    },
+    startRoleThread,
+    onOpenGroup(roomId) {
+      open("groups", roomId);
+    },
+    onOpenGroupModal() {
+      if (activeKind !== "groups" && activeKind !== "group-modal") {
+        open("group-modal");
+      }
+    },
+    onRolesUpdated() {
+      options.onRolesUpdated?.();
+    },
+    onClose() {
+      close();
+    },
+  };
+
+  const open = (kind: DesktopSurfaceKind, roomId?: string): boolean => {
+    if (disposed || !doc.body) return false;
+    const runtime = ownerWindow.__codexhostDesktopSurfacesV1;
+    if (!runtime) return false;
+    if (activeKind === kind) {
+      if (kind === "groups" && roomId && mountedHandle?.openRoom) {
+        mountedHandle.openRoom(roomId);
+        return true;
+      }
+      if (kind === "roles") {
+        close();
+        return true;
+      }
+      return true;
+    }
+    options.onBeforeOpen?.();
+    close();
+    if (kind === "groups") removeReturnBanner();
+
+    const container = doc.createElement("div");
+    container.setAttribute(DESKTOP_SURFACE_HOST_ATTRIBUTE, kind);
+    container.style.position = "fixed";
+    container.style.zIndex = "2147482900";
+    container.style.display = "block";
+    container.style.overflow = "hidden";
+    container.style.background =
+      kind === "group-modal" ? "transparent" : "var(--color-background-default, Canvas)";
+    const shadow = container.attachShadow({ mode: "open" });
+    doc.body.append(container);
+
+    hostContainer = container;
+    activeKind = kind;
+    syncHostBounds();
+    updateSelectionState();
+
+    mountedHandle = runtime.mount(
+      kind,
+      shadow,
+      sharedAdapter,
+      roomId !== undefined ? { initialRoomId: roomId } : undefined,
+    );
+    return true;
+  };
+
+  const ensureSidebarGroupsMounted = (): void => {
+    const runtime = ownerWindow.__codexhostDesktopSurfacesV1;
+    if (!runtime?.mountGroupsSidebar) return;
+    const scroll = findSidebarScroll(doc);
+    if (!scroll) return;
+    if (sidebarHost && sidebarHost.parentElement === scroll && sidebarHandle) {
+      return;
+    }
+    sidebarHandle?.unmount();
+    sidebarHandle = null;
+    sidebarHost?.remove();
+    sidebarHost = null;
+
+    const host = doc.createElement("div");
+    host.setAttribute(SIDEBAR_GROUPS_HOST_ATTRIBUTE, "groups");
+    host.style.display = "block";
+    host.style.flex = "0 0 auto";
+    host.style.width = "100%";
+    const shadow = host.attachShadow({ mode: "open" });
+    scroll.insertBefore(host, scroll.firstChild);
+    sidebarHost = host;
+    sidebarHandle = runtime.mountGroupsSidebar(shadow, sharedAdapter, {
+      isGroupMainActive: () => activeKind === "groups",
+    });
+  };
+
+  const refresh = (): boolean => {
+    if (disposed) return false;
+    const column = findRailColumn(doc);
+    let mountedAny = false;
+    if (column) {
+      const labels = desktopLabels(locale);
+      if (!rolesTrigger) {
+        rolesTrigger = createRolesRailTrigger(doc, labels.roles, () => open("roles"));
+      }
+      const settingsAnchor = column.querySelector("[data-codexhost-settings-trigger]");
+      if (rolesTrigger.root.parentElement !== column) {
+        if (settingsAnchor && settingsAnchor.parentElement === column) {
+          column.insertBefore(rolesTrigger.root, settingsAnchor);
+        } else {
+          column.append(rolesTrigger.root);
+        }
+      }
+      mountedAny = true;
+    }
+    ensureSidebarGroupsMounted();
+    syncGroupsClientSubscription();
+    if (hostContainer) syncHostBounds();
+    updateSelectionState();
+    return mountedAny || Boolean(sidebarHost?.isConnected);
+  };
+
+  refresh();
+
+  return {
+    get activeKind() {
+      return activeKind;
+    },
+    open,
+    startRoleThread,
+    close,
+    setLocale(nextLocale: RendererSettingsLocale): void {
+      if (nextLocale === locale) return;
+      locale = nextLocale;
+      const labels = desktopLabels(locale);
+      rolesTrigger?.setLabel(labels.roles);
+      if (returnTarget) showReturnBanner(returnTarget);
+      for (const listener of [...localeListeners]) listener(locale);
+    },
+    refresh,
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      ownerWindow.removeEventListener("resize", syncHostBounds);
+      ownerWindow.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, syncShowGroupsFromPrefs);
+      doc.removeEventListener("click", onDocumentClickCapture, true);
+      openThreadController?.abort();
+      openThreadController = null;
+      close();
+      sidebarHandle?.unmount();
+      sidebarHandle = null;
+      sidebarHost?.remove();
+      sidebarHost = null;
+      removeReturnBanner();
+      rolesTrigger?.dispose();
+      rolesTrigger = null;
+      themeObserver?.disconnect();
+      media?.removeEventListener?.("change", syncColorScheme);
+      localeListeners.clear();
+      schemeListeners.clear();
+      showGroupsListeners.clear();
+      groupChangeListeners.clear();
+      unsubscribeGroupsClient?.();
+      unsubscribeGroupsClient = null;
+      subscribedGroupsClient = null;
+    },
+  };
+}

@@ -203,6 +203,36 @@ export async function issueWorkspaceDownloadTicket(
   }
 }
 
+function sanitizeAsciiFallbackFilename(name: string): string {
+  const dot = name.lastIndexOf(".");
+  if (dot > 0 && dot < name.length - 1) {
+    const stem = name
+      .slice(0, dot)
+      .replace(/[^\x20-\x7e]/gu, "")
+      .replace(/["\\/;]/gu, "_")
+      .replace(/^[.\s_]+|[.\s_]+$/gu, "");
+    const ext = name.slice(dot + 1).replace(/[^A-Za-z0-9_-]/gu, "");
+    const safeStem = stem && !/^\.+$/u.test(stem) ? stem : "download";
+    return ext ? `${safeStem}.${ext}` : safeStem;
+  }
+  const safe = name
+    .replace(/[^\x20-\x7e]/gu, "")
+    .replace(/["\\/;]/gu, "_")
+    .trim();
+  return safe && !/^\.+$/u.test(safe) ? safe : "download";
+}
+
+/** Build an attachment Content-Disposition with both an ASCII fallback and RFC 5987 UTF-8 name. */
+export function formatAttachmentContentDisposition(fileName: string): string {
+  const clean = fileName.replace(/[\u0000-\u001f\u007f/\\]/gu, "").trim() || "download";
+  const asciiFallback = sanitizeAsciiFallbackFilename(clean);
+  const encoded = encodeURIComponent(clean).replace(
+    /[!'()*]/gu,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+}
+
 /** Download bytes without preview conversion or application-level size limits. */
 export async function downloadWorkspaceFile(
   request: IncomingMessage,
@@ -230,13 +260,9 @@ export async function downloadWorkspaceFile(
     const meta = await file.stat();
     if (!meta.isFile()) throw new Error("not a regular file");
     const name = basename(path);
-    const encoded = encodeURIComponent(name).replace(
-      /[!'()*]/gu,
-      (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
-    );
     response.writeHead(200, {
       "Content-Type": "application/octet-stream",
-      "Content-Disposition": `attachment; filename="download"; filename*=UTF-8''${encoded}`,
+      "Content-Disposition": formatAttachmentContentDisposition(name),
       "Content-Length": String(meta.size),
       "X-Content-Type-Options": "nosniff",
     });

@@ -80,6 +80,7 @@ interface SessionVoiceEntry {
   cancelling: boolean;
   undoTimer?: ReturnType<typeof setTimeout>;
   retainRef?: VoiceInputSessionRetention;
+  drainingStream?: MediaStream;
 }
 
 function stopStream(stream: MediaStream | undefined): void {
@@ -344,6 +345,7 @@ export class VoiceInput {
       };
       recorder.onstop = () => {
         this.drainingStreams.delete(stream);
+        if (entry.drainingStream === stream) entry.drainingStream = undefined;
         if (this.activeMicSessionId === sessionId && this.recorder === recorder) {
           this.releaseActiveMic();
         } else {
@@ -366,6 +368,9 @@ export class VoiceInput {
         }, UNDO_WINDOW_MS);
       };
       recorder.start();
+      // Retain before reporting `recording` so navigating away cannot evict this SessionBinding
+      // before unmount cleanup runs `stop(sessionId)`.
+      this.ensureRetain(sessionId, entry);
       const started = Date.now();
       this.updateEntry(sessionId, entry, { phase: "recording", seconds: 0 });
       this.startMeter(sessionId, entry, stream, generation);
@@ -378,6 +383,7 @@ export class VoiceInput {
     } catch (error) {
       if (generation !== entry.generation || this.entries.get(sessionId) !== entry) return;
       if (this.activeMicSessionId === sessionId) this.releaseActiveMic();
+      this.releaseRetain(entry);
       const name = (error as { name?: string })?.name;
       this.updateEntry(sessionId, entry, {
         phase: "idle",
@@ -446,7 +452,10 @@ export class VoiceInput {
     clearInterval(this.timer);
     this.timer = undefined;
     this.stopMeter();
-    if (stream) this.drainingStreams.add(stream);
+    if (stream) {
+      this.drainingStreams.add(stream);
+      entry.drainingStream = stream;
+    }
     this.stream = undefined;
     this.recorder = undefined;
     this.activeMicSessionId = null;
@@ -480,7 +489,10 @@ export class VoiceInput {
       clearInterval(this.timer);
       this.timer = undefined;
       this.stopMeter();
-      if (stream) this.drainingStreams.add(stream);
+      if (stream) {
+        this.drainingStreams.add(stream);
+        entry.drainingStream = stream;
+      }
       this.stream = undefined;
       this.recorder = undefined;
       this.activeMicSessionId = null;
@@ -501,8 +513,17 @@ export class VoiceInput {
     void this.retry(sessionId);
   }
 
-  /** Drop the kept audio and record again. */
+  /** Drop the kept audio and record again only when a fresh recording can start. */
   rerecord(sessionId: string): void {
+    const binding = this.bindings.get(sessionId);
+    if (!binding || binding.locked) return;
+    if (
+      this.activeMicSessionId !== null &&
+      this.activeMicSessionId !== sessionId &&
+      this.getSnapshot(this.activeMicSessionId).phase !== "recording"
+    ) {
+      return;
+    }
     this.discard(sessionId);
     void this.start(sessionId);
   }
@@ -573,10 +594,13 @@ export class VoiceInput {
         target.actions.persistDraft();
         const shouldSend = entry.sendAfter;
         entry.sendAfter = false;
-        if (shouldSend) target.actions.submit();
-        entry.abort = undefined;
-        this.releaseRetain(entry);
-        this.updateEntry(sessionId, entry, IDLE_STATE);
+        try {
+          if (shouldSend) target.actions.submit();
+        } finally {
+          entry.abort = undefined;
+          this.releaseRetain(entry);
+          this.updateEntry(sessionId, entry, IDLE_STATE);
+        }
       } else {
         entry.sendAfter = false;
         this.updateEntry(sessionId, entry, { phase: "text", seconds: 0, text: result.text });
@@ -622,6 +646,11 @@ export class VoiceInput {
     if (this.activeMicSessionId === sessionId) {
       if (this.recorder?.state === "recording") this.recorder.stop();
       this.releaseActiveMic();
+    }
+    if (entry.drainingStream) {
+      this.drainingStreams.delete(entry.drainingStream);
+      stopStream(entry.drainingStream);
+      entry.drainingStream = undefined;
     }
     entry.audio = undefined;
     entry.insertion = undefined;

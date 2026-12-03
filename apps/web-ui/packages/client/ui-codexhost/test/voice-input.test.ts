@@ -36,12 +36,14 @@ class FakeMediaStream {
 class FakeMediaRecorder {
   static instances: FakeMediaRecorder[] = [];
   static isTypeSupported = vi.fn(() => true);
+  static asyncStop = false;
 
   state: "inactive" | "recording" = "inactive";
   mimeType = "audio/webm;codecs=opus";
   ondataavailable: ((event: { data: Blob }) => void) | null = null;
   onerror: (() => void) | null = null;
   onstop: (() => void) | null = null;
+  private stopPending = false;
 
   constructor(
     public readonly stream: FakeMediaStream,
@@ -57,8 +59,21 @@ class FakeMediaRecorder {
   stop(): void {
     if (this.state !== "recording") return;
     this.state = "inactive";
-    this.ondataavailable?.({ data: new Blob(["audio-bytes"], { type: this.mimeType }) });
+    if (FakeMediaRecorder.asyncStop) {
+      this.stopPending = true;
+      return;
+    }
+    this.finishStop();
+  }
+
+  finishStop(payload = "audio-bytes"): void {
+    this.stopPending = false;
+    this.ondataavailable?.({ data: new Blob([payload], { type: this.mimeType }) });
     this.onstop?.();
+  }
+
+  isStopPending(): boolean {
+    return this.stopPending;
   }
 }
 
@@ -131,6 +146,7 @@ describe("VoiceInput per-session isolation", () => {
 
   beforeEach(() => {
     FakeMediaRecorder.instances = [];
+    FakeMediaRecorder.asyncStop = false;
     streams = [];
     getUserMedia = vi.fn(async () => {
       const stream = new FakeMediaStream();
@@ -451,9 +467,212 @@ describe("VoiceInput per-session isolation", () => {
     voice.dispose();
 
     expect(signals[0]!.aborted).toBe(true);
-    expect(releases).toEqual(["session-a"]);
+    expect(releases).toEqual(["session-a", "session-b"]);
     expect(streams[1]!.tracks[0]!.stopped).toBe(true);
     expect(voice.getSnapshot("session-a")).toEqual({ phase: "idle", seconds: 0 });
     expect(voice.getSnapshot("session-b")).toEqual({ phase: "idle", seconds: 0 });
+  });
+
+  it("acquires retention as soon as recording starts and releases it on error, cancel, or discard", async () => {
+    let activeRetains = 0;
+    const retainSession = vi.fn(() => {
+      activeRetains += 1;
+      let released = false;
+      return {
+        release: () => {
+          if (released) return;
+          released = true;
+          activeRetains -= 1;
+        },
+      };
+    });
+    const voice = new VoiceInput(vi.fn(), { retainSession });
+    const composerA = createFakeComposer("");
+    const unbindA = voice.bind("session-a", composerA.actions, false, true);
+
+    // Entering recording retains immediately (before unmount / stop).
+    await voice.start("session-a");
+    expect(voice.getSnapshot("session-a").phase).toBe("recording");
+    expect(retainSession).toHaveBeenCalledTimes(1);
+    expect(activeRetains).toBe(1);
+
+    // Short cancel releases retention immediately.
+    voice.cancel("session-a");
+    expect(activeRetains).toBe(0);
+
+    // Recorder error releases retention cleanly.
+    await voice.start("session-a");
+    expect(activeRetains).toBe(1);
+    FakeMediaRecorder.instances.at(-1)!.onerror?.();
+    expect(voice.getSnapshot("session-a").error).toBe("record-failed");
+    expect(activeRetains).toBe(0);
+
+    // Long cancel (> 15s) releases retention upon entering cancelled undo state.
+    vi.useFakeTimers();
+    try {
+      voice.discard("session-a");
+      await voice.start("session-a");
+      expect(activeRetains).toBe(1);
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(voice.getSnapshot("session-a").seconds).toBeGreaterThanOrEqual(15);
+      voice.cancel("session-a");
+      expect(voice.getSnapshot("session-a").phase).toBe("cancelled");
+      expect(activeRetains).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    unbindA();
+    voice.dispose();
+    expect(activeRetains).toBe(0);
+  });
+
+  it("hands off retention to async submit on background voice send without dropping to zero mid-flight", async () => {
+    let activeRetains = 0;
+    let minRetainsDuringHandoff = Number.POSITIVE_INFINITY;
+    const acquireRetain = () => {
+      activeRetains += 1;
+      let released = false;
+      return {
+        release: () => {
+          if (released) return;
+          released = true;
+          activeRetains -= 1;
+          minRetainsDuringHandoff = Math.min(minRetainsDuringHandoff, activeRetains);
+        },
+      };
+    };
+
+    const submitSettlement = deferred<void>();
+    const flight = deferred<VoiceTranscribeResult>();
+    const voice = new VoiceInput(() => flight.promise, {
+      retainSession: () => acquireRetain(),
+    });
+    const composerA = createFakeComposer("ask: ");
+    const baseSubmit = composerA.actions.submit;
+    composerA.actions.submit = vi.fn(() => {
+      baseSubmit();
+      const submitRetain = acquireRetain();
+      void submitSettlement.promise.finally(() => submitRetain.release());
+    });
+
+    const unbindA = voice.bind("session-a", composerA.actions, false, true);
+    await voice.start("session-a");
+    voice.send("session-a");
+    unbindA();
+
+    expect(activeRetains).toBe(1);
+    flight.resolve({ ok: true, text: "hello background" });
+    await flushMicrotasks();
+
+    // VoiceInput released its retain only after submit() acquired its own async submit retain.
+    expect(composerA.submitted).toEqual(["ask: hello background"]);
+    expect(activeRetains).toBe(1);
+    expect(minRetainsDuringHandoff).toBe(1);
+
+    // Once async submission settles, total retains drop back to 0.
+    submitSettlement.resolve();
+    await flushMicrotasks();
+    expect(activeRetains).toBe(0);
+
+    voice.dispose();
+  });
+
+  it("preserves failed audio and recovery card when rerecord is blocked by lock or pending permission", async () => {
+    const flight = deferred<VoiceTranscribeResult>();
+    const voice = new VoiceInput(() => flight.promise);
+    const composerA = createFakeComposer("");
+    const composerB = createFakeComposer("");
+
+    const unbindA = voice.bind("session-a", composerA.actions, false, true);
+    await voice.start("session-a");
+    voice.stop("session-a");
+    flight.resolve({ ok: false, error: { code: "network" } });
+    await flushMicrotasks();
+    expect(voice.getSnapshot("session-a").phase).toBe("failed");
+
+    // When session A is locked, rerecord must not drop the failed audio/notice.
+    voice.syncBinding("session-a", composerA.actions, true, true);
+    voice.rerecord("session-a");
+    expect(voice.getSnapshot("session-a").phase).toBe("failed");
+
+    // When another session is waiting on microphone permission, rerecord must not drop A's audio.
+    voice.syncBinding("session-a", composerA.actions, false, true);
+    const unbindB = voice.bind("session-b", composerB.actions, false, true);
+    const pendingPermission = deferred<FakeMediaStream>();
+    getUserMedia.mockReturnValueOnce(pendingPermission.promise);
+    const startB = voice.start("session-b");
+    expect(voice.getSnapshot("session-b").phase).toBe("permission");
+
+    voice.rerecord("session-a");
+    expect(voice.getSnapshot("session-a").phase).toBe("failed");
+
+    // Once B's permission clears, A can rerecord normally.
+    unbindB();
+    pendingPermission.resolve(new FakeMediaStream());
+    await startB;
+
+    voice.rerecord("session-a");
+    await flushMicrotasks();
+    expect(voice.getSnapshot("session-a").phase).toBe("recording");
+
+    unbindA();
+    voice.dispose();
+  });
+
+  it("handles async MediaRecorder.stop drain while another session immediately grabs the microphone", async () => {
+    FakeMediaRecorder.asyncStop = true;
+    const flights: Array<Deferred<VoiceTranscribeResult>> = [];
+    const voice = new VoiceInput(() => {
+      const next = deferred<VoiceTranscribeResult>();
+      flights.push(next);
+      return next.promise;
+    });
+    const composerA = createFakeComposer("A: ");
+    const composerB = createFakeComposer("B: ");
+
+    const unbindA = voice.bind("session-a", composerA.actions, false, true);
+    await voice.start("session-a");
+    const recorderA = FakeMediaRecorder.instances[0]!;
+    const streamA = streams[0]!;
+
+    // Switch away from A: recorderA.stop() is now draining asynchronously.
+    unbindA();
+    expect(recorderA.isStopPending()).toBe(true);
+    expect(voice.getSnapshot("session-a").phase).toBe("transcribing");
+
+    // B mounts and immediately starts recording before recorderA.onstop fires.
+    const unbindB = voice.bind("session-b", composerB.actions, false, true);
+    await voice.start("session-b");
+    const recorderB = FakeMediaRecorder.instances[1]!;
+    const streamB = streams[1]!;
+    expect(voice.getSnapshot("session-b").phase).toBe("recording");
+    expect(streamB.tracks[0]!.stopped).toBe(false);
+
+    // recorderA finishes draining: stops ONLY streamA and starts A's transcription without disturbing B.
+    recorderA.finishStop("chunk-a");
+    expect(streamA.tracks[0]!.stopped).toBe(true);
+    expect(streamB.tracks[0]!.stopped).toBe(false);
+    expect(recorderB.state).toBe("recording");
+    expect(voice.getSnapshot("session-b").phase).toBe("recording");
+    expect(flights).toHaveLength(1);
+
+    flights[0]!.resolve({ ok: true, text: "done A" });
+    await flushMicrotasks();
+    expect(composerA.draft).toBe("A: done A");
+    expect(composerB.draft).toBe("B: ");
+
+    // Finish B as well.
+    voice.stop("session-b");
+    recorderB.finishStop("chunk-b");
+    expect(streamB.tracks[0]!.stopped).toBe(true);
+    expect(flights).toHaveLength(2);
+
+    flights[1]!.resolve({ ok: true, text: "done B" });
+    await flushMicrotasks();
+    expect(composerB.draft).toBe("B: done B");
+
+    unbindB();
+    voice.dispose();
   });
 });

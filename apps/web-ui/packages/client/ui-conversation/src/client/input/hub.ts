@@ -247,6 +247,11 @@ export class InputHub implements SessionInputResolver {
       fallbackPersistDraft: (draft) => {
         writeConversationDraft(binding.sessionId, draft);
       },
+      retainSession: () => {
+        const sessions = this.sessions();
+        const target = sessions.subagentAddress?.(binding.sessionId) ?? binding.sessionId;
+        return sessions.retain(target, { source: "controllerOperation" });
+      },
     });
     this.shells.set(binding, shell);
     // The one teardown axis: listeners, shell, and map entries all ride the

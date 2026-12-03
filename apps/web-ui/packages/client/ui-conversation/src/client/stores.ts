@@ -71,15 +71,19 @@ export function readConversationDraft(sessionId: SessionId): DraftSnapshot {
  * @param draft - semantic draft snapshot to store.
  */
 export function writeConversationDraft(sessionId: SessionId, draft: DraftSnapshot): void {
-  if (typeof localStorage === "undefined") return;
   const key = `${CONVERSATION_STORE_KEY}.${sessionId}`;
   try {
+    if (typeof localStorage === "undefined") return;
     let base: Record<string, unknown> = { view: null, viewRequest: null };
     const raw = localStorage.getItem(key);
     if (raw !== null) {
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-        base = parsed as Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          base = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Corrupted or truncated JSON falls back to defaults so the draft write still lands.
       }
     }
     localStorage.setItem(key, JSON.stringify({ ...base, draft }));

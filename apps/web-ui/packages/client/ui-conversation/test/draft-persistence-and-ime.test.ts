@@ -4,13 +4,21 @@ import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DRAFT_PERSIST_DEBOUNCE_MS, SessionInputShell } from "../src/client/input/facade.ts";
 import { readConversationDraft, writeConversationDraft } from "../src/client/stores.ts";
-import type { InputTriggerController } from "../src/client/contract/input.ts";
+import type { DraftSnapshot } from "../src/client/contract/draft-editor.ts";
+import type {
+  InputTriggerController,
+  PickOutcome,
+  SubmitOutcome,
+} from "../src/client/contract/input.ts";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 
 function createShell(
   options: {
     track?: ReturnType<typeof vi.fn>;
-    fallbackPersistDraft?: (draft: { text: string; references: readonly unknown[] }) => void;
+    fallbackPersistDraft?: (draft: DraftSnapshot) => void;
+    retainSession?: () => { release(): void } | undefined;
+    defaultSink?: () => Promise<SubmitOutcome>;
+    adjudicate?: () => Promise<PickOutcome>;
   } = {},
 ) {
   const track = options.track ?? vi.fn();
@@ -20,11 +28,11 @@ function createShell(
     onSpace: () => false,
     serializeReference: async (_source: string, ref: string) => ref,
     openReference: () => false,
-    adjudicate: async () => undefined,
+    adjudicate: options.adjudicate ?? (async () => undefined),
     lexicon: createSnapshotStore(new Map()),
   } as unknown as InputTriggerController;
 
-  const defaultSink = vi.fn(async () => ({ kind: "success" as const }));
+  const defaultSink = vi.fn(options.defaultSink ?? (async () => ({ kind: "success" as const })));
   const shell = new SessionInputShell({
     actx: {} as Context,
     inputTriggers: () => inputTriggers,
@@ -37,6 +45,7 @@ function createShell(
     ...(options.fallbackPersistDraft === undefined
       ? {}
       : { fallbackPersistDraft: options.fallbackPersistDraft }),
+    ...(options.retainSession === undefined ? {} : { retainSession: options.retainSession }),
   });
   return { shell, track, defaultSink };
 }
@@ -155,6 +164,92 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
     } finally {
       shell.dispose();
       localStorage.removeItem(`dsh.conversation.${sessionId}`);
+    }
+  });
+
+  it("recovers from corrupted stored JSON when writing a background draft", () => {
+    const sessionId = "session-corrupted-json" as SessionId;
+    localStorage.setItem(`dsh.conversation.${sessionId}`, "{not valid json");
+    try {
+      writeConversationDraft(sessionId, { text: "recovered text", references: [] });
+      expect(readConversationDraft(sessionId)).toEqual({
+        text: "recovered text",
+        references: [],
+      });
+      const raw = JSON.parse(localStorage.getItem(`dsh.conversation.${sessionId}`) ?? "{}");
+      expect(raw.view).toBeNull();
+      expect(raw.viewRequest).toBeNull();
+    } finally {
+      localStorage.removeItem(`dsh.conversation.${sessionId}`);
+    }
+  });
+
+  it("retains the session across async plain-text and adjudicated submissions until settlement", async () => {
+    let activeRetains = 0;
+    let minRetainsDuringChain = Number.POSITIVE_INFINITY;
+    const retainSession = vi.fn(() => {
+      activeRetains += 1;
+      let released = false;
+      return {
+        release: () => {
+          if (released) return;
+          released = true;
+          activeRetains -= 1;
+          minRetainsDuringChain = Math.min(minRetainsDuringChain, activeRetains);
+        },
+      };
+    });
+
+    let resolveSink!: (outcome: SubmitOutcome) => void;
+    let resolveAdjudicate!: (outcome: PickOutcome) => void;
+    const { shell } = createShell({
+      retainSession,
+      adjudicate: () =>
+        new Promise<PickOutcome>((resolve) => {
+          resolveAdjudicate = resolve;
+        }),
+      defaultSink: () =>
+        new Promise<SubmitOutcome>((resolve) => {
+          resolveSink = resolve;
+        }),
+    });
+
+    try {
+      // Plain-text submit retains synchronously until defaultSink resolves.
+      shell.setDraft("background voice send");
+      shell.actions.submit();
+      expect(activeRetains).toBe(1);
+
+      resolveSink({ kind: "success" });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(activeRetains).toBe(0);
+
+      // Slash adjudication hands off to defaultSink without dropping activeRetains to 0 mid-flight.
+      minRetainsDuringChain = Number.POSITIVE_INFINITY;
+      shell.setDraft("/plain-fallback");
+      shell.actions.submit();
+      expect(activeRetains).toBe(1);
+
+      resolveAdjudicate(undefined);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(activeRetains).toBe(1);
+      expect(minRetainsDuringChain).toBe(1);
+
+      resolveSink({ kind: "success" });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(activeRetains).toBe(0);
+
+      // Disposing mid-flight releases any unsettled flight retainers.
+      shell.setDraft("in-flight before dispose");
+      shell.actions.submit();
+      expect(activeRetains).toBe(1);
+      shell.dispose();
+      expect(activeRetains).toBe(0);
+    } finally {
+      shell.dispose();
     }
   });
 });

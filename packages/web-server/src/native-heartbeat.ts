@@ -32,10 +32,15 @@ export function nativeHeartbeatText(text: string, complete: boolean): string {
         // Empty or nested envelopes cannot supply an unambiguous user-facing summary.
         if (!message || /<\/?(?:heartbeat|automation_id|decision|message)>/iu.test(message))
           return text;
-        const suffix = text.slice(offset + receipt[0].length).trim();
+        const suffix = text.slice(offset + receipt[0].length).replace(/^(?:[ \t]*\r?\n)+/u, "");
         // Multiple or stray envelopes are ambiguous; keep the original reply intact.
-        if (/<\/?heartbeat>/iu.test(suffix)) return text;
-        return [prefix, suffix].filter(Boolean).join("\n\n") || message;
+        if (
+          /<\/?heartbeat\b|<\/?(?:h|he|hea|hear|heart|heartb|heartbe|heartbea)?$/iu.test(
+            suffix.trimEnd(),
+          )
+        )
+          return text;
+        return [prefix, suffix].filter((part) => part.trim()).join("\n\n") || message;
       }
     }
     offset += line.length;

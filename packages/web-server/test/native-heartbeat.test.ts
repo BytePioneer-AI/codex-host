@@ -59,6 +59,13 @@ it("preserves the visible explanation, and reads CDATA message text", () => {
   ]);
 });
 
+it("preserves Markdown indentation after the receipt", () => {
+  for (const separator of ["\n\n", "\r\n\r\n", "\n  \n"]) {
+    const suffix = "    const value = 1;\n    use(value);";
+    assert.deepEqual(answers(view(thread(receipt() + separator + suffix))), [suffix]);
+  }
+});
+
 it("keeps user examples, other Harnesses, commentary and malformed replies literal", () => {
   for (const text of [
     `\`\`\`xml\n${receipt()}\n\`\`\``,
@@ -69,6 +76,9 @@ it("keeps user examples, other Harnesses, commentary and malformed replies liter
       .join("\n"),
     receipt("UNKNOWN"),
     `${receipt()}\n\n${receipt()}`,
+    ...["<", "<h", "<heartbeat", "</heartbeat", "<heartbeat broken"].map(
+      (suffix) => `${receipt()}\n\n${suffix}`,
+    ),
     receipt().replace("</heartbeat>", ""),
     receipt().replace("<automation_id>example</automation_id>", ""),
   ])

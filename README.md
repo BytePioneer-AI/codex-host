@@ -154,6 +154,7 @@ npm install -g @codexhost/cli
 codexhost          # Launch desktop (standalone app or enhanced official Codex Desktop)
 codexhost app      # Open the lightweight standalone app directly
 codexhost web      # Start local Web UI
+codexhost web pair # Set up remote access on a server or over SSH
 codexhost status   # Check service status
 codexhost update   # Upgrade to the latest release
 codexhost shortcut install|remove|status  # Manage macOS/Windows desktop icon

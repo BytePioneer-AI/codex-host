@@ -154,6 +154,7 @@ npm install -g @codexhost/cli
 codexhost          # 启动桌面端（独立客户端或官方 Codex 增强模式）
 codexhost app      # 直接打开轻量独立客户端
 codexhost web      # 启动本地 Web 端
+codexhost web pair # 在服务器 / SSH 终端配置远程访问
 codexhost status   # 查看服务状态
 codexhost update   # 升级到最新版本
 codexhost shortcut install|remove|status  # 管理 macOS / Windows 桌面图标

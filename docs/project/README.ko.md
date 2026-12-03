@@ -154,6 +154,7 @@ npm install -g @codexhost/cli
 codexhost          # 데스크톱 실행 (독립 앱 또는 공식 Codex 확장 모드)
 codexhost app      # 경량 독립 클라이언트 바로 실행
 codexhost web      # 로컬 Web UI 시작
+codexhost web pair # 서버 / SSH 터미널에서 원격 접속 설정
 codexhost status   # 서비스 상태 확인
 codexhost update   # 최신 버전으로 업그레이드
 codexhost shortcut install|remove|status  # macOS / Windows 데스크톱 아이콘 관리

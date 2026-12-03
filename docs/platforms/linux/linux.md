@@ -1,6 +1,6 @@
 # Linux support
 
-codexhost supports x64 and ARM64 Linux through the npm package or a self-contained `.tar.gz` archive. To use Codex Desktop, install the official ChatGPT App matching the current architecture first; Web works without it.
+codexhost supports x64 and ARM64 Linux through the npm package or a self-contained `.tar.gz` archive. To use Codex Desktop, install the official ChatGPT App matching the current architecture first; Web works without it. On headless servers, run `codexhost web pair` after installing to set up remote access (see [Terminal pairing](../../product/web-remote-access.md#终端配对)).
 
 ### npm
 

@@ -21,6 +21,7 @@ import { peerPairingEnabled, servePeerPairing } from "./peer-pairing-http.ts";
 import { resolvePeerSelfOrigin } from "./peer-pairing.ts";
 import { servePeerDelegation } from "./peer-delegation-http.ts";
 import { startPeerDelegationBridge } from "./peer-delegation-bridge.ts";
+import { attachPeerWatchNudge } from "./peer-watch-nudge.ts";
 import { servePeerWorkspaceFiles } from "./peer-workspace-files-http.ts";
 import { RemotePeerAttachments } from "./remote-peer-attachments.ts";
 import { RemotePeerWorkspaceFiles } from "./remote-peer-workspace-files.ts";
@@ -66,6 +67,7 @@ import {
 } from "./network-urls.ts";
 import { tailscaleServeState, tailscaleState } from "./tailscale-serve.ts";
 import {
+  PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
   REMOTE_PEER_FILE_PROXY_PATH,
   type WebNetworkAccessUrl,
@@ -581,7 +583,16 @@ const peerManager = new PeerHostManager(
         hasListeners: hasNotificationListeners,
         sessionId: (threadId) => remoteSessionId(hostId, threadId),
       });
-      return () => peerNotifications.close();
+      const peerWatchNudge = attachPeerWatchNudge({
+        hostId,
+        peerRealtime: realtime,
+        sendNudge: (params) =>
+          chHost.realtime?.request(PEER_WATCH_NUDGE_METHOD, params as Record<string, unknown>),
+      });
+      return () => {
+        peerNotifications.close();
+        peerWatchNudge.close();
+      };
     },
     resolveSelfShare: async (preferredOrigin) => {
       if (!accessTokens) return { error: "Remote access tokens are disabled on this Host" };

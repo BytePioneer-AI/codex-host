@@ -13,6 +13,7 @@ import {
   HOST_EXTENSION_ASSETS_PREFIX,
   HOST_EXTENSION_UPLOAD_PATH,
   PEER_DELEGATION_CHANNEL_METHOD,
+  PEER_WATCH_NUDGE_METHOD,
   THREAD_SECTION_CAPABILITY,
   clientChannelEventSchema,
 } from "@codexhost/shared-contracts";
@@ -380,6 +381,16 @@ it("preserves numeric Host errors on every native client operation", async (t) =
   });
   assert.equal(deniedPeerDelegation.status, 403);
   assert.match(await deniedPeerDelegation.text(), /\/api\/peer\/v1\/delegation/u);
+  const deniedPeerWatchNudge = await fetch(`${base}/rpc`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      method: PEER_WATCH_NUDGE_METHOD,
+      params: { hostId: "remote-peer:peer-b", threadId: "t-1" },
+    }),
+  });
+  assert.equal(deniedPeerWatchNudge.status, 403);
+  assert.match(await deniedPeerWatchNudge.text(), /internal to the Web server/u);
   const operations = {
     snapshot: { threadId: "shared" },
     rpc: { method: "turn/start", params: { threadId: "shared" } },

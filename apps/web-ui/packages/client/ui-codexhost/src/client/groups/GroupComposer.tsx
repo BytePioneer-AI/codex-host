@@ -488,7 +488,6 @@ export function GroupComposer({
               item.id === entry.id ? { ...item, status: "error", error: message } : item,
             ),
           );
-          setError(t("composer.uploadFailed", { message }));
         },
       );
     }
@@ -543,7 +542,13 @@ export function GroupComposer({
     enqueueFiles(dropped);
   };
 
-  const uploadingCount = attachments.filter((item) => item.status === "uploading").length;
+  const failedAttachment = attachments.find((item) => item.status === "error");
+  const composerError = failedAttachment
+    ? t("composer.uploadFailed", {
+        name: failedAttachment.name,
+        message: failedAttachment.error ?? "",
+      })
+    : error;
   const readyAttachments = attachments
     .filter(
       (item): item is PendingAttachment & { readonly uploaded: GroupAttachment } =>
@@ -551,16 +556,17 @@ export function GroupComposer({
     )
     .map((item) => item.uploaded);
   const canSend =
-    !sending && uploadingCount === 0 && (text.trim().length > 0 || readyAttachments.length > 0);
+    !sending &&
+    readyAttachments.length === attachments.length &&
+    (text.trim().length > 0 || readyAttachments.length > 0);
 
   const handleSend = async (): Promise<void> => {
-    const serialized = serializeMentionDraft(draft);
-    if ((!serialized && readyAttachments.length === 0) || sending || uploadingCount > 0) return;
+    if (!canSend) return;
     setSending(true);
     setError(null);
     try {
       await onSend({
-        content: serialized,
+        content: serializeMentionDraft(draft),
         ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         ...(replyTarget ? { replyToSeq: replyTarget.seq } : {}),
       });
@@ -953,10 +959,10 @@ export function GroupComposer({
           </div>
         </div>
 
-        {error !== null && (
+        {composerError !== null && (
           <div className={css.composerError} role="alert">
             <IconWarningOutlineRegular size={13} />
-            <span>{error}</span>
+            <span>{composerError}</span>
           </div>
         )}
       </div>

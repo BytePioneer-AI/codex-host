@@ -147,15 +147,17 @@ export function packGroupContextWithImages(
   const imageSet = new Set<string>();
   const imagePaths: string[] = [];
   for (const msg of packedMessages) {
+    const messagePaths: string[] = [];
     for (const attachment of msg.attachments ?? []) {
       if (attachment.kind !== "image" || imageSet.has(attachment.path)) continue;
       imageSet.add(attachment.path);
-      imagePaths.push(attachment.path);
-      if (imagePaths.length >= MAX_GROUP_TURN_IMAGES) break;
+      messagePaths.push(attachment.path);
+      if (imageSet.size >= MAX_GROUP_TURN_IMAGES) break;
     }
+    imagePaths.unshift(...messagePaths);
     if (imagePaths.length >= MAX_GROUP_TURN_IMAGES) break;
   }
-  return { context, imagePaths: imagePaths.reverse() };
+  return { context, imagePaths };
 }
 
 export function packGroupContext(

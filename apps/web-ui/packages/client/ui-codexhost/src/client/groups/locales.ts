@@ -113,7 +113,8 @@ export const en = {
   "composer.uploading": "Uploading…",
   "composer.removeAttachment": "Remove {name}",
   "composer.attachmentLimit": "Up to {max} attachments per message",
-  "composer.uploadFailed": "Upload failed. {message}",
+  "composer.uploadFailed":
+    "Couldn’t upload {name} ({message}). Remove the file, then send or attach it again.",
   "timeline.attachmentImage": "[Image]",
   "timeline.attachmentFile": "[File]",
   "timeline.nameSeparator": ", ",
@@ -299,7 +300,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "composer.uploading": "上传中…",
   "composer.removeAttachment": "移除 {name}",
   "composer.attachmentLimit": "单条消息最多添加 {max} 个附件",
-  "composer.uploadFailed": "上传失败：{message}",
+  "composer.uploadFailed":
+    "未能上传「{name}」（{message}）。请移除该文件后发送，或重新添加后再试。",
   "timeline.attachmentImage": "[图片]",
   "timeline.attachmentFile": "[文件]",
   "timeline.nameSeparator": "、",

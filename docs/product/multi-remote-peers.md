@@ -58,11 +58,26 @@
 - **双向与多机网格互配**：
   - `add` 支持可选 `pairBack`、`meshPeerIds` 与 `selfOrigin`，在主添加完成后由当前 Hub 作为介绍人并发向目标节点与所选已有节点调用 `POST /api/peer/v1/peers`（按 `public > relay > tailscale-funnel > tailscale-https > lan` 优先级解析本机可共享地址并校验自定义 `selfOrigin` 属于本机已公布地址），互配部分跳过或失败不回滚主添加，结果以凭据脱敏后的逐项 `pairing` 报告返回。
   - `syncMesh` 支持对已有远端主机按需批量补做双向互配（`includeSelf`）或两两互通（`includeMesh`）；`list` 摘要包含可选 `supportsPeerPairing`、`pairedBack` 与 `linkedPeerIds`（基于对方 `manifest.peerNodes` 与本机已配置远端主机求交得到的跨机出边，不暴露第三方节点信息），`test` 摘要包含 `supportsPeerPairing` 与 `pairedBack`。
-- **SSRF 防护与用户代理遵循**：默认拒绝回连本机回环地址（`localhost`、`127.0.0.0/8`、`[::1]`）、未指定地址（`0.0.0.0/8`、`::`）以及常见链路本地 / 云元数据地址（`169.254.0.0/16`、`fe80::/10`、`metadata.google.internal`、`metadata.goog`、`fd00:ec2::254`）；仅在显式配置 `CODEXHOST_ALLOW_LOOPBACK_PEERS=1`（本地双节点开发/测试）时放行回环地址。在通过上述主机与解析策略校验后，Hub 发往远端 Peer 的所有出站请求（含 `manifest` 周期探测、实时事件流、RPC、附件与工作区文件转发）统一遵循用户的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 及系统代理配置（支持 `NO_PROXY` 中的 CIDR 网段规则如 `192.168.0.0/16`、`10.0.0.0/8`，并对回环、`*.local` 与 Tailscale `100.64.0.0/10` 地址保持直连；无协议前缀的 `host:port` 默认按 HTTP 代理处理（HTTP Peer 走代理转发，HTTPS Peer 走 CONNECT 隧道），配置了无效或不支持协议的代理 URL 时 fail-closed 拒绝而不静默直连，仅在本机 DNS 解析失败且已配置有效代理时交由代理侧解析；`NODE_USE_ENV_PROXY=0` 可显式关闭环境变量代理）。
+- **SSRF 防护与用户代理遵循**：默认拒绝回连本机回环地址（`localhost`、`127.0.0.0/8`、`[::1]`）、未指定地址（`0.0.0.0/8`、`::`）以及常见链路本地 / 云元数据地址（`169.254.0.0/16`、`fe80::/10`、`metadata.google.internal`、`metadata.goog`、`fd00:ec2::254`）；仅在显式配置 `CODEXHOST_ALLOW_LOOPBACK_PEERS=1`（本地双节点开发/测试）或针对 `SshTunnel` 当前存活的托管回环端口（精准白名单，不全局放开 loopback）时放行回环地址。在通过上述主机与解析策略校验后，Hub 发往远端 Peer 的所有出站请求（含 `manifest` 周期探测、实时事件流、RPC、附件与工作区文件转发）统一遵循用户的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 及系统代理配置（支持 `NO_PROXY` 中的 CIDR 网段规则如 `192.168.0.0/16`、`10.0.0.0/8`，并对回环、`*.local` 与 Tailscale `100.64.0.0/10` 地址保持直连；无协议前缀的 `host:port` 默认按 HTTP 代理处理（HTTP Peer 走代理转发，HTTPS Peer 走 CONNECT 隧道），配置了无效或不支持协议的代理 URL 时 fail-closed 拒绝而不静默直连，仅在本机 DNS 解析失败且已配置有效代理时交由代理侧解析；`NODE_USE_ENV_PROXY=0` 可显式关闭环境变量代理）。
+
+### 自研 SSH 传输（`transportKind: "ssh"`）
+
+除 HTTPS / HTTP 直连外，Peer Hub 支持直接通过本机 OpenSSH 隧道连接运行 `codexhost` 的远端主机，无需暴露远端公网端口，也无需依赖 Codex Desktop 的 SSH 连接；底层复用全部 `remote-peer:<peerId>` 业务链路（会话、实时流、工作区文件、附件、跨机委派与监听）：
+
+- **传输与握手流程**：
+  - 本地通过 `codexhost/remote-peers/ssh/listConfigHosts` 读取 `~/.ssh/config`（含递归 `Include`）提供主机快捷选择，并通过 `testSsh` / `addSsh` 发起连接。
+  - 连接前通过系统 `ssh` 在远端执行 `codexhost web ssh-handshake --json`（由原生 Rust `launcher` 提供）：若远端尚未运行 `codexhost web` 则先尝试拉起，调用本机 `/api/codexhost/accessTokenGet` 读取远端访问令牌，校验 `/api/peer/v1/manifest` 后向 stdout 输出单行 `__CODEXHOST_SSH_HANDSHAKE__={...}`（仅包含远端回环端口、令牌与节点元数据）。若远端未安装或版本过旧，分别返回 `remote/ssh-codexhost-missing` / `remote/ssh-codexhost-outdated`。
+  - 随后由 `SshTunnel` 启动托管进程 `ssh -N -L 127.0.0.1:<localPort>:127.0.0.1:<remotePort>` 将远端回环端口映射至本机随机空闲回环端口，并仅将该托管端口注册进出站回环白名单；Peer 持久化记录仍保存逻辑 `origin`（`ssh://[user@]host[:port]`），不把临时本地端口写入配置。
+  - 远端 `web-server` 仅当请求同时满足本机连接且携带 `LOCAL_CREDENTIAL` 时授予 `local: true`，因此经 SSH 隧道转发的远端 Token 访问始终保持 `local: false`，不具备远端本机高危管理权限。
+- **公钥与密码双认证（零明文落盘）**：
+  - 默认支持 `auto` / `key`（复用 `~/.ssh/config`、`ssh-agent` 或指定私钥）与 `password`（密码登录），并统一经由本机 `SshAskpassBroker` + 原生 `codexhost internal ssh-askpass`（仅接受本机回环一次性 Token 请求）配合 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE=force` 处理交互式认证。
+  - 若需要密码、私钥口令、2FA 验证码或首次连接主机指纹确认，后端经实时事件流下发 `codexhost/remote-peers/ssh/authPrompt`，前端全局浮层弹窗承接并通过 `codexhost/remote-peers/ssh/respondAuth` 一次性回传；单次连接中交互确认的新密码仅在内存中以可清零 `Buffer` 供本次握手后续步骤复用并在 `finally` 立即清零，绝不写入配置文件、命令行参数或日志。
+  - 密码登录支持可选「连接成功后自动配置专用免密密钥」（`installAuthorizedKey`）：本地自动生成 `0600` 权限的专用 `ed25519` 密钥对并安全写入远端 `~/.ssh/authorized_keys`，后续重连自动切换为免密公钥模式；移除该 SSH 主机时自动停止托管隧道进程并清理其专用密钥对。
+- **权限边界**：`listConfigHosts`、`testSsh`、`addSsh`、`installSsh` 与 `respondAuth` 均仅限本机已认证会话（`ctx.auth.local === true`）调用；`respondAuth` 同时校验 `promptId` 与 `sessionId` 归属。
 
 ## Web 界面入口
 
-- **设置 → 远程访问**：提供「共享本机」与「远程主机」双标签，支持粘贴连接链接或手动填写地址/令牌、测试连接、编辑、重连与移除。「添加远程主机」弹窗提供默认不勾选的「双向互通」区块，可按需开启双向互配（支持切换本机共享地址，未开启远程共享时引导前往「共享本机」）及勾选已有主机两两互通；列表页展示「⇄ 双向」标识、单主机快捷「开启双向互通」、头部「一键互通」弹窗、全部成功时自动淡出的单行结果提示（失败/跳过时常驻展开明细），以及列表下方的交互式「连接拓扑」有向图（直观展示本机与各远端主机之间的双向/单向及跨机连通关系，支持节点拖动排版与本地持久化、按需重置、悬停聚焦与流光连线动效）。
+- **设置 → 远程访问**：提供「共享本机」与「远程主机」双标签，支持「连接链接 / 手动」与「SSH 连接」两种添加方式（SSH 表单支持 `~/.ssh/config` 快捷选择、主机/用户名/端口、留空密码自动走本机公钥或填写密码并按需自动配置专用免密密钥、默认折叠的高级选项指定自定义私钥路径，以及实时弹窗承接密码/口令/2FA/主机指纹确认）、测试连接、编辑、重连与移除；SSH 主机在列表中显示带锁图标的 `SSH` 徽标。「添加远程主机」弹窗提供默认不勾选的「双向互通」区块，可按需开启双向互配（支持切换本机共享地址，未开启远程共享时引导前往「共享本机」）及勾选已有主机两两互通；列表页展示「⇄ 双向」标识、单主机快捷「开启双向互通」、头部「一键互通」弹窗、全部成功时自动淡出的单行结果提示（失败/跳过时常驻展开明细），以及列表下方的交互式「连接拓扑」有向图（直观展示本机与各远端主机之间的双向/单向及跨机连通关系，支持节点拖动排版与本地持久化、按需重置、悬停聚焦与流光连线动效）。
 - **新建会话凹陷顶轨**：在空白会话输入框上方提供「工作位置 → 项目」两级搜索选择器，切换远端主机后按该主机过滤项目，并支持直接通过远程目录选择器新建远端项目；若未选项目直接关闭弹窗，自动恢复为当前会话实际所属主机。
 - **侧栏主机筛选、跨主机工作区排序与会话标识**：工作区区头提供按主机与按工作区子集的持久化筛选器；从全局搜索打开位于筛选范围外的远端会话时自动放宽筛选使其可见。侧栏顶层工作区支持跨本机与多个远端主机自由拖拽混排，统一保存在当前 Hub 的 `workspaces.json`（`displayOrder`）而不修改远端节点配置；Peer 断线或禁用时保留原槽位，重连后自动归位，仅在永久移除 Peer 时清理。已开始的远端会话在输入框底栏显示只读主机与工作区标识，断连时展示内联重连条。在已连接的远端 Peer 会话及新建草稿输入框中键入 `@` 时，按该 Peer 自身的 `ChHarnessCatalog` 展示其已就绪的委派 Harness 列表与节点图标（不回落到 Hub 本机目录），选中后按既有 `subagent://codexhost.<harnessId>` 载体发往目标 Peer 并由对端 `host-runtime` 改写为对端本地委派指令。
 - **跨主机 `@` 两级委派菜单**：在支持委派的本机或远端 Peer 会话中输入 `@` / `#` 时，「远程主机」分组列出当前会话所在主机真正可达的其他已配对节点（本机视图列出所有在线且支持委派的 Peer；远端 Peer 会话视图按其 `manifest.peerNodes` 仅列出该 Peer 已互配的本机或其他 Peer）。直接点击或回车选中主机生成 `subagent://codexhost-remote/<hostId>`（仅锁定 `--host`，不限定 Harness）；按 `Tab` / `→` 或点击行尾展开按钮进入二级视图按需查看该主机已就绪的 Harness，选中后生成 `subagent://codexhost-remote/<hostId>/<harnessId>`（同时锁定 `--host` 与 `--harness`）。发往远端 Peer 的消息会在 Hub 出站前按目标 Peer 视角自动翻译 `hostId`，由目标节点的 `host-runtime` 改写为对应跨机委派指令。

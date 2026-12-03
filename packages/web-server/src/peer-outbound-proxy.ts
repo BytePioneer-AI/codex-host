@@ -69,6 +69,8 @@ export class PeerProxyConfigError extends Error {
 export type PeerOutboundFetchInit = RequestInit & {
   duplex?: "half";
   allowLoopback?: boolean | undefined;
+  /** Server-internal getter returning the live 127.0.0.1 port for a managed SSH tunnel. */
+  managedLoopbackPort?: (() => number | undefined) | undefined;
   dnsLookup?: PeerDnsLookup | undefined;
   resolvedAddresses?: readonly PeerResolvedAddress[] | undefined;
 };
@@ -800,16 +802,40 @@ async function resolveHostAddresses(
   });
 }
 
+/** True when `target` matches the exact live `http://127.0.0.1:<port>` of a managed SSH tunnel. */
+export function isManagedLoopbackTarget(
+  target: URL,
+  managedLoopbackPort?: () => number | undefined,
+): boolean {
+  if (!managedLoopbackPort) return false;
+  const port = managedLoopbackPort();
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return false;
+  }
+  return (
+    target.protocol === "http:" &&
+    stripBrackets(target.hostname) === "127.0.0.1" &&
+    Number(target.port || defaultPort(target.protocol)) === port
+  );
+}
+
 async function resolvePeerOutboundRoute(
   target: URL,
   options: {
     allowLoopback?: boolean | undefined;
+    managedLoopbackPort?: (() => number | undefined) | undefined;
     dnsLookup?: PeerDnsLookup | undefined;
     resolvedAddresses?: readonly PeerResolvedAddress[] | undefined;
     signal?: AbortSignal | undefined;
   } = {},
 ): Promise<{ proxy?: URL; lookup?: LookupFunction }> {
-  const effectiveAllowLoopback = options.allowLoopback ?? isLoopbackHost(target.hostname);
+  if (isManagedLoopbackTarget(target, options.managedLoopbackPort)) {
+    return {};
+  }
+  const effectiveAllowLoopback =
+    options.managedLoopbackPort !== undefined
+      ? false
+      : (options.allowLoopback ?? isLoopbackHost(target.hostname));
   assertAllowedPeerHost(target.hostname, { allowLoopback: effectiveAllowLoopback });
 
   const candidateProxy = resolvePeerProxyUrl(target);
@@ -998,6 +1024,7 @@ export async function peerOutboundFetch(
     if (!init) return globalThis.fetch(input);
     const {
       allowLoopback: _allowLoopback,
+      managedLoopbackPort: _managedLoopbackPort,
       dnsLookup: _dnsLookup,
       resolvedAddresses: _resolvedAddresses,
       ...fetchInit
@@ -1010,6 +1037,7 @@ export async function peerOutboundFetch(
     target = typeof input === "string" ? new URL(input) : input;
     route = await resolvePeerOutboundRoute(target, {
       allowLoopback: init?.allowLoopback,
+      managedLoopbackPort: init?.managedLoopbackPort,
       dnsLookup: init?.dnsLookup,
       resolvedAddresses: init?.resolvedAddresses,
       signal: init?.signal ?? undefined,

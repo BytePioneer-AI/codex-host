@@ -26,8 +26,9 @@ import {
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import type { RemotePeerListDirsResult, RemotePeerSummary } from "@codexhost/shared-contracts";
+import type { RemotePeerListDirsResult } from "@codexhost/shared-contracts";
 import { remotePeersApi } from "./api.ts";
+import type { RemotePeerSummaryWithSsh } from "./ssh-peer-contracts.ts";
 import {
   dispatchOpenRemotePeersSettings,
   dispatchRemotePeersUpdated,
@@ -93,7 +94,7 @@ export function RemoteWorkspaceDialog({ controller, t }: Props): ReactNode {
 
   const [peersLoading, setPeersLoading] = useState(false);
   const [peersError, setPeersError] = useState<string | null>(null);
-  const [connectedPeers, setConnectedPeers] = useState<RemotePeerSummary[]>([]);
+  const [connectedPeers, setConnectedPeers] = useState<RemotePeerSummaryWithSsh[]>([]);
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
   const [peerMenuOpen, setPeerMenuOpen] = useState(false);
 

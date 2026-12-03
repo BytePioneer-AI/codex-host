@@ -100,6 +100,15 @@ import {
   type RemoteWorkspaceDialogFace,
 } from "./RemoteWorkspaceDialog.tsx";
 import {
+  RemotePeerSshAuthController,
+  RemotePeerSshAuthModal,
+  type RemotePeerSshAuthModalFace,
+} from "./RemotePeerSshAuthModal.tsx";
+import {
+  parseSshAuthPromptEvent,
+  REMOTE_PEER_SSH_AUTH_PROMPT_EVENT,
+} from "./ssh-peer-contracts.ts";
+import {
   RemoteSessionBanner,
   RemoteSessionChip,
   type RemoteSessionBannerFace,
@@ -924,6 +933,35 @@ export function apply(ctx: ClientContext): void {
         inject: (): RemoteWorkspaceDialogFace => ({ controller: remoteWorkspaceDialog }),
       },
       RemoteWorkspaceDialog,
+    ),
+  );
+  const sshAuthController = new RemotePeerSshAuthController();
+  ctx.effect(
+    () =>
+      ctx.remote.$on(REMOTE_PEER_SSH_AUTH_PROMPT_EVENT, (payload) => {
+        const parsed = parseSshAuthPromptEvent(payload);
+        if (parsed !== null) {
+          sshAuthController.enqueue(parsed);
+        }
+      }),
+    "ui-codexhost: remote peer ssh auth prompt",
+  );
+  ctx.effect(
+    () =>
+      ctx.on("connection/reset", () => {
+        sshAuthController.clear();
+      }),
+    "ui-codexhost: clear stale ssh auth prompts on reconnect",
+  );
+  ctx.slots.inject("shell.overlay", () =>
+    ctx.slots.register(
+      {
+        name: "shell.overlay",
+        id: "codexhost.remote-peer-ssh-auth",
+        locale: NS,
+        inject: (): RemotePeerSshAuthModalFace => ({ controller: sshAuthController }),
+      },
+      RemotePeerSshAuthModal,
     ),
   );
   ctx.slots.inject("conversation.input.left", () =>

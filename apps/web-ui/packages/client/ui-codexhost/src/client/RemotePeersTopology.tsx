@@ -10,11 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import {
-  resolveRemotePeerColor,
-  type RemotePeerColor,
-  type RemotePeerSummary,
-} from "@codexhost/shared-contracts";
+import { resolveRemotePeerColor, type RemotePeerColor } from "@codexhost/shared-contracts";
 import {
   detectFallbackHostPlatform,
   hostPlatformLabel,
@@ -22,6 +18,7 @@ import {
   PlatformOsIcon,
 } from "./RemoteHostIcon.tsx";
 import type { RemotePeersTranslate as Translate } from "./RemotePeerPairing.tsx";
+import { isSshPeer, type RemotePeerSummaryWithSsh } from "./ssh-peer-contracts.ts";
 import css from "./RemotePeersPanel.module.css";
 
 const MAX_SHOWN_PEERS = 8;
@@ -55,6 +52,7 @@ interface NodeSpec {
   id: TopologyNodeId;
   label: string;
   isLocal: boolean;
+  isSsh: boolean;
   color?: RemotePeerColor;
   platform?: string;
   connected: boolean;
@@ -290,7 +288,7 @@ export function RemotePeersTopology({
   recentEdgeKeys,
   t,
 }: {
-  peers: readonly RemotePeerSummary[];
+  peers: readonly RemotePeerSummaryWithSsh[];
   localPlatform?: string;
   recentEdgeKeys?: ReadonlySet<string>;
   t: Translate;
@@ -326,6 +324,7 @@ export function RemotePeersTopology({
         id: "local",
         label: localLabel,
         isLocal: true,
+        isSsh: false,
         ...(resolvedLocalPlatform ? { platform: resolvedLocalPlatform } : {}),
         connected: true,
       },
@@ -333,6 +332,7 @@ export function RemotePeersTopology({
         id: peer.peerId,
         label: peer.name,
         isLocal: false,
+        isSsh: isSshPeer(peer),
         color: resolveRemotePeerColor(peer.hostId, peer.color),
         ...(peer.platform ? { platform: peer.platform } : {}),
         connected: peer.state === "connected",
@@ -571,6 +571,10 @@ export function RemotePeersTopology({
 
     if (node.isLocal) {
       return t("remotePeers.topology.summary.localOneWay", { name: node.label });
+    }
+
+    if (node.isSsh) {
+      return t("remotePeers.topology.summary.sshOneWay", { name: node.label });
     }
 
     return t("remotePeers.topology.summary.oneWay", { name: node.label });

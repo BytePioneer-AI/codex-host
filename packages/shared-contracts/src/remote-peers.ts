@@ -16,9 +16,15 @@ export const REMOTE_PEERS_METHODS = {
   createWorkspace: "codexhost/remote-peers/createWorkspace",
   renameWorkspace: "codexhost/remote-peers/renameWorkspace",
   deleteWorkspace: "codexhost/remote-peers/deleteWorkspace",
+  listSshConfigHosts: "codexhost/remote-peers/ssh/listConfigHosts",
+  testSsh: "codexhost/remote-peers/ssh/test",
+  addSsh: "codexhost/remote-peers/ssh/add",
+  installSsh: "codexhost/remote-peers/ssh/install",
+  respondSshAuth: "codexhost/remote-peers/ssh/respondAuth",
 } as const;
 
 export const REMOTE_PEERS_CHANGED_EVENT = "codexhost/remote-peers/changed";
+export const REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT = "codexhost/remote-peers/ssh/authPrompt";
 
 export function remotePeerHostId(peerId: string): string {
   return `${REMOTE_PEER_HOST_ID_PREFIX}${peerId}`;
@@ -34,8 +40,30 @@ export const remotePeerIdSchema = z.string().regex(REMOTE_PEER_ID_PATTERN);
 export const remotePeerNodeIdSchema = z.string().regex(REMOTE_PEER_ID_PATTERN);
 export const remotePeerHostIdSchema = z.string().regex(/^remote-peer:[a-zA-Z0-9_-]{1,64}$/u);
 
-export const remotePeerTransportKindSchema = z.enum(["relay", "tailscale", "lan", "custom"]);
+export const remotePeerTransportKindSchema = z.enum(["relay", "tailscale", "lan", "ssh", "custom"]);
 export type RemotePeerTransportKind = z.infer<typeof remotePeerTransportKindSchema>;
+
+export const remotePeerSshAuthModeSchema = z.enum(["auto", "key", "password"]);
+export type RemotePeerSshAuthMode = z.infer<typeof remotePeerSshAuthModeSchema>;
+
+export const remotePeerSshConfigSchema = z.object({
+  host: z.string().trim().min(1).max(255),
+  port: z.number().int().min(1).max(65535).optional(),
+  user: z.string().trim().min(1).max(128).optional(),
+  identityFile: z.string().trim().min(1).max(1024).optional(),
+  authMode: remotePeerSshAuthModeSchema.default("auto"),
+  remoteDataDir: z.string().trim().min(1).max(1024).optional(),
+});
+export type RemotePeerSshConfig = z.infer<typeof remotePeerSshConfigSchema>;
+
+export const remotePeerSshSummarySchema = z.object({
+  host: z.string().min(1).max(255),
+  port: z.number().int().min(1).max(65535).optional(),
+  user: z.string().min(1).max(128).optional(),
+  authMode: remotePeerSshAuthModeSchema,
+  keyInstalled: z.boolean().optional(),
+});
+export type RemotePeerSshSummary = z.infer<typeof remotePeerSshSummarySchema>;
 
 export const REMOTE_PEER_COLORS = [
   "blue",
@@ -86,6 +114,7 @@ export const remotePeerSummarySchema = z.object({
   color: remotePeerColorSchema.optional(),
   origin: z.string().min(1).max(2048),
   transportKind: remotePeerTransportKindSchema,
+  ssh: remotePeerSshSummarySchema.optional(),
   encrypted: z.boolean(),
   enabled: z.boolean(),
   state: remotePeerStateSchema,
@@ -460,3 +489,73 @@ export const delegationHostHarnessesResultSchema = z.object({
   harnesses: z.array(delegationHostHarnessOptionSchema),
 });
 export type DelegationHostHarnessesResult = z.infer<typeof delegationHostHarnessesResultSchema>;
+
+export const sshConfigHostEntrySchema = z.object({
+  alias: z.string().min(1).max(255),
+  hostName: z.string().max(255).optional(),
+  user: z.string().max(128).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  identityFile: z.string().max(1024).optional(),
+});
+export type SshConfigHostEntry = z.infer<typeof sshConfigHostEntrySchema>;
+
+export const remotePeerListSshConfigHostsResultSchema = z.object({
+  hosts: z.array(sshConfigHostEntrySchema),
+});
+export type RemotePeerListSshConfigHostsResult = z.infer<
+  typeof remotePeerListSshConfigHostsResultSchema
+>;
+
+export const remotePeerSshConnectParamsSchema = z.object({
+  host: z.string().trim().min(1).max(255),
+  port: z.number().int().min(1).max(65535).optional(),
+  user: z.string().trim().min(1).max(128).optional(),
+  identityFile: z.string().trim().min(1).max(1024).optional(),
+  authMode: remotePeerSshAuthModeSchema.default("auto"),
+  password: z.string().max(1024).optional(),
+  installAuthorizedKey: z.boolean().optional(),
+  name: z.string().trim().min(1).max(120).optional(),
+  color: remotePeerColorSchema.optional(),
+  remoteDataDir: z.string().trim().min(1).max(1024).optional(),
+  sessionId: z.string().min(1).max(128).optional(),
+});
+export type RemotePeerSshConnectParams = z.infer<typeof remotePeerSshConnectParamsSchema>;
+
+export const remotePeerSshTestResultSchema = z.object({
+  ok: z.boolean(),
+  codexhostInstalled: z.boolean(),
+  version: z.string().max(128).optional(),
+  nodeId: remotePeerNodeIdSchema.optional(),
+  platform: z.string().max(64).optional(),
+  hostname: z.string().max(255).optional(),
+  latencyMs: z.number().int().nonnegative().optional(),
+  errorCode: z.string().max(128).optional(),
+  error: z.string().max(1000).optional(),
+});
+export type RemotePeerSshTestResult = z.infer<typeof remotePeerSshTestResultSchema>;
+
+export const remotePeerSshInstallResultSchema = z.object({
+  ok: z.boolean(),
+  version: z.string().max(128).optional(),
+  message: z.string().max(1000).optional(),
+});
+export type RemotePeerSshInstallResult = z.infer<typeof remotePeerSshInstallResultSchema>;
+
+export const remotePeerSshAuthPromptSchema = z.object({
+  promptId: z.string().min(1).max(128),
+  sessionId: z.string().min(1).max(128).optional(),
+  peerId: remotePeerIdSchema.optional(),
+  host: z.string().min(1).max(255),
+  kind: z.enum(["host-key", "password", "passphrase", "otp", "generic"]),
+  prompt: z.string().min(1).max(1000),
+  echo: z.boolean(),
+});
+export type RemotePeerSshAuthPrompt = z.infer<typeof remotePeerSshAuthPromptSchema>;
+
+export const remotePeerSshRespondAuthParamsSchema = z.object({
+  promptId: z.string().min(1).max(128),
+  sessionId: z.string().min(1).max(128).optional(),
+  response: z.string().max(1024).optional(),
+  cancel: z.boolean().optional(),
+});
+export type RemotePeerSshRespondAuthParams = z.infer<typeof remotePeerSshRespondAuthParamsSchema>;

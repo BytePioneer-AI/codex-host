@@ -72,7 +72,7 @@ import {
   REMOTE_PEER_FILE_PROXY_PATH,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
-import { RequestTrust } from "./request-trust.ts";
+import { isLocalConnection, RequestTrust } from "./request-trust.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
@@ -576,6 +576,7 @@ const peerManager = new PeerHostManager(
   {
     allowLoopback: allowLoopbackPeers,
     localNodeId: localPeerNodeId,
+    launcherPath: launcher,
     projector: (threadId) => peerAttachments.projector(threadId),
     onPeerRealtime: (hostId, realtime) => {
       const peerNotifications = new ChPushNotifications(realtime, push, {
@@ -1256,11 +1257,16 @@ server.on("upgrade", (request, socket, head) => {
     sidebarBrowser.upgrade(request, socket, head, trust, auth);
     return;
   }
-  if (auth !== undefined && !auth.admitUpgrade(request, socket)) return;
+  const upgradeCredential = auth?.admitUpgrade(request, socket);
+  if (auth !== undefined && upgradeCredential === undefined) return;
+  const upgradeLocal =
+    auth === undefined
+      ? isLocalConnection(request)
+      : upgradeCredential === LOCAL_CREDENTIAL && isLocalConnection(request);
   if (path === "/api/remote.mux") {
     webTelemetry.observeAuthenticatedUpgrade(request, trust, relay.access.kind);
     wss.handleUpgrade(request, socket, head, (ws) =>
-      streams.attach(ws, trust.relaySockets.has(request.socket)),
+      streams.attach(ws, trust.relaySockets.has(request.socket), upgradeLocal),
     );
   } else {
     void (pluginRuntime?.upgrade(request, socket, head) ?? Promise.resolve(false))

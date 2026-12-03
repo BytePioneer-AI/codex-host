@@ -14,10 +14,8 @@ import {
   releaseAnnouncementGetResultSchema,
   remotePeerCreateDirResultSchema,
   remotePeerListDirsResultSchema,
-  remotePeerListResultSchema,
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
-  remotePeerSummarySchema,
   remotePeerTestResultSchema,
   remotePeerWorkspaceMutationResultSchema,
   updateCheckResultSchema,
@@ -38,7 +36,6 @@ import {
   type RemotePeerDeleteWorkspaceParams,
   type RemotePeerPairingReport,
   type RemotePeerRenameWorkspaceParams,
-  type RemotePeerSummary,
   type RemotePeerSyncMeshParams,
   type RemotePeerTestParams,
   type RemotePeerUpdateParams,
@@ -51,6 +48,17 @@ import {
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { DesktopScreenshotProgress } from "./desktop-screenshot.ts";
+import {
+  parseRemotePeerListResultWithSsh,
+  parseRemotePeerSummaryWithSsh,
+  parseSshInstallResult,
+  parseSshListConfigHostsResult,
+  parseSshTestResult,
+  REMOTE_PEER_SSH_METHODS,
+  type RemotePeerSshConnectParams,
+  type RemotePeerSshRespondAuthParams,
+  type RemotePeerSummaryWithSsh,
+} from "./ssh-peer-contracts.ts";
 import {
   DESKTOP_SCREENSHOT_DISPLAYS_PATH,
   DESKTOP_SCREENSHOT_PATH,
@@ -501,16 +509,16 @@ export const harnessCommandApi = {
     }),
 };
 
-function parseRemotePeerResult(value: unknown): { peer: RemotePeerSummary } {
+function parseRemotePeerResult(value: unknown): { peer: RemotePeerSummaryWithSsh } {
   const candidate =
     value !== null && typeof value === "object" && "peer" in value
       ? (value as { peer: unknown }).peer
       : value;
-  return { peer: remotePeerSummarySchema.parse(candidate) };
+  return { peer: parseRemotePeerSummaryWithSsh(candidate) };
 }
 
 function parseRemotePeerAddResult(value: unknown): {
-  peer: RemotePeerSummary;
+  peer: RemotePeerSummaryWithSsh;
   pairing?: RemotePeerPairingReport;
 } {
   const { peer } = parseRemotePeerResult(value);
@@ -525,7 +533,7 @@ function parseRemotePeerAddResult(value: unknown): {
 
 export const remotePeersApi = {
   list: async () =>
-    remotePeerListResultSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.list, {})),
+    parseRemotePeerListResultWithSsh(await call<unknown>(REMOTE_PEERS_METHODS.list, {})),
   add: async (input: RemotePeerAddParams) =>
     parseRemotePeerAddResult(await call<unknown>(REMOTE_PEERS_METHODS.add, input)),
   update: async (input: RemotePeerUpdateParams) =>
@@ -540,6 +548,32 @@ export const remotePeersApi = {
     remotePeerTestResultSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.test, input)),
   syncMesh: async (input: RemotePeerSyncMeshParams) =>
     remotePeerPairingReportSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.syncMesh, input)),
+  listSshConfigHosts: async () =>
+    parseSshListConfigHostsResult(await call<unknown>(REMOTE_PEER_SSH_METHODS.listConfigHosts, {})),
+  testSsh: async (input: RemotePeerSshConnectParams) =>
+    parseSshTestResult(
+      await call<unknown>(
+        REMOTE_PEER_SSH_METHODS.test,
+        input as unknown as Record<string, unknown>,
+      ),
+    ),
+  addSsh: async (input: RemotePeerSshConnectParams) =>
+    parseRemotePeerResult(
+      await call<unknown>(REMOTE_PEER_SSH_METHODS.add, input as unknown as Record<string, unknown>),
+    ),
+  installSsh: async (input: RemotePeerSshConnectParams) =>
+    parseSshInstallResult(
+      await call<unknown>(
+        REMOTE_PEER_SSH_METHODS.install,
+        input as unknown as Record<string, unknown>,
+      ),
+    ),
+  respondSshAuth: async (input: RemotePeerSshRespondAuthParams) => {
+    await call<unknown>(
+      REMOTE_PEER_SSH_METHODS.respondAuth,
+      input as unknown as Record<string, unknown>,
+    );
+  },
   listDirs: async (peerId: string, path?: string) =>
     remotePeerListDirsResultSchema.parse(
       await call<unknown>(

@@ -1084,7 +1084,12 @@ const server = createWebServer((request, response) => {
           return;
         }
       } else if (pathname.startsWith("/role-avatars/builtin/")) {
-        await send(request, response, assets.dist(pathname), IMMUTABLE_CACHE);
+        await send(
+          request,
+          response,
+          assets.dist(pathname),
+          url.includes("v=") ? IMMUTABLE_CACHE : undefined,
+        );
         return;
       }
       response.writeHead(404, { "cache-control": "no-store" }).end();

@@ -11,6 +11,8 @@ export const ROLE_ACCENT_SWATCHES: Readonly<Record<RoleAccentColor, string>> = {
   aqua: "#7fa5a6",
 };
 
+const BUILTIN_ROLE_AVATAR_REV = "2";
+
 /**
  * Resolve a Role avatar reference to the Web route that serves it.
  * @param avatar - `builtin:<id>`, `custom:<file>`, or `catalog:<file>` from the Role contract.
@@ -18,7 +20,7 @@ export const ROLE_ACCENT_SWATCHES: Readonly<Record<RoleAccentColor, string>> = {
  */
 export function roleAvatarUrl(avatar: RoleAvatar | string): string {
   if (avatar.startsWith("builtin:"))
-    return `role-avatars/builtin/${encodeURIComponent(avatar.slice("builtin:".length))}.webp`;
+    return `role-avatars/builtin/${encodeURIComponent(avatar.slice("builtin:".length))}.webp?v=${BUILTIN_ROLE_AVATAR_REV}`;
   if (avatar.startsWith("custom:"))
     return `role-avatars/custom/${encodeURIComponent(avatar.slice("custom:".length))}`;
   if (avatar.startsWith("catalog:"))

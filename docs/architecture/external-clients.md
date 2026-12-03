@@ -111,7 +111,7 @@ Rarely needed: debugging only. Exports the full Thread to a JSON file and return
 
 客户端不是 Thread。它以 `client:<name>` 作为自己发起工作的父来源，也作为自己 watch 的被通知方：
 
-- 外部监听把客户端未指定父 Thread 的 `delegate start` 补成 `parentThreadId: client:<name>`，未指定 `--notify` 的 `thread watch` 和 `thread unwatch` 补成 `notifyThreadId: client:<name>`；指向其他客户端的值被拒绝。
+- 外部监听把客户端未指定父 Thread 的 `delegate start` 补成 `parentThreadId: client:<name>`，未指定 `--notify` 的 `thread watch` 补成 `notifyThreadId: client:<name>`；`POST /v1/thread/unwatch` 省略 `notifyThreadId` 时和 MCP `thread_unwatch` 一样按调用客户端处理，CLI `thread unwatch` 则必须给出 `--notify`；指向其他客户端的值被拒绝。
 - 这类委派写入普通的 v1 Delegation 关系，父标识为 `client:<name>`。幂等重试、`thread list --client <name>`（即按该父标识列举）沿用既有路径；旧版本读取时只是一个不存在的父 Thread，不会丢弃记录。
 - 客户端没有自己的工作目录，所以无父委派必须给出 `--cwd`；Registry 把它交给共享 catalog 或唯一的 Host 会话，无法唯一确定时返回 `PARENT_THREAD_AMBIGUOUS`。
 - 经外部监听且未给 `--cwd` 的 `thread list` 不限定工作目录。

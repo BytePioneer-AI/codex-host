@@ -960,6 +960,14 @@ export async function runDelegationCli(input: {
           "--notify <thread> is required: the Thread whose notifications are removed",
         );
       const rawThread = parsed.positionals[0];
+      const target = rawThread
+        ? resolveThreadTarget(rawThread, undefined, { allowNonPeerRemote: true })
+        : undefined;
+      if (isRemoteHostId(target?.hostId))
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Cross-host thread unwatch is not supported yet",
+        );
       writeResult(
         "thread unwatch",
         await requestRuntime({
@@ -967,7 +975,7 @@ export async function runDelegationCli(input: {
           path: "/v1/thread/unwatch",
           body: {
             notifyThreadId: normalizeNotifyTarget(notifyThread),
-            ...(rawThread ? { threadId: normalizeThreadId(rawThread) } : {}),
+            ...(target ? { threadId: target.threadId } : {}),
           },
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         }),

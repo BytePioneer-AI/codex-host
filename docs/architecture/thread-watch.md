@@ -115,8 +115,9 @@ EOF
 换主控或主控退役时，前任派出的子会话常常要继续运行、改由接任者跟进；只要通知前任的 watch 还在，子会话一停就会给前任启动一轮。`thread unwatch --notify <前任>` 删除所有通知前任的 watch，不影响被观察 Thread 本身：
 
 - 状态为 `watching`、`pendingDelivery`（已观察到结果、等前任空闲）和 `undeliverable` 的都删除。再给出被观察 Thread 时只删这一对。
-- 别人发给前任的信箱消息保留，与 `thread cancel` 的规则相同。前任自己用 `--mailbox --watch true` 发出、尚未送达的消息照常送达，只去掉送达后通知前任的那项登记，结果中记为 `afterDelivery`。
+- 别人发给前任的信箱消息保留，与 `thread cancel` 的规则相同。前任自己用 `--mailbox --watch true` 发出、尚未送达的消息（包括正在发送的）照常送达，只去掉送达后通知前任的那项登记，结果中记为 `afterDelivery`。
 - 已开始发送的通知撤不回，列在 `inFlight` 中，按原规则送达后清理。
+- 摘除在落盘前先从内存去掉该 watch（信箱消息则先去掉送达后登记），等待落盘期间的观察、投递和重复摘除都不会再保存或发送它；落盘失败时恢复原状并报错。
 - `--notify` 必须写明，CLI 不用调用方补全，防止接任者误删自己的 watch。外部客户端通过 HTTP 省略 `notifyThreadId` 时删除通知自己的 watch，MCP `thread_unwatch` 只删除通知调用客户端的 watch。
 
 交接时先 `thread unwatch --notify <前任>`，再按需取消前任，最后对接手的每个子会话 `thread watch <子会话> --notify <接任者>` 并检查每次返回值：`alreadyTerminal` 先读取并处理结果，`alreadyNeedsInput` 先处理待回答问题（这两种情况都不会注册 watch，也不会再发通知）。

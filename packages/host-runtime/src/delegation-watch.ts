@@ -518,8 +518,8 @@ export class DelegationWatchService {
   /**
    * Stop notifying a Thread, so one whose work was handed over is not woken by it. Mailbox
    * messages to it were sent by others and stay; a message it sent with a watch is still
-   * delivered and loses only the watch that would notify it afterwards. A notification already
-   * being sent cannot be withdrawn and is reported instead.
+   * delivered, even while it is being sent, and loses only the watch that would notify it
+   * afterwards. A notification already being sent cannot be withdrawn and is reported instead.
    */
   async unwatch(input: ThreadUnwatchInput): Promise<ThreadUnwatchResult> {
     await this.#ready;
@@ -536,32 +536,37 @@ export class DelegationWatchService {
         ? watch.watchAfterDelivery?.notifyThreadId === notifyThreadId
         : watch.notifyThreadId === notifyThreadId;
       if (!notifies) continue;
-      if (watch.delivering) {
-        inFlight.push({ threadId: watch.threadId });
-      } else if (mail) {
-        const updated = persisted(watch);
-        delete updated.watchAfterDelivery;
+      if (mail) {
+        // Dropped before the write, so a delivery finishing meanwhile, even one already being
+        // sent, does not register it; the message itself is still delivered.
+        const promised = watch.watchAfterDelivery;
+        delete watch.watchAfterDelivery;
         try {
-          await this.#write((store) => store.save(updated), true);
+          await this.#persist(watch, true);
         } catch (error) {
+          if (promised) watch.watchAfterDelivery ??= promised;
           throw new DelegationControlError(
             "INTERNAL_ERROR",
             `Could not update mailbox watch: ${errorMessage(error)}`,
           );
         }
-        delete watch.watchAfterDelivery;
         removed.push({ threadId: watch.threadId, state: "afterDelivery" });
+      } else if (watch.delivering) {
+        inFlight.push({ threadId: watch.threadId });
       } else {
+        // Taken out before the write, so an observation, delivery or second unwatch meanwhile
+        // skips it instead of saving or sending it again.
+        const index = this.#watches.indexOf(watch);
+        this.#watches.splice(index, 1);
         try {
           await this.#write((store) => store.remove(watch.id), true);
         } catch (error) {
+          this.#watches.splice(Math.min(index, this.#watches.length), 0, watch);
           throw new DelegationControlError(
             "INTERNAL_ERROR",
             `Could not remove Thread watch: ${errorMessage(error)}`,
           );
         }
-        const index = this.#watches.indexOf(watch);
-        if (index >= 0) this.#watches.splice(index, 1);
         removed.push({ threadId: watch.threadId, state: watch.state });
       }
     }

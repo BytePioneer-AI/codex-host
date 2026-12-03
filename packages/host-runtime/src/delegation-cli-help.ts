@@ -107,7 +107,7 @@ A watch is one-shot. thread unwatch removes watches without stopping the watched
   "thread unwatch": `codexhost thread unwatch --notify <thread> [<thread>] [--format json|compact|text]
 Remove the watches that would notify the --notify Thread, so it is not woken, for example when a successor takes over its work. The watched Threads keep running. With a positional Thread, only the watch on that Thread is removed.
 --notify is required and never defaults to the caller. Watching, pendingDelivery and undeliverable watches are removed.
-Mailbox messages sent to the --notify Thread are kept. A mailbox message it sent with --watch true is still delivered; only the watch registered after delivery is removed (state afterDelivery).
+Mailbox messages sent to the --notify Thread are kept. A mailbox message it sent with --watch true is still delivered, even one already being sent; only the watch registered after delivery is removed (state afterDelivery).
 removed lists each removed watch with its state. inFlight lists notifications already being sent; they cannot be withdrawn.
 To hand watched work to another Thread, run thread unwatch --notify <old>, then thread watch <thread> --notify <new> for each Thread taken over and check each watch response: read and handle alreadyTerminal results, and answer alreadyNeedsInput questions (neither registers a watch).`,
   "thread watches": `codexhost thread watches [--format json|compact|text]

@@ -2,9 +2,14 @@ import { randomBytes } from "node:crypto";
 import { link, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { peerIdFromRemoteHostId } from "@codexhost/shared-contracts";
+import { groupRoomIdSchema, peerIdFromRemoteHostId } from "@codexhost/shared-contracts";
 
-import type { ThreadWatchEntry, ThreadWatchOutcome } from "./delegation-types.js";
+import type {
+  ThreadWatchEntry,
+  ThreadWatchGroupSource,
+  ThreadWatchOutcome,
+  ThreadWatchSubscription,
+} from "./delegation-types.js";
 
 /**
  * A watch or mailbox message as kept on disk. Holds watch metadata and the text of mailbox
@@ -25,8 +30,9 @@ export interface PersistedWatch extends ThreadWatchEntry {
   /** Recorded when the watched Thread stops, for client events. */
   harnessId?: string;
   refs?: string[];
+  sourceGroup?: ThreadWatchGroupSource;
   /** Mailbox message: watch the Turn that delivers it, notifying this Thread. */
-  watchAfterDelivery?: { notifyThreadId: string; timeoutMs: number };
+  watchAfterDelivery?: ThreadWatchSubscription;
 }
 
 export interface DelegationWatchStore {
@@ -97,6 +103,19 @@ function optionalNumber(value: unknown): boolean {
   return value === undefined || Number.isFinite(value);
 }
 
+function optionalGroupSource(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const source = value as Partial<ThreadWatchGroupSource>;
+  return (
+    groupRoomIdSchema.safeParse(source.roomId).success &&
+    typeof source.roomTitle === "string" &&
+    source.roomTitle.trim().length > 0 &&
+    Number.isSafeInteger(source.sourceSeq) &&
+    (source.sourceSeq ?? 0) > 0
+  );
+}
+
 function parseWatchFile(text: string): WatchFile {
   const value = JSON.parse(text) as Partial<WatchFile> | null;
   const owner = value?.owner;
@@ -128,11 +147,13 @@ function parseWatchFile(text: string): WatchFile {
     !optionalString(watch.harnessId) ||
     (watch.refs !== undefined &&
       (!Array.isArray(watch.refs) || watch.refs.some((ref) => typeof ref !== "string"))) ||
+    !optionalGroupSource(watch.sourceGroup) ||
     !optionalString(watch.message) ||
     !optionalString(watch.from) ||
     (watch.watchAfterDelivery !== undefined &&
       (typeof watch.watchAfterDelivery?.notifyThreadId !== "string" ||
-        !Number.isSafeInteger(watch.watchAfterDelivery.timeoutMs)))
+        !Number.isSafeInteger(watch.watchAfterDelivery.timeoutMs) ||
+        !optionalGroupSource(watch.watchAfterDelivery.sourceGroup)))
   ) {
     throw new Error("unrecognized watch record");
   }

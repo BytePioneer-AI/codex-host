@@ -23,6 +23,7 @@ import {
   type DelegationThreadListResult,
   type DelegationThreadSnapshot,
   type DelegationWatchApi,
+  type GroupWatchContext,
   type HarnessInspectInput,
   type HarnessInspectResult,
   type HarnessListInput,
@@ -550,6 +551,31 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       this.#harnessCatalog?.groups ??
       [...this.#registrations].find((registration) => registration.groups)?.groups
     );
+  }
+
+  async groupWatchContext(
+    requestedCaller: string | undefined,
+    auth: DelegationCallerAuthContext | undefined,
+  ): Promise<GroupWatchContext | undefined> {
+    if (auth?.kind !== "agent") return undefined;
+    let callerThreadId = auth.boundThreadId;
+    if (!callerThreadId) {
+      if (!requestedCaller) return undefined;
+      const { ids: active } = await this.#collectActiveNativeThreadIds();
+      for (const registration of this.#registrations) {
+        for (const id of registration.groups?.activeNativeThreadIds() ?? []) active.add(id);
+      }
+      if (active.size !== 1 || !active.has(requestedCaller)) return undefined;
+      callerThreadId = requestedCaller;
+    }
+    let sourceGroup: GroupWatchContext["sourceGroup"] | undefined;
+    for (const registration of this.#registrations) {
+      const source = registration.groupWatchSource?.(callerThreadId);
+      if (!source) continue;
+      if (sourceGroup) return undefined;
+      sourceGroup = source;
+    }
+    return sourceGroup ? { callerThreadId, sourceGroup } : undefined;
   }
 
   get size(): number {

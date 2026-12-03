@@ -22,7 +22,7 @@ import {
   type GroupsUpdateParams,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
-import { DelegationControlError } from "./delegation-types.js";
+import { DelegationControlError, type ThreadWatchGroupSource } from "./delegation-types.js";
 import { packGroupContextWithImages } from "./group-context-packer.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import {
@@ -55,6 +55,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
 }
 interface Wake {
   roomId: string;
+  sourceSeq: number;
   memberId: string;
   originMemberId: string;
   epoch: number;
@@ -63,6 +64,7 @@ interface Wake {
 type FinalText = () => string | undefined | Promise<string | undefined>;
 interface Flight {
   wake: Wake;
+  roomTitle: string;
   turnId?: string;
   early: Map<string, FinalText>;
   completing?: boolean;
@@ -378,9 +380,10 @@ export class GroupRoomHost {
           wakeThreadId === previousThreadId || wake.memberId === member.memberId,
       );
       const awakened = input.redeliverFrom !== undefined && member.status === "active";
-      if (awakened) {
+      if (input.redeliverFrom !== undefined && member.status === "active") {
         this.#enqueue(member.threadId, {
           roomId: room.roomId,
+          sourceSeq: input.redeliverFrom,
           memberId: member.memberId,
           originMemberId: member.memberId,
           epoch: room.humanEpoch,
@@ -396,6 +399,17 @@ export class GroupRoomHost {
       const room = await this.#room(input.roomId);
       return input.notice ? this.#publishNotice(room, input) : this.#publish(room, input);
     });
+  }
+
+  watchSource(threadId: string): ThreadWatchGroupSource | undefined {
+    const flight = this.#flights.get(threadId);
+    if (!flight?.turnId || flight.completing || this.options.activeTurn(threadId) !== flight.turnId)
+      return undefined;
+    return {
+      roomId: flight.wake.roomId,
+      roomTitle: flight.roomTitle,
+      sourceSeq: flight.wake.sourceSeq,
+    };
   }
 
   postFromCli(input: GroupsPostMessageParams, handles: readonly string[], threadId?: string) {
@@ -580,6 +594,7 @@ export class GroupRoomHost {
     for (const member of targets)
       this.#enqueue(member.threadId, {
         roomId: room.roomId,
+        sourceSeq: message.seq,
         memberId: member.memberId,
         originMemberId: sender ? originMemberId : member.memberId,
         epoch,
@@ -674,6 +689,7 @@ export class GroupRoomHost {
       if (wakes.get(key) !== wake || this.#closed) continue;
       const flight: Flight = {
         wake: { ...wake },
+        roomTitle: prepared.room.title,
         early: new Map(),
       };
       this.#flights.set(threadId, flight);

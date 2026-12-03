@@ -718,8 +718,7 @@ export async function runDelegationCli(input: {
           path: "/v1/thread/send",
           body: {
             ...target,
-            // A mailbox message names its sender when it is delivered later.
-            ...((remote || mailbox === "true") && caller
+            ...((remote || mailbox === "true" || watch === "true") && caller
               ? { callerThreadId: normalizeThreadId(caller) }
               : {}),
             message,
@@ -936,6 +935,7 @@ export async function runDelegationCli(input: {
               ? { callerThreadId: normalizeThreadId(caller) }
               : {}),
             ...(notifyThread ? { notifyThreadId: normalizeNotifyTarget(notifyThread) } : {}),
+            ...(caller ? { callerThreadId: normalizeThreadId(caller) } : {}),
             timeoutMs: value(parsed, "--timeout-ms")
               ? positiveInteger(value(parsed, "--timeout-ms"), "--timeout-ms")
               : DEFAULT_WATCH_TIMEOUT_MS,

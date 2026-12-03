@@ -20,11 +20,15 @@ import {
   groupsUpdateMemberResultSchema,
   harnessIdSchema,
   hostThreadIdSchema,
+  parseThreadWatchNotice,
   rolesSaveResultSchema,
   type ClientChannelEvent,
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
+import { routeDelegationRequest } from "../src/delegation-control-server.js";
+import type { DelegationStartResult } from "../src/delegation-types.js";
 import {
   createFixture,
   messageParams,
@@ -44,8 +48,8 @@ afterEach(async () => {
   for (const fixture of fixtures.splice(0)) await stopFixture(fixture);
 });
 
-async function setup() {
-  const fixture = createFixture();
+async function setup(options?: Parameters<typeof createFixture>[0]) {
+  const fixture = createFixture(options);
   fixtures.push(fixture);
   await fixture.ready;
   const call = async (method: string, params: JsonObject = {}) => {
@@ -262,6 +266,92 @@ it("coalesces while a private Turn is busy and never republishes that Turn", asy
   expect(text).toContain("first request");
   expect(text).toContain("second request");
   expect(text).not.toContain("private answer");
+});
+
+it("routes a late watched result back to the triggering room without replaying the private Turn", async () => {
+  const registry = new DelegationControlRegistry();
+  try {
+    const { fixture, call, create, post, read, started, answer } = await setup({
+      onDelegationApi: (api) => registry.register(api),
+    });
+    const lead = await startPiThread(fixture);
+    const privateTurn = await startPiTurn(fixture, lead);
+    const room = await create([{ kind: "existing", threadId: lead }], { title: "Original" });
+    const other = await create([{ kind: "existing", threadId: lead }], { title: "Other" });
+    const auth = { kind: "agent", boundThreadId: lead } as const;
+    const request = (route: string, body: Record<string, unknown>) =>
+      routeDelegationRequest({ api: registry, watchApi: registry }, route, body, auth);
+    const task = await post(room.roomId, "Please delegate", {
+      targetMemberIds: [room.members[0]!.memberId],
+    });
+    await post(room.roomId, "Unaddressed follow-up context");
+    await answer(privateTurn, 0, "Private before delegation");
+    const groupTurn = await started(lead, privateTurn);
+    await vi.waitFor(async () => {
+      const current = groupsGetResultSchema.parse(
+        await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+      );
+      expect(current.room?.members[0]?.lastDeliveredSeq).toBe(task.message.seq + 1);
+    });
+    const delegated = (await request("/v1/delegate/start", {
+      harnessId: "pi",
+      task: "Prepare a public result",
+      cwd: fixture.mappingStoreDirectory,
+      watchTimeoutMs: 30_000,
+    })) as DelegationStartResult;
+    expect(delegated).toMatchObject({ parentThreadId: lead, watch: { state: "watching" } });
+    const { threadId: child, turnId: childTurn } = delegated;
+    await answer(groupTurn, 0, "Delegated");
+    await vi.waitFor(async () =>
+      expect((await read(room.roomId)).at(-1)?.content).toBe("Delegated"),
+    );
+
+    const execute = vi.spyOn(fixture.adapter.sessions[0]!, "execute");
+    await answer(childTurn, 1, "PUBLIC RESULT\nraw internal output");
+    const noticeTurn = await started(lead, privateTurn);
+    const noticeInput = execute.mock.calls
+      .map(([command]) => command)
+      .find((command) => command.type === "turn.start" && command.turnId === noticeTurn);
+    const text = noticeInput?.type === "turn.start" ? (noticeInput.input[0]?.text ?? "") : "";
+    const entries = parseThreadWatchNotice(text);
+    expect(entries).toHaveLength(1);
+    expect(entries?.[0]).toMatchObject({ threadId: child, outcome: "completed" });
+    expect(entries?.[0]?.note ?? "").toContain(`source message #${task.message.seq}`);
+    expect(entries?.[0]?.note).not.toContain(other.roomId);
+    const destination = /codexhost group post ([\w-]+) --message/u.exec(
+      entries?.[0]?.note ?? "",
+    )?.[1];
+    expect(destination).toBe(room.roomId);
+    expect((await read(room.roomId)).at(-1)?.content).toBe("Delegated");
+
+    await expect(
+      request("/v1/thread/read", { threadId: child, view: "result" }),
+    ).resolves.toMatchObject({ status: "completed" });
+    await request("/v1/group/post", { roomId: destination, content: "Public result summary" });
+    await answer(noticeTurn, 0, "Private watch follow-up");
+    expect((await read(room.roomId)).map(({ content }) => content)).toEqual([
+      "Please delegate",
+      "Unaddressed follow-up context",
+      "Delegated",
+      "Public result summary",
+    ]);
+    expect(await read(other.roomId)).toEqual([]);
+
+    await call(GROUPS_REMOVE_MEMBER_METHOD, {
+      roomId: room.roomId,
+      memberId: room.members[0]!.memberId,
+    });
+    await expect(
+      request("/v1/group/post", { roomId: destination, content: "Must not post" }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await call(GROUPS_DELETE_METHOD, { roomId: room.roomId });
+    await expect(
+      request("/v1/group/post", { roomId: destination, content: "Must not post" }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    expect(await read(other.roomId)).toEqual([]);
+  } finally {
+    registry.close();
+  }
 });
 
 it("starts official Codex Turns natively and reads only the matching completed Turn's final assistant text", async () => {

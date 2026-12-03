@@ -17,6 +17,7 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
 - **Dynamic roster versioning**: `<roster version="N">` is included only on a member's first wake or when `room.rosterVersion` changes (member added, removed, muted, renamed, rebound, or note updated).
 - **Perspective flipping**: External room messages always arrive as `user` input with explicit `sender_type="user|agent"` tags; cross-vendor `tool_call_id` and `reasoning_signature` blocks are never forwarded.
 - **Busy-turn coalescing**: If a target native Thread is busy when mentioned, Host records a pending wake without interrupting the running Turn and delivers one coalesced delta once the Thread becomes idle.
+- **Watched delegations**: When a member registers a watch that notifies its own Thread during a confirmed group Turn, Host records the room ID and the sequence of the message that triggered that Turn. The watch keeps this source through mailbox delivery and Runtime restarts. Each notification entry names only its own source; private watches have none. The notified member reads the watched Thread, then uses `codexhost group post <roomId>` to send one public summary to that room. The watch Turn itself stays private. If the watch returns `alreadyTerminal` or `alreadyNeedsInput`, handle it in the original Turn; there is no follow-up notice. Posting still requires valid caller identity and current membership; a rejected post must not be rerouted.
 
 ## Routing and Hard Host Guardrails
 

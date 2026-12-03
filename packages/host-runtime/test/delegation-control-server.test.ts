@@ -1,8 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { startDelegationControlServer } from "../src/delegation-control-server.js";
+import {
+  routeDelegationRequest,
+  startDelegationControlServer,
+} from "../src/delegation-control-server.js";
+import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import { projectDelegationThreadSnapshot } from "../src/delegation-snapshot.js";
-import type { ThreadReadInput, ThreadWaitInput } from "../src/delegation-types.js";
+import type {
+  DelegationControlApi,
+  DelegationControlRegistration,
+  DelegationWatchApi,
+  ThreadReadInput,
+  ThreadWaitInput,
+  ThreadWatchInput,
+} from "../src/delegation-types.js";
 
 const token = "synthetic-token";
 
@@ -437,5 +448,188 @@ describe("delegation control server", () => {
       await server.close();
       await unsupported.close();
     }
+  });
+
+  it("captures Group origin from the bound group Turn and strips caller-supplied origin", async () => {
+    const sourceGroup = { roomId: "room-a", roomTitle: "Group A", sourceSeq: 3 };
+    const spoofedGroup = { roomId: "room-spoofed", roomTitle: "Spoofed", sourceSeq: 99 };
+    const registry = new DelegationControlRegistry();
+    let source: typeof sourceGroup | undefined = sourceGroup;
+    let activeNativeThreadIds = ["native-a", "native-b"];
+    let resolvedParent = "lead";
+    registry.register({
+      groups: { activeNativeThreadIds: () => activeNativeThreadIds },
+      groupWatchSource: (threadId: string) => (threadId === "lead" ? source : undefined),
+    } as DelegationControlRegistration);
+    const watch = vi.fn(async (input: ThreadWatchInput) => ({
+      threadId: input.threadId,
+      notifyThreadId: input.notifyThreadId,
+      state: "watching" as const,
+      status: "running" as const,
+      timeoutMs: 5_000,
+    }));
+    const mail = vi.fn(async () => ({ delivery: "started" }));
+    const api = {
+      start: vi.fn(async () => {
+        source = undefined;
+        return { threadId: "child", parentThreadId: resolvedParent };
+      }),
+      send: vi.fn(async () => {
+        source = undefined;
+        return { threadId: "child" };
+      }),
+      groupWatchContext: registry.groupWatchContext.bind(registry),
+    } as unknown as DelegationControlApi;
+    const watchApi = {
+      watch,
+      watches: vi.fn(async () => ({ watches: [] })),
+      mail,
+    } as unknown as DelegationWatchApi;
+    const auth = { kind: "agent", boundThreadId: "lead" } as const;
+    const startBody = {
+      harnessId: "pi",
+      task: "work",
+      watchTimeoutMs: 5_000,
+      sourceGroup: spoofedGroup,
+    };
+    await routeDelegationRequest({ api, watchApi }, "/v1/delegate/start", startBody, auth);
+    expect(watch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceGroup }));
+    source = sourceGroup;
+    await routeDelegationRequest(
+      { api, watchApi },
+      "/v1/thread/send",
+      {
+        threadId: "child",
+        message: "continue",
+        notifyThreadId: "lead",
+        watchTimeoutMs: 5_000,
+        sourceGroup: spoofedGroup,
+      },
+      auth,
+    );
+    expect(watch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceGroup }));
+    source = sourceGroup;
+    await routeDelegationRequest(
+      { api, watchApi },
+      "/v1/thread/watch",
+      {
+        threadId: "child",
+        notifyThreadId: "lead",
+        timeoutMs: 5_000,
+        sourceGroup: spoofedGroup,
+      },
+      auth,
+    );
+    expect(watch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceGroup }));
+
+    await routeDelegationRequest(
+      { api, watchApi },
+      "/v1/thread/send",
+      {
+        threadId: "child",
+        message: "queued",
+        mailbox: true,
+        notifyThreadId: "lead",
+        watchTimeoutMs: 5_000,
+      },
+      auth,
+    );
+    expect(mail).toHaveBeenCalledWith(
+      expect.objectContaining({ watch: expect.objectContaining({ sourceGroup }) }),
+    );
+
+    await routeDelegationRequest(
+      { api, watchApi },
+      "/v1/thread/watch",
+      {
+        threadId: "child",
+        notifyThreadId: "private",
+        timeoutMs: 5_000,
+        sourceGroup: spoofedGroup,
+      },
+      { kind: "agent", boundThreadId: "private" },
+    );
+    expect(watch).toHaveBeenLastCalledWith({
+      threadId: "child",
+      notifyThreadId: "private",
+      timeoutMs: 5_000,
+    });
+
+    const explicitWatch = {
+      threadId: "child",
+      notifyThreadId: "lead",
+      timeoutMs: 5_000,
+      callerThreadId: "lead",
+      sourceGroup: spoofedGroup,
+    };
+    for (const identity of [
+      { kind: "agent" },
+      { kind: "agent", boundThreadId: "someone-else" },
+      { kind: "external-client", client: "local" },
+      undefined,
+    ] as const) {
+      await routeDelegationRequest({ api, watchApi }, "/v1/thread/watch", explicitWatch, identity);
+      expect(watch).toHaveBeenLastCalledWith({
+        threadId: "child",
+        notifyThreadId: "lead",
+        timeoutMs: 5_000,
+      });
+    }
+    activeNativeThreadIds = ["lead"];
+    await routeDelegationRequest({ api, watchApi }, "/v1/thread/watch", explicitWatch, {
+      kind: "agent",
+    });
+    expect(watch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceGroup }));
+
+    // A second proxy registration without `groups` still counts toward active native Threads.
+    let proxyActiveNativeThreadIds = ["desktop-other"];
+    const unregisterProxy = registry.register({
+      activeNativeThreadIds: async () => proxyActiveNativeThreadIds,
+    } as DelegationControlRegistration);
+    await routeDelegationRequest({ api, watchApi }, "/v1/thread/watch", explicitWatch, {
+      kind: "agent",
+    });
+    expect(watch).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ sourceGroup: expect.anything() }),
+    );
+    proxyActiveNativeThreadIds = [];
+    await routeDelegationRequest({ api, watchApi }, "/v1/thread/watch", explicitWatch, {
+      kind: "agent",
+    });
+    expect(watch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceGroup }));
+    unregisterProxy();
+
+    resolvedParent = "someone-else";
+    await routeDelegationRequest({ api, watchApi }, "/v1/delegate/start", startBody, auth);
+    expect(watch).toHaveBeenLastCalledWith({
+      threadId: "child",
+      notifyThreadId: resolvedParent,
+      timeoutMs: 5_000,
+    });
+    for (const mailbox of [true, false]) {
+      source = sourceGroup;
+      await routeDelegationRequest(
+        { api, watchApi },
+        "/v1/thread/send",
+        {
+          threadId: "child",
+          notifyThreadId: resolvedParent,
+          watchTimeoutMs: 5_000,
+          message: "work",
+          mailbox,
+          sourceGroup: spoofedGroup,
+        },
+        auth,
+      );
+      const subscription = { notifyThreadId: resolvedParent, timeoutMs: 5_000 };
+      if (mailbox)
+        expect(mail).toHaveBeenLastCalledWith({
+          threadId: "child",
+          message: "work",
+          watch: subscription,
+        });
+      else expect(watch).toHaveBeenLastCalledWith({ threadId: "child", ...subscription });
+    }
+    registry.close();
   });
 });

@@ -12,12 +12,20 @@ import { z } from "zod";
 import * as c from "@codexhost/shared-contracts";
 import type { SshAskpassBroker, SshAskpassSession } from "./peer-ssh-askpass.ts";
 import { expandSshHomePath } from "./peer-ssh-config.ts";
+import {
+  buildRemoteHandshakeCommand,
+  buildRemoteInstallCommand,
+  parseMarkerValue,
+  posixShellQuote,
+  SSH_INSTALL_VERSION_MARKER,
+  SSH_MISSING_MARKER,
+  SSH_NODE_UNSUPPORTED_MARKER,
+  SSH_NPM_MISSING_MARKER,
+} from "./peer-ssh-remote-commands.ts";
 import { RpcError } from "./transport.ts";
 
+export { buildRemoteHandshakeCommand, buildRemoteInstallCommand, posixShellQuote };
 export const SSH_HANDSHAKE_MARKER = "__CODEXHOST_SSH_HANDSHAKE__=";
-const SSH_MISSING_MARKER = "__CODEXHOST_SSH_MISSING__";
-const SSH_NPM_MISSING_MARKER = "__CODEXHOST_SSH_NPM_MISSING__";
-const SSH_INSTALL_VERSION_MARKER = "__CODEXHOST_SSH_INSTALLED_VERSION__=";
 
 const HANDSHAKE_TIMEOUT_MS = 30_000;
 const INTERACTIVE_HANDSHAKE_TIMEOUT_MS = 150_000;
@@ -67,10 +75,6 @@ export interface SshRuntimeOverrides {
   sshKeygenBinary?: string | undefined;
   spawnImpl?: SshSpawnFn | undefined;
   homeDir?: string | undefined;
-}
-
-export function posixShellQuote(value: string): string {
-  return `'${value.replace(/'/gu, `'\\''`)}'`;
 }
 
 /** Validate SSH connection parameters to prevent OpenSSH option or shell injection. */
@@ -221,31 +225,6 @@ export function parseSshHandshakeOutput(stdout: string): SshHandshakePayload | u
     }
   }
   return undefined;
-}
-
-function buildRemoteHandshakeCommand(remoteDataDir?: string): string {
-  const dataFlag = remoteDataDir ? ` --data ${posixShellQuote(remoteDataDir)}` : "";
-  return [
-    'export PATH="$PATH:$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:/opt/homebrew/bin"',
-    "BIN=$(command -v codexhost 2>/dev/null || true)",
-    'if [ -z "$BIN" ]; then for d in "$HOME"/.nvm/versions/node/*/bin "$HOME"/.volta/bin "$HOME"/.fnm/current/bin; do if [ -x "$d/codexhost" ]; then BIN="$d/codexhost"; break; fi; done; fi',
-    'if [ -z "$BIN" ]; then if ! command -v npm >/dev/null 2>&1; then for d in "$HOME"/.nvm/versions/node/*/bin "$HOME"/.volta/bin "$HOME"/.fnm/current/bin; do if [ -x "$d/npm" ]; then export PATH="$d:$PATH"; break; fi; done; fi; NPM_PREFIX=$(npm prefix -g 2>/dev/null || true); if [ -n "$NPM_PREFIX" ] && [ -x "$NPM_PREFIX/bin/codexhost" ]; then BIN="$NPM_PREFIX/bin/codexhost"; fi; fi',
-    `if [ -z "$BIN" ]; then printf '${SSH_MISSING_MARKER}\\n'; exit 127; fi`,
-    `exec "$BIN" web ssh-handshake --json${dataFlag}`,
-  ].join("; ");
-}
-
-function buildRemoteInstallCommand(version?: string): string {
-  const pkgSpec = version ? `@codexhost/cli@${version}` : "@codexhost/cli";
-  return [
-    'export PATH="$PATH:$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:/opt/homebrew/bin"',
-    'if ! command -v npm >/dev/null 2>&1; then for d in "$HOME"/.nvm/versions/node/*/bin "$HOME"/.volta/bin "$HOME"/.fnm/current/bin; do if [ -x "$d/npm" ]; then export PATH="$d:$PATH"; break; fi; done; fi',
-    `if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then printf '${SSH_NPM_MISSING_MARKER}\\n'; exit 127; fi`,
-    `npm install -g ${posixShellQuote(pkgSpec)}`,
-    "BIN=$(command -v codexhost 2>/dev/null || true)",
-    'if [ -z "$BIN" ]; then NPM_PREFIX=$(npm prefix -g 2>/dev/null || true); if [ -n "$NPM_PREFIX" ] && [ -x "$NPM_PREFIX/bin/codexhost" ]; then BIN="$NPM_PREFIX/bin/codexhost"; fi; fi',
-    `if [ -n "$BIN" ]; then VER=$("$BIN" --version 2>/dev/null | head -n 1 || true); printf '${SSH_INSTALL_VERSION_MARKER}%s\\n' "$VER"; fi`,
-  ].join(" && ");
 }
 
 const AUTHORIZED_KEYS_REMOTE_COMMAND = [
@@ -431,9 +410,17 @@ export function classifySshExecFailure(
       error: "codexhost is not installed on the remote host",
     };
   }
+  const unsupportedNodeVersion = parseMarkerValue(result.stdout, SSH_NODE_UNSUPPORTED_MARKER);
+  if (unsupportedNodeVersion) {
+    return {
+      codexhostInstalled: false,
+      errorCode: "remote/ssh-failed",
+      error: `Remote Node.js ${unsupportedNodeVersion} is not supported; @codexhost/cli requires Node.js 22.19.0 or later, except 23.x.`,
+    };
+  }
   if (
     /unrecognized subcommand\s+['`"]?ssh-handshake/iu.test(combined) ||
-    /unknown (?:command|subcommand).*ssh-handshake/iu.test(combined) ||
+    /unknown (?:command|subcommand|web option).*ssh-handshake/iu.test(combined) ||
     /unexpected argument\s+['`"]?ssh-handshake/iu.test(combined) ||
     (/usage:\s*codexhost\s+web/iu.test(combined) && /ssh-handshake/iu.test(combined))
   ) {
@@ -738,14 +725,7 @@ export async function installRemoteCodexhost(
       return { ok: false, message: failure.error };
     }
 
-    let installedVersion: string | undefined;
-    for (const line of result.stdout.split(/\r?\n/u)) {
-      const idx = line.indexOf(SSH_INSTALL_VERSION_MARKER);
-      if (idx >= 0) {
-        const ver = line.slice(idx + SSH_INSTALL_VERSION_MARKER.length).trim();
-        if (ver) installedVersion = ver.slice(0, 128);
-      }
-    }
+    const installedVersion = parseMarkerValue(result.stdout, SSH_INSTALL_VERSION_MARKER);
 
     return {
       ok: true,

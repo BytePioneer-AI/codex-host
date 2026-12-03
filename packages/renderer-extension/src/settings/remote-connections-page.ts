@@ -620,14 +620,15 @@ export function createRemoteConnectionsPage(
                   async () => {
                     let restartError: unknown;
                     try {
-                      await setConnected(false);
+                      await control.ssh.connect(hostId, false, signal);
                       restarting.set(hostId, Date.now() + RESTART_GRACE_MS);
                       await control.setup(connection, "restart");
                     } catch (error) {
                       restartError = error;
+                      restarting.delete(hostId);
                     }
                     try {
-                      await setConnected(connection.autoConnect);
+                      await control.ssh.connect(hostId, connection.autoConnect);
                     } catch (restoreError) {
                       if (restartError)
                         throw new Error(

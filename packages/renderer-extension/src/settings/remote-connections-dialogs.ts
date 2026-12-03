@@ -298,8 +298,8 @@ export function openRemoteServiceRestart(
       "p",
       "",
       t(
-        "重启可能中断这台电脑上通过 Desktop、Web 或 SSH 运行的 CodexHost 任务。",
-        "Restarting may interrupt CodexHost tasks running on this computer through Desktop, Web, or SSH.",
+        `此操作可能中断“${connection.displayName}”上通过 Desktop、Web 或其他 SSH 连接运行的 CodexHost 任务。`,
+        `This may interrupt CodexHost tasks on "${connection.displayName}" running through Desktop, Web, or other SSH connections.`,
       ),
     ),
   );

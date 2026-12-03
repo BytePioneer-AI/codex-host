@@ -142,6 +142,7 @@ export interface SidebarGroupRoomItem {
   readonly title: string;
   readonly pinned: boolean;
   readonly updatedAt: number;
+  readonly memberThreadIds?: readonly SessionId[] | undefined;
   readonly remote?:
     | {
         readonly hostId: string;

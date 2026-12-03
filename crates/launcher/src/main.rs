@@ -217,6 +217,7 @@ const USAGE: &str = "usage:
   codexhost delegate start ...
   codexhost thread send|cancel|read|wait|answer|watch|watches|list|file ...
   codexhost thread export <thread> (rarely needed)
+  codexhost group list|read|post|member ...
   codexhost client add|list|set|remove ...
   codexhost events ...";
 
@@ -268,16 +269,27 @@ fn read_bounded_loopback_url(reader: impl Read) -> Result<String, Box<dyn Error>
     Ok(value)
 }
 
+fn delegation_cli_command(
+    node: &Path,
+    host_runtime: &Path,
+    executable: &Path,
+    arguments: &[String],
+) -> Command {
+    let mut command = Command::new(node);
+    command
+        .arg(node_entrypoint_path(host_runtime))
+        .arg("--codexhost-delegation-cli")
+        .args(arguments)
+        .env(CODEXHOST_CLI_PATH_ENV, executable);
+    command
+}
+
 fn run_delegation_cli(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let executable = env::current_exe()?.canonicalize()?;
     let resources = InstalledResources::from_executable(&executable)?;
     let node = delegation_node(&resources.node, env::var_os(CODEXHOST_CLI_NODE_PATH_ENV))?;
-    let status = Command::new(&node)
-        .arg(node_entrypoint_path(&resources.host_runtime))
-        .arg("--codexhost-delegation-cli")
-        .args(arguments)
-        .env(CODEXHOST_CLI_PATH_ENV, &executable)
-        .status()?;
+    let status =
+        delegation_cli_command(&node, &resources.host_runtime, &executable, arguments).status()?;
     if status.success() {
         Ok(())
     } else {
@@ -2135,6 +2147,64 @@ mod tests {
     fn group_dispatches_to_delegation_cli() {
         assert!(super::is_delegation_cli_command("group"));
         assert!(!super::is_delegation_cli_command("broker"));
+        assert!(super::USAGE.contains("codexhost group list|read|post|member ..."));
+    }
+
+    #[test]
+    fn group_multi_segment_commands_forward_verbatim_to_delegation_cli() {
+        let cases: &[&[&str]] = &[
+            &["group", "list", "--thread", "thread-1", "--format", "json"],
+            &[
+                "group",
+                "member",
+                "rebind",
+                "746485d4-46a0-4ec6-b15f-c2fa5dec3030",
+                "--member",
+                "@alice",
+                "--thread",
+                "thread-2",
+                "--redeliver-from",
+                "3",
+                "--note",
+                "backup",
+            ],
+            &[
+                "group",
+                "post",
+                "746485d4-46a0-4ec6-b15f-c2fa5dec3030",
+                "--notice",
+                "--message",
+                "Seat moved to replacement Thread",
+            ],
+            &["group", "member", "rebind", "--help"],
+        ];
+        for raw_args in cases {
+            let args = raw_args
+                .iter()
+                .map(|arg| (*arg).to_owned())
+                .collect::<Vec<_>>();
+            assert!(
+                crate::cli_help::subcommand_usage(&args).is_none(),
+                "launcher must not intercept {args:?}"
+            );
+            assert!(super::is_delegation_cli_command(&args[0]));
+            let command = super::delegation_cli_command(
+                Path::new("/bin/node"),
+                Path::new("/opt/codexhost/host-runtime.js"),
+                Path::new("/opt/codexhost/codexhost"),
+                &args,
+            );
+            let forwarded = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            let mut expected = vec![
+                "/opt/codexhost/host-runtime.js".to_owned(),
+                "--codexhost-delegation-cli".to_owned(),
+            ];
+            expected.extend(args);
+            assert_eq!(forwarded, expected);
+        }
     }
 
     use std::env;

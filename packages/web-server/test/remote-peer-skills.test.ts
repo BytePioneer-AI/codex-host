@@ -27,7 +27,7 @@ function makeRow(id: string, overrides: Partial<ChThread> = {}): ChThread {
   };
 }
 
-function makeHarnessInspection(modelId: string) {
+function makeHarnessInspection(modelId: string, selectPermissionMode = false) {
   return {
     status: "ready",
     catalog: {
@@ -35,11 +35,19 @@ function makeHarnessInspection(modelId: string) {
       models: [{ ref: { id: modelId }, label: modelId, supportedThinkingOptionIds: [] }],
       thinkingOptions: [],
     },
+    ...(selectPermissionMode
+      ? {
+          permissionModes: {
+            modes: [{ id: "default", label: "Default" }],
+            defaultModeId: "default",
+          },
+        }
+      : {}),
     capabilities: {
       configuration: {
         selectModel: true,
         selectThinkingOption: false,
-        selectPermissionMode: false,
+        selectPermissionMode,
         permissionModeScope: "live",
       },
       history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
@@ -440,10 +448,41 @@ it("discovers commands for submitted Peer Threads and Codex drafts without givin
       },
     ],
   };
+  const snapshotStarted = Promise.withResolvers<void>();
+  const releaseSnapshot = Promise.withResolvers<void>();
   const fx = createFixture({
-    onPeerRpc(method) {
+    async onPeerSnapshot(threadId, epoch) {
+      if (threadId === "ext-thread") {
+        snapshotStarted.resolve();
+        await releaseSnapshot.promise;
+      }
+      return {
+        thread: makeRow(threadId, {
+          modelProvider: threadId === "ext-thread" ? "codexhost" : "openai",
+        }),
+        cursor: { epoch, sequence: 1 },
+        turnsPage: { data: [], nextCursor: null },
+        configuration: {},
+        interactions: [],
+      };
+    },
+    onPeerRpc(method, params) {
       if (method === "codexhost/thread/commands/inspect") return threadCatalog;
       if (method === "codexhost/harness/commands/inspect") return draftCatalog;
+      if (method === "codexhost/harness/inspect" && params.harnessId === "claude-code") {
+        return makeHarnessInspection("claude-sonnet-4-6", true);
+      }
+      if (method === "codexhost/thread/inspect") {
+        return params.threadId === "ext-thread"
+          ? {
+              owner: "external",
+              locked: true,
+              harnessId: "claude-code",
+              transportModelId: "claude-sonnet-4-6",
+              history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+            }
+          : { owner: "codex", locked: true };
+      }
       return undefined;
     },
   });
@@ -511,26 +550,29 @@ it("discovers commands for submitted Peer Threads and Codex drafts without givin
   assert.equal(execResult.ok, false);
   assert.equal(execResult.error.code, "command/unavailable");
 
-  assert.deepEqual(
-    await fx.rpc.dispatch("commands/list", {
-      args: { agentId: remoteSessionId(fx.peerHostId, "ext-thread") },
-    }),
-    {
-      ok: true,
-      value: [
-        {
-          definitionId: "@deepseek-ai/dsh-permission-presets",
-          name: "permission",
-          description: "Select a native permission mode",
-          input: { hint: "<mode>" },
-        },
-      ],
-    },
-  );
-  assert.deepEqual(await fx.rpc.dispatch("commands/list", { args: { agentId: draftId } }), {
+  const externalId = remoteSessionId(fx.peerHostId, "ext-thread");
+  const listCommands = (agentId: string) => fx.rpc.dispatch("commands/list", { args: { agentId } });
+  assert.deepEqual(await listCommands(externalId), { ok: true, value: [] });
+  const reading = fx.remote.read(externalId);
+  await snapshotStarted.promise;
+  const listing = listCommands(externalId);
+  releaseSnapshot.resolve();
+  await reading;
+  assert.deepEqual(await listing, {
     ok: true,
-    value: [],
+    value: [
+      {
+        definitionId: "@deepseek-ai/dsh-permission-presets",
+        name: "permission",
+        description: "Select a native permission mode",
+        input: { hint: "<mode>" },
+      },
+    ],
   });
+  const codexId = remoteSessionId(fx.peerHostId, "codex-thread");
+  await fx.remote.read(codexId);
+  assert.deepEqual(await listCommands(codexId), { ok: true, value: [] });
+  assert.deepEqual(await listCommands(draftId), { ok: true, value: [] });
   assert.deepEqual(fx.localCalls, []);
 });
 

@@ -59,6 +59,18 @@ it("preserves the visible explanation, and reads CDATA message text", () => {
   ]);
 });
 
+it("does not mistake similarly named tags for another heartbeat receipt", () => {
+  for (const tag of [
+    "heartbeat-status",
+    "heartbeat_status",
+    "heartbeat:status",
+    "heartbeatStatus",
+  ]) {
+    const suffix = `参考 \`<${tag}>\` 字段。`;
+    assert.deepEqual(answers(view(thread(`${receipt()}\n\n${suffix}`))), [suffix]);
+  }
+});
+
 it("preserves Markdown indentation after the receipt", () => {
   for (const separator of ["\n\n", "\r\n\r\n", "\n  \n"]) {
     const suffix = "    const value = 1;\n    use(value);";

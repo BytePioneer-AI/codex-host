@@ -35,7 +35,7 @@ export function nativeHeartbeatText(text: string, complete: boolean): string {
         const suffix = text.slice(offset + receipt[0].length).replace(/^(?:[ \t]*\r?\n)+/u, "");
         // Multiple or stray envelopes are ambiguous; keep the original reply intact.
         if (
-          /<\/?heartbeat\b|<\/?(?:h|he|hea|hear|heart|heartb|heartbe|heartbea)?$/iu.test(
+          /<\/?heartbeat(?=[\s/>]|$)|<\/?(?:h|he|hea|hear|heart|heartb|heartbe|heartbea)?$/iu.test(
             suffix.trimEnd(),
           )
         )

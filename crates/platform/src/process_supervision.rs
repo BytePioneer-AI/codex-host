@@ -471,6 +471,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn unknown_registry_schema_does_not_hide_host_children() {
+        use nix::errno::Errno;
+        use nix::sys::signal::{Signal, kill};
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+        use nix::unistd::Pid;
         use std::io::{BufRead, BufReader};
         use std::process::Stdio;
         const TEST: &str =
@@ -510,22 +514,55 @@ mod tests {
             .read_line(&mut line)
             .unwrap();
         let pid: u32 = line.trim().parse().unwrap();
-        let worker = unix_process_snapshot(pid).unwrap();
-        assert_eq!(worker.parent_id, host.id());
-        assert_eq!(worker.process_group_id, pid);
-        let outcome = (|| -> Result<_, crate::PlatformError> {
-            host.force_terminate()?;
-            host.wait_for_tree_exit(Duration::from_secs(5))?;
-            Ok(unix_process_snapshot(pid).is_err())
-        })();
-        if unix_process_snapshot(pid).is_ok() {
-            let _ = crate::terminate_process_instance(&worker, true);
+        let child_pid = Pid::from_raw(pid.try_into().unwrap());
+        let wait_for_worker = || -> Result<WaitStatus, crate::PlatformError> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match waitpid(child_pid, Some(WaitPidFlag::WNOHANG)) {
+                    Ok(WaitStatus::StillAlive) | Err(Errno::EINTR) => {}
+                    Ok(status) => return Ok(status),
+                    Err(error) => return Err(std::io::Error::from(error).into()),
+                }
+                if Instant::now() >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "waiting for adopted worker",
+                    )
+                    .into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let worker = unix_process_snapshot(pid).unwrap();
+            assert_eq!(worker.parent_id, host.id());
+            assert_eq!(worker.process_group_id, pid);
+            host.force_terminate().unwrap();
+            host.wait_for_tree_exit(Duration::from_secs(5)).unwrap();
+            assert_eq!(
+                wait_for_worker().unwrap(),
+                WaitStatus::Signaled(child_pid, Signal::SIGKILL, false)
+            );
+        }));
+        if outcome.is_err() {
+            let _ = host.child.kill();
+            let _ = host.wait();
+            // After adoption a waitable, live worker still belongs to this fixture.
+            loop {
+                match waitpid(child_pid, Some(WaitPidFlag::WNOHANG)) {
+                    Err(Errno::EINTR) => continue,
+                    Ok(WaitStatus::StillAlive) => {
+                        kill(child_pid, Signal::SIGKILL).unwrap();
+                        wait_for_worker().unwrap();
+                    }
+                    _ => {}
+                }
+                break;
+            }
         }
-        nix::sys::wait::waitpid(nix::unistd::Pid::from_raw(pid.try_into().unwrap()), None).unwrap();
-        assert!(
-            outcome.unwrap(),
-            "Host reported tree exit while its setsid child remained alive"
-        );
+        if let Err(failure) = outcome {
+            std::panic::resume_unwind(failure);
+        }
         assert!(future.exists());
     }
 

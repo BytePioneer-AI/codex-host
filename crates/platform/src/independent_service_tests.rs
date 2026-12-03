@@ -168,25 +168,44 @@ fn registration_survives_exit_and_overlapping_scans() {
                 "competing cleanup removed active scan evidence"
             );
 
-            let public = authoritative.join("public.json");
-            fs::copy(&registered, &public).unwrap();
-            fs::set_permissions(&public, fs::Permissions::from_mode(0o644)).unwrap();
-            symlink(&registered, authoritative.join("symlink.json")).unwrap();
+            let template: serde_json::Value =
+                serde_json::from_slice(&fs::read(&registered).unwrap()).unwrap();
+            let write_fixture = |id: &str, path: &std::path::Path, mode| {
+                let mut record = template.clone();
+                record["service_instance_id"] = id.into();
+                fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            write_fixture("public", &authoritative.join("public.json"), 0o644);
+            let target = directory.with_file_name("symlink-target");
+            write_fixture("symlink", &target, 0o600);
+            symlink(&target, authoritative.join("symlink.json")).unwrap();
             if nix::unistd::getuid().is_root() {
                 use nix::unistd::{Uid, chown};
                 let foreign = authoritative.join("foreign.json");
-                fs::copy(&registered, &foreign).unwrap();
+                write_fixture("foreign", &foreign, 0o600);
                 chown(&foreign, Some(Uid::from_raw(1)), None).unwrap();
             }
-            let mut observed = Vec::new();
-            let leaders = scan
-                .finish(|pid, start, inode| {
-                    observed.push((pid, start, inode));
-                    true
-                })
-                .unwrap();
-            assert_eq!(observed, [(pid, live.started_at_micros, inode)]);
-            assert_eq!(leaders, [pid]);
+            let (evidence, gc) = scan.collect_evidence().unwrap();
+            for record in &evidence.registrations {
+                assert_eq!(
+                    format!("{}.json", record.service_instance_id),
+                    registered.file_name().unwrap().to_str().unwrap(),
+                    "scanner accepted an unexpected registration"
+                );
+            }
+            let [record] = evidence.registrations.as_slice() else {
+                panic!("expected exactly one authoritative registration");
+            };
+            assert_eq!(
+                (
+                    record.supervisor.pid,
+                    record.supervisor.start_time,
+                    record.supervisor.stat_inode
+                ),
+                (pid, live.started_at_micros, inode)
+            );
+            gc.unwrap().run();
             assert!(!registered.exists(), "stale registration was not collected");
 
             let mut command = Command::new("/bin/sleep");

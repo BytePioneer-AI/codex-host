@@ -313,7 +313,22 @@ fn serve(options: &Options) -> Result<(), Box<dyn Error>> {
                     child.wait_for_tree_exit(Duration::from_secs(5))?
                 }
             };
-            independent.remove_child_pid(child.id())?;
+            // Publish the removal before binding a replacement. A transient
+            // registry I/O failure need not end an otherwise healthy supervisor.
+            let mut retries = 3;
+            loop {
+                match independent.remove_child_pid(child.id()) {
+                    Ok(()) => break,
+                    Err(codexhost_platform::PlatformError::Io(error)) if retries > 0 => {
+                        if retries == 3 {
+                            eprintln!("Retrying Web child registry cleanup: {error}");
+                        }
+                        retries -= 1;
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
             let diagnostic = diagnostics.join().expect("Web stderr reader")?;
             remove_file(&node_ready)?;
             if stop.exists() {

@@ -792,6 +792,18 @@ impl ObservedProcessTree {
                     OwnershipDecision::UnknownPending(PendingReason::EnvConflict)
                 } else if scan.uncertain_child_identity(p.id) {
                     OwnershipDecision::UnknownPending(PendingReason::IdentityUncertain)
+                } else if let Some(desktop_id) =
+                    desktop_id.filter(|_| p.process_group_id == group && in_tree.contains(&p.id))
+                    && let Some(markers) = scan.ownership_markers(p.id)
+                    && markers.service.is_some()
+                {
+                    classify_residual(
+                        Some(markers),
+                        desktop_id,
+                        v1_ambiguity_active,
+                        !unknown.is_empty(),
+                        has_prepared,
+                    )
                 } else if let Some(desktop_id) = desktop_id.filter(|_| !is_known(p)) {
                     let direct_residual = p.parent_id == self.root.id
                         && p.process_group_id != group
@@ -890,8 +902,48 @@ impl ObservedProcessTree {
                 }
             }
         }
-        scan.snapshots
-            .retain(|p| !pending.iter().any(|candidate| candidate.pid == p.id));
+        if !pending.is_empty() {
+            let blocked: std::collections::HashSet<_> = pending.iter().map(|p| p.pid).collect();
+            scan.snapshots.retain(|p| !blocked.contains(&p.id));
+            if let Some(desktop_id) = desktop_id {
+                // Removing a pending parent also removes the lineage proof for
+                // descendants reached only through it. Keep independent anchors.
+                let mut roots = vec![self.root.id];
+                roots.extend(scan.snapshots.iter().filter(|p| is_known(p)).map(|p| p.id));
+                roots.extend(authorized.iter().copied());
+                let reachable: std::collections::HashSet<_> = scan
+                    .desktop_descendants(&roots, &[], confirmed_exited)
+                    .into_iter()
+                    .map(|p| p.id)
+                    .chain(roots)
+                    .collect();
+                let mut skipped = std::collections::HashSet::new();
+                for child in scan
+                    .snapshots
+                    .iter()
+                    .filter(|p| in_tree.contains(&p.id) && !reachable.contains(&p.id))
+                {
+                    match classify_residual(
+                        scan.ownership_markers(child.id),
+                        desktop_id,
+                        v1_ambiguity_active,
+                        !unknown.is_empty(),
+                        has_prepared,
+                    ) {
+                        OwnershipDecision::DesktopManaged => authorized.push(child.id),
+                        OwnershipDecision::UnknownPending(reason) => {
+                            pending.push(PendingCandidate {
+                                pid: child.id,
+                                reason,
+                            });
+                            skipped.insert(child.id);
+                        }
+                        OwnershipDecision::IndependentService => {}
+                    }
+                }
+                scan.snapshots.retain(|p| !skipped.contains(&p.id));
+            }
+        }
         if std::env::var_os("CODEXHOST_DEBUG_PROCESS_OWNERSHIP").as_deref()
             == Some(std::ffi::OsStr::new("1"))
         {

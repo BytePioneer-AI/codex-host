@@ -640,26 +640,98 @@ fn confirmed_transfer_survives_low_descriptor_limit() {
     setrlimit(Resource::Nofile, limit).unwrap();
     let root = process_snapshot(std::process::id()).unwrap();
     let mut command = Command::new("/bin/cat");
-    command.stdin(Stdio::piped()).stdout(Stdio::null());
+    command
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
     let mut branch = Branch(Some(command.spawn().unwrap()));
     let child = branch.0.as_ref().unwrap().id();
     let mut tree = ObservedProcessTree::new(root.clone());
     let mut scan =
         super::scan_pids(|| Ok([root.id, child].into_iter()), &root, [root.id], None).unwrap();
-    assert!(scan.snapshots.iter().any(|p| p.id == child));
+    let child_snapshot = scan
+        .snapshots
+        .iter()
+        .find(|p| p.id == child)
+        .unwrap()
+        .clone();
     let mut ledger = super::TransferredInstances::default();
     ledger.record_from_scan([child], &scan);
     assert!(ledger.release_pins());
-    let mut fds = Vec::new();
-    while let Ok(file) = fs::File::open("/dev/null") {
-        fds.push(file);
-    }
+    let fill_fds = || {
+        let mut fds = Vec::new();
+        loop {
+            match fs::File::open("/dev/null") {
+                Ok(file) => fds.push(file),
+                Err(error) => {
+                    assert_eq!(error.raw_os_error(), Some(nix::libc::EMFILE));
+                    return fds;
+                }
+            }
+        }
+    };
+    let fds = fill_fds();
     scan.exclude_transfers(&root, &[], &mut ledger);
     assert!(scan.snapshots.iter().all(|p| p.id != child));
     assert_eq!(ledger.ids().collect::<Vec<_>>(), [child]);
     drop(fds);
-    assert!(process_snapshot(child).is_ok());
-    tree.observe_linux_scan(scan).unwrap();
+    drop(scan);
+
+    use std::os::unix::fs::PermissionsExt;
+    let directory = test_home().join(".codexhost/independent-processes");
+    fs::create_dir_all(&directory).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let registration = directory.join(format!("{child}-{}.json", child_snapshot.started_at_micros));
+    let record = serde_json::json!({
+        "pid": child,
+        "started_at_micros": child_snapshot.started_at_micros,
+        "executable": child_snapshot.executable,
+    });
+    fs::write(&registration, serde_json::to_vec(&record).unwrap()).unwrap();
+    fs::set_permissions(&registration, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        tree.observe().unwrap().as_slice(),
+        std::slice::from_ref(&root)
+    );
+    assert!(tree.test_is_transferred(child));
+    let stat_path = PathBuf::from(format!("/proc/{child}/stat"));
+    assert!(
+        fs::read_dir("/proc/self/fd").unwrap().any(|entry| {
+            fs::read_link(entry.unwrap().path()).is_ok_and(|target| target == stat_path)
+        }),
+        "observer must hold the transferred child's stat pin"
+    );
+    fs::remove_file(registration).unwrap();
+
+    // Find the first FD budget that fits the same scan without releasing a pin.
+    let mut fds = fill_fds();
+    let scan_without_retry = || {
+        super::tree_snapshots(
+            &root,
+            [root.id, child],
+            Some((root.id, root.started_at_micros)),
+            None,
+        )
+    };
+    loop {
+        match scan_without_retry() {
+            Ok(scan) => {
+                assert!(scan.snapshots.contains(&child_snapshot));
+                break;
+            }
+            Err(error) if super::fd_exhaustion(&error) => drop(fds.pop().unwrap()),
+            Err(error) => panic!("unexpected scan failure: {error}"),
+        }
+    }
+    fds.push(fs::File::open("/dev/null").unwrap());
+    assert!(
+        matches!(scan_without_retry(), Err(crate::PlatformError::Io(e)) if e.raw_os_error() == Some(nix::libc::EMFILE))
+    );
+    // Only the transferred child's pin can fund this retry. Its record is gone.
+    assert_eq!(tree.observe().unwrap(), [root]);
+    assert!(tree.test_is_transferred(child));
+    drop(fds);
+    assert_eq!(process_snapshot(child).unwrap(), child_snapshot);
     branch.reap(false).unwrap();
 }
 

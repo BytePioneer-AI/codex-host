@@ -129,6 +129,129 @@ fn dual_write_failure_rolls_back_both_paths() {
 }
 
 #[test]
+fn publish_preserves_owner_access_under_restrictive_umask() {
+    if !isolated("publish_preserves_owner_access_under_restrictive_umask") {
+        return;
+    }
+    let fixture = Fixture::new();
+    drop(fixture.scan());
+    open_directory(&fixture.legacy(), true).unwrap();
+    nix::sys::stat::umask(Mode::S_IRUSR);
+    let handle = fixture.register();
+    let authoritative = fixture
+        .authoritative()
+        .join(format!("{}.json", handle.id()));
+    let mirror = fixture.legacy().join(&handle.legacy_name);
+    for path in [&authoritative, &mirror] {
+        assert_eq!(fs::metadata(path).unwrap().mode() & 0o7777, 0o600);
+    }
+    let child = worker();
+    handle.register_child_pid(child.0.id()).unwrap().unwrap();
+    assert_eq!(fs::metadata(authoritative).unwrap().mode() & 0o7777, 0o600);
+    assert_eq!(record(&handle).state, RecordState::Committed);
+}
+
+#[test]
+fn duplicate_registration_preserves_the_winner_and_older_records() {
+    if !isolated("duplicate_registration_preserves_the_winner_and_older_records") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let root = crate::process_snapshot(std::process::id()).unwrap();
+    let register = || LinuxRegistrationHandle::register(root.clone(), &fixture.legacy());
+    let (a, b) = std::thread::scope(|scope| {
+        let (go, ready) = std::sync::mpsc::sync_channel(0);
+        let peer = scope.spawn(move || {
+            ready.recv().unwrap();
+            register()
+        });
+        go.send(()).unwrap();
+        (register(), peer.join().unwrap())
+    });
+    let winner = match (a, b) {
+        (Ok(handle), Err(PlatformError::Io(error)))
+        | (Err(PlatformError::Io(error)), Ok(handle))
+            if error.kind() == ErrorKind::AlreadyExists =>
+        {
+            handle
+        }
+        _ => panic!("exactly one registration must win"),
+    };
+    let evidence = fixture.scan().collect_evidence().unwrap().0;
+    assert_eq!(evidence.registrations.len(), 1);
+    assert_eq!(evidence.registrations[0].service_instance_id, winner.id());
+    let mirror = fixture.legacy().join(&winner.legacy_name);
+    let inode = fs::metadata(&mirror).unwrap().ino();
+    let bytes = fs::read(&mirror).unwrap();
+    let assert_duplicate = || {
+        assert!(
+            matches!(register(), Err(PlatformError::Io(error)) if error.kind() == ErrorKind::AlreadyExists)
+        );
+    };
+    assert_duplicate();
+    assert_eq!(fs::metadata(&mirror).unwrap().ino(), inode);
+    fs::remove_file(&mirror).unwrap();
+    assert_duplicate();
+    assert!(!mirror.exists());
+    assert_eq!(winner.unregister().unwrap(), UnregisterOutcome::Removed);
+
+    let legacy = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&mirror)
+        .unwrap();
+    (&legacy).write_all(&bytes).unwrap();
+    assert_duplicate();
+    assert_eq!(
+        fs::metadata(&mirror).unwrap().ino(),
+        legacy.metadata().unwrap().ino()
+    );
+    assert_eq!(fs::read(mirror).unwrap(), bytes);
+    let evidence = fixture.scan().collect_evidence().unwrap().0;
+    assert_eq!(evidence.registrations.len(), 1);
+    assert!(evidence.registrations[0].is_legacy_v1);
+}
+
+#[test]
+fn failed_mirror_removal_retries_only_the_owned_file() {
+    if !isolated("failed_mirror_removal_retries_only_the_owned_file") {
+        return;
+    }
+    if getuid().is_root() {
+        nix::unistd::setuid(nix::unistd::Uid::from_raw(65534)).unwrap();
+    }
+    for replace in [false, true] {
+        let fixture = Fixture::new();
+        let handle = fixture.register();
+        let mirror = fixture.legacy().join(&handle.legacy_name);
+        let authoritative = fixture
+            .authoritative()
+            .join(format!("{}.json", handle.id()));
+        fs::set_permissions(fixture.legacy(), fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(
+            matches!(handle.unregister(), Err(PlatformError::Io(error)) if error.kind() == ErrorKind::PermissionDenied)
+        );
+        assert!(!authoritative.exists());
+        assert!(mirror.exists());
+        let child = worker();
+        assert!(handle.register_child_pid(child.0.id()).is_err());
+        fs::set_permissions(fixture.legacy(), fs::Permissions::from_mode(0o700)).unwrap();
+        let successor = replace.then(|| {
+            fs::remove_file(&mirror).unwrap();
+            fixture.register()
+        });
+        assert_eq!(handle.unregister().unwrap(), UnregisterOutcome::Removed);
+        drop(handle);
+        assert_eq!(mirror.exists(), replace);
+        if let Some(successor) = successor {
+            assert_eq!(record(&successor).state, RecordState::Prepared);
+            assert_eq!(read_legacy(&fixture.legacy()).unwrap().witnesses.len(), 1);
+        }
+    }
+}
+
+#[test]
 fn compatibility_mirror_is_not_authoritative_and_lock_inode_stays_put() {
     if !isolated("compatibility_mirror_is_not_authoritative_and_lock_inode_stays_put") {
         return;
@@ -288,6 +411,58 @@ fn scan_preserves_future_schema_and_ignores_staging_files() {
 }
 
 #[test]
+fn gc_collects_only_stale_private_staging_files_of_exited_writers() {
+    use std::os::unix::fs::symlink;
+    if !isolated("gc_collects_only_stale_private_staging_files_of_exited_writers") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let handle = fixture.register();
+    let mut exited = worker();
+    let dead = exited.0.id();
+    exited.0.kill().unwrap();
+    exited.0.wait().unwrap();
+    let old = SystemTime::now() - TMP_FILE_GC_GRACE - Duration::from_secs(1);
+    let mut preserved = Vec::new();
+    let mut removed = Vec::new();
+    for dir in [fixture.authoritative(), fixture.legacy()] {
+        let stage = |pid, label, mode, time| {
+            let path = dir.join(format!(".tmp.{pid}.{label}"));
+            let file = File::options()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .open(&path)
+                .unwrap();
+            file.set_len(MAX_RECORD_BYTES + 1).unwrap();
+            file.set_modified(time).unwrap();
+            path
+        };
+        removed.push(stage(dead, "exited", 0, old));
+        preserved.push(stage(dead, "recent", 0, SystemTime::now()));
+        preserved.push(stage(handle.supervisor.pid, "active", 0, old));
+        let target = dir.join("target");
+        let file = File::create(&target).unwrap();
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        file.set_modified(old).unwrap();
+        let link = dir.join(format!(".tmp.{dead}.link"));
+        symlink(&target, &link).unwrap();
+        preserved.push(link);
+        if getuid().is_root() {
+            let foreign = stage(dead, "foreign", 0, old);
+            nix::unistd::chown(&foreign, Some(nix::unistd::Uid::from_raw(1)), None).unwrap();
+            preserved.push(foreign);
+        }
+    }
+    let gc = fixture.scan().collect_evidence().unwrap().1.unwrap().run();
+    assert!(gc.errors.is_empty());
+    assert_eq!(gc.removed, removed.len());
+    assert!(removed.iter().all(|p| !p.exists()));
+    assert!(preserved.iter().all(|p| fs::symlink_metadata(p).is_ok()));
+}
+
+#[test]
 fn committed_crash_and_normal_handoff_are_distinct_on_disk() {
     use std::io::{BufRead, BufReader};
     const TEST: &str = "independent_service::linux_service_registry::tests::committed_crash_and_normal_handoff_are_distinct_on_disk";
@@ -402,24 +577,25 @@ fn gc_rereads_after_confirming_supervisor_exit() {
     let name_os = OsStr::new(&name);
     let mut child = worker();
     let gc = fixture.scan().collect_evidence().unwrap().1.unwrap();
-    let barrier = Barrier::new(2);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            barrier.wait();
-            handle.register_child_pid(child.0.id()).unwrap().unwrap();
-            handle.handoff_on_exit().unwrap();
-            barrier.wait();
-        });
-        assert!(
-            !gc.check_record_for_collection(dir, name_os, |pid| {
-                assert_eq!(pid, handle.supervisor);
-                barrier.wait();
-                barrier.wait();
-                true
-            })
-            .unwrap()
-        );
-    });
+    let mut checked = false;
+    assert!(
+        !gc.check_record_for_collection(dir, name_os, |pid| {
+            assert_eq!(pid, handle.supervisor);
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        handle.register_child_pid(child.0.id()).unwrap().unwrap();
+                        handle.handoff_on_exit().unwrap();
+                    })
+                    .join()
+                    .unwrap();
+            });
+            checked = true;
+            true
+        })
+        .unwrap()
+    );
+    assert!(checked);
     assert!(
         !gc.can_collect(dir, name_os).unwrap(),
         "live supervisor prevents GC"
@@ -440,29 +616,27 @@ fn terminal_seal_serializes_with_child_updates() {
     for update_first in [false, true] {
         let fixture = Fixture::new();
         let handle = fixture.register();
-        let barrier = Barrier::new(2);
         let mut child = worker();
         let former = ProcessInstance::capture(child.0.id()).unwrap().unwrap().0;
         child.0.kill().unwrap();
         child.0.wait().unwrap();
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                if !update_first {
-                    barrier.wait();
-                }
-                let result = handle.bind(&mut handle.state().unwrap(), former);
-                assert_eq!(result.is_ok(), update_first);
-                if update_first {
-                    barrier.wait();
-                }
+            let (release, start) = std::sync::mpsc::channel();
+            let handle = &handle;
+            let bind = scope.spawn(move || {
+                start.recv().unwrap();
+                handle.bind(&mut handle.state().unwrap(), former)
             });
-            if update_first {
-                barrier.wait();
-            }
-            assert_eq!(handle.unregister().unwrap(), UnregisterOutcome::Removed);
-            if !update_first {
-                barrier.wait();
-            }
+            let (bound, removed) = if update_first {
+                release.send(()).unwrap();
+                (bind.join().unwrap(), handle.unregister())
+            } else {
+                let removed = handle.unregister();
+                release.send(()).unwrap();
+                (bind.join().unwrap(), removed)
+            };
+            assert_eq!(bound.is_ok(), update_first);
+            assert_eq!(removed.unwrap(), UnregisterOutcome::Removed);
         });
         assert!(
             !fixture
@@ -612,12 +786,12 @@ fn real_nfs_mount_preserves_atomic_handoff_and_cross_scan_protection() {
             std::env::var_os("CODEXHOST_NFS_TEST_DIR")
                 .expect("set CODEXHOST_NFS_TEST_DIR to an authorized NFS mount"),
         );
-        let dir = open_directory(&nfs, false).unwrap();
+        let home = Fixture(nix::unistd::mkdtemp(&nfs.join("codexhost-nfs-XXXXXX")).unwrap());
+        let dir = open_directory(&home.0, false).unwrap();
         assert_eq!(
             nix::sys::statfs::fstatfs(&dir).unwrap().filesystem_type(),
             nix::sys::statfs::NFS_SUPER_MAGIC
         );
-        let home = Fixture(nix::unistd::mkdtemp(&nfs.join("codexhost-nfs-XXXXXX")).unwrap());
         let output = command("observer").env("HOME", &home.0).output().unwrap();
         assert!(
             output.status.success(),

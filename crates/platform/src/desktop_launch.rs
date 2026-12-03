@@ -655,6 +655,7 @@ fn cleanup_failed_desktop_launch_preserving_conflict(
 #[cfg(all(test, target_os = "linux"))]
 thread_local! {
     static STARTUP_POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TIMEOUT_WHEN_READY: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(target_os = "linux")]
@@ -663,25 +664,31 @@ fn rollback_desktop_launch(
     tree: &mut ObservedProcessTree,
     conflict: PlatformError,
 ) -> PlatformError {
-    if let Ok(confirmed) = tree.observe() {
-        return cleanup_failed_desktop_launch_preserving_conflict(
-            launch_process,
-            &confirmed,
-            conflict,
-        );
-    }
-    // Without a classified frame, only the original launcher is eligible.
-    let cleanup = signal_processes_exact(
-        std::slice::from_ref(&tree.root),
-        nix::sys::signal::Signal::SIGKILL,
-    );
-    let _ = launch_process.try_wait();
-    match cleanup {
-        Ok(()) => conflict,
-        Err(error) => PlatformError::Invalid(format!(
-            "{conflict}; additionally failed to clean up this launch: {error}"
-        )),
-    }
+    let observation = match tree.observe() {
+        Ok(confirmed) => {
+            return cleanup_failed_desktop_launch_preserving_conflict(
+                launch_process,
+                &confirmed,
+                conflict,
+            );
+        }
+        Err(error) => error,
+    };
+    // An unreaped direct child cannot have its PID reused. Keep the handle
+    // until the kernel confirms exit, even when the tree cannot be classified.
+    let cleanup = launch_process.try_wait().and_then(|status| match status {
+        Some(_) => Ok(()),
+        None => launch_process
+            .kill()
+            .and_then(|()| launch_process.wait().map(drop)),
+    });
+    let detail = match cleanup {
+        Ok(()) => "only the launcher was reaped".to_owned(),
+        Err(error) => format!("launcher cleanup failed: {error}"),
+    };
+    PlatformError::Invalid(format!(
+        "{conflict}; incomplete Desktop rollback ({detail}): {observation}"
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -1017,14 +1024,13 @@ pub fn launch_desktop_session_with_removed_environment(
             ObservedProcessTree::new_following_root_exec(launcher_instance.clone());
         launch_tree.set_desktop_instance_id(desktop_instance_id.clone());
         let started = Instant::now();
-        let mut observed_members = vec![launcher_instance.clone()];
         let mut observed_descendants = Vec::new();
         loop {
             #[cfg(test)]
             STARTUP_POLLS.with(|count| count.set(count.get() + 1));
-            let (_, snapshots) = match launch_tree.observe_with_all_snapshots() {
-                Ok(result) => result,
-                Err(error) => {
+            let (owned, snapshots) = match launch_tree.observe_with_all_snapshots() {
+                Ok((Ok(owned), snapshots)) => (owned, snapshots),
+                Ok((Err(error), _)) | Err(error) => {
                     return Err(rollback_desktop_launch(
                         &mut launch_process,
                         &mut launch_tree,
@@ -1046,7 +1052,6 @@ pub fn launch_desktop_session_with_removed_environment(
                         )),
                     ));
                 }
-                remember_processes(&mut observed_members, std::slice::from_ref(current));
                 remember_processes(
                     &mut observed_descendants,
                     &descendant_snapshots(&[launcher_instance.id], &snapshots),
@@ -1063,36 +1068,42 @@ pub fn launch_desktop_session_with_removed_environment(
             }
 
             let roots = desktop_root_snapshots(&installation.desktop_executable, &snapshots);
-            // Retain only snapshots linked to this exact launcher lineage for
-            // early-failure cleanup. The private PGID constrains managed roots,
-            // but on its own is not proof that an observed process belongs to
-            // this launch.
-            let launch_group_members = initial_known_launch_members(
-                &launcher_instance,
-                &launcher_instance,
-                launcher_process_group_id,
-                &observed_descendants,
-            );
-            remember_processes(&mut observed_members, &launch_group_members);
             let managed_root = select_managed_desktop_root(
                 &launcher_instance,
                 launcher_process_group_id,
                 &observed_descendants,
                 &roots,
             );
+            let before_timeout = started.elapsed() < start_timeout;
+            #[cfg(test)]
+            let before_timeout = before_timeout
+                && !TIMEOUT_WHEN_READY.with_borrow(|ready| {
+                    STARTUP_POLLS.with(|polls| polls.get() > 1)
+                        && ready.as_ref().is_some_and(|p| p.exists())
+                });
             match managed_root {
                 Ok(Some(root)) => {
+                    if !owned.iter().any(|p| same_process_instance(p, &root)) {
+                        return Err(rollback_desktop_launch(
+                            &mut launch_process,
+                            &mut launch_tree,
+                            PlatformError::Invalid(format!(
+                                "could not confirm ownership of Desktop root PID {}",
+                                root.id
+                            )),
+                        ));
+                    }
                     let initial_known = initial_known_launch_members(
                         &root,
                         &launcher_instance,
                         launcher_process_group_id,
-                        &observed_members,
+                        &owned,
                     );
                     let mut tree = ObservedProcessTree::new_with_owned_processes(
                         root,
                         Some(launcher_process_group_id),
                         Some(launcher_instance.started_at_micros),
-                        initial_known.clone(),
+                        initial_known,
                     );
                     tree.set_desktop_instance_id(desktop_instance_id);
                     if let Err(error) = tree.observe() {
@@ -1108,7 +1119,7 @@ pub fn launch_desktop_session_with_removed_environment(
                         armed: true,
                     });
                 }
-                Ok(None) if started.elapsed() < start_timeout => {
+                Ok(None) if before_timeout => {
                     thread::sleep(Duration::from_millis(50));
                 }
                 Ok(None) => {
@@ -1473,6 +1484,35 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn failed_rollback_observation_reaps_the_launcher_and_reports_partial_cleanup() {
+        use nix::errno::Errno;
+        use nix::sys::wait::{WaitPidFlag, waitpid};
+        use nix::unistd::Pid;
+        let mut launcher = Command::new("/bin/sleep").arg("10").spawn().unwrap();
+        let mut root = process_snapshot(launcher.id()).unwrap();
+        root.started_at_micros += 1;
+        let mut tree = ObservedProcessTree::new(root);
+        let error = super::rollback_desktop_launch(
+            &mut launcher,
+            &mut tree,
+            PlatformError::Invalid("launch conflict".into()),
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("launch conflict; incomplete Desktop rollback")
+        );
+        assert_eq!(
+            waitpid(
+                Pid::from_raw(launcher.id().try_into().unwrap()),
+                Some(WaitPidFlag::WNOHANG)
+            ),
+            Err(Errno::ECHILD)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn failed_launch_rollback_cleans_only_confirmed_cross_group_helper() {
         use nix::sys::{
             signal::{Signal, kill},
@@ -1517,11 +1557,14 @@ mod tests {
                         .lines()
                         .any(|line| line.unwrap() == "ready")
                 );
+                let ready = std::path::PathBuf::from(std::env::var_os(PID_FILE).unwrap());
+                let staging = ready.with_extension("tmp");
                 fs::write(
-                    std::env::var_os(PID_FILE).unwrap(),
+                    &staging,
                     format!("{} {} {}", helper.id(), pending.id(), service.id()),
                 )
                 .unwrap();
+                fs::rename(staging, ready).unwrap();
                 std::thread::park_timeout(Duration::from_secs(20));
                 drop((helper, pending, service)); // Outer subreaper reaps them.
             }
@@ -1534,8 +1577,24 @@ mod tests {
                 installation.desktop_executable = image;
                 installation.install_root = fixture.clone();
                 let pid_file = fixture.join("children");
+                // The observer is a dedicated subreaper subprocess. Also reap
+                // partial fixtures when registration or startup fails early.
+                struct ReapFixture;
+                impl Drop for ReapFixture {
+                    fn drop(&mut self) {
+                        for child in crate::process_snapshots().unwrap_or_default() {
+                            if child.parent_id == std::process::id() {
+                                let pid = Pid::from_raw(child.id.try_into().unwrap());
+                                let _ = kill(pid, Signal::SIGKILL);
+                                let _ = waitpid(pid, None);
+                            }
+                        }
+                    }
+                }
+                let _reap = ReapFixture;
                 super::super::process::take_proc_enumerations();
                 STARTUP_POLLS.with(|count| count.set(0));
+                super::TIMEOUT_WHEN_READY.with_borrow_mut(|ready| *ready = Some(pid_file.clone()));
                 let failure = launch_desktop_session(
                     &installation,
                     Path::new("/bin/true"),
@@ -1545,8 +1604,9 @@ mod tests {
                         (ROLE.into(), "launcher".into()),
                         (PID_FILE.into(), pid_file.clone().into_os_string()),
                     ],
-                    Duration::from_secs(2),
+                    Duration::from_secs(15),
                 );
+                super::TIMEOUT_WHEN_READY.with_borrow_mut(|ready| *ready = None);
                 let polls = STARTUP_POLLS.with(|count| count.replace(0));
                 let enumerations = super::super::process::take_proc_enumerations();
                 assert!(polls > 1);

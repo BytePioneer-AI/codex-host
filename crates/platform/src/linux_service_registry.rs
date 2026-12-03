@@ -3,9 +3,9 @@ use super::linux_service_record::{
     ParsedRecord, ProcessInstance, RecordState, SUPPORTED_SCHEMA_MAX, ServiceRecord, valid_id,
 };
 use crate::{PlatformError, ProcessSnapshot};
-use nix::fcntl::{OFlag, open, openat, renameat};
-use nix::sys::stat::Mode;
-use nix::unistd::{UnlinkatFlags, getuid, unlinkat};
+use nix::fcntl::{AtFlags, OFlag, open, openat, renameat};
+use nix::sys::stat::{Mode, fchmod};
+use nix::unistd::{UnlinkatFlags, close, getuid, linkat, unlinkat};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, TryLockError};
@@ -134,6 +134,19 @@ fn record_names(dir: &File) -> io::Result<Vec<OsString>> {
     fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))?
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect()
+}
+
+fn entry_metadata(dir: &File, name: &OsStr) -> io::Result<Option<fs::Metadata>> {
+    match openat(
+        dir,
+        name,
+        OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd).metadata().map(Some),
+        Err(nix::errno::Errno::ENOENT) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn read_bytes(dir: &File, name: &OsStr, limit: u64) -> io::Result<Option<(Vec<u8>, SystemTime)>> {
@@ -404,14 +417,7 @@ impl PendingRegistryGc {
                 }
             };
             if remove {
-                match unlinkat(&dir, &*name, UnlinkatFlags::NoRemoveDir) {
-                    Ok(()) => result.removed += 1,
-                    Err(nix::errno::Errno::ENOENT) => {}
-                    Err(error) => result.errors.push(CleanupError {
-                        path: Some(name),
-                        error: error.into(),
-                    }),
-                }
+                collect_entry(&dir, name, result);
             }
         }
         let mut protected = HashSet::new();
@@ -435,6 +441,17 @@ impl PendingRegistryGc {
             Err(error) => return Err(error),
         };
         for name in record_names(&dir)? {
+            if name.as_encoded_bytes().starts_with(b".tmp.") {
+                match stale_staging_file(&dir, &name) {
+                    Ok(true) => collect_entry(&dir, name, result),
+                    Ok(false) => {}
+                    Err(error) => result.errors.push(CleanupError {
+                        path: Some(name),
+                        error,
+                    }),
+                }
+                continue;
+            }
             if !name.to_str().is_some_and(|name| name.ends_with(".json")) {
                 continue;
             }
@@ -463,14 +480,7 @@ impl PendingRegistryGc {
                     current == bytes && current_modified == modified
                 })
             {
-                match unlinkat(&dir, &*name, UnlinkatFlags::NoRemoveDir) {
-                    Ok(()) => result.removed += 1,
-                    Err(nix::errno::Errno::ENOENT) => {}
-                    Err(error) => result.errors.push(CleanupError {
-                        path: Some(name),
-                        error: error.into(),
-                    }),
-                }
+                collect_entry(&dir, name, result);
             }
         }
         Ok(())
@@ -486,23 +496,8 @@ impl PendingRegistryGc {
         name: &OsStr,
         supervisor_exited: impl FnOnce(ProcessInstance) -> bool,
     ) -> io::Result<bool> {
-        if let Some((pid, nonce)) = name
-            .to_str()
-            .and_then(|name| name.strip_prefix(".tmp."))
-            .and_then(|name| name.split_once('.'))
-        {
-            let Some(pid) = pid
-                .parse::<u32>()
-                .ok()
-                .and_then(|pid| i32::try_from(pid).ok())
-                .and_then(rustix::process::Pid::from_raw)
-            else {
-                return Ok(false);
-            };
-            return Ok(valid_id(nonce)
-                && read_bytes(dir, name, MAX_RECORD_BYTES)?
-                    .is_some_and(|(_, modified)| older_than(modified, TMP_FILE_GC_GRACE))
-                && rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH));
+        if name.as_encoded_bytes().starts_with(b".tmp.") {
+            return stale_staging_file(dir, name);
         }
         let Some((ParsedRecord::Known(first), modified)) = parse_authoritative(dir, name)? else {
             return Ok(false);
@@ -525,6 +520,44 @@ impl PendingRegistryGc {
     }
 }
 
+fn stale_staging_file(dir: &File, name: &OsStr) -> io::Result<bool> {
+    let Some((pid, nonce)) = name
+        .to_str()
+        .and_then(|n| n.strip_prefix(".tmp."))
+        .and_then(|n| n.split_once('.'))
+    else {
+        return Ok(false);
+    };
+    let Some(pid) = pid
+        .parse::<u32>()
+        .ok()
+        .and_then(|p| i32::try_from(p).ok())
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return Ok(false);
+    };
+    if !valid_id(nonce) {
+        return Ok(false);
+    }
+    let Some(meta) = entry_metadata(dir, name)? else {
+        return Ok(false);
+    };
+    Ok(private_regular(&meta)
+        && older_than(meta.modified()?, TMP_FILE_GC_GRACE)
+        && rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH))
+}
+
+fn collect_entry(dir: &File, name: OsString, result: &mut CleanupResult) {
+    match unlinkat(dir, &*name, UnlinkatFlags::NoRemoveDir) {
+        Ok(()) => result.removed += 1,
+        Err(nix::errno::Errno::ENOENT) => {}
+        Err(error) => result.errors.push(CleanupError {
+            path: Some(name),
+            error: error.into(),
+        }),
+    }
+}
+
 fn nonce() -> io::Result<String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut random = [0; 16];
@@ -536,7 +569,34 @@ fn nonce() -> io::Result<String> {
     ))
 }
 
-fn publish(dir: &File, name: &str, bytes: &[u8]) -> io::Result<()> {
+fn publish_exclusive(dir: &File, tmp: &str, name: &str) -> nix::Result<File> {
+    let pin = File::from(openat(
+        dir,
+        tmp,
+        OFlag::O_PATH | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+        Mode::empty(),
+    )?);
+    #[cfg(target_env = "gnu")]
+    {
+        use nix::errno::Errno;
+        use nix::fcntl::{RenameFlags, renameat2};
+        match renameat2(dir, tmp, dir, name, RenameFlags::RENAME_NOREPLACE) {
+            Err(Errno::EOPNOTSUPP | Errno::ENOSYS | Errno::EINVAL) => {}
+            result => return result.map(|()| pin),
+        }
+    }
+    linkat(dir, tmp, dir, name, AtFlags::empty())?;
+    // The complete mirror is visible. GC can reclaim a leftover staging link.
+    let _ = unlinkat(dir, tmp, UnlinkatFlags::NoRemoveDir);
+    Ok(pin)
+}
+
+fn publish<T>(
+    dir: &File,
+    name: &str,
+    bytes: &[u8],
+    install: impl FnOnce(&File, &str, &str) -> nix::Result<T>,
+) -> io::Result<T> {
     if bytes.len() as u64 > MAX_RECORD_BYTES {
         return Err(ErrorKind::InvalidData.into());
     }
@@ -547,17 +607,29 @@ fn publish(dir: &File, name: &str, bytes: &[u8]) -> io::Result<()> {
         OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
         PRIVATE_FILE,
     )?);
-    let result = file.write_all(bytes);
-    drop(file);
-    let result =
-        result.and_then(|()| renameat(dir, tmp.as_str(), dir, name).map_err(io::Error::from));
+    let result = (|| -> io::Result<T> {
+        fchmod(&file, PRIVATE_FILE)?;
+        let meta = file.metadata()?;
+        if !private_regular(&meta) || meta.mode() & 0o7777 != 0o600 {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        file.write_all(bytes)?;
+        close(file)?;
+        Ok(install(dir, &tmp, name)?)
+    })();
     if result.is_err() {
         let _ = unlinkat(dir, tmp.as_str(), UnlinkatFlags::NoRemoveDir);
     }
     result
 }
 
-#[derive(Debug, Eq, PartialEq)]
+fn publish_record(dir: &File, name: &str, record: &ServiceRecord) -> io::Result<()> {
+    publish(dir, name, &record.encode()?, |dir, tmp, name| {
+        renameat(dir, tmp, dir, name)
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnregisterOutcome {
     Removed,
     DeferredToGc,
@@ -569,6 +641,7 @@ pub(super) struct LinuxRegistrationHandle {
     directory: File,
     legacy_directory: File,
     legacy_name: String,
+    legacy_file: File,
     _supervisor_pin: File,
     writer: Mutex<WriterState>,
     unregister_lock_timeout: Duration,
@@ -576,8 +649,15 @@ pub(super) struct LinuxRegistrationHandle {
 
 struct WriterState {
     record: ServiceRecord,
-    terminated: bool,
+    status: WriterStatus,
     child_pins: HashMap<(u32, u64), File>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum WriterStatus {
+    Active,
+    Removing,
+    Finished(UnregisterOutcome),
 }
 
 impl LinuxRegistrationHandle {
@@ -586,7 +666,10 @@ impl LinuxRegistrationHandle {
         legacy_path: &Path,
     ) -> Result<Self, PlatformError> {
         let directory = open_directory(&legacy_path.with_file_name("service-registry"), true)?;
-        drop(open_lock(&directory)?);
+        let lock = open_lock(&directory)?;
+        if local_locks(&lock)? {
+            lock.lock_shared()?;
+        }
         let Some((supervisor, stat, pin)) = ProcessInstance::capture(root.id)? else {
             return Err(PlatformError::NotFound(
                 "independent supervisor disappeared".into(),
@@ -597,7 +680,8 @@ impl LinuxRegistrationHandle {
                 "independent service must be its own process-group leader (PID == PGID)".into(),
             ));
         }
-        let id = format!("svc-{}-{}-{}", root.id, supervisor.start_time, nonce()?);
+        let prefix = format!("svc-{}-{}-", root.id, supervisor.start_time);
+        let id = format!("{prefix}{}", nonce()?);
         let record = ServiceRecord {
             schema_version: SUPPORTED_SCHEMA_MAX,
             service_instance_id: id.clone(),
@@ -613,40 +697,46 @@ impl LinuxRegistrationHandle {
         };
         let name = format!("{id}.json");
         let legacy_name = format!("{}-{}.json", root.id, root.started_at_micros);
-        publish(&directory, &name, &record.encode()?)?;
-        let mirror = (|| -> io::Result<File> {
-            let dir = open_directory(legacy_path, true)?;
-            let bytes = serde_json::to_vec(&Record {
-                pid: root.id,
-                started_at_micros: root.started_at_micros,
-                executable: root.executable,
-                stat_inode: None,
-            })
-            .map_err(io::Error::other)?;
-            publish(&dir, &legacy_name, &bytes)?;
-            Ok(dir)
-        })();
-        let legacy_directory = match mirror {
-            Ok(dir) => dir,
-            Err(error) => {
-                if let Err(cleanup) =
-                    unlinkat(&directory, name.as_str(), UnlinkatFlags::NoRemoveDir)
+        let legacy_directory = open_directory(legacy_path, true)?;
+        let bytes = serde_json::to_vec(&Record {
+            pid: root.id,
+            started_at_micros: root.started_at_micros,
+            executable: root.executable,
+            stat_inode: None,
+        })
+        .map_err(io::Error::other)?;
+        let legacy_file = publish(&legacy_directory, &legacy_name, &bytes, publish_exclusive)?;
+        let authoritative = (|| -> io::Result<()> {
+            // A legacy reader can remove the mirror while its v2 writer still owns children.
+            for entry in record_names(&directory)? {
+                if entry.as_encoded_bytes().starts_with(prefix.as_bytes())
+                    && matches!(parse_authoritative(&directory, &entry)?, Some((ParsedRecord::Known(existing), _)) if existing.supervisor == supervisor)
                 {
-                    return Err(io::Error::other(format!("legacy registration failed: {error}; authoritative rollback failed: {cleanup}")).into());
+                    return Err(ErrorKind::AlreadyExists.into());
                 }
-                return Err(error.into());
             }
-        };
+            publish_record(&directory, &name, &record)
+        })();
+        if let Err(error) = authoritative {
+            if let Err(cleanup) = remove_mirror(&legacy_directory, &legacy_name, &legacy_file) {
+                return Err(io::Error::other(format!(
+                    "authoritative registration failed: {error}; mirror rollback failed: {cleanup}"
+                ))
+                .into());
+            }
+            return Err(error.into());
+        }
         Ok(Self {
             id,
             supervisor,
             directory,
             legacy_directory,
             legacy_name,
+            legacy_file,
             _supervisor_pin: pin,
             writer: Mutex::new(WriterState {
                 record,
-                terminated: false,
+                status: WriterStatus::Active,
                 child_pins: HashMap::new(),
             }),
             unregister_lock_timeout: UNREGISTER_LOCK_TIMEOUT,
@@ -668,7 +758,7 @@ impl LinuxRegistrationHandle {
         writer: &mut WriterState,
         mutate: impl FnOnce(&mut ServiceRecord),
     ) -> Result<(), PlatformError> {
-        if writer.terminated {
+        if writer.status != WriterStatus::Active {
             return Err(PlatformError::Invalid(
                 "service registry writer is sealed".into(),
             ));
@@ -685,7 +775,7 @@ impl LinuxRegistrationHandle {
             PlatformError::Invalid("service registry generation exhausted".into())
         })?;
         mutate(&mut next);
-        publish(&self.directory, &name, &next.encode()?)?;
+        publish_record(&self.directory, &name, &next)?;
         writer.record = next;
         Ok(())
     }
@@ -695,7 +785,7 @@ impl LinuxRegistrationHandle {
         pid: u32,
     ) -> Result<Option<ProcessInstance>, PlatformError> {
         let mut writer = self.state()?;
-        if writer.terminated {
+        if writer.status != WriterStatus::Active {
             return Err(PlatformError::Invalid(
                 "service registry writer is sealed".into(),
             ));
@@ -745,46 +835,41 @@ impl LinuxRegistrationHandle {
     }
 
     pub(super) fn handoff_on_exit(&self) -> Result<(), PlatformError> {
-        let mut writer = self.state()?;
-        if writer.terminated {
-            return Ok(());
-        }
-        if writer
-            .record
-            .children
-            .iter()
-            .any(|child| !child.confirmed_exited())
-        {
-            self.update(&mut writer, |record| {
-                record.state = RecordState::HandoffOnly
-            })?;
-            writer.terminated = true;
-            return Ok(());
-        }
-        writer.terminated = true;
-        drop(writer);
-        self.remove_sealed().map(drop)
+        self.finish(true).map(drop)
     }
 
     pub(super) fn unregister(&self) -> Result<UnregisterOutcome, PlatformError> {
+        self.finish(false)
+    }
+
+    fn finish(&self, handoff: bool) -> Result<UnregisterOutcome, PlatformError> {
         let mut writer = self.state()?;
-        if writer.terminated {
-            return Ok(UnregisterOutcome::DeferredToGc);
+        if let WriterStatus::Finished(outcome) = writer.status {
+            return Ok(outcome);
         }
-        if writer
-            .record
-            .children
-            .iter()
-            .any(|child| !child.confirmed_exited())
+        if writer.status == WriterStatus::Active
+            && writer
+                .record
+                .children
+                .iter()
+                .any(|child| !child.confirmed_exited())
         {
+            if handoff {
+                self.update(&mut writer, |record| {
+                    record.state = RecordState::HandoffOnly
+                })?;
+                writer.status = WriterStatus::Finished(UnregisterOutcome::DeferredToGc);
+                return Ok(UnregisterOutcome::DeferredToGc);
+            }
             return Err(PlatformError::Invalid(
                 "cannot unregister with surviving service children".into(),
             ));
         }
-        writer.terminated = true;
+        writer.status = WriterStatus::Removing;
         writer.child_pins.clear();
-        drop(writer);
-        self.remove_sealed()
+        let outcome = self.remove_sealed()?;
+        writer.status = WriterStatus::Finished(outcome);
+        Ok(outcome)
     }
 
     fn remove_sealed(&self) -> Result<UnregisterOutcome, PlatformError> {
@@ -819,13 +904,23 @@ impl LinuxRegistrationHandle {
             Ok(()) | Err(nix::errno::Errno::ENOENT) => {}
             Err(error) => return Err(io::Error::from(error).into()),
         }
-        let _ = unlinkat(
-            &self.legacy_directory,
-            self.legacy_name.as_str(),
-            UnlinkatFlags::NoRemoveDir,
-        );
+        remove_mirror(&self.legacy_directory, &self.legacy_name, &self.legacy_file)?;
         Ok(UnregisterOutcome::Removed)
     }
+}
+
+fn remove_mirror(dir: &File, name: &str, published: &File) -> io::Result<()> {
+    let Some(entry) = entry_metadata(dir, OsStr::new(name))? else {
+        return Ok(());
+    };
+    let owned = published.metadata()?;
+    if (entry.dev(), entry.ino()) == (owned.dev(), owned.ino()) {
+        match unlinkat(dir, name, UnlinkatFlags::NoRemoveDir) {
+            Ok(()) | Err(nix::errno::Errno::ENOENT) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 impl Drop for LinuxRegistrationHandle {

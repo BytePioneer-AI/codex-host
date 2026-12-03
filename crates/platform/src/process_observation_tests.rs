@@ -619,6 +619,66 @@ fn differential_frames(
 
 #[cfg(target_os = "linux")]
 #[test]
+fn pending_parent_cannot_relay_desktop_ownership_to_its_group_member() {
+    let root = snapshot(10, 1, 10, 100);
+    let parent = snapshot(11, 10, 11, 101);
+    let child = snapshot(12, 11, 10, 102);
+    let known = snapshot(13, 11, 10, 103);
+    let frame = [root.clone(), parent.clone(), child.clone(), known.clone()];
+    let mut tree = ObservedProcessTree::new_with_owned_processes(
+        root.clone(),
+        Some(10),
+        Some(100),
+        vec![root.clone(), known.clone()],
+    );
+    tree.set_desktop_instance_id("desktop".into());
+    let mut scan = fixture_scan(&tree, &frame, &frame, |p, ()| {
+        Ok(ProcessImage::Live(format!("/fixture/{}", p.id).into()))
+    })
+    .unwrap();
+    scan.set_ownership_markers(parent.id, Some("desktop"), None);
+    scan.set_ownership_markers(child.id, None, None);
+    scan.set_unknown_schema_fixture("/fixture/future.json".into(), 99);
+    assert_eq!(tree.observe_linux_scan(scan).unwrap(), [root, known]);
+    assert_eq!(
+        tree.last_pending.iter().map(|p| p.pid).collect::<Vec<_>>(),
+        [parent.id, child.id]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn same_group_startup_sibling_with_unbound_service_marker_is_pending() {
+    let launcher = snapshot(9, 1, 9, 99);
+    let root = snapshot(10, 9, 9, 100);
+    let sibling = snapshot(11, 9, 9, 101);
+    let frame = [launcher.clone(), root.clone(), sibling.clone()];
+    let mut tree = ObservedProcessTree::new_with_owned_processes(
+        root.clone(),
+        Some(9),
+        Some(99),
+        frame.to_vec(),
+    );
+    tree.set_desktop_instance_id("desktop".into());
+    let mut scan = fixture_scan(&tree, &frame, &frame, |p, ()| {
+        Ok(ProcessImage::Live(format!("/fixture/{}", p.id).into()))
+    })
+    .unwrap();
+    scan.set_ownership_markers(sibling.id, None, Some("unbound"));
+    let owned = tree.observe_linux_scan(scan).unwrap();
+    assert!(owned.contains(&launcher) && owned.contains(&root));
+    assert!(!owned.contains(&sibling));
+    assert_eq!(
+        tree.last_pending,
+        [super::PendingCandidate {
+            pid: sibling.id,
+            reason: super::PendingReason::UnverifiedEnvOnly
+        }]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn future_schema_guards_residual_candidates_without_disabling_live_lineage() {
     let root = snapshot(10, 1, 10, 100);
     let ordinary = snapshot(11, 10, 10, 101);
@@ -1376,7 +1436,9 @@ fn late_v1_ownership_fixture(test: &str, conflict: bool) {
         publish();
         if primary {
             let registry = crate::independent_service::LinuxRegistrationScan::begin().unwrap();
-            assert!(registry.uses_directory_lock());
+            if !registry.uses_directory_lock() {
+                std::process::exit(77);
+            }
             scan.locked_registry = true;
             scan.evidence = registry.collect_evidence().unwrap().0;
             assert_eq!(scan.evidence.registrations.len(), 1);

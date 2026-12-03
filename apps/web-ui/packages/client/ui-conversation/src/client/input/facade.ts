@@ -102,6 +102,8 @@ export interface SessionInputDeps {
     /** Localized composer notice for a claimed command that does not accept attachments. */
     unsupportedNotice(token: string): string;
   };
+  /** Fallback draft writer used when no view-scoped Conversation store is bound. */
+  fallbackPersistDraft?: ((draft: DraftSnapshot) => void) | undefined;
 }
 
 /** Guard tier from the machine phase. */
@@ -380,13 +382,18 @@ export class SessionInputShell implements SessionInput {
     return value;
   }
 
+  private get draftWriter(): ((draft: DraftSnapshot) => void) | undefined {
+    if (this.disposed) return undefined;
+    return this.persistDraft ?? this.deps.fallbackPersistDraft;
+  }
+
   /** Persist the latest document immediately without waiting for the debounce timer. */
   persistCurrentDraft(): void {
     const draft = this.draftSnapshot;
     this.lastPublishedDraft = draft;
     this.clearPersistTimer();
     this.pendingPersistDraft = undefined;
-    this.persistDraft?.(draft);
+    this.draftWriter?.(draft);
   }
 
   /** Flush any pending debounced draft write synchronously. */
@@ -395,11 +402,11 @@ export class SessionInputShell implements SessionInput {
     const pending = this.pendingPersistDraft;
     if (pending === undefined) return;
     this.pendingPersistDraft = undefined;
-    this.persistDraft?.(pending);
+    this.draftWriter?.(pending);
   }
 
   private scheduleDraftPersistence(draft: DraftSnapshot): void {
-    if (this.persistDraft === undefined) return;
+    if (this.draftWriter === undefined) return;
     this.pendingPersistDraft = draft;
     if (this.persistDraftTimer !== undefined) clearTimeout(this.persistDraftTimer);
     this.armUnloadFlush();

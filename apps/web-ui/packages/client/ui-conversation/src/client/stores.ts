@@ -65,6 +65,30 @@ export function readConversationDraft(sessionId: SessionId): DraftSnapshot {
 }
 
 /**
+ * Persist a Session's semantic draft directly to browser storage while its
+ * view-scoped store is unmounted, preserving saved view preferences.
+ * @param sessionId - Session-scoped persistence suffix.
+ * @param draft - semantic draft snapshot to store.
+ */
+export function writeConversationDraft(sessionId: SessionId, draft: DraftSnapshot): void {
+  if (typeof localStorage === "undefined") return;
+  const key = `${CONVERSATION_STORE_KEY}.${sessionId}`;
+  try {
+    let base: Record<string, unknown> = { view: null, viewRequest: null };
+    const raw = localStorage.getItem(key);
+    if (raw !== null) {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        base = parsed as Record<string, unknown>;
+      }
+    }
+    localStorage.setItem(key, JSON.stringify({ ...base, draft }));
+  } catch {
+    // Unavailable browser storage or quota failures match the store persistence contract.
+  }
+}
+
+/**
  * Read the persisted View preference before the Slot store is materialized.
  * @param sessionId - Session-scoped persistence suffix.
  * @returns the preferred View id, or null when storage has no usable value.

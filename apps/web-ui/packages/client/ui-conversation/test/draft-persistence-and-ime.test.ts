@@ -3,9 +3,16 @@ import type { Context } from "@deepseek-ai/cordis";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DRAFT_PERSIST_DEBOUNCE_MS, SessionInputShell } from "../src/client/input/facade.ts";
+import { readConversationDraft, writeConversationDraft } from "../src/client/stores.ts";
 import type { InputTriggerController } from "../src/client/contract/input.ts";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 
-function createShell(options: { track?: ReturnType<typeof vi.fn> } = {}) {
+function createShell(
+  options: {
+    track?: ReturnType<typeof vi.fn>;
+    fallbackPersistDraft?: (draft: { text: string; references: readonly unknown[] }) => void;
+  } = {},
+) {
   const track = options.track ?? vi.fn();
   const inputTriggers = {
     track,
@@ -27,6 +34,9 @@ function createShell(options: { track?: ReturnType<typeof vi.fn> } = {}) {
       release: () => {},
       unsupportedNotice: () => "",
     },
+    ...(options.fallbackPersistDraft === undefined
+      ? {}
+      : { fallbackPersistDraft: options.fallbackPersistDraft }),
   });
   return { shell, track, defaultSink };
 }
@@ -110,6 +120,41 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
       expect(track.mock.calls.at(-1)?.[0]).toBe("#委派");
     } finally {
       shell.dispose();
+    }
+  });
+
+  it("persists background draft updates via fallbackPersistDraft and preserves saved view preferences", () => {
+    const sessionId = "session-bg-voice" as SessionId;
+    localStorage.setItem(
+      `dsh.conversation.${sessionId}`,
+      JSON.stringify({ draft: "before ", view: "diff", viewRequest: null }),
+    );
+    const { shell } = createShell({
+      fallbackPersistDraft: (draft) => writeConversationDraft(sessionId, draft),
+    });
+
+    try {
+      shell.setDraft("before ");
+      const viewWriter = vi.fn();
+      const unbind = shell.bindDraftPersistence(viewWriter);
+      const span = shell.actions.captureInsertion("end");
+
+      // Simulate navigating away so the view-scoped store unbinds.
+      unbind();
+
+      // Background transcription inserts into the detached shell and persists via fallback.
+      expect(shell.actions.insertText("spoken in background", span)).toBe(true);
+      shell.actions.persistDraft();
+
+      expect(readConversationDraft(sessionId)).toEqual({
+        text: "before spoken in background",
+        references: [],
+      });
+      const raw = JSON.parse(localStorage.getItem(`dsh.conversation.${sessionId}`) ?? "{}");
+      expect(raw.view).toBe("diff");
+    } finally {
+      shell.dispose();
+      localStorage.removeItem(`dsh.conversation.${sessionId}`);
     }
   });
 });

@@ -361,9 +361,44 @@ export function apply(ctx: ClientContext): void {
         DesktopScreenshotPreview,
       ),
     );
-    const voice = new VoiceInput(voiceApi.transcribe);
+    const voice = new VoiceInput(voiceApi.transcribe, {
+      retainSession: (sessionId) => {
+        const id = sessionId as SessionId;
+        const target = scope.sessions.subagentAddress(id) ?? id;
+        return scope.sessions.retain(target, { source: "controllerOperation" });
+      },
+      isSessionPresent: (sessionId) => {
+        const id = sessionId as SessionId;
+        if (scope.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) return false;
+        const binding = scope.sessions.binding(id);
+        if (binding?.session.getSnapshot().removed) return false;
+        const list = scope.sessions.list.getSnapshot();
+        if (list.phase === "ready" && list.byId[id] === undefined && binding === undefined) {
+          return false;
+        }
+        return true;
+      },
+      isSessionLocked: (sessionId) => {
+        const id = sessionId as SessionId;
+        if (scope.conversation.blocks.storeFor(id).getSnapshot() !== undefined) return true;
+        const binding = scope.sessions.binding(id);
+        const snap = binding?.session.getSnapshot();
+        if (snap === undefined || snap.removed) return true;
+        return (
+          snap.subagent?.address.mode === "continuable" && snap.subagent.parentAvailable !== true
+        );
+      },
+      subscribeSessions: (listener) => {
+        const offSessions = scope.sessions.list.subscribe(listener);
+        const offWorkspaces = scope.workspaces.list.subscribe(listener);
+        return () => {
+          offSessions();
+          offWorkspaces();
+        };
+      },
+    });
     const tray = new VoiceTray();
-    scope.effect(() => () => voice.discard(), "ui-codexhost: release microphone");
+    scope.effect(() => () => voice.dispose(), "ui-codexhost: release microphone");
     scope.slots.inject("conversation.input.right", () =>
       scope.slots.register(
         {
@@ -396,13 +431,27 @@ export function apply(ctx: ClientContext): void {
         VoiceNotice,
       ),
     );
+    const activeVoiceSessionId = (): string | undefined => {
+      const focused =
+        document.activeElement instanceof Element
+          ? document.activeElement.closest<HTMLElement>("[data-conversation-session]")?.dataset
+              .conversationSession
+          : undefined;
+      if (focused) return voice.resolveActiveSessionId(focused);
+      const mainSessionId = Object.values(scope.sessions.list.getSnapshot().byId).find(
+        (item) => (item.retainedBy.mainView ?? 0) > 0,
+      )?.id;
+      return voice.resolveActiveSessionId(mainSessionId);
+    };
     // Mod+Shift+Space starts or finishes; Escape cancels while recording or transcribing.
     scope.effect(() => {
       const onKey = (event: KeyboardEvent) => {
-        const { phase } = voice.getSnapshot();
+        const sessionId = activeVoiceSessionId();
+        if (!sessionId) return;
+        const { phase } = voice.getSnapshot(sessionId);
         if (event.key === "Escape" && (phase === "recording" || phase === "transcribing")) {
           event.preventDefault();
-          voice.cancel();
+          voice.cancel(sessionId);
         } else if (
           event.code === "Space" &&
           event.shiftKey &&
@@ -410,7 +459,7 @@ export function apply(ctx: ClientContext): void {
           !event.altKey
         ) {
           event.preventDefault();
-          voice.toggle();
+          voice.toggle(sessionId);
         }
       };
       document.addEventListener("keydown", onKey);

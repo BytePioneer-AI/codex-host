@@ -68,6 +68,7 @@ export function GroupSidebarSection({
         className={css.heading}
         onClick={onToggle}
         onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             onToggle();
@@ -116,10 +117,15 @@ export function GroupSidebarSection({
       </div>
       {expanded && (
         <div className={css.rows}>
-          {state.rooms.length === 0 && state.listStatus === "error" && (
+          {state.listStatus === "error" && (
             <button
               type="button"
               className={css.emptyAction}
+              title={
+                state.listError === null
+                  ? undefined
+                  : t("list.failed", { message: state.listError })
+              }
               onClick={() => void groupStore.refreshRooms().catch(() => undefined)}
             >
               {t("list.retry")}

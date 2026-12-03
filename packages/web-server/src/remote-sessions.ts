@@ -8,6 +8,7 @@ import { remoteApprovalPresentation } from "./remote-approval.ts";
 import { requestRemoteSession, RemoteSessionError } from "@codexhost/desktop-control";
 import { z } from "zod";
 import {
+  DROPPED_FOLDER_RESOLVE_METHOD,
   harnessConfigurationStateSchema,
   hostThreadIdSchema,
   REMOTE_PEER_HOST_ID_PREFIX,
@@ -3203,7 +3204,8 @@ export class RemoteSessions {
       }>(args);
       const id = request.sessionId ?? request.address?.sessionId ?? request.agentId ?? args.agentId;
       if (typeof id !== "string" || !id.startsWith(PREFIX)) return next();
-      if (method === "fileReferences/list") return next();
+      if (method === "fileReferences/list" || method === DROPPED_FOLDER_RESOLVE_METHOD)
+        return next();
       const draft = this.drafts.get(id);
       if (method === "commands/list") {
         const threadId = draft?.canonicalId ?? id;

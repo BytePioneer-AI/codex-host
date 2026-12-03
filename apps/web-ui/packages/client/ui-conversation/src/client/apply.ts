@@ -33,8 +33,7 @@ import type {
 import type { InputNotice } from "./contract/input.ts";
 import type { ReferenceInsert } from "./contract/draft-editor.ts";
 import { createConversationStore, readConversationViewPreference } from "./stores.ts";
-import { formatFileMention } from "@deepseek-ai/dsh-file-reference/grammar";
-import { relativizeToCwd, workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
+import { describeDroppedFolder, hostPathReferenceInsert } from "./host-path-reference.ts";
 import { ConversationController, isImageMediaType } from "./service.ts";
 import type { IConversation } from "./service.ts";
 import { ComposerBlockRegistry } from "./input/blocks.ts";
@@ -586,6 +585,60 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       ConversationSessionHeader,
     );
 
+  /**
+   * Locate dropped folders on the Host and add them to the draft of the
+   * Session they were dropped on, even if another Session is shown by then.
+   * @returns the first problem to report, or null when every folder landed.
+   */
+  const resolveDroppedFolders = async (
+    sessionId: SessionId,
+    lookups: readonly { file: File; entry: FileSystemDirectoryEntry }[],
+    resolution: NonNullable<Context["droppedFolderResolution"]>,
+  ): Promise<string | null> => {
+    const outcomes = await Promise.all(
+      lookups.map(async ({ file, entry }) => {
+        try {
+          const folder = await describeDroppedFolder(entry, file);
+          return { name: entry.name, result: await resolution.resolve(sessionId, folder) };
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : String(error);
+          return { name: entry.name, failure: message };
+        }
+      }),
+    );
+    const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd;
+    const inserts: ReferenceInsert[] = [];
+    let problem: string | null = null;
+    for (const outcome of outcomes) {
+      const { name } = outcome;
+      let message: string | null;
+      if ("failure" in outcome) {
+        message = t("attachment.folderLookupFailed", { name, message: outcome.failure });
+      } else if (outcome.result.status === "resolved") {
+        const insert = hostPathReferenceInsert(outcome.result.path, "folder", cwd);
+        if (insert !== undefined) inserts.push(insert);
+        message = insert === undefined ? t("attachment.pathUnsupported") : null;
+      } else if (outcome.result.status === "ambiguous") {
+        message = t("attachment.folderAmbiguous", { name });
+      } else if (outcome.result.status === "unsupported") {
+        message = t("attachment.folderRemote");
+      } else {
+        message = t("attachment.folderNotFound", { name });
+      }
+      problem ??= message;
+    }
+    if (inserts.length === 0) return problem;
+    if (sessions.binding(sessionId) === undefined) return t("file.sessionUnavailable");
+    const shell = inputHub.shell(sessionId);
+    if (
+      shell.snapshot.phase === "adjudicating" ||
+      shell.snapshot.phase === "submitting" ||
+      !shell.addFiles(inserts, [])
+    )
+      return t("attachment.dropBlocked");
+    return problem;
+  };
+
   const registerComposerBar = () =>
     slots.register(
       {
@@ -638,7 +691,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           return {
             keyboard: shell,
             pendingDraft: undefined,
-            addFiles: (files, directories = new Set()) => {
+            addFiles: (files, directories = new Map()) => {
               if (sessions.binding(sessionId) === undefined) return t("file.sessionUnavailable");
               if (
                 shell.snapshot.phase === "adjudicating" ||
@@ -648,47 +701,49 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               }
               const uploads: File[] = [];
               const references: ReferenceInsert[] = [];
+              const lookups: { file: File; entry: FileSystemDirectoryEntry }[] = [];
               const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd;
+              const resolution = ctx.get("droppedFolderResolution");
               for (const file of files) {
                 const directory = directories.has(file);
-                if (bridge === undefined && directory) return t("attachment.directoryDesktopOnly");
                 const path = bridge?.pathFor(file) ?? "";
-                if (directory && path === "") return t("attachment.pathUnavailable");
+                if (directory && path === "") {
+                  const entry = directories.get(file);
+                  if (resolution === undefined || entry === undefined)
+                    return t(
+                      bridge === undefined
+                        ? "attachment.directoryDesktopOnly"
+                        : "attachment.pathUnavailable",
+                    );
+                  lookups.push({ file, entry });
+                  continue;
+                }
                 if (path === "" || (!directory && isImageMediaType(file.type))) {
                   uploads.push(file);
                   continue;
                 }
-                const relative = relativizeToCwd(path, cwd);
-                // A completed directory chip needs closed quotes; the directory grammar keeps them open for drill.
-                const mention = formatFileMention(
-                  { path: directory ? `${relative}/` : relative, kind: "file" },
-                  false,
-                );
-                if (mention === undefined) return t("attachment.pathUnsupported");
-                const label = workspaceTitleOf(path) || file.name;
-                references.push({
-                  source: "reference",
-                  ref: mention,
-                  label: directory ? `${label}/` : label,
-                  appearance: directory ? "folder" : "file",
-                  clipboardText: mention,
-                });
+                const insert = hostPathReferenceInsert(path, directory ? "folder" : "file", cwd);
+                if (insert === undefined) return t("attachment.pathUnsupported");
+                references.push(insert);
               }
-              try {
-                const drafts = conversation.createDrafts(sessionId, uploads);
-                if (
-                  !shell.addFiles(
-                    references,
-                    drafts.map((draft) => draft.id),
-                  )
-                ) {
-                  conversation.releaseDraftAttachments(drafts);
-                  return t("attachment.dropBlocked");
+              if (uploads.length > 0 || references.length > 0) {
+                try {
+                  const drafts = conversation.createDrafts(sessionId, uploads);
+                  if (
+                    !shell.addFiles(
+                      references,
+                      drafts.map((draft) => draft.id),
+                    )
+                  ) {
+                    conversation.releaseDraftAttachments(drafts);
+                    return t("attachment.dropBlocked");
+                  }
+                } catch (error: unknown) {
+                  return error instanceof Error ? error.message : String(error);
                 }
-                return null;
-              } catch (error: unknown) {
-                return error instanceof Error ? error.message : String(error);
               }
+              if (lookups.length === 0 || resolution === undefined) return null;
+              return resolveDroppedFolders(sessionId, lookups, resolution);
             },
             removeAttachment: (id) => {
               if (shell.removeAttachment(id)) conversation.releaseDraftAttachment(id);

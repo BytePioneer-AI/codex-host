@@ -35,7 +35,7 @@ import type {} from "@deepseek-ai/dsh-goal/client";
 // wire types: apiproxy's sessions contract declares it, and client-runtime's
 // api-remotes import already places it in every client program.
 import type { Translate } from "@deepseek-ai/dsh-client-ui-slots";
-import type { ComposerBarProps } from "../contract/slots.ts";
+import type { ComposerBarProps, DroppedDirectories } from "../contract/slots.ts";
 import type { DraftAttachmentId, DraftResponseAnnotation } from "../contract/input.ts";
 import { DraftEditor } from "../input/editor/DraftEditor.tsx";
 import { registerComposerKeymap } from "../input/editor/keymap.ts";
@@ -419,13 +419,13 @@ export const InputBar = memo(function InputBar({
   // rail. Only images have projected size/count limits. Ordinary files upload
   // verbatim as soon as they are picked, without size/count/total quotas.
   const intakeFiles = useCallback(
-    (files: readonly File[], directories?: ReadonlySet<File>): void => {
+    (files: readonly File[], directories?: DroppedDirectories): void => {
       if (subagent !== null || addFiles === undefined || files.length === 0) return;
       if (!attachmentsEnabled) {
         showToast(t("attachment.unavailable"));
         return;
       }
-      const rejected = ((): string | null => {
+      const rejected = ((): string | null | Promise<string | null> => {
         if (
           imagesOnly &&
           files.some(
@@ -455,6 +455,19 @@ export const InputBar = memo(function InputBar({
         }
         return addFiles(files, directories);
       })();
+      if (rejected instanceof Promise) {
+        // Folders located on the Host land later; report what they settle to.
+        void rejected.then(
+          (message) => {
+            if (message !== null) showToast(message);
+            else setIntakeFocusSeq((seq) => seq + 1);
+          },
+          (error: unknown) => {
+            showToast(error instanceof Error ? error.message : String(error));
+          },
+        );
+        return;
+      }
       if (rejected !== null) {
         showToast(rejected);
         return;

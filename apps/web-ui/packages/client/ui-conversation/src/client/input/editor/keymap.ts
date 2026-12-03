@@ -33,6 +33,7 @@ import {
 import { mergeRegister } from "@lexical/utils";
 import { hasCoarsePrimaryPointer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArbitrateKey, ArbitrateOutcome } from "../../contract/draft-editor.ts";
+import type { DroppedDirectories } from "../../contract/slots.ts";
 
 /** The bar-supplied behavior behind each intercepted gesture. */
 export interface ComposerKeymapHandlers {
@@ -51,7 +52,7 @@ export interface ComposerKeymapHandlers {
    * @param files - browser files in clipboard order.
    * @param directories - known directory members; absent when no entry identifies a directory.
    */
-  intakeFiles(files: readonly File[], directories?: ReadonlySet<File>): void;
+  intakeFiles(files: readonly File[], directories?: DroppedDirectories): void;
   /** Pasted plain text (sanitized insertion through the shell). */
   pasteText(text: string): void;
 }
@@ -234,21 +235,23 @@ export function registerComposerKeymap(
         const clipboardData = (event as ClipboardEvent).clipboardData ?? null;
         if (clipboardData === null) return false;
         const files: File[] = [];
-        const directories = new Set<File>();
+        const directories = new Map<File, FileSystemDirectoryEntry | undefined>();
         for (const item of clipboardData.items) {
           if (item.kind !== "file") continue;
           const file = item.getAsFile();
           if (file === null) continue;
           files.push(file);
-          if (
-            typeof item.webkitGetAsEntry === "function" &&
-            item.webkitGetAsEntry()?.isDirectory === true
-          ) {
-            directories.add(file);
+          const entry =
+            typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
+          if (entry?.isDirectory === true) {
+            directories.set(file, entry as FileSystemDirectoryEntry);
           }
         }
         if (files.length > 0)
-          handlers.intakeFiles(files, directories.size === 0 ? undefined : directories);
+          handlers.intakeFiles(
+            files,
+            directories.size === 0 ? undefined : (directories satisfies DroppedDirectories),
+          );
         const text = clipboardData.getData("text/plain");
         if (text === "") {
           if (files.length === 0) return false;

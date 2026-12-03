@@ -19,6 +19,7 @@ import { GROUPS_CHANGED_EVENT, type AgentRole } from "@codexhost/shared-contract
 import { registerHarnessDiscovery } from "./harness-discovery.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
 import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";
+import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { RolesAction, type RolesActionFace } from "./roles/RolesIcon.tsx";
 import { RolesPage, type RolesPageFace } from "./roles/RolesPage.tsx";
@@ -887,6 +888,7 @@ export function apply(ctx: ClientContext): void {
     ),
   });
   registerThreadReferenceDiscovery(ctx);
+  registerDroppedFolders(ctx);
   const face = {
     openSession: (sessionId: string) => {
       ctx.layout.selectPanel(null);

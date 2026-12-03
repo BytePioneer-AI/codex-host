@@ -73,8 +73,23 @@ export interface RestoredQueuedMessage {
   readonly attachments: readonly RestoredQueuedAttachment[];
 }
 
+/** Directory members of one drop or paste, with the entry used to describe them. */
+export type DroppedDirectories = ReadonlyMap<File, FileSystemDirectoryEntry | undefined>;
+
 declare module "@deepseek-ai/cordis" {
   interface Context {
+    /** Host lookup of a dropped folder the browser reports without a path. */
+    droppedFolderResolution?: {
+      resolve(
+        sessionId: string,
+        folder: import("../host-path-reference.ts").DroppedFolderDescription,
+      ): Promise<
+        | { readonly status: "resolved"; readonly path: string }
+        | { readonly status: "ambiguous"; readonly candidates: readonly string[] }
+        | { readonly status: "not-found" }
+        | { readonly status: "unsupported" }
+      >;
+    };
     queueMessageEditing?: {
       takeForEdit(
         sessionId: string,
@@ -110,7 +125,7 @@ export interface ComposerAttachmentsOwnerProps {
    * @param files - dropped, pasted, or picked browser files in source order.
    * @param directories - members of `files` the drop source identified as directories.
    */
-  onAddFiles: (files: readonly File[], directories?: ReadonlySet<File>) => void;
+  onAddFiles: (files: readonly File[], directories?: DroppedDirectories) => void;
   /** Remove one draft attachment through the Conversation service. */
   onRemoveAttachment: (id: DraftAttachmentId) => void;
   /** Current per-draft upload states for all attachments. */
@@ -539,11 +554,17 @@ export interface ComposerBarInjected {
    * Register one picked batch; resolves to the rejection copy or null. Where
    * the browser shell reports host paths (the Desktop application), files
    * and folders with a real path become `@path` references in the draft
-   * instead of uploads; `directories` names the members the drop source
-   * identified as directories.
+   * instead of uploads; `directories` maps the members the drop source
+   * identified as directories to their entries. Without a shell path, a
+   * folder is located on the Host by `droppedFolderResolution`, so the
+   * result may settle later.
    */
   addFiles:
-    ((files: readonly File[], directories?: ReadonlySet<File>) => string | null) | undefined;
+    | ((
+        files: readonly File[],
+        directories?: DroppedDirectories,
+      ) => string | null | Promise<string | null>)
+    | undefined;
   removeAttachment: ((id: DraftAttachmentId) => void) | undefined;
   resolveDraftAttachments:
     ((ids: readonly DraftAttachmentId[]) => readonly ComposerAttachment[]) | undefined;

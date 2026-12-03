@@ -1,6 +1,10 @@
 /** Thin client for the CodexHost server's `codexhost/*` RPC methods. */
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
+  DROPPED_FOLDER_RESOLVE_METHOD,
+  droppedFolderResolveParamsSchema,
+  droppedFolderResolveResultSchema,
+  type DroppedFolderResolveParams,
   DELEGATION_HOST_HARNESSES_METHOD,
   DELEGATION_REMOTE_HOSTS_METHOD,
   delegationHostHarnessesResultSchema,
@@ -490,6 +494,16 @@ export const queueMessageEditApi = {
   reorder: async (sessionId: string, itemIds: readonly string[]) => {
     await call("codexhost/reorderQueue", { request: { sessionId, itemIds } });
   },
+};
+
+/** Locate a folder dropped onto the composer on the Host running this Web server. */
+export const droppedFolderApi = {
+  resolve: async (request: DroppedFolderResolveParams) =>
+    droppedFolderResolveResultSchema.parse(
+      await call<unknown>(DROPPED_FOLDER_RESOLVE_METHOD, {
+        request: droppedFolderResolveParamsSchema.parse(request),
+      }),
+    ),
 };
 
 export const skillLibraryApi = {

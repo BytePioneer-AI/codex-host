@@ -83,21 +83,16 @@
   visibility: hidden !important;
 }
 
-/* Settings uses a shared 1040×800 panel, wide enough for the CodexHost
-   connection and usage pages; longer sections scroll
-   inside the options column; the navigation scrolls independently. One height for
-   every section, taken from the viewport rather than the content, because a
-   content-sized panel would resize under the pointer on every nav click.
-   The viewport height leaves 24px of air above and below, widened to the
-   frame's published overlay inset on both sides, so the panel sits centered
-   and clear of the strip. */
+/* Settings uses a shared responsive panel (up to 1120×840), wide enough for
+   the CodexHost connection and usage pages; longer sections scroll inside the
+   options column while navigation scrolls independently. */
 .panel {
   position: relative;
   z-index: 1;
   display: flex;
-  width: 1040px;
-  height: min(800px, calc(100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))));
-  height: min(800px, calc(100dvh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))));
+  width: min(1120px, max(960px, 78vw), calc(100vw - 48px));
+  height: min(840px, calc(100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))));
+  height: min(840px, calc(100dvh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))));
   max-width: calc(100vw - 48px);
   border-radius: var(--dsw-radius-panel);
   overflow: hidden;
@@ -110,6 +105,10 @@
      styles/scrollbar.css for the rebinding contract). */
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+:global(body[data-ds-dark-theme]) .panel {
+  background: var(--dsw-alias-bg-layer-1);
 }
 
 .panel:focus {
@@ -130,7 +129,7 @@
 }
 
 :global(body[data-ds-dark-theme]) .nav {
-  background: var(--dsw-alias-bg-layer-1);
+  background: var(--dsw-specific-sidebar-fill);
   border-right-color: var(--dsw-alias-border-l1);
 }
 
@@ -207,10 +206,18 @@
 }
 
 .navCell.active {
-  background: var(--dsw-specific-sidebar-nav-item-active);
+  background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-primary);
   font-weight: 500;
+  box-shadow:
+    0 1px 2px rgb(15 17 21 / 6%),
+    0 0 0 1px var(--dsw-alias-border-l1);
   transition: none;
+}
+
+:global(body[data-ds-dark-theme]) .navCell.active {
+  background: var(--dsw-specific-sidebar-nav-item-active);
+  box-shadow: none;
 }
 
 .navIcon {
@@ -257,8 +264,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 40px;
-  padding: 10px 14px 0 24px;
+  height: 36px;
+  padding: 8px 12px 0 24px;
   box-sizing: border-box;
 }
 
@@ -349,6 +356,7 @@
 
   :global(body[data-ds-dark-theme]) .panel {
     --dsh-settings-mobile-canvas: var(--dsw-alias-bg-base);
+    background: var(--dsh-settings-mobile-canvas);
     box-shadow:
       0 -10px 32px rgb(0 0 0 / 36%),
       0 -2px 10px rgb(0 0 0 / 20%);
@@ -418,10 +426,12 @@
     font-weight: 500;
   }
 
-  .navCell.active {
+  .navCell.active,
+  :global(body[data-ds-dark-theme]) .navCell.active {
     background: var(--dsw-alias-label-primary);
     color: var(--dsw-alias-label-primary-foreground);
     font-weight: 600;
+    box-shadow: none;
   }
 
   .navCell.active .navIcon {

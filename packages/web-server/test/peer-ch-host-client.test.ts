@@ -131,13 +131,16 @@ it("round-trips rpc, snapshot, respond, projects, and pins over /api/ch/v1/*", a
   assert.deepEqual(sections.sections, [
     { id: "section-1", name: "Remote", threads: [{ id: "t-1" }] },
   ]);
-  assert.deepEqual(requests.find((request) => request.body.method === "codexhost/thread/sections/list"), {
-    path: "/api/ch/v1/rpc",
-    body: {
-      method: "codexhost/thread/sections/list",
-      params: { threadSectionsV1: true, requireComplete: true },
+  assert.deepEqual(
+    requests.find((request) => request.body.method === "codexhost/thread/sections/list"),
+    {
+      path: "/api/ch/v1/rpc",
+      body: {
+        method: "codexhost/thread/sections/list",
+        params: { threadSectionsV1: true, requireComplete: true },
+      },
     },
-  });
+  );
 
   const snapshot = await host.realtime.snapshot("t-1", {
     knownTurns: [{ id: "turn-1", fingerprint: "fp-1" }],

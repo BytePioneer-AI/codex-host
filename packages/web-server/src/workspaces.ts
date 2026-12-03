@@ -375,7 +375,8 @@ export class Workspaces {
   }
 
   removeRemoteThreadSections(hostId: string): void {
-    this.setRemoteThreadSections(hostId, undefined);
+    if (!this.remoteThreadSections.delete(hostId)) return;
+    this.publishProjectSections();
   }
 
   /** Remove persisted sidebar order and pin overrides belonging to a permanently removed remote host. */

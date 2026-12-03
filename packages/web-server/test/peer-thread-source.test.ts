@@ -62,7 +62,9 @@ it("reads a complete custom-section snapshot from its Peer Host", async (t) => {
         calls.push({ method: body.method, params: body.params });
         return {
           threadSectionsV1: true,
-          sections: [{ id: "section-1", name: "Remote", appearance: null, threads: [{ id: "t-1" }] }],
+          sections: [
+            { id: "section-1", name: "Remote", appearance: null, threads: [{ id: "t-1" }] },
+          ],
         };
       }, "sections-epoch").transport,
     ),
@@ -79,9 +81,10 @@ it("reads a complete custom-section snapshot from its Peer Host", async (t) => {
       params: { threadSectionsV1: true, requireComplete: true },
     },
   ]);
-  assert.deepEqual(snapshot.sections.map(({ id, name }) => ({ id, name })), [
-    { id: "section-1", name: "Remote" },
-  ]);
+  assert.deepEqual(
+    snapshot.sections.map(({ id, name }) => ({ id, name })),
+    [{ id: "section-1", name: "Remote" }],
+  );
 });
 
 it("rejects incomplete Peer section snapshots instead of replacing confirmed state", async (t) => {

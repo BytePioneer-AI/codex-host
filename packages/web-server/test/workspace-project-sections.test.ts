@@ -235,6 +235,15 @@ it("keeps remote sections host-qualified and outside local section mutations", a
   assert.deepEqual(frames.at(-1), [local]);
 });
 
+it("ignores section removal for non-Peer hosts", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-thread-sections-removal-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { workspaces } = setup(root);
+
+  assert.doesNotThrow(() => workspaces.removeRemoteThreadSections("remote-ssh:desktop"));
+  assert.doesNotThrow(() => workspaces.removeRemoteThreadSections("remote-control:desktop"));
+});
+
 it("allows moving a project into sections absent from Desktop renderer metadata", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "project-section-web-created-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

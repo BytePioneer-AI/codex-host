@@ -182,7 +182,10 @@ export class PeerThreadSource {
     if (snapshot.complete === false)
       throw new RpcError("remote/sections-incomplete", "Complete Peer sections are unavailable.");
     if (epoch !== this.host.manifestEpoch())
-      throw new RpcError("remote/connection-changed", "Remote peer changed while reading sections.");
+      throw new RpcError(
+        "remote/connection-changed",
+        "Remote peer changed while reading sections.",
+      );
     return snapshot;
   }
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -28,7 +28,10 @@ it("picks a dropped folder only when its first level singles it out", async (t) 
     "e/backup": ["old.zip"],
     "f/odd`name": ["a.txt"],
   });
-  const index = (paths: string[]) => ({ home: () => home, index: async () => paths });
+  const index = (paths: string[]) => ({
+    home: () => home,
+    index: async () => ({ paths, complete: true }),
+  });
   const signal = new AbortController().signal;
   const resolve = (name: string, children: string[], paths: string[]) =>
     resolveDroppedFolder({ name, children, complete: true }, signal, index(paths));
@@ -68,7 +71,7 @@ it("does not call a match unique while same-named folders are unchecked", async 
   const capped = await resolveDroppedFolder(
     { name: "Payload", children: ["x.txt"], complete: true },
     signal,
-    { home: () => join(home, "none"), index: async () => many },
+    { home: () => join(home, "none"), index: async () => ({ paths: many, complete: true }) },
   );
   assert.equal(capped.status, "ambiguous");
   // Without an index, a nearby hit still has to be compared with the rest of home.
@@ -79,6 +82,55 @@ it("does not call a match unique while same-named folders are unchecked", async 
     { home: () => home, index: async () => undefined },
   );
   assert.equal(unindexed.status, "ambiguous");
+});
+
+it("names a folder only on a strong, fully searched match", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "dropped-folders-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await tree(home, {
+    "a/Report": ["one.md", "two.md", ".DS_Store"],
+    "b/Lonely": ["one.md", "extra.md"],
+    "c/node_modules/Report": ["one.md", "two.md"],
+    "d/Real": ["one.md"],
+  });
+  await symlink(join(home, "d/Real"), join(home, "d/Linked"));
+  const signal = new AbortController().signal;
+  const search = (paths: string[], complete = true) => ({
+    home: () => join(home, "none"),
+    index: async () => ({ paths, complete }),
+  });
+  // Metadata files the browser may hide do not break an exact match; dependency trees are ignored.
+  assert.deepEqual(
+    await resolveDroppedFolder(
+      { name: "Report", children: ["one.md", "two.md"], complete: true },
+      signal,
+      search([join(home, "c/node_modules/Report"), join(home, "a/Report")]),
+    ),
+    { status: "resolved", path: join(home, "a/Report") },
+  );
+  // A lone match whose entries differ from the drop is not enough to name it.
+  const weak = await resolveDroppedFolder(
+    { name: "Lonely", children: ["one.md"], complete: true },
+    signal,
+    search([join(home, "b/Lonely")]),
+  );
+  assert.equal(weak.status, "ambiguous");
+  // A cut-short index answer cannot prove the one match it returned is unique.
+  const cut = await resolveDroppedFolder(
+    { name: "Report", children: ["one.md", "two.md"], complete: true },
+    signal,
+    search([join(home, "a/Report")], false),
+  );
+  assert.equal(cut.status, "ambiguous");
+  // Symbolic link candidates are skipped.
+  assert.deepEqual(
+    await resolveDroppedFolder(
+      { name: "Linked", children: ["one.md"], complete: true },
+      signal,
+      search([join(home, "d/Linked")]),
+    ),
+    { status: "not-found" },
+  );
 });
 
 it("answers only browsers on the Host and rejects malformed descriptions", async () => {
@@ -101,6 +153,18 @@ it("answers only browsers on the Host and rejects malformed descriptions", async
     remoteAuth,
   );
   assert.deepEqual(device, { ok: true, value: { status: "unsupported" } });
+  // With --no-auth there is no credential; a non-loopback socket still marks a remote browser.
+  const unauthenticated = await rpc.dispatch(
+    "codexhost/droppedFolders/resolve",
+    { args: { request } },
+    undefined,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    false,
+  );
+  assert.deepEqual(unauthenticated, { ok: true, value: { status: "unsupported" } });
   const remoteSession = await rpc.dispatch("codexhost/droppedFolders/resolve", {
     args: { request: { ...request, sessionId: "web-remote:abc" } },
   });

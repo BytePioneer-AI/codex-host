@@ -464,10 +464,13 @@ export const InputBar = memo(function InputBar({
         const dropSession = sessionId;
         void rejected.then(
           (message) => {
+            // A Session shown since the drop is not told about another Session's folders.
+            if (shownSessionRef.current !== dropSession) return;
             if (message !== null) showToast(message);
-            else if (shownSessionRef.current === dropSession) setIntakeFocusSeq((seq) => seq + 1);
+            else setIntakeFocusSeq((seq) => seq + 1);
           },
           (error: unknown) => {
+            if (shownSessionRef.current !== dropSession) return;
             showToast(error instanceof Error ? error.message : String(error));
           },
         );

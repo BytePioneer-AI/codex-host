@@ -1071,6 +1071,7 @@ const server = createWebServer((request, response) => {
             listOk = ok;
           },
           rpcAbort.signal,
+          isLocalConnection(request),
         );
       } finally {
         response.off("close", abortRpc);

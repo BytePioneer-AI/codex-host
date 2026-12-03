@@ -585,6 +585,9 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       ConversationSessionHeader,
     );
 
+  /** Most folders one drop may ask the Host to locate. */
+  const MAX_DROPPED_FOLDERS = 8;
+
   /**
    * Locate dropped folders on the Host and add them to the draft of the
    * Session they were dropped on, even if another Session is shown by then.
@@ -595,17 +598,30 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     lookups: readonly { file: File; entry: FileSystemDirectoryEntry }[],
     resolution: NonNullable<Context["droppedFolderResolution"]>,
   ): Promise<string | null> => {
-    const outcomes = await Promise.all(
-      lookups.map(async ({ file, entry }) => {
-        try {
-          const folder = await describeDroppedFolder(entry, file);
-          return { name: entry.name, result: await resolution.resolve(sessionId, folder) };
-        } catch (error: unknown) {
-          const message = error instanceof Error ? error.message : String(error);
-          return { name: entry.name, failure: message };
-        }
-      }),
-    );
+    const origin = inputHub.shell(sessionId);
+    const generation = origin.draftGeneration;
+    // One lookup at a time: each may start a Host index query and directory reads.
+    const outcomes: (
+      | { name: string; result: Awaited<ReturnType<typeof resolution.resolve>> }
+      | { name: string; failure: string }
+    )[] = [];
+    for (const { file, entry } of lookups) {
+      try {
+        const folder = await describeDroppedFolder(entry, file);
+        outcomes.push({ name: entry.name, result: await resolution.resolve(sessionId, folder) });
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        outcomes.push({ name: entry.name, failure: message });
+      }
+    }
+    // The draft this drop belonged to was sent, replaced, or released meanwhile.
+    if (
+      origin.isDisposed ||
+      origin.draftGeneration !== generation ||
+      sessions.binding(sessionId) === undefined ||
+      inputHub.shell(sessionId) !== origin
+    )
+      return null;
     const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd;
     const inserts: ReferenceInsert[] = [];
     let problem: string | null = null;
@@ -628,12 +644,10 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       problem ??= message;
     }
     if (inserts.length === 0) return problem;
-    if (sessions.binding(sessionId) === undefined) return t("file.sessionUnavailable");
-    const shell = inputHub.shell(sessionId);
     if (
-      shell.snapshot.phase === "adjudicating" ||
-      shell.snapshot.phase === "submitting" ||
-      !shell.addFiles(inserts, [])
+      origin.snapshot.phase === "adjudicating" ||
+      origin.snapshot.phase === "submitting" ||
+      !origin.addFiles(inserts, [])
     )
       return t("attachment.dropBlocked");
     return problem;
@@ -708,6 +722,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
                 const directory = directories.has(file);
                 const path = bridge?.pathFor(file) ?? "";
                 if (directory && path === "") {
+                  if (lookups.length >= MAX_DROPPED_FOLDERS)
+                    return t("attachment.folderTooMany", { count: MAX_DROPPED_FOLDERS });
                   const entry = directories.get(file);
                   if (resolution === undefined || entry === undefined)
                     return t(

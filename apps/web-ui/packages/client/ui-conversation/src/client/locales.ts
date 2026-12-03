@@ -61,7 +61,8 @@ export const zh = {
   "attachment.pathUnavailable": "无法获取文件夹路径，请重新拖入",
   "attachment.pathUnsupported": "路径含有无法引用的字符，请改名后再试",
   "attachment.folderNotFound": "在这台电脑上找不到文件夹“{name}”，请用 @ 引用",
-  "attachment.folderAmbiguous": "找到多个名为“{name}”的文件夹，请用 @ 引用要用的那个",
+  "attachment.folderTooMany": "一次最多拖入 {count} 个文件夹",
+  "attachment.folderAmbiguous": "无法确定是哪个名为“{name}”的文件夹，请用 @ 引用要用的那个",
   "attachment.folderRemote": "只能拖入运行 CodexHost 的这台电脑上的文件夹",
   "attachment.folderLookupFailed": "查找文件夹“{name}”失败：{message}",
   "image.pending": "待发送图片",
@@ -501,10 +502,11 @@ export const en = {
   "attachment.pathUnavailable": "Could not obtain the folder path; drag it in again",
   "attachment.pathUnsupported":
     "The path contains characters a reference cannot carry; rename it and try again",
+  "attachment.folderTooMany": "Drop at most {count} folders at a time",
   "attachment.folderNotFound":
     "Folder “{name}” was not found on this computer; reference it with @",
   "attachment.folderAmbiguous":
-    "Several folders are named “{name}”; reference the one you mean with @",
+    "Could not tell which folder named “{name}” you meant; reference it with @",
   "attachment.folderRemote": "Only folders on the computer running CodexHost can be dropped",
   "attachment.folderLookupFailed": "Could not look up folder “{name}”: {message}",
   "image.pending": "Pending images",

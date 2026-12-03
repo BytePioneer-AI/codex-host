@@ -35,17 +35,16 @@ export const droppedFolderResolveParamsSchema = z
   .strict();
 export type DroppedFolderResolveParams = z.infer<typeof droppedFolderResolveParamsSchema>;
 
+// Response objects are not strict, so a later Host may add fields older pages ignore.
 export const droppedFolderResolveResultSchema = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("resolved"), path: z.string().min(1) }).strict(),
-  z
-    .object({
-      status: z.literal("ambiguous"),
-      /** Matches found; one when other same-named folders could not all be checked. */
-      candidates: z.array(z.string().min(1)).min(1).max(DROPPED_FOLDER_MAX_CANDIDATES),
-    })
-    .strict(),
-  z.object({ status: z.literal("not-found") }).strict(),
+  z.object({ status: z.literal("resolved"), path: z.string().min(1) }),
+  z.object({
+    status: z.literal("ambiguous"),
+    /** Folders that may be the dropped one; the Host could not single one out. */
+    candidates: z.array(z.string().min(1)).min(1).max(DROPPED_FOLDER_MAX_CANDIDATES),
+  }),
+  z.object({ status: z.literal("not-found") }),
   /** The browser is not on the Host machine, or the session's files live on another Host. */
-  z.object({ status: z.literal("unsupported") }).strict(),
+  z.object({ status: z.literal("unsupported") }),
 ]);
 export type DroppedFolderResolveResult = z.infer<typeof droppedFolderResolveResultSchema>;

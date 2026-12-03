@@ -1050,18 +1050,19 @@ fn grandchild_with_lost_parent_edge_needs_prior_transfer_evidence() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn legacy_registration_disappearance_guards_adopted_child_until_expiry() {
+fn legacy_registration_disappearing_at_handoff_guards_adopted_child_until_expiry() {
     use crate::independent_service::{ProcessInstance, RecordState, ServiceRecord};
     use std::time::{Duration, Instant};
-    let root = snapshot(10, 1, 10, 100);
-    let leader = snapshot(11, 10, 11, 101);
+    let launcher = snapshot(9, 1, 9, 99);
+    let root = snapshot(10, 9, 9, 100);
+    let leader = snapshot(11, 9, 11, 101);
     let worker = snapshot(12, 10, 12, 102);
-    let mut tree = ObservedProcessTree::new(root.clone());
-    tree.set_desktop_instance_id("desktop".into());
+    let mut launch_tree = ObservedProcessTree::new(launcher.clone());
+    launch_tree.set_desktop_instance_id("desktop".into());
     let image =
         |p: &ProcessIdentity, ()| Ok(ProcessImage::Live(format!("/fixture/{}", p.id).into()));
-    let frame = [root.clone(), leader.clone()];
-    let mut scan = fixture_scan(&tree, &frame, &frame, image).unwrap();
+    let frame = [launcher.clone(), leader.clone()];
+    let mut scan = fixture_scan(&launch_tree, &frame, &frame, image).unwrap();
     scan.evidence.registrations.push(ServiceRecord {
         schema_version: 1,
         service_instance_id: "v1-11-101".into(),
@@ -1082,11 +1083,15 @@ fn legacy_registration_disappearance_guards_adopted_child_until_expiry() {
     scan.evidence.v1_ambiguity_present = true;
     let observed_at = Instant::now();
     assert_eq!(
-        tree.observe_linux_scan_at(scan, observed_at)
+        launch_tree
+            .observe_linux_scan_at(scan, observed_at)
             .unwrap()
             .as_slice(),
-        std::slice::from_ref(&root)
+        std::slice::from_ref(&launcher)
     );
+    let mut tree = ObservedProcessTree::new(root.clone());
+    tree.set_desktop_instance_id("desktop".into());
+    tree.take_service_observations_from(&mut launch_tree);
     let frame = [root.clone(), worker.clone()];
     let mut scan = fixture_scan(&tree, &frame, &frame, image).unwrap();
     scan.set_ownership_markers(worker.id, Some("desktop"), None);
@@ -1266,7 +1271,7 @@ fn late_lockless_legacy_transfer_requires_matching_leader_and_parent_instances()
         Some(root.started_at_micros),
     );
     session.set_desktop_instance_id("desktop".into());
-    session.take_transfers_from(&mut tree);
+    session.take_service_observations_from(&mut tree);
     let c = ProcessSnapshot {
         parent_id: d.id,
         ..c

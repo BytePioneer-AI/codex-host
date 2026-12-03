@@ -1122,9 +1122,9 @@ pub fn launch_desktop_session_with_removed_environment(
                         initial_known,
                     );
                     tree.set_desktop_instance_id(desktop_instance_id);
-                    tree.take_transfers_from(&mut launch_tree);
+                    tree.take_service_observations_from(&mut launch_tree);
                     if let Err(error) = tree.observe() {
-                        launch_tree.take_transfers_from(&mut tree);
+                        launch_tree.take_service_observations_from(&mut tree);
                         return Err(rollback_desktop_launch(
                             &mut launch_process,
                             &mut launch_tree,

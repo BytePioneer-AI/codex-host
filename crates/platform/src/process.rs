@@ -507,8 +507,10 @@ impl ObservedProcessTree {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn take_transfers_from(&mut self, previous: &mut Self) {
+    pub(super) fn take_service_observations_from(&mut self, previous: &mut Self) {
         self.transferred = std::mem::take(&mut previous.transferred);
+        self.observed_v1_services = std::mem::take(&mut previous.observed_v1_services);
+        self.v1_ambiguity_until = previous.v1_ambiguity_until.take();
     }
 
     #[cfg(target_os = "linux")]

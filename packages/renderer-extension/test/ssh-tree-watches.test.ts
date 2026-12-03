@@ -1,3 +1,4 @@
+import { RendererMethodUnavailableError } from "../src/renderer-request-sender.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { threadTreeSnapshotSchema, type ThreadTreeSnapshot } from "@codexhost/shared-contracts";
 import { createSshTreeWatches } from "../src/ssh-tree-watches.js";
@@ -62,4 +63,31 @@ it("retries failed subscriptions with backoff and never polls an established tre
   expect(client.watchThreadTree).toHaveBeenCalledTimes(3);
   expect(receive).toHaveBeenCalledTimes(1);
   svc.dispose();
+});
+
+it("does not retry an unsupported watch on the same SSH connection", () => {
+  vi.useFakeTimers();
+  const first = {
+    watchThreadTree: vi.fn((_cb: unknown, failed?: (reason?: unknown) => void) => {
+      failed?.(new RendererMethodUnavailableError("codexhost/thread/tree/watch", {}));
+      return () => {};
+    }),
+  };
+  const second = { watchThreadTree: vi.fn(() => () => {}) };
+  let client: Pick<
+    import("../src/renderer-model-client.js").RendererModelClient,
+    "watchThreadTree"
+  > = first;
+  const watches = createSshTreeWatches(() => client);
+  try {
+    expect(() => watches.subscribe("remote-ssh:x\u0000y", () => {})).toThrow();
+    watches.subscribe("remote-ssh-WSL:fixture", () => {});
+    vi.advanceTimersByTime(125000);
+    expect(first.watchThreadTree).toHaveBeenCalledTimes(1);
+    client = second;
+    vi.advanceTimersByTime(1000);
+    expect(second.watchThreadTree).toHaveBeenCalledTimes(1);
+  } finally {
+    watches.dispose();
+  }
 });

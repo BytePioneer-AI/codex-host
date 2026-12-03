@@ -270,7 +270,7 @@ export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 export interface RendererModelClient extends Partial<RendererSessionImportClient> {
   watchThreadTree?(
     receive: (snapshot: ThreadTreeSnapshot) => void,
-    failed?: () => void,
+    failed?: (reason?: unknown) => void,
   ): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
   getHarnessPreferences?(scope?: string): Promise<HarnessPreferenceSnapshot>;
@@ -470,7 +470,7 @@ export function createRendererModelClient(
 
   const watchThreadTree = (
     receive: (snapshot: ThreadTreeSnapshot) => void,
-    failed?: () => void,
+    failed?: (reason?: unknown) => void,
   ) => {
     let closed = false;
     let subscriptionId: string | undefined;
@@ -509,9 +509,9 @@ export function createRendererModelClient(
           revision = result.snapshot.revision;
           receive(result.snapshot);
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (!closed) {
-            if (failed) failed();
+            if (failed) failed(error);
             else remove();
           }
         });

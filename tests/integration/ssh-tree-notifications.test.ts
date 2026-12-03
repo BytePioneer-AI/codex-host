@@ -91,7 +91,7 @@ it("delivers split-store SSH edges and completion over the pre-filtered Desktop 
           parents: { child: "parent" },
           nodes: {
             parent: { harnessId: "codex", archived: false, status: "idle" },
-            child: { harnessId: "codex", archived: false, status },
+            child: { harnessId: "codex", archived: false, status, title: "Old owner title" },
           },
           truncated: false,
         }),
@@ -105,6 +105,17 @@ it("delivers split-store SSH edges and completion over the pre-filtered Desktop 
         { timeout: 2500 },
       );
     }
+    listener.observe(
+      {
+        method: "thread/name/updated",
+        params: { threadId: "child", threadName: "Current official title" },
+      },
+      true,
+    );
+    await vi.waitFor(
+      () => expect(got.mock.lastCall?.[0]?.nodes.child.title).toBe("Current official title"),
+      { timeout: 2500 },
+    );
     notifyOwner?.(null);
     await vi.waitFor(() => expect(got.mock.lastCall?.[0]?.parents).toEqual({}), { timeout: 2500 });
   } finally {

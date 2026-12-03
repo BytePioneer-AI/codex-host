@@ -911,7 +911,6 @@ it("merges shared owner parents into ThreadTreeWatch snapshots while excluding l
     });
     expect(snapshot.nodes[pinnedChild]).toBeUndefined();
     expect(snapshot.truncated).toBe(false);
-    expect(watch.ownerParents()).toEqual({ [sharedChild]: parentId, [pinnedChild]: parentId });
 
     // A truncated owner snapshot must keep truncated=true and refuse cache reuse for full tree reads.
     ownerListener?.(
@@ -941,7 +940,6 @@ it("merges shared owner parents into ThreadTreeWatch snapshots while excluding l
     expect(threadTreeWatchResultSchema.parse(truncatedUpdate?.params).snapshot.truncated).toBe(
       true,
     );
-    expect(watch.ownerParents()).toBeUndefined();
   } finally {
     watch.close();
     vi.useRealTimers();

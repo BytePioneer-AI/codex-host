@@ -201,11 +201,13 @@ it("uses the requested SSH marker bucket independently of local readiness, colli
   cleanups.push(stop);
   await new Promise((r) => setTimeout(r));
   f.change({ [remote]: ["read"] });
-  expect(values.at(-1)).toEqual({ read: true });
+  expect(values.at(-1)).toEqual({ read: null }); // same UUID is cataloged on local
   expect(f.received.at(-1)?.read).toBeNull();
   f.entries.set("local:read", {
     summary: { conversationId: "read", hostId: remote, hasUnreadTurn: true },
   });
+  f.change({ local: [] }); // no persisted bucket yet
+  expect(values.at(-1)).toEqual({ read: true });
   f.change({ local: [], [remote]: ["read"] });
   expect(f.received.at(-1)?.read).toBe(false);
   expect(values.at(-1)).toEqual({ read: true });
@@ -213,6 +215,9 @@ it("uses the requested SSH marker bucket independently of local readiness, colli
   expect(values.at(-1)).toEqual({ read: null });
   f.change({ [remote]: [] }, "another-account");
   expect(values.at(-1)).toEqual({ read: false });
+  f.entries.delete("local:read");
+  f.change({ [remote]: ["read"] }); // internal/live fallback has no evidence of SSH ownership
+  expect(values.at(-1)).toEqual({ read: null });
   stop();
   const n = values.length;
   f.change({ [remote]: ["read"] });

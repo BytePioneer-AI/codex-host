@@ -90,112 +90,116 @@ export function createDesktopThreadUnreadWatcher(
 
     publish(unknown());
     if (ids.length) {
-      void Promise.all([loadState(), hostId === "local" ? loadReader() : null]).then(
-        ([state, unread]) => {
-          if (disposed || !state || (!unread && hostId === "local")) return;
-          const refresh = () => {
-            const current = ++revision;
-            stopScope();
-            stopScope = () => {};
-            if (disposed) return;
-            // Desktop persists unread UUIDs per execution Host. Its live sidebar selector,
-            // in contrast, is keyed by "local:<uuid>" even for SSH rows.
-            if (hostId !== "local") {
+      void Promise.all([loadState(), loadReader()]).then(([state, unread]) => {
+        if (disposed || !state || (!unread && hostId === "local")) return;
+        let lastIdentity = state.identityKey();
+        let entries = new Map<string, unknown>();
+        let retiredEntries = new Map<string, unknown>();
+        const refresh = () => {
+          const current = ++revision;
+          stopScope();
+          stopScope = () => {};
+          if (disposed) return;
+          // Desktop persists unread UUIDs per execution Host. Its live sidebar selector,
+          // in contrast, is keyed by "local:<uuid>" even for SSH rows.
+          if (!unread) return publish(unknown());
+          const scope = readRendererAppScope(ownerWindow.document);
+          if (!scope) return publish(unknown());
+          try {
+            const ready = () => {
+              const saved = state.read();
+              return (
+                state.isReady() &&
+                record(saved) &&
+                (hostId !== "local" || Array.isArray(saved.local))
+              );
+            };
+            if (!ready()) return publish(unknown());
+            const identity = state.identityKey();
+            if (identity !== lastIdentity) {
+              lastIdentity = identity;
+              retiredEntries = entries;
+              entries = new Map();
+            }
+            const closeScope = scope.watch(({ get }) => {
+              if (disposed || current !== revision) return;
               try {
+                if (!ready() || identity !== state.identityKey()) return publish(unknown());
                 const saved = state.read();
                 const bucket =
                   record(saved) && Object.hasOwn(saved, hostId) ? saved[hostId] : undefined;
-                if (
-                  !state.isReady() ||
-                  !Array.isArray(bucket) ||
-                  !bucket.every((id) => typeof id === "string")
-                )
-                  return publish(unknown());
-                const marked = new Set(bucket);
-                return publish(Object.fromEntries(ids.map((id) => [id, marked.has(id)])));
-              } catch {
-                return publish(unknown());
-              }
-            }
-            if (!unread) return publish(unknown());
-            const scope = readRendererAppScope(ownerWindow.document);
-            if (!scope) return publish(unknown());
-            try {
-              const ready = () => {
-                const saved = state.read();
-                return state.isReady() && record(saved) && Array.isArray(saved.local);
-              };
-              if (!ready()) return publish(unknown());
-              const identity = state.identityKey();
-              const closeScope = scope.watch(({ get }) => {
-                if (disposed || current !== revision) return;
-                try {
-                  if (!ready() || identity !== state.identityKey()) return publish(unknown());
-                  const saved = state.read();
-                  let otherHostIds: Set<string> | undefined;
-                  const markedElsewhere = (id: string) => {
-                    if (!otherHostIds) {
-                      otherHostIds = new Set<string>();
-                      if (record(saved))
-                        for (const [host, markers] of Object.entries(saved)) {
-                          if (host !== hostId && Array.isArray(markers))
-                            for (const marker of markers) {
-                              if (typeof marker === "string") otherHostIds.add(marker);
-                            }
+                const marked =
+                  Array.isArray(bucket) && bucket.every((id) => typeof id === "string")
+                    ? new Set<string>(bucket)
+                    : null;
+                let others: Set<string> | undefined;
+                const markedElsewhere = (id: string) => {
+                  if (!others) {
+                    others = new Set();
+                    if (record(saved))
+                      for (const [host, list] of Object.entries(saved))
+                        if (host !== hostId && Array.isArray(list))
+                          for (const item of list) if (typeof item === "string") others.add(item);
+                  }
+                  return others.has(id);
+                };
+                const snapshot = Object.fromEntries(
+                  ids.map((id) => {
+                    const key = `local:${id}`;
+                    let catalogHost: unknown;
+                    let catalogEntry: unknown;
+                    const value = unread((...args) => {
+                      const dependency = get(...args);
+                      if (record(dependency) && dependency.byKey instanceof Map) {
+                        const entry: unknown = dependency.byKey.get(key);
+                        if (
+                          record(entry) &&
+                          record(entry.summary) &&
+                          entry.summary.conversationId === id
+                        ) {
+                          catalogHost = entry.summary.hostId;
+                          catalogEntry = entry;
                         }
-                    }
-                    return otherHostIds.has(id);
-                  };
-                  const snapshot = Object.fromEntries(
-                    ids.map((id) => {
-                      const key = `local:${id}`;
-                      let catalogHost: unknown;
-                      const value = unread((...args) => {
-                        const dependency = get(...args);
-                        if (record(dependency) && dependency.byKey instanceof Map) {
-                          const entry: unknown = dependency.byKey.get(key);
-                          if (
-                            record(entry) &&
-                            record(entry.summary) &&
-                            entry.summary.conversationId === id
-                          )
-                            catalogHost = entry.summary.hostId;
-                        }
-                        return dependency;
-                      }, key);
-                      if (typeof catalogHost === "string" && catalogHost !== hostId) {
-                        return [
-                          id,
-                          record(saved) && Array.isArray(saved[hostId])
-                            ? saved[hostId].includes(id)
-                            : null,
-                        ];
                       }
-                      if (catalogHost === undefined && markedElsewhere(id)) return [id, null];
-                      return [id, typeof value === "boolean" ? value : null];
-                    }),
-                  );
-                  publish(snapshot);
-                } catch {
-                  publish(unknown());
-                }
-              });
-              if (disposed || current !== revision) closeScope();
-              else stopScope = closeScope;
-            } catch {
-              publish(unknown());
-            }
-          };
-          try {
-            stopState = state.subscribe({ type: "snapshot", listener: refresh });
-            refresh();
+                      return dependency;
+                    }, key);
+                    if (catalogEntry) entries.set(id, catalogEntry);
+                    else entries.delete(id);
+                    // The native live selector has no host argument. Never borrow it
+                    // for a remote row whose catalog entry is missing or owned elsewhere.
+                    if (
+                      hostId !== "local" &&
+                      (catalogHost !== hostId ||
+                        (!marked && retiredEntries.get(id) === catalogEntry))
+                    )
+                      return [id, null];
+                    if (catalogHost !== undefined && catalogHost !== hostId)
+                      return [id, marked?.has(id) ?? null];
+                    if (catalogHost === undefined && markedElsewhere(id))
+                      return [id, marked?.has(id) && value === true ? true : null];
+                    return [id, typeof value === "boolean" ? value : null];
+                  }),
+                );
+                publish(snapshot);
+              } catch {
+                publish(unknown());
+              }
+            });
+            if (disposed || current !== revision) closeScope();
+            else stopScope = closeScope;
           } catch {
-            stopScope();
-            stopState();
             publish(unknown());
           }
-        },
-      );
+        };
+        try {
+          stopState = state.subscribe({ type: "snapshot", listener: refresh });
+          refresh();
+        } catch {
+          stopScope();
+          stopState();
+          publish(unknown());
+        }
+      });
     }
     return () => {
       disposed = true;

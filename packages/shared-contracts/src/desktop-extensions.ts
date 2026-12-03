@@ -420,6 +420,8 @@ export interface DesktopExtensionApiV1 {
   };
   navigate: { openThread(threadId: string, options?: { hostId?: string }): Promise<void> };
   harnesses: {
+    /** Presentation metadata changed for this Host. */
+    onChange?(listener: (hostId: string) => void): () => void;
     describe(
       harnessId: string,
       options?: { hostId?: string },

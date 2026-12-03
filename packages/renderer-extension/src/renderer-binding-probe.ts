@@ -1042,6 +1042,10 @@ export function installRendererBindingProbe(
     retryTimer: null,
     retryAttempt: 0,
   });
+  const harnessChangeListeners = new Set<(host: string) => void>();
+  function presentationChanged(host: string) {
+    for (const fn of harnessChangeListeners) fn(host);
+  }
   const harnessAvailabilityByHost = new Map<string, HostHarnessAvailabilityState>();
   const codexAccountLoads = new WeakMap<RendererCodexAccountState, Promise<void>>();
   const hostHarnessAvailabilityState = (hostId: string): HostHarnessAvailabilityState => {
@@ -3020,11 +3024,13 @@ export function installRendererBindingProbe(
       return state.request.promise;
     }
     if (state.directoryClient !== client) {
+      const previouslyLoaded = !!state.plugins;
       state.plugins = null;
       state.availability = {};
       state.errors = {};
       state.webUi = {};
       state.directoryClient = client;
+      if (previouslyLoaded) presentationChanged(hostId);
       if (state.directoryError) {
         delete state.directoryError;
         publishConnectionStatus();
@@ -3043,10 +3049,22 @@ export function installRendererBindingProbe(
             modelClientForHost(hostId) !== client
           )
             return;
+          const previous = state.plugins;
           state.plugins = plugins.filter(
             ({ id, kind }) =>
               kind !== "usage" && (!options.enabledAgents || options.enabledAgents.includes(id)),
           );
+          if (
+            !previous ||
+            previous.length !== state.plugins.length ||
+            state.plugins.some(
+              (v, i) =>
+                v.id !== previous[i]?.id ||
+                v.icon !== previous[i]?.icon ||
+                v.name !== previous[i]?.name,
+            )
+          )
+            presentationChanged(hostId);
           delete state.directoryError;
           state.availability = Object.fromEntries(
             state.plugins.map(({ id }) => [id, state.availability[id] ?? "checking"]),
@@ -4140,8 +4158,16 @@ export function installRendererBindingProbe(
     sidebar: sidebarDom,
     watchTree: treeRelay.subscribe,
     watchHostTree: (host, receive) =>
-      host === "local" ? treeRelay.subscribe(receive) : sshTreeWatches.subscribe(host, receive),
+      host === "local"
+        ? treeRelay.subscribeScoped(receive)
+        : sshTreeWatches.subscribe(host, receive),
     watchUnread: createDesktopThreadUnreadWatcher(window),
+    onHarnessChange(listener) {
+      harnessChangeListeners.add(listener);
+      return () => {
+        harnessChangeListeners.delete(listener);
+      };
+    },
     describe: (id, host = "local") => {
       if (host !== "local" && !modelClientForHost(host)) return undefined;
       const plugin =

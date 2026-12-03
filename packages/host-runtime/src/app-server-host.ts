@@ -7446,8 +7446,6 @@ export class AppServerHost {
   }
 
   async #sharedTreeParents(): Promise<Readonly<Record<string, string>> | undefined> {
-    const watched = this.#treeWatch.ownerParents();
-    if (watched) return watched;
     const shared = this.#options.sharedThreads;
     if (!shared) return undefined;
     try {

@@ -346,10 +346,6 @@ export class ThreadTreeWatch {
     this.#stopEvents();
   }
 
-  ownerParents(): Readonly<Record<string, string>> | undefined {
-    return this.#owner && !this.#owner.truncated ? this.#owner.parents : undefined;
-  }
-
   /** On-demand read for Web extension clients without creating a long-lived desktop subscription. */
   async readSnapshot(): Promise<ThreadTreeSnapshot> {
     if (this.#closed) {
@@ -488,7 +484,9 @@ export class ThreadTreeWatch {
           this.options.shared?.knowsTreeOwner(id) ||
           (record && this.options.shared?.options.delegateCreates && local === undefined);
         const observed = this.#official.get(id);
-        const title = record?.title || owner?.title || observed?.title;
+        const title =
+          record?.title ||
+          (shared ? owner?.title || observed?.title : observed?.title || owner?.title);
         const harnessId = record?.harnessId ?? owner?.harnessId ?? "codex";
         const viewerStatus = local ?? (record ? "idle" : observed?.status);
         const status = shared

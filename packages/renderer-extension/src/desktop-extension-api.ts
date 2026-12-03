@@ -4,7 +4,11 @@ import type {
   DesktopThreadUnreadSnapshot,
   ThreadTreeSnapshot,
 } from "@codexhost/shared-contracts";
-import { hostThreadIdSchema, THREAD_TREE_MAX_NODES } from "@codexhost/shared-contracts";
+import {
+  isDesktopSshHostId,
+  hostThreadIdSchema,
+  THREAD_TREE_MAX_NODES,
+} from "@codexhost/shared-contracts";
 import type { SidebarAgentIconRow } from "./renderer-sidebar-agent-icons.js";
 import type { RendererSettingsIconName } from "./settings/icons.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
@@ -72,6 +76,7 @@ export interface DesktopExtensionBridge {
     receive: (snapshot: DesktopThreadUnreadSnapshot) => void,
     hostId?: string,
   ): () => void;
+  onHarnessChange?(listener: (hostId: string) => void): () => void;
   describe(harnessId: string, hostId?: string): { name: string; icon?: string } | undefined;
   openThread(id: string, signal: AbortSignal, hostId?: string): Promise<void>;
   readAsset?(id: string, relativePath: string): Promise<{ mimeType: string; dataUrl: string }>;
@@ -97,6 +102,7 @@ export function cloneStorageValues(values: Record<string, unknown>): Record<stri
 /** Renderer-page relay: there is one Host subscription for all enabled extensions. */
 export function createDesktopTreeRelay(watch: WatchTree) {
   const subscribers = new Set<ReceiveTree>();
+  const invalidate = new Set<() => void>();
   let close: (() => void) | undefined;
   let latest: ThreadTreeSnapshot | undefined;
   let generation = 0;
@@ -129,8 +135,19 @@ export function createDesktopTreeRelay(watch: WatchTree) {
         if (!subscribers.size) disconnect();
       };
     },
+    subscribeScoped(receive: (value: ThreadTreeSnapshot | null) => void) {
+      const stop = this.subscribe((snapshot) => receive(snapshot));
+      const clear = () => receive(null);
+      invalidate.add(clear);
+      return () => {
+        invalidate.delete(clear);
+        stop();
+      };
+    },
     reconnect() {
+      const stale = latest !== undefined;
       disconnect();
+      if (stale) for (const clear of [...invalidate]) clear();
       if (subscribers.size) connect();
     },
   };
@@ -156,11 +173,7 @@ export async function openLocalExtensionThread(
 }
 
 function checkedHost(host: string | undefined) {
-  if (
-    host !== undefined &&
-    host !== "local" &&
-    (typeof host !== "string" || !/^remote-ssh(?:-[a-z0-9-]+)?:[^\s]{1,256}$/u.test(host))
-  )
+  if (host !== undefined && host !== "local" && !isDesktopSshHostId(host))
     throw new Error("Unknown Desktop Host");
   return host;
 }
@@ -194,7 +207,7 @@ export function createDesktopExtensionApi(
   hooks: DesktopExtensionApiHostHooks = {},
 ) {
   const abort = new AbortController();
-  const navigation = new AbortController();
+  let navigation = new AbortController();
   const teardowns = new Set<() => void>();
   const nodes = new Set<Element>();
   const marked = new Map<Element, Map<string, string | null>>();
@@ -291,6 +304,7 @@ export function createDesktopExtensionApi(
         ? {
             watchHostTree(host: string, cb: (value: ThreadTreeSnapshot | null) => void) {
               guard();
+              checkedHost(host);
               return track(bridge.watchHostTree!(host, (tree) => delivery(cb, tree)));
             },
           }
@@ -323,10 +337,21 @@ export function createDesktopExtensionApi(
     navigate: {
       async openThread(threadId, options) {
         guard();
-        await bridge.openThread(threadId, navigation.signal, checkedHost(options?.hostId));
+        const host = checkedHost(options?.hostId);
+        navigation.abort();
+        navigation = new AbortController();
+        await bridge.openThread(threadId, navigation.signal, host);
       },
     },
     harnesses: {
+      ...(bridge.onHarnessChange
+        ? {
+            onChange(listener: (host: string) => void) {
+              guard();
+              return track(bridge.onHarnessChange!((host) => delivery(listener, host)));
+            },
+          }
+        : {}),
       describe(harnessId, options) {
         guard();
         return bridge.describe(harnessId, checkedHost(options?.hostId));

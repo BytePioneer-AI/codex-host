@@ -1,4 +1,5 @@
-import type { ThreadTreeSnapshot } from "@codexhost/shared-contracts";
+import { RendererMethodUnavailableError } from "./renderer-request-sender.js";
+import { isDesktopSshHostId, type ThreadTreeSnapshot } from "@codexhost/shared-contracts";
 import type { RendererModelClient } from "./renderer-model-client.js";
 
 type Receive = (snapshot: ThreadTreeSnapshot | null) => void;
@@ -40,10 +41,13 @@ export function createSshTreeWatches(
       return;
     const generation = ++e.generation;
     const current = () => entries.get(host) === e && e.generation === generation;
-    const failed = () => {
+    const failed = (reason?: unknown) => {
       if (!current()) return;
       retire(e);
-      e.retryAt = Date.now() + Math.min(60000, 1000 * 2 ** Math.min(e.failures++, 6));
+      e.retryAt =
+        reason instanceof RendererMethodUnavailableError
+          ? Infinity
+          : Date.now() + Math.min(60000, 1000 * 2 ** Math.min(e.failures++, 6));
       if (e.snapshot) publish(e, null);
     };
     try {
@@ -60,8 +64,7 @@ export function createSshTreeWatches(
   };
   return {
     subscribe(host: string, listener: Receive) {
-      if (!/^remote-ssh(?:-[a-z0-9-]+)?:[^\s]{1,256}$/u.test(host))
-        throw new Error("Expected an SSH Host");
+      if (!isDesktopSshHostId(host)) throw new Error("Expected an SSH Host");
       let e = entries.get(host);
       if (!e) {
         e = {

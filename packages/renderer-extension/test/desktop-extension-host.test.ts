@@ -395,3 +395,45 @@ it("exposes assets, storage (with onChange fan-out & cleanup), backend invoke, a
 
   stopListeningPages();
 });
+
+it("a later navigation supersedes an in-flight click, and metadata listeners stop with the extension", async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const navigated: string[] = [];
+  let presentation: ((host: string) => void) | undefined;
+  const stop = vi.fn();
+  const r = createDesktopExtensionApi(
+    "scope",
+    {
+      ready: () => true,
+      sidebar: { rows: () => [], observe: () => () => {} },
+      watchTree: () => () => {},
+      describe: () => undefined,
+      onHarnessChange: (cb) => {
+        presentation = cb;
+        return stop;
+      },
+      openThread: async (id, signal) => {
+        if (id === "slow") await pending;
+        signal.throwIfAborted();
+        navigated.push(id);
+      },
+    },
+    () => {},
+  );
+  const changed = vi.fn();
+  r.api.harnesses.onChange!(changed);
+  presentation!("remote-ssh:example");
+  const slow = r.api.navigate.openThread("slow", { hostId: "remote-ssh:example" });
+  await r.api.navigate.openThread("fast");
+  finish();
+  await expect(slow).rejects.toThrow();
+  expect(navigated).toEqual(["fast"]);
+  r.stopDeliveries();
+  r.reclaim();
+  presentation!("remote-ssh:example");
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(stop).toHaveBeenCalledOnce();
+});

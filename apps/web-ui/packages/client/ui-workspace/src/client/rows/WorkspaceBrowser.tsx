@@ -168,6 +168,7 @@ const EXPAND_SLIDE_MS = 300;
 const SEARCH_DEBOUNCE_MS = 250;
 /** `session.search` wire bound, measured in JavaScript UTF-16 code units. */
 const SEARCH_QUERY_MAX_CODE_UNITS = 500;
+const EMPTY_GROUP_ROOMS: readonly SidebarGroupRoomItem[] = [];
 /** Keep controlled input and RPC payload inside the session.search wire contract. */
 function sanitizeSearchQuery(value: string): string {
   const withoutNul = value.replaceAll("\0", "");
@@ -412,6 +413,8 @@ type SessionTreeProps = Pick<
   ScrollBinding & {
     /** Active Group Chat rooms projected into Pinned, Group Chats, and Recent. */
     groupRooms: readonly SidebarGroupRoomItem[];
+    /** Whether the local Group Chats section belongs in the active host scope. */
+    showGroupsSection?: boolean;
     shortcuts: readonly ShortcutCatalogEntry[];
     /** Always-mounted Session list snapshot. */
     list: SessionListState;
@@ -543,6 +546,7 @@ function EmptySessions({
 function SessionTree({
   list,
   groupRooms,
+  showGroupsSection = true,
   useSessionStatus,
   startSession,
   copyWorkingDirectory,
@@ -947,9 +951,11 @@ function SessionTree({
       for (const node of threadView.rows(pinnedRows)) rowKeys.push(`session:${node.id}`);
     }
   }
-  rowKeys.push(`section:${GROUPS_SECTION_KEY}`);
-  if (groupsSectionExpanded) {
-    for (const room of recentGroupRooms) rowKeys.push(`group:${room.roomId}`);
+  if (showGroupsSection) {
+    rowKeys.push(`section:${GROUPS_SECTION_KEY}`);
+    if (groupsSectionExpanded) {
+      for (const room of recentGroupRooms) rowKeys.push(`group:${room.roomId}`);
+    }
   }
   const nestedActivity = (group: GroupNode): GroupNode["activity"] => {
     const total = { ...group.activity };
@@ -1542,13 +1548,14 @@ function SessionTree({
         >
           {pinnedGroupRows}
         </PinnedSection>
-        {renderSlot("sidebar.workspaces.groups.section", {
-          expanded: groupsSectionExpanded,
-          onToggle: () => {
-            setSectionExpanded(GROUPS_SECTION_KEY, !groupsSectionExpanded);
-          },
-          rowKey: `section:${GROUPS_SECTION_KEY}`,
-        })}
+        {showGroupsSection &&
+          renderSlot("sidebar.workspaces.groups.section", {
+            expanded: groupsSectionExpanded,
+            onToggle: () => {
+              setSectionExpanded(GROUPS_SECTION_KEY, !groupsSectionExpanded);
+            },
+            rowKey: `section:${GROUPS_SECTION_KEY}`,
+          })}
         <NativeSections
           sections={nativeLayout}
           groupRows={sectionGroupRows}
@@ -1727,6 +1734,7 @@ function NativeSections({
 function FlatList({
   list,
   groupRooms,
+  showGroupsSection = true,
   sessionIds,
   rowState,
   nativeSections,
@@ -1783,6 +1791,7 @@ function FlatList({
   | "hostScopeFiltered"
   | "singleRemoteHostScoped"
   | "onResetHostScope"
+  | "showGroupsSection"
   | "t"
 > &
   ScrollBinding & {
@@ -1906,8 +1915,14 @@ function FlatList({
                 ...threadView.rows(pinnedRows).map((row) => `session:${row.id}`),
               ]
             : []),
-          `section:${GROUPS_SECTION_KEY}`,
-          ...(groupsSectionExpanded ? recentGroupRooms.map((room) => `group:${room.roomId}`) : []),
+          ...(showGroupsSection
+            ? [
+                `section:${GROUPS_SECTION_KEY}`,
+                ...(groupsSectionExpanded
+                  ? recentGroupRooms.map((room) => `group:${room.roomId}`)
+                  : []),
+              ]
+            : []),
           ...nativeSectionRowKeys(nativeLayout, threadView.rows),
           ...(rows.length === 0 &&
           pinnedRows.length === 0 &&
@@ -1953,13 +1968,14 @@ function FlatList({
           }}
           t={t}
         />
-        {renderSlot("sidebar.workspaces.groups.section", {
-          expanded: groupsSectionExpanded,
-          onToggle: () => {
-            setSectionExpanded(GROUPS_SECTION_KEY, !groupsSectionExpanded);
-          },
-          rowKey: `section:${GROUPS_SECTION_KEY}`,
-        })}
+        {showGroupsSection &&
+          renderSlot("sidebar.workspaces.groups.section", {
+            expanded: groupsSectionExpanded,
+            onToggle: () => {
+              setSectionExpanded(GROUPS_SECTION_KEY, !groupsSectionExpanded);
+            },
+            rowKey: `section:${GROUPS_SECTION_KEY}`,
+          })}
         <NativeSections
           sections={nativeLayout}
           manageThreadSection={manageThreadSection}
@@ -2740,6 +2756,10 @@ function WorkspaceBrowserContent({
       hostScopeIncludesLocalSessions(effectiveHostScopeFilter, orderedWorkspaces, scopedWorkspaces),
     [effectiveHostScopeFilter, orderedWorkspaces, scopedWorkspaces],
   );
+  const scopedGroupRooms = useMemo<readonly SidebarGroupRoomItem[]>(
+    () => (localPaginationInScope ? groupRooms : EMPTY_GROUP_ROOMS),
+    [localPaginationInScope, groupRooms],
+  );
   const scopedSessionIds = useMemo<ReadonlySet<SessionId> | null>(() => {
     if (!hostScopeFiltered) return null;
     return new Set(
@@ -3487,7 +3507,8 @@ function WorkspaceBrowserContent({
               loadMoreSessions={loadMoreSessions}
               usePanelInfo={usePanelInfo}
               list={scopedList}
-              groupRooms={groupRooms}
+              groupRooms={scopedGroupRooms}
+              showGroupsSection={localPaginationInScope}
               sessionIds={scopedFlatSessionIds}
               rowState={rowState}
               nativeSections={nativeSections}
@@ -3523,7 +3544,8 @@ function WorkspaceBrowserContent({
               loadMoreSessions={loadMoreSessions}
               usePanelInfo={usePanelInfo}
               list={scopedList}
-              groupRooms={groupRooms}
+              groupRooms={scopedGroupRooms}
+              showGroupsSection={localPaginationInScope}
               shortcuts={shortcuts}
               useSessionStatus={useSessionStatus}
               onSessionRenameRequest={requestSessionRename}

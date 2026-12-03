@@ -136,6 +136,7 @@ export function buildSshBaseArgs(
   options: {
     interactive: boolean;
     homeDir?: string | undefined;
+    clearAllForwardings?: boolean | undefined;
     extraArgs?: readonly string[] | undefined;
   },
 ): string[] {
@@ -145,6 +146,24 @@ export function buildSshBaseArgs(
     "ConnectTimeout=15",
     "-o",
     options.interactive ? "StrictHostKeyChecking=ask" : "StrictHostKeyChecking=yes",
+    "-o",
+    "ControlMaster=no",
+    "-o",
+    "ControlPath=none",
+    "-o",
+    "ControlPersist=no",
+    "-o",
+    "ForwardAgent=no",
+    "-o",
+    "ForwardX11=no",
+    "-o",
+    "PermitLocalCommand=no",
+    "-o",
+    "GatewayPorts=no",
+    "-o",
+    // OpenSSH ClearAllForwardings=yes clears CLI -L forwardings as well as config forwardings;
+    // enable it for non-tunnel exec commands and explicitly disable it for managed -L tunnels.
+    options.clearAllForwardings === false ? "ClearAllForwardings=no" : "ClearAllForwardings=yes",
   ];
 
   if (!options.interactive) {
@@ -154,14 +173,10 @@ export function buildSshBaseArgs(
   }
 
   if (safe.authMode === "key") {
-    args.push(
-      "-o",
-      "PubkeyAuthentication=yes",
-      "-o",
-      "PasswordAuthentication=no",
-      "-o",
-      "KbdInteractiveAuthentication=no",
-    );
+    args.push("-o", "PubkeyAuthentication=yes", "-o", "PasswordAuthentication=no");
+    if (!options.interactive) {
+      args.push("-o", "KbdInteractiveAuthentication=no");
+    }
   } else if (safe.authMode === "password") {
     args.push(
       "-o",
@@ -214,6 +229,7 @@ function buildRemoteHandshakeCommand(remoteDataDir?: string): string {
     'export PATH="$PATH:$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:/opt/homebrew/bin"',
     "BIN=$(command -v codexhost 2>/dev/null || true)",
     'if [ -z "$BIN" ]; then for d in "$HOME"/.nvm/versions/node/*/bin "$HOME"/.volta/bin "$HOME"/.fnm/current/bin; do if [ -x "$d/codexhost" ]; then BIN="$d/codexhost"; break; fi; done; fi',
+    'if [ -z "$BIN" ]; then if ! command -v npm >/dev/null 2>&1; then for d in "$HOME"/.nvm/versions/node/*/bin "$HOME"/.volta/bin "$HOME"/.fnm/current/bin; do if [ -x "$d/npm" ]; then export PATH="$d:$PATH"; break; fi; done; fi; NPM_PREFIX=$(npm prefix -g 2>/dev/null || true); if [ -n "$NPM_PREFIX" ] && [ -x "$NPM_PREFIX/bin/codexhost" ]; then BIN="$NPM_PREFIX/bin/codexhost"; fi; fi',
     `if [ -z "$BIN" ]; then printf '${SSH_MISSING_MARKER}\\n'; exit 127; fi`,
     `exec "$BIN" web ssh-handshake --json${dataFlag}`,
   ].join("; ");
@@ -358,10 +374,19 @@ function firstSanitizedLine(text: string, fallback: string): string {
   for (const line of text.split(/\r?\n/u)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
+    if (/^debug[123]:/iu.test(trimmed)) continue;
     if (/password|passphrase|bearer\s+/iu.test(trimmed)) continue;
     return trimmed.slice(0, 300);
   }
   return fallback;
+}
+
+function isLocalForwardListeningLine(line: string, localPort: number): boolean {
+  const pattern = new RegExp(
+    `local forwarding listening on (?:127\\.0\\.0\\.1|\\[127\\.0\\.0\\.1\\]) port ${String(localPort)}\\b`,
+    "iu",
+  );
+  return pattern.test(line);
 }
 
 export function classifySshExecFailure(
@@ -871,7 +896,9 @@ export class SshTunnel {
         ...buildSshBaseArgs(this.config, {
           interactive: options.interactive,
           homeDir: this.options.homeDir,
+          clearAllForwardings: false,
           extraArgs: [
+            "-v",
             "-N",
             "-T",
             "-o",
@@ -889,6 +916,8 @@ export class SshTunnel {
       ];
 
       let stderr = "";
+      let stderrTail = "";
+      let bindConfirmed = false;
       let spawnError: Error | undefined;
       let exited = false;
       let exitCode: number | null = null;
@@ -904,7 +933,27 @@ export class SshTunnel {
       this.child = child;
 
       child.stderr?.on("data", (chunk: Buffer | string) => {
-        stderr = appendBounded(stderr, chunk);
+        const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+        stderr = appendBounded(stderr, text);
+        if (!bindConfirmed) {
+          const combined = stderrTail + text;
+          const lines = combined.split(/\r?\n/u);
+          stderrTail = lines.pop() ?? "";
+          for (const line of lines) {
+            if (isLocalForwardListeningLine(line, localPort)) {
+              bindConfirmed = true;
+              stderrTail = "";
+              break;
+            }
+          }
+          if (!bindConfirmed && isLocalForwardListeningLine(stderrTail, localPort)) {
+            bindConfirmed = true;
+            stderrTail = "";
+          }
+          if (stderrTail.length > 1024) {
+            stderrTail = stderrTail.slice(-512);
+          }
+        }
       });
       child.once("error", (err) => {
         spawnError = err;
@@ -934,7 +983,9 @@ export class SshTunnel {
         ready = await this.options.waitForReadyImpl(localPort, combinedSignal).catch(() => false);
       } else {
         while (!exited && !combinedSignal.aborted && !this.closed && Date.now() < readyDeadline) {
-          if (await probeTcpLoopback(localPort, 250)) {
+          // Wait until our own ssh child confirms it bound 127.0.0.1:<localPort> before probing,
+          // preventing a port-stealing local process from receiving the remote Bearer token.
+          if (bindConfirmed && (await probeTcpLoopback(localPort, 250))) {
             ready = true;
             break;
           }

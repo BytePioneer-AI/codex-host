@@ -85,6 +85,7 @@ export interface SshAskpassSession {
 
 interface PendingPrompt {
   readonly sessionToken: string;
+  readonly sessionId: string | undefined;
   readonly resolve: (outcome: { canceled: true } | { canceled: false; response: string }) => void;
   readonly timer: NodeJS.Timeout;
 }
@@ -293,6 +294,11 @@ export class SshAskpassBroker {
       server.once("error", rejectPort);
       server.listen(0, "127.0.0.1", () => {
         server.off("error", rejectPort);
+        if (this.closed) {
+          server.close();
+          rejectPort(new RpcError("remote/offline", "SSH askpass broker is closed"));
+          return;
+        }
         const addr = server.address() as AddressInfo | null;
         if (!addr || typeof addr.port !== "number") {
           server.close();
@@ -379,6 +385,13 @@ export class SshAskpassBroker {
       return;
     }
 
+    if (this.closed || session.closed || res.destroyed || res.writableEnded) {
+      if (!res.destroyed && !res.writableEnded) {
+        res.writeHead(403, { "cache-control": "no-store" }).end();
+      }
+      return;
+    }
+
     const classified = classifySshPrompt(prompt);
 
     // Consume an initial in-memory password at most once, then zero it immediately.
@@ -424,6 +437,7 @@ export class SshAskpassBroker {
 
         this.pendingPrompts.set(promptId, {
           sessionToken: session.token,
+          sessionId: session.sessionId,
           resolve: settle,
           timer,
         });
@@ -439,7 +453,7 @@ export class SshAskpassBroker {
           prompt: prompt.slice(0, 1000) || "SSH authentication prompt",
           echo: classified.echo,
         };
-        this.events.emit(c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT, eventPayload);
+        this.events.emitLocal(c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT, eventPayload);
       },
     );
 
@@ -471,6 +485,9 @@ export class SshAskpassBroker {
   /** Open a scoped askpass session for one SSH command invocation. */
   async openSession(options: OpenSshAskpassSessionOptions): Promise<SshAskpassSession> {
     const port = await this.ensureServerPort();
+    if (this.closed) {
+      throw new RpcError("remote/offline", "SSH askpass broker is closed");
+    }
     const executablePath = this.ensureHelperExecutable();
     const token = randomBytes(32).toString("hex");
     const session: ActiveSession = {
@@ -550,6 +567,12 @@ export class SshAskpassBroker {
       throw new RpcError(
         "remote/ssh-prompt-not-found",
         "SSH authentication prompt has expired or does not exist",
+      );
+    }
+    if (pending.sessionId !== undefined && params.sessionId !== pending.sessionId) {
+      throw new RpcError(
+        "remote/ssh-prompt-session-mismatch",
+        "SSH authentication prompt belongs to a different session",
       );
     }
     if (params.cancel === true || params.response === undefined) {

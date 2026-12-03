@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::loopback_http::{self, parse_strict_loopback_url};
+use crate::loopback_http::{self, LoopbackHttpRequest, parse_strict_loopback_url};
 
 const ASKPASS_URL_ENV: &str = "CODEXHOST_SSH_ASKPASS_URL";
 const ASKPASS_TOKEN_ENV: &str = "CODEXHOST_SSH_ASKPASS_TOKEN";
@@ -57,16 +57,16 @@ fn execute_askpass(
     }
     let endpoint = parse_strict_loopback_url(url)?;
     let body = serde_json::to_vec(&AskpassRequest { prompt })?;
-    let response = loopback_http::request(
-        &[endpoint.addr],
-        &endpoint.host_header,
-        "POST",
-        &endpoint.path_and_query,
-        Some(token),
-        Some(&body),
+    let response = loopback_http::request(&LoopbackHttpRequest {
+        addrs: &[endpoint.addr],
+        host_header: &endpoint.host_header,
+        method: "POST",
+        path_and_query: &endpoint.path_and_query,
+        bearer_token: Some(token),
+        body: Some(&body),
         timeout,
-        MAX_RESPONSE_BYTES,
-    )?;
+        max_body_bytes: MAX_RESPONSE_BYTES,
+    })?;
     if response.status != 200 {
         return Err(format!("ssh-askpass callback returned HTTP {}", response.status).into());
     }

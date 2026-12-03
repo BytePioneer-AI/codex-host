@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::host_service;
-use crate::loopback_http::{self, LocalWebTarget, parse_local_web_login_url};
+use crate::loopback_http::{self, LocalWebTarget, LoopbackHttpRequest, parse_local_web_login_url};
 use crate::web_service::{self, Options};
 
 pub(crate) const HANDSHAKE_PREFIX: &str = "__CODEXHOST_SSH_HANDSHAKE__=";
@@ -98,16 +98,16 @@ fn fetch_remote_access_token(target: &LocalWebTarget) -> Result<String, Box<dyn 
             args: serde_json::Map::new(),
         },
     })?;
-    let response = loopback_http::request(
-        &target.addrs,
-        &target.host_header,
-        "POST",
-        "/api/codexhost/accessTokenGet",
-        Some(&target.local_token),
-        Some(&request_body),
-        RPC_TIMEOUT,
-        MAX_HTTP_BODY_BYTES,
-    )?;
+    let response = loopback_http::request(&LoopbackHttpRequest {
+        addrs: &target.addrs,
+        host_header: &target.host_header,
+        method: "POST",
+        path_and_query: "/api/codexhost/accessTokenGet",
+        bearer_token: Some(&target.local_token),
+        body: Some(&request_body),
+        timeout: RPC_TIMEOUT,
+        max_body_bytes: MAX_HTTP_BODY_BYTES,
+    })?;
     if response.status != 200 {
         return Err(format!(
             "Local Web rejected codexhost/accessTokenGet (HTTP {})",
@@ -146,16 +146,16 @@ fn fetch_and_verify_manifest(
         if remaining.is_zero() {
             return Err("Timed out waiting for remote Web peer manifest to become ready".into());
         }
-        let response = loopback_http::request(
-            &target.addrs,
-            &target.host_header,
-            "GET",
-            "/api/peer/v1/manifest",
-            Some(remote_token),
-            None,
-            remaining.min(RPC_TIMEOUT),
-            MAX_HTTP_BODY_BYTES,
-        )?;
+        let response = loopback_http::request(&LoopbackHttpRequest {
+            addrs: &target.addrs,
+            host_header: &target.host_header,
+            method: "GET",
+            path_and_query: "/api/peer/v1/manifest",
+            bearer_token: Some(remote_token),
+            body: None,
+            timeout: remaining.min(RPC_TIMEOUT),
+            max_body_bytes: MAX_HTTP_BODY_BYTES,
+        })?;
         if response.status == 503 {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {

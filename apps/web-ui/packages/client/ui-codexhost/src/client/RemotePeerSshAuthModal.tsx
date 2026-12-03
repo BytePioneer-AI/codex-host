@@ -145,6 +145,7 @@ export function RemotePeerSshAuthModal({ controller, t }: Props): ReactNode {
     try {
       await remotePeersApi.respondSshAuth({
         promptId,
+        ...(active.sessionId !== undefined ? { sessionId: active.sessionId } : {}),
         ...payload,
       });
       controller.dismiss(promptId);

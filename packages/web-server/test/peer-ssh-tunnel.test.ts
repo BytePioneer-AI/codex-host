@@ -15,12 +15,15 @@ import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerHostPolicyError, PeerHostStore } from "../src/peer-host-store.ts";
 import { peerOutboundFetch } from "../src/peer-outbound-proxy.ts";
 import {
+  buildSshBaseArgs,
   classifySshExecFailure,
   parseSshHandshakeOutput,
   runSshHandshake,
   SSH_HANDSHAKE_MARKER,
+  SshTunnel,
   type SshSpawnFn,
 } from "../src/peer-ssh-tunnel.ts";
+import { SshAskpassBroker } from "../src/peer-ssh-askpass.ts";
 import { RequestTrust } from "../src/request-trust.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry } from "../src/transport.ts";
@@ -102,7 +105,13 @@ async function startFakePeerHttpServer(
     res.writeHead(404).end();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  t.after(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  );
   const port = (server.address() as AddressInfo).port;
   return { port, origin: `http://127.0.0.1:${String(port)}` };
 }
@@ -171,7 +180,13 @@ it("keeps AccessAuth local=false when a remote Access Token arrives over 127.0.0
     })();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  t.after(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  );
   const port = (server.address() as AddressInfo).port;
 
   const remoteRes = await fetch(`http://127.0.0.1:${String(port)}/api/auth/status`, {
@@ -426,21 +441,27 @@ it("reuses the interactively confirmed password across addSsh handshake and tunn
   const rpc = new RpcRegistry();
 
   const prompts: c.RemotePeerSshAuthPrompt[] = [];
-  const originalEmit = events.emit.bind(events);
-  events.emit = ((method: string, payload?: unknown) => {
+  const originalEmitLocal = events.emitLocal.bind(events);
+  events.emitLocal = ((method: string, payload?: unknown) => {
     if (method === c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT) {
       const prompt = c.remotePeerSshAuthPromptSchema.parse(payload);
       prompts.push(prompt);
       queueMicrotask(() => {
         void rpc.dispatch(
           c.REMOTE_PEERS_METHODS.respondSshAuth,
-          { args: { promptId: prompt.promptId, response: "correct-secret-pw" } },
+          {
+            args: {
+              promptId: prompt.promptId,
+              sessionId: prompt.sessionId,
+              response: "correct-secret-pw",
+            },
+          },
           localAuth,
         );
       });
     }
-    return originalEmit(method, payload);
-  }) as EventHub["emit"];
+    return originalEmitLocal(method, payload);
+  }) as EventHub["emitLocal"];
 
   const askpassPost = async (env: NodeJS.ProcessEnv | undefined, promptText: string) => {
     const res = await fetch(env!.CODEXHOST_SSH_ASKPASS_URL!, {
@@ -527,4 +548,274 @@ it("reuses the interactively confirmed password across addSsh handshake and tunn
   const persisted = readFileSync(data.path("remote-peers-v1.json"), "utf8");
   assert.equal(persisted.includes("wrong-initial-pw"), false);
   assert.equal(persisted.includes("correct-secret-pw"), false);
+});
+
+it("allows adding multiple distinct SSH peers while rejecting duplicate SSH origins", async (t) => {
+  const peerA = await startFakePeerHttpServer(t, {
+    token: "ssh-tok-a",
+    nodeId: "node-ssh-multi-a",
+    hostname: "gpu-a",
+  });
+  const peerB = await startFakePeerHttpServer(t, {
+    token: "ssh-tok-b",
+    nodeId: "node-ssh-multi-b",
+    hostname: "gpu-b",
+  });
+
+  const root = mkdtempSync(join(tmpdir(), "codexhost-ssh-multi-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const data = new DataDir(root);
+  const store = new PeerHostStore(data);
+  const events = new EventHub(root);
+  const rpc = new RpcRegistry();
+
+  const portQueue = [peerA.port, peerB.port];
+  const manager = new PeerHostManager(store, async () => [], events, {
+    allowLoopback: false,
+    localNodeId: "local-hub-multi",
+    sshRuntime: {
+      spawnImpl: () => createFakeChild(() => {}),
+      allocatePortImpl: async () => portQueue.shift() ?? peerA.port,
+      waitForReadyImpl: async () => true,
+      handshakeImpl: async (cfg) => {
+        const isA = cfg.host.toLowerCase() === "host-a.internal";
+        return {
+          ok: true,
+          latencyMs: 10,
+          handshake: {
+            port: isA ? peerA.port : peerB.port,
+            token: isA ? "ssh-tok-a" : "ssh-tok-b",
+            nodeId: isA ? "node-ssh-multi-a" : "node-ssh-multi-b",
+            version: "0.33.0",
+            platform: "linux",
+            hostname: isA ? "gpu-a" : "gpu-b",
+          },
+        };
+      },
+    },
+  });
+  t.after(() => manager.close());
+  manager.register(rpc);
+
+  const localAuth = { local: true, credential: "local", release() {} };
+
+  const first = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.addSsh,
+    { args: { host: "host-a.internal", user: "alice", port: 22, authMode: "auto" } },
+    localAuth,
+  );
+  assert.equal(first.ok, true, JSON.stringify(first));
+
+  const second = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.addSsh,
+    { args: { host: "host-b.internal", user: "alice", port: 22, authMode: "auto" } },
+    localAuth,
+  );
+  assert.equal(second.ok, true, JSON.stringify(second));
+
+  const dup = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.addSsh,
+    { args: { host: "HOST-A.internal", user: "alice", port: 22, authMode: "auto" } },
+    localAuth,
+  );
+  assert.equal(dup.ok, false);
+  if (!dup.ok) {
+    assert.equal(dup.error.code, "remote/duplicate-peer");
+  }
+});
+
+it("hardens OpenSSH args against config forwardings/multiplexing and preserves interactive 2FA in key mode", () => {
+  const execArgs = buildSshBaseArgs(
+    { host: "gpu.internal", authMode: "key", identityFile: "~/.ssh/id_ed25519" },
+    { interactive: true, homeDir: "/home/alice" },
+  );
+  assert.ok(execArgs.includes("ClearAllForwardings=yes"));
+  assert.ok(execArgs.includes("ControlMaster=no"));
+  assert.ok(execArgs.includes("ControlPath=none"));
+  assert.ok(execArgs.includes("ControlPersist=no"));
+  assert.ok(execArgs.includes("ForwardAgent=no"));
+  assert.ok(execArgs.includes("ForwardX11=no"));
+  assert.ok(execArgs.includes("PermitLocalCommand=no"));
+  assert.ok(execArgs.includes("GatewayPorts=no"));
+  assert.ok(execArgs.includes("PubkeyAuthentication=yes"));
+  assert.ok(execArgs.includes("PasswordAuthentication=no"));
+  // Interactive key mode must NOT disable KbdInteractiveAuthentication so publickey+2FA works.
+  assert.equal(execArgs.includes("KbdInteractiveAuthentication=no"), false);
+
+  const bgKeyArgs = buildSshBaseArgs(
+    { host: "gpu.internal", authMode: "key" },
+    { interactive: false },
+  );
+  assert.ok(bgKeyArgs.includes("KbdInteractiveAuthentication=no"));
+  assert.ok(bgKeyArgs.includes("BatchMode=yes"));
+
+  const tunnelArgs = buildSshBaseArgs(
+    { host: "gpu.internal", authMode: "auto" },
+    { interactive: true, clearAllForwardings: false },
+  );
+  assert.ok(tunnelArgs.includes("ClearAllForwardings=no"));
+  assert.ok(tunnelArgs.includes("ControlMaster=no"));
+  assert.ok(tunnelArgs.includes("ControlPath=none"));
+});
+
+it("refuses to treat a port-stolen TCP listener as ready and retries until ssh confirms its own local bind", async (t) => {
+  // Occupy port1 with a rogue listener to simulate a local port-hijacking race.
+  const rogue = createServer((_req, res) => res.writeHead(200).end("rogue"));
+  await new Promise<void>((resolve) => rogue.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => rogue.close(() => resolve())));
+  const stolenPort = (rogue.address() as AddressInfo).port;
+
+  // Bind port2 as a real listener that our fake ssh will claim via OpenSSH verbose stderr.
+  const legit = createServer((_req, res) => res.writeHead(200).end("legit"));
+  await new Promise<void>((resolve) => legit.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => legit.close(() => resolve())));
+  const legitPort = (legit.address() as AddressInfo).port;
+
+  const events = new EventHub("tunnel-bind-race");
+  const askpass = new SshAskpassBroker(events);
+  t.after(() => askpass.close());
+
+  const ports = [stolenPort, legitPort];
+  let attempt = 0;
+  const tunnel = new SshTunnel({
+    peerId: "peer-bind-race",
+    config: { host: "gpu.internal", authMode: "auto" },
+    askpass,
+    allocatePortImpl: async () => ports.shift() ?? legitPort,
+    spawnImpl: (_cmd, args) => {
+      attempt += 1;
+      assert.ok(args.includes("-v"));
+      assert.ok(args.includes("ClearAllForwardings=no"));
+      if (attempt === 1) {
+        return createFakeChild((child) => {
+          setTimeout(() => {
+            child.stderr.write("debug1: Connecting to gpu.internal\n");
+            child.stderr.write(`bind [127.0.0.1]:${String(stolenPort)}: Address already in use\n`);
+            child.stderr.end("Error: remote port forwarding failed / cannot listen to port\n");
+            child.exitCode = 255;
+            child.emit("close", 255, null);
+          }, 120);
+        });
+      }
+      return createFakeChild((child) => {
+        child.stderr.write(
+          `debug1: Local forwarding listening on 127.0.0.1 port ${String(legitPort)}.\n`,
+        );
+      });
+    },
+  });
+  t.after(() => tunnel.close());
+
+  const boundPort = await tunnel.open({ remotePort: 4400, interactive: false });
+  assert.equal(boundPort, legitPort);
+  assert.equal(attempt, 2);
+});
+
+it("aborts in-flight SSH reconnect on remove and never writes the deleted peer back to disk", async (t) => {
+  const remotePeer = await startFakePeerHttpServer(t, {
+    token: "ssh-tok-initial",
+    nodeId: "node-ssh-race",
+    hostname: "gpu-race",
+  });
+
+  const root = mkdtempSync(join(tmpdir(), "codexhost-ssh-remove-race-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const data = new DataDir(root);
+  const store = new PeerHostStore(data);
+  const events = new EventHub(root);
+  const rpc = new RpcRegistry();
+
+  const now = new Date().toISOString();
+  store.save([
+    {
+      peerId: "peer-remove-race",
+      name: "gpu-race",
+      origin: "ssh://alice@gpu-race.internal:22",
+      token: "ssh-tok-initial",
+      enabled: true,
+      transportKind: "ssh",
+      ssh: { host: "gpu-race.internal", user: "alice", port: 22, authMode: "password" },
+      createdAt: now,
+      updatedAt: now,
+    },
+  ]);
+
+  let releaseHandshake!: () => void;
+  const handshakeStarted = new Promise<void>((resolve) => {
+    releaseHandshake = resolve;
+  });
+  let finishHandshake!: () => void;
+  const handshakeGate = new Promise<void>((resolve) => {
+    finishHandshake = resolve;
+  });
+  let reconnectSignalAborted = false;
+
+  const manager = new PeerHostManager(store, async () => [], events, {
+    allowLoopback: false,
+    localNodeId: "local-hub-race",
+    sshRuntime: {
+      spawnImpl: () => createFakeChild(() => {}),
+      allocatePortImpl: async () => remotePeer.port,
+      waitForReadyImpl: async () => true,
+      handshakeImpl: async (_cfg, opts) => {
+        if (!opts?.interactive) {
+          return {
+            ok: false,
+            codexhostInstalled: false,
+            errorCode: "remote/auth-error",
+            error: "Manual reconnect required",
+            latencyMs: 5,
+          };
+        }
+        opts.signal?.addEventListener("abort", () => {
+          reconnectSignalAborted = true;
+        });
+        releaseHandshake();
+        await handshakeGate;
+        return {
+          ok: true,
+          latencyMs: 15,
+          handshake: {
+            port: remotePeer.port,
+            token: "ssh-tok-rotated-after-remove",
+            nodeId: "node-ssh-race",
+            version: "0.33.0",
+            platform: "linux",
+            hostname: "gpu-race",
+          },
+        };
+      },
+    },
+  });
+  t.after(() => manager.close());
+  manager.register(rpc);
+
+  await manager.waitForInitialConnection("remote-peer:peer-remove-race");
+
+  const localAuth = { local: true, credential: "local", release() {} };
+  const reconnectPromise = rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.reconnect,
+    { args: { peerId: "peer-remove-race" } },
+    localAuth,
+  );
+  await handshakeStarted;
+
+  const removed = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.remove,
+    { args: { peerId: "peer-remove-race" } },
+    localAuth,
+  );
+  assert.equal(removed.ok, true);
+  assert.equal(reconnectSignalAborted, true);
+
+  finishHandshake();
+  const reconnectResult = await reconnectPromise;
+  assert.equal(reconnectResult.ok, false);
+
+  const persistedAfter = store.load();
+  assert.equal(persistedAfter.length, 0);
+  const rawAfter = readFileSync(data.path("remote-peers-v1.json"), "utf8");
+  assert.equal(rawAfter.includes("ssh-tok-rotated-after-remove"), false);
 });

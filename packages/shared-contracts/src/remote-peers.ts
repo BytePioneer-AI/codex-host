@@ -554,6 +554,7 @@ export type RemotePeerSshAuthPrompt = z.infer<typeof remotePeerSshAuthPromptSche
 
 export const remotePeerSshRespondAuthParamsSchema = z.object({
   promptId: z.string().min(1).max(128),
+  sessionId: z.string().min(1).max(128).optional(),
   response: z.string().max(1024).optional(),
   cancel: z.boolean().optional(),
 });

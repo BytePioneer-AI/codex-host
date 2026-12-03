@@ -404,7 +404,7 @@ export function AddPeerModal({
         const result = await remotePeersApi.testSsh(built.params);
         if (seq !== testSeqRef.current || !mountedRef.current) return;
         setSshTestResult(result);
-        if (isSshCodexhostInstallRequired(result.errorCode, result.codexhostInstalled)) {
+        if (isSshCodexhostInstallRequired(result.errorCode)) {
           setSshInstallPrompt({
             outdated: isSshCodexhostOutdatedCode(result.errorCode),
             installing: false,
@@ -708,7 +708,7 @@ export function AddPeerModal({
               password={sshPassword}
               onPasswordChange={(next) => {
                 setSshPassword(next);
-                setFormError(null);
+                resetSshProbeState();
               }}
               installAuthorizedKey={sshInstallAuthorizedKey}
               onInstallAuthorizedKeyChange={setSshInstallAuthorizedKey}

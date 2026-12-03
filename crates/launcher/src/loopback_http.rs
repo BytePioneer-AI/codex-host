@@ -214,25 +214,30 @@ pub(crate) fn parse_local_web_login_url(raw: &str) -> Result<LocalWebTarget, Htt
     })
 }
 
-pub(crate) fn request(
-    addrs: &[SocketAddr],
-    host_header: &str,
-    method: &str,
-    path_and_query: &str,
-    bearer_token: Option<&str>,
-    body: Option<&[u8]>,
-    timeout: Duration,
-    max_body_bytes: usize,
-) -> Result<HttpResponse, HttpError> {
-    if addrs.is_empty() {
+pub(crate) struct LoopbackHttpRequest<'a> {
+    pub addrs: &'a [SocketAddr],
+    pub host_header: &'a str,
+    pub method: &'a str,
+    pub path_and_query: &'a str,
+    pub bearer_token: Option<&'a str>,
+    pub body: Option<&'a [u8]>,
+    pub timeout: Duration,
+    pub max_body_bytes: usize,
+}
+
+pub(crate) fn request(req: &LoopbackHttpRequest<'_>) -> Result<HttpResponse, HttpError> {
+    if req.addrs.is_empty() {
         return Err(HttpError::InvalidUrl("no loopback address to connect to"));
     }
-    if has_crlf_or_nul(host_header) || has_crlf_or_nul(method) || has_crlf_or_nul(path_and_query) {
+    if has_crlf_or_nul(req.host_header)
+        || has_crlf_or_nul(req.method)
+        || has_crlf_or_nul(req.path_and_query)
+    {
         return Err(HttpError::InvalidHeaderValue(
             "request line or host header contains forbidden characters",
         ));
     }
-    if let Some(token) = bearer_token
+    if let Some(token) = req.bearer_token
         && (token.is_empty() || has_crlf_or_nul(token))
     {
         return Err(HttpError::InvalidHeaderValue(
@@ -240,34 +245,34 @@ pub(crate) fn request(
         ));
     }
 
-    let deadline = Instant::now() + timeout;
-    let mut stream = connect_loopback(addrs, deadline)?;
+    let deadline = Instant::now() + req.timeout;
+    let mut stream = connect_loopback(req.addrs, deadline)?;
     let _ = stream.set_nodelay(true);
 
-    let mut request_bytes = Vec::with_capacity(256 + body.map_or(0, <[u8]>::len));
-    request_bytes.extend_from_slice(method.as_bytes());
+    let mut request_bytes = Vec::with_capacity(256 + req.body.map_or(0, <[u8]>::len));
+    request_bytes.extend_from_slice(req.method.as_bytes());
     request_bytes.extend_from_slice(b" ");
-    request_bytes.extend_from_slice(path_and_query.as_bytes());
+    request_bytes.extend_from_slice(req.path_and_query.as_bytes());
     request_bytes.extend_from_slice(b" HTTP/1.1\r\nHost: ");
-    request_bytes.extend_from_slice(host_header.as_bytes());
+    request_bytes.extend_from_slice(req.host_header.as_bytes());
     request_bytes.extend_from_slice(b"\r\n");
-    if let Some(token) = bearer_token {
+    if let Some(token) = req.bearer_token {
         request_bytes.extend_from_slice(b"Authorization: Bearer ");
         request_bytes.extend_from_slice(token.as_bytes());
         request_bytes.extend_from_slice(b"\r\n");
     }
-    if let Some(payload) = body {
+    if let Some(payload) = req.body {
         request_bytes.extend_from_slice(b"Content-Type: application/json\r\nContent-Length: ");
         request_bytes.extend_from_slice(payload.len().to_string().as_bytes());
         request_bytes.extend_from_slice(b"\r\n");
     }
     request_bytes.extend_from_slice(b"Connection: close\r\n\r\n");
-    if let Some(payload) = body {
+    if let Some(payload) = req.body {
         request_bytes.extend_from_slice(payload);
     }
 
     write_all_with_deadline(&mut stream, &request_bytes, deadline)?;
-    read_http_response(&mut stream, deadline, max_body_bytes)
+    read_http_response(&mut stream, deadline, req.max_body_bytes)
 }
 
 fn remaining_timeout(deadline: Instant) -> Result<Duration, HttpError> {
@@ -661,16 +666,17 @@ mod tests {
                 .unwrap();
         });
 
-        let response = request(
-            &[addr],
-            &addr.to_string(),
-            "GET",
-            "/chunked",
-            Some("tok"),
-            None,
-            Duration::from_secs(5),
-            1024,
-        )
+        let host_header = addr.to_string();
+        let response = request(&LoopbackHttpRequest {
+            addrs: &[addr],
+            host_header: &host_header,
+            method: "GET",
+            path_and_query: "/chunked",
+            bearer_token: Some("tok"),
+            body: None,
+            timeout: Duration::from_secs(5),
+            max_body_bytes: 1024,
+        })
         .unwrap();
         server.join().unwrap();
         assert_eq!(response.status, 200);

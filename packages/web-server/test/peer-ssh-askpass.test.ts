@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { it } from "node:test";
 import * as c from "@codexhost/shared-contracts";
 import { classifySshPrompt, SshAskpassBroker } from "../src/peer-ssh-askpass.ts";
-import { EventHub } from "../src/transport.ts";
+import { EventHub, RpcError, type StreamSink } from "../src/transport.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -29,21 +29,40 @@ it("classifies host-key, passphrase, OTP, password, and generic SSH prompts", ()
   assert.deepEqual(classifySshPrompt("Custom challenge:"), { kind: "generic", echo: false });
 });
 
-it("enforces Bearer auth, auto-consumes initial password once and zeroes it, and handles UI prompts and cancellation", async (t) => {
-  const emitted: Array<{ event: string; payload: unknown }> = [];
+it("enforces Bearer auth, local-only event delivery, sessionId ownership, auto-consume once, and cancellation", async (t) => {
+  const localReceived: Array<{ event: string; payload: unknown }> = [];
+  const remoteReceived: Array<{ event: string; payload: unknown }> = [];
   const waiters: Array<() => void> = [];
   const waitForEmittedCount = async (count: number) => {
-    while (emitted.length < count) {
+    while (localReceived.length < count) {
       await new Promise<void>((resolve) => waiters.push(resolve));
     }
   };
+  const makeSink = (
+    id: string,
+    local: boolean,
+    bucket: Array<{ event: string; payload: unknown }>,
+  ): StreamSink => ({
+    id,
+    local,
+    closed: false,
+    push(value) {
+      const frame = value as { type?: string; event?: string; args?: unknown[] };
+      if (frame.type === "emit" && typeof frame.event === "string") {
+        bucket.push({ event: frame.event, payload: frame.args?.[0] });
+        if (local) {
+          for (const wake of waiters.splice(0)) wake();
+        }
+      }
+    },
+    end() {},
+    fail() {},
+    onClose() {},
+  });
+
   const events = new EventHub("askpass-test");
-  const originalEmit = events.emit.bind(events);
-  events.emit = ((method: string, payload?: unknown) => {
-    emitted.push({ event: method, payload });
-    for (const wake of waiters.splice(0)) wake();
-    return originalEmit(method, payload);
-  }) as EventHub["emit"];
+  events.handler({}, makeSink("local-1", true, localReceived));
+  events.handler({}, makeSink("remote-1", false, remoteReceived));
 
   const broker = new SshAskpassBroker(events, { promptTimeoutMs: 5_000 });
   t.after(() => broker.close());
@@ -89,9 +108,10 @@ it("enforces Bearer auth, auto-consumes initial password once and zeroes it, and
   });
   assert.equal(firstPass.status, 200);
   assert.deepEqual(await firstPass.json(), { ok: true, response: "first-attempt-secret" });
-  assert.equal(emitted.length, 0);
+  assert.equal(localReceived.length, 0);
+  assert.equal(remoteReceived.length, 0);
 
-  // 3. Second password prompt (wrong first password) MUST emit UI prompt instead of looping.
+  // 3. Second password prompt (wrong first password) MUST emit UI prompt to local sessions ONLY.
   const secondPassPromise = fetch(session.url, {
     method: "POST",
     headers: {
@@ -101,29 +121,56 @@ it("enforces Bearer auth, auto-consumes initial password once and zeroes it, and
     body: JSON.stringify({ prompt: "alice@gpu.internal's password:" }),
   });
   await waitForEmittedCount(1);
-  assert.equal(emitted[0]?.event, c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT);
-  const secondPrompt = c.remotePeerSshAuthPromptSchema.parse(emitted[0]?.payload);
+  assert.equal(remoteReceived.length, 0);
+  assert.equal(localReceived[0]?.event, c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT);
+  const secondPrompt = c.remotePeerSshAuthPromptSchema.parse(localReceived[0]?.payload);
   assert.equal(secondPrompt.kind, "password");
   assert.equal(secondPrompt.echo, false);
   assert.equal(secondPrompt.sessionId, "sess-1");
   assert.equal(secondPrompt.host, "gpu.internal");
 
-  broker.respond({ promptId: secondPrompt.promptId, response: "corrected-secret" });
+  // Missing or mismatched sessionId must be rejected without consuming the pending prompt.
+  assert.throws(
+    () => broker.respond({ promptId: secondPrompt.promptId, response: "hijack" }),
+    (err: unknown) => err instanceof RpcError && err.code === "remote/ssh-prompt-session-mismatch",
+  );
+  assert.throws(
+    () =>
+      broker.respond({
+        promptId: secondPrompt.promptId,
+        sessionId: "other-session",
+        response: "hijack",
+      }),
+    (err: unknown) => err instanceof RpcError && err.code === "remote/ssh-prompt-session-mismatch",
+  );
+
+  broker.respond({
+    promptId: secondPrompt.promptId,
+    sessionId: "sess-1",
+    response: "corrected-secret",
+  });
   const secondPass = await secondPassPromise;
   assert.equal(secondPass.status, 200);
   assert.deepEqual(await secondPass.json(), { ok: true, response: "corrected-secret" });
 
   // 4. Host-key confirmation via fallback askpass executable (end-to-end child execution).
-  const helperPromise = execFileAsync(
-    session.executablePath,
-    ["Are you sure you want to continue connecting (yes/no/[fingerprint])?"],
-    { env: { ...process.env, ...session.env() } },
-  );
+  const hostKeyArg = "Are you sure you want to continue connecting (yes/no/[fingerprint])?";
+  const helperPromise =
+    process.platform === "win32"
+      ? execFileAsync(
+          process.env.ComSpec || "cmd.exe",
+          ["/d", "/s", "/c", session.executablePath, hostKeyArg],
+          { env: { ...process.env, ...session.env() } },
+        )
+      : execFileAsync(session.executablePath, [hostKeyArg], {
+          env: { ...process.env, ...session.env() },
+        });
   await waitForEmittedCount(2);
-  const hostKeyPrompt = c.remotePeerSshAuthPromptSchema.parse(emitted[1]?.payload);
+  assert.equal(remoteReceived.length, 0);
+  const hostKeyPrompt = c.remotePeerSshAuthPromptSchema.parse(localReceived[1]?.payload);
   assert.equal(hostKeyPrompt.kind, "host-key");
   assert.equal(hostKeyPrompt.echo, true);
-  broker.respond({ promptId: hostKeyPrompt.promptId, response: "yes" });
+  broker.respond({ promptId: hostKeyPrompt.promptId, sessionId: "sess-1", response: "yes" });
   const helperOutput = await helperPromise;
   assert.equal(helperOutput.stdout.trim(), "yes");
 
@@ -137,10 +184,10 @@ it("enforces Bearer auth, auto-consumes initial password once and zeroes it, and
     body: JSON.stringify({ prompt: "Verification code:" }),
   });
   await waitForEmittedCount(3);
-  const otpPrompt = c.remotePeerSshAuthPromptSchema.parse(emitted[2]?.payload);
+  const otpPrompt = c.remotePeerSshAuthPromptSchema.parse(localReceived[2]?.payload);
   assert.equal(otpPrompt.kind, "otp");
   assert.equal(otpPrompt.echo, false);
-  broker.respond({ promptId: otpPrompt.promptId, cancel: true });
+  broker.respond({ promptId: otpPrompt.promptId, sessionId: "sess-1", cancel: true });
   const otpRes = await otpPromise;
   assert.equal(otpRes.status, 403);
   assert.equal(session.wasCanceled(), true);
@@ -149,4 +196,15 @@ it("enforces Bearer auth, auto-consumes initial password once and zeroes it, and
   const helperPath = session.executablePath;
   broker.close();
   assert.equal(existsSync(helperPath), false);
+});
+
+it("handles broker.close() racing with openSession() without leaking a listening server", async () => {
+  const events = new EventHub("askpass-close-race");
+  const broker = new SshAskpassBroker(events, { promptTimeoutMs: 5_000 });
+  const opening = broker.openSession({ host: "gpu.internal", sessionId: "sess-race" });
+  broker.close();
+  await assert.rejects(
+    () => opening,
+    (err: unknown) => err instanceof RpcError && err.code === "remote/offline",
+  );
 });

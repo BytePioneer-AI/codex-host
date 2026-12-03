@@ -70,15 +70,8 @@ export function isSshCodexhostOutdatedCode(code: string | undefined): boolean {
   return code === REMOTE_PEER_SSH_ERROR_CODES.codexhostOutdated;
 }
 
-export function isSshCodexhostInstallRequired(
-  errorCode: string | undefined,
-  codexhostInstalled?: boolean,
-): boolean {
-  return (
-    codexhostInstalled === false ||
-    isSshCodexhostMissingCode(errorCode) ||
-    isSshCodexhostOutdatedCode(errorCode)
-  );
+export function isSshCodexhostInstallRequired(errorCode: string | undefined): boolean {
+  return isSshCodexhostMissingCode(errorCode) || isSshCodexhostOutdatedCode(errorCode);
 }
 
 /**

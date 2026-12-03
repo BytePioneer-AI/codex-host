@@ -4,6 +4,7 @@ import {
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
@@ -18,6 +19,8 @@ import {
   groupsDeleteResultSchema,
   groupsGetParamsSchema,
   groupsGetResultSchema,
+  groupsInspectCwdParamsSchema,
+  groupsInspectCwdResultSchema,
   groupsListParamsSchema,
   groupsListResultSchema,
   groupsPostMessageParamsSchema,
@@ -357,6 +360,15 @@ export class WebGroups {
         messages: result.messages.map((message) => projectRemoteMessage(peer.hostId, message)),
         totalSeq: result.totalSeq,
       };
+    });
+
+    rpc.register(GROUPS_INSPECT_CWD_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsInspectCwdParamsSchema, args);
+      const target = parsed.roomId !== undefined ? this.resolveTarget(parsed.roomId) : undefined;
+      const raw = await (target?.peer?.host ?? this.host).request(GROUPS_INSPECT_CWD_METHOD, {
+        cwd: parsed.cwd,
+      });
+      return groupsInspectCwdResultSchema.parse(raw);
     });
   }
 

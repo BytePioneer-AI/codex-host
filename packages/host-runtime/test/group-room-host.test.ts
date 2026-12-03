@@ -1,8 +1,13 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
@@ -14,6 +19,7 @@ import {
   formatGroupMemberMentionLink,
   groupsCreateResultSchema,
   groupsGetResultSchema,
+  groupsInspectCwdResultSchema,
   groupsPostMessageResultSchema,
   groupsReadMessagesResultSchema,
   groupsRebindMemberResultSchema,
@@ -859,4 +865,33 @@ it("rejects archived official Codex Threads for member rebind and addMember with
       content: "queued wake survived",
     }),
   );
+});
+
+it("allocates a projectless defaultCwd when omitted and inspects whether a directory is a Git repo", async () => {
+  const { fixture, call } = await setup();
+  const created = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Projectless Brainstorm",
+      members: [{ kind: "harness", harnessId: "pi" }],
+    }),
+  ).room;
+  expect(path.isAbsolute(created.defaultCwd)).toBe(true);
+  expect(statSync(created.defaultCwd).isDirectory()).toBe(true);
+  expect(fixture.adapter.sessions[0]?.cwd).toBe(created.defaultCwd);
+
+  const nonGitResult = groupsInspectCwdResultSchema.parse(
+    await call(GROUPS_INSPECT_CWD_METHOD, { cwd: created.defaultCwd }),
+  );
+  expect(nonGitResult).toEqual({ isGitRepo: false });
+
+  const gitDir = mkdtempSync(path.join(tmpdir(), "codexhost-group-git-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: gitDir });
+    const gitResult = groupsInspectCwdResultSchema.parse(
+      await call(GROUPS_INSPECT_CWD_METHOD, { cwd: gitDir }),
+    );
+    expect(gitResult).toEqual({ isGitRepo: true });
+  } finally {
+    rmSync(gitDir, { recursive: true, force: true });
+  }
 });

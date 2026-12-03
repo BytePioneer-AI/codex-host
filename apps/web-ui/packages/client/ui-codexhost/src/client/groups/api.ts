@@ -8,6 +8,7 @@ import {
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
@@ -23,6 +24,8 @@ import {
   type GroupsDeleteResult,
   type GroupsGetParams,
   type GroupsGetResult,
+  type GroupsInspectCwdParams,
+  type GroupsInspectCwdResult,
   type GroupsListParams,
   type GroupsListResult,
   type GroupsPostMessageParams,
@@ -242,5 +245,8 @@ export const groupsApi = {
   },
   readMessages(params: GroupsReadMessagesParams): Promise<GroupsReadMessagesResult> {
     return groupCall<GroupsReadMessagesResult>(GROUPS_READ_MESSAGES_METHOD, params);
+  },
+  inspectCwd(params: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
+    return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params);
   },
 };

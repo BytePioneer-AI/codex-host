@@ -1570,6 +1570,8 @@ export class AppServerHost {
       : undefined;
     this.#groups = new GroupRoomHost({
       store: this.#repository,
+      allocateDefaultCwd: async (prompt) =>
+        (await allocateProjectlessWorkspace(this.#options.environment ?? process.env, prompt)).cwd,
       getRole: (slug) => this.#roles.get(slug),
       getThread: (id) => this.#getGroupThread(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),

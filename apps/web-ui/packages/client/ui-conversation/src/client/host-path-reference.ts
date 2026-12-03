@@ -8,6 +8,16 @@ import { formatFileMention } from "@deepseek-ai/dsh-file-reference/grammar";
 import { relativizeToCwd, workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import type { ReferenceInsert } from "./contract/draft-editor.ts";
 
+/**
+ * Drop trailing separators but keep a root. A backslash is a separator only in
+ * a Windows path; on macOS and Linux it can end a real file name.
+ */
+function trimSeparators(path: string): string {
+  const windows = /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(path);
+  const trimmed = path.replace(windows ? /[/\\]+$/u : /\/+$/u, "");
+  return trimmed === "" || /^[A-Za-z]:$/u.test(trimmed) ? path : trimmed;
+}
+
 /** Input-trigger source name owning these chips; its codec is {@link serializeHostPathReference}. */
 export const HOST_PATH_REFERENCE_SOURCE = "reference";
 
@@ -23,7 +33,7 @@ export function hostPathReferenceInsert(
   kind: "file" | "folder",
   cwd: string | undefined,
 ): ReferenceInsert | undefined {
-  const absolute = path.replace(/[/\\]+$/u, "") || path;
+  const absolute = trimSeparators(path);
   const folder = kind === "folder";
   const relative = relativizeToCwd(absolute, cwd);
   // A completed folder chip needs closed quotes; the directory grammar keeps them open for drill.
@@ -48,8 +58,8 @@ export function hostPathReferenceInsert(
  * @param ref - the chip's ref (absolute path, trailing `/` for a folder).
  */
 export function serializeHostPathReference(ref: string): string {
-  if (!/[/\\]$/u.test(ref)) return formatFileMention({ path: ref, kind: "file" }, false) ?? ref;
-  const name = workspaceTitleOf(ref.replace(/[/\\]+$/u, "")) || ref;
+  if (!ref.endsWith("/")) return formatFileMention({ path: ref, kind: "file" }, false) ?? ref;
+  const name = workspaceTitleOf(trimSeparators(ref)) || ref;
   // JSON quoting keeps backticks and unusual characters from breaking the code span.
   const quoted = /[`\u0000-\u001f\u007f]/u.test(ref) ? JSON.stringify(ref) : `\`${ref}\``;
   return `${name} (${quoted})`;

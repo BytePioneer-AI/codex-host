@@ -418,6 +418,9 @@ export const InputBar = memo(function InputBar({
   // refused as a whole batch, announced immediately, and never enters the
   // rail. Only images have projected size/count limits. Ordinary files upload
   // verbatim as soon as they are picked, without size/count/total quotas.
+  // Shown Session, read when a Host folder lookup settles after the user may have switched away.
+  const shownSessionRef = useRef(sessionId);
+  shownSessionRef.current = sessionId;
   const intakeFiles = useCallback(
     (files: readonly File[], directories?: DroppedDirectories): void => {
       if (subagent !== null || addFiles === undefined || files.length === 0) return;
@@ -456,11 +459,13 @@ export const InputBar = memo(function InputBar({
         return addFiles(files, directories);
       })();
       if (rejected instanceof Promise) {
-        // Folders located on the Host land later; report what they settle to.
+        // Folders located on the Host land later; report what they settle to,
+        // and refocus only if the Session they were dropped on is still shown.
+        const dropSession = sessionId;
         void rejected.then(
           (message) => {
             if (message !== null) showToast(message);
-            else setIntakeFocusSeq((seq) => seq + 1);
+            else if (shownSessionRef.current === dropSession) setIntakeFocusSeq((seq) => seq + 1);
           },
           (error: unknown) => {
             showToast(error instanceof Error ? error.message : String(error));
@@ -474,7 +479,17 @@ export const InputBar = memo(function InputBar({
       }
       setIntakeFocusSeq((seq) => seq + 1);
     },
-    [subagent, addFiles, attachmentsEnabled, imagesOnly, attachments, imageLimits, showToast, t],
+    [
+      subagent,
+      addFiles,
+      attachmentsEnabled,
+      imagesOnly,
+      attachments,
+      imageLimits,
+      showToast,
+      t,
+      sessionId,
+    ],
   );
 
   const canAcceptDrop =

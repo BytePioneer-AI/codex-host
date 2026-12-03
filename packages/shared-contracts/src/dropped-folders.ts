@@ -16,7 +16,8 @@ const segment = z
   .string()
   .min(1)
   .max(255)
-  .refine((name) => name !== "." && name !== ".." && !/[/\\\u0000-\u001f\u007f]/u.test(name), {
+  // A backslash is an ordinary file name character on macOS and Linux.
+  .refine((name) => name !== "." && name !== ".." && !/[/\u0000-\u001f\u007f]/u.test(name), {
     message: "Expected one path segment without control characters",
   });
 
@@ -39,7 +40,8 @@ export const droppedFolderResolveResultSchema = z.discriminatedUnion("status", [
   z
     .object({
       status: z.literal("ambiguous"),
-      candidates: z.array(z.string().min(1)).min(2).max(DROPPED_FOLDER_MAX_CANDIDATES),
+      /** Matches found; one when other same-named folders could not all be checked. */
+      candidates: z.array(z.string().min(1)).min(1).max(DROPPED_FOLDER_MAX_CANDIDATES),
     })
     .strict(),
   z.object({ status: z.literal("not-found") }).strict(),

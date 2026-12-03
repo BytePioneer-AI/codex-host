@@ -54,6 +54,33 @@ it("picks a dropped folder only when its first level singles it out", async (t) 
   });
 });
 
+it("does not call a match unique while same-named folders are unchecked", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "dropped-folders-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const signal = new AbortController().signal;
+  // Past the verification cap: the 1st and the 65th match, the ones between do not.
+  const many: string[] = [];
+  for (let index = 0; index < 65; index++) {
+    const dir = join(home, `many-${String(index)}`, "Payload");
+    await tree(home, { [`many-${String(index)}/Payload`]: [index % 64 === 0 ? "x.txt" : "y.txt"] });
+    many.push(dir);
+  }
+  const capped = await resolveDroppedFolder(
+    { name: "Payload", children: ["x.txt"], complete: true },
+    signal,
+    { home: () => join(home, "none"), index: async () => many },
+  );
+  assert.equal(capped.status, "ambiguous");
+  // Without an index, a nearby hit still has to be compared with the rest of home.
+  await tree(home, { "Downloads/Notes": ["a.md"], "projects/demo/Notes": ["a.md"] });
+  const unindexed = await resolveDroppedFolder(
+    { name: "Notes", children: ["a.md"], complete: true },
+    signal,
+    { home: () => home, index: async () => undefined },
+  );
+  assert.equal(unindexed.status, "ambiguous");
+});
+
 it("answers only browsers on the Host and rejects malformed descriptions", async () => {
   const rpc = new RpcRegistry();
   registerDroppedFolders(rpc, () => undefined);
@@ -78,6 +105,11 @@ it("answers only browsers on the Host and rejects malformed descriptions", async
     args: { request: { ...request, sessionId: "web-remote:abc" } },
   });
   assert.deepEqual(remoteSession, { ok: true, value: { status: "unsupported" } });
+  // A backslash is a legal name character on macOS and Linux, so it must not reject the folder.
+  const backslash = await rpc.dispatch("codexhost/droppedFolders/resolve", {
+    args: { request: { ...request, sessionId: "web-remote:abc", children: ["a\\b.txt"] } },
+  });
+  assert.deepEqual(backslash, { ok: true, value: { status: "unsupported" } });
   const malformed = await rpc.dispatch("codexhost/droppedFolders/resolve", {
     args: { request: { ...request, name: "a\nb" } },
   });

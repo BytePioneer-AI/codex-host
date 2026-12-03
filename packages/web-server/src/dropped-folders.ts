@@ -60,11 +60,16 @@ export async function resolveDroppedFolder(
   const seen = new Set<string>();
   const matches: Match[] = [];
   let verified = 0;
+  // Set when a same-named candidate went unchecked, so a lone match is not proven unique.
+  let truncated = false;
   const consider = async (candidates: Iterable<string>): Promise<void> => {
     for (const candidate of candidates) {
       signal.throwIfAborted();
-      if (verified >= MAX_VERIFIED) return;
       if (nfc(basename(candidate)) !== want.name) continue;
+      if (verified >= MAX_VERIFIED) {
+        truncated = true;
+        return;
+      }
       let real: string;
       try {
         real = await realpath(candidate);
@@ -82,9 +87,10 @@ export async function resolveDroppedFolder(
   await consider(nearby(want, search.home()));
   const indexed = await search.index(want.name, signal);
   if (indexed) await consider(indexed);
-  if (matches.length === 0 && verified < MAX_VERIFIED)
+  // Without an index, nearby hits alone cannot show that no other same-named folder exists.
+  if ((indexed === undefined || matches.length === 0) && !truncated)
     await consider(await scanHome(want.name, search.home(), signal));
-  return decide(matches);
+  return decide(matches, truncated);
 }
 
 /** `<root>/<name>` for the workspace, its ancestors, and the usual user folders. */
@@ -125,8 +131,11 @@ async function verify(path: string, folder: Folder): Promise<Match | undefined> 
   }
 }
 
-/** Pick a folder only when it is the sole match or strictly better than the runner-up. */
-export function decide(matches: readonly Match[]): DroppedFolderResolveResult {
+/**
+ * Pick a folder only when it is the sole match or strictly better than the
+ * runner-up, and every same-named candidate was checked.
+ */
+export function decide(matches: readonly Match[], truncated = false): DroppedFolderResolveResult {
   const ranked = [...matches].sort(
     (a, b) =>
       Number(b.exact) - Number(a.exact) ||
@@ -135,6 +144,11 @@ export function decide(matches: readonly Match[]): DroppedFolderResolveResult {
   );
   const [best, second] = ranked;
   if (!best) return { status: "not-found" };
+  if (truncated)
+    return {
+      status: "ambiguous",
+      candidates: ranked.slice(0, DROPPED_FOLDER_MAX_CANDIDATES).map((match) => match.path),
+    };
   if (
     !second ||
     (best.exact && !second.exact) ||

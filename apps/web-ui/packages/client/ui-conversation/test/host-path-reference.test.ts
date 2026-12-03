@@ -26,5 +26,12 @@ describe("host path references", () => {
     expect(serializeHostPathReference("/tmp/a`b/")).toBe('a`b ("/tmp/a`b/")');
     expect(serializeHostPathReference("/work/app/src/main.ts")).toBe("@/work/app/src/main.ts");
     expect(hostPathReferenceInsert('/tmp/bad"name', "folder", undefined)).toBeUndefined();
+    // A trailing backslash is part of a macOS/Linux name, but a separator on Windows.
+    expect(hostPathReferenceInsert("/tmp/report\\", "folder", undefined)?.ref).toBe(
+      "/tmp/report\\/",
+    );
+    expect(hostPathReferenceInsert("C:\\work\\app\\", "folder", undefined)?.ref).toBe(
+      "C:\\work\\app/",
+    );
   });
 });

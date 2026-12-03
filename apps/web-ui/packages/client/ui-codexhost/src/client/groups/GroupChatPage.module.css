@@ -437,6 +437,33 @@
   border-color: var(--dsw-alias-state-business-primary);
 }
 
+.settingsMemberRemoveBtn {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.settingsMemberRemoveBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.settingsMemberRemoveBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .settingsMemberError {
   font-size: 11.5px;
   line-height: 1.4;

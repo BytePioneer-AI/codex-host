@@ -369,14 +369,32 @@ export function GroupChatHeader({
                                 }
                               }}
                             />
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={!dirty || busy}
-                              onClick={() => void saveInlineMemberName(member)}
-                            >
-                              {t("save")}
-                            </Button>
+                            {dirty && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => void saveInlineMemberName(member)}
+                              >
+                                {t("save")}
+                              </Button>
+                            )}
+                            <Tooltip label={t("member.remove")} side="left">
+                              <button
+                                type="button"
+                                className={css.settingsMemberRemoveBtn}
+                                aria-label={t("member.remove")}
+                                disabled={busy}
+                                onClick={() => {
+                                  setSettingsOpen(false);
+                                  setMemberNamesOpen(false);
+                                  setRemoveError(null);
+                                  setRemovingMember(member);
+                                }}
+                              >
+                                <IconTrashOutlineRegular size={13} />
+                              </button>
+                            </Tooltip>
                           </div>
                         );
                       })}

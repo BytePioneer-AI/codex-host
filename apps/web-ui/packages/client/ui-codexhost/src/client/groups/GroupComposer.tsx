@@ -33,6 +33,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { formatAttachmentBytes, uploadGroupAttachment } from "./api.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import { useImeGuard } from "./ime-guard.ts";
 import css from "./GroupChatPage.module.css";
 
 const MAX_ATTACHMENTS = 12;
@@ -268,6 +269,7 @@ export function GroupComposer({
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const imeGuard = useImeGuard(room.roomId);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentSeqRef = useRef(0);
@@ -584,7 +586,7 @@ export function GroupComposer({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (event.nativeEvent.isComposing) return;
+    if (imeGuard.isComposing(event)) return;
 
     if (event.key === "Enter") {
       if (event.shiftKey) return;
@@ -868,6 +870,9 @@ export function GroupComposer({
                 ),
               );
             }}
+            onCompositionStart={imeGuard.onCompositionStart}
+            onCompositionEnd={imeGuard.onCompositionEnd}
+            onBlur={imeGuard.onBlur}
             onKeyDown={handleKeyDown}
           />
 

@@ -7,6 +7,7 @@ import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slo
 import { Button, Modal, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
+import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
 
 export interface GroupOverlaysFace {
@@ -57,6 +58,7 @@ export function GroupOverlays({
   const [renameError, setRenameError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const renameIme = useImeGuard(renameRoom?.roomId ?? null);
 
   useEffect(() => {
     if (renameRoom) {
@@ -176,8 +178,11 @@ export function GroupOverlays({
               setRenameDraft(e.target.value);
               setRenameError(null);
             }}
+            onCompositionStart={renameIme.onCompositionStart}
+            onCompositionEnd={renameIme.onCompositionEnd}
+            onBlur={renameIme.onBlur}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter" && !renameIme.isComposing(e)) {
                 e.preventDefault();
                 void confirmRename();
               }

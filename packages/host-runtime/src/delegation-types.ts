@@ -219,7 +219,11 @@ export interface DelegationStartResult {
   next: { read: string; wait: string };
 }
 
+/** In-process marker for queued watch/mailbox delivery; never accepted from JSON requests. */
+export const AUTOMATIC_THREAD_DELIVERY = Symbol("automaticThreadDelivery");
+
 export interface ThreadSendInput {
+  [AUTOMATIC_THREAD_DELIVERY]?: true;
   callerThreadId?: string;
   hostId?: string;
   /** SSH execution Host assigned by the Registry for an authorized same-Host send. */

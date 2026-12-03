@@ -92,7 +92,7 @@ describe("watch delivery on Host idle events", () => {
   });
 });
 
-async function watchFixture() {
+async function watchFixture(delivery: "watch" | "mailbox" = "watch") {
   let api: DelegationControlApi | undefined;
   const fixture = createFixture({
     onDelegationApi: (registration) => {
@@ -120,7 +120,19 @@ async function watchFixture() {
     },
     { pollIntervalMs: 10 },
   );
-  await service.watch({ threadId: "child", notifyThreadId: "native-parent", timeoutMs: 60_000 });
+  if (delivery === "watch") {
+    await service.watch({ threadId: "child", notifyThreadId: "native-parent", timeoutMs: 60_000 });
+  } else {
+    const queued = service.mail({ threadId: "native-parent", message: "queued message" });
+    const read = await readJsonLine(fixture.official.stdin);
+    fixture.official.stdout.write(
+      `${JSON.stringify({
+        id: read.id,
+        result: { thread: { id: "native-parent", status: { type: "active" }, turns: [] } },
+      })}\n`,
+    );
+    await expect(queued).resolves.toMatchObject({ delivery: "mailbox" });
+  }
   status = "completed";
   const answer = (id: unknown, response: JsonObject) => {
     fixture.official.stdout.write(`${JSON.stringify({ id, ...response })}\n`);
@@ -128,13 +140,13 @@ async function watchFixture() {
   const idle = {
     result: { thread: { id: "native-parent", status: { type: "idle" }, turns: [] } },
   };
-  const readThenResume = async () => {
+  const readThenResume = async (readResponse: JsonObject = idle) => {
     const read = await readJsonLine(fixture.official.stdin);
     expect(read).toMatchObject({
       method: "thread/read",
       params: { threadId: "native-parent", includeTurns: true },
     });
-    answer(read.id, idle);
+    answer(read.id, readResponse);
     const resume = await readJsonLine(fixture.official.stdin);
     expect(resume).toMatchObject({
       method: "thread/resume",
@@ -146,6 +158,60 @@ async function watchFixture() {
 }
 
 describe("watch delivery through native Codex resume", () => {
+  it.each(["watch", "mailbox"] as const)(
+    "keeps a pending %s delivery while the recipient has a quota error",
+    async (delivery) => {
+      const value = await watchFixture(delivery);
+      const quotaError = {
+        result: {
+          thread: {
+            id: "native-parent",
+            status: { type: "systemError" },
+            turns: [
+              {
+                id: "quota-turn",
+                status: "failed",
+                error: { codexErrorInfo: "usageLimitExceeded" },
+              },
+            ],
+          },
+        },
+      };
+      try {
+        const firstResume = await value.readThenResume(quotaError);
+        value.answer(firstResume.id, quotaError);
+        // A rejected automatic delivery must read again instead of starting a Turn.
+        const secondResume = await value.readThenResume(quotaError);
+        expect((await value.service.watches()).watches).toMatchObject([
+          { state: "pendingDelivery" },
+        ]);
+        value.answer(secondResume.id, quotaError);
+        const recoveredResume = await value.readThenResume();
+        value.answer(recoveredResume.id, value.idle);
+        const start = await readJsonLine(value.fixture.official.stdin);
+        expect(start).toMatchObject({
+          method: "turn/start",
+          params: {
+            threadId: "native-parent",
+            input: [
+              {
+                type: "text",
+                text: expect.stringContaining(
+                  delivery === "watch" ? "(thread://child): completed" : "queued message",
+                ),
+              },
+            ],
+          },
+        });
+        value.answer(start.id, { result: { turn: { id: "delivered-turn" } } });
+        await vi.waitFor(async () => expect((await value.service.watches()).watches).toEqual([]));
+      } finally {
+        value.service.close();
+        await stopFixture(value.fixture);
+      }
+    },
+  );
+
   it.each<{ label: string; response: JsonObject }>([
     { label: "rejected", response: { error: { code: -32603, message: "resume unavailable" } } },
     { label: "missing result", response: {} },

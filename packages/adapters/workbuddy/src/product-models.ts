@@ -117,14 +117,16 @@ export function mergeWorkBuddyProductModels(
   productModels: readonly WorkBuddyProductModel[],
 ): HarnessModelCatalog {
   const refs = new Set(catalog.models.map((model) => model.ref.id));
-  const models = [...catalog.models];
+  const models: HarnessModelCatalog["models"] = [];
   for (const productModel of productModels) {
     const ref = modelRef(productModel.id);
     if (refs.has(ref.id)) {
       continue;
     }
     refs.add(ref.id);
-    const creditLabel = productModel.credits?.replace(/^x/iu, "").replace(/\s*credits$/iu, "x");
+    const creditLabel = productModel.credits
+      ?.trim()
+      .replace(/^x(\d+(?:\.\d+)?)(?:\s+credits)?$/iu, "$1x");
     const rateLabel = /^0+(?:\.0+)?x$/iu.test(creditLabel ?? "") ? "Free" : creditLabel;
     const annotatedLabel = rateLabel ? `${productModel.name} · ${rateLabel}` : productModel.name;
     models.push({
@@ -135,5 +137,20 @@ export function mergeWorkBuddyProductModels(
           : productModel.name,
     });
   }
-  return harnessModelCatalogSchema.parse({ ...catalog, models });
+  if (models.length === 0) {
+    return catalog;
+  }
+  return harnessModelCatalogSchema.parse({
+    ...catalog,
+    thinkingOptionsScope: "activeModel",
+    models: [
+      ...catalog.models.map((model) =>
+        catalog.thinkingOptionsScope === "activeModel" ||
+        model.supportedThinkingOptionIds !== undefined
+          ? model
+          : { ...model, supportedThinkingOptionIds: [] },
+      ),
+      ...models,
+    ],
+  });
 }

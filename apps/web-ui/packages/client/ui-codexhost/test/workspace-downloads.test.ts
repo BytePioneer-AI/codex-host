@@ -1,11 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
 import {
   DESKTOP_BROWSER_MEMORY_LIMIT_BYTES,
+  MOBILE_BROWSER_MEMORY_LIMIT_BYTES,
   WorkspaceDownloadManager,
   computeEtaSeconds,
   formatBytes,
   formatSpeed,
   parseContentDispositionFilename,
+  summarizeDownloadTray,
   updateEmaSpeed,
   type NativeDownloadEvent,
   type ShellDownloadBridge,
@@ -268,6 +270,256 @@ describe("WorkspaceDownloadManager", () => {
       savedPath: "/Users/demo/Downloads/diagram.png",
     });
     expect(mgr.getSnapshot().items.some((i) => i.id === "webview-fallback-1")).toBe(true);
+    mgr.dispose();
+  });
+
+  test("summarizeDownloadTray distinguishes cancelled and ready_action from completed", () => {
+    const base = {
+      id: "1",
+      key: "s1\0a",
+      sessionId: "s1",
+      filePath: "a",
+      fileName: "a",
+      isRemote: false,
+      transport: "browser" as const,
+      downloadedBytes: 0,
+      totalBytes: 100,
+      speedBytesPerSec: null,
+      etaSeconds: null,
+      canReveal: false,
+      startedAt: 1,
+      highlightSeq: 0,
+    };
+
+    expect(summarizeDownloadTray([{ ...base, phase: "cancelled" }]).kind).toBe("cancelled");
+    expect(summarizeDownloadTray([{ ...base, phase: "ready_action" }]).kind).toBe("ready_action");
+    expect(
+      summarizeDownloadTray([
+        { ...base, id: "1", phase: "ready_action" },
+        { ...base, id: "2", phase: "completed" },
+      ]).kind,
+    ).toBe("ready_action");
+    expect(summarizeDownloadTray([{ ...base, phase: "completed" }]).kind).toBe("completed");
+    expect(
+      summarizeDownloadTray([
+        { ...base, id: "1", phase: "failed" },
+        { ...base, id: "2", phase: "ready_action" },
+      ]).kind,
+    ).toBe("failed");
+  });
+
+  test("iOS PWA ticket fetch failure after size-limit abort transitions to failed instead of hanging", async () => {
+    let call = 0;
+    const fetchSpy = vi.fn(async () => {
+      call += 1;
+      if (call === 1) {
+        return new Response(new ReadableStream({ start() {} }), {
+          status: 200,
+          headers: {
+            "content-length": String(MOBILE_BROWSER_MEMORY_LIMIT_BYTES + 1024),
+            "content-disposition": 'attachment; filename="huge.zip"',
+          },
+        });
+      }
+      throw new TypeError("network offline");
+    });
+
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      isIosPwa: () => true,
+      canShareFile: () => true,
+      shareFile: vi.fn(async () => undefined),
+    });
+
+    mgr.start({ sessionId: "s1", filePath: "huge.zip" });
+    await vi.waitFor(() => {
+      expect(mgr.getSnapshot().items[0]?.phase).toBe("failed");
+    });
+    expect(mgr.getSnapshot().items[0]?.errorCode).toBe("network");
+    mgr.dispose();
+  });
+
+  test("iOS share sheet AbortError keeps ready_action intact for retry, then completes on share success", async () => {
+    let shareAttempt = 0;
+    const shareMock = vi.fn(async () => {
+      shareAttempt += 1;
+      if (shareAttempt === 1) {
+        throw new DOMException("User activation expired", "NotAllowedError");
+      }
+      if (shareAttempt === 2) {
+        throw new DOMException("User cancelled share", "AbortError");
+      }
+    });
+
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      fetchImpl: vi.fn(
+        async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ) as unknown as typeof fetch,
+      isIosPwa: () => true,
+      canShareFile: () => true,
+      shareFile: shareMock,
+    });
+
+    const id = mgr.start({ sessionId: "s1", filePath: "note.txt" });
+    await vi.waitFor(() => {
+      expect(mgr.getSnapshot().items[0]?.phase).toBe("ready_action");
+    });
+
+    // User cancels share sheet: must remain ready_action with iosReady preserved.
+    expect(await mgr.triggerIosReadyAction(id)).toBe(false);
+    expect(mgr.getSnapshot().items[0]?.phase).toBe("ready_action");
+    expect(mgr.getSnapshot().items[0]?.iosReady?.kind).toBe("share");
+
+    // Second tap succeeds: transitions to completed and clears iosReady.
+    expect(await mgr.triggerIosReadyAction(id)).toBe(true);
+    expect(mgr.getSnapshot().items[0]?.phase).toBe("completed");
+    expect(mgr.getSnapshot().items[0]?.iosReady).toBeUndefined();
+    mgr.dispose();
+  });
+
+  test("desktop cancel race preserves native completed event and reveal capability", async () => {
+    let emit: ((event: NativeDownloadEvent) => void) | undefined;
+    let resolveCancel: ((accepted: boolean) => void) | undefined;
+    const bridge: ShellDownloadBridge = {
+      start: vi.fn(async () => undefined),
+      cancel: vi.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveCancel = resolve;
+          }),
+      ),
+      reveal: vi.fn(async () => undefined),
+      subscribe(listener) {
+        emit = listener;
+        return () => {
+          emit = undefined;
+        };
+      },
+    };
+
+    const mgr = new WorkspaceDownloadManager({ desktopBridge: bridge });
+    const id1 = mgr.start({ sessionId: "s1", filePath: "a.bin" });
+    mgr.cancel(id1);
+    // Cancel returned false because Rust already finished committing to disk.
+    resolveCancel?.(false);
+    await Promise.resolve();
+    expect(mgr.getSnapshot().items.find((i) => i.id === id1)?.phase).toBe("connecting");
+    emit?.({
+      id: id1,
+      phase: "completed",
+      fileName: "a.bin",
+      downloadedBytes: 512,
+      totalBytes: 512,
+      savedPath: "/tmp/Downloads/a.bin",
+    });
+    expect(mgr.getSnapshot().items.find((i) => i.id === id1)?.phase).toBe("completed");
+    expect(mgr.getSnapshot().items.find((i) => i.id === id1)?.canReveal).toBe(true);
+
+    // Even if cancel returned true right before Rust's completed event arrived, completed wins.
+    const id2 = mgr.start({ sessionId: "s1", filePath: "b.bin" });
+    mgr.cancel(id2);
+    resolveCancel?.(true);
+    await vi.waitFor(() => {
+      expect(mgr.getSnapshot().items.find((i) => i.id === id2)?.phase).toBe("cancelled");
+    });
+    emit?.({
+      id: id2,
+      phase: "completed",
+      fileName: "b.bin",
+      downloadedBytes: 1024,
+      totalBytes: 1024,
+      savedPath: "/tmp/Downloads/b.bin",
+    });
+    expect(mgr.getSnapshot().items.find((i) => i.id === id2)?.phase).toBe("completed");
+    expect(mgr.getSnapshot().items.find((i) => i.id === id2)?.canReveal).toBe(true);
+    mgr.dispose();
+  });
+
+  test("history cap trims only terminal items and never evicts active downloads", () => {
+    let clock = 1000;
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      fetchImpl: vi.fn(() => new Promise<Response>(() => {})) as unknown as typeof fetch,
+      now: () => clock,
+      isIosPwa: () => false,
+      isMobileBrowser: () => false,
+      triggerNativeDownload: vi.fn(),
+    });
+
+    const activeId = mgr.start({ sessionId: "s1", filePath: "active-file.bin" });
+    for (let i = 0; i < 25; i += 1) {
+      clock += 5000;
+      mgr.start({
+        sessionId: "s1",
+        filePath: `huge-${i}.mkv`,
+        sizeBytes: DESKTOP_BROWSER_MEMORY_LIMIT_BYTES + 1,
+      });
+    }
+
+    const items = mgr.getSnapshot().items;
+    expect(items.some((item) => item.id === activeId && item.phase === "connecting")).toBe(true);
+    expect(items.filter((item) => item.phase === "handed_off")).toHaveLength(20);
+    mgr.dispose();
+  });
+
+  test("debounces duplicate handed_off clicks within 2s and ignores error body after cancel", async () => {
+    let clock = 10_000;
+    const handedOff: string[] = [];
+    let resolveErrText: ((text: string) => void) | undefined;
+    const fetchSpy = vi.fn(async () => ({
+      ok: false,
+      status: 502,
+      headers: new Headers(),
+      text: () =>
+        new Promise<string>((resolve) => {
+          resolveErrText = resolve;
+        }),
+    }));
+
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      now: () => clock,
+      isIosPwa: () => false,
+      isMobileBrowser: () => false,
+      triggerNativeDownload: (_url, name) => handedOff.push(name),
+    });
+
+    const firstId = mgr.start({
+      sessionId: "s1",
+      filePath: "movie.mkv",
+      sizeBytes: DESKTOP_BROWSER_MEMORY_LIMIT_BYTES + 1,
+    });
+    clock += 500;
+    const dupId = mgr.start({
+      sessionId: "s1",
+      filePath: "movie.mkv",
+      sizeBytes: DESKTOP_BROWSER_MEMORY_LIMIT_BYTES + 1,
+    });
+    expect(dupId).toBe(firstId);
+    expect(handedOff).toHaveLength(1);
+
+    clock += 2_500;
+    const retryId = mgr.start({
+      sessionId: "s1",
+      filePath: "movie.mkv",
+      sizeBytes: DESKTOP_BROWSER_MEMORY_LIMIT_BYTES + 1,
+    });
+    expect(retryId).not.toBe(firstId);
+    expect(handedOff).toHaveLength(2);
+
+    // Cancelling while awaiting HTTP error response text must stay cancelled, not failed.
+    const errId = mgr.start({ sessionId: "s1", filePath: "err.txt" });
+    await vi.waitFor(() => {
+      expect(resolveErrText).toBeDefined();
+    });
+    mgr.cancel(errId);
+    resolveErrText?.("bad gateway");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mgr.getSnapshot().items.find((i) => i.id === errId)?.phase).toBe("cancelled");
     mgr.dispose();
   });
 });

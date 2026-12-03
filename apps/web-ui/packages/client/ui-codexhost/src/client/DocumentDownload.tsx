@@ -46,12 +46,12 @@ function useFileDownloadState(
   );
   const [recentlyDone, setRecentlyDone] = useState(false);
 
-  const isSuccess = item?.phase === "completed" || item?.phase === "handed_off";
+  const isCompleted = item?.phase === "completed";
   const finishedAt = item?.finishedAt;
   const itemId = item?.id;
 
   useEffect(() => {
-    if (!isSuccess || finishedAt === undefined || itemId === undefined) {
+    if (!isCompleted || finishedAt === undefined || itemId === undefined) {
       setRecentlyDone(false);
       return;
     }
@@ -64,7 +64,7 @@ function useFileDownloadState(
     setRecentlyDone(true);
     const timer = window.setTimeout(() => setRecentlyDone(false), remaining);
     return () => window.clearTimeout(timer);
-  }, [isSuccess, finishedAt, itemId]);
+  }, [isCompleted, finishedAt, itemId]);
 
   return { item, recentlyDone };
 }

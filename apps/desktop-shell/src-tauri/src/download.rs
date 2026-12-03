@@ -152,10 +152,7 @@ impl DownloadManager {
         file_name: &str,
     ) -> io::Result<PathBuf> {
         let _guard = self.rename_lock.lock().unwrap();
-        let final_path = unique_path(dir, file_name)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid download path"))?;
-        fs::rename(part_path, &final_path)?;
-        Ok(final_path)
+        commit_part_file_without_overwrite(dir, part_path, file_name)
     }
 
     fn record_fallback_requested(&self, url: &Url, destination: PathBuf) {
@@ -579,12 +576,13 @@ fn read_response_head<R: BufRead>(
     let mut chunked = false;
 
     loop {
-        let line = read_line_with_cancel(
-            reader,
-            cancel,
-            deadline,
-            MAX_HEADER_BYTES.saturating_sub(total_header_bytes),
-        )?;
+        let remaining_budget = MAX_HEADER_BYTES.saturating_sub(total_header_bytes);
+        if remaining_budget == 0 {
+            return Err(DownloadFailure::Other(
+                "HTTP response headers too large".into(),
+            ));
+        }
+        let line = read_line_with_cancel(reader, cancel, deadline, remaining_budget)?;
         total_header_bytes += line.len();
         if total_header_bytes > MAX_HEADER_BYTES {
             return Err(DownloadFailure::Other(
@@ -634,6 +632,9 @@ fn read_line_with_cancel<R: BufRead>(
     deadline: Instant,
     max_len: usize,
 ) -> Result<String, DownloadFailure> {
+    if max_len == 0 {
+        return Err(DownloadFailure::Other("HTTP header line too long".into()));
+    }
     let mut buf = Vec::new();
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -642,23 +643,8 @@ fn read_line_with_cancel<R: BufRead>(
         if Instant::now() >= deadline {
             return Err(DownloadFailure::Other("Download timed out".into()));
         }
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) => {
-                if buf.is_empty() {
-                    return Err(DownloadFailure::Other(
-                        "Connection closed unexpectedly".into(),
-                    ));
-                }
-                break;
-            }
-            Ok(_) => {
-                if buf.len() > max_len {
-                    return Err(DownloadFailure::Other("HTTP header line too long".into()));
-                }
-                if buf.ends_with(b"\n") {
-                    break;
-                }
-            }
+        let available = match reader.fill_buf() {
+            Ok(slice) => slice,
             Err(error) if is_timeout_error(&error) => continue,
             Err(error) => {
                 if cancel.load(Ordering::SeqCst) {
@@ -668,7 +654,33 @@ fn read_line_with_cancel<R: BufRead>(
                     "Download read failed: {error}"
                 )));
             }
+        };
+        if available.is_empty() {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(DownloadFailure::Cancelled);
+            }
+            if buf.is_empty() {
+                return Err(DownloadFailure::Other(
+                    "Connection closed unexpectedly".into(),
+                ));
+            }
+            break;
         }
+        if let Some(newline_pos) = available.iter().position(|&byte| byte == b'\n') {
+            let take = newline_pos + 1;
+            if buf.len().saturating_add(take) > max_len {
+                return Err(DownloadFailure::Other("HTTP header line too long".into()));
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            break;
+        }
+        let take = available.len();
+        if buf.len().saturating_add(take) > max_len {
+            return Err(DownloadFailure::Other("HTTP header line too long".into()));
+        }
+        buf.extend_from_slice(available);
+        reader.consume(take);
     }
     String::from_utf8(buf).map_err(|_| DownloadFailure::Other("Malformed HTTP header".into()))
 }
@@ -758,11 +770,16 @@ fn stream_chunked_body<R: BufRead, W: Write, F: FnMut(u64)>(
     loop {
         let size_line =
             read_line_with_cancel(reader, cancel, Instant::now() + STREAM_IDLE_TIMEOUT, 1024)?;
+        if !size_line.ends_with("\r\n") {
+            return Err(DownloadFailure::Other(
+                "Malformed chunked download stream: missing chunk size CRLF".into(),
+            ));
+        }
         let hex = size_line.trim().split(';').next().unwrap_or("").trim();
         let mut remaining = u64::from_str_radix(hex, 16)
             .map_err(|_| DownloadFailure::Other("Malformed chunked download stream".into()))?;
         if remaining == 0 {
-            // Drain trailer lines until blank line.
+            // Drain trailer lines until blank CRLF line.
             loop {
                 let trailer = read_line_with_cancel(
                     reader,
@@ -770,7 +787,12 @@ fn stream_chunked_body<R: BufRead, W: Write, F: FnMut(u64)>(
                     Instant::now() + STREAM_IDLE_TIMEOUT,
                     4096,
                 )?;
-                if trailer.trim().is_empty() {
+                if !trailer.ends_with("\r\n") {
+                    return Err(DownloadFailure::Other(
+                        "Malformed chunked download stream: invalid trailer terminator".into(),
+                    ));
+                }
+                if trailer == "\r\n" {
                     break;
                 }
             }
@@ -816,8 +838,13 @@ fn stream_chunked_body<R: BufRead, W: Write, F: FnMut(u64)>(
                 }
             }
         }
-        // Consume trailing CRLF after chunk payload.
-        let _ = read_line_with_cancel(reader, cancel, Instant::now() + STREAM_IDLE_TIMEOUT, 16)?;
+        // Strictly validate the trailing CRLF after each chunk payload.
+        let crlf = read_line_with_cancel(reader, cancel, Instant::now() + STREAM_IDLE_TIMEOUT, 2)?;
+        if crlf != "\r\n" {
+            return Err(DownloadFailure::Other(
+                "Malformed chunked download stream: missing chunk terminator CRLF".into(),
+            ));
+        }
     }
 
     Ok(downloaded)
@@ -1149,13 +1176,13 @@ fn validated_name(name: &str) -> Option<&str> {
     }
 }
 
-fn unique_path(dir: &Path, name: &str) -> Option<PathBuf> {
+fn candidate_path(dir: &Path, name: &str, counter: u32) -> Option<PathBuf> {
     let stem = dir.join(name);
-    let extension = stem.extension().map(|value| value.to_owned());
-    let base = stem.with_extension("");
-    let mut candidate = stem.clone();
-    let mut counter = 1u32;
-    while candidate.exists() {
+    let candidate = if counter == 0 {
+        stem
+    } else {
+        let extension = stem.extension().map(|value| value.to_owned());
+        let base = stem.with_extension("");
         let suffix = extension
             .as_ref()
             .map(|value| value.to_string_lossy().into_owned())
@@ -1165,13 +1192,141 @@ fn unique_path(dir: &Path, name: &str) -> Option<PathBuf> {
         } else {
             format!(".{suffix}")
         };
-        candidate = dir.join(format!(
+        dir.join(format!(
             "{} ({counter}){dotted}",
             base.file_name()?.to_string_lossy()
-        ));
-        counter += 1;
-    }
+        ))
+    };
     candidate.is_absolute().then_some(candidate)
+}
+
+fn is_hard_link_unsupported(error: &io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::CrossesDevices
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        if let Some(code) = error.raw_os_error() {
+            // EXDEV (18), ENOSYS, EOPNOTSUPP / ENOTSUP, EPERM / EACCES on link-restricted filesystems.
+            return matches!(
+                code,
+                libc_const::EXDEV | libc_const::EPERM | libc_const::EOPNOTSUPP | libc_const::ENOSYS
+            );
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+mod libc_const {
+    pub const EPERM: i32 = 1;
+    pub const EXDEV: i32 = 18;
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    pub const EOPNOTSUPP: i32 = 45;
+    #[cfg(target_os = "linux")]
+    pub const EOPNOTSUPP: i32 = 95;
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "linux"
+    )))]
+    pub const EOPNOTSUPP: i32 = 95;
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    pub const ENOSYS: i32 = 78;
+    #[cfg(target_os = "linux")]
+    pub const ENOSYS: i32 = 38;
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "linux"
+    )))]
+    pub const ENOSYS: i32 = 38;
+}
+
+/// Atomically commits `part_path` into `dir` under `file_name` (or a numbered
+/// `name (n).ext` suffix) without ever overwriting an existing destination file.
+fn commit_part_file_without_overwrite(
+    dir: &Path,
+    part_path: &Path,
+    file_name: &str,
+) -> io::Result<PathBuf> {
+    const MAX_ATTEMPTS: u32 = 10_000;
+    let mut use_exclusive_copy = false;
+
+    for counter in 0..MAX_ATTEMPTS {
+        let candidate = candidate_path(dir, file_name, counter)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid download path"))?;
+        if !use_exclusive_copy {
+            match fs::hard_link(part_path, &candidate) {
+                Ok(()) => {
+                    let _ = fs::remove_file(part_path);
+                    return Ok(candidate);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) if is_hard_link_unsupported(&error) => {
+                    use_exclusive_copy = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        // Fallback for filesystems without hard links (e.g. FAT32/exFAT):
+        // reserve destination exclusively with `create_new(true)` so existing files are never overwritten.
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut dest) => {
+                let copy_result = (|| -> io::Result<()> {
+                    let mut src = File::open(part_path)?;
+                    io::copy(&mut src, &mut dest)?;
+                    dest.flush()
+                })();
+                drop(dest);
+                if let Err(error) = copy_result {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(error);
+                }
+                let _ = fs::remove_file(part_path);
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate non-conflicting download filename",
+    ))
+}
+
+fn unique_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    let mut counter = 0u32;
+    loop {
+        let candidate = candidate_path(dir, name, counter)?;
+        if !candidate.exists() {
+            return Some(candidate);
+        }
+        counter = counter.checked_add(1)?;
+    }
 }
 
 /// A download may write to disk only when the window is on the live Web page
@@ -1635,5 +1790,83 @@ mod tests {
         // Zero leftover `.part` or final files on disk.
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
         let _ = server.join();
+    }
+
+    #[test]
+    fn commit_part_file_never_overwrites_existing_destinations() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing_0 = dir.path().join("report.txt");
+        let existing_1 = dir.path().join("report (1).txt");
+        fs::write(&existing_0, b"original-0").unwrap();
+        fs::write(&existing_1, b"original-1").unwrap();
+
+        let (part_path, mut part_file) = create_part_file(dir.path(), "dl-commit").unwrap();
+        part_file.write_all(b"new-content").unwrap();
+        drop(part_file);
+
+        let committed =
+            commit_part_file_without_overwrite(dir.path(), &part_path, "report.txt").unwrap();
+        assert_eq!(committed, dir.path().join("report (2).txt"));
+        assert_eq!(fs::read(&existing_0).unwrap(), b"original-0");
+        assert_eq!(fs::read(&existing_1).unwrap(), b"original-1");
+        assert_eq!(fs::read(&committed).unwrap(), b"new-content");
+        assert!(!part_path.exists());
+    }
+
+    #[test]
+    fn read_line_with_cancel_rejects_unbounded_no_newline_stream_immediately() {
+        struct InfiniteNoNewlineReader {
+            reads: usize,
+        }
+        impl Read for InfiniteNoNewlineReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads += 1;
+                assert!(
+                    self.reads <= 4,
+                    "read_line_with_cancel must abort once max_len is exceeded"
+                );
+                let fill = buf.len().min(64);
+                buf[..fill].fill(b'A');
+                Ok(fill)
+            }
+        }
+
+        let mut reader = BufReader::with_capacity(64, InfiniteNoNewlineReader { reads: 0 });
+        let cancel = AtomicBool::new(false);
+        let err = read_line_with_cancel(
+            &mut reader,
+            &cancel,
+            Instant::now() + Duration::from_secs(5),
+            100,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            DownloadFailure::Other("HTTP header line too long".into())
+        );
+    }
+
+    #[test]
+    fn stream_chunked_body_validates_strict_crlf_terminators() {
+        let cancel = AtomicBool::new(false);
+
+        let valid = b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+        let mut reader = BufReader::new(&valid[..]);
+        let mut out = Vec::new();
+        let written = stream_chunked_body(&mut reader, &mut out, &cancel, |_| {}).unwrap();
+        assert_eq!(written, 11);
+        assert_eq!(out, b"hello world");
+
+        let bad_terminator = b"5\r\nhelloXX0\r\n\r\n";
+        let mut bad_reader = BufReader::new(&bad_terminator[..]);
+        let mut bad_out = Vec::new();
+        let err = stream_chunked_body(&mut bad_reader, &mut bad_out, &cancel, |_| {}).unwrap_err();
+        assert!(matches!(err, DownloadFailure::Other(_)));
+
+        let lf_only = b"5\r\nhello\n0\r\n\r\n";
+        let mut lf_reader = BufReader::new(&lf_only[..]);
+        let mut lf_out = Vec::new();
+        let lf_err = stream_chunked_body(&mut lf_reader, &mut lf_out, &cancel, |_| {}).unwrap_err();
+        assert!(matches!(lf_err, DownloadFailure::Other(_)));
     }
 }

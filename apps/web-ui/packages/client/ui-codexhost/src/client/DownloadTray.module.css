@@ -112,6 +112,14 @@
   background: var(--dsw-alias-state-success-primary, #16a34a);
 }
 
+.statusDotReady {
+  background: var(--dsw-static-deepseek-400, #4d6bfe);
+}
+
+.statusDotNeutral {
+  background: var(--dsw-alias-label-tertiary, #9ca3af);
+}
+
 .statusDotError {
   background: var(--dsw-alias-state-error-primary, #ef4444);
 }

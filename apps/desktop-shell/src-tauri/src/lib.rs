@@ -789,6 +789,15 @@ fn require_live_web_window(window: &tauri::WebviewWindow, shell: &Shell) -> Resu
     authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)
 }
 
+fn require_live_web_login_url(window: &tauri::WebviewWindow, shell: &Shell) -> Result<Url, String> {
+    let current_url = window.url().map_err(|error| error.to_string())?;
+    let view = shell.view.lock().unwrap();
+    authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)?;
+    view.last_login
+        .clone()
+        .ok_or_else(|| "Downloads require an authenticated Web origin".to_owned())
+}
+
 fn persist_latest_notifications(
     notifications: &Arc<Mutex<NotificationController>>,
     persisted: &Arc<Mutex<Option<bool>>>,
@@ -959,14 +968,7 @@ async fn download_start(
     path: String,
     suggested_name: Option<String>,
 ) -> Result<(), String> {
-    require_live_web_window(&window, &shell)?;
-    let login_url = shell
-        .view
-        .lock()
-        .unwrap()
-        .last_login
-        .clone()
-        .ok_or_else(|| "Downloads require an authenticated Web origin".to_owned())?;
+    let login_url = require_live_web_login_url(&window, &shell)?;
     download::start_workspace_download(
         app,
         shell.downloads.clone(),

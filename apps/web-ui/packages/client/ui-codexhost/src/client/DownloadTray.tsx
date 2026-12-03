@@ -16,6 +16,7 @@ import {
   formatBytes,
   formatSpeed,
   isActiveDownloadPhase,
+  summarizeDownloadTray,
   type DownloadItem,
   type WorkspaceDownloadManager,
 } from "./workspace-downloads.ts";
@@ -145,15 +146,13 @@ export function DownloadTray({
   const focusedRef = useRef(false);
   const trayRef = useRef<HTMLElement | null>(null);
 
-  const activeItems = state.items.filter((item) => isActiveDownloadPhase(item.phase));
-  const failedCount = state.items.filter((item) => item.phase === "failed").length;
-  const readyCount = state.items.filter((item) => item.phase === "ready_action").length;
-  const completedCount = state.items.filter(
-    (item) => item.phase === "completed" || item.phase === "handed_off",
-  ).length;
+  const summary = summarizeDownloadTray(state.items);
 
   const canAutoHide =
-    state.items.length > 0 && activeItems.length === 0 && failedCount === 0 && readyCount === 0;
+    state.items.length > 0 &&
+    summary.activeCount === 0 &&
+    summary.failedCount === 0 &&
+    summary.readyCount === 0;
 
   const latestFinishedAt = state.items.reduce(
     (max, item) => Math.max(max, item.finishedAt ?? 0),
@@ -171,34 +170,59 @@ export function DownloadTray({
 
   if (state.items.length === 0) return null;
 
-  const totalSpeed = activeItems.reduce(
-    (sum, item) =>
-      sum +
-      (item.speedBytesPerSec !== null && item.speedBytesPerSec > 0 ? item.speedBytesPerSec : 0),
-    0,
-  );
-
   let headerTitle: string;
-  if (activeItems.length === 1) {
-    headerTitle =
-      totalSpeed > 0
-        ? t("file.download.trayActiveOneSpeed", { speed: formatSpeed(totalSpeed) })
-        : t("file.download.trayActiveOne");
-  } else if (activeItems.length > 1) {
-    headerTitle =
-      totalSpeed > 0
-        ? t("file.download.trayActiveManySpeed", {
-            count: String(activeItems.length),
-            speed: formatSpeed(totalSpeed),
-          })
-        : t("file.download.trayActiveMany", { count: String(activeItems.length) });
-  } else if (failedCount > 0) {
-    headerTitle = t("file.download.trayFailed");
-  } else if (completedCount > 1) {
-    headerTitle = t("file.download.trayCompletedMany", { count: String(completedCount) });
-  } else {
-    headerTitle = t("file.download.trayCompleted");
+  switch (summary.kind) {
+    case "active":
+      if (summary.activeCount === 1) {
+        headerTitle =
+          summary.totalSpeedBytesPerSec > 0
+            ? t("file.download.trayActiveOneSpeed", {
+                speed: formatSpeed(summary.totalSpeedBytesPerSec),
+              })
+            : t("file.download.trayActiveOne");
+      } else {
+        headerTitle =
+          summary.totalSpeedBytesPerSec > 0
+            ? t("file.download.trayActiveManySpeed", {
+                count: String(summary.activeCount),
+                speed: formatSpeed(summary.totalSpeedBytesPerSec),
+              })
+            : t("file.download.trayActiveMany", { count: String(summary.activeCount) });
+      }
+      break;
+    case "failed":
+      headerTitle = t("file.download.trayFailed");
+      break;
+    case "ready_action":
+      headerTitle =
+        summary.readyCount > 1
+          ? t("file.download.trayReadyMany", { count: String(summary.readyCount) })
+          : t("file.download.trayReady");
+      break;
+    case "completed":
+      headerTitle =
+        summary.completedCount > 1
+          ? t("file.download.trayCompletedMany", { count: String(summary.completedCount) })
+          : t("file.download.trayCompleted");
+      break;
+    case "cancelled":
+      headerTitle =
+        summary.cancelledCount > 1
+          ? t("file.download.trayCancelledMany", { count: String(summary.cancelledCount) })
+          : t("file.download.trayCancelled");
+      break;
   }
+
+  const collapsedDotClass =
+    summary.kind === "active"
+      ? `${css.statusDot} ${css.statusDotActive}`
+      : summary.kind === "failed"
+        ? `${css.statusDot} ${css.statusDotError}`
+        : summary.kind === "ready_action"
+          ? `${css.statusDot} ${css.statusDotReady}`
+          : summary.kind === "completed"
+            ? `${css.statusDot} ${css.statusDotDone}`
+            : `${css.statusDot} ${css.statusDotNeutral}`;
 
   const updatePaused = () => {
     setPaused(hoveredRef.current || focusedRef.current);
@@ -213,6 +237,7 @@ export function DownloadTray({
         className={css.trayAnchor}
         aria-label={t("file.download.trayLabel")}
         data-download-tray="collapsed"
+        data-download-tray-state={summary.kind}
         onMouseEnter={() => {
           hoveredRef.current = true;
           updatePaused();
@@ -238,16 +263,7 @@ export function DownloadTray({
           aria-label={t("file.download.trayExpand")}
           onClick={() => downloads.setCollapsed(false)}
         >
-          <span
-            className={
-              activeItems.length > 0
-                ? `${css.statusDot} ${css.statusDotActive}`
-                : failedCount > 0
-                  ? `${css.statusDot} ${css.statusDotError}`
-                  : `${css.statusDot} ${css.statusDotDone}`
-            }
-            aria-hidden="true"
-          />
+          <span className={collapsedDotClass} aria-hidden="true" />
           <span className={css.collapsedText}>{headerTitle}</span>
           <IconChevronUpOutlineRegular size={14} className={css.collapsedChevron} />
         </button>
@@ -261,6 +277,7 @@ export function DownloadTray({
       className={css.trayAnchor}
       aria-label={t("file.download.trayLabel")}
       data-download-tray="expanded"
+      data-download-tray-state={summary.kind}
       onMouseEnter={() => {
         hoveredRef.current = true;
         updatePaused();
@@ -283,12 +300,16 @@ export function DownloadTray({
       <div className={css.card} role="region" aria-live="polite">
         <div className={css.header}>
           <div className={css.headerLead}>
-            {activeItems.length > 0 ? (
+            {summary.kind === "active" ? (
               <span className={`${css.statusDot} ${css.statusDotActive}`} aria-hidden="true" />
-            ) : failedCount > 0 ? (
+            ) : summary.kind === "failed" ? (
               <IconWarningOutlineRegular size={14} className={css.headerIconError} />
-            ) : (
+            ) : summary.kind === "ready_action" ? (
+              <span className={`${css.statusDot} ${css.statusDotReady}`} aria-hidden="true" />
+            ) : summary.kind === "completed" ? (
               <IconCheckCircleFillRegular size={14} className={css.headerIconDone} />
+            ) : (
+              <span className={`${css.statusDot} ${css.statusDotNeutral}`} aria-hidden="true" />
             )}
             <span className={css.headerTitle}>{headerTitle}</span>
           </div>
@@ -303,7 +324,7 @@ export function DownloadTray({
                 <IconChevronDownOutlineRegular size={14} />
               </button>
             </Tooltip>
-            {activeItems.length === 0 && (
+            {summary.activeCount === 0 && (
               <Tooltip label={t("file.download.trayClose")} side="top" delayMs={400}>
                 <button
                   type="button"

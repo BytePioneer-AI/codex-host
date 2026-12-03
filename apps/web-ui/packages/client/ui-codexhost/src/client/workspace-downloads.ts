@@ -5,6 +5,7 @@ export const MOBILE_BROWSER_MEMORY_LIMIT_BYTES = 50 * 1024 * 1024;
 const SPEED_SAMPLE_MIN_MS = 180;
 const SPEED_EMA_ALPHA = 0.3;
 const OBJECT_URL_REVOKE_DELAY_MS = 60_000;
+const HANDOFF_DEDUP_WINDOW_MS = 2_000;
 const MAX_HISTORY_ITEMS = 20;
 
 const EXTENSION_MIME: Readonly<Record<string, string>> = {
@@ -295,6 +296,66 @@ export function isActiveDownloadPhase(phase: DownloadPhase): boolean {
   return phase === "connecting" || phase === "downloading";
 }
 
+export type DownloadTraySummaryKind =
+  "active" | "failed" | "ready_action" | "completed" | "cancelled";
+
+export interface DownloadTraySummary {
+  readonly kind: DownloadTraySummaryKind;
+  readonly activeCount: number;
+  readonly failedCount: number;
+  readonly readyCount: number;
+  readonly completedCount: number;
+  readonly cancelledCount: number;
+  readonly totalSpeedBytesPerSec: number;
+}
+
+export function summarizeDownloadTray(items: readonly DownloadItem[]): DownloadTraySummary {
+  let activeCount = 0;
+  let failedCount = 0;
+  let readyCount = 0;
+  let completedCount = 0;
+  let cancelledCount = 0;
+  let totalSpeedBytesPerSec = 0;
+
+  for (const item of items) {
+    if (isActiveDownloadPhase(item.phase)) {
+      activeCount += 1;
+      if (item.speedBytesPerSec !== null && item.speedBytesPerSec > 0) {
+        totalSpeedBytesPerSec += item.speedBytesPerSec;
+      }
+    } else if (item.phase === "failed") {
+      failedCount += 1;
+    } else if (item.phase === "ready_action") {
+      readyCount += 1;
+    } else if (item.phase === "completed" || item.phase === "handed_off") {
+      completedCount += 1;
+    } else if (item.phase === "cancelled") {
+      cancelledCount += 1;
+    }
+  }
+
+  const kind: DownloadTraySummaryKind =
+    activeCount > 0
+      ? "active"
+      : failedCount > 0
+        ? "failed"
+        : readyCount > 0
+          ? "ready_action"
+          : completedCount > 0
+            ? "completed"
+            : "cancelled";
+
+  return {
+    kind,
+    activeCount,
+    failedCount,
+    readyCount,
+    completedCount,
+    cancelledCount,
+    totalSpeedBytesPerSec,
+  };
+}
+
 function defaultIsIosStandalonePwa(): boolean {
   if (typeof window === "undefined" || typeof navigator === "undefined") return false;
   const ios =
@@ -419,8 +480,14 @@ export class WorkspaceDownloadManager {
 
   start(params: StartDownloadParams): string {
     const key = workspaceDownloadKey(params.sessionId, params.filePath);
+    const nowMs = this.now();
     const existingActive = this.state.items.find(
-      (item) => item.key === key && isActiveDownloadPhase(item.phase),
+      (item) =>
+        item.key === key &&
+        (isActiveDownloadPhase(item.phase) ||
+          (item.phase === "handed_off" &&
+            item.finishedAt !== undefined &&
+            nowMs - item.finishedAt < HANDOFF_DEDUP_WINDOW_MS)),
     );
     if (existingActive) {
       this.focusItem(existingActive.id);
@@ -549,13 +616,41 @@ export class WorkspaceDownloadManager {
   cancel(id: string): void {
     const item = this.state.items.find((entry) => entry.id === id);
     if (!item || !isActiveDownloadPhase(item.phase)) return;
+    if (item.transport === "desktop" && this.desktopBridge) {
+      const bridge = this.desktopBridge;
+      void bridge
+        .cancel(id)
+        .then((accepted) => {
+          if (!accepted) return;
+          this.updateItem(id, (current) => {
+            if (!isActiveDownloadPhase(current.phase)) return current;
+            return {
+              ...current,
+              phase: "cancelled",
+              speedBytesPerSec: null,
+              etaSeconds: null,
+              finishedAt: this.now(),
+            };
+          });
+        })
+        .catch(() => {
+          this.updateItem(id, (current) => {
+            if (!isActiveDownloadPhase(current.phase)) return current;
+            return {
+              ...current,
+              phase: "cancelled",
+              speedBytesPerSec: null,
+              etaSeconds: null,
+              finishedAt: this.now(),
+            };
+          });
+        });
+      return;
+    }
     const controller = this.abortControllers.get(id);
     if (controller) {
       this.abortControllers.delete(id);
       controller.abort();
-    }
-    if (item.transport === "desktop" && this.desktopBridge) {
-      void this.desktopBridge.cancel(id).catch(() => undefined);
     }
     this.updateItem(id, (current) => ({
       ...current,
@@ -603,20 +698,24 @@ export class WorkspaceDownloadManager {
       return true;
     }
     const { file } = item.iosReady;
-    this.updateItem(id, (current) => ({
-      ...current,
-      phase: "completed",
-      iosReady: undefined,
-      finishedAt: this.now(),
-    }));
     try {
       await this.invokeShare(file);
+      this.updateItem(id, (current) => ({
+        ...current,
+        phase: "completed",
+        iosReady: undefined,
+        finishedAt: this.now(),
+      }));
       return true;
     } catch (cause) {
-      if (cause instanceof DOMException && cause.name === "AbortError") return false;
+      if (cause instanceof DOMException && cause.name === "AbortError") {
+        // User dismissed the iOS share sheet; keep `ready_action` so they can retry saving.
+        return false;
+      }
       this.updateItem(id, (current) => ({
         ...current,
         phase: "failed",
+        iosReady: undefined,
         errorCode: "unknown",
         finishedAt: this.now(),
       }));
@@ -742,11 +841,14 @@ export class WorkspaceDownloadManager {
     }
 
     this.updateItem(event.id, (current) => {
-      if (
-        (current.phase === "cancelled" || current.phase === "completed") &&
-        event.phase !== current.phase
-      ) {
+      if (current.phase === "completed" && event.phase !== "completed") {
         return current;
+      }
+      if (current.phase === "cancelled" && event.phase !== "cancelled") {
+        // If native already committed the file to disk before cancellation took effect, honor `completed`.
+        if (!(current.transport === "desktop" && event.phase === "completed")) {
+          return current;
+        }
       }
       const downloadedBytes =
         typeof event.downloadedBytes === "number" && Number.isFinite(event.downloadedBytes)
@@ -842,6 +944,7 @@ export class WorkspaceDownloadManager {
       if (controller.signal.aborted) return;
       if (!response.ok) {
         const detail = await readShortErrorText(response);
+        if (controller.signal.aborted) return;
         this.markFailed(id, mapHttpStatusToErrorCode(response.status), response.status, detail);
         return;
       }
@@ -1010,8 +1113,8 @@ export class WorkspaceDownloadManager {
     initialFileName: string,
     knownSize: number | null,
   ): Promise<void> {
-    const controller = new AbortController();
-    this.abortControllers.set(id, controller);
+    let activeController = new AbortController();
+    this.abortControllers.set(id, activeController);
     const url = workspaceDownloadUrl(sessionId, filePath);
     const canTryShare = this.supportsShare();
     const preopenedWindow = canTryShare ? null : this.openWindow("about:blank", "_blank");
@@ -1031,10 +1134,15 @@ export class WorkspaceDownloadManager {
       if (!response.ok) {
         if (win && !win.closed) win.close();
         const detail = await readShortErrorText(response);
+        if (signal.aborted) return;
         this.markFailed(id, mapHttpStatusToErrorCode(response.status), response.status, detail);
         return;
       }
       const payload = (await response.json()) as { ticket?: unknown; name?: unknown };
+      if (signal.aborted) {
+        if (win && !win.closed) win.close();
+        return;
+      }
       if (typeof payload.ticket !== "string" || payload.ticket.length === 0) {
         if (win && !win.closed) win.close();
         this.markFailed(id, "unknown", undefined, "missing download ticket");
@@ -1069,20 +1177,21 @@ export class WorkspaceDownloadManager {
 
     try {
       if (!canTryShare) {
-        await openTicketSheet(preopenedWindow, controller.signal);
+        await openTicketSheet(preopenedWindow, activeController.signal);
         return;
       }
       if (knownSize !== null && knownSize > MOBILE_BROWSER_MEMORY_LIMIT_BYTES) {
-        await openTicketSheet(null, controller.signal);
+        await openTicketSheet(null, activeController.signal);
         return;
       }
       const response = await this.fetchImpl(url, {
         credentials: "same-origin",
-        signal: controller.signal,
+        signal: activeController.signal,
       });
-      if (controller.signal.aborted) return;
+      if (activeController.signal.aborted) return;
       if (!response.ok) {
         const detail = await readShortErrorText(response);
+        if (activeController.signal.aborted) return;
         this.markFailed(id, mapHttpStatusToErrorCode(response.status), response.status, detail);
         return;
       }
@@ -1093,10 +1202,10 @@ export class WorkspaceDownloadManager {
       const parsedLength = rawLength !== null && rawLength !== "" ? Number(rawLength) : Number.NaN;
       const totalBytes = Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : null;
       if (totalBytes !== null && totalBytes > MOBILE_BROWSER_MEMORY_LIMIT_BYTES) {
-        controller.abort();
-        const ticketController = new AbortController();
-        this.abortControllers.set(id, ticketController);
-        await openTicketSheet(null, ticketController.signal);
+        activeController.abort();
+        activeController = new AbortController();
+        this.abortControllers.set(id, activeController);
+        await openTicketSheet(null, activeController.signal);
         return;
       }
       const streamed = await this.readStreamWithProgress(
@@ -1105,19 +1214,19 @@ export class WorkspaceDownloadManager {
         fileName,
         totalBytes,
         MOBILE_BROWSER_MEMORY_LIMIT_BYTES,
-        controller,
+        activeController,
       );
       if (!streamed) return;
       if (streamed.kind === "exceeded") {
-        const ticketController = new AbortController();
-        this.abortControllers.set(id, ticketController);
-        await openTicketSheet(null, ticketController.signal);
+        activeController = new AbortController();
+        this.abortControllers.set(id, activeController);
+        await openTicketSheet(null, activeController.signal);
         return;
       }
       const blob = new Blob(streamed.chunks, { type: inferMimeType(fileName) });
       const shareFile = this.pickShareableFile(blob, fileName);
       if (!shareFile) {
-        await openTicketSheet(null, controller.signal);
+        await openTicketSheet(null, activeController.signal);
         return;
       }
       try {
@@ -1157,15 +1266,17 @@ export class WorkspaceDownloadManager {
           }));
           return;
         }
-        await openTicketSheet(null, controller.signal);
+        await openTicketSheet(null, activeController.signal);
       }
     } catch (error) {
       if (preopenedWindow && !preopenedWindow.closed) preopenedWindow.close();
-      if (controller.signal.aborted) return;
+      if (activeController.signal.aborted) return;
       const detail = error instanceof Error ? error.message : String(error);
       this.markFailed(id, "network", undefined, detail);
     } finally {
-      this.abortControllers.delete(id);
+      if (this.abortControllers.get(id) === activeController) {
+        this.abortControllers.delete(id);
+      }
     }
   }
 
@@ -1223,7 +1334,17 @@ export class WorkspaceDownloadManager {
   }
 
   private insertItem(item: DownloadItem): void {
-    const nextItems = [item, ...this.state.items].slice(0, MAX_HISTORY_ITEMS);
+    const combined = [item, ...this.state.items];
+    const nextItems: DownloadItem[] = [];
+    let terminalCount = 0;
+    for (const entry of combined) {
+      if (isActiveDownloadPhase(entry.phase) || entry.phase === "ready_action") {
+        nextItems.push(entry);
+      } else if (terminalCount < MAX_HISTORY_ITEMS) {
+        nextItems.push(entry);
+        terminalCount += 1;
+      }
+    }
     this.setState({
       ...this.state,
       collapsed: false,

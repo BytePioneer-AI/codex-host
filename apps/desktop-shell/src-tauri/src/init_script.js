@@ -257,12 +257,29 @@ function __codexhostDesktopShellInit(config) {
 
     const downloadListeners = new Set();
     const pendingDownloadEvents = [];
+    const isTerminalDownloadPhase = (phase) =>
+      phase === "completed" || phase === "failed" || phase === "cancelled";
 
     const dispatchDownloadEvent = (payload) => {
       if (!payload || typeof payload !== "object" || typeof payload.id !== "string") return;
       if (downloadListeners.size === 0) {
+        if (!isTerminalDownloadPhase(payload.phase)) {
+          const existingIdx = pendingDownloadEvents.findIndex(
+            (event) => event.id === payload.id && !isTerminalDownloadPhase(event.phase),
+          );
+          if (existingIdx !== -1) {
+            pendingDownloadEvents[existingIdx] = payload;
+            return;
+          }
+        }
         pendingDownloadEvents.push(payload);
-        if (pendingDownloadEvents.length > 32) pendingDownloadEvents.shift();
+        while (pendingDownloadEvents.length > 32) {
+          const evictIdx = pendingDownloadEvents.findIndex(
+            (event) => !isTerminalDownloadPhase(event.phase),
+          );
+          if (evictIdx !== -1) pendingDownloadEvents.splice(evictIdx, 1);
+          else pendingDownloadEvents.shift();
+        }
         return;
       }
       for (const listener of [...downloadListeners]) {

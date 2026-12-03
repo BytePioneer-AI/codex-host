@@ -570,6 +570,7 @@ export function QueueDock({
         {canReorder && reorderQueue ? (
           <SortableQueue
             ids={ids}
+            t={t}
             onMove={(itemId, order) => {
               void applyAction(itemId, () => reorderQueue(order), t("queue.reorderFailed"));
             }}

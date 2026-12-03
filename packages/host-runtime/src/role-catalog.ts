@@ -4,11 +4,9 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import {
   ROLE_AVATAR_FILENAME_PATTERN,
-  ROLE_CATALOG_ASSET_BASE_URL,
-  ROLE_CATALOG_ASSET_MIRROR_BASE_URL,
-  ROLE_CATALOG_MIRROR_URL,
+  ROLE_CATALOG_ASSET_BASE_URLS,
   ROLE_CATALOG_STATS_URL,
-  ROLE_CATALOG_URL,
+  ROLE_CATALOG_URLS,
   ROLE_LIKES_MAX_PER_ROLE,
   materializedCatalogAvatar,
   roleCatalogDocumentSchema,
@@ -121,6 +119,57 @@ function normalizeLikesRecord(raw: Record<string, unknown>): Record<string, numb
   return result;
 }
 
+async function raceUrls<T>(
+  urls: readonly string[],
+  timeoutMs: number,
+  load: (url: string, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (urls.length === 0) {
+    throw new Error("No catalog URLs configured");
+  }
+  const controllers = urls.map(() => new AbortController());
+  const abortOthers = (winnerIndex?: number) => {
+    for (let i = 0; i < controllers.length; i += 1) {
+      if (i !== winnerIndex) {
+        controllers[i]!.abort();
+      }
+    }
+  };
+
+  const attempts = urls.map((url, index) => {
+    const controller = controllers[index]!;
+    const timer = setTimeout(() => {
+      controller.abort(new DOMException(`Timed out after ${String(timeoutMs)}ms`, "TimeoutError"));
+    }, timeoutMs);
+    timer.unref?.();
+    const promise = (async () => {
+      try {
+        const value = await load(url, controller.signal);
+        return { index, value };
+      } catch (error) {
+        throw new Error(`${url}: ${errorMessage(error)}`, { cause: error });
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+    promise.catch(() => undefined);
+    return promise;
+  });
+
+  try {
+    const winner = await Promise.any(attempts);
+    abortOthers(winner.index);
+    return winner.value;
+  } catch (error) {
+    abortOthers();
+    if (error instanceof AggregateError) {
+      const summary = error.errors.map((entry) => errorMessage(entry)).join("; ");
+      throw new Error(summary || "No catalog URLs configured", { cause: error });
+    }
+    throw error;
+  }
+}
+
 export class RoleCatalogService {
   readonly #cacheFile: string;
   readonly #likesFile: string;
@@ -148,10 +197,10 @@ export class RoleCatalogService {
     this.#likesFile = join(options.codexhostHome, "roles", LOCAL_LIKES_FILENAME);
     this.#catalogAvatarsDir = join(options.codexhostHome, "roles", CATALOG_AVATARS_DIR);
     this.#customAvatarsDir = join(options.codexhostHome, CUSTOM_AVATARS_DIR);
-    this.#urls = options.urls ?? [ROLE_CATALOG_URL, ROLE_CATALOG_MIRROR_URL];
-    this.#assetBaseUrls = (
-      options.assetBaseUrls ?? [ROLE_CATALOG_ASSET_BASE_URL, ROLE_CATALOG_ASSET_MIRROR_BASE_URL]
-    ).map((url) => url.replace(/\/+$/u, ""));
+    this.#urls = options.urls ?? ROLE_CATALOG_URLS;
+    this.#assetBaseUrls = (options.assetBaseUrls ?? ROLE_CATALOG_ASSET_BASE_URLS).map((url) =>
+      url.replace(/\/+$/u, ""),
+    );
     this.#statsUrl =
       options.statsUrl === null
         ? undefined
@@ -369,58 +418,57 @@ export class RoleCatalogService {
   }
 
   async #fetchWithFallback(): Promise<RolesCatalogResult> {
-    const errors: string[] = [];
-    for (const url of this.#urls) {
-      try {
-        const document = await this.#fetchOne(url);
-        const fetchedAt = new Date(this.#now()).toISOString();
-        const cached: CachedCatalog = { fetchedAt, document };
-        this.#memoryCache = cached;
-        await this.#writeDiskCache(cached);
-        return {
-          roles: document.roles,
-          fetchedAt,
-        };
-      } catch (error) {
-        errors.push(`${url}: ${errorMessage(error)}`);
-      }
-    }
-
-    const summary = errors.join("; ") || "No catalog URLs configured";
-    this.#diagnose(`Role catalog fetch failed: ${summary}`);
-
-    const fallback = this.#memoryCache ?? (await this.#readDiskCache());
-    if (fallback && this.#ageMs(fallback, this.#now()) <= this.#staleMaxAgeMs) {
-      this.#memoryCache = fallback;
+    try {
+      const document = await raceUrls(this.#urls, this.#timeoutMs, (url, signal) =>
+        this.#fetchOne(url, signal),
+      );
+      const fetchedAt = new Date(this.#now()).toISOString();
+      const cached: CachedCatalog = { fetchedAt, document };
+      this.#memoryCache = cached;
+      await this.#writeDiskCache(cached);
       return {
-        roles: fallback.document.roles,
-        fetchedAt: fallback.fetchedAt,
-        stale: true,
+        roles: document.roles,
+        fetchedAt,
+      };
+    } catch (error) {
+      const summary = errorMessage(error) || "No catalog URLs configured";
+      this.#diagnose(`Role catalog fetch failed: ${summary}`);
+
+      const fallback = this.#memoryCache ?? (await this.#readDiskCache());
+      if (fallback && this.#ageMs(fallback, this.#now()) <= this.#staleMaxAgeMs) {
+        this.#memoryCache = fallback;
+        return {
+          roles: fallback.document.roles,
+          fetchedAt: fallback.fetchedAt,
+          stale: true,
+          error: summary,
+        };
+      }
+
+      return {
+        roles: [],
+        fetchedAt: new Date(this.#now()).toISOString(),
         error: summary,
       };
     }
-
-    return {
-      roles: [],
-      fetchedAt: new Date(this.#now()).toISOString(),
-      error: summary,
-    };
   }
 
-  async #fetchOne(url: string): Promise<RoleCatalogDocument> {
+  async #fetchOne(url: string, signal: AbortSignal): Promise<RoleCatalogDocument> {
     const response = await this.#fetch(url, {
       method: "GET",
       headers: {
         accept: "application/json",
         "user-agent": "codexhost-role-catalog",
       },
-      signal: AbortSignal.timeout(this.#timeoutMs),
+      signal,
     });
     if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
       throw new Error(`HTTP ${String(response.status)}`);
     }
     const contentLength = Number(response.headers.get("content-length") ?? "0");
     if (Number.isFinite(contentLength) && contentLength > MAX_CATALOG_BYTES) {
+      void response.body?.cancel().catch(() => undefined);
       throw new Error(`Catalog exceeds ${String(MAX_CATALOG_BYTES)} bytes`);
     }
     const text = await response.text();
@@ -488,39 +536,42 @@ export class RoleCatalogService {
       /* cache miss */
     }
 
-    const errors: string[] = [];
-    for (const base of this.#assetBaseUrls) {
-      const url = `${base}/${encodeURIComponent(filename)}`;
-      try {
+    const urls = this.#assetBaseUrls.map((base) => `${base}/${encodeURIComponent(filename)}`);
+    try {
+      const bytes = await raceUrls(urls, this.#timeoutMs, async (url, signal) => {
         const response = await this.#fetch(url, {
           method: "GET",
           headers: { "user-agent": "codexhost-role-catalog" },
-          signal: AbortSignal.timeout(this.#timeoutMs),
+          signal,
         });
         if (!response.ok) {
+          void response.body?.cancel().catch(() => undefined);
           throw new Error(`HTTP ${String(response.status)}`);
         }
         const contentLength = Number(response.headers.get("content-length"));
         if (Number.isFinite(contentLength) && contentLength > MAX_AVATAR_BYTES) {
+          void response.body?.cancel().catch(() => undefined);
           throw new Error(`Avatar exceeds ${String(MAX_AVATAR_BYTES)} bytes`);
         }
-        const bytes = Buffer.from(await response.arrayBuffer());
-        if (bytes.length === 0 || bytes.length > MAX_AVATAR_BYTES) {
-          throw new Error(`Invalid avatar size (${String(bytes.length)} bytes)`);
+        const candidate = Buffer.from(await response.arrayBuffer());
+        if (candidate.length === 0 || candidate.length > MAX_AVATAR_BYTES) {
+          throw new Error(`Invalid avatar size (${String(candidate.length)} bytes)`);
         }
-        const detected = detectImageExtension(bytes);
+        const detected = detectImageExtension(candidate);
         if (detected === undefined || !extensionMatchesDetected(filename, detected)) {
           throw new Error("Invalid avatar image content");
         }
-        await atomicWrite(cachedPath, bytes).catch((error: unknown) => {
-          this.#diagnose(`Role catalog avatar cache write failed: ${errorMessage(error)}`);
-        });
-        return bytes;
-      } catch (error) {
-        errors.push(`${url}: ${errorMessage(error)}`);
-      }
+        return candidate;
+      });
+      await atomicWrite(cachedPath, bytes).catch((error: unknown) => {
+        this.#diagnose(`Role catalog avatar cache write failed: ${errorMessage(error)}`);
+      });
+      return bytes;
+    } catch (error) {
+      throw new Error(`Failed to fetch catalog avatar ${filename}: ${errorMessage(error)}`, {
+        cause: error,
+      });
     }
-    throw new Error(`Failed to fetch catalog avatar ${filename}: ${errors.join("; ")}`);
   }
 
   async #writeLocalLikes(likes: Record<string, number>): Promise<void> {

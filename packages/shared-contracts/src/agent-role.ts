@@ -135,10 +135,22 @@ export const ROLE_CATALOG_URL =
   "https://raw.githubusercontent.com/BytePioneer-AI/codexhost-extensions-registry/main/roles-catalog.json";
 export const ROLE_CATALOG_MIRROR_URL =
   "https://cdn.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles-catalog.json";
+export const ROLE_CATALOG_URLS = [
+  ROLE_CATALOG_URL,
+  ROLE_CATALOG_MIRROR_URL,
+  "https://fastly.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles-catalog.json",
+  "https://gcore.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles-catalog.json",
+] as const;
 export const ROLE_CATALOG_ASSET_BASE_URL =
   "https://raw.githubusercontent.com/BytePioneer-AI/codexhost-extensions-registry/main/roles/assets";
 export const ROLE_CATALOG_ASSET_MIRROR_BASE_URL =
   "https://cdn.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles/assets";
+export const ROLE_CATALOG_ASSET_BASE_URLS = [
+  ROLE_CATALOG_ASSET_BASE_URL,
+  ROLE_CATALOG_ASSET_MIRROR_BASE_URL,
+  "https://fastly.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles/assets",
+  "https://gcore.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles/assets",
+] as const;
 export const ROLE_CATALOG_SUBMIT_URL =
   "https://github.com/BytePioneer-AI/codexhost-extensions-registry/issues/new?template=submit-role.yml";
 export const ROLE_CATALOG_STATS_URL = "https://ext-stats.chost.dev";

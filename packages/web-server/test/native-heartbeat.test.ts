@@ -44,6 +44,13 @@ it("projects native heartbeat text without changing the original record", () => 
 
 it("preserves the visible explanation, and reads CDATA message text", () => {
   assert.deepEqual(answers(view(thread(`A useful update.\n\n${receipt()}`))), ["A useful update."]);
+  assert.deepEqual(answers(view(thread(`${receipt()}\n\nAdditional explanation.`))), [
+    "Additional explanation.",
+  ]);
+  assert.deepEqual(
+    answers(view(thread(`A useful update.\n\n${receipt()}\n\nAdditional explanation.`))),
+    ["A useful update.\n\nAdditional explanation."],
+  );
   assert.deepEqual(answers(view(thread(receipt("NOTIFY", "<![CDATA[Read **this**.]]>")))), [
     "Read **this**.",
   ]);
@@ -61,6 +68,7 @@ it("keeps user examples, other Harnesses, commentary and malformed replies liter
       .map((line) => `    ${line}`)
       .join("\n"),
     receipt("UNKNOWN"),
+    `${receipt()}\n\n${receipt()}`,
     receipt().replace("</heartbeat>", ""),
     receipt().replace("<automation_id>example</automation_id>", ""),
   ])
@@ -82,11 +90,16 @@ it("keeps user examples, other Harnesses, commentary and malformed replies liter
   );
 });
 
-for (const prefix of ["", "A useful update.\n\n"])
-  it(`buffers a streamed receipt with ${prefix ? "an explanation" : "no explanation"} and matches history`, () => {
+for (const [prefix, suffix] of [
+  ["", ""],
+  ["A useful update.\n\n", ""],
+  ["", "\n\nAdditional explanation."],
+  ["A useful update.\n\n", "\n\nAdditional explanation."],
+])
+  it(`buffers a streamed receipt with ${prefix ? "a prefix" : "no prefix"} and ${suffix ? "a suffix" : "no suffix"} and matches history`, () => {
     const row = thread("", "inProgress");
     const result = view(row);
-    const text = prefix + receipt();
+    const text = prefix + receipt() + suffix;
     for (let i = 1; i <= text.length; i++) {
       row.turns[0]!.items[0]!.text = text.slice(0, i);
       result.update(structuredClone(row));
@@ -105,6 +118,8 @@ for (const prefix of ["", "A useful update.\n\n"])
     assert.ok(!JSON.stringify(result.log.events).includes("<heartbeat>"));
     row.turns[0]!.status = "completed";
     result.update(structuredClone(row));
-    assert.deepEqual(answers(result), [prefix.trim() || "Please check the board."]);
+    assert.deepEqual(answers(result), [
+      [prefix.trim(), suffix.trim()].filter(Boolean).join("\n\n") || "Please check the board.",
+    ]);
     assert.deepEqual(answers(view(row)), answers(result));
   });

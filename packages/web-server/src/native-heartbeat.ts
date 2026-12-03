@@ -23,7 +23,7 @@ export function nativeHeartbeatText(text: string, complete: boolean): string {
         // Native receipts arrive in deltas. Keep their protocol body off the screen until settled.
         if (!complete) return prefix;
         const receipt =
-          /^\s*<heartbeat>\s*<automation_id>\s*([^<>]+?)\s*<\/automation_id>\s*<decision>\s*(NOTIFY|DONT_NOTIFY)\s*<\/decision>\s*<message>\s*([\s\S]*?)\s*<\/message>\s*<\/heartbeat>\s*$/iu.exec(
+          /^\s*<heartbeat>\s*<automation_id>\s*([^<>]+?)\s*<\/automation_id>\s*<decision>\s*(NOTIFY|DONT_NOTIFY)\s*<\/decision>\s*<message>\s*([\s\S]*?)\s*<\/message>\s*<\/heartbeat>/iu.exec(
             text.slice(offset),
           );
         if (!receipt) return text;
@@ -32,7 +32,10 @@ export function nativeHeartbeatText(text: string, complete: boolean): string {
         // Empty or nested envelopes cannot supply an unambiguous user-facing summary.
         if (!message || /<\/?(?:heartbeat|automation_id|decision|message)>/iu.test(message))
           return text;
-        return prefix || message;
+        const suffix = text.slice(offset + receipt[0].length).trim();
+        // Multiple or stray envelopes are ambiguous; keep the original reply intact.
+        if (/<\/?heartbeat>/iu.test(suffix)) return text;
+        return [prefix, suffix].filter(Boolean).join("\n\n") || message;
       }
     }
     offset += line.length;

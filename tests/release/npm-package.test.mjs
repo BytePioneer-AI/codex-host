@@ -817,6 +817,16 @@ describe("npm package release", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it.each(["darwin", "linux"])("forwards remote restart on %s", async (platform) => {
+    const { result, calls } = await runGeneratedWrapperLifecycle(
+      platform,
+      ["remote", "restart"],
+      [0],
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(calls.map((call) => call.args.slice(1, 3))).toEqual([["--codexhost-remote", "restart"]]);
+  });
+
   it.each(["darwin", "linux"])(
     "forwards a bare remote command on %s as usage, not as an injected option",
     async (platform) => {

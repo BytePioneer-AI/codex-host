@@ -450,7 +450,7 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     // The detached supervisor must not inherit or reacquire the caller's lock:
     // ensure/restart retain it until that supervisor has published readiness.
     let _guard = match action {
-        "ensure" | "stop" | "restart" => {
+        "ensure" | "stop" | "restart" | "restart-existing" => {
             Some(lifecycle_lock(&options.data, "shared-host-lifecycle.lock")?)
         }
         _ => None,
@@ -459,7 +459,15 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         "ensure" => ensure(&arguments[1..], options),
         "serve" => serve(options),
         "stop" => stop(&options),
-        "restart" => {
+        "restart" | "restart-existing" => {
+            if action == "restart-existing" {
+                let Some((runtime, _)) = current_runtime(&options.data) else {
+                    return Ok(());
+                };
+                if runtime != options.runtime {
+                    return Err("The Shared Host belongs to another codexhost installation; restart it from that installation".into());
+                }
+            }
             crate::service_update::ensure_start_allowed(&options.data)?;
             stop(&options)?;
             let data = options.data.clone();

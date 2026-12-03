@@ -81,9 +81,22 @@ const args = process.argv.slice(2);
 const value = key => args[args.indexOf(key) + 1];
 const data = value('--ch-data');
 if (args[0] === '--pair') {
-  if (fs.readFileSync(0, 'utf8') !== 'http://127.0.0.1:4501/?token=fixture-secret') process.exit(2);
-  if (!args.includes('--json') || value('--relay') !== 'relay.example.test') process.exit(3);
+  const loginFile = value('--login-url-file');
+  if (!loginFile || !fs.existsSync(loginFile)) process.exit(2);
+  if (process.platform !== 'win32' && (fs.statSync(loginFile).mode & 0o077) !== 0) process.exit(5);
+  const loginUrl = fs.readFileSync(loginFile, 'utf8');
+  fs.rmSync(loginFile, { force: true });
+  if (loginUrl !== 'http://127.0.0.1:4501/?token=fixture-secret') process.exit(2);
   if (args.some(arg => arg.includes('fixture-secret'))) process.exit(4);
+  if (args.includes('--lan')) {
+    console.log(JSON.stringify({url:'http://192.168.1.10:4501/', token:'fixture-lan'}));
+    process.exit(0);
+  }
+  if (args.includes('--public-url')) {
+    console.log(JSON.stringify({url:value('--public-url'), token:'fixture-public', proxy:value('--trusted-proxy') ?? null, lang:value('--lang') ?? null}));
+    process.exit(0);
+  }
+  if (!args.includes('--json') || value('--relay') !== 'relay.example.test') process.exit(3);
   console.log(JSON.stringify({url:'https://device.example.test/', token:'fixture-remote'}));
   process.exit(0);
 }
@@ -595,10 +608,7 @@ fn connect_devices_flag_keeps_printed_login_and_ready_record_unchanged() {
         "{}",
         String::from_utf8_lossy(&plain.stderr)
     );
-    let expected = "codexhost web: http://127.0.0.1:4478/?token=fixture-secret\nWeb is running in the background; use `codexhost stop` to stop it\n";
-    #[cfg(target_os = "linux")]
-    let expected =
-        format!("{expected}Use `codexhost web pair` to get a remote URL and access token.\n");
+    let expected = "codexhost web: http://127.0.0.1:4478/?token=fixture-secret\nWeb is running in the background; use `codexhost stop` to stop it\nUse `codexhost web pair` to get a remote URL and access token.\n";
     assert_eq!(String::from_utf8_lossy(&plain.stdout), expected);
     let ready = fs::read(fixture.root.join("web-service-ready.json")).unwrap();
     let settings = fs::read(fixture.root.join("web/service.json")).unwrap();
@@ -647,6 +657,87 @@ fn web_pair_and_alias_reuse_background_services_and_keep_clean_json_output() {
     );
     assert!(!fixture.root.join("web/service.json").exists());
     assert!(!fixture.root.join("web-service-failure.txt").exists());
+    // Ensure one-time login-url files are cleaned up.
+    let leftover_url_files = fs::read_dir(fixture.root.join("service-launches"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "url"))
+        .count();
+    assert_eq!(leftover_url_files, 0);
+
+    // Forward --lan, --public-url, --trusted-proxy, --lang, and validate flag conflicts.
+    let lan = fixture
+        .launcher_command(Path::new(env!("CARGO_BIN_EXE_codexhost")))
+        .args(["web", "pair", "--lan", "--json", "--yes"])
+        .arg("--node")
+        .arg(&fixture.node)
+        .arg("--host-runtime")
+        .arg(fixture.root.join("host-runtime.mjs"))
+        .arg("--web-runtime")
+        .arg(fixture.root.join("web.mjs"))
+        .arg("--data")
+        .arg(&fixture.root)
+        .output()
+        .unwrap();
+    assert!(lan.status.success(), "{lan:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&lan.stdout).unwrap(),
+        serde_json::json!({ "url": "http://192.168.1.10:4501/", "token": "fixture-lan" })
+    );
+
+    let public = fixture
+        .launcher_command(Path::new(env!("CARGO_BIN_EXE_codexhost")))
+        .args([
+            "web",
+            "pair",
+            "--public-url",
+            "https://code.example.test/",
+            "--trusted-proxy",
+            "127.0.0.1",
+            "--lang",
+            "zh",
+            "--non-interactive",
+            "--json",
+        ])
+        .arg("--node")
+        .arg(&fixture.node)
+        .arg("--host-runtime")
+        .arg(fixture.root.join("host-runtime.mjs"))
+        .arg("--web-runtime")
+        .arg(fixture.root.join("web.mjs"))
+        .arg("--data")
+        .arg(&fixture.root)
+        .output()
+        .unwrap();
+    assert!(public.status.success(), "{public:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&public.stdout).unwrap(),
+        serde_json::json!({
+            "url": "https://code.example.test/",
+            "token": "fixture-public",
+            "proxy": "127.0.0.1",
+            "lang": "zh",
+        })
+    );
+
+    let conflict = fixture
+        .launcher_command(Path::new(env!("CARGO_BIN_EXE_codexhost")))
+        .args(["web", "pair", "--lan", "--relay", "relay.example.test"])
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("cannot be combined"));
+
+    let proxy_only = fixture
+        .launcher_command(Path::new(env!("CARGO_BIN_EXE_codexhost")))
+        .args(["web", "pair", "--trusted-proxy", "127.0.0.1"])
+        .output()
+        .unwrap();
+    assert!(!proxy_only.status.success());
+    assert!(
+        String::from_utf8_lossy(&proxy_only.stderr)
+            .contains("--trusted-proxy requires --public-url")
+    );
 }
 
 #[test]

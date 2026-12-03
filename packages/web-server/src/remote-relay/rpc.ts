@@ -78,7 +78,7 @@ export function registerRelayPairRpc(
         throw new RpcError(
           "relay/unavailable",
           `Relay is ${state.status}${state.reason ? ` (${state.reason})` : ""}. Check Connect Devices.`,
-          {},
+          state.reason ? { reason: state.reason } : {},
         );
       if (!enabled || relayHost({ relayKind: kind, relayHost: customHost }) !== selectedHost)
         throw new RpcError(

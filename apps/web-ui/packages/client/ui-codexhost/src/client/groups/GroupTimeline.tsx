@@ -20,11 +20,14 @@ import {
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   IconCloseOutlineRegular,
+  MarkdownDelegateProvider,
   MarkdownText,
   StateDot,
   Tooltip,
+  type MarkdownPathImages,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import { formatAttachmentBytes, groupAttachmentImageUrl } from "./api.ts";
@@ -126,6 +129,36 @@ export function GroupTimeline({
   const lastScrollHeightRef = useRef<number>(0);
 
   const mdLabels = useMemo(() => groupMarkdownLabels(t), [t]);
+  const fileImages = useMemo(
+    () => ({
+      resolve: (path: string) =>
+        typeof document === "undefined"
+          ? undefined
+          : fileMediaUrl(document.baseURI, resolveWorkspacePath(room.defaultCwd, path)),
+      labels: {
+        open: t("markdown.image.open"),
+        loading: t("markdown.image.loading"),
+        failed: t("markdown.image.failed"),
+        dialog: t("markdown.image.dialog"),
+        close: t("markdown.image.close"),
+      },
+    }),
+    [room.defaultCwd, t],
+  );
+  const pathImages = useMemo<MarkdownPathImages>(
+    () => ({
+      resolve: (value: string) => {
+        let path: string;
+        try {
+          path = decodeURIComponent(value.split(/[?#]/u)[0] ?? "");
+        } catch {
+          return undefined;
+        }
+        return fileImages.resolve(path);
+      },
+    }),
+    [fileImages],
+  );
   const memberById = useMemo(
     () => new Map(room.members.map((m) => [m.memberId, m])),
     [room.members],
@@ -242,264 +275,271 @@ export function GroupTimeline({
   };
 
   return (
-    <div ref={scrollRef} className={css.timelineScroll} onScroll={handleScroll}>
-      <div className={css.timelineInner}>
-        {hasMore && (
-          <div className={css.loadEarlierWrap}>
-            <button
-              type="button"
-              className={css.loadEarlierBtn}
-              disabled={loadingOlder}
-              onClick={onLoadEarlier}
-            >
-              {loadingOlder ? t("timeline.loadingEarlier") : t("timeline.loadEarlier")}
-            </button>
-          </div>
-        )}
+    <MarkdownDelegateProvider fileImages={fileImages}>
+      <div ref={scrollRef} className={css.timelineScroll} onScroll={handleScroll}>
+        <div className={css.timelineInner}>
+          {hasMore && (
+            <div className={css.loadEarlierWrap}>
+              <button
+                type="button"
+                className={css.loadEarlierBtn}
+                disabled={loadingOlder}
+                onClick={onLoadEarlier}
+              >
+                {loadingOlder ? t("timeline.loadingEarlier") : t("timeline.loadEarlier")}
+              </button>
+            </div>
+          )}
 
-        {messages.length === 0 && runningMembers.length === 0 && (
-          <div className={css.emptyTimeline}>
-            <GroupAvatarStack members={room.members} size="md" />
-            <h2 className={css.emptyTitle}>{t("timeline.emptyTitle")}</h2>
-            <p className={css.emptyBody}>{t("timeline.emptyBody")}</p>
-          </div>
-        )}
+          {messages.length === 0 && runningMembers.length === 0 && (
+            <div className={css.emptyTimeline}>
+              <GroupAvatarStack members={room.members} size="md" />
+              <h2 className={css.emptyTitle}>{t("timeline.emptyTitle")}</h2>
+              <p className={css.emptyBody}>{t("timeline.emptyBody")}</p>
+            </div>
+          )}
 
-        {messages.map((msg) => {
-          if (msg.senderType === "system") {
-            const hopLimitMatch =
-              /^Automatic relay reached the (\d+)-hop limit\. Waiting for human input\.$/u.exec(
-                msg.content.trim(),
+          {messages.map((msg) => {
+            if (msg.senderType === "system") {
+              const hopLimitMatch =
+                /^Automatic relay reached the (\d+)-hop limit\. Waiting for human input\.$/u.exec(
+                  msg.content.trim(),
+                );
+              const systemText = hopLimitMatch
+                ? t("timeline.hopLimitReached", { hops: hopLimitMatch[1] ?? "" })
+                : msg.content;
+              return (
+                <div key={msg.messageId} className={css.systemRow} data-group-msg-seq={msg.seq}>
+                  <span className={css.systemPill}>{systemText}</span>
+                </div>
               );
-            const systemText = hopLimitMatch
-              ? t("timeline.hopLimitReached", { hops: hopLimitMatch[1] ?? "" })
-              : msg.content;
-            return (
-              <div key={msg.messageId} className={css.systemRow} data-group-msg-seq={msg.seq}>
-                <span className={css.systemPill}>{systemText}</span>
-              </div>
-            );
-          }
+            }
 
-          const clock = formatMessageClock(msg.createdAt);
+            const clock = formatMessageClock(msg.createdAt);
 
-          if (msg.senderType === "user") {
-            const segments = splitGroupMentionSegments(msg.content);
-            const msgAttachments = msg.attachments ?? [];
-            const imageAttachments = msgAttachments.filter(
-              (item): item is GroupAttachment => item.kind === "image",
-            );
-            const fileAttachments = msgAttachments.filter(
-              (item): item is GroupAttachment => item.kind === "file",
-            );
-            const hasText = msg.content.trim().length > 0;
-            return (
-              <div key={msg.messageId} className={css.userRow} data-group-msg-seq={msg.seq}>
-                {imageAttachments.length > 0 && (
-                  <div className={css.msgImageGrid}>
-                    {imageAttachments.map((item) => {
-                      const url = groupAttachmentImageUrl(item.attachmentId);
-                      return (
-                        <button
-                          key={item.attachmentId}
-                          type="button"
-                          className={css.msgImageBtn}
-                          title={item.name}
-                          onClick={() => setPreviewImage({ url, name: item.name })}
-                        >
-                          <img
-                            src={url}
-                            alt={item.name}
-                            className={css.msgImage}
-                            loading="lazy"
-                            onLoad={() => {
-                              const el = scrollRef.current;
-                              if (el && stickToBottomRef.current) {
-                                el.scrollTop = el.scrollHeight;
-                                lastScrollHeightRef.current = el.scrollHeight;
-                              }
-                            }}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                {fileAttachments.length > 0 && (
-                  <div className={css.msgFileList}>
-                    {fileAttachments.map((item) => (
-                      <div key={item.attachmentId} className={css.msgFileCard} title={item.path}>
-                        <span className={css.msgFileIcon}>
-                          <TimelineFileIcon />
-                        </span>
-                        <span className={css.msgFileMeta}>
-                          <span className={css.msgFileName}>{item.name}</span>
-                          <span className={css.msgFileSize}>
-                            {formatAttachmentBytes(item.bytes)}
+            if (msg.senderType === "user") {
+              const segments = splitGroupMentionSegments(msg.content);
+              const msgAttachments = msg.attachments ?? [];
+              const imageAttachments = msgAttachments.filter(
+                (item): item is GroupAttachment => item.kind === "image",
+              );
+              const fileAttachments = msgAttachments.filter(
+                (item): item is GroupAttachment => item.kind === "file",
+              );
+              const hasText = msg.content.trim().length > 0;
+              return (
+                <div key={msg.messageId} className={css.userRow} data-group-msg-seq={msg.seq}>
+                  {imageAttachments.length > 0 && (
+                    <div className={css.msgImageGrid}>
+                      {imageAttachments.map((item) => {
+                        const url = groupAttachmentImageUrl(item.attachmentId);
+                        return (
+                          <button
+                            key={item.attachmentId}
+                            type="button"
+                            className={css.msgImageBtn}
+                            title={item.name}
+                            onClick={() => setPreviewImage({ url, name: item.name })}
+                          >
+                            <img
+                              src={url}
+                              alt={item.name}
+                              className={css.msgImage}
+                              loading="lazy"
+                              onLoad={() => {
+                                const el = scrollRef.current;
+                                if (el && stickToBottomRef.current) {
+                                  el.scrollTop = el.scrollHeight;
+                                  lastScrollHeightRef.current = el.scrollHeight;
+                                }
+                              }}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {fileAttachments.length > 0 && (
+                    <div className={css.msgFileList}>
+                      {fileAttachments.map((item) => (
+                        <div key={item.attachmentId} className={css.msgFileCard} title={item.path}>
+                          <span className={css.msgFileIcon}>
+                            <TimelineFileIcon />
                           </span>
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {(hasText || msg.replyToSeq !== undefined) && (
-                  <div className={css.userBubble}>
-                    {renderReplyQuote(msg.replyToSeq)}
-                    {hasText && (
-                      <div>
-                        {segments.map((segment, index) =>
-                          segment.kind === "mention" ? (
-                            <span
-                              key={index}
-                              className={clsx(
-                                css.mentionChip,
-                                segment.target.toLowerCase() === GROUP_MEMBER_MENTION_ALL_TARGET &&
-                                  css.mentionChipAll,
-                              )}
-                              data-group-mention={segment.target}
-                            >
-                              @{segment.label}
+                          <span className={css.msgFileMeta}>
+                            <span className={css.msgFileName}>{item.name}</span>
+                            <span className={css.msgFileSize}>
+                              {formatAttachmentBytes(item.bytes)}
                             </span>
-                          ) : (
-                            <span key={index}>{segment.text}</span>
-                          ),
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-                {clock && <div className={css.userMeta}>{clock}</div>}
-              </div>
-            );
-          }
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {(hasText || msg.replyToSeq !== undefined) && (
+                    <div className={css.userBubble}>
+                      {renderReplyQuote(msg.replyToSeq)}
+                      {hasText && (
+                        <div>
+                          {segments.map((segment, index) =>
+                            segment.kind === "mention" ? (
+                              <span
+                                key={index}
+                                className={clsx(
+                                  css.mentionChip,
+                                  segment.target.toLowerCase() ===
+                                    GROUP_MEMBER_MENTION_ALL_TARGET && css.mentionChipAll,
+                                )}
+                                data-group-mention={segment.target}
+                              >
+                                @{segment.label}
+                              </span>
+                            ) : (
+                              <span key={index}>{segment.text}</span>
+                            ),
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {clock && <div className={css.userMeta}>{clock}</div>}
+                </div>
+              );
+            }
 
-          const member = msg.senderMemberId ? memberById.get(msg.senderMemberId) : undefined;
-          const displayName = member?.displayName ?? msg.senderName ?? "Agent";
-          const harnessId = member?.harnessId ?? "codex";
-          const threadId = msg.senderThreadId ?? member?.threadId;
-          const accent = resolveMemberAccent(member);
+            const member = msg.senderMemberId ? memberById.get(msg.senderMemberId) : undefined;
+            const displayName = member?.displayName ?? msg.senderName ?? "Agent";
+            const harnessId = member?.harnessId ?? "codex";
+            const threadId = msg.senderThreadId ?? member?.threadId;
+            const accent = resolveMemberAccent(member);
 
-          return (
-            <article
-              key={msg.messageId}
-              className={css.agentRow}
-              style={{ ["--member-accent" as string]: accent } as CSSProperties}
-              data-group-msg-seq={msg.seq}
-            >
-              <div className={css.agentAvatarCol}>
-                <MemberAvatar
-                  member={
-                    member ?? {
-                      displayName,
-                      harnessId,
+            return (
+              <article
+                key={msg.messageId}
+                className={css.agentRow}
+                style={{ ["--member-accent" as string]: accent } as CSSProperties}
+                data-group-msg-seq={msg.seq}
+              >
+                <div className={css.agentAvatarCol}>
+                  <MemberAvatar
+                    member={
+                      member ?? {
+                        displayName,
+                        harnessId,
+                      }
                     }
-                  }
-                  size={28}
-                />
-              </div>
-              <div className={css.agentCard}>
-                <div className={css.agentHeader}>
-                  <span className={css.agentName}>{displayName}</span>
-                  <span className={css.agentHarnessBadge}>
-                    <RoleHarnessIcon harnessId={harnessId} size={11} />
-                    <span>{harnessLabelOf(harnessId)}</span>
-                  </span>
-                  {clock && <span className={css.msgTime}>· {clock}</span>}
+                    size={28}
+                  />
                 </div>
-                {renderReplyQuote(msg.replyToSeq)}
-                <div className={css.agentBody}>
-                  <MarkdownText text={msg.content} breaks labels={mdLabels} />
-                </div>
-                <div className={css.agentFooter}>
-                  <Tooltip label={t("timeline.reply").replace(/^↩\s*/u, "")} side="bottom">
-                    <button
-                      type="button"
-                      className={css.msgActionBtn}
-                      aria-label={t("timeline.reply").replace(/^↩\s*/u, "")}
-                      onClick={() => onReply(msg)}
-                    >
-                      <ReplyActionIcon />
-                    </button>
-                  </Tooltip>
-                  {threadId && (
-                    <Tooltip
-                      label={t("timeline.viewExecution").replace(/\s*↗$/u, "")}
-                      side="bottom"
-                    >
+                <div className={css.agentCard}>
+                  <div className={css.agentHeader}>
+                    <span className={css.agentName}>{displayName}</span>
+                    <span className={css.agentHarnessBadge}>
+                      <RoleHarnessIcon harnessId={harnessId} size={11} />
+                      <span>{harnessLabelOf(harnessId)}</span>
+                    </span>
+                    {clock && <span className={css.msgTime}>· {clock}</span>}
+                  </div>
+                  {renderReplyQuote(msg.replyToSeq)}
+                  <div className={css.agentBody}>
+                    <MarkdownText
+                      text={msg.content}
+                      breaks
+                      labels={mdLabels}
+                      pathImages={pathImages}
+                    />
+                  </div>
+                  <div className={css.agentFooter}>
+                    <Tooltip label={t("timeline.reply").replace(/^↩\s*/u, "")} side="bottom">
                       <button
                         type="button"
                         className={css.msgActionBtn}
-                        aria-label={t("timeline.viewExecution").replace(/\s*↗$/u, "")}
-                        onClick={() => onJumpThread(threadId)}
+                        aria-label={t("timeline.reply").replace(/^↩\s*/u, "")}
+                        onClick={() => onReply(msg)}
                       >
-                        <OpenExecutionIcon />
+                        <ReplyActionIcon />
                       </button>
                     </Tooltip>
-                  )}
+                    {threadId && (
+                      <Tooltip
+                        label={t("timeline.viewExecution").replace(/\s*↗$/u, "")}
+                        side="bottom"
+                      >
+                        <button
+                          type="button"
+                          className={css.msgActionBtn}
+                          aria-label={t("timeline.viewExecution").replace(/\s*↗$/u, "")}
+                          onClick={() => onJumpThread(threadId)}
+                        >
+                          <OpenExecutionIcon />
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
                 </div>
-              </div>
-            </article>
-          );
-        })}
+              </article>
+            );
+          })}
 
-        {runningMembers.length > 0 && (
-          <div className={css.runningStatusRow} role="status">
-            <span className={css.runningLeft}>
-              <StateDot state="ongoing" />
-              <span>
-                {runningMembers.length === 1
-                  ? t("timeline.runningOne", { name: runningMembers[0]!.displayName })
-                  : t("timeline.runningMany", {
-                      names: runningMembers
-                        .map((m) => m.displayName)
-                        .join(t("timeline.nameSeparator")),
-                    })}
-              </span>
-            </span>
-            <span className={css.runningLinks}>
-              {runningMembers.map((member) => (
-                <button
-                  key={member.memberId}
-                  type="button"
-                  className={css.inspectLinkBtn}
-                  onClick={() => onJumpThread(member.threadId)}
-                >
+          {runningMembers.length > 0 && (
+            <div className={css.runningStatusRow} role="status">
+              <span className={css.runningLeft}>
+                <StateDot state="ongoing" />
+                <span>
                   {runningMembers.length === 1
-                    ? t("timeline.inspectThread")
-                    : `${member.displayName} ↗`}
-                </button>
-              ))}
-            </span>
-          </div>
-        )}
-      </div>
-      {previewImage !== null &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className={css.imageLightbox}
-            role="dialog"
-            aria-modal="true"
-            aria-label={previewImage.name}
-            onClick={() => setPreviewImage(null)}
-          >
-            <button
-              type="button"
-              className={css.imageLightboxClose}
-              aria-label={t("close")}
+                    ? t("timeline.runningOne", { name: runningMembers[0]!.displayName })
+                    : t("timeline.runningMany", {
+                        names: runningMembers
+                          .map((m) => m.displayName)
+                          .join(t("timeline.nameSeparator")),
+                      })}
+                </span>
+              </span>
+              <span className={css.runningLinks}>
+                {runningMembers.map((member) => (
+                  <button
+                    key={member.memberId}
+                    type="button"
+                    className={css.inspectLinkBtn}
+                    onClick={() => onJumpThread(member.threadId)}
+                  >
+                    {runningMembers.length === 1
+                      ? t("timeline.inspectThread")
+                      : `${member.displayName} ↗`}
+                  </button>
+                ))}
+              </span>
+            </div>
+          )}
+        </div>
+        {previewImage !== null &&
+          typeof document !== "undefined" &&
+          createPortal(
+            <div
+              className={css.imageLightbox}
+              role="dialog"
+              aria-modal="true"
+              aria-label={previewImage.name}
               onClick={() => setPreviewImage(null)}
             >
-              <IconCloseOutlineRegular size={16} />
-            </button>
-            <img
-              src={previewImage.url}
-              alt={previewImage.name}
-              className={css.imageLightboxImg}
-              onClick={(event) => event.stopPropagation()}
-            />
-          </div>,
-          document.body,
-        )}
-    </div>
+              <button
+                type="button"
+                className={css.imageLightboxClose}
+                aria-label={t("close")}
+                onClick={() => setPreviewImage(null)}
+              >
+                <IconCloseOutlineRegular size={16} />
+              </button>
+              <img
+                src={previewImage.url}
+                alt={previewImage.name}
+                className={css.imageLightboxImg}
+                onClick={(event) => event.stopPropagation()}
+              />
+            </div>,
+            document.body,
+          )}
+      </div>
+    </MarkdownDelegateProvider>
   );
 }

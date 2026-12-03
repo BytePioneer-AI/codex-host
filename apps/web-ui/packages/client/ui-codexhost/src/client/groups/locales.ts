@@ -180,6 +180,11 @@ export const en = {
   "markdown.mermaid.diagram": "Diagram",
   "markdown.mermaid.source": "Source",
   "markdown.mermaid.failed": "Diagram render failed",
+  "markdown.image.open": "View full image",
+  "markdown.image.loading": "Loading image…",
+  "markdown.image.failed": "Image preview unavailable",
+  "markdown.image.dialog": "Image preview",
+  "markdown.image.close": "Close image preview",
 } as const;
 
 export type GroupsLocaleKey = keyof typeof en;
@@ -358,6 +363,11 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "markdown.mermaid.diagram": "图表",
   "markdown.mermaid.source": "源码",
   "markdown.mermaid.failed": "图表渲染失败",
+  "markdown.image.open": "查看大图",
+  "markdown.image.loading": "加载图片…",
+  "markdown.image.failed": "图片无法预览",
+  "markdown.image.dialog": "图片预览",
+  "markdown.image.close": "关闭图片预览",
 };
 
 export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): MarkdownLabels {

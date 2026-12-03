@@ -100,7 +100,7 @@ import {
 const PREFIX = "web-remote:";
 const REMOTE_THREAD_SECTION_PREFIX = "remote-thread-section:";
 const PEER_CATALOG_REFRESH_MIN_INTERVAL_MS = 600;
-const MAX_PEER_SECTION_RETRIES = 5;
+const PEER_SECTION_RETRY_MAX_DELAY_MS = 30_000;
 const hostsSchema = z.array(
   z.object({
     hostId: z.string().min(1),
@@ -538,9 +538,12 @@ export class RemoteSessions {
       retry = { source, epoch, attempts: 0 };
       this.peerSectionRetries.set(hostId, retry);
     }
-    if (retry.timer || retry.attempts >= MAX_PEER_SECTION_RETRIES) return;
-    const delay = Math.min(PEER_CATALOG_REFRESH_MIN_INTERVAL_MS * 2 ** retry.attempts, 30_000);
-    retry.attempts += 1;
+    if (retry.timer) return;
+    const delay = Math.min(
+      PEER_CATALOG_REFRESH_MIN_INTERVAL_MS * 2 ** retry.attempts,
+      PEER_SECTION_RETRY_MAX_DELAY_MS,
+    );
+    if (delay < PEER_SECTION_RETRY_MAX_DELAY_MS) retry.attempts += 1;
     retry.timer = setTimeout(() => {
       if (this.peerSectionRetries.get(hostId) !== retry) return;
       delete retry.timer;

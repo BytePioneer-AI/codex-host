@@ -106,10 +106,10 @@ it("refreshes Peer sections after an in-flight invalidation and discards old sam
   assert.equal(reads, 3, "a callback captured before close cannot start another read");
 });
 
-it("retries an optional Peer sections read without catalog events and cancels on close", async (t) => {
+it("keeps retrying Peer sections at the backoff ceiling and cancels on close", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "peer-section-retry-"));
   const hostId = "remote-peer:sections";
-  const retried = Promise.withResolvers<void>();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   let reads = 0;
   const source = new PeerThreadSource({
     hostId,
@@ -117,8 +117,7 @@ it("retries an optional Peer sections read without catalog events and cancels on
       async post<T>(route: string, body: object) {
         assert.equal(route, "rpc");
         assert.equal((body as { method: string }).method, "codexhost/thread/sections/list");
-        if (++reads !== 2) throw new Error("Temporary sections failure");
-        retried.resolve();
+        if (++reads !== 9) throw new Error("Temporary sections failure");
         return { sections: [{ id: "inbox", name: "Inbox", threads: [{ id: "recovered" }] }] } as T;
       },
       subscribe: () => () => {},
@@ -145,18 +144,19 @@ it("retries an optional Peer sections read without catalog events and cancels on
   const refresh = defined(peers.onSectionsChanged);
   await Promise.resolve(refresh(hostId)).catch(() => undefined);
   assert.equal(reads, 1);
-  await Promise.race([
-    retried.promise,
-    sleep(2_000).then(() => assert.fail("Peer sections did not retry")),
-  ]);
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  for (const delay of [600, 1_200, 2_400, 4_800, 9_600, 19_200, 30_000, 30_000]) {
+    t.mock.timers.tick(delay);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.equal(reads, 9);
   assert.deepEqual([...workspaces.sectionMemberIds()], [remoteSessionId(hostId, "recovered")]);
 
   await Promise.resolve(refresh(hostId)).catch(() => undefined);
-  assert.equal(reads, 3);
+  assert.equal(reads, 10);
   remote.close();
-  await sleep(750);
-  assert.equal(reads, 3, "closing the service cancels the pending retry");
+  t.mock.timers.tick(30_000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(reads, 10, "closing the service cancels the pending retry");
 });
 
 function paginatedUsageFixture(inspect: () => unknown) {

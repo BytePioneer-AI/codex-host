@@ -18,8 +18,8 @@ import { isSyntheticOrigin } from "./external-client-origin.js";
 import { remoteThreadLink } from "./remote-peer-delegation.js";
 
 /** A Thread as a link; a synthetic origin (external client or remote peer) is shown as is. */
-function targetLink(identifier: string): string {
-  return isSyntheticOrigin(identifier) ? identifier : threadLink(identifier);
+function targetLink(identifier: string, hostId?: string): string {
+  return isSyntheticOrigin(identifier) ? identifier : threadLink(identifier, hostId);
 }
 
 export type DelegationCliFormat = "json" | "compact" | "text";
@@ -263,13 +263,34 @@ export function compactDelegationOutput(
     case "thread list": {
       const result = body as DelegationThreadListResult;
       return {
-        threads: result.threads.map(({ deepLink, harnessId, status, title, cwd }) => ({
-          thread: deepLink,
-          harnessId,
-          status,
-          ...(title ? { title } : {}),
-          ...(cwd ? { cwd } : {}),
-        })),
+        threads: result.threads.map(
+          ({
+            hostId,
+            deepLink,
+            harnessId,
+            status,
+            title,
+            cwd,
+            parentThreadId,
+            model,
+            thinking,
+            turnCount,
+            turnStartedAt,
+          }) => ({
+            thread: deepLink,
+            harnessId,
+            status,
+            ...(title ? { title } : {}),
+            ...(cwd ? { cwd } : {}),
+            ...(parentThreadId
+              ? { parent: targetLink(parentThreadId, hostId ?? result.hostId) }
+              : {}),
+            ...(model ? { model } : {}),
+            ...(thinking ? { thinking } : {}),
+            ...(turnCount !== undefined ? { turnCount } : {}),
+            ...(turnStartedAt ? { turnStartedAt } : {}),
+          }),
+        ),
         nextCursor: result.nextCursor,
       };
     }

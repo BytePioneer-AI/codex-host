@@ -275,12 +275,15 @@ const TOOLS: Tool[] = [
   {
     name: "thread_list",
     description:
-      "List Threads: by workspace (cwd), by parent Thread, by the client that started them, or by reference. Pass hostId (remote-peer:<id>) to list on a paired remote Peer.",
+      "List Threads: by workspace (cwd), by every workspace below a directory (cwdPrefix), by parent Thread, by the client that started them, or by reference. Pass hostId (remote-peer:<id>) to list on a paired remote Peer. Workspace rows add parentThreadId, model and thinking when available, and running rows also turnCount and turnStartedAt when Turn details are available.",
     inputSchema: {
       type: "object",
       properties: {
         hostId: hostIdProp,
         cwd: string("Absolute workspace path"),
+        cwdPrefix: string(
+          "Absolute directory; lists Threads in it or below it, across worktrees. Pages may hold fewer rows than limit",
+        ),
         parent: string("Parent Thread"),
         client: string("Client name"),
         ref: string("Reference URI"),
@@ -302,7 +305,7 @@ const TOOLS: Tool[] = [
     call: (args) => ({
       route: "/v1/thread/list",
       body: {
-        ...pick(args, ["hostId", "cwd", "client", "ref", "cursor"]),
+        ...pick(args, ["hostId", "cwd", "cwdPrefix", "client", "ref", "cursor"]),
         ...(args.parent !== undefined ? { parentThreadId: text(args, "parent") } : {}),
         limit: bounded(args, "limit", 25, 100) || 25,
         sort: args.sort ?? "created-desc",

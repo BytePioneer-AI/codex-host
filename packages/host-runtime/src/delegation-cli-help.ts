@@ -103,11 +103,13 @@ A watch is one-shot with no standalone unsubscribe command; an accepted thread c
   "thread watches": `codexhost thread watches [--format json|compact|text]
 List watches that have not been delivered: watching, pendingDelivery (waiting for the notified Thread), or undeliverable (with the reason). Delivered watches are removed.
 Entries include taskName when known, threadStatus when readable, and watchedForMs since registration (including downtime). Text prints one watch per line.`,
-  "thread list": `codexhost thread list [--host <hostId>] [--cwd <path>] [--parent <thread> | --client <name>] [--ref <uri>] [--limit <n>] [--cursor <cursor>] [--sort created-asc|created-desc|updated-asc|updated-desc|recency-asc|recency-desc] [--format json|compact|text]
+  "thread list": `codexhost thread list [--host <hostId>] [--cwd <path> | --cwd-prefix <dir>] [--parent <thread> | --client <name>] [--ref <uri>] [--limit <n>] [--cursor <cursor>] [--sort created-asc|created-desc|updated-asc|updated-desc|recency-asc|recency-desc] [--format json|compact|text]
 Find existing Threads by workspace, or use --parent to list a Thread's delegated children. Pass --host <remote-peer:id> to list Threads on a paired Peer Host.
+--cwd-prefix lists Threads whose workspace is the directory or below it, so every worktree under a project (on POSIX, / lists all workspaces; on Windows, a drive root such as C:\\ lists that drive). It cannot be combined with --cwd, --parent, --client, --ref or --host. All workspaces are read and filtered, so a page may hold fewer rows than --limit; continue with nextCursor until it is null.
+Workspace rows (without --parent, --client or --ref) include parentThreadId when known locally or reported on the row, and the current model and thinking. Running rows also include turnCount (Turns so far, including the running one) and turnStartedAt (when the running Turn started) when Turn details are available locally or from native Codex; other rows, local external rows missing a stored record, and shared External Threads owned by another Host omit both.
 Workspace listing defaults to the caller process cwd. Default limit 25 (maximum 100), sorted created-desc.
 --parent uses Delegation relationships. --client lists what an external client started without a parent Thread. --ref lists Threads carrying that reference, newest first, across workspaces. An external client lists all workspaces unless --cwd is given. A null nextCursor ends the list.
-Compact output keeps task links, Harness, status, title, and workspace.`,
+Compact output keeps task links, Harness, status, title, workspace, parent, model, thinking, turnCount and turnStartedAt.`,
 } as const;
 
 export type DelegationCliCommand = keyof typeof COMMAND_HELP;

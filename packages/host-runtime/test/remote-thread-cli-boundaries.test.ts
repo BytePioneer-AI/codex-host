@@ -2,6 +2,7 @@ import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { compactDelegationOutput } from "../src/delegation-cli-output.js";
+import { textDelegationOutput } from "../src/delegation-cli-text.js";
 
 const cliEnv = {
   CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1234",
@@ -238,4 +239,35 @@ it("preserves remote Host links in compact outputs across commands", () => {
       next: { read: "r", wait: "w" },
     }),
   ).toMatchObject({ thread: expected });
+
+  const remoteList = {
+    hostId: "remote-peer:peer-b",
+    threads: [
+      {
+        hostId: "remote-peer:peer-b",
+        threadId: "t-b",
+        deepLink: expected,
+        harnessId: "pi" as const,
+        status: "running" as const,
+        parentThreadId: "parent-b",
+      },
+      {
+        hostId: "remote-peer:peer-b",
+        threadId: "t-c",
+        deepLink: "thread://t-c?hostId=remote-peer%3Apeer-b",
+        harnessId: "codex" as const,
+        status: "completed" as const,
+        parentThreadId: "peer:peer-a",
+      },
+    ],
+    nextCursor: null,
+  };
+  const expectedParent = "thread://parent-b?hostId=remote-peer%3Apeer-b";
+  expect(compactDelegationOutput("thread list", remoteList)).toMatchObject({
+    threads: [
+      { thread: expected, parent: expectedParent },
+      { thread: "thread://t-c?hostId=remote-peer%3Apeer-b", parent: "peer:peer-a" },
+    ],
+  });
+  expect(textDelegationOutput("thread list", remoteList)).toContain(`parent: ${expectedParent}`);
 });

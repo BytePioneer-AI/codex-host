@@ -735,4 +735,245 @@ describe("GroupLiveObserver", () => {
       vi.useRealTimers();
     }
   });
+
+  it("hides the streaming duplicate immediately when the persisted GroupMessage arrives while the member is still running or closing", () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeSessions();
+      const observer = new GroupLiveObserver(fake.sessions, {
+        graceMs: 2_500,
+        throttleMs: 0,
+        now: () => 40_000,
+      });
+      const alice = makeMember("m-alice", "t-alice", "Alice");
+      const target = { member: alice, status: "running" as const };
+
+      observer.sync({ active: true, roomId: "room-1", targets: [target], messages: [] });
+      const source = fake.sources.get("t-alice")!;
+      source.append(durable("turn/start", { turn: 1 }, 40_000));
+      source.append(liveChunk({ type: "text-delta", index: 0, text: "已核对完毕。" }));
+      expect(observer.getSnapshot().entries).toHaveLength(1);
+      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("streaming");
+
+      // Persisted message lands BEFORE turn/end and while sessionStatus is still running.
+      const persisted = [makeAgentMessage("m-alice", 2, "已核对完毕。")];
+      observer.sync({ active: true, roomId: "room-1", targets: [target], messages: persisted });
+      expect(observer.getSnapshot().entries).toHaveLength(0);
+
+      // Late turn/end for the already-persisted turn must NOT revive a grace streaming duplicate.
+      source.append(durable("turn/end", { turn: 1, reason: "completed" }, 41_000));
+      expect(observer.getSnapshot().entries).toHaveLength(0);
+
+      // A brand-new turn on the same active member immediately surfaces live progress again.
+      source.append(durable("turn/start", { turn: 2 }, 42_000));
+      source.append(toolCall("c-next", "read", { file_path: "/repo/next.ts" }));
+      expect(observer.getSnapshot().entries).toHaveLength(1);
+      expect(observer.getSnapshot().entries[0]?.activity).toMatchObject({
+        phase: "tool",
+        toolTarget: "next.ts",
+      });
+
+      observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("releases grace retains when a member goes idle and preserves a new turn that arrives before running status", () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeSessions();
+      const observer = new GroupLiveObserver(fake.sessions, {
+        maxRetains: 2,
+        graceMs: 2_500,
+        throttleMs: 0,
+        now: () => 50_000,
+      });
+      const alice = makeMember("m-alice", "t-alice", "Alice");
+      const bob = makeMember("m-bob", "t-bob", "Bob");
+      const carol = makeMember("m-carol", "t-carol", "Carol");
+
+      // Alice enters grace while still marked running (turn/end arrives before idle).
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [
+          { member: alice, status: "running" },
+          { member: bob, status: "running" },
+          { member: carol, status: "running" },
+        ],
+        messages: [],
+      });
+      expect(fake.retained.has("t-alice")).toBe(true);
+      expect(fake.retained.has("t-bob")).toBe(true);
+      expect(fake.retained.has("t-carol")).toBe(false);
+
+      const aliceSource = fake.sources.get("t-alice")!;
+      aliceSource.append(durable("turn/start", { turn: 1 }, 50_000));
+      aliceSource.append(liveChunk({ type: "text-delta", index: 0, text: "第一轮回复" }));
+      aliceSource.append(durable("turn/end", { turn: 1, reason: "completed" }, 51_000));
+      expect(
+        observer.getSnapshot().entries.find((e) => e.member.memberId === "m-alice")?.inGracePeriod,
+      ).toBe(true);
+
+      // Alice drops to idle while still in grace -> her SessionReference must be released immediately
+      // so waiting member Carol can acquire the freed retain slot.
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [
+          { member: bob, status: "running" },
+          { member: carol, status: "running" },
+        ],
+        messages: [],
+      });
+      expect(fake.retained.has("t-alice")).toBe(false);
+      expect(fake.retained.has("t-carol")).toBe(true);
+
+      // New turn events arrive on Alice's eventSource BEFORE running status returns,
+      // while Alice's previous grace timer is still pending.
+      aliceSource.append(durable("turn/start", { turn: 2 }, 52_000));
+      aliceSource.append(toolCall("c2", "edit", { file_path: "/repo/live-observer.ts" }));
+
+      // Bob finishes so a retain slot is free when Alice becomes running again.
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [
+          { member: alice, status: "running" },
+          { member: carol, status: "running" },
+        ],
+        messages: [],
+      });
+
+      const aliceEntry = observer
+        .getSnapshot()
+        .entries.find((e) => e.member.memberId === "m-alice");
+      expect(aliceEntry?.inGracePeriod).toBe(false);
+      expect(aliceEntry?.activity).toMatchObject({
+        phase: "tool",
+        toolTarget: "live-observer.ts",
+      });
+
+      // Advancing past the old grace window must NOT evict Alice's new turn.
+      vi.advanceTimersByTime(3_000);
+      const afterOldGrace = observer
+        .getSnapshot()
+        .entries.find((e) => e.member.memberId === "m-alice");
+      expect(afterOldGrace?.activity).toMatchObject({
+        phase: "tool",
+        toolTarget: "live-observer.ts",
+      });
+
+      observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps an active member subscribed when a pre-idle grace timer expires without removing the slot", () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeSessions();
+      const observer = new GroupLiveObserver(fake.sessions, {
+        graceMs: 1_000,
+        throttleMs: 0,
+        now: () => 60_000,
+      });
+      const alice = makeMember("m-alice", "t-alice", "Alice");
+
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      const source = fake.sources.get("t-alice")!;
+      source.append(durable("turn/start", { turn: 1 }, 60_000));
+      source.append(liveChunk({ type: "text-delta", index: 0, text: "第一轮文本" }));
+      source.append(durable("turn/end", { turn: 1, reason: "completed" }, 61_000));
+      expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(true);
+
+      // Grace expires while Alice is still reported running -> keep slot & subscription alive.
+      vi.advanceTimersByTime(1_000);
+      expect(fake.retained.has("t-alice")).toBe(true);
+      expect(observer.getSnapshot().entries).toHaveLength(1);
+      expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(false);
+      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("starting");
+
+      // Next turn arrives later without any extra sync() call -> observed immediately.
+      source.append(durable("turn/start", { turn: 2 }, 63_000));
+      source.append(liveChunk({ type: "text-delta", index: 0, text: "第二轮回复" }));
+      expect(observer.getSnapshot().entries[0]?.activity).toMatchObject({
+        phase: "streaming",
+        streamingText: "第二轮回复",
+      });
+
+      observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores stale suppressGrace callbacks when threadId, turn, or room no longer matches", () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeSessions();
+      const observer = new GroupLiveObserver(fake.sessions, {
+        graceMs: 2_500,
+        throttleMs: 0,
+        now: () => 70_000,
+      });
+      const aliceT1 = makeMember("m-alice", "t-alice-1", "Alice");
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: aliceT1, status: "running" }],
+        messages: [],
+      });
+      const source1 = fake.sources.get("t-alice-1")!;
+      source1.append(durable("turn/start", { turn: 1 }, 70_000));
+      source1.append(liveChunk({ type: "text-delta", index: 0, text: "Turn 1" }));
+
+      const staleTurnGuard = observer.getMemberStopToken("m-alice", "t-alice-1");
+      expect(staleTurnGuard).not.toBeNull();
+
+      // Same member moves on to Turn 2 before the old cancel() resolves.
+      source1.append(durable("turn/end", { turn: 1, reason: "completed" }, 71_000));
+      source1.append(durable("turn/start", { turn: 2 }, 72_000));
+      source1.append(liveChunk({ type: "text-delta", index: 0, text: "Turn 2" }));
+      expect(observer.suppressGrace("m-alice", staleTurnGuard!)).toBe(false);
+
+      // Turn 2 must still keep its normal grace handoff when it ends.
+      source1.append(durable("turn/end", { turn: 2, reason: "completed" }, 73_000));
+      observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
+      expect(observer.getSnapshot().entries).toHaveLength(1);
+      expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(true);
+      expect(observer.getSnapshot().entries[0]?.activity.streamingText).toBe("Turn 2");
+
+      // Member rebounds to a new Thread T2 -> old T1 guard must not suppress T2.
+      const aliceT2 = makeMember("m-alice", "t-alice-2", "Alice");
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: aliceT2, status: "running" }],
+        messages: [],
+      });
+      const source2 = fake.sources.get("t-alice-2")!;
+      source2.append(durable("turn/start", { turn: 1 }, 74_000));
+      source2.append(liveChunk({ type: "text-delta", index: 0, text: "T2 reply" }));
+      expect(observer.suppressGrace("m-alice", staleTurnGuard!)).toBe(false);
+
+      // Matching guard for T2 suppresses T2 immediately.
+      const t2Guard = observer.getMemberStopToken("m-alice", "t-alice-2");
+      expect(t2Guard).not.toBeNull();
+      expect(observer.suppressGrace("m-alice", t2Guard!)).toBe(true);
+      observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
+      expect(observer.getSnapshot().entries).toHaveLength(0);
+
+      observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

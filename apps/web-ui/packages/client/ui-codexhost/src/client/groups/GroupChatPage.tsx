@@ -102,6 +102,8 @@ export function GroupChatPage({
   const [followingTail, setFollowingTail] = useState(true);
   const [stoppingMemberIds, setStoppingMemberIds] = useState<ReadonlySet<string>>(() => new Set());
   const stoppingTimersRef = useRef<Map<string, number>>(new Map());
+  const stoppingThreadsRef = useRef<Map<string, string>>(new Map());
+  const stoppingRequestSeqRef = useRef<Map<string, number>>(new Map());
   const mountedRoomIdRef = useRef<string | null>(null);
 
   const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
@@ -125,6 +127,8 @@ export function GroupChatPage({
     }
     return result;
   }, [room, sessionList, sessionStatuses]);
+  const latestLiveTargetsRef = useRef<readonly GroupLiveObserverTarget[]>(liveTargets);
+  latestLiveTargetsRef.current = liveTargets;
 
   useEffect(() => {
     liveObserver.sync({
@@ -152,6 +156,8 @@ export function GroupChatPage({
       window.clearTimeout(timer);
     }
     stoppingTimersRef.current.clear();
+    stoppingThreadsRef.current.clear();
+    stoppingRequestSeqRef.current.clear();
   };
 
   useEffect(
@@ -175,14 +181,22 @@ export function GroupChatPage({
 
   useEffect(() => {
     if (stoppingMemberIds.size === 0) return;
-    const activeIds = new Set(liveTargets.map((item) => item.member.memberId));
+    const activeThreadById = new Map(
+      liveTargets.map((item) => [item.member.memberId, item.member.threadId]),
+    );
     let changed = false;
     const next = new Set<string>();
     for (const id of stoppingMemberIds) {
-      if (activeIds.has(id)) {
+      const activeThread = activeThreadById.get(id);
+      const stoppingThread = stoppingThreadsRef.current.get(id);
+      if (
+        activeThread !== undefined &&
+        (stoppingThread === undefined || activeThread === stoppingThread)
+      ) {
         next.add(id);
       } else {
         clearStoppingTimer(id);
+        stoppingThreadsRef.current.delete(id);
         changed = true;
       }
     }
@@ -286,6 +300,10 @@ export function GroupChatPage({
       ? undefined
       : (memberId: string, threadId: string): void => {
           const roomAtStart = room.roomId;
+          const stopGuard = liveObserver.getMemberStopToken(memberId, threadId);
+          const reqSeq = (stoppingRequestSeqRef.current.get(memberId) ?? 0) + 1;
+          stoppingRequestSeqRef.current.set(memberId, reqSeq);
+          stoppingThreadsRef.current.set(memberId, threadId);
           setStoppingMemberIds((prev) => {
             if (prev.has(memberId)) return prev;
             const next = new Set(prev);
@@ -302,16 +320,28 @@ export function GroupChatPage({
                 (ref) => ref.binding.session.cancel(),
               );
               accepted = result.ok;
-              if (result.ok) {
-                liveObserver.suppressGrace(memberId);
-              }
             } catch {
               accepted = false;
             }
             if (mountedRoomIdRef.current !== roomAtStart) return;
-            if (accepted) {
+            if (stoppingRequestSeqRef.current.get(memberId) !== reqSeq) return;
+            const currentTarget = latestLiveTargetsRef.current.find(
+              (item) => item.member.memberId === memberId,
+            );
+            const threadStillMatches =
+              currentTarget === undefined || currentTarget.member.threadId === threadId;
+            const suppressed =
+              accepted && threadStillMatches
+                ? liveObserver.suppressGrace(
+                    memberId,
+                    stopGuard ?? { roomId: roomAtStart, threadId },
+                  )
+                : false;
+            if (accepted && threadStillMatches && suppressed) {
               const timer = window.setTimeout(() => {
+                if (stoppingRequestSeqRef.current.get(memberId) !== reqSeq) return;
                 stoppingTimersRef.current.delete(memberId);
+                stoppingThreadsRef.current.delete(memberId);
                 setStoppingMemberIds((prev) => {
                   if (!prev.has(memberId)) return prev;
                   const next = new Set(prev);
@@ -322,6 +352,9 @@ export function GroupChatPage({
               stoppingTimersRef.current.set(memberId, timer);
             } else {
               clearStoppingTimer(memberId);
+              if (stoppingThreadsRef.current.get(memberId) === threadId) {
+                stoppingThreadsRef.current.delete(memberId);
+              }
               setStoppingMemberIds((prev) => {
                 if (!prev.has(memberId)) return prev;
                 const next = new Set(prev);

@@ -542,7 +542,7 @@ export class GroupRoomHost {
       flight?.turnId && (sourceTurnId ?? activeTurn) === flight.turnId ? flight : undefined;
     const durationMs =
       sender && matchingFlight !== undefined
-        ? Math.max(0, Date.now() - matchingFlight.startedAtMs)
+        ? Math.max(0, Math.round(performance.now() - matchingFlight.startedAtMs))
         : undefined;
     const wake = matchingFlight?.wake;
     const hop = sender ? (wake?.hop ?? 0) : 0;
@@ -708,7 +708,7 @@ export class GroupRoomHost {
       if (wakes.get(key) !== wake || this.#closed) continue;
       const flight: Flight = {
         wake: { ...wake },
-        startedAtMs: Date.now(),
+        startedAtMs: performance.now(),
         early: new Map(),
       };
       this.#flights.set(threadId, flight);

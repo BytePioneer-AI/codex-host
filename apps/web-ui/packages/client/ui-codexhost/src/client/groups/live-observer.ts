@@ -54,9 +54,30 @@ export interface GroupLiveSnapshot {
   readonly entries: readonly GroupLiveMemberEntry[];
 }
 
+export interface GroupLiveStopGuard {
+  readonly roomId?: string | null | undefined;
+  readonly threadId?: string | undefined;
+  readonly slotGeneration?: number | undefined;
+  readonly turnKey?: string | null | undefined;
+}
+
+export interface GroupLiveStopToken {
+  readonly roomId: string;
+  readonly memberId: string;
+  readonly threadId: string;
+  readonly slotGeneration: number;
+  readonly turnKey: string | null;
+}
+
+interface LatestTurnInfo {
+  readonly turnKey: string;
+  readonly closed: boolean;
+}
+
 interface TrackedMemberSlot {
   readonly memberId: string;
   readonly threadId: string;
+  readonly generation: number;
   member: GroupMember;
   rosterIndex: number;
   firstStreamedAtMs: number | null;
@@ -66,6 +87,9 @@ interface TrackedMemberSlot {
   readonly firstObservedAtMs: number;
   baselineSeq: number;
   hasSeenOpenTurn: boolean;
+  lastObservedTurnKey: string | null;
+  settledTurnKey: string | null;
+  settledHidden: boolean;
   lastOpenActivity: GroupMemberLiveActivity | null;
   activity: GroupMemberLiveActivity;
   ref: SessionReference | null;
@@ -73,6 +97,40 @@ interface TrackedMemberSlot {
   graceTimer: ReturnType<typeof setTimeout> | null;
   inGracePeriod: boolean;
   suppressGrace: boolean;
+}
+
+function inspectLatestTurn(entries: readonly SessionEventLikeEntry[]): LatestTurnInfo | null {
+  let turnStartIndex = -1;
+  let turnKey: string | null = null;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry?.type === "event" && entry.event.type === "turn/start") {
+      turnStartIndex = i;
+      turnKey = `${String(entry.event.seq)}:${String(entry.event.data.turn)}`;
+      break;
+    }
+  }
+  if (turnStartIndex < 0 || turnKey === null) return null;
+  let closed = false;
+  for (let i = turnStartIndex + 1; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry?.type === "event" && entry.event.type === "turn/end") {
+      closed = true;
+      break;
+    }
+  }
+  return { turnKey, closed };
+}
+
+function memberDisplayChanged(prev: GroupMember, next: GroupMember): boolean {
+  return (
+    prev.displayName !== next.displayName ||
+    prev.harnessId !== next.harnessId ||
+    prev.roleSlug !== next.roleSlug ||
+    prev.roleSnapshot?.name !== next.roleSnapshot?.name ||
+    prev.roleSnapshot?.avatar !== next.roleSnapshot?.avatar ||
+    prev.roleSnapshot?.color !== next.roleSnapshot?.color
+  );
 }
 
 function hasStreamingReply(activity: GroupMemberLiveActivity): boolean {
@@ -142,6 +200,7 @@ export class GroupLiveObserver {
   private roomId: string | null = null;
   private snapshot: GroupLiveSnapshot = { roomId: null, entries: [] };
   private disposed = false;
+  private nextSlotGeneration = 1;
   private throttleTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingThrottledFlush = false;
 
@@ -203,7 +262,9 @@ export class GroupLiveObserver {
 
     let changed = false;
 
-    // 1. Reconcile existing slots: update active targets, clear resolved grace periods, or retire.
+    const needsRecompute = new Set<string>();
+
+    // 1. Reconcile existing slots: update active targets, resolve persisted messages, or retire.
     for (const [memberId, slot] of [...this.slots]) {
       const match = targetByMemberId.get(memberId);
       const currentSeq = latestSeqByMember.get(memberId) ?? 0;
@@ -217,18 +278,26 @@ export class GroupLiveObserver {
 
       if (match !== undefined) {
         const { target, rosterIndex } = match;
+        if (memberDisplayChanged(slot.member, target.member)) {
+          changed = true;
+        }
         slot.member = target.member;
         if (slot.rosterIndex !== rosterIndex) {
           slot.rosterIndex = rosterIndex;
           changed = true;
         }
+        const wasInactive = !slot.activeTarget;
         slot.activeTarget = true;
         const pendingChanged = slot.pendingKind !== target.pendingKind;
         slot.pendingKind = target.pendingKind;
 
-        // If a persisted message arrived while in grace period, reset baseline and exit grace.
-        const graceResolved = slot.inGracePeriod && currentSeq > slot.baselineSeq;
-        if (graceResolved) {
+        // If a persisted GroupMessage arrived while the member is still reported running
+        // (whether already in grace or before turn/end), settle the current turn immediately
+        // so the timeline never shows both the persisted message and a duplicate streaming copy.
+        const messageArrived = currentSeq > slot.baselineSeq;
+        if (messageArrived) {
+          const entries = readEventEntries(slot.ref);
+          const turnInfo = entries === null ? null : inspectLatestTurn(entries);
           this.clearGraceTimer(slot);
           slot.inGracePeriod = false;
           slot.graceEnteredAtMs = null;
@@ -237,15 +306,23 @@ export class GroupLiveObserver {
           slot.baselineSeq = currentSeq;
           slot.hasSeenOpenTurn = false;
           slot.lastOpenActivity = null;
+          if (
+            turnInfo !== null &&
+            (turnInfo.closed ||
+              slot.lastObservedTurnKey === null ||
+              turnInfo.turnKey === slot.lastObservedTurnKey)
+          ) {
+            slot.settledTurnKey = turnInfo.turnKey;
+            slot.settledHidden = slot.pendingKind === undefined;
+          } else {
+            slot.settledTurnKey = null;
+            slot.settledHidden = false;
+          }
           changed = true;
         }
 
-        if (slot.ref === null && this.sessions !== undefined) {
-          this.tryAttachRetain(slot);
-        }
-
-        if (graceResolved || pendingChanged || slot.ref === null) {
-          if (this.recomputeSlot(slot)) changed = true;
+        if (messageArrived || pendingChanged || wasInactive || slot.ref === null) {
+          needsRecompute.add(memberId);
         }
       } else {
         slot.activeTarget = false;
@@ -259,6 +336,14 @@ export class GroupLiveObserver {
         }
 
         if (slot.inGracePeriod) {
+          if (slot.suppressGrace) {
+            this.removeSlot(memberId);
+            changed = true;
+          } else {
+            // Release the retain slot now that the member is no longer running while keeping
+            // the frozen streaming preview and grace timer alive.
+            this.releaseSlotRef(slot);
+          }
           continue;
         }
 
@@ -279,6 +364,7 @@ export class GroupLiveObserver {
       const slot: TrackedMemberSlot = {
         memberId,
         threadId: target.member.threadId,
+        generation: this.nextSlotGeneration++,
         member: target.member,
         rosterIndex,
         firstStreamedAtMs: null,
@@ -288,6 +374,9 @@ export class GroupLiveObserver {
         firstObservedAtMs: startedAtMs,
         baselineSeq: latestSeqByMember.get(memberId) ?? 0,
         hasSeenOpenTurn: false,
+        lastObservedTurnKey: null,
+        settledTurnKey: null,
+        settledHidden: false,
         lastOpenActivity: null,
         activity: fallbackActivity(target.pendingKind, startedAtMs),
         ref: null,
@@ -297,9 +386,21 @@ export class GroupLiveObserver {
         suppressGrace: false,
       };
       this.slots.set(memberId, slot);
-      this.tryAttachRetain(slot);
-      this.recomputeSlot(slot);
+      needsRecompute.add(memberId);
       changed = true;
+    }
+
+    // 3. Allocate freed retain slots to active members without a ref, then recompute.
+    for (const [memberId, slot] of this.slots) {
+      if (!slot.activeTarget) continue;
+      const hadRef = slot.ref !== null;
+      if (!hadRef && this.sessions !== undefined) {
+        this.tryAttachRetain(slot);
+      }
+      const refAttached = !hadRef && slot.ref !== null;
+      if (refAttached || needsRecompute.has(memberId)) {
+        if (this.recomputeSlot(slot)) changed = true;
+      }
     }
 
     if (changed || this.snapshot.roomId !== this.roomId) {
@@ -307,16 +408,51 @@ export class GroupLiveObserver {
     }
   }
 
-  /** Bypass post-turn streaming grace when the user explicitly stops a member Turn. */
-  suppressGrace(memberId: string): void {
-    if (this.disposed) return;
+  /** Capture the current room/thread/slot/turn identity before issuing an async cancel(). */
+  getMemberStopToken(memberId: string, threadId: string): GroupLiveStopToken | null {
+    if (this.disposed || this.roomId === null) return null;
     const slot = this.slots.get(memberId);
-    if (slot === undefined) return;
+    if (slot === undefined || slot.threadId !== threadId) return null;
+    return {
+      roomId: this.roomId,
+      memberId,
+      threadId: slot.threadId,
+      slotGeneration: slot.generation,
+      turnKey: slot.lastObservedTurnKey,
+    };
+  }
+
+  /** Bypass post-turn streaming grace when the user explicitly stops a member Turn. */
+  suppressGrace(memberId: string, guard?: GroupLiveStopGuard): boolean {
+    if (this.disposed) return false;
+    if (guard?.roomId !== undefined && this.roomId !== guard.roomId) return false;
+    const slot = this.slots.get(memberId);
+    if (slot === undefined) return false;
+    if (guard?.threadId !== undefined && slot.threadId !== guard.threadId) return false;
+    if (guard?.slotGeneration !== undefined && slot.generation !== guard.slotGeneration) {
+      return false;
+    }
+    if (guard?.turnKey !== undefined) {
+      if (
+        guard.turnKey !== null &&
+        slot.lastObservedTurnKey !== null &&
+        slot.lastObservedTurnKey !== guard.turnKey
+      ) {
+        return false;
+      }
+      if (
+        slot.settledTurnKey !== null &&
+        (guard.turnKey === null || slot.settledTurnKey === guard.turnKey)
+      ) {
+        return false;
+      }
+    }
     slot.suppressGrace = true;
     if (slot.inGracePeriod) {
       this.removeSlot(memberId);
       this.publishImmediate();
     }
+    return true;
   }
 
   dispose(): void {
@@ -385,6 +521,7 @@ export class GroupLiveObserver {
   private recomputeSlot(slot: TrackedMemberSlot): boolean {
     const prevActivity = slot.activity;
     const prevGrace = slot.inGracePeriod;
+    const prevHidden = slot.settledHidden;
 
     // A retired member in its post-turn grace window holds its frozen streaming preview
     // until either the persisted GroupMessage arrives or the grace timer expires.
@@ -395,28 +532,75 @@ export class GroupLiveObserver {
     const entries = readEventEntries(slot.ref);
 
     if (entries === null) {
+      if (slot.settledTurnKey !== null && slot.pendingKind === undefined) {
+        slot.settledHidden = true;
+        return prevHidden !== slot.settledHidden || prevGrace !== slot.inGracePeriod;
+      }
+      slot.settledHidden = false;
       const next = fallbackActivity(slot.pendingKind, slot.firstObservedAtMs);
       slot.activity = next;
-      return !isSameLiveActivity(prevActivity, next) || prevGrace !== slot.inGracePeriod;
+      return (
+        !isSameLiveActivity(prevActivity, next) ||
+        prevGrace !== slot.inGracePeriod ||
+        prevHidden !== slot.settledHidden
+      );
+    }
+
+    const turnInfo = inspectLatestTurn(entries);
+
+    // If the latest turn matches one whose persisted GroupMessage already arrived, suppress
+    // both open streaming duplicates and any late turn/end grace revival until a new turn starts.
+    if (slot.settledTurnKey !== null) {
+      if (turnInfo === null || turnInfo.turnKey === slot.settledTurnKey) {
+        if (slot.pendingKind !== undefined) {
+          slot.settledHidden = false;
+          const next = fallbackActivity(slot.pendingKind, slot.firstObservedAtMs);
+          slot.activity = next;
+          return (
+            !isSameLiveActivity(prevActivity, next) ||
+            prevGrace !== slot.inGracePeriod ||
+            prevHidden !== slot.settledHidden
+          );
+        }
+        slot.settledHidden = true;
+        return prevHidden !== slot.settledHidden || prevGrace !== slot.inGracePeriod;
+      }
+      slot.settledTurnKey = null;
+      slot.settledHidden = false;
     }
 
     const derived = deriveLiveActivityFromEvents(entries, slot.pendingKind, slot.firstObservedAtMs);
 
     if (derived !== null) {
-      if (derived.phase !== "starting" || this.hasOpenTurnStart(entries)) {
+      const isNewTurn =
+        turnInfo !== null &&
+        !turnInfo.closed &&
+        slot.lastObservedTurnKey !== null &&
+        turnInfo.turnKey !== slot.lastObservedTurnKey;
+      if (turnInfo !== null && !turnInfo.closed) {
+        slot.lastObservedTurnKey = turnInfo.turnKey;
+      }
+      if (derived.phase !== "starting" || (turnInfo !== null && !turnInfo.closed)) {
         slot.hasSeenOpenTurn = true;
       }
-      slot.lastOpenActivity = derived;
-      if (slot.inGracePeriod) {
+      if (isNewTurn || slot.inGracePeriod) {
         this.clearGraceTimer(slot);
         slot.inGracePeriod = false;
         slot.graceEnteredAtMs = null;
+        slot.firstStreamedAtMs = null;
+        slot.suppressGrace = false;
       }
+      slot.settledHidden = false;
+      slot.lastOpenActivity = derived;
       slot.activity = derived;
       if (slot.firstStreamedAtMs === null && hasStreamingReply(derived)) {
         slot.firstStreamedAtMs = this.now();
       }
-      return !isSameLiveActivity(prevActivity, derived) || prevGrace !== slot.inGracePeriod;
+      return (
+        !isSameLiveActivity(prevActivity, derived) ||
+        prevGrace !== slot.inGracePeriod ||
+        prevHidden !== slot.settledHidden
+      );
     }
 
     // Latest turn in entries is closed (`turn/end` seen) and no pending interaction.
@@ -428,28 +612,26 @@ export class GroupLiveObserver {
       if (!slot.inGracePeriod) {
         this.enterGracePeriod(slot);
       }
-      return !isSameLiveActivity(prevActivity, slot.activity) || prevGrace !== slot.inGracePeriod;
+      return (
+        !isSameLiveActivity(prevActivity, slot.activity) ||
+        prevGrace !== slot.inGracePeriod ||
+        prevHidden !== slot.settledHidden
+      );
     }
 
     if (slot.activeTarget) {
       if (slot.suppressGrace) return false;
       const next = fallbackActivity(slot.pendingKind, slot.firstObservedAtMs);
       slot.activity = next;
-      return !isSameLiveActivity(prevActivity, next) || prevGrace !== slot.inGracePeriod;
+      return (
+        !isSameLiveActivity(prevActivity, next) ||
+        prevGrace !== slot.inGracePeriod ||
+        prevHidden !== slot.settledHidden
+      );
     }
 
     this.removeSlot(slot.memberId);
     return true;
-  }
-
-  private hasOpenTurnStart(entries: readonly SessionEventLikeEntry[]): boolean {
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const entry = entries[i];
-      if (entry?.type !== "event") continue;
-      if (entry.event.type === "turn/end") return false;
-      if (entry.event.type === "turn/start") return true;
-    }
-    return false;
   }
 
   private shouldKeepGrace(slot: TrackedMemberSlot): boolean {
@@ -478,10 +660,22 @@ export class GroupLiveObserver {
       if (this.disposed) return;
       const current = this.slots.get(slot.memberId);
       if (current !== slot) return;
-      if (!slot.activeTarget || slot.inGracePeriod) {
+      if (!slot.activeTarget) {
         this.removeSlot(slot.memberId);
         this.publishImmediate();
+        return;
       }
+      if (!slot.inGracePeriod) return;
+      // Member is still reported active: clear the expired grace preview but preserve the slot
+      // and event subscription so the next turn is observed immediately without waiting for sync.
+      slot.inGracePeriod = false;
+      slot.graceEnteredAtMs = null;
+      slot.firstStreamedAtMs = null;
+      slot.hasSeenOpenTurn = false;
+      slot.lastOpenActivity = null;
+      slot.suppressGrace = false;
+      this.recomputeSlot(slot);
+      this.publishImmediate();
     }, this.graceMs());
   }
 
@@ -548,6 +742,7 @@ export class GroupLiveObserver {
     }
     this.pendingThrottledFlush = false;
     const entries = [...this.slots.values()]
+      .filter((slot) => !slot.settledHidden)
       .sort(compareLiveSlots)
       .map(({ member, activity, inGracePeriod }) => ({ member, activity, inGracePeriod }));
     this.snapshot = {

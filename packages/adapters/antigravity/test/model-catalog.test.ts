@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   antigravityModelArguments,
+  normalizeAntigravityStoredModelRef,
   parseAntigravityAcpModelCatalog,
   parseAntigravityModels,
   readAcpEffectiveModelState,
@@ -741,6 +742,336 @@ describe("Antigravity model catalog", () => {
       ),
     ).toBeUndefined();
   });
+  it("canonicalizes ACP grouped display-name slugs back to availableModels canonical IDs", () => {
+    const availableModels = [
+      { modelId: "auto/gemini-4-neon:low", name: "Gemini 4 Neon · Routing Group (Low)" },
+      { modelId: "auto/gemini-4-neon:high", name: "Gemini 4 Neon · Routing Group (High)" },
+      { modelId: "auto/gemini-3.8-flash:low", name: "Gemini 3.8 Flash · Routing Group (Low)" },
+      { modelId: "auto/gemini-3.8-flash:high", name: "Gemini 3.8 Flash · Routing Group (High)" },
+    ];
+    const acpOptions: AntigravityAcpConfigOption[] = [
+      {
+        id: "model",
+        name: "Model",
+        currentValue: "gemini-3.8-flash-·-routing-group",
+        options: [
+          { value: "gemini-4-neon-·-routing-group", name: "Gemini 4 Neon · Routing Group" },
+          { value: "gemini-3.8-flash-·-routing-group", name: "Gemini 3.8 Flash · Routing Group" },
+        ],
+      },
+      {
+        id: "thought_level",
+        name: "Thinking",
+        currentValue: "high",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ];
+    const catalog = parseAntigravityAcpModelCatalog(availableModels, acpOptions);
+    expect(catalog.models.map(({ ref }) => ref.id)).toEqual([
+      "auto/gemini-4-neon",
+      "auto/gemini-3.8-flash",
+    ]);
+    expect(catalog.defaultModel).toEqual({ id: "auto/gemini-3.8-flash" });
+    expect(readAcpEffectiveModelState(acpOptions, catalog, availableModels)).toMatchObject({
+      effectiveModel: { id: "auto/gemini-3.8-flash" },
+      resolvedModelLabel: "Gemini 3.8 Flash · Routing Group",
+      effectiveThinkingOptionId: "high",
+    });
+
+    // Duplicate display names or baked-in effort choices must keep their distinct ACP values
+    // instead of colliding into duplicate model IDs.
+    const collidingCatalog = parseAntigravityAcpModelCatalog(
+      [{ modelId: "1-3/gemini-4-neon:high", name: "Gemini 4 Neon (High)" }],
+      [
+        {
+          id: "model",
+          name: "Model",
+          currentValue: "gemini-4-neon-a",
+          options: [
+            { value: "gemini-4-neon-a", name: "Gemini 4 Neon" },
+            { value: "gemini-4-neon-b", name: "Gemini 4 Neon" },
+          ],
+        },
+      ],
+    );
+    expect(collidingCatalog.models.map(({ ref }) => ref.id)).toEqual([
+      "gemini-4-neon-a",
+      "gemini-4-neon-b",
+    ]);
+
+    const bakedInCatalog = parseAntigravityAcpModelCatalog(
+      [
+        { modelId: "foo-high", name: "Foo (High)" },
+        { modelId: "foo-low", name: "Foo (Low)" },
+      ],
+      [
+        {
+          id: "model",
+          name: "Model",
+          currentValue: "foo:low",
+          options: [
+            { value: "foo:high", name: "Foo (High)" },
+            { value: "foo:low", name: "Foo (Low)" },
+          ],
+        },
+      ],
+    );
+    expect(bakedInCatalog.models.map(({ ref }) => ref.id)).toEqual(["foo:high", "foo:low"]);
+
+    // Malformed availableModels entries (blank / over-length modelId) must be ignored instead of
+    // throwing while opening a Session, without preventing valid entries from canonicalizing.
+    const noisyAvailable = [
+      { modelId: "", name: "Blank" },
+      { modelId: "   ", name: "Spaces" },
+      { modelId: "x".repeat(300), name: "Too Long" },
+      ...availableModels,
+    ];
+    const noisyCatalog = parseAntigravityAcpModelCatalog(noisyAvailable, acpOptions);
+    expect(noisyCatalog.models.map(({ ref }) => ref.id)).toEqual([
+      "auto/gemini-4-neon",
+      "auto/gemini-3.8-flash",
+    ]);
+    expect(readAcpEffectiveModelState(acpOptions, noisyCatalog, noisyAvailable)).toMatchObject({
+      effectiveModel: { id: "auto/gemini-3.8-flash" },
+      effectiveThinkingOptionId: "high",
+    });
+
+    // Case-insensitive display-name matching must round-trip cleanly between catalog publication
+    // and selection resolution, while conflicting multi-route display names keep distinct ACP IDs.
+    const caseDiffAvailable = [
+      { modelId: "1-3/foo:low", name: "Foo Model (Low)" },
+      { modelId: "1-3/foo:high", name: "Foo Model (High)" },
+    ];
+    const caseDiffModelChoices = [{ value: "foo-model", name: "FOO MODEL" }];
+    const caseDiffOptions: AntigravityAcpConfigOption[] = [
+      {
+        id: "model",
+        name: "Model",
+        currentValue: "foo-model",
+        options: caseDiffModelChoices,
+      },
+      {
+        id: "thought_level",
+        name: "Thinking",
+        currentValue: "low",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ];
+    const caseDiffCatalog = parseAntigravityAcpModelCatalog(caseDiffAvailable, caseDiffOptions);
+    expect(caseDiffCatalog.models.map(({ ref }) => ref.id)).toEqual(["1-3/foo"]);
+    expect(
+      resolveAntigravityAcpModelSelection(
+        caseDiffModelChoices,
+        caseDiffAvailable,
+        "1-3/foo",
+        "high",
+      ),
+    ).toEqual({
+      targetValue: "foo-model",
+      bakedInThinking: false,
+    });
+
+    const multiRouteConflictAvailable = [
+      ...caseDiffAvailable,
+      { modelId: "2-1/foo:high", name: "FOO MODEL (High)" },
+    ];
+    const conflictCatalog = parseAntigravityAcpModelCatalog(
+      multiRouteConflictAvailable,
+      caseDiffOptions,
+    );
+    expect(conflictCatalog.models.map(({ ref }) => ref.id)).toEqual(["foo-model"]);
+    expect(
+      resolveAntigravityAcpModelSelection(
+        caseDiffModelChoices,
+        multiRouteConflictAvailable,
+        "foo-model",
+        "high",
+      ),
+    ).toEqual({
+      targetValue: "foo-model",
+      bakedInThinking: false,
+    });
+
+    const slugConflictOptions: AntigravityAcpConfigOption[] = [
+      {
+        id: "model",
+        name: "Model",
+        currentValue: "foo-model",
+        options: [{ value: "foo-model", name: "Foo-Model" }],
+      },
+    ];
+    const slugConflictChoices = slugConflictOptions[0]!.options;
+    const slugConflictAvailable = [
+      { modelId: "1-3/foo", name: "Foo Model" },
+      { modelId: "2-1/foo", name: "Foo-Model" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(slugConflictChoices, slugConflictAvailable, "1-3/foo"),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(slugConflictChoices, slugConflictAvailable, "2-1/foo"),
+    ).toEqual({
+      targetValue: "foo-model",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        slugConflictChoices,
+        [{ modelId: "1-3/foo", name: "Foo Model" }],
+        "1-3/foo",
+      ),
+    ).toEqual({
+      targetValue: "foo-model",
+      bakedInThinking: false,
+    });
+
+    // Reject a slug fallback candidate whose display name is already claimed by another catalog model,
+    // while keeping unique slug fallback when no other catalog model claims that option.
+    const claimedSlugChoices = [{ value: "foo-model", name: "Bar Model" }];
+    const claimedSlugAvailable = [
+      { modelId: "1-3/foo", name: "Foo Model" },
+      { modelId: "2-1/bar", name: "Bar Model" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(claimedSlugChoices, claimedSlugAvailable, "2-1/bar"),
+    ).toEqual({
+      targetValue: "foo-model",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(claimedSlugChoices, claimedSlugAvailable, "1-3/foo"),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(
+        claimedSlugChoices,
+        [{ modelId: "1-3/foo", name: "Foo Model" }],
+        "1-3/foo",
+      ),
+    ).toEqual({
+      targetValue: "foo-model",
+      bakedInThinking: false,
+    });
+
+    // Never treat a distinct catalog base model (`1-3/foo-high`, which has its own variants) as a
+    // baked-in thinking variant of `1-3/foo`, while still allowing valid `1-3/foo:low` selection.
+    const distinctBaseChoices = [
+      { value: "1-3/foo:low", name: "Foo (Low)" },
+      { value: "1-3/foo-high", name: "Foo High" },
+    ];
+    const distinctBaseAvailable = [
+      { modelId: "1-3/foo:low", name: "Foo (Low)" },
+      { modelId: "1-3/foo-high", name: "Foo High" },
+      { modelId: "1-3/foo-high:low", name: "Foo High (Low)" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(
+        distinctBaseChoices,
+        distinctBaseAvailable,
+        "1-3/foo",
+        "high",
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(
+        distinctBaseChoices,
+        distinctBaseAvailable,
+        "1-3/foo:high",
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(
+        distinctBaseChoices,
+        distinctBaseAvailable,
+        "1-3/foo",
+        "low",
+      ),
+    ).toEqual({
+      targetValue: "1-3/foo:low",
+      bakedInThinking: true,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        distinctBaseChoices,
+        distinctBaseAvailable,
+        "1-3/foo-high",
+      ),
+    ).toEqual({
+      targetValue: "1-3/foo-high",
+      bakedInThinking: false,
+    });
+
+    // Standalone colon-suffixed single-variant models without sibling variants or a base option
+    // still recover when a stale thinking override (e.g. `xhigh`) is carried on resume, whereas
+    // models with sibling variants still reject unavailable effort overrides.
+    const soleColonChoices = [{ value: "1-3/sole:medium", name: "Sole (Medium)" }];
+    const soleColonAvailable = [{ modelId: "1-3/sole:medium", name: "Sole (Medium)" }];
+    expect(
+      resolveAntigravityAcpModelSelection(
+        soleColonChoices,
+        soleColonAvailable,
+        "1-3/sole:medium",
+        "xhigh",
+      ),
+    ).toEqual({
+      targetValue: "1-3/sole:medium",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        soleColonChoices,
+        [...soleColonAvailable, { modelId: "1-3/sole:low", name: "Sole (Low)" }],
+        "1-3/sole:medium",
+        "xhigh",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("normalizes stored Antigravity model refs across effort suffixes, ACP slugs, and unambiguous route-group renames", () => {
+    const catalog = parseAntigravityModels(
+      [
+        "auto/gemini-4-neon:low\tGemini 4 Neon · Routing Group (Low)",
+        "auto/gemini-4-neon:high\tGemini 4 Neon · Routing Group (High)",
+        "auto/gemini-3.8-flash:low\tGemini 3.8 Flash · Routing Group (Low)",
+        "auto/gemini-3.8-flash:high\tGemini 3.8 Flash · Routing Group (High)",
+        "1-1/claude-opus-4-6:high\tClaude Opus 4.6 · Group A (High)",
+        "1-1/claude-opus-4-6:xhigh\tClaude Opus 4.6 · Group A (XHigh)",
+        "1-2/claude-opus-4-6:high\tClaude Opus 4.6 · Group B (High)",
+        "1-2/claude-opus-4-6:xhigh\tClaude Opus 4.6 · Group B (XHigh)",
+      ].join("\n"),
+    );
+
+    expect(normalizeAntigravityStoredModelRef({ id: "auto/gemini-3.8-flash" }, catalog)).toEqual({
+      id: "auto/gemini-3.8-flash",
+    });
+    expect(
+      normalizeAntigravityStoredModelRef({ id: "auto/gemini-3.8-flash:high" }, catalog),
+    ).toEqual({ id: "auto/gemini-3.8-flash" });
+    expect(
+      normalizeAntigravityStoredModelRef({ id: "gemini-3.8-flash-·-routing-group" }, catalog),
+    ).toEqual({ id: "auto/gemini-3.8-flash" });
+    expect(normalizeAntigravityStoredModelRef({ id: "gemini-4-neon-·-1-副本" }, catalog)).toEqual({
+      id: "auto/gemini-4-neon",
+    });
+    // Ambiguous rename across Group A and Group B must return undefined instead of guessing.
+    expect(
+      normalizeAntigravityStoredModelRef({ id: "claude-opus-4-6-·-old-group" }, catalog),
+    ).toBeUndefined();
+    // An explicit route prefix that is absent from the catalog must never silently migrate to
+    // another route (e.g. `1-3/gemini-4-neon` must not resolve to `auto/gemini-4-neon`).
+    expect(
+      normalizeAntigravityStoredModelRef({ id: "1-3/gemini-4-neon" }, catalog),
+    ).toBeUndefined();
+    expect(
+      normalizeAntigravityStoredModelRef({ id: "1-3/gemini-4-neon:high" }, catalog),
+    ).toBeUndefined();
+  });
+
   it("rejects empty model catalogs", () =>
     expect(() => parseAntigravityAcpModelCatalog([])).toThrow("no usable Models"));
 });

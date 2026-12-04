@@ -380,7 +380,7 @@ describe("Antigravity ACP Session", () => {
       ["thought_level", "high"],
     ]);
     expect(session.initialState).toMatchObject({
-      effectiveModel: model("gemini-4-neon-·-150agy"),
+      effectiveModel: model("1-3/gemini-4-neon"),
       effectiveThinkingOptionId: "high",
     });
 
@@ -608,7 +608,7 @@ describe("Antigravity ACP Session", () => {
     );
     const coldResumeTransport = await start(coldResumeBaseSession, retiredTransports);
     expect(coldResumeTransport.setConfigOption.mock.calls).toEqual([["model", "foo-·-150agy"]]);
-    expect(coldResumeBaseSession.initialState.effectiveModel).toEqual(model("foo-·-150agy"));
+    expect(coldResumeBaseSession.initialState.effectiveModel).toEqual(model("1-3/foo"));
     expect(coldResumeBaseSession.initialState.effectiveThinkingOptionId).toEqual(thinking("low"));
 
     // Standalone single-variant models (e.g. `native-high` / `gpt-oss-120b-medium`) present in

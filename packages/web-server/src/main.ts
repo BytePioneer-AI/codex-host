@@ -100,7 +100,7 @@ import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
 import { RemoteSessions, remoteSessionId } from "./remote-sessions.ts";
-import { serveChClientGateway } from "./ch-client-gateway.ts";
+import { isLocalOwnerRequest, serveChClientGateway } from "./ch-client-gateway.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
 import { createOfficeEngine } from "./office-engine.ts";
 import { harnessIconStyles } from "./harness-icon-styles.ts";
@@ -125,7 +125,9 @@ import {
   serveGroupAttachmentUpload,
 } from "./group-attachments-http.ts";
 import {
+  PEER_ROLE_AVATAR_PREFIX,
   serveCatalogRoleAvatar,
+  servePeerRoleAvatar,
   serveCustomRoleAvatar,
   serveRoleAvatarUpload,
 } from "./role-avatars-http.ts";
@@ -960,13 +962,14 @@ const server = createWebServer((request, response) => {
           rpc,
           await resolvePeerEpoch(),
           SERVER_VERSION,
-          [resolve(values.workspace as string)],
           {
             attachments: peerAttachmentsAvailable,
             workspaceFiles: peerWorkspaceFilesAvailable,
             officePreview: peerWorkspaceFilesAvailable,
             delegation: peerDelegationAvailable,
             peerPairing: peerPairingEnabled(),
+            extensionUpdateTracking: true,
+            groupMemberSidebarVisibility: true,
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),
           },
@@ -992,6 +995,7 @@ const server = createWebServer((request, response) => {
       await serveChClientGateway(chHost, request, response, {
         authenticated: requestAuth !== undefined,
         safeMode: values["safe-mode"],
+        localOwner: isLocalOwnerRequest(request, trust, auth !== undefined, requestAuth),
       });
       return;
     }
@@ -1138,6 +1142,10 @@ const server = createWebServer((request, response) => {
     }
     if (request.method === "GET" && pathname === GROUP_ATTACHMENT_IMAGE_PATH) {
       serveGroupAttachmentImage(images, request, response);
+      return;
+    }
+    if (pathname.startsWith(PEER_ROLE_AVATAR_PREFIX)) {
+      await servePeerRoleAvatar(request, response, pathname, peerManager);
       return;
     }
     if (pathname.startsWith("/role-avatars/")) {

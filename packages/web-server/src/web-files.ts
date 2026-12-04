@@ -14,6 +14,14 @@ export interface WebFileRef {
   name: string;
   bytes: number;
 }
+export const WEB_FILE_ATTACHMENT_PREFIX = "web-file:";
+/** Upload response. `file` is the receipt; `nativePath` is not part of it. */
+export interface WebUploadResult {
+  readonly receiptId: string;
+  readonly file: WebFileRef;
+  /** Absolute stored path for an ordinary file. Omitted for images. */
+  readonly nativePath?: string;
+}
 export interface SavedFile {
   path: string;
   file: WebFileRef;
@@ -98,7 +106,7 @@ export class WebFiles {
     chunks: AsyncIterable<Uint8Array>,
     name?: string,
     imageMediaType?: string,
-  ) {
+  ): Promise<WebUploadResult> {
     this.prune();
     if (imageMediaType !== undefined) {
       const parts: Buffer[] = [];
@@ -170,7 +178,9 @@ export class WebFiles {
         file,
         expiresAt: Date.now() + 60 * 60 * 1000,
       });
-      return { receiptId, file };
+      // `file` stays the receipt `reference()` returns. The path is only named
+      // on this response so the uploader can open the existing preview.
+      return { receiptId, file, nativePath: path };
     } finally {
       await fd.close().catch(() => {});
       await rm(pending, { recursive: true, force: true });
@@ -255,7 +265,7 @@ export class WebFiles {
       const stat = lstatSync(path);
       if (!stat.isFile() || !Number.isSafeInteger(stat.size)) return undefined;
       return {
-        attachmentId: `web-file:${basename(folder)}/${encodeURIComponent(name)}`,
+        attachmentId: `${WEB_FILE_ATTACHMENT_PREFIX}${basename(folder)}/${encodeURIComponent(name)}`,
         name,
         bytes: stat.size,
       };

@@ -1,5 +1,10 @@
 import type { InputActions } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { VoiceErrorCode, VoiceTranscribeResult } from "@codexhost/shared-contracts";
+import type {
+  VoiceAudioFormat,
+  VoiceErrorCode,
+  VoiceTranscribeResult,
+} from "@codexhost/shared-contracts";
+import { convertAudioBlobToPcm16Wav, isWavMimeType } from "./voice-wav.ts";
 
 /** Service codes plus browser-side recording failures; the view localizes them. */
 export type VoiceInputError =
@@ -54,6 +59,8 @@ export interface VoiceInputOptions {
   isSessionLocked?: (sessionId: string) => boolean;
   /** Subscribe to Session/Workspace lifecycle updates so removed/archived entries clean up. */
   subscribeSessions?: (listener: () => void) => () => void;
+  /** Optional WAV conversion override (defaults to Web Audio 16kHz PCM16 WAV export). */
+  prepareWavAudio?: (audio: Blob, sampleRate: number) => Promise<Blob>;
 }
 
 const IDLE_STATE: VoiceInputState = Object.freeze({ phase: "idle", seconds: 0 });
@@ -106,6 +113,7 @@ export class VoiceInput {
   /** Streams whose MediaRecorder is asynchronously draining its final chunk. */
   private readonly drainingStreams = new Set<MediaStream>();
   private readonly unsubscribeSessions?: () => void;
+  private audioFormat: VoiceAudioFormat = "native";
 
   constructor(
     private readonly transcribe: (
@@ -121,6 +129,10 @@ export class VoiceInput {
 
   getSnapshot = (sessionId: string): VoiceInputState =>
     this.entries.get(sessionId)?.state ?? IDLE_STATE;
+
+  setAudioFormat(format: VoiceAudioFormat): void {
+    this.audioFormat = format;
+  }
 
   subscribe = (sessionId: string, listener: () => void): (() => void) => {
     let set = this.listeners.get(sessionId);
@@ -572,7 +584,19 @@ export class VoiceInput {
       }
     }, SLOW_TRANSCRIPTION_MS);
     try {
-      const result = await this.transcribe(entry.audio, abort.signal);
+      const rawAudio = entry.audio;
+      const audioToUpload =
+        this.audioFormat === "wav" && !isWavMimeType(rawAudio.type)
+          ? await (this.options.prepareWavAudio ?? convertAudioBlobToPcm16Wav)(rawAudio, 16000)
+          : rawAudio;
+      if (
+        generation !== entry.generation ||
+        this.entries.get(sessionId) !== entry ||
+        abort.signal.aborted
+      ) {
+        return;
+      }
+      const result = await this.transcribe(audioToUpload, abort.signal);
       if (generation !== entry.generation || this.entries.get(sessionId) !== entry) return;
       if (!this.isSessionPresent(sessionId)) {
         this.discard(sessionId);

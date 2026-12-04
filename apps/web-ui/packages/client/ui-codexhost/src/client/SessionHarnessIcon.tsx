@@ -7,7 +7,7 @@ import type { ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 import {
   harnessIconSources,
   IconDataOutlineRegular,
-  knownRoleAvatar,
+  sessionRoleAvatar,
   RemotePluginIcon,
   ROLE_ACCENT_SWATCHES,
   RoleAvatar,
@@ -41,8 +41,7 @@ function useSessionActiveRole(sessionId: SessionId, list: HostObservable<Session
     () => list.getSnapshot().byId[sessionId]?.projectionValues?.draftRoleSlug ?? null,
   );
   useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
-  if (roleSnapshot !== null) return knownRoleAvatar(roleSnapshot.slug) ?? roleSnapshot;
-  return draftRoleSlug !== null ? knownRoleAvatar(draftRoleSlug) : undefined;
+  return sessionRoleAvatar(sessionId, roleSnapshot, draftRoleSlug);
 }
 
 export function SessionRoleBadge({
@@ -85,6 +84,11 @@ export function SessionHarnessIcon({
     (fn) => list.subscribe(fn),
     () => list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost?.hostId,
   );
+  const hostOnline = useSyncExternalStore(
+    (fn) => list.subscribe(fn),
+    () =>
+      list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost?.state !== "disconnected",
+  );
   const activeRole = useSessionActiveRole(sessionId, list);
 
   const icon = identity ? harnessIconSources(identity.id, hostId) : undefined;
@@ -116,6 +120,8 @@ export function SessionHarnessIcon({
     return (
       <RoleAvatar
         avatar={activeRole.avatar}
+        hostId={hostId}
+        hostOnline={hostOnline}
         accentColor={activeRole.accentColor}
         size={roleSize}
         title={tooltip}

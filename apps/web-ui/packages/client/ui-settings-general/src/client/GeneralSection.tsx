@@ -26,7 +26,14 @@ const GENERAL_GROUPS: readonly PreferenceGroupSpec[] = [
   },
   {
     title: "general.interaction",
-    items: ["transcript-view", "developer-tools", "shortcuts", "link-opening", "composer-enter"],
+    items: [
+      "transcript-view",
+      "developer-tools",
+      "shortcuts",
+      "link-opening",
+      "composer-enter",
+      "codexhost.voice",
+    ],
   },
 ];
 

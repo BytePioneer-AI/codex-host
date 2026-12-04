@@ -15,6 +15,7 @@ export {
   publishRoleAvatars,
   roleAvatarUrl,
   roleAvatarsVersion,
+  sessionRoleAvatar,
   setRoleAvatarUrlResolver,
   subscribeRoleAvatars,
 } from "./role-avatars.ts";

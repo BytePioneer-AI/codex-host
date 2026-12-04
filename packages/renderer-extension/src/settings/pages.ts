@@ -79,7 +79,13 @@ import { confirmUpdateWithRunningTasks } from "./update-confirmation.js";
 import { describeUpdateFailure } from "./update-failure-messages.js";
 import { RendererRequestTransportError } from "../renderer-request-sender.js";
 
-export const CODEXHOST_GITHUB_REPOSITORY_URL = "https://github.com/BytePioneer-AI/codex-host";
+import {
+  CODEXHOST_GITHUB_REPOSITORY_URL,
+  createGitHubStarControl,
+  type GitHubStarClient,
+} from "./github-star-control.js";
+
+export { CODEXHOST_GITHUB_REPOSITORY_URL };
 export const CODEXHOST_RELEASES_URL = `${CODEXHOST_GITHUB_REPOSITORY_URL}/releases`;
 export const CODEXHOST_RELEASES_LATEST_URL = `${CODEXHOST_RELEASES_URL}/latest`;
 export const CODEXHOST_ISSUES_URL = `${CODEXHOST_GITHUB_REPOSITORY_URL}/issues`;
@@ -126,7 +132,7 @@ export const DEFAULT_RENDERER_SETTINGS_PAGE_IDS = [
 
 export type DefaultRendererSettingsPageId = (typeof DEFAULT_RENDERER_SETTINGS_PAGE_IDS)[number];
 
-export interface RendererUpdateClient extends MacOsSigningClient {
+export interface RendererUpdateClient extends MacOsSigningClient, GitHubStarClient {
   checkUpdate(): Promise<UpdateCheckResult | null>;
   startUpdate(): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
@@ -338,7 +344,12 @@ function aboutPage(
       tagline.className = "settings-about-tagline";
       tagline.textContent = messages.aboutTagline;
       brandMeta.append(titleRow, tagline);
-      brand.append(mark, brandMeta);
+      const client = getClient();
+      brand.append(
+        mark,
+        brandMeta,
+        createGitHubStarControl(document, messages, client, context.signal, true),
+      );
 
       const introduction = document.createElement("div");
       introduction.className = "settings-about-copy";
@@ -377,7 +388,6 @@ function aboutPage(
           href: CODEXHOST_ISSUES_URL,
         }),
       );
-      const client = getClient();
       const consoleEntry = consoleSection(document, messages, client);
       if (consoleEntry) linksCard.append(consoleEntry);
       linksGroup.append(linksTitle, linksCard);
@@ -401,21 +411,18 @@ function aboutPage(
   });
 }
 
-function updateStarBanner(document: Document, messages: RendererSettingsMessages): HTMLElement {
+function updateStarBanner(
+  context: RendererSettingsPageMountContext,
+  messages: RendererSettingsMessages,
+  client: RendererUpdateClient | null,
+): HTMLElement {
+  const document = context.content.ownerDocument;
   const banner = document.createElement("div");
   banner.className = "settings-update-star";
   const copy = document.createElement("p");
   copy.className = "settings-update-star__copy";
   copy.textContent = messages.updateStarCallout;
-  const link = document.createElement("a");
-  link.className = "settings-update-link settings-update-star__link";
-  link.href = CODEXHOST_GITHUB_REPOSITORY_URL;
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  const star = createRendererSettingsIcon("star", 14);
-  star.classList.add("settings-update-star__mark");
-  link.append(createRendererSettingsIcon("github", 15), messages.updateStarLink, star);
-  banner.append(copy, link);
+  banner.append(copy, createGitHubStarControl(document, messages, client, context.signal));
   return banner;
 }
 
@@ -633,7 +640,7 @@ function updatesPage(
       const notes = document.createElement("div");
       notes.className = "settings-update-notes-section";
       const macosSigning = createMacOsSigningSection(document, messages, context.signal);
-      const starBanner = updateStarBanner(document, messages);
+      const starBanner = updateStarBanner(context, messages, getClient());
 
       page.append(header, heroCard, macosSigning.card, controls, starBanner, notes);
       context.content.append(page);

@@ -64,7 +64,8 @@ export function registerAgent(
   session.setLocalWindowSize(connectionWindowSize);
   let name: string | undefined;
   let token: string | undefined;
-  let pong = true;
+  let missedPongs = 0;
+  const maxMissedPongs = 2;
   const agent: Agent = {
     session,
     phones: new Set(),
@@ -135,19 +136,22 @@ export function registerAgent(
     }
     for (const phone of agent.phones) phone.destroy();
   };
+  const markAlive = () => {
+    missedPongs = 0;
+  };
   const timeout = setTimeout(() => agent.close(closeCodes.registrationTimeout), 10_000);
   const heartbeat = setInterval(() => {
-    if (!pong) {
+    if (missedPongs >= maxMissedPongs) {
       unregister("timeout");
       ws.terminate();
       return;
     }
-    pong = false;
+    missedPongs++;
     ws.ping();
   }, options.heartbeatInterval ?? 25_000);
-  ws.on("pong", () => {
-    pong = true;
-  });
+  ws.on("pong", markAlive);
+  ws.on("ping", markAlive);
+  ws.on("message", markAlive);
   ws.once("close", () => {
     clearTimeout(timeout);
     clearInterval(heartbeat);

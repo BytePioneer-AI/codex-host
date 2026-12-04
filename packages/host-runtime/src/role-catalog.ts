@@ -23,8 +23,8 @@ import { errorMessage } from "./desktop-rpc.js";
 const CACHE_TTL_MS = 5 * 60 * 1_000;
 const STALE_FALLBACK_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
 const FETCH_TIMEOUT_MS = 8_000;
-const LIKES_FETCH_TIMEOUT_MS = 2_500;
-const LIKES_ATTACH_BUDGET_MS = 450;
+const LIKES_FETCH_TIMEOUT_MS = 4_000;
+const LIKES_ATTACH_BUDGET_MS = 2_000;
 const MAX_CATALOG_BYTES = 2 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 const CATALOG_CACHE_FILENAME = ".catalog-cache.json";
@@ -261,13 +261,11 @@ export class RoleCatalogService {
     }
 
     const nextMy = currentMy + 1;
-    const updatedLocal = { ...myLikes, [slug]: nextMy };
-    await this.#writeLocalLikes(updatedLocal);
-
     let nextLikes = currentKnown + 1;
     if (this.#statsUrl) {
+      let response: Response;
       try {
-        const response = await this.#fetch(`${this.#statsUrl}/roles/like`, {
+        response = await this.#fetch(`${this.#statsUrl}/roles/like`, {
           method: "POST",
           headers: {
             "content-type": "application/json",
@@ -277,16 +275,27 @@ export class RoleCatalogService {
           body: JSON.stringify({ slug, delta: 1 }),
           signal: AbortSignal.timeout(LIKES_FETCH_TIMEOUT_MS),
         });
-        if (response.ok) {
-          const parsed = remoteLikePostResponseSchema.safeParse(await response.json());
-          if (parsed.success) {
-            nextLikes = Math.max(parsed.data.likes, nextLikes);
-          }
-        }
       } catch (error) {
-        this.#diagnose(`Role like report failed for ${slug}: ${errorMessage(error)}`);
+        const message = `Role like report failed for ${slug}: ${errorMessage(error)}`;
+        this.#diagnose(message);
+        throw new Error(message);
       }
+      if (!response.ok) {
+        const message = `Role like report failed for ${slug}: HTTP ${response.status}`;
+        this.#diagnose(message);
+        throw new Error(message);
+      }
+      const parsed = remoteLikePostResponseSchema.safeParse(await response.json());
+      if (!parsed.success) {
+        const message = `Role like report returned invalid payload for ${slug}`;
+        this.#diagnose(message);
+        throw new Error(message);
+      }
+      nextLikes = Math.max(parsed.data.likes, nextLikes);
     }
+
+    const updatedLocal = { ...myLikes, [slug]: nextMy };
+    await this.#writeLocalLikes(updatedLocal);
 
     this.#knownMinLikes.set(slug, nextLikes);
     if (this.#remoteLikes) {
@@ -357,13 +366,20 @@ export class RoleCatalogService {
           },
           signal: AbortSignal.timeout(LIKES_FETCH_TIMEOUT_MS),
         });
-        if (!response.ok) return this.#remoteLikes?.likes;
+        if (!response.ok) {
+          this.#diagnose(`Role likes fetch failed: HTTP ${response.status}`);
+          return this.#remoteLikes?.likes;
+        }
         const parsed = remoteLikesResponseSchema.safeParse(await response.json());
-        if (!parsed.success) return this.#remoteLikes?.likes;
+        if (!parsed.success) {
+          this.#diagnose("Role likes fetch returned invalid payload");
+          return this.#remoteLikes?.likes;
+        }
         const likes = normalizeLikesRecord(parsed.data.likes);
         this.#remoteLikes = { likes, fetchedAtMs: this.#now() };
         return likes;
-      } catch {
+      } catch (error) {
+        this.#diagnose(`Role likes fetch failed: ${errorMessage(error)}`);
         return this.#remoteLikes?.likes;
       }
     })().finally(() => {

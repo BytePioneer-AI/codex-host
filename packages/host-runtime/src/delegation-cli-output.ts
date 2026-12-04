@@ -11,6 +11,7 @@ import {
   type ThreadCancelResult,
   type ThreadSendMailboxResult,
   type ThreadSendResult,
+  type ThreadUnwatchResult,
   type ThreadWatchListResult,
   type ThreadWatchResult,
 } from "./delegation-types.js";
@@ -224,6 +225,18 @@ export function compactDelegationOutput(
         status: result.status,
         timeoutMs: result.timeoutMs,
         ...(result.pendingQuestions?.length ? { pendingQuestions: result.pendingQuestions } : {}),
+      };
+    }
+    case "thread unwatch": {
+      const result = body as ThreadUnwatchResult;
+      return {
+        notify: targetLink(result.notifyThreadId),
+        ...(result.threadId ? { thread: threadLink(result.threadId) } : {}),
+        removed: result.removed.map(({ threadId, state }) => ({
+          thread: threadLink(threadId),
+          state,
+        })),
+        inFlight: result.inFlight.map(({ threadId }) => threadLink(threadId)),
       };
     }
     case "thread watches": {

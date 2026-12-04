@@ -33,7 +33,7 @@ $CODEXHOST_DATA_DIR/                       # 默认 ~/.codexhost/
 - `host-extensions/` 独立于 Harness 插件目录，发现阶段不执行任何扩展代码。通过 `codexhost/extensions/install` 首次安装扩展后，共享 Host 会在无 Desktop 槽位冲突且可选 `backend` 正常启动的前提下自动写入 `enabled.json` 并激活；若存在 Desktop 槽位冲突或 `backend` 启动失败，则保留为已安装未启用状态并记录诊断。
 - 安装、更新与卸载都在代次目录上原子完成；覆盖重装与更新生成新的 `activationId` 与 `digest`，保留已有启停状态与 `host-extension-data/<id>/` 中的独立设置和数据。
 - 路径穿越、`..`、符号链接越界和 POSIX 组/他用户可写权限均会被发现和安装校验拒绝。
-- **Codex Desktop 默认目录扩展一次性种子安装**：本机 Codex Desktop 首次连接或启动 Host 时，Host 在后台非阻塞地下载并校验经审核锁定的发布包（固定版本号与 SHA-256，当前为官方纯 Codex Desktop 轻量版 `sidebar-thread-tree-lite` `0.1.2`；安装来源仍记录为 `source: { type: "catalog", id }` 以便用户后续主动在市场中管理、升级或切换为社区版），安装并启用后发布变更通知供运行中的 Desktop 窗口即时热注入，并把已处理 ID 记录在 `$CODEXHOST_DATA_DIR/host-extensions/.default-extensions.json`。该流程遵循以下约束：
+- **Codex Desktop 默认目录扩展一次性种子安装**：本机 Codex Desktop 首次连接或启动 Host 时，Host 在后台非阻塞地下载并校验经审核锁定的发布包（固定版本号与 SHA-256，当前为官方纯 Codex Desktop 轻量版 `sidebar-thread-tree-lite` `0.1.3`；安装来源仍记录为 `source: { type: "catalog", id }` 以便用户后续主动在市场中管理、升级或切换为社区版），安装并启用后发布变更通知供运行中的 Desktop 窗口即时热注入，并把已处理 ID 记录在 `$CODEXHOST_DATA_DIR/host-extensions/.default-extensions.json`。该流程遵循以下约束：
   - 仅在已记录标记前执行一次；用户手动禁用、卸载、恢复（`disableAll`）或磁盘已存在同名安装时，记录为已处理且不覆写、不强启。
   - 若目标扩展声明的 `manifest.slots` 与当前已启用的 Desktop 扩展冲突，保留为已安装未启用状态并记录已处理，不抢占已有槽位。
   - 下载或网络失败仅记诊断日志，不写已处理标记，等待下次启动重试；Host 关闭时会中止在途下载。
@@ -142,6 +142,11 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 - 浏览器宿主通过 `codexhost/extensions/snapshot` 获取当前已启用快照，并订阅 `GET /api/ch/v1/events` 的 `extensions-changed` 事件驱动对账（单标签页引用计数复用，且在支持 Web Locks + `BroadcastChannel` 的同源多标签页间共享 1 条事件流，避免耗尽 HTTP/1.1 连接池），仅激活含 `manifest.web` 的条目；同代次仅设置修订变化时原地通知 `storage.onChange` 而不重建 DOM。
 - 传统 DSH Web 插件的独立管理/恢复入口（`WebUiExtensions` / `/extensions`）与之隔离并保持独立可用。
 - `api.tabIcon?.set(pngDataUrl | null)` 提交属于当前扩展的标签页图标贡献。仅接受小于 128 KiB 的 PNG data URL；传 `null` 清除本扩展贡献。宿主在文档隐藏（`visibilityState === "hidden"`）、显式清除或扩展卸载时按原 DOM 顺序恢复原有 `link[rel~="icon"]` 节点，多个 Web 扩展之间保持独立所有权并在全部释放后自动清理监听器。该接口仅作用于当前 CodexHost 文档。
+- `api.rightSidebar?.registerTab(spec)` / `openTab(id, options?)` / `toggleTab(id, options?)` 向 CH Web 与独立 Desktop Shell 的右侧工作区面板注册原生一等标签页（旧宿主可能无此属性，扩展应先检查可用性）：
+  - **强命名空间隔离**：底层注册到 `sidebarRightTabs` 的类型标识固定为宿主托管的 `cx-ext-right-tab:<extensionId>:<id>`，不可覆盖或抢占 `files`、`terminal`、`browser`、`plan`、`guide` 等内置标签类型；传入 `spec.id` 为扩展内稳定注册 ID，渲染回调 `context.tabId` 为运行期具体标签实例 ID。
+  - **入口与顶栏按钮**：`showInGuide`（默认 `true`）在右侧栏「开始」页渲染原生入口卡片（排在内置入口之后）；`pinInStrip: true` 在右侧栏顶栏快捷区渲染常驻切换按钮，快捷区带最大宽度与横向滚动约束，窄分栏与移动端下始终保证内置分栏/全屏/收起按钮可达；支持通过 `openTab` / `toggleTab` 传入 `params` 并自动展开折叠中的右侧栏。
+  - **上下文、样式与图标白名单**：`render(container, context)` 接收独立子容器（提供 `--cx-page-*` 语义主题变量）与 `context`（挂载级 `signal`、`tabId`、`sessionId`、`session`、`onSessionChange`、`params`、`onParamsChange`、`setTitle`、`close`）；`spec.icon` 仅接受当前页面真实 `origin` 下本扩展激活代次的 `api.assets.url(...)` 资产路径或 ≤ 256 KiB 的 `data:image/(png|jpeg|webp|svg+xml)`，并通过 `<img>` 渲染（拒绝外链、`javascript:` 与路径穿越）。
+  - **生命周期与兜底**：调用返回 disposer 或扩展禁用、卸载、热更新时，宿主中止所有挂载 `signal`、执行清理、释放动态标题覆盖、关闭所有已采纳会话中打开的对应标签并移除快捷按钮；若跨刷新持久化布局中残留未启用或已卸载扩展的标签记录，宿主优雅回退至原生不可用占位并允许关闭，不影响其余内置标签。
 
 ## 单实例 Node 后端（`backend`）
 

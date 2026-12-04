@@ -1107,6 +1107,7 @@
 }
 
 .testInline[data-ok="false"] {
+  align-items: flex-start;
   color: var(--dsw-alias-state-error-primary);
 }
 
@@ -1119,6 +1120,7 @@
   flex: none;
   width: 6px;
   height: 6px;
+  margin-top: 5.5px;
   border-radius: 50%;
   background: var(--dsw-alias-state-error-primary);
 }
@@ -1129,6 +1131,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.testInline[data-ok="false"] .testInlineText {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Collapsible project subset picker shown after a successful connection probe */

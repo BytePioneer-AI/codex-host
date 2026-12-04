@@ -163,6 +163,7 @@ export async function planGroupMember(
     ...(snapshot ? { roleSlug: snapshot.slug, roleSnapshot: snapshot } : {}),
     status: "active",
     ...(input.kind !== "existing" && room.projectlessWorkspace ? { projectless: true } : {}),
+    showInSidebar: input.kind === "existing",
     joinedAtSeq: room.lastSeq,
     lastDeliveredSeq:
       input.kind === "existing" && input.includeRecentHistory !== false ? 0 : room.lastSeq,

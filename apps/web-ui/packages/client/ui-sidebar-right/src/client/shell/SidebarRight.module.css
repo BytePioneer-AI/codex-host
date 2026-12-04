@@ -146,11 +146,41 @@
   }
 }
 
+/* Make each right-sidebar tab strip an inline-size container so extension strip shortcuts
+   budget against the owning pane's actual width rather than the full viewport. */
+.panel :global([data-dockkit-strip]) {
+  container-type: inline-size;
+}
+
+/* Bounded horizontally-scrollable tray for extension top-strip shortcuts so built-in
+   split, fullscreen, and collapse controls always remain reachable even in narrow splits. */
+.stripActions {
+  display: inline-flex;
+  flex: 0 1 auto;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+  max-width: min(140px, 34vw);
+  max-width: clamp(0px, calc(100cqi - 164px), 140px);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.stripActions::-webkit-scrollbar {
+  display: none;
+}
+
+.stripActions:empty,
+.stripActions:not(:has(*)) {
+  display: none;
+}
+
 /* The geometry of a message's action row button (ui-chat MessageIconActions),
    shared with the kit's split control beside it: a 28px circle around a 15px glyph. */
 .iconButton {
   display: inline-flex;
-  flex: none;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   width: 28px;

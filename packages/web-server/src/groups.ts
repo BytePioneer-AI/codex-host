@@ -56,6 +56,7 @@ export interface RemoteGroupPeer {
   readonly color?: string | undefined;
   readonly online: boolean;
   readonly filePreview?: boolean | undefined;
+  readonly memberSidebarVisibility?: boolean | undefined;
   readonly host: GroupHostClient;
 }
 
@@ -111,6 +112,7 @@ function projectRemoteRoom(peer: RemoteGroupPeer, room: GroupRoom): GroupRoom {
       state: peer.state,
       ...(peer.color !== undefined ? { color: peer.color } : {}),
       ...(peer.filePreview === true ? { filePreview: true } : {}),
+      ...(peer.memberSidebarVisibility === true ? { memberSidebarVisibility: true } : {}),
     },
   };
 }
@@ -296,6 +298,16 @@ export class WebGroups {
     rpc.register(GROUPS_UPDATE_MEMBER_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsUpdateMemberParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      if (
+        peer !== undefined &&
+        parsed.showInSidebar !== undefined &&
+        peer.memberSidebarVisibility !== true
+      ) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support member sidebar visibility; update the remote host.",
+        );
+      }
       const raw = await (peer?.host ?? this.host).request(GROUPS_UPDATE_MEMBER_METHOD, {
         ...parsed,
         roomId: nativeRoomId,

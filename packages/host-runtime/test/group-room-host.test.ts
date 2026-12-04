@@ -924,3 +924,41 @@ it("allocates a projectless defaultCwd when omitted, marks members projectless, 
     rmSync(gitDir, { recursive: true, force: true });
   }
 });
+
+it("persists non-negative durationMs on completed agent group messages while omitting it on user posts", async () => {
+  const { call, create, post, read, started, answer } = await setup();
+  const room = await create([{ kind: "harness", harnessId: "pi", handle: "alice" }], {
+    title: "Duration Room",
+  });
+  const alice = room.members[0]!;
+
+  const posted = await post(
+    room.roomId,
+    `${formatGroupMemberMentionLink("alice", alice.memberId)} Check latency`,
+  );
+  expect(posted.message.durationMs).toBeUndefined();
+
+  const turnId = await started(alice.threadId);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await answer(turnId, 0, "Latency looks good.");
+
+  await vi.waitFor(async () => {
+    const messages = await read(room.roomId);
+    const agentReply = messages.at(-1);
+    expect(agentReply).toMatchObject({
+      senderType: "agent",
+      senderMemberId: alice.memberId,
+      content: "Latency looks good.",
+    });
+    expect(typeof agentReply?.durationMs).toBe("number");
+    expect(Number.isInteger(agentReply?.durationMs)).toBe(true);
+    expect(agentReply!.durationMs!).toBeGreaterThanOrEqual(0);
+  });
+
+  const fetched = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  );
+  const fetchedAgent = fetched.messages.find((msg) => msg.senderType === "agent");
+  expect(typeof fetchedAgent?.durationMs).toBe("number");
+  expect(fetchedAgent!.durationMs!).toBeGreaterThanOrEqual(0);
+});

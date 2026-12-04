@@ -1,5 +1,5 @@
 /** Main-column Multi-Harness Group Chat panel (`GROUP_CHAT_PANEL_ID = "codexhost-group-chat"`). */
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type {
   AgentRole,
@@ -7,23 +7,32 @@ import type {
   GroupMessage,
   GroupUnmentionedPolicy,
 } from "@codexhost/shared-contracts";
-import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type {
+  ISessions,
+  SessionId,
+  SessionListState,
+} from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
+import type { MainPanelId, PanelInfo } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button, IconWarningOutlineRegular, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
-import { deriveRoomActivity, deriveRoomNeedsYou } from "./derive.ts";
+import { deriveMemberRuntimeStatus, deriveRoomNeedsYou, visibleRoomMembers } from "./derive.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
 import { GroupComposer, type GroupComposerSendPayload } from "./GroupComposer.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import { GroupTimeline } from "./GroupTimeline.tsx";
+import { GroupLiveObserver, type GroupLiveObserverTarget } from "./live-observer.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
 export interface GroupChatPageFace {
   readonly groupStore: GroupStore;
+  readonly sessions?: ISessions | undefined;
+  readonly panelInfo?: HostObservable<PanelInfo> | undefined;
+  readonly groupPanelId?: MainPanelId | undefined;
   readonly sessionsList: HostObservable<SessionListState>;
   readonly sessionStatus: HostObservable<SessionStatusSnapshot>;
   readonly workspacesList: HostObservable<WorkspaceSnapshot>;
@@ -42,8 +51,13 @@ export interface GroupChatPageFace {
 
 export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroups">;
 
+const noopUnsubscribe = (): void => {};
+
 export function GroupChatPage({
   groupStore,
+  sessions,
+  panelInfo,
+  groupPanelId,
   sessionsList,
   sessionStatus,
   workspacesList,
@@ -71,13 +85,50 @@ export function GroupChatPage({
     (fn) => harnessCatalog.subscribe(fn),
     () => harnessCatalog.getSnapshot(),
   );
+  const currentPanelId = useSyncExternalStore(
+    (fn) => (panelInfo ? panelInfo.subscribe(fn) : noopUnsubscribe),
+    () => (panelInfo ? panelInfo.getSnapshot().activePanelId : null),
+  );
+  const isPanelActive =
+    panelInfo === undefined || groupPanelId === undefined || currentPanelId === groupPanelId;
+
+  const liveObserver = useMemo(() => new GroupLiveObserver(sessions), [sessions]);
+  useEffect(() => () => liveObserver.dispose(), [liveObserver]);
+  const liveSnapshot = useSyncExternalStore(liveObserver.subscribe, liveObserver.getSnapshot);
 
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [replyTarget, setReplyTarget] = useState<GroupMessage | null>(null);
+  const [followingTail, setFollowingTail] = useState(true);
 
   const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
   const room =
     activeRoomId === null ? undefined : state.rooms.find((item) => item.roomId === activeRoomId);
+  const messages = room === undefined ? [] : (state.messagesByRoom[room.roomId] ?? []);
+
+  const liveTargets = useMemo<readonly GroupLiveObserverTarget[]>(() => {
+    if (room === undefined) return [];
+    const result: GroupLiveObserverTarget[] = [];
+    for (const member of visibleRoomMembers(room)) {
+      const runtime = deriveMemberRuntimeStatus(member, sessionList, sessionStatuses);
+      if (runtime.status === "running" || runtime.status === "needs-you") {
+        result.push({
+          member,
+          status: runtime.status,
+          ...(runtime.pendingKind !== undefined ? { pendingKind: runtime.pendingKind } : {}),
+        });
+      }
+    }
+    return result;
+  }, [room, sessionList, sessionStatuses]);
+
+  useEffect(() => {
+    liveObserver.sync({
+      active: isPanelActive && room !== undefined,
+      roomId: room?.roomId ?? null,
+      targets: liveTargets,
+      messages,
+    });
+  }, [liveObserver, isPanelActive, room, liveTargets, messages]);
 
   useEffect(() => {
     void groupStore.loadRooms().catch(() => undefined);
@@ -86,6 +137,7 @@ export function GroupChatPage({
   useEffect(() => {
     setReplyTarget(null);
     setAddMemberOpen(false);
+    setFollowingTail(true);
     if (activeRoomId !== null) {
       void groupStore.loadRoom(activeRoomId).catch(() => undefined);
     }
@@ -140,12 +192,21 @@ export function GroupChatPage({
     );
   }
 
-  const messages = state.messagesByRoom[room.roomId] ?? [];
   const hasMore = state.hasMoreByRoom[room.roomId] ?? false;
   const loadingRoom = state.loadingRoomId === room.roomId && messages.length === 0;
   const loadingOlder = state.loadingOlderRoomId === room.roomId;
+  const timelineVisible = !(state.roomError !== null && messages.length === 0) && !loadingRoom;
+  const liveEntries = liveSnapshot.roomId === room.roomId ? liveSnapshot.entries : [];
   const needsYouItems = deriveRoomNeedsYou(room, sessionList, sessionStatuses);
-  const activity = deriveRoomActivity(room, sessionList, sessionStatuses);
+  const liveNeedsYouMemberIds = new Set(
+    liveEntries
+      .filter((entry) => entry.activity.phase === "needs-you")
+      .map((entry) => entry.member.memberId),
+  );
+  const topNeedsYouItems =
+    timelineVisible && followingTail
+      ? needsYouItems.filter((item) => !liveNeedsYouMemberIds.has(item.member.memberId))
+      : needsYouItems;
 
   const handleAddMembers = async (
     entries: ReadonlyArray<{ readonly key: string; readonly input: GroupCreateMemberInput }>,
@@ -185,9 +246,9 @@ export function GroupChatPage({
         t={t}
       />
 
-      {needsYouItems.length > 0 && (
+      {topNeedsYouItems.length > 0 && (
         <div className={css.needsYouBar} role="region" aria-label={t("needsYou.title")}>
-          {needsYouItems.map((item) => (
+          {topNeedsYouItems.map((item) => (
             <div key={item.member.memberId} className={css.needsYouItem}>
               <div className={css.needsYouInfo}>
                 <IconWarningOutlineRegular size={14} style={{ flex: "none" }} />
@@ -235,7 +296,7 @@ export function GroupChatPage({
           messages={messages}
           hasMore={hasMore}
           loadingOlder={loadingOlder}
-          runningMembers={activity.runningMembers}
+          liveEntries={liveEntries}
           harnessLabelOf={harnessLabelOf}
           groupStore={groupStore}
           onLoadEarlier={() => {
@@ -243,6 +304,7 @@ export function GroupChatPage({
           }}
           onJumpThread={(threadId) => groupStore.jumpToMemberThread(room.roomId, threadId)}
           onReply={(msg) => setReplyTarget(msg)}
+          onFollowingTailChange={setFollowingTail}
           t={t}
         />
       )}

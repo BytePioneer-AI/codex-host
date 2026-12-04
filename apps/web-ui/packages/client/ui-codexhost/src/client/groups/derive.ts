@@ -117,18 +117,38 @@ export function roomTimestampMs(iso: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/** Whether a group member's native Thread stays visible in the sidebar (legacy records without `showInSidebar` remain visible). */
+export function isGroupMemberVisibleInSidebar(member: Pick<GroupMember, "showInSidebar">): boolean {
+  return member.showInSidebar !== false;
+}
+
+/** Whether per-member sidebar visibility toggling is supported for this room on the current host. */
+export function canToggleMemberSidebarVisibility(
+  room: Pick<GroupRoom, "remote">,
+  supportsMemberSidebarVisibility: boolean,
+): boolean {
+  return (
+    supportsMemberSidebarVisibility &&
+    (room.remote === undefined || room.remote.memberSidebarVisibility === true)
+  );
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGroupRoomItem[] {
-  return rooms.map((room) => ({
-    roomId: room.roomId,
-    title: room.title,
-    pinned: room.pinned,
-    updatedAt: roomTimestampMs(room.updatedAt),
-    memberThreadIds: room.members
-      .filter((member) => member.status !== "removed")
-      .map((member) => member.threadId as SessionId),
-    ...(room.remote !== undefined ? { remote: room.remote } : {}),
-  }));
+  return rooms.map((room) => {
+    const activeMembers = room.members.filter((member) => member.status !== "removed");
+    return {
+      roomId: room.roomId,
+      title: room.title,
+      pinned: room.pinned,
+      updatedAt: roomTimestampMs(room.updatedAt),
+      memberThreadIds: activeMembers.map((member) => member.threadId as SessionId),
+      hiddenMemberThreadIds: activeMembers
+        .filter((member) => !isGroupMemberVisibleInSidebar(member))
+        .map((member) => member.threadId as SessionId),
+      ...(room.remote !== undefined ? { remote: room.remote } : {}),
+    };
+  });
 }
 
 const HANDLE_REGEX = /^[a-z0-9][a-z0-9_-]{0,47}$/u;

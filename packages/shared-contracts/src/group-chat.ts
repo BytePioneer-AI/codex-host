@@ -37,6 +37,7 @@ export const groupMemberSchema = z.object({
   harnessId: harnessIdSchema,
   status: groupMemberStatusSchema,
   projectless: z.boolean().optional(),
+  showInSidebar: z.boolean().optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
   lastRosterVersion: nonnegativeInteger,
@@ -54,6 +55,7 @@ export const groupRoomRemoteHostSchema = z.object({
   state: nonblankString.optional(),
   color: z.string().optional(),
   filePreview: z.boolean().optional(),
+  memberSidebarVisibility: z.boolean().optional(),
 });
 
 export const groupRoomSchema = z
@@ -204,6 +206,7 @@ export const groupsUpdateMemberParamsSchema = z.strictObject({
   ...memberIdentity,
   ...optionalMemberEdits,
   status: groupMemberStatusSchema.optional(),
+  showInSidebar: z.boolean().optional(),
 });
 export const groupsUpdateMemberResultSchema = groupsAddMemberResultSchema;
 export const groupsRemoveMemberParamsSchema = z.strictObject(memberIdentity);

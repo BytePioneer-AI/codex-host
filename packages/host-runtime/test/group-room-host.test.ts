@@ -159,6 +159,9 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   } = await creating;
   expect([reviewer?.handle, pi?.handle, codex?.handle]).toEqual(["reviewer", "pi", "codex"]);
   expect(codex?.displayName).toBe("codex");
+  expect(reviewer?.showInSidebar).toBe(false);
+  expect(pi?.showInSidebar).toBe(false);
+  expect(codex?.showInSidebar).toBe(true);
   expect(reviewer).toMatchObject({
     displayName: "Reviewer",
     note: "Review evidence",
@@ -194,6 +197,43 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   ).toMatchObject({
     member: { status: "muted", note: "Opted out" },
     room: { rosterVersion: rosterVersion + 2 },
+  });
+  expect(
+    groupsUpdateMemberResultSchema.parse(
+      await call(GROUPS_UPDATE_MEMBER_METHOD, {
+        roomId,
+        memberId: reviewer!.memberId,
+        showInSidebar: true,
+      }),
+    ),
+  ).toMatchObject({
+    member: { memberId: reviewer!.memberId, showInSidebar: true },
+    room: { rosterVersion: rosterVersion + 2 },
+  });
+  expect(
+    groupsUpdateMemberResultSchema.parse(
+      await call(GROUPS_UPDATE_MEMBER_METHOD, {
+        roomId,
+        memberId: reviewer!.memberId,
+        showInSidebar: false,
+      }),
+    ),
+  ).toMatchObject({
+    member: { memberId: reviewer!.memberId, showInSidebar: false },
+    room: { rosterVersion: rosterVersion + 2 },
+  });
+  const replacementThread = await startExternalThread(fixture, "codexhost/pi-native", 41);
+  expect(
+    groupsRebindMemberResultSchema.parse(
+      await call(GROUPS_REBIND_MEMBER_METHOD, {
+        roomId,
+        memberId: (added as { member: { memberId: string } }).member.memberId,
+        threadId: replacementThread,
+      }),
+    ),
+  ).toMatchObject({
+    member: { threadId: replacementThread, showInSidebar: true },
+    room: { rosterVersion: rosterVersion + 3 },
   });
   expect(
     (await post(roomId, formatGroupMemberMentionLink("pi", pi!.memberId))).awakenedMemberIds,

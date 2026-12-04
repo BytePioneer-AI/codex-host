@@ -344,8 +344,11 @@ export class GroupRoomHost {
         ([key, value]) => value !== member[key as keyof GroupMember],
       );
       if (!changed) return { room, member };
+      const rosterChanged = Object.entries(normalizedPatch).some(
+        ([key, value]) => key !== "showInSidebar" && value !== member[key as keyof GroupMember],
+      );
       Object.assign(member, normalizedPatch);
-      room.rosterVersion++;
+      if (rosterChanged) room.rosterVersion++;
       validateGroupRoster(room);
       if (member.status !== "active")
         this.#clearPending(roomId, (wake) => wake.memberId === memberId);
@@ -403,6 +406,7 @@ export class GroupRoomHost {
       const previousThreadId = member.threadId;
       member.threadId = existing.threadId;
       member.harnessId = existing.harnessId;
+      member.showInSidebar = true;
       member.lastRosterVersion = 0;
       member.lastDeliveredSeq =
         input.redeliverFrom !== undefined ? input.redeliverFrom - 1 : room.lastSeq;

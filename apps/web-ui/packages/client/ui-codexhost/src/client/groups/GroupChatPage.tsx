@@ -39,6 +39,7 @@ export interface GroupChatPageFace {
     | undefined;
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
   readonly loadMoreSessions?: (() => Promise<void>) | undefined;
+  readonly supportsMemberSidebarVisibility?: boolean | undefined;
 }
 
 export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroups">;
@@ -54,6 +55,7 @@ export function GroupChatPage({
   searchSessions,
   loadSessionSummary,
   loadMoreSessions,
+  supportsMemberSidebarVisibility,
   t,
 }: GroupChatPageProps): ReactNode {
   const state = useSyncExternalStore(
@@ -184,6 +186,7 @@ export function GroupChatPage({
         sessionStatuses={sessionStatuses}
         groupStore={groupStore}
         onOpenAddMember={() => setAddMemberOpen(true)}
+        supportsMemberSidebarVisibility={supportsMemberSidebarVisibility}
         t={t}
       />
 

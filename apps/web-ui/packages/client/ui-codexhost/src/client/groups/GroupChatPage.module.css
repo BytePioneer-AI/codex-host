@@ -615,6 +615,43 @@
   border-color: var(--dsw-alias-state-business-primary);
 }
 
+.settingsMemberVisibilityBtn {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.settingsMemberVisibilityBtn:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.settingsMemberVisibilityBtnVisible {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.settingsMemberVisibilityBtnVisible:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.settingsMemberVisibilityBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .settingsMemberRemoveBtn {
   flex: none;
   display: inline-grid;

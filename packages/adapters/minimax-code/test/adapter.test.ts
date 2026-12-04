@@ -460,6 +460,8 @@ test.each([
   });
 });
 
+// This case waits out the 5s Question-readiness window before the native ingress completes.
+// CI runs the suite in parallel, so the default 5s test budget races that window exactly.
 test("correlates validated native questions without text and with reused model tool IDs", async () => {
   const session = value(await adapter.open({ kind: "create", cwd }));
   const outputs = session.outputs[Symbol.asyncIterator]();
@@ -566,7 +568,7 @@ test("correlates validated native questions without text and with reused model t
   const conflict = await respondToNext("question conflict");
   expect(conflict.outcome).toMatchObject({ status: "failed", error: { code: "protocolError" } });
   expect(conflict.nativeTurnRef).toBeUndefined();
-});
+}, 30_000);
 
 test("preserves valid ACP command hints in the native observation", () => {
   expect(

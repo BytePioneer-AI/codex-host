@@ -2388,8 +2388,10 @@ export class RemoteSessions {
   private offline(entry: Entry): void {
     const changed = entry.online;
     entry.online = false;
-    delete entry.reading;
-    delete entry.peerReadingKey;
+    if (entry.identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
+      delete entry.reading;
+      delete entry.peerReadingKey;
+    }
     delete entry.peerInteractionsBootstrapped;
     if (changed) delete entry.usageRequest;
     delete entry.queueReading;

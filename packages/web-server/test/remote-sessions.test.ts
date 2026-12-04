@@ -4961,6 +4961,246 @@ it("recovers pending peer interactions on reconnect/reset even when a pre-discon
   }
 });
 
+it("does not reuse a pre-disconnect ChThreadHistory snapshot refresh across same-epoch reconnect or reset", async (t) => {
+  for (const disruption of ["offline", "reset"] as const) {
+    const root = mkdtempSync(join(tmpdir(), `codexhost-peer-snap-recover-${disruption}-`));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    const hostId = `remote-peer:peer-snap-recover-${disruption}`;
+    const epoch = "66666666-6666-4666-8666-666666666668";
+    const threadId = "snap-thread";
+    const row: ChThread = {
+      id: threadId,
+      cwd: "/remote/repo",
+      modelProvider: "codexhost",
+      createdAt: 100,
+      updatedAt: 200,
+      status: { type: "active" },
+      name: "Snap Thread",
+      turns: [
+        {
+          id: "turn-1",
+          status: "inProgress",
+          startedAt: 150,
+          items: [{ id: "u-1", type: "userMessage", content: [{ type: "text", text: "Wait" }] }],
+        },
+      ],
+    };
+    const pendingInteractions = [
+      {
+        requestId: "req-snap-recover",
+        threadId,
+        kind: "question",
+        interaction: {
+          type: "question",
+          title: "Recovered from fresh snapshot",
+          questions: [
+            {
+              id: "q1",
+              prompt: "Continue?",
+              type: "choice",
+              multiple: false,
+              allowOther: false,
+              options: [{ value: "yes", label: "Yes" }],
+            },
+          ],
+        },
+        request: { method: "item/tool/requestUserInput", params: {} },
+      },
+    ];
+
+    let fullSnapshotCalls = 0;
+    const firstSnapshotEntered = Promise.withResolvers<undefined>();
+    const firstSnapshotGate = Promise.withResolvers<unknown>();
+    const listeners = new Set<(update: HostClientUpdate) => void>();
+
+    const transport: PeerChTransport = {
+      async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
+        const input = body as Record<string, unknown>;
+        if (route === "respond") return { resolved: true } as T;
+        if (route === "snapshot") {
+          if (input.truncateToolOutput === true) {
+            return {
+              cursor: { epoch, sequence: 10 },
+              thread: { ...row, turns: [] },
+              turnsPage: { data: row.turns, nextCursor: null },
+              configuration: { native: {} },
+              interactions: [],
+            } as T;
+          }
+          fullSnapshotCalls += 1;
+          if (fullSnapshotCalls === 1) {
+            firstSnapshotEntered.resolve(undefined);
+            return (await firstSnapshotGate.promise) as T;
+          }
+          return {
+            cursor: { epoch, sequence: 12 },
+            thread: { ...row, turns: [] },
+            turnsPage: { data: row.turns, nextCursor: null },
+            configuration: { native: {} },
+            interactions: pendingInteractions,
+          } as T;
+        }
+        const method = String(input.method);
+        if (method === "codexhost/thread/catalog/read") {
+          return {
+            threads: [{ ...row, turns: [] }],
+            ownership: [{ threadId, owner: "external", harnessId: "antigravity" }],
+            officialCursor: { live: null },
+            archivedThreadIds: [],
+          } as T;
+        }
+        if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+        if (method === "codexhost/thread/inspect") {
+          return { owner: "external", harnessId: "antigravity", locked: true } as T;
+        }
+        if (method === "codexhost/harness/plugins/list") {
+          return { plugins: [{ id: "antigravity", name: "Antigravity", version: "1.0.0" }] } as T;
+        }
+        if (method === "codexhost/harness/inspect") {
+          return { status: "ready", catalog: { models: [] } } as T;
+        }
+        throw new Error(`Unexpected peer RPC: ${method}`);
+      },
+      subscribe(listener) {
+        listeners.add(listener);
+        listener({ type: "connection", online: true });
+        listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+        return () => listeners.delete(listener);
+      },
+      manifest: () => ({
+        version: "1.0.0",
+        platform: "darwin",
+        hostname: `peer-snap-${disruption}`,
+        epoch,
+        projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+      }),
+    };
+
+    const events = new EventHub(`peer-snap-${disruption}`);
+    const frames: Array<Record<string, unknown>> = [];
+    events.handler(
+      {},
+      {
+        id: "browser-snap",
+        closed: false,
+        push: (frame) => frames.push(frame as Record<string, unknown>),
+        end() {},
+        fail() {},
+        onClose() {},
+      },
+    );
+    const peerProvider: RemotePeerProvider = { source: () => undefined };
+    const source = new PeerThreadSource({
+      hostId,
+      host: new PeerChHostClient(transport),
+      onCatalogChanged: () => remote.hostsChanged(hostId),
+      onThreadChanged: (tid) => peerProvider.onThreadChanged?.(hostId, tid),
+      onConnection: (online) => peerProvider.onConnection?.(hostId, online),
+      onReset: (e, full) => peerProvider.onReset?.(hostId, e, full),
+    });
+    peerProvider.source = (h) => (h === hostId ? source : undefined);
+
+    const workspaces = new Workspaces(new DataDir(root), root);
+    const remote = new RemoteSessions(
+      events,
+      async (op) => {
+        if (op.kind === "hosts") {
+          return [
+            {
+              hostId,
+              online: true,
+              epoch,
+              displayName: `Peer Snap ${disruption}`,
+              projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+            },
+          ];
+        }
+        if (op.kind === "usage") return { threadId, usage: {} };
+        throw new Error(`Unexpected op: ${op.kind}`);
+      },
+      workspaces,
+      peerProvider,
+    );
+    t.after(() => {
+      remote.close();
+      source.close();
+    });
+
+    const streams = new StreamRegistry();
+    let streamRouter: Parameters<StreamRegistry["routeSessions"]>[0] | undefined;
+    streams.routeSessions = (value) => {
+      streamRouter = value;
+    };
+    remote.install(new RpcRegistry(), streams);
+
+    await remote.refresh(hostId);
+    const sessionId = remoteSessionId(hostId, threadId);
+    const followerClosed = Promise.withResolvers<void>();
+    let closed = false;
+    const followPromise = defined(streamRouter)(
+      "session/follow",
+      { request: { address: { sessionId } } },
+      {
+        id: "follower-snap",
+        get closed() {
+          return closed;
+        },
+        push() {},
+        end() {},
+        fail() {},
+        onClose(cb) {
+          void followerClosed.promise.then(cb);
+        },
+      },
+      async () => {},
+    );
+    t.after(() => {
+      closed = true;
+      followerClosed.resolve();
+    });
+    await firstSnapshotEntered.promise;
+
+    if (disruption === "offline") {
+      for (const listener of [...listeners]) {
+        listener({ type: "connection", online: false });
+      }
+      for (const listener of [...listeners]) {
+        listener({ type: "connection", online: true });
+        listener({ type: "hello", version: 1, cursor: { epoch, sequence: 12 }, reset: false });
+      }
+    } else {
+      for (const listener of [...listeners]) {
+        listener({ type: "hello", version: 1, cursor: { epoch, sequence: 12 }, reset: true });
+      }
+    }
+
+    for (let i = 0; i < 100 && !frames.some((frame) => frame.type === "waterfall"); i++) {
+      await sleep(10);
+    }
+    assert.equal(fullSnapshotCalls, 2, `must issue a fresh snapshot on ${disruption}`);
+    assert.equal(
+      frames.filter((frame) => frame.type === "waterfall").length,
+      1,
+      `pending interaction must recover from fresh snapshot on ${disruption}`,
+    );
+
+    firstSnapshotGate.resolve({
+      cursor: { epoch, sequence: 9 },
+      thread: { ...row, turns: [] },
+      turnsPage: { data: row.turns, nextCursor: null },
+      configuration: { native: {} },
+      interactions: [],
+    });
+    await followPromise.catch(() => undefined);
+    assert.equal(
+      frames.filter((frame) => frame.type === "waterfall").length,
+      1,
+      `stale pre-disconnect snapshot settling must not drop or duplicate cards on ${disruption}`,
+    );
+  }
+});
+
 it("serves codexhost/turnDiffs for remote sessions and handles invalid requests and drafts cleanly", async (t) => {
   const hostId = "remote-peer:peer-diffs";
   const threadId = "diff-thread";

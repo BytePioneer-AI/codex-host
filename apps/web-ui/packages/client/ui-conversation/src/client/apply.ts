@@ -39,6 +39,7 @@ import { ConversationController, isImageMediaType } from "./service.ts";
 import type { IConversation } from "./service.ts";
 import { ComposerBlockRegistry } from "./input/blocks.ts";
 import type { ComposerBlock } from "./contract/composer-blocks.ts";
+import { createComposerFileIntake } from "./input/file-intake.ts";
 import { InputHub } from "./input/hub.ts";
 import { PendingDraftBuffer, type PendingSessionCreation } from "./input/pending-draft.ts";
 import { ComposerSubmissionPolicy } from "./input/submission-policy.ts";
@@ -193,6 +194,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-conversation: dictionaries");
   const t = ctx.locale.bind(NS);
   const conversationStore = createConversationStore();
+  const registerFileIntake = createComposerFileIntake();
   const submissionPolicy = new ComposerSubmissionPolicy(
     ctx.configForms.get<ConversationSettings>(CONVERSATION_SETTINGS_NAMESPACE),
   );
@@ -613,6 +615,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
                   pendingDraft.paste(text);
                 },
               },
+              registerFileIntake,
               addFiles: undefined,
               removeAttachment: undefined,
               resolveDraftAttachments: undefined,
@@ -638,6 +641,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           return {
             keyboard: shell,
             pendingDraft: undefined,
+            registerFileIntake,
             addFiles: (files, directories = new Set()) => {
               if (sessions.binding(sessionId) === undefined) return t("file.sessionUnavailable");
               if (

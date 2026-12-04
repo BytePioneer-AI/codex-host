@@ -680,4 +680,94 @@ describe("installRendererHandoffControl", () => {
       control.dispose();
     }
   });
+
+  it("ignores transcript streaming and sidebar mutations that do not add or remove a composer", async () => {
+    const dom = createConversationDom("thread-stream-filter");
+    dom.transcript.className = "thread-scroll-container";
+    const sidebar = document.createElement("div");
+    sidebar.setAttribute("data-app-action-sidebar-scroll", "");
+    document.body.append(sidebar);
+
+    const client = createMockClient();
+    const control = installRendererHandoffControl({
+      getClient: () => client,
+      getHostId: () => "local",
+      mountTrigger: false,
+    });
+    const computedSpy = vi.spyOn(window, "getComputedStyle");
+    try {
+      await flush();
+      computedSpy.mockClear();
+
+      // Simulate streaming tokens inside transcript and scrolling rows inside sidebar.
+      const chunk = document.createElement("span");
+      chunk.textContent = "streaming delta";
+      dom.transcript.append(chunk);
+      const sidebarRow = document.createElement("div");
+      sidebarRow.setAttribute("data-app-action-sidebar-thread-row", "");
+      sidebar.append(sidebarRow);
+
+      await flush();
+      expect(computedSpy).not.toHaveBeenCalled();
+    } finally {
+      computedSpy.mockRestore();
+      control.dispose();
+      sidebar.remove();
+    }
+  });
+
+  it("relocates an empty-thread handoff divider when the first turn arrives in .thread-scroll-container and re-attaches after external removal", async () => {
+    const dom = createConversationDom("handed-off-empty", { withTurns: false });
+    dom.transcript.className = "thread-scroll-container";
+    const client = createMockClient({
+      inspectThread: vi.fn(async (): Promise<ThreadInspection> => ({
+        owner: "external",
+        harnessId: "claude-code",
+        transportModelId: "codexhost/claude-code-native",
+        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
+        handoff: sampleHandoff,
+        locked: true,
+      })),
+    });
+
+    const control = installRendererHandoffControl({
+      getClient: () => client,
+      getHostId: () => "local",
+      mountTrigger: false,
+    });
+    const computedSpy = vi.spyOn(window, "getComputedStyle");
+    try {
+      await vi.waitFor(() => {
+        const divider = document.querySelector(`[${HANDOFF_DIVIDER_ATTRIBUTE}]`);
+        expect(divider?.nextElementSibling).toBe(dom.composer);
+      });
+
+      // Appending the first turn inside .thread-scroll-container relocates the divider automatically.
+      const firstTurn = dom.addTurn("turn-1");
+      await vi.waitFor(() => {
+        const divider = document.querySelector(`[${HANDOFF_DIVIDER_ATTRIBUTE}]`);
+        expect(divider?.nextElementSibling).toBe(firstTurn);
+      });
+
+      // Once placed before the first turn, ordinary streaming tokens inside .thread-scroll-container are ignored.
+      await flush();
+      computedSpy.mockClear();
+      const delta = document.createElement("span");
+      delta.textContent = "stream token";
+      firstTurn.append(delta);
+      await flush();
+      expect(computedSpy).not.toHaveBeenCalled();
+
+      // External removal of the divider by React/Desktop triggers automatic re-attachment.
+      document.querySelector(`[${HANDOFF_DIVIDER_ATTRIBUTE}]`)?.remove();
+      await vi.waitFor(() => {
+        const divider = document.querySelector(`[${HANDOFF_DIVIDER_ATTRIBUTE}]`);
+        expect(divider?.isConnected).toBe(true);
+        expect(divider?.nextElementSibling).toBe(firstTurn);
+      });
+    } finally {
+      computedSpy.mockRestore();
+      control.dispose();
+    }
+  });
 });

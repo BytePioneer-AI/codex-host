@@ -28,7 +28,7 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
 - **Hard loop & safety bounds**:
   - Agent-to-agent `@name` relay is controlled by room-level `allowAgentMentions` (default `true`) and halts at `maxAgentHops` (default `5`, max `20`), posting a system notice waiting for human input.
   - Self-mentions are ignored; `@all` / `@所有人` is honored only for human messages and skips muted members.
-  - Any new human message increments `humanEpoch` and cancels queued relays from superseded epochs; `relayPaused` stops automatic relays immediately.
+  - Any new human message increments `humanEpoch`, clears `relayPaused`, and wakes its targets at `hop = 0` without silently dropping relays from normally completing in-flight Turns. Explicit interruptions (`relayPaused: true`, `allowAgentMentions: false`, or hitting the hop breaker) advance the room's relay generation, clear queued `hop > 0` relays, and prevent pre-interruption in-flight Turns from triggering further relays even after the room resumes.
   - Member permission approvals and questions surface back to the human without cross-member bypass.
 
 ## Persistence, RPCs, and CLI

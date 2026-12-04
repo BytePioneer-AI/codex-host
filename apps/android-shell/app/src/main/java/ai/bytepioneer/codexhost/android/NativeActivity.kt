@@ -3,7 +3,9 @@ package ai.bytepioneer.codexhost.android
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.view.View
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
@@ -18,6 +20,32 @@ internal abstract class NativeActivity : AppCompatActivity() {
     protected val store by lazy { HostStore(this) }
     protected val uiExecutor by lazy { ContextCompat.getMainExecutor(this) }
 
+    protected fun isSystemNightMode(): Boolean =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    @Suppress("DEPRECATION")
+    protected fun applySystemBarAppearance(
+        lightSystemBars: Boolean,
+        backgroundColor: Int? = null,
+    ) {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = lightSystemBars
+            isAppearanceLightNavigationBars = lightSystemBars
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        } else if (backgroundColor != null) {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 || !lightSystemBars) {
+                backgroundColor
+            } else {
+                // API 26 lacks dark navigation bar icons; keep a dark scrim behind white icons on light themes.
+                API26_LIGHT_NAV_SCRIM
+            }
+        }
+    }
+
     protected fun installEdgeToEdge(
         root: View,
         topView: View,
@@ -25,12 +53,10 @@ internal abstract class NativeActivity : AppCompatActivity() {
         includeIme: Boolean = false,
     ) {
         enableEdgeToEdge()
-        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = !night
-            isAppearanceLightNavigationBars = !night
-        }
+        applySystemBarAppearance(
+            lightSystemBars = !isSystemNightMode(),
+            backgroundColor = ContextCompat.getColor(this, R.color.canvas_bg),
+        )
 
         val initialRootLeft = root.paddingLeft
         val initialRootRight = root.paddingRight
@@ -62,5 +88,9 @@ internal abstract class NativeActivity : AppCompatActivity() {
         } catch (_: ActivityNotFoundException) {
             tell(R.string.no_browser)
         }
+    }
+
+    companion object {
+        private val API26_LIGHT_NAV_SCRIM = Color.argb(0x80, 0x1B, 0x1B, 0x1B)
     }
 }

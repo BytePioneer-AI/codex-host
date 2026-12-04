@@ -115,6 +115,8 @@ export interface IWorkspaces {
   setWorkspacePinned?(workspaceId: WorkspaceId, pinned: boolean): Promise<void>;
   /** Place a local project in a sidebar section, or return it to Workspaces. */
   moveWorkspaceToSection?(workspaceId: WorkspaceId, sectionId: string | null): Promise<void>;
+  /** Move a local conversation to a project, or explicitly leave it ungrouped. */
+  moveSessionToWorkspace?(sessionId: SessionId, workspaceId: WorkspaceId | null): Promise<void>;
   moveSessionToSection?(
     sessionId: SessionId,
     sectionId: string | null,
@@ -206,6 +208,16 @@ export class WorkspaceController extends Service implements IWorkspaces {
   async pinSession(sessionId: SessionId): Promise<void> {
     const result = await this.model.pinSession(sessionId);
     if (!result.ok) throw commandError("session pin", result.error);
+  }
+
+  async moveSessionToWorkspace(
+    sessionId: SessionId,
+    workspaceId: WorkspaceId | null,
+  ): Promise<void> {
+    const result = await this.model.moveSessionToWorkspace({ sessionId, workspaceId });
+    if (!result.ok) throw commandError("move conversation", result.error);
+    if (result.value.workspaceId !== workspaceId)
+      throw new Error("The requested workspace change was not confirmed.");
   }
 
   async moveSessionToSection(

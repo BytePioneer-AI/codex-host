@@ -406,6 +406,7 @@ export type WorkspaceBrowserInjected = {
   createWorkspace: (input: { path: string }) => Promise<WorkspaceView>;
   requestManageThreadSection?: (request: ThreadSectionManageRequest) => void;
   /** Move a session into, within, or out of a custom section under a per-session in-flight lock. */
+  moveSessionToWorkspace?: (sessionId: SessionId, workspaceId: WorkspaceId | null) => Promise<void>;
   moveSessionToSection?: (payload: SectionMovePayload) => Promise<SectionMoveOutcome>;
   /** Publish the sidebar's active Host/Workspace-filtered session IDs for row menu actions. */
   setScopedSessionIds?: (ids: ReadonlySet<SessionId> | null) => void;
@@ -450,6 +451,7 @@ export type RowToast =
   | { kind: "createFailed"; message: string }
   | { kind: "forkFailed"; message: string }
   | { kind: "recentVisitsStorageFailed" }
+  | { kind: "workspaceMoveFailed" }
   | { kind: "sectionMoveUnknown" }
   | { kind: "sectionMoveFailed"; message: string };
 

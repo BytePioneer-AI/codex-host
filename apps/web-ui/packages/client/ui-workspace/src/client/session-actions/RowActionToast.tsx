@@ -148,6 +148,8 @@ function plainNoticeText(
       return t("toast.workingDirectoryCopyFailed");
     case "sectionSyncPending":
       return t("toast.sectionSyncPending");
+    case "workspaceMoveFailed":
+      return t("workspaceMove.failed");
     case "sectionMoveUnknown":
       return t("section.outcomeUnknown");
     case "sectionMoveFailed":

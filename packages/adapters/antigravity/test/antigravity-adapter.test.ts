@@ -588,6 +588,44 @@ describe("Antigravity ACP Session", () => {
         message: "Antigravity does not offer model=1-3/foo:high",
       },
     });
+    expect(
+      await retiredSession.execute({
+        type: "model.select",
+        model: model("1-3/foo"),
+      }),
+    ).toEqual({ ok: true, value: { completed: true } });
+
+    const { session: rejectedBaseSession, outputs: rejectedBaseOutputs } = await sessionOf(
+      await retiredAdapter.open({
+        kind: "create",
+        cwd: process.cwd(),
+        model: model("1-3/foo"),
+        thinkingOptionId: thinking("xhigh"),
+      }),
+    );
+    expect(
+      await rejectedBaseSession.execute({
+        type: "turn.start",
+        turnId: turnId("rejected-base-effort"),
+        input: [{ type: "text", text: "hi" }],
+      }),
+    ).toEqual({ ok: true, value: { turnId: "rejected-base-effort" } });
+    await completed(rejectedBaseOutputs, "rejected-base-effort");
+    expect(
+      events(rejectedBaseOutputs).find(
+        (event) => event.type === "turn.completed" && event.turnId === "rejected-base-effort",
+      ),
+    ).toMatchObject({
+      type: "turn.completed",
+      turnId: "rejected-base-effort",
+      outcome: {
+        status: "failed",
+        error: {
+          code: "unsupported",
+          message: "Antigravity does not offer model=1-3/foo",
+        },
+      },
+    });
   });
   it.each(["create", "resume"] as const)(
     "cancels during %s initialization without faulting or cancelling an unopened native Session",

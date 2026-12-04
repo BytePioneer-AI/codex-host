@@ -471,6 +471,135 @@ describe("Antigravity model catalog", () => {
         "foo:high",
       ),
     ).toBeUndefined();
+
+    // Base-ID requests with an explicit unsupported effort must also be rejected consistently.
+    expect(
+      resolveAntigravityAcpModelSelection(groupedOptions, narrowedAvailable, "1-3/foo", "xhigh"),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "foo", name: "Foo" }],
+        [
+          { modelId: "foo:low", name: "Foo (Low)" },
+          { modelId: "foo:medium", name: "Foo (Medium)" },
+        ],
+        "foo",
+        "xhigh",
+      ),
+    ).toBeUndefined();
+    // Models without effort variants keep allowing explicit thinking values as before.
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "plain-slug", name: "Plain" }],
+        [{ modelId: "1-3/plain", name: "Plain" }],
+        "1-3/plain",
+        "xhigh",
+      ),
+    ).toEqual({
+      targetValue: "plain-slug",
+      bakedInThinking: false,
+    });
+  });
+  it("handles malformed auxiliary catalog entries, conflicting exact options, and multi-entry baked-in slugs", () => {
+    // Malformed auxiliary availableModels entries must not break exact or valid name matching.
+    const malformedAvailable = [
+      { modelId: "", name: "Broken Empty" },
+      { modelId: "x".repeat(600), name: "Broken Too Long" },
+      { modelId: "1-3/gemini-4-neon:high", name: "Gemini 4 Neon · 150agy (High)" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "claude-opus-4-6-thinking", name: "Claude Opus 4.6" }],
+        malformedAvailable,
+        "claude-opus-4-6-thinking",
+      ),
+    ).toEqual({
+      targetValue: "claude-opus-4-6-thinking",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "gemini-4-neon-·-150agy", name: "Gemini 4 Neon · 150agy" }],
+        malformedAvailable,
+        "1-3/gemini-4-neon:high",
+      ),
+    ).toEqual({
+      targetValue: "gemini-4-neon-·-150agy",
+      impliedThinking: "high",
+      bakedInThinking: false,
+    });
+
+    // When an exact baked-in option conflicts with requestedThinking, fall through to a grouped
+    // option that can apply the override, or return undefined when none exists.
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [
+          { value: "foo:high", name: "Foo (High)" },
+          { value: "foo", name: "Foo" },
+        ],
+        [],
+        "foo:high",
+        "low",
+      ),
+    ).toEqual({
+      targetValue: "foo",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "foo:high", name: "Foo (High)" }],
+        [],
+        "foo:high",
+        "low",
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [
+          { value: "foo:high", name: "Foo (High)" },
+          { value: "foo-slug", name: "Foo" },
+        ],
+        [
+          { modelId: "foo:high", name: "Foo (High)" },
+          { modelId: "foo:low", name: "Foo (Low)" },
+        ],
+        "foo:high",
+        "low",
+      ),
+    ).toEqual({
+      targetValue: "foo-slug",
+      bakedInThinking: false,
+    });
+
+    // Multi-entry catalog groups backed by baked-in slug options resolve legacy hyphenated IDs
+    // and base ID + explicit thinking by target effort, while still rejecting cross-route collisions.
+    const sluggedBakedOptions = [
+      { value: "slug-foo-high", name: "Foo · 150agy (High)" },
+      { value: "slug-foo-low", name: "Foo · 150agy (Low)" },
+    ];
+    const sluggedAvailable = [
+      { modelId: "1-3/foo:high", name: "Foo · 150agy (High)" },
+      { modelId: "1-3/foo:low", name: "Foo · 150agy (Low)" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(sluggedBakedOptions, sluggedAvailable, "1-3/foo-high"),
+    ).toEqual({
+      targetValue: "slug-foo-high",
+      bakedInThinking: true,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(sluggedBakedOptions, sluggedAvailable, "1-3/foo", "high"),
+    ).toEqual({
+      targetValue: "slug-foo-high",
+      bakedInThinking: true,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        sluggedBakedOptions,
+        [...sluggedAvailable, { modelId: "2-1/foo:high", name: "Foo · 150agy (High)" }],
+        "1-3/foo-high",
+      ),
+    ).toBeUndefined();
   });
   it("rejects empty model catalogs", () =>
     expect(() => parseAntigravityAcpModelCatalog([])).toThrow("no usable Models"));

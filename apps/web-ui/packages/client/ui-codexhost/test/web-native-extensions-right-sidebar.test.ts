@@ -23,7 +23,9 @@ import {
 } from "../../ui-sidebar-right/src/client/stores.ts";
 import { SidebarRightTabRegistry } from "../../ui-sidebar-right/src/client/tab-registry.ts";
 import { GUIDE_KIND, defaultSeed } from "../../ui-sidebar-right/src/client/contract/seed.ts";
+import { GuideBody } from "../../ui-sidebar-right/src/client/tabs/guide/GuideBody.tsx";
 import { createWebExtensionApi } from "../src/client/native-extensions/api.ts";
+import { startWebNativeExtensionHost } from "../src/client/native-extensions/host.ts";
 import {
   rightSidebarTabKind,
   validateRightSidebarIconUrl,
@@ -1117,6 +1119,411 @@ describe("WebExtensionApi rightSidebar", () => {
     ]);
 
     clearSidebarLayout("s1-restored");
+    await harness.cleanup();
+  });
+
+  it("reclaims removed extensions after Host restart even when snapshot revision resets to the same number", async () => {
+    const harness = createRightSidebarHarness();
+    harness.mountSession("s1");
+    const entry = createEntry("restart-ext");
+    const kind = rightSidebarTabKind("restart-ext", "panel");
+    const deactivated = vi.fn();
+    let triggerEvent: (() => void) | undefined;
+
+    const snapshotMock = vi
+      .fn<WebNativeExtensionRpcClient["snapshot"]>()
+      .mockResolvedValueOnce({ revision: 0, extensions: [entry] })
+      .mockResolvedValueOnce({ revision: 0, extensions: [] });
+
+    const rpc: WebNativeExtensionRpcClient = {
+      snapshot: snapshotMock,
+      settingsGet: vi.fn(),
+      settingsSet: vi.fn(),
+      backendInvoke: vi.fn(),
+    };
+
+    const importModule = vi.fn(async () => ({
+      activate(api: {
+        rightSidebar?: {
+          registerTab: (tab: {
+            id: string;
+            title: string;
+            pinInStrip?: boolean;
+            render: () => void;
+          }) => () => void;
+          openTab: (id: string) => boolean;
+        };
+      }) {
+        api.rightSidebar?.registerTab({
+          id: "panel",
+          title: "Restart Panel",
+          pinInStrip: true,
+          render: () => undefined,
+        });
+        api.rightSidebar?.openTab("panel");
+        return () => {
+          deactivated();
+        };
+      },
+    }));
+
+    const host = startWebNativeExtensionHost({
+      ctx: harness.ctx,
+      document,
+      rpc,
+      importModule,
+      subscribeEvents: (onChanged) => {
+        triggerEvent = onChanged;
+        return () => undefined;
+      },
+      pollIntervalMs: 60_000,
+    });
+
+    await vi.waitFor(() => {
+      expect(harness.tabs.get(kind)).toBeDefined();
+      expect(harness.slots.entries("sidebar.right.strip.action")).toHaveLength(1);
+      expect(harness.controller.tabsIn("s1" as SessionId).some((tab) => tab.kind === kind)).toBe(
+        true,
+      );
+    });
+
+    // Simulate Host restart where revision starts from 0 again and the extension is now disabled.
+    triggerEvent?.();
+
+    await vi.waitFor(() => {
+      expect(snapshotMock).toHaveBeenCalledTimes(2);
+      expect(deactivated).toHaveBeenCalledTimes(1);
+      expect(harness.tabs.get(kind)).toBeUndefined();
+      expect(harness.slots.entries("sidebar.right.strip.action")).toHaveLength(0);
+      expect(harness.controller.tabsIn("s1" as SessionId).some((tab) => tab.kind === kind)).toBe(
+        false,
+      );
+    });
+
+    host.dispose();
+    await harness.cleanup();
+  });
+
+  it("snapshots localized title/description getters by value and isolates throwing GuideBody entries", async () => {
+    const harness = createRightSidebarHarness();
+    const managed = createWebExtensionApi({
+      ctx: harness.ctx,
+      document,
+      entry: createEntry("getter-ext"),
+      rpc: createMockRpc(),
+      onSettingsRevisionObserved: () => undefined,
+    });
+    const rs = managed.api.rightSidebar!;
+    const makeThrowingLocalized = (enValue: string, zhValue: string) => {
+      let enReads = 0;
+      let zhReads = 0;
+      return {
+        get en() {
+          enReads += 1;
+          if (enReads > 2) throw new Error("title en getter boom");
+          return enValue;
+        },
+        get "zh-CN"() {
+          zhReads += 1;
+          if (zhReads > 2) throw new Error("title zh getter boom");
+          return zhValue;
+        },
+      };
+    };
+
+    let capturedCtx: WebExtensionRightSidebarTabContext | undefined;
+    rs.registerTab({
+      id: "snap",
+      title: makeThrowingLocalized("Snap Title", "快照标题"),
+      description: makeThrowingLocalized("Snap Desc", "快照描述"),
+      render(_container, context) {
+        capturedCtx = context;
+      },
+    });
+
+    const kind = rightSidebarTabKind("getter-ext", "snap");
+    const def = harness.tabs.get(kind)!;
+    const guideEntry = harness.tabs.guide().find((item) => item.kind === kind)!;
+
+    // Repeated reads after registration must use snapshotted primitive strings without re-invoking getters.
+    expect(def.title(`page:${kind}`)).toBe("Snap Title");
+    expect(guideEntry.title()).toBe("Snap Title");
+    expect(guideEntry.description?.()).toBe("Snap Desc");
+    harness.setLocale("zh-CN");
+    expect(def.title(`page:${kind}`)).toBe("快照标题");
+    expect(guideEntry.title()).toBe("快照标题");
+    expect(guideEntry.description?.()).toBe("快照描述");
+    harness.setLocale("en");
+
+    // setTitle() must also snapshot localized getter objects by value.
+    harness.mountSession("s1");
+    expect(rs.openTab("snap")).toBe(true);
+    const tabRecord = harness.controller.active()!;
+    const occ = harness.controller.tabDomain.occurrence("s1" as SessionId, tabRecord);
+    const BodyComp = harness.findSlotComponent("sidebar.right.pane.tab", kind)!;
+    const TitleComp = harness.findSlotComponent("sidebar.right.pane.tab.title", kind)!;
+    const useTabInfo = () => ({
+      sidebar: { expanded: true, fullscreen: false },
+      panel: { id: "pane1" },
+      tab: {
+        ...tabRecord,
+        visible: true,
+        navigation: occ.navigation.getSnapshot(),
+        signal: occ.signal,
+        actions: occ.tabActions,
+      },
+    });
+
+    const bodyHost = document.createElement("div");
+    const titleHost = document.createElement("div");
+    document.body.append(bodyHost, titleHost);
+    const bodyRoot = createRoot(bodyHost);
+    const titleRoot = createRoot(titleHost);
+
+    await act(async () => {
+      bodyRoot.render(createElement(BodyComp, { sessionId: "s1", useTabInfo }));
+      titleRoot.render(createElement(TitleComp, { sessionId: "s1", useTabInfo }));
+    });
+    await act(async () => {
+      capturedCtx!.setTitle(makeThrowingLocalized("Dynamic Title", "动态标题"));
+    });
+    expect(titleHost.textContent).toBe("Dynamic Title");
+    await act(async () => {
+      harness.setLocale("zh-CN");
+    });
+    expect(titleHost.textContent).toBe("动态标题");
+
+    // GuideBody itself must isolate a throwing guide entry title/description without breaking sibling entries.
+    const guideHost = document.createElement("div");
+    document.body.append(guideHost);
+    const guideRoot = createRoot(guideHost);
+    const brokenGuideEntries = [
+      {
+        id: "broken",
+        providerId: "ext/broken",
+        kind: "broken-ext-kind",
+        order: 5,
+        title: () => {
+          throw new Error("guide title boom");
+        },
+        description: () => {
+          throw new Error("guide desc boom");
+        },
+      },
+      {
+        id: "open",
+        providerId: "@builtin/files",
+        kind: "files",
+        order: 10,
+        title: () => "Workspace Files",
+        description: () => "Inspect files",
+      },
+    ];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await act(async () => {
+      guideRoot.render(
+        createElement(GuideBody as ComponentType<Record<string, unknown>>, {
+          sessionId: "s1",
+          useTabInfo,
+          useGuideEntries: (selector: (items: typeof brokenGuideEntries) => unknown) =>
+            selector(brokenGuideEntries),
+          useShortcuts: (selector: (items: never[]) => unknown) => selector([]),
+          renderSlot: (_name: string, _props: unknown, opts: { fallback?: unknown } | undefined) =>
+            opts?.fallback ?? null,
+          renderSlotChain: (
+            _name: string,
+            _props: unknown,
+            opts: { fallback?: unknown } | undefined,
+          ) => opts?.fallback ?? null,
+        }),
+      );
+    });
+    expect(guideHost.textContent).toContain("Workspace Files");
+    expect(guideHost.textContent).toContain("broken-ext-kind");
+
+    await act(async () => {
+      guideRoot.unmount();
+      bodyRoot.unmount();
+      titleRoot.unmount();
+    });
+    errorSpy.mockRestore();
+    managed.reclaim();
+    await harness.cleanup();
+  });
+
+  it("aborts mount signal and clears session/params subscriptions when tab render throws or rejects", async () => {
+    const harness = createRightSidebarHarness();
+    const managed = createWebExtensionApi({
+      ctx: harness.ctx,
+      document,
+      entry: createEntry("fail-cleanup-ext"),
+      rpc: createMockRpc(),
+      onSettingsRevisionObserved: () => undefined,
+    });
+    const rs = managed.api.rightSidebar!;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const syncAbort = vi.fn();
+    const syncSessionListener = vi.fn();
+    const syncParamsListener = vi.fn();
+    let syncCtx: WebExtensionRightSidebarTabContext | undefined;
+    rs.registerTab({
+      id: "sync-fail",
+      title: "Sync Fail",
+      render(container, context) {
+        syncCtx = context;
+        const partial = document.createElement("span");
+        partial.textContent = "partial sync dom";
+        container.append(partial);
+        context.signal.addEventListener("abort", syncAbort);
+        context.onSessionChange(syncSessionListener);
+        context.onParamsChange?.(syncParamsListener);
+        throw new Error("sync render boom");
+      },
+    });
+
+    const asyncAbort = vi.fn();
+    const asyncSessionListener = vi.fn();
+    const asyncParamsListener = vi.fn();
+    let asyncCtx: WebExtensionRightSidebarTabContext | undefined;
+    let rejectAsyncRender!: (err: Error) => void;
+    rs.registerTab({
+      id: "async-fail",
+      title: "Async Fail",
+      render(container, context) {
+        asyncCtx = context;
+        const partial = document.createElement("span");
+        partial.textContent = "partial async dom";
+        container.append(partial);
+        context.signal.addEventListener("abort", asyncAbort);
+        context.onSessionChange(asyncSessionListener);
+        context.onParamsChange?.(asyncParamsListener);
+        return new Promise<void>((_resolve, reject) => {
+          rejectAsyncRender = reject;
+        });
+      },
+    });
+
+    harness.mountSession("s1");
+
+    // 1. Synchronous throw path
+    expect(rs.openTab("sync-fail", { params: { step: 1 } })).toBe(true);
+    const syncKind = rightSidebarTabKind("fail-cleanup-ext", "sync-fail");
+    const syncTab = harness.controller.active()!;
+    const syncOcc = harness.controller.tabDomain.occurrence("s1" as SessionId, syncTab);
+    const SyncBody = harness.findSlotComponent("sidebar.right.pane.tab", syncKind)!;
+    const syncHost = document.createElement("div");
+    document.body.append(syncHost);
+    const syncRoot = createRoot(syncHost);
+    const renderSync = () =>
+      createElement(SyncBody, {
+        sessionId: "s1",
+        useTabInfo: () => ({
+          sidebar: { expanded: true, fullscreen: false },
+          panel: { id: "pane1" },
+          tab: {
+            ...syncTab,
+            visible: true,
+            navigation: syncOcc.navigation.getSnapshot(),
+            signal: syncOcc.signal,
+            actions: syncOcc.tabActions,
+          },
+        }),
+      });
+
+    await act(async () => {
+      syncRoot.render(renderSync());
+    });
+
+    expect(syncCtx?.signal.aborted).toBe(true);
+    expect(syncAbort).toHaveBeenCalledTimes(1);
+    expect(syncHost.querySelector("[data-cx-web-ext-right-tab-error]")?.textContent).toContain(
+      "sync render boom",
+    );
+    expect(syncHost.textContent).not.toContain("partial sync dom");
+
+    // 2. Asynchronous rejection path
+    expect(rs.openTab("async-fail", { params: { step: 1 } })).toBe(true);
+    const asyncKind = rightSidebarTabKind("fail-cleanup-ext", "async-fail");
+    const asyncTab = harness.controller.active()!;
+    const asyncOcc = harness.controller.tabDomain.occurrence("s1" as SessionId, asyncTab);
+    const AsyncBody = harness.findSlotComponent("sidebar.right.pane.tab", asyncKind)!;
+    const asyncHost = document.createElement("div");
+    document.body.append(asyncHost);
+    const asyncRoot = createRoot(asyncHost);
+    const renderAsync = () =>
+      createElement(AsyncBody, {
+        sessionId: "s1",
+        useTabInfo: () => ({
+          sidebar: { expanded: true, fullscreen: false },
+          panel: { id: "pane1" },
+          tab: {
+            ...asyncTab,
+            visible: true,
+            navigation: asyncOcc.navigation.getSnapshot(),
+            signal: asyncOcc.signal,
+            actions: asyncOcc.tabActions,
+          },
+        }),
+      });
+
+    await act(async () => {
+      asyncRoot.render(renderAsync());
+    });
+    expect(asyncCtx?.signal.aborted).toBe(false);
+
+    await act(async () => {
+      rejectAsyncRender(new Error("async render boom"));
+      await Promise.resolve();
+    });
+
+    expect(asyncCtx?.signal.aborted).toBe(true);
+    expect(asyncAbort).toHaveBeenCalledTimes(1);
+    expect(asyncHost.querySelector("[data-cx-web-ext-right-tab-error]")?.textContent).toContain(
+      "async render boom",
+    );
+    expect(asyncHost.textContent).not.toContain("partial async dom");
+
+    // Subsequent session updates and params updates must NOT invoke failed renderers' listeners.
+    harness.sessionsStore.set({
+      byId: {
+        ...harness.sessionsStore.getSnapshot().byId,
+        s1: {
+          id: "s1",
+          displayTitle: "Session One Updated",
+          cwd: "/repo/after-failure",
+          running: true,
+          blank: false,
+          retainedBy: { mainView: 1 },
+        },
+      },
+    });
+    expect(syncSessionListener).not.toHaveBeenCalled();
+    expect(asyncSessionListener).not.toHaveBeenCalled();
+
+    expect(rs.openTab("sync-fail", { params: { step: 2 } })).toBe(true);
+    expect(rs.openTab("async-fail", { params: { step: 2 } })).toBe(true);
+    await act(async () => {
+      syncRoot.render(renderSync());
+      asyncRoot.render(renderAsync());
+      await Promise.resolve();
+    });
+    expect(syncParamsListener).not.toHaveBeenCalled();
+    expect(asyncParamsListener).not.toHaveBeenCalled();
+
+    // User can still close both error tabs cleanly.
+    await act(async () => {
+      harness.controller.close(syncTab.id);
+      harness.controller.close(asyncTab.id);
+    });
+    expect(harness.controller.tabsIn("s1" as SessionId)).toHaveLength(0);
+
+    await act(async () => {
+      syncRoot.unmount();
+      asyncRoot.unmount();
+    });
+    errorSpy.mockRestore();
+    managed.reclaim();
     await harness.cleanup();
   });
 });

@@ -135,16 +135,25 @@ export function rightSidebarTabKind(extensionId: string, tabId: string): string 
   return `${WEB_EXTENSION_RIGHT_TAB_PREFIX}${extensionId}:${tabId}`;
 }
 
-function isValidLocalizedText(value: unknown): value is string | WebExtensionLocalizedText {
-  if (typeof value === "string") return value.trim().length > 0;
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { en?: unknown }).en === "string" &&
-    (value as { en: string }).en.trim().length > 0 &&
-    typeof (value as { "zh-CN"?: unknown })["zh-CN"] === "string" &&
-    (value as { "zh-CN": string })["zh-CN"].trim().length > 0
-  );
+type NormalizedLocalizedText = string | { readonly en: string; readonly "zh-CN": string };
+
+function normalizeLocalizedText(value: unknown): NormalizedLocalizedText | undefined {
+  if (typeof value === "string") {
+    return value.trim().length > 0 ? value : undefined;
+  }
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  try {
+    const raw = value as { readonly en?: unknown; readonly "zh-CN"?: unknown };
+    const en = raw.en;
+    const zh = raw["zh-CN"];
+    if (typeof en !== "string" || en.trim().length === 0) return undefined;
+    if (typeof zh !== "string" || zh.trim().length === 0) return undefined;
+    return Object.freeze({ en, "zh-CN": zh });
+  } catch {
+    return undefined;
+  }
 }
 
 function cloneJsonValue<T extends JsonValue | undefined>(value: T): T {
@@ -515,17 +524,22 @@ export class ExtensionRightSidebarRegistry {
         `Web extension "${extensionId}" rightSidebar tab requires a non-empty string id`,
       );
     }
-    if (!isValidLocalizedText(tab.title)) {
+    const defaultTitle = normalizeLocalizedText(tab.title);
+    if (defaultTitle === undefined) {
       throw new Error(
         `Web extension "${extensionId}" rightSidebar tab "${tabId}" requires a valid title`,
       );
     }
-    if (tab.description !== undefined && !isValidLocalizedText(tab.description)) {
+    const rawDescription = tab.description;
+    const defaultDescription =
+      rawDescription === undefined ? undefined : normalizeLocalizedText(rawDescription);
+    if (rawDescription !== undefined && defaultDescription === undefined) {
       throw new Error(
         `Web extension "${extensionId}" rightSidebar tab "${tabId}" has an invalid description`,
       );
     }
-    if (typeof tab.render !== "function") {
+    const render = tab.render;
+    if (typeof render !== "function") {
       throw new Error(
         `Web extension "${extensionId}" rightSidebar tab "${tabId}" requires a render function`,
       );
@@ -557,8 +571,6 @@ export class ExtensionRightSidebarRegistry {
     const keepMounted = tab.keepMounted === true;
     const showInGuide = tab.showInGuide !== false;
     const pinInStrip = tab.pinInStrip === true;
-    const defaultTitle = tab.title;
-    const defaultDescription = tab.description;
     const TabIcon = createTabIconComponent(validatedIcon);
     const titleOverrides = createTitleOverrideStore();
     const boundTitleCleanups = new Map<string, () => void>();
@@ -619,9 +631,14 @@ export class ExtensionRightSidebarRegistry {
       const localeRef = useRef(locale);
       localeRef.current = locale;
 
-      const latestParamsRef = useRef<JsonValue | undefined>(
-        cloneJsonValue(tabRecord.navigation.params as JsonValue | undefined),
-      );
+      const latestParamsRef = useRef<JsonValue | undefined>(undefined);
+      const paramsInitializedRef = useRef(false);
+      if (!paramsInitializedRef.current) {
+        paramsInitializedRef.current = true;
+        latestParamsRef.current = cloneJsonValue(
+          tabRecord.navigation.params as JsonValue | undefined,
+        );
+      }
       const lastNavRevisionRef = useRef<number>(tabRecord.navigation.revision);
       const paramsListenersRef = useRef<Set<(params: JsonValue | undefined) => void>>(new Set());
 
@@ -645,6 +662,7 @@ export class ExtensionRightSidebarRegistry {
         if (isInactive()) return;
         for (const listener of [...paramsListenersRef.current]) {
           if (isInactive()) break;
+          if (!paramsListenersRef.current.has(listener)) continue;
           try {
             void Promise.resolve(listener(cloneJsonValue(nextParams))).catch((error: unknown) => {
               console.error(
@@ -684,10 +702,13 @@ export class ExtensionRightSidebarRegistry {
         activeControllers.add(mountController);
         const unsubscribers = new Set<() => void>();
         let cleaned = false;
+        let mountReleased = false;
+        let errorEl: HTMLDivElement | null = null;
         let disposeFn: WebExtensionDispose | undefined;
 
         const isMountStale = (): boolean =>
           cleaned ||
+          mountReleased ||
           mountController.signal.aborted ||
           extensionSignal.aborted ||
           recordController.signal.aborted ||
@@ -698,9 +719,9 @@ export class ExtensionRightSidebarRegistry {
           teardown();
         };
 
-        const teardown = (): void => {
-          if (cleaned) return;
-          cleaned = true;
+        const releaseMount = (): void => {
+          if (mountReleased) return;
+          mountReleased = true;
           activeControllers.delete(mountController);
           if (activeMountControllerRef.current === mountController) {
             activeMountControllerRef.current = null;
@@ -708,9 +729,6 @@ export class ExtensionRightSidebarRegistry {
           if (activeMountElRef.current === mountEl) {
             activeMountElRef.current = null;
           }
-          extensionSignal.removeEventListener("abort", onAbort);
-          recordController.signal.removeEventListener("abort", onAbort);
-          tabRecord.signal.removeEventListener("abort", onAbort);
           if (!mountController.signal.aborted) mountController.abort();
           for (const unsub of [...unsubscribers]) {
             try {
@@ -729,6 +747,45 @@ export class ExtensionRightSidebarRegistry {
           runTabDisposerSafely(extensionId, tabId, currentDispose);
           mountEl.replaceChildren();
           mountEl.remove();
+        };
+
+        const teardown = (): void => {
+          if (cleaned) return;
+          cleaned = true;
+          extensionSignal.removeEventListener("abort", onAbort);
+          recordController.signal.removeEventListener("abort", onAbort);
+          tabRecord.signal.removeEventListener("abort", onAbort);
+          releaseMount();
+          if (errorEl !== null) {
+            errorEl.replaceChildren();
+            errorEl.remove();
+            errorEl = null;
+          }
+        };
+
+        const handleRenderFailure = (error: unknown): void => {
+          console.error(
+            `[web-native-extensions] rightSidebar tab render failed (${extensionId}/${tabId})`,
+            error,
+          );
+          if (isMountStale()) return;
+          releaseMount();
+          if (
+            cleaned ||
+            extensionSignal.aborted ||
+            recordController.signal.aborted ||
+            tabRecord.signal.aborted ||
+            containerRef.current !== host ||
+            activeMountElRef.current !== null
+          ) {
+            return;
+          }
+          const nextErrorEl = host.ownerDocument.createElement("div");
+          nextErrorEl.className = css.mount;
+          nextErrorEl.lang = toExtensionLocale(localeRef.current);
+          renderTabErrorState(nextErrorEl, localeRef.current, error);
+          errorEl = nextErrorEl;
+          host.replaceChildren(nextErrorEl);
         };
 
         extensionSignal.addEventListener("abort", onAbort, { once: true });
@@ -777,18 +834,19 @@ export class ExtensionRightSidebarRegistry {
           },
           setTitle(nextTitle) {
             if (mountController.signal.aborted || tabRecord.signal.aborted) return;
-            if (nextTitle !== null && !isValidLocalizedText(nextTitle)) {
+            if (nextTitle === null) {
+              boundTitleCleanups.get(overrideKey)?.();
+              titleOverrides.delete(overrideKey);
+              return;
+            }
+            const normalizedTitle = normalizeLocalizedText(nextTitle);
+            if (normalizedTitle === undefined) {
               throw new Error(
                 `Web extension "${extensionId}" rightSidebar setTitle requires a non-empty string, localized text, or null`,
               );
             }
-            if (nextTitle === null) {
-              boundTitleCleanups.get(overrideKey)?.();
-              titleOverrides.delete(overrideKey);
-            } else {
-              bindTitleOverrideCleanup(overrideKey, tabRecord.signal);
-              titleOverrides.set(overrideKey, nextTitle);
-            }
+            bindTitleOverrideCleanup(overrideKey, tabRecord.signal);
+            titleOverrides.set(overrideKey, normalizedTitle);
           },
           close() {
             if (mountController.signal.aborted || tabRecord.signal.aborted) return;
@@ -797,38 +855,27 @@ export class ExtensionRightSidebarRegistry {
         };
 
         try {
-          const result = tab.render(mountEl, context);
+          const result = render(mountEl, context);
           if (
             result !== undefined &&
             result !== null &&
             typeof (result as PromiseLike<unknown>).then === "function"
           ) {
-            void Promise.resolve(result).then(
-              (resolved) => {
-                if (isMountStale()) {
-                  runTabDisposerSafely(
-                    extensionId,
-                    tabId,
-                    typeof resolved === "function" ? resolved : undefined,
-                  );
-                  mountEl.replaceChildren();
-                  mountEl.remove();
-                  return;
-                }
-                if (typeof resolved === "function") {
-                  disposeFn = resolved;
-                }
-              },
-              (error: unknown) => {
-                console.error(
-                  `[web-native-extensions] rightSidebar tab render failed (${extensionId}/${tabId})`,
-                  error,
+            void Promise.resolve(result).then((resolved) => {
+              if (isMountStale()) {
+                runTabDisposerSafely(
+                  extensionId,
+                  tabId,
+                  typeof resolved === "function" ? resolved : undefined,
                 );
-                if (!isMountStale()) {
-                  renderTabErrorState(mountEl, localeRef.current, error);
-                }
-              },
-            );
+                mountEl.replaceChildren();
+                mountEl.remove();
+                return;
+              }
+              if (typeof resolved === "function") {
+                disposeFn = resolved;
+              }
+            }, handleRenderFailure);
           } else if (typeof result === "function") {
             if (isMountStale()) {
               runTabDisposerSafely(extensionId, tabId, result);
@@ -839,13 +886,7 @@ export class ExtensionRightSidebarRegistry {
             }
           }
         } catch (error) {
-          console.error(
-            `[web-native-extensions] rightSidebar tab render failed (${extensionId}/${tabId})`,
-            error,
-          );
-          if (!isMountStale()) {
-            renderTabErrorState(mountEl, localeRef.current, error);
-          }
+          handleRenderFailure(error);
         }
 
         return teardown;

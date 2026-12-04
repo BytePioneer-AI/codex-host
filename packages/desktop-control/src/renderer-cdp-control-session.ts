@@ -256,7 +256,7 @@ const RENDERER_HEALTH_CHECK_EXPRESSION = `(() => {
       (routing.knownHostIds?.() ?? []).some(
         (id) => id !== "local" && routing.forHost?.(id)?.manager?.kind === "main-process-rpc",
       ));
-  if (needsSteering) return { binding, healthy: false };
+  if (needsSteering || (steering && !steeringOk)) return { binding, healthy: false };
   if (isMainProcessRpc && !nativeRpcInstalled) {
     const catalog = window.__codexhostLoadedModulesV1;
     if (catalog?.complete) {

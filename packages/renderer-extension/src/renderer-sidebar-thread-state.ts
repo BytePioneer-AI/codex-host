@@ -272,6 +272,7 @@ export function installRendererSidebarThreadState(root: Document = document) {
   const schedule = () => {
     timer ??= setTimeout(() => {
       timer = undefined;
+      sidebarContainers = readConnectedSidebars();
       control.refresh();
     }, SIDEBAR_REFRESH_COALESCE_MS);
   };

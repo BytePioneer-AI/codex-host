@@ -1698,6 +1698,14 @@ export function installRendererBindingProbe(
     await policy.clear();
   };
 
+  const clearHostAppliedDraftKeys = (hostId: string | null, except?: MountedComposer): void => {
+    for (const candidate of mountedByComposer.values()) {
+      if (candidate !== except && candidate.hostId === hostId) {
+        candidate.appliedDraftKey = null;
+      }
+    }
+  };
+
   const applyDraftAgentCarrier = (
     composer: Element,
     agent: RendererAgent,
@@ -1738,7 +1746,10 @@ export function installRendererBindingProbe(
     const applied =
       applyAdapterAgent?.(agent, model, thinkingOptionId, permissionModeId, composer) ??
       agent === "codex";
-    if (mounted) mounted.appliedDraftKey = applied ? carrierKey : null;
+    if (mounted) {
+      clearHostAppliedDraftKeys(mounted.hostId, mounted);
+      mounted.appliedDraftKey = applied ? carrierKey : null;
+    }
     return applied;
   };
 
@@ -1750,7 +1761,7 @@ export function installRendererBindingProbe(
     permissionModeId?: HarnessPermissionModeId,
   ): boolean => {
     if (isHarnessDirectoryUnsupported(mounted.hostId)) return false;
-    mounted.appliedDraftKey = null;
+    clearHostAppliedDraftKeys(mounted.hostId);
     return applyComposerModelWrite(
       mounted.modelTarget,
       () =>

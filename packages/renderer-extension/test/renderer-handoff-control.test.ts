@@ -185,6 +185,12 @@ async function flush(): Promise<void> {
   await Promise.resolve();
 }
 
+async function flushFrame(): Promise<void> {
+  await flush();
+  await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+  await flush();
+}
+
 describe("RendererModelClient.handoffThread", () => {
   it("validates params and response against shared-contracts and invokes THREAD_HANDOFF_METHOD", async () => {
     const expectedResult: ThreadHandoffResult = {
@@ -696,7 +702,7 @@ describe("installRendererHandoffControl", () => {
     });
     const computedSpy = vi.spyOn(window, "getComputedStyle");
     try {
-      await flush();
+      await flushFrame();
       computedSpy.mockClear();
 
       // Simulate streaming tokens inside transcript and scrolling rows inside sidebar.
@@ -707,7 +713,7 @@ describe("installRendererHandoffControl", () => {
       sidebarRow.setAttribute("data-app-action-sidebar-thread-row", "");
       sidebar.append(sidebarRow);
 
-      await flush();
+      await flushFrame();
       expect(computedSpy).not.toHaveBeenCalled();
     } finally {
       computedSpy.mockRestore();
@@ -750,12 +756,12 @@ describe("installRendererHandoffControl", () => {
       });
 
       // Once placed before the first turn, ordinary streaming tokens inside .thread-scroll-container are ignored.
-      await flush();
+      await flushFrame();
       computedSpy.mockClear();
       const delta = document.createElement("span");
       delta.textContent = "stream token";
       firstTurn.append(delta);
-      await flush();
+      await flushFrame();
       expect(computedSpy).not.toHaveBeenCalled();
 
       // External removal of the divider by React/Desktop triggers automatic re-attachment.

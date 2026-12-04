@@ -264,7 +264,47 @@ describe("sidebar Thread state cache repair", () => {
       vi.advanceTimersByTime(50);
       expect(querySelectorAll).toHaveBeenCalledTimes(2);
       vi.advanceTimersByTime(200);
-      expect(querySelectorAll).toHaveBeenCalledTimes(3);
+      // Coalesced callback refreshes both the cached sidebar list and control.refresh().
+      expect(querySelectorAll).toHaveBeenCalledTimes(4);
+
+      // Same-batch early return on sidebar A must still discover a newly mounted sidebar C on refresh.
+      const sidebarC = new FakeElement("sidebar-c");
+      const sidebarRowC = new FakeElement("sidebar-c");
+      querySelectorAll.mockImplementation(() => [sidebarA, sidebarB, sidebarC]);
+      callback?.(
+        [
+          {
+            type: "childList",
+            target: sidebarRowA,
+            addedNodes: [new FakeElement("sidebar-a")],
+            removedNodes: [],
+          } as unknown as MutationRecord,
+          {
+            type: "childList",
+            target: doc.documentElement,
+            addedNodes: [sidebarC],
+            removedNodes: [],
+          } as unknown as MutationRecord,
+        ],
+        {} as MutationObserver,
+      );
+      vi.advanceTimersByTime(200);
+      expect(querySelectorAll).toHaveBeenCalledTimes(6);
+
+      // Subsequent mutations inside sidebar C are now tracked and trigger a refresh.
+      callback?.(
+        [
+          {
+            type: "childList",
+            target: sidebarRowC,
+            addedNodes: [new FakeElement("sidebar-c")],
+            removedNodes: [],
+          } as unknown as MutationRecord,
+        ],
+        {} as MutationObserver,
+      );
+      vi.advanceTimersByTime(200);
+      expect(querySelectorAll).toHaveBeenCalledTimes(8);
     } finally {
       handle.dispose();
       expect(disconnect).toHaveBeenCalledOnce();

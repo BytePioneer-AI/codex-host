@@ -508,6 +508,18 @@ describe("Renderer CDP Control Session", () => {
           },
         }),
       ).resolves.toBe(false);
+
+      // 8. Legacy routing with a superseded steering wrapper -> must NOT take fast-path so it is released.
+      await expect(
+        runCheck({
+          __codexhostRendererBindingProbeV1: probe,
+          __codexhostHostRoutingV1: legacyRouting(true),
+          __codexhostRpcSteeringV1: {
+            controller: { forHost: () => null },
+            forHost: () => null,
+          },
+        }),
+      ).resolves.toBe(false);
     } finally {
       session.close();
     }

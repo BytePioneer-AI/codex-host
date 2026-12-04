@@ -10,9 +10,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  GROUP_MEMORY_MAX_BYTES,
   MAX_GROUP_AGENT_HOPS,
-  groupUtf8ByteLength,
   resolveGroupMaxAgentHops,
   resolveRemotePeerColor,
   type GroupMember,
@@ -30,7 +28,6 @@ import {
   IconPinFillRegular,
   IconPinOutlineRegular,
   IconPlusOutlineRegular,
-  IconRefreshOutlineRegular,
   IconSettingsOutlineRegular,
   IconSparkleRegular,
   IconTrashOutlineRegular,
@@ -44,6 +41,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import {
+  canAccessGroupSharedMemory,
   canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
   isGroupMemberVisibleInSidebar,
@@ -51,6 +49,7 @@ import {
   visibleRoomMembers,
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
   applyPendingReplyPolicy,
@@ -149,17 +148,10 @@ export function GroupChatHeader({
     },
   });
   const [memoryOpen, setMemoryOpen] = useState(false);
-  const [memoryDraft, setMemoryDraft] = useState("");
-  const [memorySavedContent, setMemorySavedContent] = useState("");
-  const [memoryVersion, setMemoryVersion] = useState(room.memoryVersion);
-  const [memoryLoading, setMemoryLoading] = useState(false);
-  const [memorySaving, setMemorySaving] = useState(false);
-  const [memoryError, setMemoryError] = useState<string | null>(null);
   const settingsIme = useImeGuard(
     `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
   );
   const editMemberIme = useImeGuard(editingMember?.memberId ?? null);
-  const memoryIme = useImeGuard(`${room.roomId}:${String(memoryOpen)}`);
 
   useEffect(() => {
     setNameDraft(room.title);
@@ -175,72 +167,11 @@ export function GroupChatHeader({
     policyQueueRef.current?.reset();
     setHopsError(null);
     setMemoryOpen(false);
-    setMemoryDraft("");
-    setMemorySavedContent("");
-    setMemoryVersion(room.memoryVersion);
-    setMemoryError(null);
   }, [room.roomId]);
 
   useEffect(() => () => policyQueueRef.current?.reset(), []);
 
-  const loadRoomMemory = async (roomId: string): Promise<void> => {
-    setMemoryLoading(true);
-    setMemoryError(null);
-    try {
-      const result = await groupStore.readMemory(roomId);
-      setMemoryDraft(result.content);
-      setMemorySavedContent(result.content);
-      setMemoryVersion(result.memoryVersion);
-    } catch (err: unknown) {
-      setMemoryError(
-        t("memory.loadFailed", {
-          message: err instanceof Error ? err.message : String(err),
-        }),
-      );
-    } finally {
-      setMemoryLoading(false);
-    }
-  };
-
-  const openMemoryModal = (): void => {
-    setMemoryOpen(true);
-    void loadRoomMemory(room.roomId);
-  };
-
-  const saveRoomMemory = async (nextContent: string): Promise<void> => {
-    if (memorySaving || memoryLoading) return;
-    if (groupUtf8ByteLength(nextContent) > GROUP_MEMORY_MAX_BYTES) return;
-    setMemorySaving(true);
-    setMemoryError(null);
-    try {
-      const result = await groupStore.updateMemory({
-        roomId: room.roomId,
-        content: nextContent,
-        expectedVersion: memoryVersion,
-      });
-      setMemoryDraft(result.content);
-      setMemorySavedContent(result.content);
-      setMemoryVersion(result.memoryVersion);
-      setJumpHint(
-        result.content.length === 0
-          ? t("memory.cleared", { version: String(result.memoryVersion) })
-          : t("memory.saved", { version: String(result.memoryVersion) }),
-      );
-    } catch (err: unknown) {
-      setMemoryError(
-        t("memory.saveFailed", {
-          message: err instanceof Error ? err.message : String(err),
-        }),
-      );
-    } finally {
-      setMemorySaving(false);
-    }
-  };
-
-  const memoryBytes = groupUtf8ByteLength(memoryDraft);
-  const memoryOverLimit = memoryBytes > GROUP_MEMORY_MAX_BYTES;
-  const memoryDirty = memoryDraft !== memorySavedContent;
-  const memoryOutOfDate = memoryOpen && !memoryLoading && room.memoryVersion > memoryVersion;
+  const sharedMemorySupported = canAccessGroupSharedMemory(room);
 
   const members = visibleRoomMembers(room);
   const displayRoom = useMemo(
@@ -443,27 +374,29 @@ export function GroupChatHeader({
         </div>
 
         <div className={css.headerActions}>
-          <Tooltip
-            label={t("header.memoryTooltip", { version: String(room.memoryVersion) })}
-            side="bottom"
-          >
-            <button
-              type="button"
-              className={clsx(
-                css.headerActionBtn,
-                room.memoryVersion > 0 && css.headerMemoryActiveBtn,
-              )}
-              aria-label={t("header.memory")}
-              data-group-memory-btn
-              onClick={openMemoryModal}
+          {sharedMemorySupported && (
+            <Tooltip
+              label={t("header.memoryTooltip", { version: String(room.memoryVersion) })}
+              side="bottom"
             >
-              <IconSparkleRegular size={13} />
-              <span className={css.actionBtnLabel}>{t("header.memory")}</span>
-              {room.memoryVersion > 0 && (
-                <span className={css.memoryVersionPill}>v{room.memoryVersion}</span>
-              )}
-            </button>
-          </Tooltip>
+              <button
+                type="button"
+                className={clsx(
+                  css.headerActionBtn,
+                  room.memoryVersion > 0 && css.headerMemoryActiveBtn,
+                )}
+                aria-label={t("header.memory")}
+                data-group-memory-btn
+                onClick={() => setMemoryOpen(true)}
+              >
+                <IconSparkleRegular size={13} />
+                <span className={css.actionBtnLabel}>{t("header.memory")}</span>
+                {room.memoryVersion > 0 && (
+                  <span className={css.memoryVersionPill}>v{room.memoryVersion}</span>
+                )}
+              </button>
+            </Tooltip>
+          )}
 
           {room.remote === undefined && (
             <Tooltip label={t("header.addMember")} side="bottom">
@@ -1024,119 +957,17 @@ export function GroupChatHeader({
         )}
       </Modal>
 
-      {/* Shared Room Memory Modal */}
-      <Modal
-        open={memoryOpen}
-        onClose={() => {
-          if (!memorySaving) setMemoryOpen(false);
-        }}
-        title={t("memory.title")}
-        description={t("memory.description")}
-        closeLabel={t("close")}
-        footer={
-          <div className={css.memoryModalFooter}>
-            <div className={css.memoryModalFooterLeft}>
-              <Button
-                variant="outline"
-                size="sm"
-                icon={<IconRefreshOutlineRegular size={13} />}
-                disabled={memoryLoading || memorySaving}
-                onClick={() => void loadRoomMemory(room.roomId)}
-              >
-                {t("memory.refresh")}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className={css.dangerTextBtn}
-                disabled={
-                  memoryLoading ||
-                  memorySaving ||
-                  (memorySavedContent.length === 0 && memoryDraft.length === 0)
-                }
-                onClick={() => void saveRoomMemory("")}
-              >
-                {t("memory.clear")}
-              </Button>
-            </div>
-            <div className={css.memoryModalFooterRight}>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={memorySaving}
-                onClick={() => setMemoryOpen(false)}
-              >
-                {t("cancel")}
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={memoryLoading || memorySaving || memoryOverLimit || !memoryDirty}
-                onClick={() => void saveRoomMemory(memoryDraft)}
-              >
-                {memorySaving ? t("memory.saving") : t("save")}
-              </Button>
-            </div>
-          </div>
-        }
-      >
-        <div className={css.memoryModalBody}>
-          <div className={css.memoryMetaRow}>
-            <span className={css.memoryVersionBadge}>
-              {t("memory.version", { version: String(memoryVersion) })}
-            </span>
-            <span className={clsx(css.memoryBytes, memoryOverLimit && css.memoryBytesOver)}>
-              {t("memory.bytes", {
-                used: String(memoryBytes),
-                max: String(GROUP_MEMORY_MAX_BYTES),
-              })}
-            </span>
-          </div>
-          {memoryOutOfDate && (
-            <div className={css.memoryOutOfDateBanner} role="status">
-              {t("memory.outOfDate", { version: String(room.memoryVersion) })}
-            </div>
-          )}
-          <textarea
-            className={css.memoryTextarea}
-            data-modal-autofocus
-            data-group-memory-textarea
-            rows={10}
-            disabled={memoryLoading || memorySaving}
-            placeholder={memoryLoading ? t("memory.loading") : t("memory.placeholder")}
-            value={memoryDraft}
-            onChange={(e) => {
-              setMemoryDraft(e.target.value);
-              setMemoryError(null);
-            }}
-            onCompositionStart={memoryIme.onCompositionStart}
-            onCompositionEnd={memoryIme.onCompositionEnd}
-            onBlur={memoryIme.onBlur}
-            onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                (e.metaKey || e.ctrlKey) &&
-                !memoryIme.isComposing(e) &&
-                !memoryOverLimit &&
-                memoryDirty
-              ) {
-                e.preventDefault();
-                void saveRoomMemory(memoryDraft);
-              }
-            }}
-          />
-          {memoryOverLimit && (
-            <div className={css.modalError} role="alert">
-              {t("memory.overLimit", { max: String(GROUP_MEMORY_MAX_BYTES) })}
-            </div>
-          )}
-          {memoryError !== null && (
-            <div className={css.modalError} role="alert">
-              {memoryError}
-            </div>
-          )}
-        </div>
-      </Modal>
+      {sharedMemorySupported && (
+        <GroupMemoryModal
+          open={memoryOpen}
+          roomId={room.roomId}
+          roomMemoryVersion={room.memoryVersion}
+          groupStore={groupStore}
+          onClose={() => setMemoryOpen(false)}
+          onNotify={setJumpHint}
+          t={t}
+        />
+      )}
 
       {jumpHint !== null && <Toast text={jumpHint} onDone={() => setJumpHint(null)} />}
     </header>

@@ -177,8 +177,20 @@ export function packGroupContextWithImages(
   const isFirstWake = member.lastRosterVersion === 0;
   const includeRules = isFirstWake || options?.forceRules === true;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
-  const basePrefix = header(room, member, includeRules, rosterChanged, options?.activities);
   const envelopeOverhead = bytes("<messages>\n") + bytes(suffix);
+  const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER));
+  const basePrefixWithoutActivity = header(room, member, includeRules, rosterChanged);
+  const basePrefixWithActivity = options?.activities?.length
+    ? header(room, member, includeRules, rosterChanged, options.activities)
+    : basePrefixWithoutActivity;
+  const basePrefix =
+    bytes(basePrefixWithActivity) +
+      envelopeOverhead +
+      omissionOverhead +
+      MIN_MESSAGES_BUDGET_BYTES <=
+    GROUP_CONTEXT_MAX_BYTES
+      ? basePrefixWithActivity
+      : basePrefixWithoutActivity;
   const includeMemory =
     options?.includeMemory ??
     (options?.memory !== undefined &&
@@ -188,7 +200,7 @@ export function packGroupContextWithImages(
     GROUP_CONTEXT_MAX_BYTES -
       bytes(basePrefix) -
       envelopeOverhead -
-      bytes(omission(room, Number.MAX_SAFE_INTEGER)) -
+      omissionOverhead -
       MIN_MESSAGES_BUDGET_BYTES,
   );
   const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMemoryBudget);

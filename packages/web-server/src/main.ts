@@ -970,6 +970,7 @@ const server = createWebServer((request, response) => {
             peerPairing: peerPairingEnabled(),
             extensionUpdateTracking: true,
             groupMemberSidebarVisibility: true,
+            groupSharedMemory: true,
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),
           },

@@ -124,8 +124,8 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
         content: "Update\n@all (ignored for agents)",
       },
       room: { humanEpoch: 1 },
-      // Busy guard skips queueing an agent relay while @bob is already running in this room.
-      awakenedMemberIds: [],
+      // Explicit @mention queues for busy-turn coalescing rather than silently dropping.
+      awakenedMemberIds: [bob!.memberId],
     });
     // Complete @bob's initial room turn so @bob becomes idle, then verify @alice can wake @bob.
     fixture.adapter.sessions[1]!.appendText("bob done");
@@ -660,6 +660,28 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
       memoryVersion: 2,
       content: "",
     });
+
+    // Muted room member (@bob) can still read memory, but cannot update it.
+    const muteBob = await fixture.host.handleClientRequest("codexhost/groups/member/update", {
+      roomId: room1.roomId,
+      memberId: bob!.memberId,
+      status: "muted",
+    });
+    if ("error" in muteBob) throw new Error(muteBob.error.message);
+
+    const mutedRead = await cli(bobAgentEnv, ["group", "memory", "read", room1.roomId]);
+    expect(mutedRead.code, mutedRead.error).toBe(0);
+
+    const mutedWrite = await cli(bobAgentEnv, [
+      "group",
+      "memory",
+      "update",
+      room1.roomId,
+      "--content",
+      "muted should not write",
+    ]);
+    expect(mutedWrite.code).not.toBe(0);
+    expect(mutedWrite.error).toContain("FORBIDDEN");
   } finally {
     await local?.close();
     await internal.close();

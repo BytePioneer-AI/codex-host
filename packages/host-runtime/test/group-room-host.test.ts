@@ -1381,7 +1381,7 @@ it("persists non-negative durationMs on completed agent group messages while omi
   expect(fetchedAgent!.durationMs!).toBeGreaterThanOrEqual(0);
 });
 
-it("skips agent-to-agent relay for teammates already working in the room while still queueing human mentions", async () => {
+it("queues explicit agent-to-agent mentions to busy teammates via busy-turn coalescing while injecting <activity>", async () => {
   const { fixture, create, post, read, started, answer } = await setup();
   const {
     roomId,
@@ -1400,7 +1400,7 @@ it("skips agent-to-agent relay for teammates already working in the room while s
   const aTurn1 = await started(a!.threadId);
   const bTurn1 = await started(b!.threadId);
 
-  // @a replies mentioning busy @b and idle @c: only @c should wake; busy @b must be skipped.
+  // @a replies mentioning busy @b and idle @c: @c wakes immediately with <activity>, while @b's mention queues.
   await answer(
     aTurn1,
     0,
@@ -1408,26 +1408,16 @@ it("skips agent-to-agent relay for teammates already working in the room while s
   );
   const cTurn1 = await started(c!.threadId);
 
-  // Finish @b's active turn: @b must NOT get a redundant second turn from @a's mention while busy.
-  await answer(bTurn1, 1, "b finished initial task");
-  await vi.waitFor(async () =>
-    expect((await read(roomId)).at(-1)).toMatchObject({
-      senderHandle: "b",
-      content: "b finished initial task",
-    }),
-  );
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  const bSnapAfterBusySkip = await fixture.adapter.sessions[1]!.readSnapshot();
-  if (!bSnapAfterBusySkip.ok) throw new Error(bSnapAfterBusySkip.error.message);
-  expect(bSnapAfterBusySkip.value.turns).toHaveLength(1);
-
-  // Now that @b is idle, @c mentioning @b MUST wake @b normally (and @c's wake had <activity>).
+  // @c also mentions busy @b before @b finishes; both queued mentions coalesce into a single follow-up turn.
   await answer(cTurn1, 2, `${formatGroupMemberMentionLink("b", b!.memberId)} ready for handoff`);
   const cSnap = await fixture.adapter.sessions[2]!.readSnapshot();
   if (!cSnap.ok) throw new Error(cSnap.error.message);
   expect(cSnap.value.turns[0]?.input[0]?.text).toContain(
     `<activity>busy: @${b!.displayName} (working)</activity>`,
   );
+
+  // Finish @b's active turn: @b MUST receive the coalesced follow-up turn rather than silently dropping the mentions.
+  await answer(bTurn1, 1, "b finished initial task");
   const bTurn2 = await started(b!.threadId, bTurn1);
 
   // While @b is busy in bTurn2, a HUMAN mention still queues and runs after bTurn2 completes.
@@ -1442,6 +1432,10 @@ it("skips agent-to-agent relay for teammates already working in the room while s
   await vi.waitFor(async () =>
     expect((await read(roomId)).at(-1)?.content).toBe("human follow-up done"),
   );
+  const bSnap = await fixture.adapter.sessions[1]!.readSnapshot();
+  if (!bSnap.ok) throw new Error(bSnap.error.message);
+  expect(bSnap.value.turns[1]?.input[0]?.text).toContain("status check");
+  expect(bSnap.value.turns[1]?.input[0]?.text).toContain("ready for handoff");
 });
 
 it("suppresses silent [[NO_REPLY]] turns without posting a message or triggering relays", async () => {
@@ -1621,4 +1615,139 @@ it("persists shared room memory with optimistic locking, incremental injection, 
   snap = await fixture.adapter.sessions[0]!.readSnapshot();
   if (!snap.ok) throw new Error(snap.error.message);
   expect(snap.value.turns[5]?.input[0]?.text).toContain('<memory version="3" cleared="true"/>');
+});
+
+it("rolls back shared room memory file and version when saving room metadata fails", async () => {
+  const { fixture, call, create } = await setup();
+  const { roomId } = await create([{ kind: "harness", harnessId: "pi", handle: "a" }]);
+
+  const v1 = groupsUpdateMemoryResultSchema.parse(
+    await call(GROUPS_UPDATE_MEMORY_METHOD, {
+      roomId,
+      content: "Initial durable notes",
+      expectedVersion: 0,
+    }),
+  );
+  expect(v1.memoryVersion).toBe(1);
+
+  vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockRejectedValueOnce(
+    new Error("Synthetic saveGroupRoom failure"),
+  );
+  const failed = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId,
+    content: "Uncommitted write that must roll back",
+    expectedVersion: 1,
+  });
+  expect("error" in failed).toBe(true);
+
+  const afterRollback = groupsReadMemoryResultSchema.parse(
+    await call(GROUPS_READ_MEMORY_METHOD, { roomId }),
+  );
+  expect(afterRollback).toMatchObject({
+    roomId,
+    memoryVersion: 1,
+    content: "Initial durable notes",
+  });
+
+  // Subsequent write with expectedVersion=1 succeeds cleanly.
+  const v2 = groupsUpdateMemoryResultSchema.parse(
+    await call(GROUPS_UPDATE_MEMORY_METHOD, {
+      roomId,
+      content: "Committed v2 notes",
+      expectedVersion: 1,
+    }),
+  );
+  expect(v2.memoryVersion).toBe(2);
+});
+
+it("isolates post-compaction memory re-injection per (roomId, threadId) across shared threads", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const roomA = await create([{ kind: "harness", harnessId: "pi", handle: "a" }], {
+    title: "Room A",
+  });
+  const sharedMemberA = roomA.members[0]!;
+  const roomB = await create(
+    [{ kind: "existing", threadId: sharedMemberA.threadId, handle: "a" }],
+    { title: "Room B" },
+  );
+  const sharedMemberB = roomB.members[0]!;
+
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId: roomA.roomId,
+    content: "Memory A",
+    expectedVersion: 0,
+  });
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId: roomB.roomId,
+    content: "Memory B",
+    expectedVersion: 0,
+  });
+
+  // Run initial turn in Room A and Room B so both rooms record lastMemoryVersion=1.
+  await post(roomA.roomId, `${formatGroupMemberMentionLink("a", sharedMemberA.memberId)} init A`);
+  const tA1 = await started(sharedMemberA.threadId);
+  await answer(tA1, 0, "ack A1");
+  await vi.waitFor(async () => expect((await read(roomA.roomId)).at(-1)?.content).toBe("ack A1"));
+
+  await post(roomB.roomId, `${formatGroupMemberMentionLink("a", sharedMemberB.memberId)} init B`);
+  const tB1 = await started(sharedMemberB.threadId, tA1);
+  await answer(tB1, 0, "ack B1");
+  await vi.waitFor(async () => expect((await read(roomB.roomId)).at(-1)?.content).toBe("ack B1"));
+
+  // Trigger a single contextCompaction on the shared thread.
+  const session = fixture.adapter.sessions[0]!;
+  session.commands = {
+    list: async () => ({
+      ok: true,
+      value: {
+        commands: [
+          harnessCommandDescriptorSchema.parse({
+            id: "fake.compact",
+            invocation: "/compact",
+            label: "Compact",
+            argumentMode: "none",
+          }),
+        ],
+      },
+    }),
+    execute: async ({ turnId }) => {
+      session.publishEphemeralCommand(turnId, {
+        type: "contextCompaction",
+        itemId: hostItemIdSchema.parse(`compact-${turnId}`),
+      });
+      return { ok: true, value: { turnId } };
+    },
+  };
+  const compactTurnId = hostTurnIdSchema.parse("shared-compact-turn");
+  writeRequest(fixture.desktopInput, {
+    id: 902,
+    method: "codexhost/thread/command/execute",
+    params: { threadId: sharedMemberA.threadId, commandId: "fake.compact", turnId: compactTurnId },
+  });
+  await fixture.collector.waitFor((message) => requestId(message, 902));
+  expect(await started(sharedMemberA.threadId, tB1)).toBe(compactTurnId);
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", compactTurnId));
+
+  // Wake in Room A consumes compaction only for Room A.
+  await post(roomA.roomId, `${formatGroupMemberMentionLink("a", sharedMemberA.memberId)} after A`);
+  const tA2 = await started(sharedMemberA.threadId, compactTurnId);
+  await answer(tA2, 0, "ack A2");
+  await vi.waitFor(async () => expect((await read(roomA.roomId)).at(-1)?.content).toBe("ack A2"));
+
+  // Wake in Room B MUST still re-inject Room B's rules and Memory B independently.
+  await post(roomB.roomId, `${formatGroupMemberMentionLink("a", sharedMemberB.memberId)} after B`);
+  const tB2 = await started(sharedMemberB.threadId, tA2);
+  await answer(tB2, 0, "ack B2");
+  await vi.waitFor(async () => expect((await read(roomB.roomId)).at(-1)?.content).toBe("ack B2"));
+
+  const snap = await session.readSnapshot();
+  if (!snap.ok) throw new Error(snap.error.message);
+  expect(snap.value.turns[2]?.input[0]?.text).toContain("Public group chat:");
+  expect(snap.value.turns[2]?.input[0]?.text).toContain(
+    '<memory version="1">\nMemory A\n</memory>',
+  );
+  expect(snap.value.turns[3]?.input[0]?.text).toContain("Public group chat:");
+  expect(snap.value.turns[3]?.input[0]?.text).toContain(
+    '<memory version="1">\nMemory B\n</memory>',
+  );
 });

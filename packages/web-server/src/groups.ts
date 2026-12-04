@@ -63,6 +63,7 @@ export interface RemoteGroupPeer {
   readonly online: boolean;
   readonly filePreview?: boolean | undefined;
   readonly memberSidebarVisibility?: boolean | undefined;
+  readonly sharedMemory?: boolean | undefined;
   readonly host: GroupHostClient;
 }
 
@@ -119,6 +120,7 @@ function projectRemoteRoom(peer: RemoteGroupPeer, room: GroupRoom): GroupRoom {
       ...(peer.color !== undefined ? { color: peer.color } : {}),
       ...(peer.filePreview === true ? { filePreview: true } : {}),
       ...(peer.memberSidebarVisibility === true ? { memberSidebarVisibility: true } : {}),
+      ...(peer.sharedMemory === true ? { sharedMemory: true } : {}),
     },
   };
 }
@@ -383,6 +385,12 @@ export class WebGroups {
     rpc.register(GROUPS_READ_MEMORY_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsReadMemoryParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      if (peer !== undefined && peer.sharedMemory !== true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support shared room memory; update the remote host.",
+        );
+      }
       const raw = await (peer?.host ?? this.host).request(GROUPS_READ_MEMORY_METHOD, {
         roomId: nativeRoomId,
       });
@@ -397,6 +405,12 @@ export class WebGroups {
     rpc.register(GROUPS_UPDATE_MEMORY_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsUpdateMemoryParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      if (peer !== undefined && peer.sharedMemory !== true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support shared room memory; update the remote host.",
+        );
+      }
       const raw = await (peer?.host ?? this.host).request(GROUPS_UPDATE_MEMORY_METHOD, {
         ...parsed,
         roomId: nativeRoomId,

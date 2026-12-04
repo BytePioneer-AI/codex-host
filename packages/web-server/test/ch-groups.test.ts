@@ -441,6 +441,7 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     },
     filePreview: true,
     memberSidebarVisibility: true,
+    sharedMemory: true,
     host: {
       request: async <T>(method: string, params: Record<string, unknown>) => {
         remoteCalls.push({ method, params });
@@ -535,6 +536,7 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     color: "blue",
     filePreview: true,
     memberSidebarVisibility: true,
+    sharedMemory: true,
   });
   assert.equal(listed[1]?.roomId, ROOM_ID);
   assert.equal(listed[1]?.remote, undefined);
@@ -736,6 +738,29 @@ it("blocks showInSidebar updates to legacy v0.34.0 remote peers without capabili
   assert.ok(listResult.ok);
   const listed = (listResult.value as { rooms: GroupRoom[] }).rooms;
   assert.equal(listed[0]?.remote?.memberSidebarVisibility, undefined);
+  assert.equal(listed[0]?.remote?.sharedMemory, undefined);
+
+  const blockedMemoryRead = await rpc.dispatch(GROUPS_READ_MEMORY_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID },
+  });
+  assert.equal(blockedMemoryRead.ok, false);
+  if (!blockedMemoryRead.ok) {
+    assert.equal(blockedMemoryRead.error.code, "groups/unsupported");
+  }
+  const blockedMemoryUpdate = await rpc.dispatch(GROUPS_UPDATE_MEMORY_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, content: "legacy peer" },
+  });
+  assert.equal(blockedMemoryUpdate.ok, false);
+  if (!blockedMemoryUpdate.ok) {
+    assert.equal(blockedMemoryUpdate.error.code, "groups/unsupported");
+  }
+  assert.equal(
+    remoteCalls.some(
+      (call) =>
+        call.method === GROUPS_READ_MEMORY_METHOD || call.method === GROUPS_UPDATE_MEMORY_METHOD,
+    ),
+    false,
+  );
 
   const blocked = await rpc.dispatch(GROUPS_UPDATE_MEMBER_METHOD, {
     args: { roomId: PROJECTED_ROOM_ID, memberId: MEMBER_ID, showInSidebar: false },

@@ -240,3 +240,53 @@ it("renders teammate activity, shared room memory, cleared memory, truncation, a
   expect(huge.context).toContain("… [truncated; run");
   expect(huge.context).not.toContain("\uFFFD");
 });
+
+it("gracefully omits <activity> instead of throwing when a near-full roster leaves no budget", () => {
+  const self = groupMember("self", { displayName: "Self", lastRosterVersion: 0 });
+  const others = Array.from({ length: 18 }, (_, i) =>
+    groupMember(`member-${i}`, {
+      displayName: `LongTeammateDisplayName-${i}`,
+      note: "x".repeat(750),
+    }),
+  );
+  // Trim the last member's note so the roster passes groupRosterFits with tight headroom.
+  const members = [self, ...others];
+  let room = groupRoom(members);
+  while (!groupRosterFits(room) && members.length > 2) {
+    members.pop();
+    room = groupRoom(members);
+  }
+  // Top up the last member's note to approach the exact groupRosterFits ceiling.
+  const last = members.at(-1)!;
+  let noteLen = last.note?.length ?? 0;
+  while (
+    groupRosterFits(
+      groupRoom([...members.slice(0, -1), { ...last, note: "x".repeat(noteLen + 64) }]),
+    )
+  ) {
+    noteLen += 64;
+  }
+  while (
+    groupRosterFits(
+      groupRoom([...members.slice(0, -1), { ...last, note: "x".repeat(noteLen + 1) }]),
+    )
+  ) {
+    noteLen += 1;
+  }
+  members[members.length - 1] = { ...last, note: "x".repeat(noteLen) };
+  room = groupRoom(members);
+  expect(groupRosterFits(room)).toBe(true);
+
+  const activities = members
+    .filter((m) => m.memberId !== self.memberId)
+    .map((m, idx) => ({
+      memberId: m.memberId,
+      state: (idx % 2 === 0 ? "working" : "queued") as "working" | "queued",
+    }));
+  const messages = [groupMessage(room.roomId, 1, "urgent handoff")];
+  const packed = packGroupContextWithImages(room, self, messages, { activities });
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+  expect(packed.context).not.toContain("<activity>busy:");
+  expect(packed.context).not.toContain("</activity>");
+  expect(packed.context).toContain("urgent handoff");
+});

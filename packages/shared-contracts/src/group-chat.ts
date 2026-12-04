@@ -103,6 +103,7 @@ export const groupRoomRemoteHostSchema = z.object({
   color: z.string().optional(),
   filePreview: z.boolean().optional(),
   memberSidebarVisibility: z.boolean().optional(),
+  sharedMemory: z.boolean().optional(),
 });
 
 const groupRoomObjectSchema = z

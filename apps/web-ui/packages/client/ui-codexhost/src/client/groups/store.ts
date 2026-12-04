@@ -119,6 +119,34 @@ function mergeMessages(
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
+export function mergeRoomSnapshot(existing: GroupRoom | undefined, incoming: GroupRoom): GroupRoom {
+  if (existing === undefined) return incoming;
+  const incomingOlderCore =
+    incoming.lastSeq < existing.lastSeq ||
+    incoming.rosterVersion < existing.rosterVersion ||
+    incoming.humanEpoch < existing.humanEpoch;
+  if (incomingOlderCore) {
+    if (incoming.memoryVersion > existing.memoryVersion) {
+      return {
+        ...existing,
+        memoryVersion: incoming.memoryVersion,
+        updatedAt:
+          roomTimestampMs(incoming.updatedAt) > roomTimestampMs(existing.updatedAt)
+            ? incoming.updatedAt
+            : existing.updatedAt,
+      };
+    }
+    return existing;
+  }
+  if (incoming.memoryVersion < existing.memoryVersion) {
+    return {
+      ...incoming,
+      memoryVersion: existing.memoryVersion,
+    };
+  }
+  return incoming;
+}
+
 export interface GroupScrollState {
   readonly scrollTop: number;
   readonly followingTail: boolean;
@@ -701,14 +729,16 @@ export class GroupStore {
 
   private upsertRoom(room: GroupRoom): void {
     const current = this.store.getSnapshot().rooms;
-    this.trackGroupMemberActivity(current, [room]);
-    const next = sortRooms([...current.filter((item) => item.roomId !== room.roomId), room]);
+    const existing = current.find((item) => item.roomId === room.roomId);
+    const merged = mergeRoomSnapshot(existing, room);
+    this.trackGroupMemberActivity(current, [merged]);
+    const next = sortRooms([...current.filter((item) => item.roomId !== merged.roomId), merged]);
     const prevLastRead = this.store.getSnapshot().lastReadSeqByRoom;
-    const recorded = prevLastRead[room.roomId];
+    const recorded = prevLastRead[merged.roomId];
     const shouldAdvanceRead =
-      recorded === undefined || (this.isViewingRoom(room.roomId) && recorded < room.lastSeq);
+      recorded === undefined || (this.isViewingRoom(merged.roomId) && recorded < merged.lastSeq);
     const nextLastRead = shouldAdvanceRead
-      ? { ...prevLastRead, [room.roomId]: room.lastSeq }
+      ? { ...prevLastRead, [merged.roomId]: merged.lastSeq }
       : null;
     this.store.update((draft) => {
       draft.rooms = next;

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
+  canAccessGroupSharedMemory,
   canToggleMemberSidebarVisibility,
   deriveSidebarGroupRooms,
   isGroupMemberVisibleInSidebar,
@@ -13,7 +14,7 @@ import {
   resolveSessionGroupPrefixRoom,
   SessionGroupPrefix,
 } from "../src/client/groups/SessionGroupPrefix.tsx";
-import { GroupStore } from "../src/client/groups/store.ts";
+import { GroupStore, mergeRoomSnapshot } from "../src/client/groups/store.ts";
 
 function makeRoom(
   roomId: string,
@@ -40,6 +41,7 @@ function makeRoom(
     createdAt: "2026-06-01T10:00:00.000Z",
     updatedAt: "2026-06-01T10:05:00.000Z",
     lastSeq: 1,
+    memoryVersion: 0,
     members: members.map((member) => ({
       memberId: member.memberId,
       threadId: member.threadId,
@@ -51,6 +53,7 @@ function makeRoom(
       joinedAtSeq: 0,
       lastDeliveredSeq: 1,
       lastRosterVersion: 1,
+      lastMemoryVersion: 0,
       createdAt: "2026-06-01T10:00:00.000Z",
     })),
     ...overrides,
@@ -207,6 +210,27 @@ describe("deriveSidebarGroupRooms", () => {
       ),
     ).toBe(false);
   });
+
+  it("gates shared room memory on remote peer capability while enabling local rooms", () => {
+    expect(canAccessGroupSharedMemory({})).toBe(true);
+    expect(
+      canAccessGroupSharedMemory({
+        remote: {
+          hostId: "remote-peer:p1",
+          displayName: "Peer",
+          sharedMemory: true,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      canAccessGroupSharedMemory({
+        remote: {
+          hostId: "remote-peer:v34",
+          displayName: "Legacy v0.34.0 Peer",
+        },
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("parseGroupMaxAgentHopsInput", () => {
@@ -219,5 +243,41 @@ describe("parseGroupMaxAgentHopsInput", () => {
     for (const invalid of ["-1", "-0", "0.5", "1.5", "201", "1e2", "", "   ", "0a", "abc"]) {
       expect(parseGroupMaxAgentHopsInput(invalid)).toBeNull();
     }
+  });
+});
+
+describe("mergeRoomSnapshot", () => {
+  it("preserves newer core room progress while still adopting higher memoryVersion from late responses", () => {
+    const newerCore = makeRoom("room-1", "Ops", [{ memberId: "m1", threadId: "t1" }], {
+      lastSeq: 10,
+      rosterVersion: 3,
+      humanEpoch: 2,
+      memoryVersion: 1,
+      updatedAt: "2026-06-01T10:10:00.000Z",
+    });
+    const staleMemoryResponse = makeRoom("room-1", "Ops", [{ memberId: "m1", threadId: "t1" }], {
+      lastSeq: 8,
+      rosterVersion: 2,
+      humanEpoch: 2,
+      memoryVersion: 2,
+      updatedAt: "2026-06-01T10:11:00.000Z",
+    });
+
+    const merged = mergeRoomSnapshot(newerCore, staleMemoryResponse);
+    expect(merged.lastSeq).toBe(10);
+    expect(merged.rosterVersion).toBe(3);
+    expect(merged.memoryVersion).toBe(2);
+    expect(merged.updatedAt).toBe("2026-06-01T10:11:00.000Z");
+
+    const newerCoreOlderMemory = makeRoom("room-1", "Ops", [{ memberId: "m1", threadId: "t1" }], {
+      lastSeq: 12,
+      rosterVersion: 3,
+      humanEpoch: 2,
+      memoryVersion: 1,
+      updatedAt: "2026-06-01T10:12:00.000Z",
+    });
+    const merged2 = mergeRoomSnapshot(merged, newerCoreOlderMemory);
+    expect(merged2.lastSeq).toBe(12);
+    expect(merged2.memoryVersion).toBe(2);
   });
 });

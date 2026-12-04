@@ -76,15 +76,23 @@ fn stale_registrations_do_not_hide_a_live_service() {
             assert_eq!(super::transferred_processes(&root, &[owned]), [live.id]);
             assert!(super::transferred_processes(&root, &[]).is_empty());
         }
+        let entries: std::collections::BTreeSet<_> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        #[cfg(target_os = "linux")]
+        let expected = [
+            "live.json".to_owned(),
+            format!(".v1-exit.{dead_pid}-1"),
+            format!(".v1-exit.{}-{}", live.id, live.started_at_micros + 1),
+            format!(".v1-exit.{}-{}", live.id, live.started_at_micros),
+        ];
+        #[cfg(target_os = "macos")]
+        let expected = ["live.json"];
         assert_eq!(
-            fs::read_dir(&directory)
-                .unwrap()
-                .filter_map(Result::ok)
-                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-                .count(),
-            1
+            entries,
+            expected.into_iter().map(std::ffi::OsString::from).collect()
         );
-        assert!(directory.join("live.json").exists());
         return;
     }
     #[cfg(target_os = "linux")]

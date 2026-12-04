@@ -151,12 +151,24 @@ impl V1History {
         }
     }
 
-    pub(super) fn track(
+    pub(super) fn track_or_report(
         &mut self,
         dir: &File,
         key: LegacyKey,
         instance: ProcessInstance,
-    ) -> io::Result<()> {
+        result: &mut CleanupResult,
+    ) -> bool {
+        if let Err(error) = self.track(dir, key, instance) {
+            result.errors.push(CleanupError {
+                path: Some(successor_name(key).into()),
+                error,
+            });
+            return false;
+        }
+        true
+    }
+
+    fn track(&mut self, dir: &File, key: LegacyKey, instance: ProcessInstance) -> io::Result<()> {
         // A delayed scan must not revive a generation after its evidence has
         // been collected or a newer exit has already been published.
         if self.key(key.0, key.1, true) != key || self.successors.contains_key(&key) {
@@ -220,7 +232,13 @@ impl V1History {
                 if !instance.confirmed_exited() {
                     continue;
                 }
-                self.publish_exit(dir, key, clock(), before_publish)?;
+                if let Err(error) = self.publish_exit(dir, key, clock(), before_publish) {
+                    result.errors.push(CleanupError {
+                        path: Some(exit_name(key).into()),
+                        error,
+                    });
+                    continue;
+                }
             }
             collect_entry(dir, successor_name(key).into(), result);
         }

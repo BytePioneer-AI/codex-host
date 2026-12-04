@@ -970,21 +970,30 @@ fn concurrent_lockless_gc_preserves_first_v1_exit_witness_timestamp() {
     // Exercise lockless GC scheduling locally, not NFS behavior.
     first.lock = None;
     second.lock = None;
-    let absent = Barrier::new(2);
+    let timeout = Duration::from_secs(5);
+    let (first_ready, wait_first) = std::sync::mpsc::channel();
+    let (second_ready, wait_second) = std::sync::mpsc::channel();
     let (published, wait_published) = std::sync::mpsc::channel();
     let (a, b) = std::thread::scope(|scope| {
-        let absent = &absent;
         let a = scope.spawn(move || {
             let result = first.run_at_with_legacy_publish_hook(now, || {
-                absent.wait();
+                first_ready.send(()).unwrap();
+                wait_second
+                    .recv_timeout(timeout)
+                    .expect("second GC missed its publish hook");
             });
             published.send(()).unwrap();
             result
         });
         let b = scope.spawn(move || {
             second.run_at_with_legacy_publish_hook(now + 10_000, || {
-                absent.wait();
-                wait_published.recv_timeout(Duration::from_secs(5)).unwrap();
+                second_ready.send(()).unwrap();
+                wait_first
+                    .recv_timeout(timeout)
+                    .expect("first GC missed its publish hook");
+                wait_published
+                    .recv_timeout(timeout)
+                    .expect("first GC did not finish publication");
             })
         });
         (a.join().unwrap(), b.join().unwrap())
@@ -1584,6 +1593,10 @@ fn real_nfs_mount_preserves_atomic_handoff_and_cross_scan_protection() {
     old.0.kill().unwrap();
     old.0.wait().unwrap();
     let now = now_unix_ms();
+    File::open(legacy.join("fresh.json"))
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(now))
+        .unwrap();
     let witness = V1ExitWitness {
         pid: key.0,
         started_at_micros: key.1,
@@ -1615,4 +1628,175 @@ fn real_nfs_mount_preserves_atomic_handoff_and_cross_scan_protection() {
     let result = scan_at(collect_at).1.unwrap().run_at(collect_at);
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     assert!(!legacy.join(&witness).exists());
+}
+
+fn verified_successor(fixture: &Fixture, name: &str, now: u64) -> (ChildGuard, LegacyKey) {
+    let (service, (pid, start, _)) = v1_clock_service(fixture, name);
+    let witness = V1ExitWitness {
+        pid,
+        started_at_micros: start,
+        observed_stale_unix_ms: now,
+    };
+    let dir = open_directory(&fixture.legacy(), false).unwrap();
+    publish(
+        &dir,
+        &witness.name(),
+        &serde_json::to_vec(&witness).unwrap(),
+    )
+    .unwrap();
+    (service, (pid, start, 2))
+}
+
+#[test]
+fn v1_history_retries_successor_after_directory_recovers() {
+    for (legacy, missing) in [(false, true), (true, true), (true, false)] {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.legacy()).unwrap();
+        let now = now_unix_ms();
+        let (service, key) = verified_successor(&fixture, "live.json", now);
+        let (_, gc) = fixture.sample_at(now, false);
+        fs::remove_file(fixture.legacy().join("live.json")).unwrap();
+        drop(service);
+        let path = if legacy {
+            fixture.legacy()
+        } else {
+            fixture.authoritative()
+        };
+        let backup = fixture.0.join("backup");
+        if missing {
+            fs::rename(&path, &backup).unwrap();
+        } else {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        let mut result = gc.run_at(now);
+        assert!(result.retry_successors.contains_key(&key));
+        if missing {
+            fs::rename(backup, path).unwrap();
+        } else {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (_, mut retry) = fixture.sample_at(now, false);
+        retry.retry_successors(&mut result.retry_successors);
+        let result = retry.run_at(now);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert!(result.retry_successors.is_empty());
+        assert!(
+            fixture
+                .sample_at(now, false)
+                .0
+                .stale_legacy_services
+                .contains_key(&key)
+        );
+    }
+}
+
+#[test]
+fn v1_history_only_retries_failed_successor_publications() {
+    for deferred in [false, true] {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.legacy()).unwrap();
+        let now = now_unix_ms();
+        let (_first, bad) = verified_successor(&fixture, "a.json", now);
+        let (_second, good) = verified_successor(&fixture, "b.json", now);
+        let (_, gc) = fixture.sample_at(now, false);
+        for name in ["a.json", "b.json"] {
+            fs::remove_file(fixture.legacy().join(name)).unwrap();
+        }
+        let reader = deferred.then(|| fixture.scan());
+        let marker = |key: LegacyKey| format!(".v1-successor.{}-{}.2", key.0, key.1);
+        let dir = open_directory(&fixture.legacy(), false).unwrap();
+        publish(&dir, &marker(bad), b"broken").unwrap();
+        let mut result = gc.run_at(now);
+        assert_eq!(
+            result.retry_successors.keys().copied().collect::<Vec<_>>(),
+            [bad]
+        );
+        assert_eq!(result.errors.len(), 1);
+        assert_eq!(
+            result.errors[0].path.as_deref(),
+            Some(OsStr::new(&marker(bad)))
+        );
+        assert!(fixture.legacy().join(marker(good)).is_file());
+        drop(reader);
+        fs::remove_file(fixture.legacy().join(marker(bad))).unwrap();
+        let (_, mut retry) = fixture.sample_at(now, false);
+        retry.retry_successors(&mut result.retry_successors);
+        let result = retry.run_at(now);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert!(result.retry_successors.is_empty());
+        assert!(fixture.legacy().join(marker(bad)).is_file());
+    }
+}
+
+#[test]
+fn v1_history_installs_complete_files_without_replacing_the_winner() {
+    let fixture = Fixture::new();
+    let dir = open_directory(&fixture.0, false).unwrap();
+    for name in [".v1-exit.42-17", ".v1-successor.42-17.2"] {
+        assert!(publish_if_absent(&dir, name, b"winner").unwrap());
+        let winner = File::open(fixture.0.join(name)).unwrap();
+        assert!(!publish_if_absent(&dir, name, b"late").unwrap());
+        assert!(names_file(&dir, name, &winner).unwrap());
+        assert_eq!(fs::read(fixture.0.join(name)).unwrap(), b"winner");
+    }
+    assert_eq!(record_names(&dir).unwrap().len(), 2);
+}
+
+#[test]
+fn v1_history_corrupt_exit_preserves_its_marker_and_collects_other_history() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.legacy()).unwrap();
+    let now = now_unix_ms();
+    let (first, bad) = verified_successor(&fixture, "a.json", now);
+    let (second, good) = verified_successor(&fixture, "b.json", now);
+    assert!(
+        fixture
+            .sample_at(now, false)
+            .1
+            .run_at(now)
+            .errors
+            .is_empty()
+    );
+    for name in ["a.json", "b.json"] {
+        fs::remove_file(fixture.legacy().join(name)).unwrap();
+    }
+    drop((first, second));
+    let dir = open_directory(&fixture.legacy(), false).unwrap();
+    let bad_exit = format!(".v1-exit.{}-{}.2", bad.0, bad.1);
+    let marker = |key: LegacyKey| format!(".v1-successor.{}-{}.2", key.0, key.1);
+    publish(&dir, &bad_exit, b"broken").unwrap();
+    let later = now + V1_EXIT_WITNESS_RETENTION_MS;
+    let result = fixture.sample_at(later, false).1.run_at(later);
+    assert_eq!(result.errors.len(), 1);
+    assert_eq!(
+        result.errors[0].path.as_deref(),
+        Some(OsStr::new(&bad_exit))
+    );
+    assert!(fixture.legacy().join(marker(bad)).is_file());
+    assert!(!fixture.legacy().join(marker(good)).exists());
+    assert!(
+        fixture
+            .sample_at(later, false)
+            .0
+            .stale_legacy_services
+            .contains_key(&good)
+    );
+    for (pid, start, _) in [bad, good] {
+        assert!(
+            !fixture
+                .legacy()
+                .join(format!(".v1-exit.{pid}-{start}"))
+                .exists()
+        );
+    }
+    fs::remove_file(fixture.legacy().join(bad_exit)).unwrap();
+    assert!(
+        fixture
+            .sample_at(later, false)
+            .1
+            .run_at(later)
+            .errors
+            .is_empty()
+    );
+    assert!(!fixture.legacy().join(marker(bad)).exists());
 }

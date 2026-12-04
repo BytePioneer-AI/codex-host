@@ -596,7 +596,7 @@ impl PendingRegistryGc {
                     Some(Err(TryLockError::WouldBlock)) => {
                         // A legacy service can unregister before the next GC.
                         // Share the verified instance even when deletion must wait.
-                        self.publish_deferred_successors().err()
+                        self.publish_deferred_successors(&mut result).err()
                     }
                     Some(Err(TryLockError::Error(error))) => Some(error),
                     _ => self
@@ -611,13 +611,11 @@ impl PendingRegistryGc {
         if let Some(error) = error {
             result.errors.push(CleanupError { path: None, error });
         }
-        if !result.errors.is_empty() {
-            result.retry_successors = self.successors;
-        }
+        result.retry_successors = self.successors;
         result
     }
 
-    fn publish_deferred_successors(&self) -> io::Result<()> {
+    fn publish_deferred_successors(&mut self, result: &mut CleanupResult) -> io::Result<()> {
         if self.successors.is_empty() {
             return Ok(());
         }
@@ -625,21 +623,21 @@ impl PendingRegistryGc {
         let protected = Self::authoritative_keys(&registry)?;
         let dir = open_directory(&self.path.with_file_name("independent-processes"), false)?;
         let mut history = V1History::read(&dir, &record_names(&dir)?)?;
-        self.track_successors(&dir, &mut history, &protected)
+        self.track_successors(&dir, &mut history, &protected, result);
+        Ok(())
     }
 
     fn track_successors(
-        &self,
+        &mut self,
         dir: &File,
         history: &mut V1History,
         protected: &HashSet<(u32, u64)>,
-    ) -> io::Result<()> {
-        for (&key, &instance) in &self.successors {
-            if !protected.contains(&(key.0, key.1)) {
-                history.track(dir, key, instance)?;
-            }
-        }
-        Ok(())
+        result: &mut CleanupResult,
+    ) {
+        self.successors.retain(|&key, instance| {
+            !protected.contains(&(key.0, key.1))
+                && !history.track_or_report(dir, key, *instance, result)
+        });
     }
 
     fn authoritative_keys(dir: &File) -> io::Result<HashSet<(u32, u64)>> {
@@ -653,7 +651,7 @@ impl PendingRegistryGc {
     }
 
     fn clean_at(
-        &self,
+        &mut self,
         result: &mut CleanupResult,
         clock: &mut impl FnMut() -> u64,
         before_confirm_stale: impl FnMut(),
@@ -703,7 +701,7 @@ impl PendingRegistryGc {
     }
 
     fn clean_legacy_at(
-        &self,
+        &mut self,
         result: &mut CleanupResult,
         protected: &HashSet<(u32, u64)>,
         collected_v2: &HashSet<(u32, u64)>,
@@ -718,7 +716,7 @@ impl PendingRegistryGc {
         };
         let names = record_names(&dir)?;
         let mut history = V1History::read(&dir, &names)?;
-        self.track_successors(&dir, &mut history, protected)?;
+        self.track_successors(&dir, &mut history, protected, result);
         let mut remaining_json = HashSet::new();
         for name in names {
             if let Some(prefix) = staging_prefix(&name) {
@@ -756,8 +754,12 @@ impl PendingRegistryGc {
                     .is_none_or(|inode| inode == live.stat_inode)
             {
                 let key = history.key(pair.0, pair.1, stat.process_group_id == live.pid);
-                if key.2 > 1 && stat.process_group_id == live.pid {
-                    history.track(&dir, key, *live)?;
+                if key.2 > 1
+                    && stat.process_group_id == live.pid
+                    && !self.successors.contains_key(&key)
+                    && !history.track_or_report(&dir, key, *live, result)
+                {
+                    self.successors.insert(key, *live);
                 }
                 remaining_json.insert(key);
                 continue;
@@ -939,18 +941,19 @@ fn publish(dir: &File, name: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn publish_if_absent(dir: &File, name: &str, bytes: &[u8]) -> io::Result<bool> {
-    with_staged_file(dir, V1_EXIT_TMP_PREFIX, bytes, |tmp, pin| {
-        let created = match linkat(dir, tmp, dir, name, AtFlags::empty()) {
-            Ok(()) => true,
-            Err(nix::errno::Errno::EEXIST) => false,
-            Err(error) => {
-                confirm_install(dir, name, &pin, Err(error))?;
-                true
+    with_staged_file(
+        dir,
+        V1_EXIT_TMP_PREFIX,
+        bytes,
+        |tmp, pin| match install_if_absent(dir, tmp, name, &pin) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                discard_staged_file(dir, tmp);
+                Ok(false)
             }
-        };
-        discard_staged_file(dir, tmp);
-        Ok(created)
-    })
+            Err(error) => Err(error),
+        },
+    )
 }
 
 fn with_staged_file<T>(
@@ -1003,25 +1006,29 @@ fn publish_record(dir: &File, name: &str, record: &ServiceRecord) -> io::Result<
 
 fn publish_mirror(dir: &File, name: &str, bytes: &[u8]) -> io::Result<File> {
     publish_with_install(dir, bytes, |tmp, pin| {
-        #[cfg(target_env = "gnu")]
-        {
-            use nix::errno::Errno;
-            use nix::fcntl::{RenameFlags, renameat2};
-            match renameat2(dir, tmp, dir, name, RenameFlags::RENAME_NOREPLACE) {
-                Err(Errno::EOPNOTSUPP | Errno::ENOSYS | Errno::EINVAL) => {}
-                result => return confirm_install(dir, name, pin, result),
-            }
-        }
-        confirm_install(
-            dir,
-            name,
-            pin,
-            linkat(dir, tmp, dir, name, AtFlags::empty()),
-        )?;
-        // GC can reclaim a leftover staging link after publication.
-        let _ = unlinkat(dir, tmp, UnlinkatFlags::NoRemoveDir);
-        Ok(())
+        install_if_absent(dir, tmp, name, pin)
     })
+}
+
+fn install_if_absent(dir: &File, tmp: &str, name: &str, pin: &File) -> io::Result<()> {
+    #[cfg(target_env = "gnu")]
+    {
+        use nix::errno::Errno;
+        use nix::fcntl::{RenameFlags, renameat2};
+        match renameat2(dir, tmp, dir, name, RenameFlags::RENAME_NOREPLACE) {
+            Err(Errno::EOPNOTSUPP | Errno::ENOSYS | Errno::EINVAL) => {}
+            result => return confirm_install(dir, name, pin, result),
+        }
+    }
+    confirm_install(
+        dir,
+        name,
+        pin,
+        linkat(dir, tmp, dir, name, AtFlags::empty()),
+    )?;
+    // GC can reclaim a leftover staging link after publication.
+    discard_staged_file(dir, tmp);
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

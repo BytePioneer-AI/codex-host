@@ -8,18 +8,22 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
+  Button,
   harnessIconSources,
+  IconCloseOutlineRegular,
   IconDataOutlineRegular,
   RemotePluginIcon,
-  sessionRoleAvatar,
   RoleAvatar,
   roleAvatarsVersion,
+  sessionRoleAvatar,
   subscribeRoleAvatars,
+  Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   ConversationSessionHeaderSlotProps,
   ConversationSessionSlotProps,
 } from "../contract/slots.ts";
+import { useSplitPaneContext } from "../split/context.ts";
 import { resolveActiveView } from "../view-selection.ts";
 import { DefaultConversationViews } from "./DefaultConversationViews.tsx";
 import css from "./ConversationRoot.module.css";
@@ -108,6 +112,7 @@ export function ConversationSessionHeader({
   const selectedId = useStore((s) => s.view);
   const active = resolveActiveView(tabs, selectedId);
   const ancestry = useSessions((s) => deriveAncestry(s, sessionId), equalBreadcrumbs);
+  const split = useSplitPaneContext();
   useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
   const showTabs = !hideChrome && tabs.length > 1;
   return (
@@ -243,7 +248,23 @@ export function ConversationSessionHeader({
         {hideChrome && <div className={css.titleCenter}>{titleNavigation}</div>}
         <div className={css.headerCorner} data-conversation-header-corner="">
           <span className={css.phoneTrailingAction}>{trailingAction}</span>
-          {renderSlot("conversation.session.header.corner", {})}
+          {split.isSplit && split.onClosePane !== undefined && (
+            <Tooltip label={t("split.closePane")} side="bottom" delayMs={400}>
+              <Button
+                size="sm"
+                className={css.splitCloseButton}
+                aria-label={t("split.closePane")}
+                data-split-pane-close=""
+                onClick={(event) => {
+                  event.stopPropagation();
+                  split.onClosePane?.();
+                }}
+              >
+                <IconCloseOutlineRegular className={css.splitCloseIcon} />
+              </Button>
+            </Tooltip>
+          )}
+          {(!split.isSplit || split.isLast) && renderSlot("conversation.session.header.corner", {})}
         </div>
       </div>
       {showTabs && (

@@ -976,4 +976,136 @@ describe("GroupLiveObserver", () => {
       vi.useRealTimers();
     }
   });
+
+  it("does not hide a new streaming turn when a late persisted message from the previous turn arrives", () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeSessions();
+      const observer = new GroupLiveObserver(fake.sessions, {
+        graceMs: 2_500,
+        throttleMs: 0,
+        now: () => 80_000,
+      });
+      const alice = makeMember("m-alice", "t-alice", "Alice");
+      const target = { member: alice, status: "running" as const };
+
+      // Case A: same slot transitions from Turn 1 -> Turn 2 streaming before Turn 1's message lands.
+      observer.sync({ active: true, roomId: "room-1", targets: [target], messages: [] });
+      const source = fake.sources.get("t-alice")!;
+      source.append(durable("turn/start", { turn: 1 }, 80_000));
+      source.append(liveChunk({ type: "text-delta", index: 0, text: "第一轮内容" }));
+      source.append(durable("turn/end", { turn: 1, reason: "completed" }, 81_000));
+
+      source.append(durable("turn/start", { turn: 2 }, 82_000));
+      source.append(liveChunk({ type: "text-delta", index: 0, text: "第二轮正在流式输出" }));
+      expect(observer.getSnapshot().entries).toHaveLength(1);
+      expect(observer.getSnapshot().entries[0]?.activity).toMatchObject({
+        phase: "streaming",
+        streamingText: "第二轮正在流式输出",
+      });
+
+      // Late persisted message for Turn 1 arrives while Turn 2 is actively streaming.
+      const lateTurn1Msg: GroupMessage = {
+        ...makeAgentMessage("m-alice", 2, "第一轮内容"),
+        createdAt: new Date(81_500).toISOString(),
+      };
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [target],
+        messages: [lateTurn1Msg],
+      });
+
+      // Turn 2 must stay visible and continue receiving streaming deltas.
+      expect(observer.getSnapshot().entries).toHaveLength(1);
+      expect(observer.getSnapshot().entries[0]?.activity).toMatchObject({
+        phase: "streaming",
+        streamingText: "第二轮正在流式输出",
+      });
+      source.append(liveChunk({ type: "text-delta", index: 0, text: "，增量继续到达" }));
+      expect(observer.getSnapshot().entries[0]?.activity).toMatchObject({
+        phase: "streaming",
+        streamingText: "第二轮正在流式输出，增量继续到达",
+      });
+
+      // Case B: brand-new slot attaches directly onto Turn 2, then an older Turn 1 message
+      // (createdAt earlier than Turn 2's turn/start) arrives late.
+      const bob = makeMember("m-bob", "t-bob", "Bob");
+      const bobTarget = { member: bob, status: "running" as const };
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [target, bobTarget],
+        messages: [lateTurn1Msg],
+      });
+      const bobSource = fake.sources.get("t-bob")!;
+      bobSource.replace([
+        durable("turn/start", { turn: 1 }, 80_000),
+        durable("turn/end", { turn: 1, reason: "completed" }, 81_000),
+        durable("turn/start", { turn: 2 }, 85_000),
+        liveChunk({ type: "text-delta", index: 0, text: "Bob 新一轮回复" }),
+      ]);
+      const lateBobTurn1Msg: GroupMessage = {
+        ...makeAgentMessage("m-bob", 3, "Bob 上一轮回复"),
+        createdAt: new Date(81_200).toISOString(),
+      };
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [target, bobTarget],
+        messages: [lateTurn1Msg, lateBobTurn1Msg],
+      });
+      const bobEntry = observer.getSnapshot().entries.find((e) => e.member.memberId === "m-bob");
+      expect(bobEntry?.activity).toMatchObject({
+        phase: "streaming",
+        streamingText: "Bob 新一轮回复",
+      });
+
+      observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects stale suppressGrace when stop was clicked before turn/start (turnKey === null)", () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeSessions();
+      const observer = new GroupLiveObserver(fake.sessions, {
+        graceMs: 2_500,
+        throttleMs: 0,
+        now: () => 90_000,
+      });
+      const alice = makeMember("m-alice", "t-alice", "Alice");
+
+      // Stop is triggered while slot is still in starting phase (no turn/start yet -> turnKey === null).
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      const preTurnGuard = observer.getMemberStopToken("m-alice", "t-alice");
+      expect(preTurnGuard).not.toBeNull();
+      expect(preTurnGuard?.turnKey).toBeNull();
+
+      // A later turn runs, streams, and enters grace before that old cancel() resolves.
+      const source = fake.sources.get("t-alice")!;
+      source.append(durable("turn/start", { turn: 1 }, 91_000));
+      source.append(liveChunk({ type: "text-delta", index: 0, text: "新一轮回复" }));
+      source.append(durable("turn/end", { turn: 1, reason: "completed" }, 92_000));
+      observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
+      expect(observer.getSnapshot().entries).toHaveLength(1);
+      expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(true);
+
+      // Delayed pre-turn cancel callback must NOT suppress or clear the new turn's grace preview.
+      expect(observer.suppressGrace("m-alice", preTurnGuard!)).toBe(false);
+      expect(observer.getSnapshot().entries).toHaveLength(1);
+      expect(observer.getSnapshot().entries[0]?.activity.streamingText).toBe("新一轮回复");
+
+      observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

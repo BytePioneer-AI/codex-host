@@ -59,6 +59,7 @@ export interface GroupLiveStopGuard {
   readonly threadId?: string | undefined;
   readonly slotGeneration?: number | undefined;
   readonly turnKey?: string | null | undefined;
+  readonly turnEpoch?: number | undefined;
 }
 
 export interface GroupLiveStopToken {
@@ -67,11 +68,13 @@ export interface GroupLiveStopToken {
   readonly threadId: string;
   readonly slotGeneration: number;
   readonly turnKey: string | null;
+  readonly turnEpoch: number;
 }
 
 interface LatestTurnInfo {
   readonly turnKey: string;
   readonly closed: boolean;
+  readonly startedAtMs?: number | undefined;
 }
 
 interface TrackedMemberSlot {
@@ -87,6 +90,8 @@ interface TrackedMemberSlot {
   readonly firstObservedAtMs: number;
   baselineSeq: number;
   hasSeenOpenTurn: boolean;
+  turnEpoch: number;
+  unsettledPriorTurns: number;
   lastObservedTurnKey: string | null;
   settledTurnKey: string | null;
   settledHidden: boolean;
@@ -102,11 +107,19 @@ interface TrackedMemberSlot {
 function inspectLatestTurn(entries: readonly SessionEventLikeEntry[]): LatestTurnInfo | null {
   let turnStartIndex = -1;
   let turnKey: string | null = null;
+  let startedAtMs: number | undefined;
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
     if (entry?.type === "event" && entry.event.type === "turn/start") {
       turnStartIndex = i;
       turnKey = `${String(entry.event.seq)}:${String(entry.event.data.turn)}`;
+      if (
+        typeof entry.event.time === "number" &&
+        Number.isFinite(entry.event.time) &&
+        entry.event.time > 0
+      ) {
+        startedAtMs = entry.event.time;
+      }
       break;
     }
   }
@@ -119,7 +132,7 @@ function inspectLatestTurn(entries: readonly SessionEventLikeEntry[]): LatestTur
       break;
     }
   }
-  return { turnKey, closed };
+  return { turnKey, closed, ...(startedAtMs !== undefined ? { startedAtMs } : {}) };
 }
 
 function memberDisplayChanged(prev: GroupMember, next: GroupMember): boolean {
@@ -156,14 +169,28 @@ function compareLiveSlots(a: TrackedMemberSlot, b: TrackedMemberSlot): number {
   return a.rosterIndex - b.rosterIndex;
 }
 
-function latestAgentSeqMap(messages: readonly GroupMessage[]): Map<string, number> {
-  const map = new Map<string, number>();
+function agentMessagesByMemberMap(
+  messages: readonly GroupMessage[],
+): Map<string, readonly GroupMessage[]> {
+  const map = new Map<string, GroupMessage[]>();
   for (const msg of messages) {
     if (msg.senderType !== "agent" || msg.senderMemberId === undefined) continue;
-    const prev = map.get(msg.senderMemberId) ?? 0;
-    if (msg.seq > prev) map.set(msg.senderMemberId, msg.seq);
+    let list = map.get(msg.senderMemberId);
+    if (list === undefined) {
+      list = [];
+      map.set(msg.senderMemberId, list);
+    }
+    list.push(msg);
   }
   return map;
+}
+
+function latestSeqOf(messages: readonly GroupMessage[]): number {
+  let max = 0;
+  for (const msg of messages) {
+    if (msg.seq > max) max = msg.seq;
+  }
+  return max;
 }
 
 function readEventEntries(ref: SessionReference | null): readonly SessionEventLikeEntry[] | null {
@@ -255,7 +282,7 @@ export class GroupLiveObserver {
       this.roomId = input.roomId;
     }
 
-    const latestSeqByMember = latestAgentSeqMap(input.messages);
+    const agentMessagesByMember = agentMessagesByMemberMap(input.messages);
     const targetByMemberId = new Map(
       input.targets.map((target, rosterIndex) => [target.member.memberId, { target, rosterIndex }]),
     );
@@ -267,7 +294,9 @@ export class GroupLiveObserver {
     // 1. Reconcile existing slots: update active targets, resolve persisted messages, or retire.
     for (const [memberId, slot] of [...this.slots]) {
       const match = targetByMemberId.get(memberId);
-      const currentSeq = latestSeqByMember.get(memberId) ?? 0;
+      const memberMessages = agentMessagesByMember.get(memberId) ?? [];
+      const newMessages = memberMessages.filter((msg) => msg.seq > slot.baselineSeq);
+      const currentSeq = latestSeqOf(memberMessages);
 
       // If member's threadId was rebound, recreate the slot cleanly.
       if (match !== undefined && match.target.member.threadId !== slot.threadId) {
@@ -292,36 +321,70 @@ export class GroupLiveObserver {
         slot.pendingKind = target.pendingKind;
 
         // If a persisted GroupMessage arrived while the member is still reported running
-        // (whether already in grace or before turn/end), settle the current turn immediately
-        // so the timeline never shows both the persisted message and a duplicate streaming copy.
-        const messageArrived = currentSeq > slot.baselineSeq;
-        if (messageArrived) {
-          const entries = readEventEntries(slot.ref);
-          const turnInfo = entries === null ? null : inspectLatestTurn(entries);
-          this.clearGraceTimer(slot);
-          slot.inGracePeriod = false;
-          slot.graceEnteredAtMs = null;
-          slot.firstStreamedAtMs = null;
-          slot.suppressGrace = false;
+        // (whether already in grace or before turn/end), settle the current turn only when the
+        // message belongs to it — never let a late message from a previous turn hide a newer
+        // active turn that has already started streaming.
+        let messageSettledCurrentTurn = false;
+        if (newMessages.length > 0) {
           slot.baselineSeq = currentSeq;
-          slot.hasSeenOpenTurn = false;
-          slot.lastOpenActivity = null;
-          if (
-            turnInfo !== null &&
-            (turnInfo.closed ||
-              slot.lastObservedTurnKey === null ||
-              turnInfo.turnKey === slot.lastObservedTurnKey)
-          ) {
-            slot.settledTurnKey = turnInfo.turnKey;
-            slot.settledHidden = slot.pendingKind === undefined;
-          } else {
-            slot.settledTurnKey = null;
-            slot.settledHidden = false;
+          const consumedPrior = Math.min(slot.unsettledPriorTurns, newMessages.length);
+          slot.unsettledPriorTurns -= consumedPrior;
+          const remainingNewMessages = newMessages.length - consumedPrior;
+
+          if (remainingNewMessages > 0) {
+            const entries = readEventEntries(slot.ref);
+            const turnInfo = entries === null ? null : inspectLatestTurn(entries);
+            const latestNewMsg = newMessages.reduce((best, msg) =>
+              msg.seq > best.seq ? msg : best,
+            );
+            const latestCreatedAtMs = Date.parse(latestNewMsg.createdAt);
+            const messagePredatesOpenTurn =
+              turnInfo !== null &&
+              !turnInfo.closed &&
+              turnInfo.startedAtMs !== undefined &&
+              Number.isFinite(latestCreatedAtMs) &&
+              latestCreatedAtMs < turnInfo.startedAtMs;
+
+            const currentOpenIsStreaming =
+              entries !== null &&
+              turnInfo !== null &&
+              !turnInfo.closed &&
+              deriveLiveActivityFromEvents(entries, slot.pendingKind, slot.firstObservedAtMs)
+                ?.phase === "streaming";
+
+            if (
+              !messagePredatesOpenTurn &&
+              turnInfo !== null &&
+              (turnInfo.closed || currentOpenIsStreaming)
+            ) {
+              this.clearGraceTimer(slot);
+              slot.inGracePeriod = false;
+              slot.graceEnteredAtMs = null;
+              slot.firstStreamedAtMs = null;
+              slot.suppressGrace = false;
+              slot.hasSeenOpenTurn = false;
+              slot.lastOpenActivity = null;
+              slot.turnEpoch += 1;
+              slot.settledTurnKey = turnInfo.turnKey;
+              slot.settledHidden = slot.pendingKind === undefined;
+              messageSettledCurrentTurn = true;
+              changed = true;
+            } else if (slot.inGracePeriod) {
+              this.clearGraceTimer(slot);
+              slot.inGracePeriod = false;
+              slot.graceEnteredAtMs = null;
+              slot.firstStreamedAtMs = null;
+              slot.suppressGrace = false;
+              slot.hasSeenOpenTurn = false;
+              slot.lastOpenActivity = null;
+              slot.turnEpoch += 1;
+              messageSettledCurrentTurn = true;
+              changed = true;
+            }
           }
-          changed = true;
         }
 
-        if (messageArrived || pendingChanged || wasInactive || slot.ref === null) {
+        if (messageSettledCurrentTurn || pendingChanged || wasInactive || slot.ref === null) {
           needsRecompute.add(memberId);
         }
       } else {
@@ -372,8 +435,10 @@ export class GroupLiveObserver {
         activeTarget: true,
         pendingKind: target.pendingKind,
         firstObservedAtMs: startedAtMs,
-        baselineSeq: latestSeqByMember.get(memberId) ?? 0,
+        baselineSeq: latestSeqOf(agentMessagesByMember.get(memberId) ?? []),
         hasSeenOpenTurn: false,
+        turnEpoch: 0,
+        unsettledPriorTurns: 0,
         lastObservedTurnKey: null,
         settledTurnKey: null,
         settledHidden: false,
@@ -419,6 +484,7 @@ export class GroupLiveObserver {
       threadId: slot.threadId,
       slotGeneration: slot.generation,
       turnKey: slot.lastObservedTurnKey,
+      turnEpoch: slot.turnEpoch,
     };
   }
 
@@ -432,20 +498,11 @@ export class GroupLiveObserver {
     if (guard?.slotGeneration !== undefined && slot.generation !== guard.slotGeneration) {
       return false;
     }
-    if (guard?.turnKey !== undefined) {
-      if (
-        guard.turnKey !== null &&
-        slot.lastObservedTurnKey !== null &&
-        slot.lastObservedTurnKey !== guard.turnKey
-      ) {
-        return false;
-      }
-      if (
-        slot.settledTurnKey !== null &&
-        (guard.turnKey === null || slot.settledTurnKey === guard.turnKey)
-      ) {
-        return false;
-      }
+    if (guard?.turnEpoch !== undefined && slot.turnEpoch !== guard.turnEpoch) {
+      return false;
+    }
+    if (guard?.turnKey !== undefined && slot.lastObservedTurnKey !== guard.turnKey) {
+      return false;
     }
     slot.suppressGrace = true;
     if (slot.inGracePeriod) {
@@ -547,6 +604,7 @@ export class GroupLiveObserver {
     }
 
     const turnInfo = inspectLatestTurn(entries);
+    const prevSettledTurnKey = slot.settledTurnKey;
 
     // If the latest turn matches one whose persisted GroupMessage already arrived, suppress
     // both open streaming duplicates and any late turn/end grace revival until a new turn starts.
@@ -577,7 +635,11 @@ export class GroupLiveObserver {
         !turnInfo.closed &&
         slot.lastObservedTurnKey !== null &&
         turnInfo.turnKey !== slot.lastObservedTurnKey;
-      if (turnInfo !== null && !turnInfo.closed) {
+      if (turnInfo !== null && !turnInfo.closed && slot.lastObservedTurnKey !== turnInfo.turnKey) {
+        if (isNewTurn && slot.lastObservedTurnKey !== prevSettledTurnKey && !slot.suppressGrace) {
+          slot.unsettledPriorTurns += 1;
+        }
+        slot.turnEpoch += 1;
         slot.lastObservedTurnKey = turnInfo.turnKey;
       }
       if (derived.phase !== "starting" || (turnInfo !== null && !turnInfo.closed)) {
@@ -674,6 +736,7 @@ export class GroupLiveObserver {
       slot.hasSeenOpenTurn = false;
       slot.lastOpenActivity = null;
       slot.suppressGrace = false;
+      slot.turnEpoch += 1;
       this.recomputeSlot(slot);
       this.publishImmediate();
     }, this.graceMs());

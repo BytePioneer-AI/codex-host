@@ -68,6 +68,18 @@ it("coalesces concurrent checks and retries unavailable status after the TTL", a
   expect(await service.status()).toEqual(starred);
   expect(await service.status()).toEqual(starred);
   expect(run).toHaveBeenCalledTimes(2);
+  vi.advanceTimersByTime(300_000);
+  respond(Object.assign(new Error(), { code: 1 }), "gh: Not Found (HTTP 404)");
+  expect(await service.status()).toEqual(unstarred);
+  expect(run).toHaveBeenCalledTimes(3);
+  respond();
+  expect(await service.star()).toEqual(starred);
+  expect(await service.status()).toEqual(starred);
+  expect(run).toHaveBeenCalledTimes(4);
+  vi.advanceTimersByTime(300_000);
+  respond(Object.assign(new Error(), { code: 1 }), "gh: Not Found (HTTP 404)");
+  expect(await service.status()).toEqual(unstarred);
+  expect(run).toHaveBeenCalledTimes(5);
 });
 
 it.each([

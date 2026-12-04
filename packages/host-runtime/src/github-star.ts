@@ -3,6 +3,7 @@ import type { GitHubStarState } from "@codexhost/shared-contracts";
 
 const CODEXHOST_GITHUB_REPO = "BytePioneer-AI/codex-host";
 const STAR_ENDPOINT = `user/starred/${CODEXHOST_GITHUB_REPO}`;
+const AVAILABLE_TTL_MS = 300_000;
 const UNAVAILABLE_TTL_MS = 60_000;
 const UNAVAILABLE = Object.freeze({ ghAvailable: false, starred: false });
 
@@ -45,7 +46,7 @@ export class GitHubStar {
   #cache(state: GitHubStarState): void {
     this.#cached = {
       state,
-      expiresAt: state.ghAvailable ? Infinity : Date.now() + UNAVAILABLE_TTL_MS,
+      expiresAt: Date.now() + (state.ghAvailable ? AVAILABLE_TTL_MS : UNAVAILABLE_TTL_MS),
     };
   }
 

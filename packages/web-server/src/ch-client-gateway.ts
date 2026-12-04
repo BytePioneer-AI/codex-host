@@ -14,9 +14,25 @@ import {
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
 } from "@codexhost/shared-contracts";
+import { LOCAL_CREDENTIAL, type RequestAuth } from "./auth.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { compressResponse } from "./compression.ts";
+import { isLocalConnection, type RequestTrust } from "./request-trust.ts";
 import { RpcError } from "./transport.ts";
+
+export function isLocalOwnerRequest(
+  request: IncomingMessage,
+  trust: RequestTrust,
+  authEnabled: boolean,
+  requestAuth: Pick<RequestAuth, "credential" | "local"> | undefined,
+): boolean {
+  if (trust.relaySockets.has(request.socket)) return false;
+  if (!isLocalConnection(request)) return false;
+  if (authEnabled) {
+    return requestAuth?.local === true && requestAuth.credential === LOCAL_CREDENTIAL;
+  }
+  return !trust.isExplicitTrustedProxy(request) && !trust.trustLoopback;
+}
 
 /** Generic App protocol behind the Web server's auth + same-origin gate. Never
  * exposes the private loopback descriptor/token or creates an execution owner. */

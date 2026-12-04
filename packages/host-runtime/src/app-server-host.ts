@@ -2658,8 +2658,9 @@ export class AppServerHost {
     this.#desktopInputEnded = true;
     clearTimeout(this.#sectionReconcileTimer);
     this.#externalRuntime.idleRelease.disable();
-    // Cancel loading before draining requests that may be waiting for it.
+    // Cancel loading and ephemeral cold-read waits before draining requests that may wait on them.
     this.#pluginLoadAbort.abort();
+    this.#externalRuntime.close();
     await this.#desktopRequests.drain();
     this.#externalSteering.close();
     if (this.#drainActiveWorkOnInputEnd) await this.#waitForActiveWorkToDrain();
@@ -7648,8 +7649,11 @@ export class AppServerHost {
   }
 
   /** Refresh history before Desktop acts on native Turn boundaries. */
-  #refreshExternalThread(thread: ExternalThread): Promise<ExternalThreadRpcError | null> {
-    return this.#externalRuntime.refresh(thread);
+  #refreshExternalThread(
+    thread: ExternalThread,
+    options?: { preserveUpdatedAt?: boolean },
+  ): Promise<ExternalThreadRpcError | null> {
+    return this.#externalRuntime.refresh(thread, options);
   }
 
   #markExternalHistoryRead(thread: ExternalThread, turns: JsonObject[]): void {
@@ -7998,7 +8002,7 @@ export class AppServerHost {
       return;
     }
     if (includeTurns && !thread.running && !thread.admittingTurnId && !historyFresh) {
-      const refreshed = await this.#refreshExternalThread(thread);
+      const refreshed = await this.#refreshExternalThread(thread, { preserveUpdatedAt: true });
       if (refreshed) {
         await this.#writer.json(rpcError(request, refreshed.code, refreshed.message));
         return;
@@ -8093,7 +8097,7 @@ export class AppServerHost {
         !thread.historyHydrated &&
         (headPage || (isRecord(params.cursor) && params.cursor.type === "item")));
     if (!thread.running && !thread.admittingTurnId && !historyFresh && requiresRefresh) {
-      const refreshed = await this.#refreshExternalThread(thread);
+      const refreshed = await this.#refreshExternalThread(thread, { preserveUpdatedAt: true });
       if (refreshed) {
         await this.#writer.json(rpcError(request, refreshed.code, refreshed.message));
         return;

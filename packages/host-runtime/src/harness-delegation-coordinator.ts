@@ -777,7 +777,7 @@ export class HarnessDelegationCoordinator {
   async #resolveExternalThread(
     threadId: string,
     details?: { notStarted: true },
-    options?: { touch?: boolean },
+    options?: { touch?: boolean; preserveUpdatedAt?: boolean },
   ) {
     const resolution = await this.#externalRuntime.resolve(threadId, options);
     if (resolution.kind === "error") throw externalThreadError(resolution.error, details);
@@ -809,6 +809,7 @@ export class HarnessDelegationCoordinator {
     }
     const { thread, historyFresh } = await this.#resolveExternalThread(threadId, undefined, {
       touch: false,
+      preserveUpdatedAt: true,
     });
     if (!this.#externalThreadBusy(thread) && !historyFresh) {
       const error = await this.#externalRuntime.refresh(thread, { preserveUpdatedAt: true });

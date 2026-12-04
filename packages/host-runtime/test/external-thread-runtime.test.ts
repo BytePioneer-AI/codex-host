@@ -21,7 +21,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { boundDelegationToken } from "../src/bearer-token.js";
 import type { ExternalThreadRepository } from "../src/external-thread-repository.js";
-import { ExternalThreadRuntime } from "../src/external-thread-runtime.js";
+import { ConcurrencyGate, ExternalThreadRuntime } from "../src/external-thread-runtime.js";
 
 const harnessId = harnessIdSchema.parse("pi");
 const hostThreadId = hostThreadIdSchema.parse("thread-1");
@@ -1320,12 +1320,14 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
     );
 
     const gates: Array<ReturnType<typeof Promise.withResolvers<undefined>>> = [];
-    const openedSignals = [Promise.withResolvers<undefined>(), Promise.withResolvers<undefined>()];
+    const snapshotEntered = [
+      Promise.withResolvers<undefined>(),
+      Promise.withResolvers<undefined>(),
+    ];
     let openCount = 0;
     vi.spyOn(adapter, "open").mockImplementation(async (input) => {
       if (input.kind !== "resume") throw new Error("expected resume");
       const idx = openCount++;
-      openedSignals[idx]?.resolve(undefined);
       const gate = Promise.withResolvers<undefined>();
       gates.push(gate);
       const session = new FakeHarnessSession(
@@ -1336,6 +1338,7 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
       );
       const realRead = session.readSnapshot.bind(session);
       vi.spyOn(session, "readSnapshot").mockImplementation(async () => {
+        snapshotEntered[idx]?.resolve(undefined);
         await gate.promise;
         return realRead();
       });
@@ -1365,24 +1368,25 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
 
     const activeOne = runtime.readCold(ids[0]!, { allowEphemeralRestore: true });
     const activeTwo = runtime.readCold(ids[1]!, { allowEphemeralRestore: true });
-    await Promise.all(openedSignals.map((signal) => signal.promise));
+    await Promise.all(snapshotEntered.map((signal) => signal.promise));
     const queued = runtime.readCold(ids[2]!, { allowEphemeralRestore: true });
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(openCount).toBe(2);
 
     runtime.close();
-    await expect(queued).resolves.toEqual({
+    const expectedShutdown = {
       kind: "error",
       error: { code: -32076, message: "External Thread runtime is shutting down" },
-    });
-    await expect(runtime.readCold(ids[3]!, { allowEphemeralRestore: true })).resolves.toEqual({
-      kind: "error",
-      error: { code: -32076, message: "External Thread runtime is shutting down" },
-    });
+    };
+    await expect(queued).resolves.toEqual(expectedShutdown);
+    await expect(activeOne).resolves.toEqual(expectedShutdown);
+    await expect(activeTwo).resolves.toEqual(expectedShutdown);
+    await expect(runtime.readCold(ids[3]!, { allowEphemeralRestore: true })).resolves.toEqual(
+      expectedShutdown,
+    );
     expect(openCount).toBe(2);
 
     gates.forEach((gate) => gate.resolve(undefined));
-    await Promise.all([activeOne, activeTwo]);
     await runtime.drain();
 
     await adapter.close();
@@ -1487,6 +1491,8 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
     let inFlight = 0;
     let maxInFlight = 0;
     let closedCount = 0;
+    const firstCloseEntered = Promise.withResolvers<undefined>();
+    const allowFirstClose = Promise.withResolvers<undefined>();
     const gates: Array<ReturnType<typeof Promise.withResolvers<undefined>>> = [];
     const openedSignals: Array<ReturnType<typeof Promise.withResolvers<undefined>>> = ids.map(() =>
       Promise.withResolvers<undefined>(),
@@ -1514,9 +1520,13 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
       });
       const realClose = session.close.bind(session);
       vi.spyOn(session, "close").mockImplementation(async () => {
+        if (currentIndex === 0) {
+          firstCloseEntered.resolve(undefined);
+          await allowFirstClose.promise;
+        }
+        await realClose();
         closedCount += 1;
         inFlight -= 1;
-        await realClose();
       });
       return { ok: true, value: session };
     });
@@ -1548,6 +1558,16 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(inFlight).toBe(2);
     expect(openIndex).toBe(2);
+
+    // Unblock the first snapshot but hold its close(): the 3rd open must wait until close confirms.
+    gates[0]?.resolve(undefined);
+    await firstCloseEntered.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(openIndex).toBe(2);
+
+    allowFirstClose.resolve(undefined);
+    await openedSignals[2]?.promise;
+    expect(openIndex).toBe(3);
 
     while (gates.length < ids.length) {
       gates.forEach((gate) => gate.resolve(undefined));
@@ -1601,5 +1621,305 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
       vi.useRealTimers();
       await adapter.close();
     }
+  });
+
+  it("does not deadlock unrelated Thread resolve when ephemeral gate is saturated and times out queued cold reads", async () => {
+    const adapter = new FakeHarnessAdapter(harnessId);
+    const ids = [1, 2, 3, 4].map((n) => hostThreadIdSchema.parse(`thread-deadlock-${n}`));
+    const records = new Map<string, StoredThreadRecordV1>(
+      ids.map((id, index) => [
+        id,
+        {
+          ...record(),
+          hostThreadId: id,
+          createRequestId: `create-deadlock-${index + 1}`,
+          nativeSessionRef: nativeSessionRefSchema.parse({
+            harnessId,
+            nativeSessionId: `native-deadlock-${index + 1}`,
+            formatVersion: 1,
+          }),
+        },
+      ]),
+    );
+
+    const failCloseByThread = new Map<string, boolean>([
+      [ids[0]!, true],
+      [ids[1]!, true],
+      [ids[2]!, false],
+      [ids[3]!, false],
+    ]);
+    const openedNativeIds: string[] = [];
+    vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+      if (input.kind !== "resume") throw new Error("expected resume");
+      openedNativeIds.push(input.nativeRef.nativeSessionId);
+      const threadId = [...records.values()].find(
+        (entry) => entry.nativeSessionRef?.nativeSessionId === input.nativeRef.nativeSessionId,
+      )!.hostThreadId;
+      const session = new FakeHarnessSession(
+        adapter.harnessId,
+        adapter.catalog,
+        undefined,
+        input.nativeRef,
+      );
+      const realClose = session.close.bind(session);
+      vi.spyOn(session, "close").mockImplementation(async () => {
+        if (failCloseByThread.get(threadId)) throw new Error("unconfirmed close");
+        await realClose();
+      });
+      return { ok: true, value: session };
+    });
+
+    const repository = {
+      find: async (id: string) => records.get(id) ?? null,
+      alignSnapshot: async (current: StoredThreadRecordV1) => ({
+        record: current,
+        turns: [],
+        historicalPlans: new Map(),
+      }),
+      sessionTreeId: async (current: StoredThreadRecordV1) => current.hostThreadId,
+      setTransportModelId: async (id: string, transportModelId: string) => {
+        const next = { ...records.get(id)!, transportModelId };
+        records.set(id, next);
+        return next;
+      },
+    } as unknown as ExternalThreadRepository;
+    const gate = new ConcurrencyGate(2, 60);
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", adapter]]),
+      repository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+      ephemeralRestoreGate: gate,
+    });
+
+    // Saturate both ephemeral slots with unconfirmed closes on threads 1 and 2.
+    expect((await runtime.readCold(ids[0]!, { allowEphemeralRestore: true })).kind).toBe("error");
+    expect((await runtime.readCold(ids[1]!, { allowEphemeralRestore: true })).kind).toBe("error");
+
+    // Start a cold read on unrelated thread 3; it waits on the saturated gate.
+    const coldThree = runtime.readCold(ids[2]!, { allowEphemeralRestore: true });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(gate.waiterCount).toBe(1);
+
+    // Unrelated thread 3's resolve() must NOT be deadlocked behind its queued cold read.
+    const resolvedThree = await Promise.race([
+      runtime.resolve(ids[2]!),
+      new Promise<"timed-out">((resolve) => setTimeout(() => resolve("timed-out"), 150)),
+    ]);
+    expect(resolvedThree).not.toBe("timed-out");
+    if (resolvedThree !== "timed-out") {
+      expect(resolvedThree.kind).toBe("external");
+    }
+
+    // Queued cold read times out cleanly, removes itself from waiters, and leaves A/B leases held.
+    await expect(coldThree).resolves.toEqual({
+      kind: "error",
+      error: {
+        code: -32076,
+        message:
+          "External Thread cold read timed out waiting for a restore slot; retry the request",
+      },
+    });
+    expect(gate.waiterCount).toBe(0);
+
+    // Because A and B's unconfirmed closes still hold both leases, thread 4 also times out without opening.
+    const coldFourTimedOut = await runtime.readCold(ids[3]!, { allowEphemeralRestore: true });
+    expect(coldFourTimedOut.kind).toBe("error");
+    if (coldFourTimedOut.kind === "error") expect(coldFourTimedOut.error.code).toBe(-32076);
+    expect(openedNativeIds).not.toContain("native-deadlock-4");
+
+    // Confirming thread 1's close frees its lease so thread 4 can now complete an ephemeral read.
+    failCloseByThread.set(ids[0]!, false);
+    expect((await runtime.resolve(ids[0]!)).kind).toBe("external");
+    expect((await runtime.readCold(ids[3]!, { allowEphemeralRestore: true })).kind).toBe("cold");
+    expect(openedNativeIds).toContain("native-deadlock-4");
+
+    failCloseByThread.set(ids[1]!, false);
+    expect((await runtime.readCold(ids[1]!, { allowEphemeralRestore: true })).kind).toBe("cold");
+    expect(gate.closeListenerCount).toBe(0);
+    await adapter.close();
+  });
+
+  it("unregisters shutdown listeners after ephemeral cold reads and aborts selection lookup on close", async () => {
+    const adapter = new FakeHarnessAdapter(harnessId);
+    const created = await adapter.open({ kind: "create", cwd: "/synthetic" });
+    if (!created.ok) throw new Error(created.error.message);
+    const nativeRef = created.value.initialState.nativeRef;
+    if (!nativeRef) throw new Error("missing nativeRef");
+    await created.value.close();
+
+    const stored: StoredThreadRecordV1 = {
+      ...record(),
+      nativeSessionRef: nativeRef,
+      transportModelId: encodeExternalTransportSelection("pi", {
+        model: adapter.catalog.models[0]!.ref,
+      }),
+    };
+    const repository = {
+      find: async () => stored,
+      alignSnapshot: async (current: StoredThreadRecordV1) => ({
+        record: current,
+        turns: [],
+        historicalPlans: new Map(),
+      }),
+      sessionTreeId: async () => hostThreadId,
+      setTransportModelId: async (_id: string, transportModelId: string) => ({
+        ...stored,
+        transportModelId,
+      }),
+    } as unknown as ExternalThreadRepository;
+    const gate = new ConcurrencyGate(2);
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", adapter]]),
+      repository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+      ephemeralRestoreGate: gate,
+    });
+
+    const openSpy = vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+      if (input.kind !== "resume") throw new Error("expected resume");
+      return {
+        ok: true,
+        value: new FakeHarnessSession(adapter.harnessId, adapter.catalog, undefined, nativeRef),
+      };
+    });
+
+    for (let i = 0; i < 10; i += 1) {
+      const result = await runtime.readCold(hostThreadId, { allowEphemeralRestore: true });
+      expect(result.kind).toBe("cold");
+      expect(gate.closeListenerCount).toBe(0);
+    }
+
+    // Closing while stored model catalog lookup is pending must fail fast without calling adapter.open().
+    const inspectEntered = Promise.withResolvers<undefined>();
+    const allowInspect = Promise.withResolvers<undefined>();
+    const realInspect = adapter.inspect.bind(adapter);
+    vi.spyOn(adapter, "inspect").mockImplementation(async (input) => {
+      inspectEntered.resolve(undefined);
+      await allowInspect.promise;
+      return realInspect(input);
+    });
+    openSpy.mockClear();
+
+    const readingDuringCatalog = runtime.readCold(hostThreadId, { allowEphemeralRestore: true });
+    await inspectEntered.promise;
+    runtime.close();
+    await expect(readingDuringCatalog).resolves.toEqual({
+      kind: "error",
+      error: { code: -32076, message: "External Thread runtime is shutting down" },
+    });
+    expect(gate.closeListenerCount).toBe(0);
+
+    allowInspect.resolve(undefined);
+    await runtime.drain();
+    expect(openSpy).not.toHaveBeenCalled();
+
+    await adapter.close();
+  });
+
+  it("tracks late ephemeral open cleanup in runtime.drain() and serializes queued resolve()", async () => {
+    const adapter = new FakeHarnessAdapter(harnessId);
+    const created = await adapter.open({ kind: "create", cwd: "/synthetic" });
+    if (!created.ok) throw new Error(created.error.message);
+    const nativeRef = created.value.initialState.nativeRef;
+    if (!nativeRef) throw new Error("missing nativeRef");
+
+    const events: string[] = [];
+    const ephemeralOpenStarted = Promise.withResolvers<undefined>();
+    const allowEphemeralOpen = Promise.withResolvers<undefined>();
+    const lateCloseStarted = Promise.withResolvers<undefined>();
+    const allowLateClose = Promise.withResolvers<undefined>();
+    let resumeCount = 0;
+
+    vi.spyOn(adapter, "open").mockImplementation(async () => {
+      resumeCount += 1;
+      const callIndex = resumeCount;
+      const session = new FakeHarnessSession(
+        adapter.harnessId,
+        adapter.catalog,
+        undefined,
+        nativeRef,
+      );
+      if (callIndex === 1) {
+        events.push("ephemeral:open-start");
+        ephemeralOpenStarted.resolve(undefined);
+        await allowEphemeralOpen.promise;
+        events.push("ephemeral:open-resolved");
+        const realClose = session.close.bind(session);
+        vi.spyOn(session, "close").mockImplementation(async () => {
+          events.push("ephemeral:close-start");
+          lateCloseStarted.resolve(undefined);
+          await allowLateClose.promise;
+          await realClose();
+          events.push("ephemeral:close-done");
+        });
+      } else {
+        events.push("resident:open");
+      }
+      return { ok: true, value: session };
+    });
+
+    const stored: StoredThreadRecordV1 = { ...record(), nativeSessionRef: nativeRef };
+    const repository = {
+      find: async () => stored,
+      alignSnapshot: async (current: StoredThreadRecordV1) => ({
+        record: current,
+        turns: [],
+        historicalPlans: new Map(),
+      }),
+      sessionTreeId: async () => hostThreadId,
+      setTransportModelId: async (_id: string, transportModelId: string) => ({
+        ...stored,
+        transportModelId,
+      }),
+    } as unknown as ExternalThreadRepository;
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", adapter]]),
+      repository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+    });
+
+    const coldPending = runtime.readCold(hostThreadId, { allowEphemeralRestore: true });
+    await ephemeralOpenStarted.promise;
+    const resolvePending = runtime.resolve(hostThreadId);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    runtime.close();
+    await expect(coldPending).resolves.toEqual({
+      kind: "error",
+      error: { code: -32076, message: "External Thread runtime is shutting down" },
+    });
+
+    let drainCompleted = false;
+    const draining = runtime.drain().then(() => {
+      drainCompleted = true;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    // Neither drain() nor the queued resolve() may proceed while the late open is still pending.
+    expect(drainCompleted).toBe(false);
+    expect(resumeCount).toBe(1);
+
+    allowEphemeralOpen.resolve(undefined);
+    await lateCloseStarted.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(drainCompleted).toBe(false);
+    expect(resumeCount).toBe(1);
+
+    allowLateClose.resolve(undefined);
+    await draining;
+    const resolved = await resolvePending;
+    expect(resolved.kind).toBe("external");
+    expect(events).toEqual([
+      "ephemeral:open-start",
+      "ephemeral:open-resolved",
+      "ephemeral:close-start",
+      "ephemeral:close-done",
+      "resident:open",
+    ]);
+
+    await adapter.close();
   });
 });

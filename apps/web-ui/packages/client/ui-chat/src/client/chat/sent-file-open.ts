@@ -7,12 +7,22 @@ export function fileNativePath(file: object): string | undefined {
   return file.nativePath;
 }
 
-/** Ready upload path, otherwise the history path. Uploading and failed echoes stay closed. */
+/**
+ * Ready upload path, otherwise the history path. Uploading and failed echoes stay closed.
+ * Remote Peer cards stay closed too: the path lives on the Peer, the Hub has no media
+ * proxy for it, and the Peer refuses uploads kept outside its workspace.
+ */
 export function sentFileOpenPath(
   file: object,
   upload: { readonly status?: string; readonly nativePath?: string } | undefined,
 ): string | undefined {
   if (upload?.status === "uploading" || upload?.status === "error") return undefined;
+  if (
+    "attachmentId" in file &&
+    typeof file.attachmentId === "string" &&
+    file.attachmentId.startsWith("peer-file:")
+  )
+    return undefined;
   if (upload?.status === "ready") {
     const ready = fileNativePath({ nativePath: upload.nativePath });
     if (ready !== undefined) return ready;

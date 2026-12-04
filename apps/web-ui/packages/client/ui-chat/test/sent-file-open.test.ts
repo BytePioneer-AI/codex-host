@@ -41,6 +41,15 @@ describe("sentFileOpenPath", () => {
       ),
     ).toBeUndefined();
   });
+
+  it("stays closed for a Remote Peer file, whose path only the Peer can resolve", () => {
+    expect(
+      sentFileOpenPath(
+        { attachmentId: "peer-file:abc", name: "clip.mp4", bytes: 0, nativePath: stored },
+        undefined,
+      ),
+    ).toBeUndefined();
+  });
 });
 
 describe("sentFileSizeLabel", () => {

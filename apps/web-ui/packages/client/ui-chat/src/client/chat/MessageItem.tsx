@@ -43,7 +43,7 @@ import { MessageIconActions } from "./MessageIconActions.tsx";
 import { clampMultiClickSelection } from "./response-selection.ts";
 import { useTurnMessageTime } from "./turn-message-time.ts";
 import { SentMessageEditor } from "./SentMessageEditor.tsx";
-import { sentFileOpenPath, sentFileSizeLabel } from "./sent-file-open.ts";
+import { fileNativePath, sentFileOpenPath, sentFileSizeLabel } from "./sent-file-open.ts";
 import { useUserBubbleCollapse } from "./use-user-bubble-collapse.ts";
 import css from "./MessageItem.module.css";
 
@@ -86,7 +86,7 @@ function SentFileCard({
       </span>
     </>
   );
-  const title = path ?? file.name;
+  const title = path ?? fileNativePath(file) ?? file.name;
   if (path === undefined || onOpenFile === undefined) {
     return (
       <span className={css.fileCard} title={title}>

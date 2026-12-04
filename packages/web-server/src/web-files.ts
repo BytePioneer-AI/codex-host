@@ -14,6 +14,7 @@ export interface WebFileRef {
   name: string;
   bytes: number;
 }
+export const WEB_FILE_ATTACHMENT_PREFIX = "web-file:";
 /** Upload response. `file` is the receipt; `nativePath` is not part of it. */
 export interface WebUploadResult {
   readonly receiptId: string;
@@ -264,7 +265,7 @@ export class WebFiles {
       const stat = lstatSync(path);
       if (!stat.isFile() || !Number.isSafeInteger(stat.size)) return undefined;
       return {
-        attachmentId: `web-file:${basename(folder)}/${encodeURIComponent(name)}`,
+        attachmentId: `${WEB_FILE_ATTACHMENT_PREFIX}${basename(folder)}/${encodeURIComponent(name)}`,
         name,
         bytes: stat.size,
       };

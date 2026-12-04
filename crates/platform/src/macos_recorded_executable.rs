@@ -108,7 +108,7 @@ fn recorded_exec_path(native_id: i32) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
 
@@ -118,56 +118,68 @@ mod tests {
         process_snapshots,
     };
 
-    /// Stops the fixture and removes its directory even when an assertion fails.
+    const TEST: &str = "macos_recorded_executable::tests::only_the_recorded_snapshot_reports_an_unlinked_executable";
+    const HELPER: &str = "CODEXHOST_TEST_UNLINKED_EXECUTABLE";
+    const READY: &str = "codexhost-unlinked-executable-ready";
+
+    /// Stops the fixture and removes its directory even when a step panics.
     struct UnlinkedFixture {
-        child: Child,
+        child: Option<Child>,
         dir: PathBuf,
     }
 
     impl Drop for UnlinkedFixture {
         fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            if let Some(child) = self.child.as_mut() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
+    /// Runs a copy of this test binary as the helper. Its native slice already
+    /// carries the linker signature, so it keeps running once the copy is
+    /// unlinked; a re-signed platform binary such as `/bin/cat` does not.
     fn spawn_from_copy(dir: &Path) -> UnlinkedFixture {
         std::fs::create_dir_all(dir).expect("create fixture dir");
-        let dir = dir.canonicalize().expect("canonical fixture dir");
-        let executable = dir.join("cat");
-        std::fs::copy("/bin/cat", &executable).expect("copy fixture executable");
-        // Re-sign ad hoc: the kernel kills a platform binary once its file is
-        // unlinked, while third-party images like the bundled node keep running.
-        let signed = Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(&executable)
-            .output()
-            .expect("run codesign");
-        assert!(signed.status.success(), "codesign fixture: {signed:?}");
-        let mut child = Command::new(&executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("spawn fixture");
-        // An echoed line proves the image finished loading; unlinking it while
-        // dyld still maps it kills the process.
-        child
-            .stdin
-            .as_mut()
-            .expect("fixture stdin")
-            .write_all(b"ready\n")
-            .expect("write fixture readiness");
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().expect("fixture stdout"))
-            .read_line(&mut ready)
-            .expect("read fixture readiness");
-        assert_eq!(ready, "ready\n");
-        UnlinkedFixture { child, dir }
+        let mut fixture = UnlinkedFixture {
+            child: None,
+            dir: dir.to_path_buf(),
+        };
+        fixture.dir = dir.canonicalize().expect("canonical fixture dir");
+        let executable = fixture.dir.join("helper");
+        std::fs::copy(std::env::current_exe().expect("test binary"), &executable)
+            .expect("copy fixture executable");
+        let child = fixture.child.insert(
+            Command::new(&executable)
+                .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+                .env(HELPER, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("spawn fixture"),
+        );
+        // The marker proves the image finished loading; unlinking it while dyld
+        // still maps it kills the process. libtest prints it after its own
+        // unterminated "test ... " prefix, so match the line ending.
+        let ready = BufReader::new(child.stdout.take().expect("fixture stdout"))
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.ends_with(READY));
+        assert!(ready, "fixture never reported readiness");
+        fixture
     }
 
     #[test]
     fn only_the_recorded_snapshot_reports_an_unlinked_executable() {
+        if std::env::var_os(HELPER).is_some() {
+            println!("{READY}");
+            std::io::stdout().flush().expect("flush readiness");
+            // Stay alive until the parent closes stdin or kills the helper.
+            let _ = std::io::stdin().read_to_end(&mut Vec::new());
+            return;
+        }
         let dir = std::env::temp_dir().join(format!(
             "codexhost-unlinked-exe-{}-{}",
             std::process::id(),
@@ -176,10 +188,10 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let fixture = spawn_from_copy(&dir);
-        let pid = fixture.child.id();
+        let mut fixture = spawn_from_copy(&dir);
+        let pid = fixture.child.as_mut().expect("fixture child").id();
         let live = process_snapshot(pid).expect("snapshot fixture");
-        assert_eq!(live.executable, fixture.dir.join("cat"));
+        assert_eq!(live.executable, fixture.dir.join("helper"));
         let mut tree = ObservedProcessTree::new(live.clone());
 
         std::fs::remove_file(&live.executable).expect("unlink fixture executable");

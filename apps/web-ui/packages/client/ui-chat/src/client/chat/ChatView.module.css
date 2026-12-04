@@ -89,6 +89,7 @@
 /* Settled-flow identity boundary. */
 .flowItem {
   min-width: 0;
+  contain: layout style;
 }
 
 /* The Turn header has 16px clearance from its input and following content. */

@@ -282,6 +282,7 @@ interface TurnView {
   completed: Set<string>;
   imageViewPaths: Map<string, string | undefined>;
   imageViewAttachments: Map<string, unknown>;
+  fileChangeSummary?: WebTurnFileSummary[];
   done: boolean;
 }
 
@@ -704,7 +705,12 @@ export class ChThreadView {
         this.thread.turns.flatMap((turn) => {
           const view = this.turns.get(turn.id);
           if (!view) return [];
-          return [[view.turn, summarizeTurnDiffs(this.fileDiffs(turn), previous?.[view.turn])]];
+          if (view.done && view.fileChangeSummary !== undefined) {
+            return [[view.turn, view.fileChangeSummary]];
+          }
+          const summary = summarizeTurnDiffs(this.fileDiffs(turn), previous?.[view.turn]);
+          if (view.done) view.fileChangeSummary = summary;
+          return [[view.turn, summary]];
         }),
       ),
     );

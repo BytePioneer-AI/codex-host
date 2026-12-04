@@ -1,10 +1,11 @@
 import { parseHostUsage, type HostUsage, type HarnessUsageEntry } from "@codexhost/harness-adapter";
-import { createCodexUsageStatistics } from "./usage-statistics.js";
+import { createCodexUsageStatistics, fingerprintCodexSourceFiles } from "./usage-statistics.js";
 import { object } from "./counters.js";
 import { rolloutTokenSnapshot } from "./session-observation.js";
 
 interface Dependency {
   sessionId: string;
+  files: readonly string[];
   fingerprint: string;
 }
 export interface CodexSessionHistory {
@@ -19,9 +20,13 @@ export interface CodexSessionHistory {
 /** Session totals include a native fork's inherited prefix; global billing attribution does not. */
 export function createCodexSessionHistoryReader(environment: NodeJS.ProcessEnv) {
   const cache = new Map<string, CodexSessionHistory>();
-  const sourceFingerprint = async (sessionId: string, signal: AbortSignal) =>
-    (await createCodexUsageStatistics(environment, { sessionId }).listSources(signal))[0]
-      ?.fingerprint;
+  const dependencyMatches = async (
+    dependency: Dependency,
+    signal: AbortSignal,
+  ): Promise<boolean> => {
+    const fast = await fingerprintCodexSourceFiles(dependency.files, signal);
+    return fast === dependency.fingerprint;
+  };
   const read = async (
     sessionId: string,
     signal: AbortSignal,
@@ -34,9 +39,7 @@ export function createCodexSessionHistoryReader(environment: NodeJS.ProcessEnv) 
     const cached = cache.get(key);
     if (cached) {
       const matches = await Promise.all(
-        cached.dependencies.map(
-          async (d) => (await sourceFingerprint(d.sessionId, signal)) === d.fingerprint,
-        ),
+        cached.dependencies.map((d) => dependencyMatches(d, signal)),
       );
       if (matches.every(Boolean)) return cached;
     }
@@ -67,8 +70,11 @@ export function createCodexSessionHistoryReader(environment: NodeJS.ProcessEnv) 
     });
     const source = (await reader.listSources(signal))[0];
     if (!source) return null;
+    const sourceFiles = reader.sourceFiles(source.id) ?? [];
     let entries = await reader.readSource(source.id, signal);
-    const dependencies: Dependency[] = [{ sessionId, fingerprint: source.fingerprint }];
+    const dependencies: Dependency[] = [
+      { sessionId, files: sourceFiles, fingerprint: source.fingerprint },
+    ];
     if (inherited) {
       const base = object(inherited.history_base);
       const parentId = base?.thread_id;
@@ -118,7 +124,7 @@ export function createCodexSessionHistoryReader(environment: NodeJS.ProcessEnv) 
       }
     }
     // An inherited read may overlap a live append to the child; never cache a mixed generation.
-    if ((await sourceFingerprint(sessionId, signal)) !== source.fingerprint)
+    if ((await fingerprintCodexSourceFiles(sourceFiles, signal)) !== source.fingerprint)
       throw new Error("Codex rollout changed while restoring history");
     const inputTokens = entries.reduce((sum, r) => sum + r.inputTokens, 0);
     const outputTokens = entries.reduce((sum, r) => sum + r.outputTokens, 0);

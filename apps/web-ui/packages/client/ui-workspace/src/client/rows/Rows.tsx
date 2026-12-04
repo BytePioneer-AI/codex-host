@@ -10,7 +10,7 @@
  * context; this package's own actions are entries like any plugin's. The
  * session and workspace hover cards are suppressed while a menu is open.
  */
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, memo, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
@@ -662,413 +662,430 @@ export function SearchResultItem({
  * @param props.t - the browser root's locale seat.
  * @returns the session row.
  */
-export function SessionNodeItem({
-  node,
-  rowKey = `session:${node.id}`,
-  currentId,
-  now,
-  onOpen,
-  onRenameRequest,
-  renderSlot,
-  onReveal,
-  drag: suppliedDrag,
-  useMovingSectionSessions = useNoMovingSectionSessions,
-  showHost = true,
-  t,
-}: {
-  node: SessionNode;
-  /** Distinguish the Recents projection from the same Session's project row. */
-  rowKey?: string | undefined;
-  showHost?: boolean | undefined;
-  currentId: string | undefined;
-  now: number;
-  onOpen: (id: SessionNode["id"]) => void;
-  /** Open the rename dialog for this session (id + current title). */
-  onRenameRequest: (id: SessionNode["id"], currentTitle: string) => void;
-  /** Scroll this row into view after search navigation, then acknowledge it. */
-  onReveal?: (() => void) | undefined;
-  /** Present on reorderable-list rows so every row can remain a drop target. */
-  drag?: RowDragProps | undefined;
-  /** Row-scoped selector hook for in-flight section moves so lock changes do not re-render the whole tree. */
-  useMovingSectionSessions?: WorkspaceBrowserProps["useMovingSectionSessions"] | undefined;
-  t: RowTranslate;
-} & PropsRenderSlots<
-  | "sidebar.workspaces.session.menu.item"
-  | "sidebar.workspaces.session.row.action"
-  | "sidebar.session.row.identity"
-  | "sidebar.session.row.titlePrefix"
-  | "sidebar.session.row.leading"
-  | "sidebar.session.row.hover"
->) {
-  const row = node;
-  const { expansion, toggle, markCompletionsRead, collapseStyle } = useThreadTreeView();
-  const childGroupId = useThreadChildGroup();
-  const tree = node.tree;
-  const depth = tree?.depth ?? 0;
-  const markChildThreadsRead =
-    !row.archived && tree !== undefined && tree.activity.completed > 0
-      ? () => {
-          markCompletionsRead(tree.descendantIds.map(SessionId));
-        }
-      : undefined;
-  const expanded = expansion[node.id] === true;
-  const drag = depth === 0 ? suppliedDrag : undefined;
-  const movingInFlight = useMovingSectionSessions((ids) => ids.has(node.id));
-  const sectionMoving = isSectionRowMoving({
-    depth,
-    blank: row.blank,
-    archived: row.archived,
-    moving: movingInFlight,
-  });
-  const title = displayTitle(node, t);
-  const selected = node.id === currentId;
-  const statuses = sessionStatuses(node, t);
-  const primaryStatus = statuses[0];
-  const showStatus = !row.archived && primaryStatus.state !== "idle";
-  const remoteColor =
-    row.remote !== undefined
-      ? resolveRemotePeerColor(row.remote.hostId, row.remote.color)
-      : undefined;
-  const showRemoteGlobe = showHost && row.remote !== undefined && remoteColor !== undefined;
-  // Archived rows hold their in-place grayed slot, so manual reorder cannot
-  // move them. Pinned rows drag within the pinned block: the browser gates
-  // their drop targets to fellow pinned rows.
-  const reorderable =
-    drag !== undefined && drag.canDrag !== false && !sectionMoving && !row.blank && !row.archived;
-  const reference = !row.blank ? row.reference : undefined;
-  const draggable = reorderable || reference !== undefined;
-  const dragged = useRef(false);
-  // See inverted-click.ts: recovers first presses whose events arrive in
-  // inverted order in the macOS desktop shell.
-  const clickGuard = useRef(new InvertedClickGuard());
-  const fallbackTimer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(fallbackTimer.current), []);
-  const activateRow = () => {
-    if (dragged.current) return;
-    if (selected && !row.archived && node.tree?.descendantCount) {
-      if (expanded) markCompletionsRead(node.tree.descendantIds);
-      toggle(node.id, !expanded, childGroupId);
-      return;
-    }
-    onOpen(node.id);
-  };
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [contextPoint, setContextPoint] = useState<DOMRect | null>(null);
-  // The menu's open state, bound into the row entries' `useMenuOpenState` hook.
-  const menuOpenState = useMemo((): MenuOpenState => [menuOpen, setMenuOpen], [menuOpen]);
-  const rowRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (onReveal === undefined) return;
-    rowRef.current?.scrollIntoView({ block: "nearest" });
-    onReveal();
-  }, [onReveal]);
-  // Figma session cell: pad 8, status slot 16, then a 4px title gap.
-  const ownRow = (
-    <div
-      ref={rowRef}
-      data-row-key={rowKey}
-      data-thread-parent={node.tree?.parentId ?? undefined}
-      data-thread-depth={depth}
-      data-thread-sortable={String(reorderable)}
-      data-thread-pinned={String(node.pinned)}
-      data-section-moving={sectionMoving ? "true" : undefined}
-      style={{ "--dsh-thread-indent": `${Math.min(depth, 3) * 24}px` } as CSSProperties}
-      className={clsx(
-        css.sessionRow,
-        selected && css.selected,
-        menuOpen && css.menuOpen,
-        row.archived && css.archived,
-        sectionMoving && css.sectionMoving,
-        drag?.marker === "before" && css.dropBefore,
-        drag?.marker === "after" && css.dropAfter,
-      )}
-      role="treeitem"
-      aria-selected={selected}
-      aria-current={selected ? "page" : undefined}
-      aria-busy={sectionMoving || undefined}
-      aria-level={depth + 1}
-      aria-expanded={node.tree?.descendantCount ? expanded : undefined}
-      tabIndex={-1}
-      onContextMenu={(e) => {
-        if (row.blank || (e.target as HTMLElement).closest("button")) return;
-        e.preventDefault();
-        setContextPoint(new DOMRect(e.clientX, e.clientY, 0, 0));
-        setMenuOpen(true);
-      }}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget || row.blank) return;
-        dragged.current = false;
-        if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+export const SessionNodeItem = memo(
+  function SessionNodeItem({
+    node,
+    rowKey = `session:${node.id}`,
+    currentId,
+    now,
+    onOpen,
+    onRenameRequest,
+    renderSlot,
+    onReveal,
+    drag: suppliedDrag,
+    useMovingSectionSessions = useNoMovingSectionSessions,
+    showHost = true,
+    t,
+  }: {
+    node: SessionNode;
+    /** Distinguish the Recents projection from the same Session's project row. */
+    rowKey?: string | undefined;
+    showHost?: boolean | undefined;
+    currentId: string | undefined;
+    now: number;
+    onOpen: (id: SessionNode["id"]) => void;
+    /** Open the rename dialog for this session (id + current title). */
+    onRenameRequest: (id: SessionNode["id"], currentTitle: string) => void;
+    /** Scroll this row into view after search navigation, then acknowledge it. */
+    onReveal?: (() => void) | undefined;
+    /** Present on reorderable-list rows so every row can remain a drop target. */
+    drag?: RowDragProps | undefined;
+    /** Row-scoped selector hook for in-flight section moves so lock changes do not re-render the whole tree. */
+    useMovingSectionSessions?: WorkspaceBrowserProps["useMovingSectionSessions"] | undefined;
+    t: RowTranslate;
+  } & PropsRenderSlots<
+    | "sidebar.workspaces.session.menu.item"
+    | "sidebar.workspaces.session.row.action"
+    | "sidebar.session.row.identity"
+    | "sidebar.session.row.titlePrefix"
+    | "sidebar.session.row.leading"
+    | "sidebar.session.row.hover"
+  >) {
+    const row = node;
+    const { expansion, toggle, markCompletionsRead, collapseStyle } = useThreadTreeView();
+    const childGroupId = useThreadChildGroup();
+    const tree = node.tree;
+    const depth = tree?.depth ?? 0;
+    const markChildThreadsRead =
+      !row.archived && tree !== undefined && tree.activity.completed > 0
+        ? () => {
+            markCompletionsRead(tree.descendantIds.map(SessionId));
+          }
+        : undefined;
+    const expanded = expansion[node.id] === true;
+    const drag = depth === 0 ? suppliedDrag : undefined;
+    const movingInFlight = useMovingSectionSessions((ids) => ids.has(node.id));
+    const sectionMoving = isSectionRowMoving({
+      depth,
+      blank: row.blank,
+      archived: row.archived,
+      moving: movingInFlight,
+    });
+    const title = displayTitle(node, t);
+    const selected = node.id === currentId;
+    const statuses = sessionStatuses(node, t);
+    const primaryStatus = statuses[0];
+    const showStatus = !row.archived && primaryStatus.state !== "idle";
+    const remoteColor =
+      row.remote !== undefined
+        ? resolveRemotePeerColor(row.remote.hostId, row.remote.color)
+        : undefined;
+    const showRemoteGlobe = showHost && row.remote !== undefined && remoteColor !== undefined;
+    // Archived rows hold their in-place grayed slot, so manual reorder cannot
+    // move them. Pinned rows drag within the pinned block: the browser gates
+    // their drop targets to fellow pinned rows.
+    const reorderable =
+      drag !== undefined && drag.canDrag !== false && !sectionMoving && !row.blank && !row.archived;
+    const reference = !row.blank ? row.reference : undefined;
+    const draggable = reorderable || reference !== undefined;
+    const dragged = useRef(false);
+    // See inverted-click.ts: recovers first presses whose events arrive in
+    // inverted order in the macOS desktop shell.
+    const clickGuard = useRef(new InvertedClickGuard());
+    const fallbackTimer = useRef<number | undefined>(undefined);
+    useEffect(() => () => window.clearTimeout(fallbackTimer.current), []);
+    const activateRow = () => {
+      if (dragged.current) return;
+      if (selected && !row.archived && node.tree?.descendantCount) {
+        if (expanded) markCompletionsRead(node.tree.descendantIds);
+        toggle(node.id, !expanded, childGroupId);
+        return;
+      }
+      onOpen(node.id);
+    };
+    const [menuOpen, setMenuOpen] = useState(false);
+    const [contextPoint, setContextPoint] = useState<DOMRect | null>(null);
+    // The menu's open state, bound into the row entries' `useMenuOpenState` hook.
+    const menuOpenState = useMemo((): MenuOpenState => [menuOpen, setMenuOpen], [menuOpen]);
+    const rowRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+      if (onReveal === undefined) return;
+      rowRef.current?.scrollIntoView({ block: "nearest" });
+      onReveal();
+    }, [onReveal]);
+    // Figma session cell: pad 8, status slot 16, then a 4px title gap.
+    const ownRow = (
+      <div
+        ref={rowRef}
+        data-row-key={rowKey}
+        data-thread-parent={node.tree?.parentId ?? undefined}
+        data-thread-depth={depth}
+        data-thread-sortable={String(reorderable)}
+        data-thread-pinned={String(node.pinned)}
+        data-section-moving={sectionMoving ? "true" : undefined}
+        style={{ "--dsh-thread-indent": `${Math.min(depth, 3) * 24}px` } as CSSProperties}
+        className={clsx(
+          css.sessionRow,
+          selected && css.selected,
+          menuOpen && css.menuOpen,
+          row.archived && css.archived,
+          sectionMoving && css.sectionMoving,
+          drag?.marker === "before" && css.dropBefore,
+          drag?.marker === "after" && css.dropAfter,
+        )}
+        role="treeitem"
+        aria-selected={selected}
+        aria-current={selected ? "page" : undefined}
+        aria-busy={sectionMoving || undefined}
+        aria-level={depth + 1}
+        aria-expanded={node.tree?.descendantCount ? expanded : undefined}
+        tabIndex={-1}
+        onContextMenu={(e) => {
+          if (row.blank || (e.target as HTMLElement).closest("button")) return;
           e.preventDefault();
-          setContextPoint(null);
+          setContextPoint(new DOMRect(e.clientX, e.clientY, 0, 0));
           setMenuOpen(true);
-        } else if (e.key === "F2" && !row.archived) {
-          e.preventDefault();
-          onRenameRequest(node.id, row.title);
-        }
-      }}
-      aria-description={row.archived ? t("toast.archivedNotOpenable") : undefined}
-      onPointerDown={(e) => {
-        dragged.current = false;
-        if (!e.isPrimary || e.button !== 0) return;
-        if (rowInteractiveTarget(e.target, rowRef.current)) return;
-        clickGuard.current.down(e.pointerId);
-      }}
-      onPointerLeave={() => {
-        // A press released outside the row (its pointerup lands elsewhere)
-        // would otherwise leave `pendingDownId` set and swallow the next
-        // inverted click on this row. Drop the pending pairing when the
-        // pointer leaves; an in-flight orphan-up fallback is unaffected.
-        clickGuard.current.abandonPress();
-      }}
-      onPointerUp={(e) => {
-        // The macOS desktop shell can deliver pointerup before pointerdown
-        // (WebKit bug 219670), which suppresses the synthetic click and makes
-        // a single press look ignored. An orphaned pointerup schedules a
-        // short fallback so the row still activates once the same pointer's
-        // late pointerdown confirms the inverted order; a real click cancels
-        // it. Only primary-button releases count, and releases on in-row
-        // controls are skipped: those have their own onClick handling, whose
-        // stopPropagation would block the row's onClick from cancelling the
-        // fallback timer.
-        if (!e.isPrimary || e.button !== 0) return;
-        if (rowInteractiveTarget(e.target, rowRef.current)) {
-          // A primary release on an in-row control is handled by the control's
-          // own onClick, so no row fallback is scheduled. But a press released
-          // on a control (body down → control up) never leaves the row, so
-          // onPointerLeave won't fire and `clicked()` doesn't clear it — drop
-          // the pending pairing here or the next inverted click on this row is
-          // swallowed. The normal body down→up→click path is unaffected.
+        }}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || row.blank) return;
+          dragged.current = false;
+          if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+            e.preventDefault();
+            setContextPoint(null);
+            setMenuOpen(true);
+          } else if (e.key === "F2" && !row.archived) {
+            e.preventDefault();
+            onRenameRequest(node.id, row.title);
+          }
+        }}
+        aria-description={row.archived ? t("toast.archivedNotOpenable") : undefined}
+        onPointerDown={(e) => {
+          dragged.current = false;
+          if (!e.isPrimary || e.button !== 0) return;
+          if (rowInteractiveTarget(e.target, rowRef.current)) return;
+          clickGuard.current.down(e.pointerId);
+        }}
+        onPointerLeave={() => {
+          // A press released outside the row (its pointerup lands elsewhere)
+          // would otherwise leave `pendingDownId` set and swallow the next
+          // inverted click on this row. Drop the pending pairing when the
+          // pointer leaves; an in-flight orphan-up fallback is unaffected.
           clickGuard.current.abandonPress();
-          return;
-        }
-        if (!clickGuard.current.orphanUp(e.pointerId)) return;
-        window.clearTimeout(fallbackTimer.current);
-        fallbackTimer.current = window.setTimeout(() => {
-          // Consume the pending orphan state unconditionally, even when the
-          // fallback is not allowed: a stale orphanUpId would make a later
-          // normal pointerdown be misread as the late down of an old press.
-          if (!clickGuard.current.takeFallback()) return;
+        }}
+        onPointerUp={(e) => {
+          // The macOS desktop shell can deliver pointerup before pointerdown
+          // (WebKit bug 219670), which suppresses the synthetic click and makes
+          // a single press look ignored. An orphaned pointerup schedules a
+          // short fallback so the row still activates once the same pointer's
+          // late pointerdown confirms the inverted order; a real click cancels
+          // it. Only primary-button releases count, and releases on in-row
+          // controls are skipped: those have their own onClick handling, whose
+          // stopPropagation would block the row's onClick from cancelling the
+          // fallback timer.
+          if (!e.isPrimary || e.button !== 0) return;
+          if (rowInteractiveTarget(e.target, rowRef.current)) {
+            // A primary release on an in-row control is handled by the control's
+            // own onClick, so no row fallback is scheduled. But a press released
+            // on a control (body down → control up) never leaves the row, so
+            // onPointerLeave won't fire and `clicked()` doesn't clear it — drop
+            // the pending pairing here or the next inverted click on this row is
+            // swallowed. The normal body down→up→click path is unaffected.
+            clickGuard.current.abandonPress();
+            return;
+          }
+          if (!clickGuard.current.orphanUp(e.pointerId)) return;
+          window.clearTimeout(fallbackTimer.current);
+          fallbackTimer.current = window.setTimeout(() => {
+            // Consume the pending orphan state unconditionally, even when the
+            // fallback is not allowed: a stale orphanUpId would make a later
+            // normal pointerdown be misread as the late down of an old press.
+            if (!clickGuard.current.takeFallback()) return;
+            activateRow();
+          }, 32);
+        }}
+        onPointerCancel={() => {
+          // Drags and touch scrolling dispatch pointercancel: drop any pending
+          // pairing so the state machine cannot wedge.
+          clickGuard.current.cancel();
+          window.clearTimeout(fallbackTimer.current);
+        }}
+        onClick={() => {
+          clickGuard.current.clicked();
+          window.clearTimeout(fallbackTimer.current);
           activateRow();
-        }, 32);
-      }}
-      onPointerCancel={() => {
-        // Drags and touch scrolling dispatch pointercancel: drop any pending
-        // pairing so the state machine cannot wedge.
-        clickGuard.current.cancel();
-        window.clearTimeout(fallbackTimer.current);
-      }}
-      onClick={() => {
-        clickGuard.current.clicked();
-        window.clearTimeout(fallbackTimer.current);
-        activateRow();
-      }}
-      draggable={draggable}
-      onDragStart={
-        !draggable
-          ? undefined
-          : (e) => {
-              dragged.current = true;
-              // A drag abandons the press: drop every pending pairing so the
-              // state machine cannot swallow the next inverted click.
-              clickGuard.current.cancel();
-              e.dataTransfer.effectAllowed =
-                reference === undefined ? "move" : reorderable ? "copyMove" : "copy";
-              e.dataTransfer.setData(
-                "text/plain",
-                reference === undefined ? node.id : threadReferenceInsert(reference).clipboardText,
-              );
-              if (reference !== undefined)
-                e.dataTransfer.setData(THREAD_REFERENCE_MIME, JSON.stringify(reference));
-              if (reorderable) drag?.start();
+        }}
+        draggable={draggable}
+        onDragStart={
+          !draggable
+            ? undefined
+            : (e) => {
+                dragged.current = true;
+                // A drag abandons the press: drop every pending pairing so the
+                // state machine cannot swallow the next inverted click.
+                clickGuard.current.cancel();
+                e.dataTransfer.effectAllowed =
+                  reference === undefined ? "move" : reorderable ? "copyMove" : "copy";
+                e.dataTransfer.setData(
+                  "text/plain",
+                  reference === undefined
+                    ? node.id
+                    : threadReferenceInsert(reference).clipboardText,
+                );
+                if (reference !== undefined)
+                  e.dataTransfer.setData(THREAD_REFERENCE_MIME, JSON.stringify(reference));
+                if (reorderable) drag?.start();
+              }
+        }
+        onDragEnd={!draggable ? undefined : (e) => drag?.end(e.dataTransfer.dropEffect === "copy")}
+        onDragOver={
+          drag === undefined
+            ? undefined
+            : (e) => {
+                if (!drag.active) return;
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = "move";
+                drag.hover(rowHalf(e));
+              }
+        }
+        onDrop={
+          drag === undefined
+            ? undefined
+            : (e) => {
+                if (!drag.active) return;
+                if (e.dataTransfer.dropEffect === "copy") return;
+                e.preventDefault();
+                e.stopPropagation();
+                drag.drop(rowHalf(e), e.dataTransfer.dropEffect);
+              }
+        }
+      >
+        <div className={css.sessionMain}>
+          <SessionRowContent
+            identityLabel={
+              node.tree?.descendantCount
+                ? !expanded && collapseStyle === "ring"
+                  ? t("threadTree.expandSummary", {
+                      title,
+                      summary: threadTreeSummary(node.tree.descendantCount, node.tree.activity, t),
+                    })
+                  : t(expanded ? "threadTree.collapse" : "threadTree.expand", {
+                      n: node.tree.descendantCount,
+                    })
+                : undefined
             }
-      }
-      onDragEnd={!draggable ? undefined : (e) => drag?.end(e.dataTransfer.dropEffect === "copy")}
-      onDragOver={
-        drag === undefined
-          ? undefined
-          : (e) => {
-              if (!drag.active) return;
-              e.preventDefault();
-              e.stopPropagation();
-              e.dataTransfer.dropEffect = "move";
-              drag.hover(rowHalf(e));
+            identityExpanded={node.tree?.descendantCount ? expanded : undefined}
+            identityControls={childGroupId}
+            identity={
+              <>
+                {renderSlot("sidebar.session.row.identity", { sessionId: node.id })}
+                {!expanded && collapseStyle === "ring" && !!node.tree?.descendantCount && (
+                  <ThreadTreeRing activity={node.tree.activity} />
+                )}
+                {showRemoteGlobe && row.remote && remoteColor !== undefined && (
+                  <RemoteFolderGlobe
+                    color={remoteColor}
+                    state={row.remote.state}
+                    className={css.remoteSessionGlobe}
+                  />
+                )}
+              </>
             }
-      }
-      onDrop={
-        drag === undefined
-          ? undefined
-          : (e) => {
-              if (!drag.active) return;
-              if (e.dataTransfer.dropEffect === "copy") return;
-              e.preventDefault();
-              e.stopPropagation();
-              drag.drop(rowHalf(e), e.dataTransfer.dropEffect);
+            ambient={
+              !row.archived &&
+              !row.blank &&
+              !showStatus &&
+              renderSlot("sidebar.session.row.leading", { sessionId: node.id })
             }
-      }
-    >
-      <div className={css.sessionMain}>
-        <SessionRowContent
-          identityLabel={
-            node.tree?.descendantCount
-              ? !expanded && collapseStyle === "ring"
-                ? t("threadTree.expandSummary", {
-                    title,
-                    summary: threadTreeSummary(node.tree.descendantCount, node.tree.activity, t),
-                  })
-                : t(expanded ? "threadTree.collapse" : "threadTree.expand", {
-                    n: node.tree.descendantCount,
-                  })
-              : undefined
-          }
-          identityExpanded={node.tree?.descendantCount ? expanded : undefined}
-          identityControls={childGroupId}
-          identity={
-            <>
-              {renderSlot("sidebar.session.row.identity", { sessionId: node.id })}
-              {!expanded && collapseStyle === "ring" && !!node.tree?.descendantCount && (
-                <ThreadTreeRing activity={node.tree.activity} />
-              )}
-              {showRemoteGlobe && row.remote && remoteColor !== undefined && (
-                <RemoteFolderGlobe
-                  color={remoteColor}
-                  state={row.remote.state}
-                  className={css.remoteSessionGlobe}
-                />
-              )}
-            </>
-          }
-          ambient={
-            !row.archived &&
-            !row.blank &&
-            !showStatus &&
-            renderSlot("sidebar.session.row.leading", { sessionId: node.id })
-          }
-          titlePrefix={renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })}
-          title={title}
-          onIdentityClick={
-            node.tree?.descendantCount
-              ? (e) => {
-                  e.stopPropagation();
-                  toggle(node.id, !expanded, childGroupId);
-                }
-              : undefined
-          }
-        >
-          <span className={css.trailing}>
-            {/* A blank New Session row is a provisional placeholder: nothing has
+            titlePrefix={renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })}
+            title={title}
+            onIdentityClick={
+              node.tree?.descendantCount
+                ? (e) => {
+                    e.stopPropagation();
+                    toggle(node.id, !expanded, childGroupId);
+                  }
+                : undefined
+            }
+          >
+            <span className={css.trailing}>
+              {/* A blank New Session row is a provisional placeholder: nothing has
           happened in it yet, so a "now" timestamp and the row verbs
           (rename/fork/archive) would all act on content that does not
           exist — both trailing cells stay off until the first prompt. */}
-            {!row.blank && (
-              <span
-                className={clsx(css.time, (showStatus || sectionMoving) && css.timeStatus)}
-                data-session-status={showStatus ? primaryStatus.state : undefined}
-                data-section-moving-indicator={sectionMoving ? "true" : undefined}
-              >
-                {showStatus ? (
-                  <>
-                    <SessionStatusDots statuses={statuses} />
-                    {primaryStatus.trailingLabel !== undefined && (
-                      <span aria-hidden="true">{primaryStatus.trailingLabel}</span>
-                    )}
-                  </>
-                ) : sectionMoving ? (
-                  <StateDot state="ongoing" size={14} className={css.sectionMovingSpinner} />
-                ) : (
-                  timeLabel(row.updatedAt, now, t)
-                )}
-              </span>
-            )}
-            {/* The strip's clicks stay in the strip: the trigger and every
+              {!row.blank && (
+                <span
+                  className={clsx(css.time, (showStatus || sectionMoving) && css.timeStatus)}
+                  data-session-status={showStatus ? primaryStatus.state : undefined}
+                  data-section-moving-indicator={sectionMoving ? "true" : undefined}
+                >
+                  {showStatus ? (
+                    <>
+                      <SessionStatusDots statuses={statuses} />
+                      {primaryStatus.trailingLabel !== undefined && (
+                        <span aria-hidden="true">{primaryStatus.trailingLabel}</span>
+                      )}
+                    </>
+                  ) : sectionMoving ? (
+                    <StateDot state="ongoing" size={14} className={css.sectionMovingSpinner} />
+                  ) : (
+                    timeLabel(row.updatedAt, now, t)
+                  )}
+                </span>
+              )}
+              {/* The strip's clicks stay in the strip: the trigger and every
           row.action entry act without also opening the row, so an entry's
           button needs no propagation handling of its own. */}
-            {!row.blank && (
-              <span
-                className={css.rowActions}
-                data-row-actions=""
-                onClick={(e) => {
-                  e.stopPropagation();
-                }}
-              >
-                <Menu
-                  open={menuOpen}
-                  onClose={() => {
-                    setMenuOpen(false);
+              {!row.blank && (
+                <span
+                  className={css.rowActions}
+                  data-row-actions=""
+                  onClick={(e) => {
+                    e.stopPropagation();
                   }}
-                  portal
-                  autoFocus
-                  phoneSidebarTitle={title}
-                  phoneSidebarFooterBackLabel={t("session.backToList")}
-                  phoneSidebarDetails={
-                    <div className={css.phoneDetails}>
-                      <SessionHoverContent node={node} now={now} renderSlot={renderSlot} t={t} />
-                    </div>
-                  }
-                  getAnchorRect={contextPoint === null ? undefined : () => contextPoint}
-                  anchor={
-                    <button
-                      type="button"
-                      className={css.iconButton}
-                      aria-label={t("actions.session.aria", { name: title })}
-                      aria-haspopup="menu"
-                      aria-expanded={menuOpen}
-                      onClick={() => {
-                        setContextPoint(null);
-                        setMenuOpen((v) => !v);
-                      }}
-                    >
-                      <IconEllipsisOutlineRegular />
-                    </button>
-                  }
                 >
-                  {renderSlot(
-                    "sidebar.workspaces.session.menu.item",
-                    {
+                  <Menu
+                    open={menuOpen}
+                    onClose={() => {
+                      setMenuOpen(false);
+                    }}
+                    portal
+                    autoFocus
+                    phoneSidebarTitle={title}
+                    phoneSidebarFooterBackLabel={t("session.backToList")}
+                    phoneSidebarDetails={
+                      <div className={css.phoneDetails}>
+                        <SessionHoverContent node={node} now={now} renderSlot={renderSlot} t={t} />
+                      </div>
+                    }
+                    getAnchorRect={contextPoint === null ? undefined : () => contextPoint}
+                    anchor={
+                      <button
+                        type="button"
+                        className={css.iconButton}
+                        aria-label={t("actions.session.aria", { name: title })}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        onClick={() => {
+                          setContextPoint(null);
+                          setMenuOpen((v) => !v);
+                        }}
+                      >
+                        <IconEllipsisOutlineRegular />
+                      </button>
+                    }
+                  >
+                    {renderSlot(
+                      "sidebar.workspaces.session.menu.item",
+                      {
+                        sessionId: node.id,
+                        displayTitle: row.title,
+                        threadTreeChild: depth > 0,
+                        ...(markChildThreadsRead === undefined ? {} : { markChildThreadsRead }),
+                      },
+                      { hookContext: menuOpenState },
+                    )}
+                  </Menu>
+                  <span className={css.quickActions}>
+                    {renderSlot("sidebar.workspaces.session.row.action", {
                       sessionId: node.id,
                       displayTitle: row.title,
                       threadTreeChild: depth > 0,
-                      ...(markChildThreadsRead === undefined ? {} : { markChildThreadsRead }),
-                    },
-                    { hookContext: menuOpenState },
-                  )}
-                </Menu>
-                <span className={css.quickActions}>
-                  {renderSlot("sidebar.workspaces.session.row.action", {
-                    sessionId: node.id,
-                    displayTitle: row.title,
-                    threadTreeChild: depth > 0,
-                  })}
+                    })}
+                  </span>
                 </span>
-              </span>
-            )}
-          </span>
-        </SessionRowContent>
+              )}
+            </span>
+          </SessionRowContent>
+        </div>
+        {!expanded && collapseStyle === "summary" && (
+          <ThreadTreeSummary
+            node={node}
+            title={title}
+            toggle={() => toggle(node.id, true, childGroupId)}
+            t={t}
+          />
+        )}
       </div>
-      {!expanded && collapseStyle === "summary" && (
-        <ThreadTreeSummary
-          node={node}
-          title={title}
-          toggle={() => toggle(node.id, true, childGroupId)}
-          t={t}
+    );
+    return (
+      <>
+        <HoverCard
+          anchor={ownRow}
+          content={<SessionHoverContent node={node} now={now} renderSlot={renderSlot} t={t} />}
+          openDelayMs={800}
+          disabled={menuOpen || drag?.active === true}
+          copyText={row.blank || row.title === "" ? undefined : row.title}
+          copyLabel={t("copy")}
+          copiedLabel={t("hover.copied")}
         />
-      )}
-    </div>
-  );
-  return (
-    <>
-      <HoverCard
-        anchor={ownRow}
-        content={<SessionHoverContent node={node} now={now} renderSlot={renderSlot} t={t} />}
-        openDelayMs={800}
-        disabled={menuOpen || drag?.active === true}
-        copyText={row.blank || row.title === "" ? undefined : row.title}
-        copyLabel={t("copy")}
-        copiedLabel={t("hover.copied")}
-      />
-      <span className={css.visuallyHidden} role="status" aria-live="polite" aria-atomic="true">
-        {sectionMoving ? t("section.moving") : null}
-      </span>
-    </>
-  );
-}
+        <span className={css.visuallyHidden} role="status" aria-live="polite" aria-atomic="true">
+          {sectionMoving ? t("section.moving") : null}
+        </span>
+      </>
+    );
+  },
+  (prev, next) =>
+    prev.node === next.node &&
+    prev.rowKey === next.rowKey &&
+    prev.showHost === next.showHost &&
+    (prev.node.id === prev.currentId) === (next.node.id === next.currentId) &&
+    prev.now === next.now &&
+    prev.onOpen === next.onOpen &&
+    prev.onRenameRequest === next.onRenameRequest &&
+    prev.onReveal === next.onReveal &&
+    prev.drag === next.drag &&
+    prev.useMovingSectionSessions === next.useMovingSectionSessions &&
+    prev.renderSlot === next.renderSlot &&
+    prev.t === next.t,
+);

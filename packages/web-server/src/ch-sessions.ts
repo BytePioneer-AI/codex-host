@@ -1127,6 +1127,11 @@ export class ChSessions {
               ...(this.images ? { images: this.images } : {}),
               ...(this.files ? { files: this.files } : {}),
             }),
+          ...(this.attachments
+            ? {
+                prewarmImages: (turns) => this.attachments?.prewarm(id, turns) ?? Promise.resolve(),
+              }
+            : {}),
         },
       );
       view = history;
@@ -2661,7 +2666,7 @@ export class ChSessions {
       const view = await this.view(sessionId, true);
       if (!this.attachments)
         throw new RpcError("session/attachment-not-found", "Image previews are unavailable.");
-      return this.attachments.read(
+      return this.attachments.readAsync(
         view,
         attachmentId,
         view.ownerSnapshot?.queue?.items.map((item) => item.input),
@@ -2990,8 +2995,33 @@ export class ChSessions {
         });
         return;
       }
-      const unfollow = this.realtime?.follow(this.id(request.address.sessionId));
+      const threadId = this.id(request.address.sessionId);
+      const unfollow = this.realtime?.follow(threadId);
       sink.onClose(() => unfollow?.());
+      const cachedState = this.threads.get(threadId);
+      const cachedView =
+        this.realtime && !cachedState?.reading && cachedState?.view?.isLoaded
+          ? cachedState.view
+          : undefined;
+      if (cachedView) {
+        if (cachedState?.usageReadAt !== undefined && !cachedState.usage)
+          this.loadUsage(cachedView, true);
+        cachedView.log.follow(toolOutputSink(cachedView.log, sink), request);
+        // Push the cached window immediately (SWR) and reconcile against Host in the background
+        // so changes made while unfollowed stream in cursor order without blocking first paint.
+        void this.view(request.address.sessionId, false).catch((error: unknown) => {
+          if (sink.closed || this.closed) return;
+          sink.fail(
+            error instanceof RpcError ? error.code : "host/disconnected",
+            error instanceof Error ? error.message : "CH is unavailable; refresh to reconnect.",
+          );
+        });
+        const prefetch = setImmediate(() => {
+          if (!sink.closed && !this.closed) void cachedView.prefetchOlder().catch(() => {});
+        });
+        sink.onClose(() => clearImmediate(prefetch));
+        return;
+      }
       // A read started before follow can miss changes made before subscription.
       // Reconcile after that read instead of adopting its potentially stale queue.
       const view = await this.view(request.address.sessionId, !this.realtime);

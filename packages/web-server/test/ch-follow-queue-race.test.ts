@@ -108,3 +108,112 @@ for (const removal of [false, true])
       "opening must reconcile changes that predate the subscription, not reuse the old in-flight snapshot",
     );
   });
+
+it("pushes cached loaded view immediately on session/follow and reconciles host changes in cursor order", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "ch-follow-swr-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  const row = host.add("swr-thread", directory);
+  row.turns.push({
+    id: "turn-1",
+    status: "completed",
+    items: [
+      { id: "u1", type: "userMessage", content: [{ type: "text", text: "first" }] },
+      { id: "a1", type: "agentMessage", text: "reply-1" },
+    ],
+  });
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(directory), directory),
+    new EventHub(directory),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  const streams = new Streams();
+  sessions.register(rpc, streams);
+
+  const follow = streams.endpoints.get("session/follow");
+  assert.ok(follow);
+
+  // First open warms the loaded view in WebThreadStates, then unfollows cleanly.
+  const makeSink = (id: string) => {
+    const frames: Array<Record<string, unknown>> = [];
+    const cleanups: Array<() => void> = [];
+    let closed = false;
+    const sink: StreamSink = {
+      id,
+      get closed() {
+        return closed;
+      },
+      push: (frame) => frames.push(frame as Record<string, unknown>),
+      onClose: (cleanup) => cleanups.push(cleanup),
+      end: () => {
+        closed = true;
+        for (const cleanup of cleanups.splice(0)) cleanup();
+      },
+      fail: (code, message) => {
+        throw new Error(`${code}: ${message}`);
+      },
+    };
+    return { sink, frames };
+  };
+
+  const warm = makeSink("warm");
+  await follow({ request: { address: { sessionId: row.id } } }, warm.sink);
+  assert.equal(warm.frames[0]?.type, "snapshot");
+  warm.sink.end();
+
+  // Pause the Host snapshot during reopen and add a newer turn on the Host.
+  const requested = Promise.withResolvers<undefined>();
+  const release = Promise.withResolvers<undefined>();
+  t.after(() => release.resolve(undefined));
+  host.delaySnapshot = async () => {
+    requested.resolve(undefined);
+    await release.promise;
+  };
+  row.turns.push({
+    id: "turn-2",
+    status: "completed",
+    items: [
+      { id: "u2", type: "userMessage", content: [{ type: "text", text: "second" }] },
+      { id: "a2", type: "agentMessage", text: "reply-2" },
+    ],
+  });
+
+  const reopen = makeSink("reopen");
+  t.after(() => reopen.sink.end());
+  await follow({ request: { address: { sessionId: row.id } } }, reopen.sink);
+  // First snapshot arrives immediately from the cached view while Host snapshot is still blocked.
+  assert.equal(reopen.frames[0]?.type, "snapshot");
+  const initialCursor = reopen.frames[0]?.cursor as number;
+  assert.ok(initialCursor >= 0);
+
+  await requested.promise;
+  host.delaySnapshot = undefined;
+  release.resolve(undefined);
+
+  // Wait for background reconciliation to append the new turn with strictly advancing seq.
+  const deadline = Date.now() + 2000;
+  while (
+    Date.now() < deadline &&
+    !reopen.frames.some(
+      (frame) => frame.type === "event" && JSON.stringify(frame).includes("reply-2"),
+    )
+  ) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const eventSeqs = reopen.frames
+    .filter((frame) => frame.type === "event")
+    .map((frame) => (frame.event as { seq: number }).seq);
+  assert.ok(
+    eventSeqs.length > 0,
+    "background reconciliation must stream newly arrived turn events",
+  );
+  assert.ok(
+    eventSeqs[0]! > initialCursor,
+    "reconciled event seq must strictly advance past the cached opening cursor",
+  );
+  for (let i = 1; i < eventSeqs.length; i++) {
+    assert.ok(eventSeqs[i]! > eventSeqs[i - 1]!, "reconciled event seqs must never move backwards");
+  }
+});

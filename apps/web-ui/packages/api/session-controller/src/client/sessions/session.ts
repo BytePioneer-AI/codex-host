@@ -935,6 +935,7 @@ export class Session implements SessionFace {
             ? undefined
             : projectionsBaseline(change.page.projections),
           change.page.assistantStream,
+          change.unchanged === true,
         );
         break;
       case "prepend":
@@ -968,11 +969,20 @@ export class Session implements SessionFace {
     hasMore: boolean,
     projections?: ProjectionsBaseline,
     assistantStream?: SessionAssistantStreamBaseline,
+    unchanged = false,
   ): void {
     // A durable gap-repair page has no assistant baseline. Clearing transient
     // attempts makes a held notification reopen follow once for an atomic
     // page/baseline pair instead of applying it to an unrelated repair cut.
+    const currentSnapshot = this.eventSource.getSnapshot();
     const visible = this.assistantStream.replace(entries, assistantStream);
+    const sameWindow =
+      unchanged &&
+      visible.length === currentSnapshot.entries.length &&
+      hasMore === currentSnapshot.hasMore &&
+      (visible.length === 0 ||
+        (visible[0]?.event.seq === currentSnapshot.entries[0]?.event.seq &&
+          visible.at(-1)?.event.seq === currentSnapshot.entries.at(-1)?.event.seq));
     this.baseSeq = SessionLogOffset(entries[0]?.event.seq ?? 0);
     this.hasMore = hasMore;
     if (this.pendingHistory !== null) {
@@ -983,7 +993,9 @@ export class Session implements SessionFace {
     if (visible.some((entry) => entry.event.type === "turn/start"))
       this.firstPromptPendingTurn = false;
     if (projections !== undefined) this.projections.seed(projections, WEB_FOLLOW_PROJECTION_KEYS);
-    this.eventSource.replace(visible, hasMore);
+    if (!sameWindow) {
+      this.eventSource.replace(visible, hasMore);
+    }
     // A new follow baseline replaces confirmed optimistic inputs with Host-owned rows.
     // Receipt-backed inputs are accepted, not failed, even if their history is outside this window.
     if (projections !== undefined) {

@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -298,6 +298,27 @@ describe("Codex session usage capability", () => {
       expect((await plugin.sessionUsage.read(thread, signal()))?.complete).toBe(false);
       expect((await plugin.sessionUsage.read(thread, signal()))?.usage?.inputTokens).toBe(100);
     } finally {
+      await plugin.close();
+    }
+  });
+
+  it("validates cached session usage via lstat without rescanning ~/.codex/sessions directories", async () => {
+    await writeFile(file, line("session_meta", { id: thread, session_id: thread }) + request("a"));
+    const plugin = adapter();
+    const blockedDir = path.join(home, "sessions", "blocked-sibling");
+    try {
+      const first = await plugin.sessionUsage.read(thread, signal());
+      expect(first?.complete).toBe(true);
+      expect(first?.usage?.inputTokens).toBe(100);
+
+      // A non-readable sibling directory would make a recursive readdir throw EACCES.
+      // Cache-hit validation must only lstat the known rollout file path.
+      await mkdir(blockedDir, { recursive: true });
+      await chmod(blockedDir, 0o000);
+      const second = await plugin.sessionUsage.read(thread, signal());
+      expect(second).toEqual(first);
+    } finally {
+      await chmod(blockedDir, 0o755).catch(() => {});
       await plugin.close();
     }
   });

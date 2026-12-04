@@ -84,6 +84,36 @@ function fingerprint(files: readonly SourceFile[], extra = ""): string {
   return createHash("sha256").update(JSON.stringify(files)).update(extra).digest("hex");
 }
 
+/**
+ * Recompute a source fingerprint directly from known rollout file paths via `lstat`,
+ * avoiding recursive `~/.codex/sessions` directory walks on cache-hit validation.
+ * Returns `undefined` when any file vanished or ceased to be a regular file so callers
+ * fall back to full directory discovery.
+ */
+export async function fingerprintCodexSourceFiles(
+  files: readonly string[],
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  if (files.length === 0) return undefined;
+  try {
+    const stamped = await Promise.all(
+      files.map(async (file) => {
+        signal.throwIfAborted();
+        return { file, fingerprint: await stamp(file) };
+      }),
+    );
+    signal.throwIfAborted();
+    return fingerprint(stamped, "");
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return undefined;
+  }
+}
+
+export interface CodexUsageStatisticsReader extends HarnessUsageStatisticsCapability {
+  sourceFiles(id: string): readonly string[] | undefined;
+}
+
 /** Words the user typed, skipping Codex's own environment / AGENTS.md / instruction dumps. */
 function typedPrompt(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -317,7 +347,7 @@ export async function readCodexRollouts(
 export function createCodexUsageStatistics(
   environment: NodeJS.ProcessEnv,
   options: SessionReadOptions = {},
-): HarnessUsageStatisticsCapability {
+): CodexUsageStatisticsReader {
   const home = path.resolve(
     environment.CODEX_HOME ||
       path.join(environment.HOME || environment.USERPROFILE || os.homedir(), ".codex"),
@@ -408,6 +438,9 @@ export function createCodexUsageStatistics(
         result.push({ id, fingerprint: fingerprint(files, named ?? "") });
       }
       return result;
+    },
+    sourceFiles(id: string): readonly string[] | undefined {
+      return groups.get(id)?.files.map((entry) => entry.file);
     },
     async readSource(id, signal): Promise<HarnessUsageEntry[]> {
       signal.throwIfAborted();

@@ -273,3 +273,58 @@ test(
     }
   },
 );
+
+test(
+  "workspace path RPC resolves uncached local sessions via ensureLocalWorkspaceRoot without a prior session/list",
+  { skip: process.platform === "win32" },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "ch-native-open-uncached-"));
+    const launcher = join(root, "launcher");
+    const workspace = join(root, "workspace");
+    const host = new FakeChHost();
+    host.add("group-member-thread", workspace);
+    const sessions = new ChSessions(
+      host,
+      new Workspaces(new DataDir(root), workspace),
+      new EventHub(root),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (path, action) => openWorkspaceFile(launcher, path, action),
+    );
+    try {
+      const file = join(workspace, "preview-qr.png");
+      const receipt = join(root, "receipt.json");
+      await mkdir(workspace);
+      await writeFile(file, "png-bytes");
+      await writeFile(
+        launcher,
+        `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.argv.slice(2)));\n`,
+      );
+      await chmod(launcher, 0o700);
+      const rpc = new RpcRegistry();
+      sessions.register(rpc, new StreamRegistry());
+
+      // Do NOT call session/list beforehand: simulates opening a file directly from Group Chat.
+      const opened = await rpc.dispatch("session/openWorkspacePath", {
+        args: { request: { sessionId: "group-member-thread", path: file } },
+      });
+      assert.deepEqual(opened, { ok: true, value: { opened: true } });
+      assert.deepEqual(JSON.parse(await readFile(receipt, "utf8")), [
+        "open-file",
+        await realpath(file),
+      ]);
+
+      const unknown = await rpc.dispatch("session/openWorkspacePath", {
+        args: { request: { sessionId: "missing-thread", path: file } },
+      });
+      assert.equal(unknown.ok, false);
+      if (!unknown.ok) assert.equal(unknown.error.code, "session/open-unavailable");
+    } finally {
+      sessions.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

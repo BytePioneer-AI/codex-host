@@ -254,6 +254,19 @@ export const en = {
   "markdown.image.failed": "Image preview unavailable",
   "markdown.image.dialog": "Image preview",
   "markdown.image.close": "Close image preview",
+  "markdown.codeBlock.expand": "Expand {count} lines",
+  "markdown.codeBlock.collapse": "Collapse",
+  "markdown.linkMenu.previewImage": "Preview image",
+  "markdown.linkMenu.openInCodexhost": "Open in CodexHost",
+  "markdown.linkMenu.copyLink": "Copy link",
+  "markdown.linkMenu.copyPath": "Copy path",
+  "markdown.linkMenu.copied": "Copied",
+  "markdown.linkMenu.copyFailed": "Couldn’t copy to clipboard",
+  "markdown.linkMenu.openBrowser": "Open in browser",
+  "markdown.linkMenu.openFile": "Open in default app",
+  "markdown.linkMenu.openFolder": "Open containing folder",
+  "markdown.fileOpen.failed": "Couldn’t open file: {message}",
+  "markdown.fileOpen.copiedFallback": "File path copied",
 } as const;
 
 export type GroupsLocaleKey = keyof typeof en;
@@ -505,6 +518,19 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "markdown.image.failed": "图片无法预览",
   "markdown.image.dialog": "图片预览",
   "markdown.image.close": "关闭图片预览",
+  "markdown.codeBlock.expand": "展开全部 {count} 行",
+  "markdown.codeBlock.collapse": "收起",
+  "markdown.linkMenu.previewImage": "预览图片",
+  "markdown.linkMenu.openInCodexhost": "在 CodexHost 中打开",
+  "markdown.linkMenu.copyLink": "复制链接",
+  "markdown.linkMenu.copyPath": "复制路径",
+  "markdown.linkMenu.copied": "已复制",
+  "markdown.linkMenu.copyFailed": "复制失败",
+  "markdown.linkMenu.openBrowser": "在浏览器中打开",
+  "markdown.linkMenu.openFile": "用默认应用打开",
+  "markdown.linkMenu.openFolder": "打开所在文件夹",
+  "markdown.fileOpen.failed": "无法打开文件：{message}",
+  "markdown.fileOpen.copiedFallback": "已复制文件路径",
 };
 
 export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): MarkdownLabels {

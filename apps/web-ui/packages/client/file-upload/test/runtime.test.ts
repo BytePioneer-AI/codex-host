@@ -150,6 +150,59 @@ it("uploads the bytes of a dropped image even when its source goes away during t
   assert.ok(result.ok);
 });
 
+it("keeps the stored path from an upload receipt and drops a broken one", async () => {
+  const scope = globalThis as typeof globalThis & { __DSH_FILE_UPLOAD__?: { fetch: typeof fetch } };
+  const previous = scope.__DSH_FILE_UPLOAD__;
+  scope.__DSH_FILE_UPLOAD__ = {
+    fetch: async () =>
+      Response.json({
+        ok: true,
+        value: {
+          receiptId: "receipt",
+          file: {
+            attachmentId: "web-file:abc/clip.mp4",
+            name: "clip.mp4",
+            bytes: 4,
+            nativePath: "/data/attachments/files/abc/clip.mp4",
+          },
+        },
+      }),
+  };
+  try {
+    const runtime = new FileUploadRuntime(new Context());
+    const saved = await runtime.upload("thread" as never, new File(["clip"], "clip.mp4"));
+    assert.ok(saved.ok);
+    assert.equal(
+      (saved.value.file as { nativePath?: string }).nativePath,
+      "/data/attachments/files/abc/clip.mp4",
+    );
+    scope.__DSH_FILE_UPLOAD__ = {
+      fetch: async () =>
+        Response.json({
+          ok: true,
+          value: {
+            receiptId: "receipt",
+            file: {
+              attachmentId: "web-file:abc/clip.mp4",
+              name: "clip.mp4",
+              bytes: 4,
+              nativePath: "bad\0path",
+            },
+          },
+        }),
+    };
+    const broken = await new FileUploadRuntime(new Context()).upload(
+      "thread" as never,
+      new File(["clip"], "clip.mp4"),
+    );
+    assert.ok(broken.ok);
+    assert.equal("nativePath" in broken.value.file, false);
+  } finally {
+    if (previous) scope.__DSH_FILE_UPLOAD__ = previous;
+    else delete scope.__DSH_FILE_UPLOAD__;
+  }
+});
+
 for (const stop of ["remove", "timeout"] as const) {
   it(`releases a stalled image read on ${stop} after allowing slow progress`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });

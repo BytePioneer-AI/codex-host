@@ -400,6 +400,12 @@ function parseFileUploadResult(body: string): RemoteResult<FileUploadValue> {
   ) {
     throw new TypeError("file upload transport returned an invalid receipt");
   }
+  const nativePath =
+    typeof file.nativePath === "string" &&
+    file.nativePath.length > 0 &&
+    !file.nativePath.includes("\0")
+      ? file.nativePath
+      : undefined;
   return {
     ok: true,
     value: {
@@ -408,7 +414,8 @@ function parseFileUploadResult(body: string): RemoteResult<FileUploadValue> {
         attachmentId: file.attachmentId as FileUploadValue["file"]["attachmentId"],
         name: file.name,
         bytes: file.bytes,
-      },
+        ...(nativePath === undefined ? {} : { nativePath }),
+      } as FileUploadValue["file"],
     },
   };
 }

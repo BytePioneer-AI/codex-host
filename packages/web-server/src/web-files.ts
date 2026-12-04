@@ -170,7 +170,9 @@ export class WebFiles {
         file,
         expiresAt: Date.now() + 60 * 60 * 1000,
       });
-      return { receiptId, file };
+      // The receipt stays path-free. Only the uploader's response names the stored
+      // file, so the echo can open the existing preview before history lands.
+      return { receiptId, file: { ...file, nativePath: path } };
     } finally {
       await fd.close().catch(() => {});
       await rm(pending, { recursive: true, force: true });

@@ -2953,4 +2953,58 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
     expect(inspectHarnessAccount).toHaveBeenCalledWith({ harnessId: "antigravity" });
     expect(testState.renderedCredits).toMatchObject({ usedPercent: 18, periodType: "five_hour" });
   });
+
+  it("avoids layout reads for official Codex questions checks and reuses applied draft carrier while typing", async () => {
+    installFakeBrowser();
+    testState.modelTarget = ["default", "client-new-thread:typing-perf"];
+    const getClientRectsSpy = vi.fn(() => [{ width: 100, height: 40 }]);
+    const getComputedStyleSpy = vi.fn(() => ({ visibility: "visible" }));
+    (testState.composer as unknown as { getClientRects: unknown }).getClientRects =
+      getClientRectsSpy;
+    (window as unknown as { getComputedStyle: unknown }).getComputedStyle = getComputedStyleSpy;
+
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "pi"],
+      defaultAgent: "codex",
+    });
+    const applyAgent = vi.fn(() => true);
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      applyAgent,
+    );
+
+    // Official Codex composer must short-circuit questions visibility checks before layout reads.
+    expect(getClientRectsSpy).not.toHaveBeenCalled();
+    expect(getComputedStyleSpy).not.toHaveBeenCalled();
+
+    // Repeated typing on an already-applied draft reuses the applied carrier without re-invoking applyAgent.
+    const callsAfterMount = applyAgent.mock.calls.length;
+    const keyDownListener = testState.documentListeners.get("keydown");
+    const beforeInputListener = testState.documentListeners.get("beforeinput");
+    const clickListener = testState.documentListeners.get("click");
+    assert(keyDownListener && beforeInputListener && clickListener);
+
+    for (const key of ["a", "b", "c", "d", "e"]) {
+      const keyEvent = Object.assign(new Event("keydown", { cancelable: true }), { key });
+      Object.defineProperty(keyEvent, "target", { value: testState.editor });
+      keyDownListener(keyEvent);
+      expect(keyEvent.defaultPrevented).toBe(false);
+
+      const inputEvent = Object.assign(new Event("beforeinput", { cancelable: true }), {
+        inputType: "insertText",
+      });
+      Object.defineProperty(inputEvent, "target", { value: testState.editor });
+      beforeInputListener(inputEvent);
+      expect(inputEvent.defaultPrevented).toBe(false);
+    }
+    expect(applyAgent.mock.calls.length).toBe(callsAfterMount);
+
+    // Submitting still performs a fresh applyAgent verification.
+    const sendEvent = new Event("click", { cancelable: true });
+    Object.defineProperty(sendEvent, "target", { value: testState.sendButton });
+    clickListener(sendEvent);
+    expect(applyAgent.mock.calls.length).toBe(callsAfterMount + 1);
+  });
 });

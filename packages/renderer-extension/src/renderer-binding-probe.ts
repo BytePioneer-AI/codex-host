@@ -692,6 +692,7 @@ interface MountedComposer {
   commandRequestGeneration: number;
   nativeInferenceRoute: RendererNativeInferenceRoute;
   handoffAvailable: boolean;
+  appliedDraftKey?: string | null;
 }
 
 interface MountedCatalogRequest {
@@ -821,7 +822,7 @@ export function mutationMayAffectComposer(mutation: MutationRecord): boolean {
   if (mutation.type === "characterData") return false;
   if (
     !target.closest(
-      `${TRANSCRIPT_ITEM_SELECTOR}, [data-turn-key], [data-content-search-turn-key], [data-app-action-sidebar-scroll], [data-app-action-sidebar-section], ${SIDEBAR_THREAD_ROW_SELECTOR}`,
+      `${TRANSCRIPT_ITEM_SELECTOR}, [data-turn-key], [data-content-search-turn-key], .thread-scroll-container, [data-app-action-sidebar-scroll], [data-app-action-sidebar-section], ${SIDEBAR_THREAD_ROW_SELECTOR}`,
     )
   )
     return true;
@@ -1697,25 +1698,59 @@ export function installRendererBindingProbe(
     await policy.clear();
   };
 
-  const applyDraftAgentCarrier = (composer: Element, agent: RendererAgent): boolean => {
+  const clearHostAppliedDraftKeys = (hostId: string | null, except?: MountedComposer): void => {
+    for (const candidate of mountedByComposer.values()) {
+      if (candidate !== except && candidate.hostId === hostId) {
+        candidate.appliedDraftKey = null;
+      }
+    }
+  };
+
+  const applyDraftAgentCarrier = (
+    composer: Element,
+    agent: RendererAgent,
+    options?: { reuseApplied?: boolean },
+  ): boolean => {
     if (isOrbitComposer(composer)) return false;
-    if (agent !== "codex" && isHarnessDirectoryUnsupported(mountedByComposer.get(composer)?.hostId))
-      return false;
+    const mounted = mountedByComposer.get(composer);
+    if (agent !== "codex" && isHarnessDirectoryUnsupported(mounted?.hostId)) return false;
     const model = controller.modelForAgent(composer, agent);
     const hasConcreteModel = model !== undefined;
-    return (
-      applyAdapterAgent?.(
-        agent,
-        model,
-        agent !== "codex" && hasConcreteModel
-          ? controller.thinkingOptionForAgent(composer, agent)
-          : undefined,
-        agent !== "codex" && hasConcreteModel
-          ? controller.permissionModeForAgent(composer, agent)
-          : undefined,
-        composer,
-      ) ?? agent === "codex"
-    );
+    const thinkingOptionId =
+      agent !== "codex" && hasConcreteModel
+        ? controller.thinkingOptionForAgent(composer, agent)
+        : undefined;
+    const permissionModeId =
+      agent !== "codex" && hasConcreteModel
+        ? controller.permissionModeForAgent(composer, agent)
+        : undefined;
+    const carrierKey = mounted
+      ? JSON.stringify([
+          mounted.modelTarget,
+          mounted.hostId,
+          agent,
+          model?.id ?? null,
+          model?.serviceTier ?? null,
+          thinkingOptionId ?? null,
+          permissionModeId ?? null,
+        ])
+      : null;
+    if (
+      options?.reuseApplied &&
+      mounted &&
+      carrierKey !== null &&
+      mounted.appliedDraftKey === carrierKey
+    ) {
+      return true;
+    }
+    const applied =
+      applyAdapterAgent?.(agent, model, thinkingOptionId, permissionModeId, composer) ??
+      agent === "codex";
+    if (mounted) {
+      clearHostAppliedDraftKeys(mounted.hostId, mounted);
+      mounted.appliedDraftKey = applied ? carrierKey : null;
+    }
+    return applied;
   };
 
   const applyExternalConfiguration = (
@@ -1726,6 +1761,7 @@ export function installRendererBindingProbe(
     permissionModeId?: HarnessPermissionModeId,
   ): boolean => {
     if (isHarnessDirectoryUnsupported(mounted.hostId)) return false;
+    clearHostAppliedDraftKeys(mounted.hostId);
     return applyComposerModelWrite(
       mounted.modelTarget,
       () =>
@@ -3853,7 +3889,7 @@ export function installRendererBindingProbe(
     }
   };
 
-  const applyComposerAgent = (composer: Element): boolean => {
+  const applyComposerAgent = (composer: Element, options?: { reuseApplied?: boolean }): boolean => {
     if (!isMountedComposer(composer)) return false;
     const state = controller.get(composer);
     const mounted = mountedByComposer.get(composer);
@@ -3863,11 +3899,11 @@ export function installRendererBindingProbe(
     // Native routing is cleared through the Composer's scoped prewarm policy.
     // A missing private Model binding must not disable native editing or sending.
     if (mounted && state.agent === "codex" && mounted.modelTarget === null) {
-      return applyDraftAgentCarrier(composer, state.agent);
+      return applyDraftAgentCarrier(composer, state.agent, options);
     }
     if (!mounted || !isComposerModelWriteAllowed(mounted.modelTarget)) return false;
     return applyComposerModelWrite(mounted.modelTarget, () =>
-      applyDraftAgentCarrier(composer, state.agent),
+      applyDraftAgentCarrier(composer, state.agent, options),
     );
   };
   const blockEvent = (event: Event): void => {
@@ -3903,7 +3939,8 @@ export function installRendererBindingProbe(
     const mounted = mountedByComposer.get(composer);
     if (mounted) pendingDefaultPreferences.set(controller.get(mounted.composer).composerId, false);
     if (mounted && isOwnershipSubmissionBlocked(mounted.ownershipStatus)) return;
-    if (controller.isSwitching(composer) || !applyComposerAgent(composer)) blockEvent(event);
+    if (controller.isSwitching(composer) || !applyComposerAgent(composer, { reuseApplied: true }))
+      blockEvent(event);
   };
   const onSubmit = (event: Event): void => {
     const element = eventElement(event.target);
@@ -3929,7 +3966,7 @@ export function installRendererBindingProbe(
       if (isComposerSubmissionKey(event)) blockEvent(event);
       return;
     }
-    if (composer && !applyComposerAgent(composer)) {
+    if (composer && !applyComposerAgent(composer, { reuseApplied: true })) {
       blockEvent(event);
       return;
     }
@@ -3966,6 +4003,7 @@ export function installRendererBindingProbe(
     // Reapply each draft's selection after its native connection changes.
     // Do this before rebinding Hosts: an old local draft is not a remote choice.
     for (const mounted of mountedByComposer.values()) {
+      mounted.appliedDraftKey = null;
       const hostId = activeModelHostId(mounted.composer);
       if (
         hostId &&
@@ -4009,6 +4047,7 @@ export function installRendererBindingProbe(
       void refreshHarnessAvailability();
     }
     for (const mounted of mountedByComposer.values()) {
+      mounted.appliedDraftKey = null;
       if (
         mounted.modelView.status === "waitingForAdapter" &&
         mounted.composer.isConnected &&
@@ -4180,10 +4219,10 @@ export function installRendererBindingProbe(
   const questions = installRendererQuestions(window, () => {
     const visible = connectedComposers().filter(
       (mounted) =>
-        mounted.composer.getClientRects().length > 0 &&
-        window.getComputedStyle(mounted.composer).visibility === "visible" &&
+        controller.get(mounted.composer).agent !== "codex" &&
         !mounted.composer.closest('[hidden], [inert], [aria-hidden="true"]') &&
-        controller.get(mounted.composer).agent !== "codex",
+        mounted.composer.getClientRects().length > 0 &&
+        window.getComputedStyle(mounted.composer).visibility === "visible",
     );
     const mounted = visible.length === 1 ? visible[0] : undefined;
     const threadId = mounted
@@ -4272,15 +4311,18 @@ export function installRendererBindingProbe(
       // the conversation the user is looking at; fall back to a single connected root so the
       // one-composer layout behaves exactly as before.
       const connected = connectedComposers();
+      if (connected.length === 0) return null;
+      if (connected.length === 1 && connected[0]) {
+        return threadIdFromComposerModelTarget(connected[0].modelTarget) ?? null;
+      }
       const visible = connected.filter(
         (mounted) =>
+          !mounted.composer.closest('[hidden], [inert], [aria-hidden="true"]') &&
           mounted.composer.getClientRects().length > 0 &&
-          window.getComputedStyle(mounted.composer).visibility === "visible" &&
-          !mounted.composer.closest('[hidden], [inert], [aria-hidden="true"]'),
+          window.getComputedStyle(mounted.composer).visibility === "visible",
       );
-      const mounted = visible.length === 1 ? visible : connected.length === 1 ? connected : [];
-      return mounted.length === 1 && mounted[0]
-        ? (threadIdFromComposerModelTarget(mounted[0].modelTarget) ?? null)
+      return visible.length === 1 && visible[0]
+        ? (threadIdFromComposerModelTarget(visible[0].modelTarget) ?? null)
         : null;
     },
     status() {
@@ -4360,6 +4402,7 @@ export function installRendererBindingProbe(
       void refreshHarnessAvailabilityForHost("local");
       reconcileHarnessAvailabilityHost();
       void loadCodexAccounts();
+      for (const mounted of mountedByComposer.values()) mounted.appliedDraftKey = null;
       const connected = connectedComposers();
       if (connected.length === 1) {
         const mounted = connected[0];

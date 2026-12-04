@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createRendererSidebarThreadState,
+  installRendererSidebarThreadState,
   repairSidebarThreadState,
 } from "../src/renderer-sidebar-thread-state.js";
 
@@ -169,5 +170,146 @@ describe("sidebar Thread state cache repair", () => {
     expect(repairSidebarThreadState(f.owner)).toBeNull();
     expect(f.instance.getSnapshot).toBe(getSnapshot);
     expect(f.subscriber.getSnapshot()).toBeNull();
+  });
+
+  it("ignores mutations outside sidebars, supports multiple connected sidebars, and coalesces rapid sidebar mutations", () => {
+    vi.useFakeTimers();
+    let callback: MutationCallback | undefined;
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "MutationObserver",
+      class {
+        constructor(cb: MutationCallback) {
+          callback = cb;
+        }
+        observe() {}
+        disconnect = disconnect;
+      },
+    );
+    class FakeNode {}
+    class FakeElement extends FakeNode {
+      isConnected = true;
+      parentElement: FakeElement | null = null;
+      constructor(
+        readonly group: "sidebar-a" | "sidebar-b" | "transcript" | "other",
+        readonly attrs: Record<string, string> = {},
+      ) {
+        super();
+      }
+      contains(other: unknown) {
+        return other instanceof FakeElement && other.group === this.group;
+      }
+      hasAttribute(name: string) {
+        return name in this.attrs;
+      }
+      closest(selector: string) {
+        if (this.group === "transcript" && selector.includes("thread-scroll-container")) {
+          return this;
+        }
+        return null;
+      }
+      matches() {
+        return false;
+      }
+      querySelector() {
+        return null;
+      }
+    }
+    vi.stubGlobal("Element", FakeElement);
+    const sidebarA = new FakeElement("sidebar-a");
+    const sidebarB = new FakeElement("sidebar-b");
+    const transcript = new FakeElement("transcript");
+    const sidebarRowA = new FakeElement("sidebar-a");
+    const sidebarRowB = new FakeElement("sidebar-b");
+    const querySelectorAll = vi.fn(() => [sidebarA, sidebarB]);
+    const doc = {
+      documentElement: new FakeElement("other"),
+      querySelectorAll,
+    } as unknown as Document;
+
+    const handle = installRendererSidebarThreadState(doc);
+    try {
+      // 1 initial cache lookup + 1 initial control.refresh() scan.
+      expect(querySelectorAll).toHaveBeenCalledTimes(2);
+
+      // Transcript mutation outside sidebars must not schedule a fiber walk.
+      callback?.(
+        [
+          {
+            type: "childList",
+            target: transcript,
+            addedNodes: [new FakeElement("transcript")],
+            removedNodes: [],
+          } as unknown as MutationRecord,
+        ],
+        {} as MutationObserver,
+      );
+      vi.advanceTimersByTime(500);
+      expect(querySelectorAll).toHaveBeenCalledTimes(2);
+
+      // Multiple rapid mutations across both sidebars coalesce into a single refresh.
+      for (let i = 0; i < 5; i += 1) {
+        callback?.(
+          [
+            {
+              type: "childList",
+              target: i % 2 === 0 ? sidebarRowA : sidebarRowB,
+              addedNodes: [new FakeElement(i % 2 === 0 ? "sidebar-a" : "sidebar-b")],
+              removedNodes: [],
+            } as unknown as MutationRecord,
+          ],
+          {} as MutationObserver,
+        );
+      }
+      vi.advanceTimersByTime(50);
+      expect(querySelectorAll).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(200);
+      // Coalesced callback refreshes both the cached sidebar list and control.refresh().
+      expect(querySelectorAll).toHaveBeenCalledTimes(4);
+
+      // Same-batch early return on sidebar A must still discover a newly mounted sidebar C on refresh.
+      const sidebarC = new FakeElement("sidebar-c");
+      const sidebarRowC = new FakeElement("sidebar-c");
+      querySelectorAll.mockImplementation(() => [sidebarA, sidebarB, sidebarC]);
+      callback?.(
+        [
+          {
+            type: "childList",
+            target: sidebarRowA,
+            addedNodes: [new FakeElement("sidebar-a")],
+            removedNodes: [],
+          } as unknown as MutationRecord,
+          {
+            type: "childList",
+            target: doc.documentElement,
+            addedNodes: [sidebarC],
+            removedNodes: [],
+          } as unknown as MutationRecord,
+        ],
+        {} as MutationObserver,
+      );
+      vi.advanceTimersByTime(200);
+      expect(querySelectorAll).toHaveBeenCalledTimes(6);
+
+      // Subsequent mutations inside sidebar C are now tracked and trigger a refresh.
+      callback?.(
+        [
+          {
+            type: "childList",
+            target: sidebarRowC,
+            addedNodes: [new FakeElement("sidebar-c")],
+            removedNodes: [],
+          } as unknown as MutationRecord,
+        ],
+        {} as MutationObserver,
+      );
+      vi.advanceTimersByTime(200);
+      expect(querySelectorAll).toHaveBeenCalledTimes(8);
+    } finally {
+      handle.dispose();
+      expect(disconnect).toHaveBeenCalledOnce();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 });

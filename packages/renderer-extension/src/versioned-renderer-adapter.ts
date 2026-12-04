@@ -624,12 +624,12 @@ function findComposerDraftIds(composer: Element): Set<string> {
 
 export function findComposerModelTarget(composer: Element): readonly unknown[] | null {
   if (orbitComposerKind(composer) !== "codex") return null;
-  const draftIds = findComposerDraftIds(composer);
   const domIdentity = findComposerDomIdentity(composer);
   if (domIdentity.kind === "ambiguous") return null;
   if (domIdentity.kind === "conversation") {
     return ["conversation", domIdentity.threadId];
   }
+  const draftIds = findComposerDraftIds(composer);
   if (domIdentity.kind === "draft") {
     return draftIds.size === 1 ? ["default", draftIds.values().next().value] : null;
   }

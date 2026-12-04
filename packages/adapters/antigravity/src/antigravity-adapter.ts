@@ -96,6 +96,7 @@ import {
   parseAntigravityModels,
   parseAntigravityAcpModelCatalog,
   readAcpEffectiveModelState,
+  resolveAntigravityAcpModelSelection,
   splitAntigravityModelAndEffort,
 } from "./model-catalog.js";
 import { AntigravityWakeObserver } from "./wake-observer.js";
@@ -715,11 +716,18 @@ export class AntigravitySession implements HarnessSession {
           this.#requested.thinkingOptionId,
         );
         if (!applied.bakedInThinking) {
-          const desiredThinking = this.#resolveThinkingChoice(
-            this.#requested.thinkingOptionId ?? applied.impliedThinking,
-          );
-          if (desiredThinking) {
-            await this.#setConfig("thinking", desiredThinking);
+          if (this.#requested.thinkingOptionId) {
+            const desiredThinking = this.#resolveThinkingChoice(this.#requested.thinkingOptionId);
+            if (desiredThinking) {
+              await this.#setConfig("thinking", desiredThinking);
+            }
+          } else if (applied.impliedThinking) {
+            await this.#setConfig("thinking", applied.impliedThinking);
+          } else {
+            const desiredThinking = this.#resolveThinkingChoice();
+            if (desiredThinking) {
+              await this.#setConfig("thinking", desiredThinking);
+            }
           }
         }
       } else if (
@@ -858,36 +866,22 @@ export class AntigravitySession implements HarnessSession {
         `Antigravity does not offer model=${requestedModelId}`,
       );
     }
-    let targetValue = requestedModelId;
-    let impliedThinking: HarnessThinkingOptionId | undefined;
-    let bakedInThinking = false;
-    if (!option.options.some((choice) => choice.value === requestedModelId)) {
-      const split = splitAntigravityModelAndEffort(requestedModelId);
-      if (split.effort && option.options.some((choice) => choice.value === split.modelRef.id)) {
-        targetValue = split.modelRef.id;
-        impliedThinking = split.effort;
-      } else if (
-        requestedThinking &&
-        option.options.some((choice) => choice.value === `${requestedModelId}-${requestedThinking}`)
-      ) {
-        targetValue = `${requestedModelId}-${requestedThinking}`;
-        bakedInThinking = true;
-      } else {
-        const variants = option.options.filter(
-          (choice) =>
-            choice.value.startsWith(`${requestedModelId}-`) &&
-            /^(?:low|medium|high|xhigh)$/u.test(choice.value.slice(requestedModelId.length + 1)),
-        );
-        if (!requestedThinking && variants.length === 1 && variants[0]) {
-          targetValue = variants[0].value;
-          bakedInThinking = true;
-        }
-      }
+    const resolved = resolveAntigravityAcpModelSelection(
+      option.options,
+      this.#availableModels,
+      requestedModelId,
+      requestedThinking,
+    );
+    if (!resolved) {
+      throw new AntigravityTransportError(
+        "unsupported",
+        `Antigravity does not offer model=${requestedModelId}`,
+      );
     }
-    await this.#setConfig("model", targetValue);
+    await this.#setConfig("model", resolved.targetValue);
     return {
-      ...(impliedThinking ? { impliedThinking } : {}),
-      bakedInThinking,
+      ...(resolved.impliedThinking ? { impliedThinking: resolved.impliedThinking } : {}),
+      bakedInThinking: resolved.bakedInThinking,
     };
   }
   async #setConfig(category: "model" | "thinking", value: string): Promise<void> {
@@ -1429,9 +1423,13 @@ export class AntigravitySession implements HarnessSession {
         const applied = await this.#setModelConfig(command.model.id);
         try {
           if (!applied.bakedInThinking) {
-            const desiredThinking = this.#resolveThinkingChoice(applied.impliedThinking);
-            if (desiredThinking) {
-              await this.#setConfig("thinking", desiredThinking);
+            if (applied.impliedThinking) {
+              await this.#setConfig("thinking", applied.impliedThinking);
+            } else {
+              const desiredThinking = this.#resolveThinkingChoice();
+              if (desiredThinking) {
+                await this.#setConfig("thinking", desiredThinking);
+              }
             }
           }
         } finally {

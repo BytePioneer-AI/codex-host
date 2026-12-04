@@ -289,4 +289,29 @@ it("gracefully omits <activity> instead of throwing when a near-full roster leav
   expect(packed.context).not.toContain("<activity>busy:");
   expect(packed.context).not.toContain("</activity>");
   expect(packed.context).toContain("urgent handoff");
+  expect(packed.memoryDelivered).toBe(true);
+
+  const roomWithMemory = { ...room, memoryVersion: 2 };
+  const omittedContent = packGroupContextWithImages(roomWithMemory, self, messages, {
+    memory: { version: 2, content: "# Durable notes" },
+    includeMemory: true,
+  });
+  expect(omittedContent.context).not.toContain("<memory");
+  expect(omittedContent.memoryDelivered).toBe(false);
+
+  const omittedCleared = packGroupContextWithImages(roomWithMemory, self, messages, {
+    memory: { version: 2, content: "" },
+    includeMemory: true,
+  });
+  expect(omittedCleared.context).not.toContain("<memory");
+  expect(omittedCleared.memoryDelivered).toBe(false);
+
+  // Follow-up wake with synced roster drops <roster>, freeing budget so memory delivers cleanly.
+  const syncedMember = { ...self, lastRosterVersion: roomWithMemory.rosterVersion };
+  const deliveredLater = packGroupContextWithImages(roomWithMemory, syncedMember, messages, {
+    memory: { version: 2, content: "# Durable notes" },
+    includeMemory: true,
+  });
+  expect(deliveredLater.memoryDelivered).toBe(true);
+  expect(deliveredLater.context).toContain('<memory version="2">\n# Durable notes\n</memory>');
 });

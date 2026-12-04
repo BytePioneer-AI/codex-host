@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { MappingStore } from "@codexhost/mapping-store";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
@@ -89,6 +89,7 @@ interface Flight {
 }
 
 const now = () => new Date().toISOString();
+const sha256Hex = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 const roomMemberKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
 const roomThreadKey = (roomId: string, threadId: string) => `${roomId}\0${threadId}`;
@@ -347,13 +348,35 @@ export class GroupRoomHost {
     });
   }
 
-  async #readMemoryLocked(room: GroupRoom): Promise<GroupsReadMemoryResult> {
+  async #reconcileMemoryLocked(room: GroupRoom): Promise<{ room: GroupRoom; content: string }> {
     const content = await this.options.store.readGroupMemory(room.roomId);
+    const actualSha256 = sha256Hex(content);
+    const diverged =
+      (room.memorySha256 !== undefined && room.memorySha256 !== actualSha256) ||
+      (room.memorySha256 === undefined && room.memoryVersion === 0 && content.length > 0);
+    if (!diverged) return { room, content };
+    const previousVersion = room.memoryVersion;
+    const previousSha256 = room.memorySha256;
+    room.memoryVersion = previousVersion + 1;
+    room.memorySha256 = actualSha256;
+    try {
+      const saved = await this.#save(room);
+      return { room: saved, content };
+    } catch (error) {
+      room.memoryVersion = previousVersion;
+      if (previousSha256 === undefined) delete room.memorySha256;
+      else room.memorySha256 = previousSha256;
+      throw error;
+    }
+  }
+
+  async #readMemoryLocked(room: GroupRoom): Promise<GroupsReadMemoryResult> {
+    const { room: reconciled, content } = await this.#reconcileMemoryLocked(room);
     return {
-      roomId: room.roomId,
-      memoryVersion: room.memoryVersion,
+      roomId: reconciled.roomId,
+      memoryVersion: reconciled.memoryVersion,
       content,
-      updatedAt: room.updatedAt,
+      updatedAt: reconciled.updatedAt,
     };
   }
 
@@ -364,25 +387,29 @@ export class GroupRoomHost {
     if (groupUtf8ByteLength(input.content) > GROUP_MEMORY_MAX_BYTES) {
       throw invalid(`Shared room memory must be at most ${GROUP_MEMORY_MAX_BYTES} UTF-8 bytes`);
     }
-    if (input.expectedVersion !== undefined && room.memoryVersion !== input.expectedVersion) {
+    const { room: reconciled, content: previousContent } = await this.#reconcileMemoryLocked(room);
+    if (input.expectedVersion !== undefined && reconciled.memoryVersion !== input.expectedVersion) {
       throw new DelegationControlError(
         "CONFLICT",
-        `Shared room memory version mismatch: expected ${input.expectedVersion}, actual ${room.memoryVersion}`,
-        { expectedVersion: input.expectedVersion, actualVersion: room.memoryVersion },
+        `Shared room memory version mismatch: expected ${input.expectedVersion}, actual ${reconciled.memoryVersion}`,
+        { expectedVersion: input.expectedVersion, actualVersion: reconciled.memoryVersion },
       );
     }
-    const previousContent = await this.options.store.readGroupMemory(room.roomId);
-    const previousVersion = room.memoryVersion;
+    const previousVersion = reconciled.memoryVersion;
+    const previousSha256 = reconciled.memorySha256;
     const normalized = input.content.trim().length === 0 ? "" : input.content;
-    await this.options.store.writeGroupMemory(room.roomId, normalized);
-    room.memoryVersion = previousVersion + 1;
+    await this.options.store.writeGroupMemory(reconciled.roomId, normalized);
+    reconciled.memoryVersion = previousVersion + 1;
+    reconciled.memorySha256 = sha256Hex(normalized);
     let saved: GroupRoom;
     try {
-      saved = await this.#save(room);
+      saved = await this.#save(reconciled);
     } catch (error) {
-      room.memoryVersion = previousVersion;
+      reconciled.memoryVersion = previousVersion;
+      if (previousSha256 === undefined) delete reconciled.memorySha256;
+      else reconciled.memorySha256 = previousSha256;
       try {
-        await this.options.store.writeGroupMemory(room.roomId, previousContent);
+        await this.options.store.writeGroupMemory(reconciled.roomId, previousContent);
       } catch (rollbackError) {
         this.options.diagnose(rollbackError);
       }
@@ -580,10 +607,10 @@ export class GroupRoomHost {
 
   delete({ roomId }: { roomId: string }) {
     return this.#lock(roomId, async () => {
+      const deleted = await this.options.store.deleteGroupRoom(roomId);
       this.#clearPending(roomId, () => true);
       this.#relayGenerations.delete(roomId);
       this.#purgeRoomCompaction(roomId);
-      const deleted = await this.options.store.deleteGroupRoom(roomId);
       if (deleted) this.options.changed(roomId);
       return { deleted };
     });
@@ -628,12 +655,13 @@ export class GroupRoomHost {
       }
       if (rosterChanged) room.rosterVersion++;
       validateGroupRoster(room);
+      const saved = await this.#save(room);
       if (member.status === "removed") {
         this.#compactedRoomThreads.delete(roomThreadKey(roomId, member.threadId));
       }
       if (member.status !== "active")
         this.#clearPending(roomId, (wake) => wake.memberId === memberId);
-      return { room: await this.#save(room), member };
+      return { room: saved, member };
     });
   }
 
@@ -690,14 +718,14 @@ export class GroupRoomHost {
       member.showInSidebar = true;
       member.lastRosterVersion = 0;
       member.lastMemoryVersion = 0;
-      this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, previousThreadId));
-      this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, member.threadId));
       member.lastDeliveredSeq =
         input.redeliverFrom !== undefined ? input.redeliverFrom - 1 : room.lastSeq;
       if (input.note !== undefined) member.note = input.note;
       room.rosterVersion++;
       validateGroupRoster(room);
       const saved = await this.#save(room);
+      this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, previousThreadId));
+      this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, member.threadId));
       this.#clearPending(
         input.roomId,
         (wake, wakeThreadId) =>
@@ -1015,21 +1043,48 @@ export class GroupRoomHost {
         const { messages } = await this.options.store.readGroupMessages(wake.roomId, {
           fromSeq: member.lastDeliveredSeq + 1,
         });
-        const memoryContent = await this.options.store.readGroupMemory(wake.roomId);
+        let activeRoom = room;
+        let activeMember = member;
+        let memoryContent: string;
+        try {
+          const reconciled = await this.#reconcileMemoryLocked(room);
+          activeRoom = reconciled.room;
+          activeMember =
+            activeRoom.members.find(
+              (m) =>
+                m.memberId === wake.memberId && m.threadId === threadId && m.status !== "removed",
+            ) ?? member;
+          memoryContent = reconciled.content;
+        } catch (error) {
+          this.options.diagnose(error);
+          memoryContent = await this.options.store.readGroupMemory(wake.roomId);
+        }
         const compactionKey = roomThreadKey(wake.roomId, threadId);
         const compactedEpoch = this.#compactedRoomThreads.get(compactionKey) ?? 0;
         const compacted = compactedEpoch > 0;
         const includeMemory =
           compacted ||
-          member.lastRosterVersion === 0 ||
-          member.lastMemoryVersion !== room.memoryVersion;
-        const { context, imagePaths } = packGroupContextWithImages(room, member, messages, {
-          memory: { version: room.memoryVersion, content: memoryContent },
-          includeMemory,
-          forceRules: compacted,
-          activities: this.#roomActivities(room),
-        });
-        return { room, member, context, imagePaths, compactedEpoch };
+          activeMember.lastRosterVersion === 0 ||
+          activeMember.lastMemoryVersion !== activeRoom.memoryVersion;
+        const { context, imagePaths, memoryDelivered } = packGroupContextWithImages(
+          activeRoom,
+          activeMember,
+          messages,
+          {
+            memory: { version: activeRoom.memoryVersion, content: memoryContent },
+            includeMemory,
+            forceRules: compacted,
+            activities: this.#roomActivities(activeRoom),
+          },
+        );
+        return {
+          room: activeRoom,
+          member: activeMember,
+          context,
+          imagePaths,
+          compactedEpoch,
+          memoryDelivered,
+        };
       });
       if (!prepared) {
         if (!wakes.size && this.#pending.get(threadId) === wakes) this.#pending.delete(threadId);
@@ -1071,10 +1126,13 @@ export class GroupRoomHost {
           if (!room || !member) return;
           member.lastDeliveredSeq = prepared.room.lastSeq;
           member.lastRosterVersion = prepared.room.rosterVersion;
-          member.lastMemoryVersion = prepared.room.memoryVersion;
+          if (prepared.memoryDelivered) {
+            member.lastMemoryVersion = prepared.room.memoryVersion;
+          }
           await this.options.store.saveGroupRoom(room);
           const compactionKey = roomThreadKey(wake.roomId, threadId);
           if (
+            prepared.memoryDelivered &&
             prepared.compactedEpoch > 0 &&
             this.#compactedRoomThreads.get(compactionKey) === prepared.compactedEpoch
           ) {

@@ -173,7 +173,7 @@ export function packGroupContextWithImages(
   member: GroupMember,
   messages: readonly GroupMessage[],
   options?: PackGroupContextOptions,
-): { context: string; imagePaths: string[] } {
+): { context: string; imagePaths: string[]; memoryDelivered: boolean } {
   const isFirstWake = member.lastRosterVersion === 0;
   const includeRules = isFirstWake || options?.forceRules === true;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
@@ -204,6 +204,11 @@ export function packGroupContextWithImages(
       MIN_MESSAGES_BUDGET_BYTES,
   );
   const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMemoryBudget);
+  const memoryExpected =
+    includeMemory &&
+    options?.memory !== undefined &&
+    (options.memory.content.trim().length > 0 || options.memory.version > 0);
+  const memoryDelivered = !memoryExpected || memorySection.length > 0;
   const prefix = `${basePrefix}${memorySection}`;
   const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
   const unread = messages.filter(
@@ -264,7 +269,7 @@ export function packGroupContextWithImages(
     imagePaths.unshift(...messagePaths);
     if (imagePaths.length >= MAX_GROUP_TURN_IMAGES) break;
   }
-  return { context, imagePaths };
+  return { context, imagePaths, memoryDelivered };
 }
 
 export function packGroupContext(

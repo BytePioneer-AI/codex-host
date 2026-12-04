@@ -121,6 +121,10 @@ const groupRoomObjectSchema = z
     lastSpeakerMemberId: groupMemberIdSchema.optional(),
     rosterVersion: nonnegativeInteger,
     memoryVersion: nonnegativeInteger.default(0),
+    memorySha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/u)
+      .optional(),
     humanEpoch: nonnegativeInteger,
     relayPaused: z.boolean(),
     pinned: z.boolean(),

@@ -1751,3 +1751,234 @@ it("isolates post-compaction memory re-injection per (roomId, threadId) across s
     '<memory version="1">\nMemory B\n</memory>',
   );
 });
+
+it("preserves compaction recovery markers when delete, member removal, or rebind fails to persist", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [a],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "a" }]);
+
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId,
+    content: "Keep compaction safe",
+    expectedVersion: 0,
+  });
+
+  // Initial wake consumes first-wake rules and v1 memory.
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} init`);
+  const t1 = await started(a!.threadId);
+  await answer(t1, 0, "ack 1");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("ack 1"));
+
+  // Trigger compaction on @a's Thread.
+  const session = fixture.adapter.sessions[0]!;
+  session.commands = {
+    list: async () => ({
+      ok: true,
+      value: {
+        commands: [
+          harnessCommandDescriptorSchema.parse({
+            id: "fake.compact",
+            invocation: "/compact",
+            label: "Compact",
+            argumentMode: "none",
+          }),
+        ],
+      },
+    }),
+    execute: async ({ turnId }) => {
+      session.publishEphemeralCommand(turnId, {
+        type: "contextCompaction",
+        itemId: hostItemIdSchema.parse(`compact-${turnId}`),
+      });
+      return { ok: true, value: { turnId } };
+    },
+  };
+  const compactTurnId = hostTurnIdSchema.parse("fail-persist-compact-turn");
+  writeRequest(fixture.desktopInput, {
+    id: 903,
+    method: "codexhost/thread/command/execute",
+    params: { threadId: a!.threadId, commandId: "fake.compact", turnId: compactTurnId },
+  });
+  await fixture.collector.waitFor((message) => requestId(message, 903));
+  expect(await started(a!.threadId, t1)).toBe(compactTurnId);
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", compactTurnId));
+
+  // Failed deleteGroupRoom, failed removeMember, and failed rebindMember MUST NOT clear compaction state.
+  vi.spyOn(fixture.mappingStore, "deleteGroupRoom").mockRejectedValueOnce(
+    new Error("Synthetic delete failure"),
+  );
+  expect(
+    "error" in (await fixture.host.handleClientRequest(GROUPS_DELETE_METHOD, { roomId })),
+  ).toBe(true);
+
+  vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockRejectedValueOnce(
+    new Error("Synthetic remove failure"),
+  );
+  expect(
+    "error" in
+      (await fixture.host.handleClientRequest(GROUPS_REMOVE_MEMBER_METHOD, {
+        roomId,
+        memberId: a!.memberId,
+      })),
+  ).toBe(true);
+
+  const replacement = await startExternalThread(fixture, "codexhost/pi-native", 22);
+  vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockRejectedValueOnce(
+    new Error("Synthetic rebind failure"),
+  );
+  expect(
+    "error" in
+      (await fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+        roomId,
+        memberId: a!.memberId,
+        threadId: replacement,
+      })),
+  ).toBe(true);
+
+  // Subsequent wake MUST still re-inject rules and shared memory.
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} after failed writes`);
+  const t2 = await started(a!.threadId, compactTurnId);
+  await answer(t2, 0, "ack 2");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("ack 2"));
+
+  const snap = await session.readSnapshot();
+  if (!snap.ok) throw new Error(snap.error.message);
+  expect(snap.value.turns[1]?.input[0]?.text).toContain("Public group chat:");
+  expect(snap.value.turns[1]?.input[0]?.text).toContain(
+    '<memory version="1">\nKeep compaction safe\n</memory>',
+  );
+});
+
+it("defers advancing lastMemoryVersion when a near-full roster omits <memory>, then delivers on next wake", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const room = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+      ...Array.from({ length: 16 }, (_, idx) => ({
+        kind: "harness" as const,
+        harnessId: "pi" as const,
+        handle: `m${idx}`,
+        displayName: `LongTeammateDisplayName-${idx}`,
+        note: "n".repeat(760),
+      })),
+    ],
+    { title: "Tight Roster Room" },
+  );
+  const a = room.members[0]!;
+  // Top up the last member's note so the first-wake roster approaches the context ceiling.
+  const tail = room.members.at(-1)!;
+  let noteLen = tail.note?.length ?? 0;
+  for (const step of [256, 64, 16, 4, 1]) {
+    while (true) {
+      const attempt = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMBER_METHOD, {
+        roomId: room.roomId,
+        memberId: tail.memberId,
+        note: "n".repeat(noteLen + step),
+      });
+      if ("error" in attempt) break;
+      noteLen += step;
+    }
+  }
+
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId: room.roomId,
+    content: "# Critical Decision\nNever drop memory silently.",
+    expectedVersion: 0,
+  });
+
+  // First wake carries the giant <roster> so <memory> cannot fit; lastMemoryVersion must remain 0.
+  await post(room.roomId, `${formatGroupMemberMentionLink("Alpha", a.memberId)} first wake`);
+  const t1 = await started(a.threadId);
+  await answer(t1, 0, "ack first");
+  await vi.waitFor(async () => expect((await read(room.roomId)).at(-1)?.content).toBe("ack first"));
+
+  const snap1 = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!snap1.ok) throw new Error(snap1.error.message);
+  expect(snap1.value.turns[0]?.input[0]?.text).not.toContain("<memory");
+  const roomAfterFirst = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  ).room!;
+  expect(roomAfterFirst.members[0]?.lastMemoryVersion).toBe(0);
+
+  // Second wake omits <roster>, freeing budget so <memory version="1"> is delivered and persisted.
+  await post(room.roomId, `${formatGroupMemberMentionLink("Alpha", a.memberId)} second wake`);
+  const t2 = await started(a.threadId, t1);
+  await answer(t2, 0, "ack second");
+  await vi.waitFor(async () =>
+    expect((await read(room.roomId)).at(-1)?.content).toBe("ack second"),
+  );
+
+  const snap2 = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!snap2.ok) throw new Error(snap2.error.message);
+  expect(snap2.value.turns[1]?.input[0]?.text).toContain(
+    '<memory version="1">\n# Critical Decision\nNever drop memory silently.\n</memory>',
+  );
+  const roomAfterSecond = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  ).room!;
+  expect(roomAfterSecond.members[0]?.lastMemoryVersion).toBe(1);
+});
+
+it("reconciles memoryVersion via memorySha256 if a crash occurs between memory file write and room metadata save", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [a],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "a" }]);
+
+  const v1 = groupsUpdateMemoryResultSchema.parse(
+    await call(GROUPS_UPDATE_MEMORY_METHOD, {
+      roomId,
+      content: "Committed v1",
+      expectedVersion: 0,
+    }),
+  );
+  expect(v1.memoryVersion).toBe(1);
+
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} consume v1`);
+  const t1 = await started(a!.threadId);
+  await answer(t1, 0, "ack v1");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("ack v1"));
+
+  // Simulate process crash after writeGroupMemory wrote new content but before saveGroupRoom ran.
+  await fixture.mappingStore.writeGroupMemory(roomId, "Crash-orphaned v2 content");
+
+  // Optimistic write using stale expectedVersion=1 MUST be rejected after reconciliation bumps to v2.
+  const staleWrite = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId,
+    content: "Should conflict",
+    expectedVersion: 1,
+  });
+  expect("error" in staleWrite).toBe(true);
+
+  const reconciledRead = groupsReadMemoryResultSchema.parse(
+    await call(GROUPS_READ_MEMORY_METHOD, { roomId }),
+  );
+  expect(reconciledRead).toMatchObject({
+    roomId,
+    memoryVersion: 2,
+    content: "Crash-orphaned v2 content",
+  });
+
+  // Member @a (still at lastMemoryVersion=1) MUST receive <memory version="2"> on next wake.
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} pick up v2`);
+  const t2 = await started(a!.threadId, t1);
+  await answer(t2, 0, "ack v2");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("ack v2"));
+
+  // Also verify crash-orphaned clear directly reconciled during member wake (#pump).
+  await fixture.mappingStore.writeGroupMemory(roomId, "");
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} pick up cleared v3`);
+  const t3 = await started(a!.threadId, t2);
+  await answer(t3, 0, "ack v3");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("ack v3"));
+
+  const snap = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!snap.ok) throw new Error(snap.error.message);
+  expect(snap.value.turns[1]?.input[0]?.text).toContain(
+    '<memory version="2">\nCrash-orphaned v2 content\n</memory>',
+  );
+  expect(snap.value.turns[2]?.input[0]?.text).toContain('<memory version="3" cleared="true"/>');
+});

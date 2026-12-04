@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessOutput, HarnessResult } from "@codexhost/harness-adapter";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { projectMiniMaxSessionObservation } from "../src/acp-transport.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
@@ -275,13 +275,20 @@ test("correlates validated native questions without text and with reused model t
     ok: false,
     error: { code: "sessionBusy" },
   });
-  await nextMatching(
-    outputs,
-    (output) =>
-      output.kind === "event" &&
-      output.event.type === "item.updated" &&
-      output.event.update.type === "output.replace",
-  );
+  const toolUpdate = await Promise.race([
+    nextMatching(
+      outputs,
+      (output) =>
+        output.kind === "event" &&
+        output.event.type === "item.updated" &&
+        output.event.update.type === "output.replace",
+    ),
+    answered.then((result) => {
+      value(result);
+    }),
+  ]);
+  if (!toolUpdate)
+    throw new Error("Question response was accepted before native Turn ingress completed");
   const db = new DatabaseSync(join(data, "v2", "sqlite", "runtime-state.sqlite"));
   try {
     db.prepare(
@@ -290,7 +297,13 @@ test("correlates validated native questions without text and with reused model t
   } finally {
     db.close();
   }
-  value(await answered);
+  // Simulate a delayed poll waking after its deadline with the native Turn already ready.
+  const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 6_000);
+  try {
+    value(await answered);
+  } finally {
+    clock.mockRestore();
+  }
   expect(await respond({ choice: ["b"] })).toMatchObject({
     ok: false,
     error: { code: "invalidState" },

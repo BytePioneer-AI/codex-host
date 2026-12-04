@@ -826,7 +826,7 @@ export class MiniMaxSession implements HarnessSession {
     const deadline = performance.now() + QUESTION_READY_MS;
     // MiniMax Code 0.7.1 can queue a reply it cannot admit while the original Turn is active.
     // The request ID arrives in a separate tool update, sometimes after the form request.
-    do {
+    for (;;) {
       signal.throwIfAborted();
       const calls = [...turn.questionnaireCalls].filter(
         ([id]) => !turn.submittedQuestionnaires.has(id),
@@ -849,8 +849,10 @@ export class MiniMaxSession implements HarnessSession {
           if (!(error instanceof MiniMaxError) || error.code !== "sessionNotFound") throw error;
         }
       }
+      // A delayed timer can wake after ingress becomes ready and the deadline has passed.
+      if (performance.now() >= deadline) break;
       await delay(25);
-    } while (performance.now() < deadline);
+    }
     signal.throwIfAborted();
     throw new MiniMaxError(
       "unavailable",

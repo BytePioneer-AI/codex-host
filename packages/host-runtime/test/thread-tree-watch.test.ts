@@ -829,7 +829,8 @@ it("keeps the cooldown when the official backend stops right after a failed requ
   }
 });
 
-it("merges shared owner parents into ThreadTreeWatch snapshots while excluding locally pinned children", async () => {
+const pinModes = ["ready", "retry", "unsubscribe"] as const;
+it.each(pinModes)("pushes shared edges after pin reads (%s)", async (mode) => {
   vi.useFakeTimers();
   const parentId = hostThreadIdSchema.parse("parent-thread");
   const sharedChild = hostThreadIdSchema.parse("shared-child");
@@ -848,9 +849,11 @@ it("merges shared owner parents into ThreadTreeWatch snapshots while excluding l
       };
     },
   } as unknown as SharedThreadBridge;
-  const tree = new ThreadTree({ listDelegations: async () => [] } as never, async () => [
-    pinnedChild,
-  ]);
+  const readPins = vi.fn(async () => [pinnedChild]);
+  const transientError = new Error("native pin list temporarily unavailable");
+  if (mode !== "ready") readPins.mockRejectedValueOnce(transientError);
+  const tree = new ThreadTree({ listDelegations: async () => [] }, readPins);
+  const diagnose = vi.fn();
   const watch = new ThreadTreeWatch({
     codexHome: path.resolve("fixture-codex-home"),
     tree,
@@ -863,9 +866,7 @@ it("merges shared owner parents into ThreadTreeWatch snapshots while excluding l
       result: { thread: { id, name: "Parent thread", status: { type: "idle" } } },
     }),
     send,
-    diagnose: (error) => {
-      throw error;
-    },
+    diagnose,
   });
   try {
     await watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
@@ -900,6 +901,20 @@ it("merges shared owner parents into ThreadTreeWatch snapshots while excluding l
       }),
     );
     await vi.advanceTimersByTimeAsync(300);
+    if (mode !== "ready") {
+      expect(diagnose).toHaveBeenCalledExactlyOnceWith(transientError);
+      expect(readPins).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(1);
+      if (mode === "unsubscribe") watch.release(initial.subscriptionId);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(readPins).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      if (mode === "unsubscribe") {
+        expect(readPins).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(1);
+        return;
+      }
+    }
     const update = send.mock.lastCall?.[0];
     expect(update?.method).toBe(THREAD_TREE_SNAPSHOT_METHOD);
     const snapshot = threadTreeWatchResultSchema.parse(update?.params).snapshot;

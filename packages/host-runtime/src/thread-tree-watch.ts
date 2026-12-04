@@ -23,6 +23,8 @@ import type { SharedThreadBridge } from "./shared-thread-bridge.js";
 import type { ThreadTree } from "./thread-tree.js";
 
 const COALESCE_MS = 250;
+const PUSH_RETRY_BASE_MS = 1_000;
+const PUSH_RETRY_MAX_MS = 30_000;
 const INITIAL_READ_LIMIT = 32;
 const INITIAL_READ_CONCURRENCY = 4;
 const INITIAL_REPLY_BUDGET_MS = 200;
@@ -169,6 +171,8 @@ export class ThreadTreeWatch {
   #last: string | undefined;
   #pushInFlight = false;
   #dirty = false;
+  #pushRetryDelay = 0;
+  #watchGeneration = 0;
 
   constructor(
     private readonly options: {
@@ -338,6 +342,9 @@ export class ThreadTreeWatch {
     clearTimeout(this.#timer);
     this.#timer = undefined;
     this.#last = undefined;
+    this.#watchGeneration++;
+    this.#pushRetryDelay = 0;
+    this.#dirty = false;
   }
 
   close(): void {
@@ -369,8 +376,23 @@ export class ThreadTreeWatch {
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       this.#pushInFlight = true;
-      void this.#push()
-        .catch(this.options.diagnose)
+      const generation = this.#watchGeneration;
+      void this.#push(generation)
+        .then(
+          () => {
+            if (generation === this.#watchGeneration) this.#pushRetryDelay = 0;
+          },
+          (error: unknown) => {
+            if (generation !== this.#watchGeneration) return;
+            const previousDelay = this.#pushRetryDelay;
+            this.#pushRetryDelay = previousDelay
+              ? Math.min(previousDelay * 2, PUSH_RETRY_MAX_MS)
+              : PUSH_RETRY_BASE_MS;
+            // An owner may emit the new tree only once.
+            this.#dirty = true;
+            if (!previousDelay) this.options.diagnose(error);
+          },
+        )
         .finally(() => {
           this.#pushInFlight = false;
           if (this.#dirty) {
@@ -378,17 +400,17 @@ export class ThreadTreeWatch {
             this.changed();
           }
         });
-    }, COALESCE_MS);
+    }, this.#pushRetryDelay || COALESCE_MS);
     this.#timer.unref();
   }
 
-  async #push(): Promise<void> {
+  async #push(generation: number): Promise<void> {
     const subscribers = [...this.#ready];
     if (!subscribers.length) return;
     const snapshot = await this.#snapshot(false);
+    if (generation !== this.#watchGeneration) return;
     const fingerprint = JSON.stringify({ ...snapshot, revision: 0 });
     if (fingerprint === this.#last) return;
-    this.#last = fingerprint;
     await Promise.all(
       subscribers
         .filter((id) => this.#subscriptions.has(id))
@@ -399,6 +421,7 @@ export class ThreadTreeWatch {
           }),
         ),
     );
+    if (generation === this.#watchGeneration) this.#last = fingerprint;
   }
 
   async #snapshot(initial: boolean, onDemand = false) {

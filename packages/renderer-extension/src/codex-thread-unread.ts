@@ -17,6 +17,24 @@ type NativeSidebarUnread = (get: RendererAppScope["get"], sidebarKey: string) =>
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+interface NativeCatalogQuery {
+  get(key: string): unknown;
+  keys(): Iterable<unknown>;
+  reference(key: string): unknown;
+}
+
+type NativeCatalogByKey = Map<unknown, unknown> | NativeCatalogQuery;
+
+function isNativeCatalogByKey(value: unknown): value is NativeCatalogByKey {
+  return (
+    value instanceof Map ||
+    (record(value) &&
+      typeof value.get === "function" &&
+      typeof value.keys === "function" &&
+      typeof value.reference === "function")
+  );
+}
+
 export function isNativeThreadReadState(value: unknown): value is NativeThreadReadState {
   return (
     record(value) &&
@@ -75,7 +93,7 @@ export function createDesktopThreadUnreadWatcher(
     account: string;
     connection: object | null;
     generation: number;
-    catalog: WeakRef<Map<unknown, unknown>> | undefined;
+    catalog: WeakRef<NativeCatalogByKey> | undefined;
     catalogEntries: WeakMap<object, number>;
     buckets: WeakMap<object, number>;
   }
@@ -84,16 +102,15 @@ export function createDesktopThreadUnreadWatcher(
   const rememberCatalog = (
     state: SshUnreadIdentity,
     hostId: string,
-    catalog: Map<unknown, unknown>,
+    catalog: NativeCatalogByKey,
   ) => {
-    for (const item of catalog.values()) {
-      if (
-        record(item) &&
-        record(item.summary) &&
-        item.summary.hostId === hostId &&
-        !state.catalogEntries.has(item)
-      )
-        state.catalogEntries.set(item, state.generation);
+    for (const key of catalog.keys()) {
+      if (typeof key !== "string") continue;
+      const reference = catalog instanceof Map ? catalog.get(key) : catalog.reference(key);
+      if (!record(reference) || state.catalogEntries.has(reference)) continue;
+      const owner = catalog instanceof Map ? reference.summary : reference;
+      if (record(owner) && owner.hostId === hostId)
+        state.catalogEntries.set(reference, state.generation);
     }
   };
   const connectionChecks = new Set<() => void>();
@@ -114,7 +131,7 @@ export function createDesktopThreadUnreadWatcher(
       };
       sshState.set(hostId, state);
     } else if (state.account !== account || state.connection !== connection) {
-      // Desktop may append entries to the same Map without notifying this subscription.
+      // Record entries added since this subscription last observed the catalog.
       const previousCatalog = state.catalog?.deref();
       if (previousCatalog) rememberCatalog(state, hostId, previousCatalog);
       state.account = account;
@@ -211,8 +228,8 @@ export function createDesktopThreadUnreadWatcher(
                     let summaryUnread: unknown;
                     const value = unread((...args) => {
                       const dependency = get(...args);
-                      if (record(dependency) && dependency.byKey instanceof Map) {
-                        const catalog = dependency.byKey;
+                      const catalog = record(dependency) ? dependency.byKey : undefined;
+                      if (isNativeCatalogByKey(catalog)) {
                         if (identityState && identityState.catalog?.deref() !== catalog) {
                           const previousCatalog = identityState.catalog?.deref();
                           if (previousCatalog)
@@ -227,8 +244,19 @@ export function createDesktopThreadUnreadWatcher(
                           entry.summary.conversationId === id
                         ) {
                           catalogHost = entry.summary.hostId;
-                          catalogEntry = entry;
                           summaryUnread = entry.summary.hasUnreadTurn;
+                          if (catalog instanceof Map) {
+                            catalogEntry = entry;
+                          } else if (identityState && catalogHost === hostId) {
+                            // get() wraps the summary anew; reference() identifies the catalog row.
+                            const reference = catalog.reference(key);
+                            if (
+                              record(reference) &&
+                              reference.hostId === hostId &&
+                              reference.conversationId === id
+                            )
+                              catalogEntry = reference;
+                          }
                         }
                       }
                       return dependency;

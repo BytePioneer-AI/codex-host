@@ -13,7 +13,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function fixture() {
+function fixture(catalogShape: "map" | "query" = "map") {
   let ready = true;
   let identity = "first-account";
   let snapshot: Record<string, string[]> = {
@@ -42,12 +42,25 @@ function fixture() {
     ],
     ["local:read", { summary: { conversationId: "read", hostId: "local", hasUnreadTurn: false } }],
   ]);
+  // Current Desktop projects a new summary on each lookup. Its reference is stable.
+  const byKey =
+    catalogShape === "map"
+      ? entries
+      : {
+          keys: () => entries.keys(),
+          has: (key: string) => entries.has(key),
+          reference: (key: string) => entries.get(key)?.summary,
+          get: (key: string) => {
+            const entry = entries.get(key);
+            return entry && { summary: { ...entry.summary } };
+          },
+        };
   let liveUnread = new Map([
     ["local:internal", false],
     ["local:side-parent", true],
   ]);
   const get = (key: unknown, arg?: string) => {
-    if (key === catalog) return { byKey: entries };
+    if (key === catalog) return { byKey };
     if (key === markers)
       return new Map(Object.entries(snapshot).map(([host, ids]) => [host, new Set(ids)]));
     if (key === live) return liveUnread.get(arg ?? "") ?? false;
@@ -55,7 +68,7 @@ function fixture() {
   };
   // External native module boundary: mirrors Desktop's catalog/live-selector dispatch contract.
   interface NativeGet {
-    (key: typeof catalog): { byKey: typeof entries };
+    (key: typeof catalog): { byKey: typeof byKey };
     (key: typeof markers): Map<string, Set<string>>;
     (key: typeof live, id: string): boolean;
   }
@@ -194,8 +207,9 @@ it("does not attach native listeners after unloading during discovery or guess w
   expect(f.scopeListeners.size).toBe(0);
 });
 
-it("uses the requested SSH marker bucket independently of local readiness, collisions and previous accounts", async () => {
-  const f = fixture();
+const catalogShapes = ["map", "query"] as const;
+it.each(catalogShapes)("keeps SSH unread scoped (%s)", async (shape) => {
+  const f = fixture(shape);
   const remote = "remote-ssh:fixture";
   const values: DesktopThreadUnreadSnapshot[] = [];
   const stop = f.watch(["read"], (value) => values.push(value), remote);
@@ -209,6 +223,7 @@ it("uses the requested SSH marker bucket independently of local readiness, colli
   });
   f.change({ local: [] }); // no persisted bucket yet
   expect(values.at(-1)).toEqual({ read: true });
+  expect(f.received.at(-1)?.read).toBe(false);
   f.change({ local: [], [remote]: ["read"] });
   expect(f.received.at(-1)?.read).toBe(false);
   expect(values.at(-1)).toEqual({ read: true });
@@ -230,9 +245,9 @@ it("uses the requested SSH marker bucket independently of local readiness, colli
   expect(values).toHaveLength(n);
 });
 
-it("invalidates unread on a same-ID reconnect and across subscriptions after switching accounts", async () => {
+it.each(catalogShapes)("clears old SSH unread (%s)", async (shape) => {
   vi.useFakeTimers();
-  const f = fixture();
+  const f = fixture(shape);
   const host = "remote-ssh:fixture";
   let connection: object | null = {};
   const watch = createDesktopThreadUnreadWatcher(f.owner, f.imported, () => connection);

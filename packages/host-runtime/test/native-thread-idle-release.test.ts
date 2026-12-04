@@ -394,9 +394,11 @@ describe("native Thread idle release", () => {
     await vi.advanceTimersByTimeAsync(3 * MINUTE);
     await idle.drain();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(idle.list()).toMatchObject([{ threadId: "native-stuck", state: "closing" }]);
 
     // A resume starts a new tracking state, which may be released again once idle.
     idle.track("native-stuck");
+    expect(idle.list()).toMatchObject([{ threadId: "native-stuck", state: "idle" }]);
     await vi.advanceTimersByTimeAsync(6 * MINUTE);
     await vi.advanceTimersByTimeAsync(1_000);
     await idle.drain();

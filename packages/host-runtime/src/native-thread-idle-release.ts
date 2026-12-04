@@ -190,7 +190,8 @@ export class NativeThreadIdleRelease {
       const inactiveMs = Math.max(0, now - state.lastActivity);
       let status: LoadedSession["state"] = "idle";
       let reason: LoadedSession["reason"] = "none";
-      if (this.#closing.has(threadId)) {
+      // A timed-out unsubscribe is still in flight until it settles.
+      if (this.#closing.has(threadId) || this.#unsettled.has(state)) {
         status = "closing";
       } else if (this.options.isRunning(threadId)) {
         status = "running";

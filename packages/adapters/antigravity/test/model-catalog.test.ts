@@ -600,6 +600,92 @@ describe("Antigravity model catalog", () => {
         "1-3/foo-high",
       ),
     ).toBeUndefined();
+
+    // Trailing whitespace in ACP catalog display names must still strip effort labels and group cleanly.
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "foo-·-150agy", name: "Foo · 150agy" }],
+        [
+          { modelId: "1-3/foo:high", name: "Foo · 150agy (High) " },
+          { modelId: "1-3/foo:low", name: "Foo · 150agy (Low) " },
+        ],
+        "1-3/foo",
+        "high",
+      ),
+    ).toEqual({
+      targetValue: "foo-·-150agy",
+      bakedInThinking: false,
+    });
+
+    // Over-length auxiliary IDs (e.g. 512 chars + `:high`) must be ignored before splitting so they
+    // cannot create false display-name collisions against valid routes.
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "gemini-4-neon-·-150agy", name: "Gemini 4 Neon · 150agy" }],
+        [
+          { modelId: `${"x".repeat(512)}:high`, name: "Gemini 4 Neon · 150agy (High)" },
+          { modelId: "1-3/gemini-4-neon:high", name: "Gemini 4 Neon · 150agy (High)" },
+        ],
+        "1-3/gemini-4-neon:high",
+      ),
+    ).toEqual({
+      targetValue: "gemini-4-neon-·-150agy",
+      impliedThinking: "high",
+      bakedInThinking: false,
+    });
+
+    // Base IDs ending in an effort word (e.g. `1-3/foo-high`) must not count the word inside the
+    // base entry itself as an offered effort when only `:low` and `:medium` variants exist.
+    const effortWordBaseAvailable = [
+      { modelId: "1-3/foo-high", name: "Foo High" },
+      { modelId: "1-3/foo-high:low", name: "Foo High (Low)" },
+      { modelId: "1-3/foo-high:medium", name: "Foo High (Medium)" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "1-3/foo-high", name: "Foo High" }],
+        effortWordBaseAvailable,
+        "1-3/foo-high",
+        "high",
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "1-3/foo-high", name: "Foo High" }],
+        effortWordBaseAvailable,
+        "1-3/foo-high",
+        "low",
+      ),
+    ).toEqual({
+      targetValue: "1-3/foo-high",
+      bakedInThinking: false,
+    });
+
+    // When a bare base catalog entry exists alongside variants, failing exact-name lookup without
+    // ambiguity must still fall through to grouped variant matching by target effort.
+    expect(
+      resolveAntigravityAcpModelSelection(
+        sluggedBakedOptions,
+        [{ modelId: "1-3/foo", name: "Foo · 150agy" }, ...sluggedAvailable],
+        "1-3/foo",
+        "high",
+      ),
+    ).toEqual({
+      targetValue: "slug-foo-high",
+      bakedInThinking: true,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        sluggedBakedOptions,
+        [
+          { modelId: "1-3/foo", name: "Foo · 150agy" },
+          ...sluggedAvailable,
+          { modelId: "2-1/foo", name: "Foo · 150agy" },
+        ],
+        "1-3/foo",
+        "high",
+      ),
+    ).toBeUndefined();
   });
   it("rejects empty model catalogs", () =>
     expect(() => parseAntigravityAcpModelCatalog([])).toThrow("no usable Models"));

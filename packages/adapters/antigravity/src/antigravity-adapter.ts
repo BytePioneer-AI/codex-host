@@ -716,11 +716,18 @@ export class AntigravitySession implements HarnessSession {
           this.#requested.thinkingOptionId,
         );
         if (!applied.bakedInThinking) {
-          const desiredThinking = this.#resolveThinkingChoice(
-            this.#requested.thinkingOptionId ?? applied.impliedThinking,
-          );
-          if (desiredThinking) {
-            await this.#setConfig("thinking", desiredThinking);
+          if (this.#requested.thinkingOptionId) {
+            const desiredThinking = this.#resolveThinkingChoice(this.#requested.thinkingOptionId);
+            if (desiredThinking) {
+              await this.#setConfig("thinking", desiredThinking);
+            }
+          } else if (applied.impliedThinking) {
+            await this.#setConfig("thinking", applied.impliedThinking);
+          } else {
+            const desiredThinking = this.#resolveThinkingChoice();
+            if (desiredThinking) {
+              await this.#setConfig("thinking", desiredThinking);
+            }
           }
         }
       } else if (
@@ -1416,9 +1423,13 @@ export class AntigravitySession implements HarnessSession {
         const applied = await this.#setModelConfig(command.model.id);
         try {
           if (!applied.bakedInThinking) {
-            const desiredThinking = this.#resolveThinkingChoice(applied.impliedThinking);
-            if (desiredThinking) {
-              await this.#setConfig("thinking", desiredThinking);
+            if (applied.impliedThinking) {
+              await this.#setConfig("thinking", applied.impliedThinking);
+            } else {
+              const desiredThinking = this.#resolveThinkingChoice();
+              if (desiredThinking) {
+                await this.#setConfig("thinking", desiredThinking);
+              }
             }
           }
         } finally {

@@ -44,7 +44,8 @@ const EFFORT_SUFFIX_PATTERN = /^(?<base>.+)[:-](?<effort>low|medium|high|xhigh)$
 const EFFORT_LABEL_SUFFIX_PATTERN = /\s*\((?:low|medium|high|xhigh)\)$/iu;
 
 function stripEffortLabel(label: string): string {
-  return label.replace(EFFORT_LABEL_SUFFIX_PATTERN, "").trim() || label.trim();
+  const trimmed = label.trim();
+  return trimmed.replace(EFFORT_LABEL_SUFFIX_PATTERN, "").trim() || trimmed;
 }
 
 interface ListedModel {
@@ -257,6 +258,8 @@ function safeSplitAntigravityModelAndEffort(rawModelId: string):
     }
   | undefined {
   const trimmed = rawModelId.trim();
+  const parsed = harnessModelRefSchema.safeParse({ id: trimmed });
+  if (!parsed.success) return undefined;
   const match = EFFORT_SUFFIX_PATTERN.exec(trimmed);
   if (match?.groups?.base && match.groups.effort) {
     const baseRef = harnessModelRefSchema.safeParse({ id: match.groups.base });
@@ -265,8 +268,7 @@ function safeSplitAntigravityModelAndEffort(rawModelId: string):
       return { modelRef: baseRef.data, effort: effortId.data };
     }
   }
-  const parsed = harnessModelRefSchema.safeParse({ id: trimmed });
-  return parsed.success ? { modelRef: parsed.data } : undefined;
+  return { modelRef: parsed.data };
 }
 
 export function splitAntigravityModelAndEffort(rawModelId: string): {
@@ -301,18 +303,29 @@ function catalogEntryBaseId(
   entry: AntigravityAcpAvailableModel,
   baseIdsWithVariants: ReadonlySet<string>,
 ): string | undefined {
-  if (baseIdsWithVariants.has(entry.modelId)) {
-    return entry.modelId;
+  const trimmedId = entry.modelId.trim();
+  if (baseIdsWithVariants.has(trimmedId)) {
+    return trimmedId;
   }
   return safeSplitAntigravityModelAndEffort(entry.modelId)?.modelRef.id;
 }
 
+function catalogEntryEffortForBase(
+  entry: AntigravityAcpAvailableModel,
+  baseId: string,
+): HarnessThinkingOptionId | undefined {
+  if (entry.modelId.trim() === baseId) return undefined;
+  const entrySplit = safeSplitAntigravityModelAndEffort(entry.modelId);
+  return entrySplit?.effort && entrySplit.modelRef.id === baseId ? entrySplit.effort : undefined;
+}
+
 function collectGroupEfforts(
   entries: readonly AntigravityAcpAvailableModel[],
+  baseId: string,
 ): ReadonlySet<HarnessThinkingOptionId> {
   const efforts = new Set<HarnessThinkingOptionId>();
   for (const entry of entries) {
-    const effort = safeSplitAntigravityModelAndEffort(entry.modelId)?.effort;
+    const effort = catalogEntryEffortForBase(entry, baseId);
     if (effort) {
       efforts.add(effort);
     }
@@ -421,22 +434,21 @@ export function resolveAntigravityAcpModelSelection(
   const split = splitAntigravityModelAndEffort(requestedModelId);
   const requestedVariants = findBakedInVariants(options, requestedModelId);
   const baseIdsWithVariants = collectCatalogBaseIds(availableModels);
-  const requestedHasVariantEntries = availableModels.some((entry) => {
-    const entrySplit = safeSplitAntigravityModelAndEffort(entry.modelId);
-    return Boolean(entrySplit?.effort) && entrySplit?.modelRef.id === requestedModelId;
-  });
+  const requestedHasVariantEntries = availableModels.some((entry) =>
+    Boolean(catalogEntryEffortForBase(entry, requestedModelId)),
+  );
   const isRequestedBaseModel = requestedVariants.length > 0 || requestedHasVariantEntries;
   const requestedGroupEntries = availableModels.filter(
     (entry) => catalogEntryBaseId(entry, baseIdsWithVariants) === requestedModelId,
   );
-  const requestedOfferedEfforts = collectGroupEfforts(requestedGroupEntries);
+  const requestedOfferedEfforts = collectGroupEfforts(requestedGroupEntries, requestedModelId);
   const splitGroupEntries =
     !isRequestedBaseModel && split.effort
       ? availableModels.filter(
           (entry) => catalogEntryBaseId(entry, baseIdsWithVariants) === split.modelRef.id,
         )
       : [];
-  const splitOfferedEfforts = collectGroupEfforts(splitGroupEntries);
+  const splitOfferedEfforts = collectGroupEfforts(splitGroupEntries, split.modelRef.id);
   const hasExplicitEffortConflict =
     !isRequestedBaseModel &&
     Boolean(split.effort) &&
@@ -450,9 +462,10 @@ export function resolveAntigravityAcpModelSelection(
       if (siblingBaked) {
         return { targetValue: siblingBaked.value, bakedInThinking: true };
       }
+      const exactOptionName = exactOption.name.trim();
       const isBakedInExactOption =
         requestedModelId.includes(":") ||
-        stripEffortLabel(exactOption.name) !== exactOption.name ||
+        stripEffortLabel(exactOptionName) !== exactOptionName ||
         options.some((choice) => choice.value === split.modelRef.id) ||
         findBakedInVariants(options, split.modelRef.id).length > 1 ||
         splitOfferedEfforts.size > 0;
@@ -497,7 +510,7 @@ export function resolveAntigravityAcpModelSelection(
     }
     if (splitGroupEntries.length > 0) {
       const matchingEntries = splitGroupEntries.filter(
-        (entry) => safeSplitAntigravityModelAndEffort(entry.modelId)?.effort === requestedThinking,
+        (entry) => catalogEntryEffortForBase(entry, split.modelRef.id) === requestedThinking,
       );
       if (matchingEntries.length !== 1 || !matchingEntries[0]) {
         return undefined;
@@ -548,6 +561,7 @@ export function resolveAntigravityAcpModelSelection(
   // `models.availableModels` (e.g. `1-3/gemini-4-neon:high`), while ACP `configOptions`
   // groups multi-effort models under slugified display-name values (`gemini-4-neon-·-150agy`).
   const exactAvailable = availableModels.find((entry) => entry.modelId === requestedModelId);
+  let exactAvailableAmbiguous = false;
   if (exactAvailable) {
     if (
       requestedThinking &&
@@ -581,7 +595,9 @@ export function resolveAntigravityAcpModelSelection(
           bakedInThinking: bakedIn,
         };
       }
-      if (!exactNameMatch.ambiguous) {
+      if (exactNameMatch.ambiguous) {
+        exactAvailableAmbiguous = true;
+      } else {
         const baseName = stripEffortLabel(rawName);
         if (baseName !== rawName) {
           const baseNameMatch = matchModelChoiceByName(
@@ -599,17 +615,21 @@ export function resolveAntigravityAcpModelSelection(
               bakedInThinking: false,
             };
           }
+          if (baseNameMatch.ambiguous) {
+            exactAvailableAmbiguous = true;
+          }
         }
       }
     }
-  } else {
+  }
+  if (!exactAvailableAmbiguous) {
     const matchedRequestedGroup = requestedGroupEntries.length > 0;
     const groupEntries = matchedRequestedGroup ? requestedGroupEntries : splitGroupEntries;
     const expectedBaseId = matchedRequestedGroup ? requestedModelId : split.modelRef.id;
     if (groupEntries.length > 0) {
       const impliedThinking = !matchedRequestedGroup ? split.effort : undefined;
       const targetEffort = requestedThinking ?? impliedThinking;
-      const offeredEfforts = collectGroupEfforts(groupEntries);
+      const offeredEfforts = collectGroupEfforts(groupEntries, expectedBaseId);
       if (targetEffort && offeredEfforts.size > 0 && !offeredEfforts.has(targetEffort)) {
         return undefined;
       }
@@ -637,7 +657,7 @@ export function resolveAntigravityAcpModelSelection(
       const targetEntry = targetEffort
         ? (() => {
             const matching = groupEntries.filter(
-              (entry) => safeSplitAntigravityModelAndEffort(entry.modelId)?.effort === targetEffort,
+              (entry) => catalogEntryEffortForBase(entry, expectedBaseId) === targetEffort,
             );
             return matching.length === 1 ? matching[0] : undefined;
           })()
@@ -645,7 +665,7 @@ export function resolveAntigravityAcpModelSelection(
           ? groupEntries[0]
           : undefined;
       if (targetEntry) {
-        const targetSplit = safeSplitAntigravityModelAndEffort(targetEntry.modelId);
+        const targetEntryEffort = catalogEntryEffortForBase(targetEntry, expectedBaseId);
         const targetNameMatch = matchModelChoiceByName(
           options,
           availableModels,
@@ -657,7 +677,7 @@ export function resolveAntigravityAcpModelSelection(
         if (targetNameMatch.matched) {
           return {
             targetValue: targetNameMatch.matched.value,
-            bakedInThinking: Boolean(targetSplit?.effort),
+            bakedInThinking: Boolean(targetEntryEffort),
           };
         }
       }

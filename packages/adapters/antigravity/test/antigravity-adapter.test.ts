@@ -626,6 +626,79 @@ describe("Antigravity ACP Session", () => {
         },
       },
     });
+
+    // When an effort-suffixed model switch confirms a model whose post-switch `thought_level`
+    // options do not include the requested implied effort, report `unsupported` instead of
+    // silently succeeding with an unapplied thinking level.
+    const { adapter: narrowedPostSwitchAdapter, transports: narrowedPostSwitchTransports } =
+      fixture();
+    narrowedPostSwitchAdapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "other-slug",
+          options: [
+            { value: "other-slug", name: "Other" },
+            { value: "foo-·-150agy", name: "Foo · 150agy" },
+          ],
+        },
+        {
+          id: "thought_level",
+          name: "Thinking",
+          currentValue: "low",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "high", name: "High" },
+          ],
+        },
+      ];
+      transport.availableModels = [
+        { modelId: "1-3/foo:low", name: "Foo · 150agy (Low)" },
+        { modelId: "1-3/foo:high", name: "Foo · 150agy (High)" },
+      ];
+      transport.setConfigOption.mockImplementation(async (configId, value) => {
+        if (configId === "model" && value === "foo-·-150agy") {
+          transport.config = [
+            {
+              ...transport.config[0]!,
+              currentValue: value,
+            },
+            {
+              id: "thought_level",
+              name: "Thinking",
+              currentValue: "low",
+              options: [{ value: "low", name: "Low" }],
+            },
+          ];
+          return transport.config;
+        }
+        transport.config = transport.config.map((option) =>
+          option.id === configId ? { ...option, currentValue: value } : option,
+        );
+        return transport.config;
+      });
+      narrowedPostSwitchTransports.push(transport);
+      return transport;
+    };
+    const { session: narrowedPostSwitchSession } = await sessionOf(
+      await narrowedPostSwitchAdapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    await start(narrowedPostSwitchSession, narrowedPostSwitchTransports);
+    expect(
+      await narrowedPostSwitchSession.execute({
+        type: "model.select",
+        model: model("1-3/foo:high"),
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "unsupported",
+        message: "Antigravity does not offer thinking=high",
+      },
+    });
   });
   it.each(["create", "resume"] as const)(
     "cancels during %s initialization without faulting or cancelling an unopened native Session",

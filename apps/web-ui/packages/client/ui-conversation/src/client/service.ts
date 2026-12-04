@@ -550,7 +550,14 @@ export class ConversationController extends Service implements IConversation {
         this.fileUploads.update((draft) => {
           if (!(attachment.id in draft)) return;
           draft[attachment.id] = result.ok
-            ? { status: "ready", receiptId: result.value.receiptId, file: result.value.file }
+            ? {
+                status: "ready",
+                receiptId: result.value.receiptId,
+                file: result.value.file,
+                ...(result.value.nativePath === undefined
+                  ? {}
+                  : { nativePath: result.value.nativePath }),
+              }
             : { status: "error", message: result.error.message, transport: false };
         });
       } catch (error) {

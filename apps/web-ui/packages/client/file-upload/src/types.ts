@@ -15,7 +15,10 @@ export interface EncodedFileUploadRequest {
 export interface FileUploadValue {
   /** Per-upload authority accepted only inside the receiving Agent scope. */
   readonly receiptId: FileUploadReceiptId;
+  /** Receipt identity. Does not include the stored path. */
   readonly file: FileAttachmentRef;
+  /** Stored path from the upload response, when the Host named one. */
+  readonly nativePath?: string;
 }
 
 /** Host-minted authority for one staged file upload in one Agent scope. */

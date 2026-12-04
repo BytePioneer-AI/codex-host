@@ -233,7 +233,8 @@ it("combines files/images into native path context, checks receipts before image
   assert.equal(prepared[0]?.text.includes(PNG), false);
   const [saved] = await files.resolve("draft", [upload.receiptId]);
   assert.ok(saved);
-  assert.equal((upload.file as { nativePath?: string }).nativePath, saved.path);
+  assert.equal(upload.nativePath, saved.path);
+  assert.deepEqual(files.reference(saved.path), upload.file);
   const projected = new ChAttachments(images, new WebFiles(data)).project(
     "canonical",
     prepared,

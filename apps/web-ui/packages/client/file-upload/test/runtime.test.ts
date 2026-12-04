@@ -159,11 +159,11 @@ it("keeps the stored path from an upload receipt and drops a broken one", async 
         ok: true,
         value: {
           receiptId: "receipt",
+          nativePath: "/data/attachments/files/abc/clip.mp4",
           file: {
             attachmentId: "web-file:abc/clip.mp4",
             name: "clip.mp4",
             bytes: 4,
-            nativePath: "/data/attachments/files/abc/clip.mp4",
           },
         },
       }),
@@ -172,21 +172,19 @@ it("keeps the stored path from an upload receipt and drops a broken one", async 
     const runtime = new FileUploadRuntime(new Context());
     const saved = await runtime.upload("thread" as never, new File(["clip"], "clip.mp4"));
     assert.ok(saved.ok);
-    assert.equal(
-      (saved.value.file as { nativePath?: string }).nativePath,
-      "/data/attachments/files/abc/clip.mp4",
-    );
+    assert.equal(saved.value.nativePath, "/data/attachments/files/abc/clip.mp4");
+    assert.equal("nativePath" in saved.value.file, false);
     scope.__DSH_FILE_UPLOAD__ = {
       fetch: async () =>
         Response.json({
           ok: true,
           value: {
             receiptId: "receipt",
+            nativePath: "bad\0path",
             file: {
               attachmentId: "web-file:abc/clip.mp4",
               name: "clip.mp4",
               bytes: 4,
-              nativePath: "bad\0path",
             },
           },
         }),
@@ -196,6 +194,7 @@ it("keeps the stored path from an upload receipt and drops a broken one", async 
       new File(["clip"], "clip.mp4"),
     );
     assert.ok(broken.ok);
+    assert.equal(broken.value.nativePath, undefined);
     assert.equal("nativePath" in broken.value.file, false);
   } finally {
     if (previous) scope.__DSH_FILE_UPLOAD__ = previous;

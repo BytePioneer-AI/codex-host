@@ -1,34 +1,35 @@
-/** A file reference that may carry the path already stored for this session. */
-interface SentFileRef {
-  readonly nativePath?: unknown;
+import { fileSizeText } from "@deepseek-ai/dsh-client-ui-primitives";
+
+/** History cards carry `nativePath` as an extra field, not as part of the receipt type. */
+export function fileNativePath(file: object): string | undefined {
+  if (!("nativePath" in file) || typeof file.nativePath !== "string") return undefined;
+  if (file.nativePath.length === 0 || file.nativePath.includes("\0")) return undefined;
+  return file.nativePath;
 }
 
-/** Live upload snapshot. Ready receipts may name the stored path; in-flight ones must not open. */
-export interface SentFileUploadState {
-  readonly status?: string;
-  readonly file?: SentFileRef;
-}
-
-function openPath(file: SentFileRef | undefined): string | undefined {
-  const path = file?.nativePath;
-  if (typeof path !== "string" || path.length === 0 || path.includes("\0")) return undefined;
-  return path;
+/** Ready upload path, otherwise the history path. Uploading and failed echoes stay closed. */
+export function sentFileOpenPath(
+  file: object,
+  upload: { readonly status?: string; readonly nativePath?: string } | undefined,
+): string | undefined {
+  if (upload?.status === "uploading" || upload?.status === "error") return undefined;
+  if (upload?.status === "ready") {
+    const ready = fileNativePath({ nativePath: upload.nativePath });
+    if (ready !== undefined) return ready;
+  }
+  return fileNativePath(file);
 }
 
 /**
- * Path the existing workspace preview can open for one sent file card.
- * Uploading and failed echoes stay inert. A ready upload path wins, then the
- * durable history path. Callers must not treat this string as authority to read
- * an arbitrary local file; preview and download keep their current session checks.
- * @param file - durable or echoed file reference.
- * @param upload - live upload snapshot, when this card is still an echo.
- * @returns the stored path, or undefined when the card should not open.
+ * Hosted files show their real size, including `0B`.
+ * Native history ids use `bytes: 0` because the size was never read.
  */
-export function sentFileOpenPath(
-  file: SentFileRef,
-  upload: SentFileUploadState | undefined,
-): string | undefined {
-  if (upload?.status === "uploading" || upload?.status === "error") return undefined;
-  const ready = upload?.status === "ready" ? openPath(upload.file) : undefined;
-  return ready ?? openPath(file);
+export function sentFileSizeLabel(file: {
+  readonly attachmentId: string;
+  readonly bytes: number;
+}): string | undefined {
+  if (file.attachmentId.startsWith("ch-file:") || file.attachmentId.startsWith("peer-file:")) {
+    return undefined;
+  }
+  return fileSizeText(file.bytes);
 }

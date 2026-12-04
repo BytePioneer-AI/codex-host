@@ -21,7 +21,6 @@ import {
   IconEditOutlineRegular,
   fileExtension,
   FileTypeIcon,
-  fileSizeText,
   JsonBlock,
   projectUserText,
   StateDot,
@@ -44,8 +43,7 @@ import { MessageIconActions } from "./MessageIconActions.tsx";
 import { clampMultiClickSelection } from "./response-selection.ts";
 import { useTurnMessageTime } from "./turn-message-time.ts";
 import { SentMessageEditor } from "./SentMessageEditor.tsx";
-import { sentFileOpenPath } from "./sent-file-open.ts";
-import type { SentFileUploadState } from "./sent-file-open.ts";
+import { sentFileOpenPath, sentFileSizeLabel } from "./sent-file-open.ts";
 import { useUserBubbleCollapse } from "./use-user-bubble-collapse.ts";
 import css from "./MessageItem.module.css";
 
@@ -72,15 +70,11 @@ function SentFileCard({
   onOpenFile: ((path: string) => void) | undefined;
   t: ChatViewSlotProps["t"];
 }) {
-  const uploadState = useSyncExternalStore(
-    upload?.subscribe ?? subscribeToNothing,
-    () => upload?.getSnapshot() as SentFileUploadState | undefined,
+  const uploadState = useSyncExternalStore(upload?.subscribe ?? subscribeToNothing, () =>
+    upload === undefined ? undefined : upload.getSnapshot(),
   );
   const path = sentFileOpenPath(file, uploadState);
-  const meta = [
-    fileExtension(file.name).toUpperCase().slice(0, 8),
-    file.bytes > 0 ? fileSizeText(file.bytes) : undefined,
-  ]
+  const meta = [fileExtension(file.name).toUpperCase().slice(0, 8), sentFileSizeLabel(file)]
     .filter(Boolean)
     .join(" ");
   const body = (

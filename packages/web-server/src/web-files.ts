@@ -14,6 +14,13 @@ export interface WebFileRef {
   name: string;
   bytes: number;
 }
+/** Upload response. `file` is the receipt; `nativePath` is not part of it. */
+export interface WebUploadResult {
+  readonly receiptId: string;
+  readonly file: WebFileRef;
+  /** Absolute stored path for an ordinary file. Omitted for images. */
+  readonly nativePath?: string;
+}
 export interface SavedFile {
   path: string;
   file: WebFileRef;
@@ -98,7 +105,7 @@ export class WebFiles {
     chunks: AsyncIterable<Uint8Array>,
     name?: string,
     imageMediaType?: string,
-  ) {
+  ): Promise<WebUploadResult> {
     this.prune();
     if (imageMediaType !== undefined) {
       const parts: Buffer[] = [];
@@ -170,9 +177,9 @@ export class WebFiles {
         file,
         expiresAt: Date.now() + 60 * 60 * 1000,
       });
-      // The receipt stays path-free. Only the uploader's response names the stored
-      // file, so the echo can open the existing preview before history lands.
-      return { receiptId, file: { ...file, nativePath: path } };
+      // `file` stays the receipt `reference()` returns. The path is only named
+      // on this response so the uploader can open the existing preview.
+      return { receiptId, file, nativePath: path };
     } finally {
       await fd.close().catch(() => {});
       await rm(pending, { recursive: true, force: true });

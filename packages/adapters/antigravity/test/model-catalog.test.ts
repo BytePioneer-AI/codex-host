@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  antigravityModelArguments,
   parseAntigravityAcpModelCatalog,
   parseAntigravityModels,
   readAcpEffectiveModelState,
+  resolveAntigravityAcpModelSelection,
+  splitAntigravityModelAndEffort,
 } from "../src/model-catalog.js";
 import type { AntigravityAcpConfigOption } from "../src/acp-types.js";
 
@@ -44,6 +47,46 @@ describe("Antigravity model catalog", () => {
       resolvedModelLabel: "GPT-OSS 120B (Medium)",
     });
     expect(catalog.defaultThinkingOptionId).toBe("xhigh");
+  });
+  it("groups colon-delimited remote effort variants and leaves single-variant colon IDs unsplit", () => {
+    const catalog = parseAntigravityModels(
+      [
+        "1-3/gemini-4-neon:xhigh\tGemini 4 Neon · 150agy (XHigh)",
+        "1-3/gemini-4-neon:low\tGemini 4 Neon · 150agy (Low)",
+        "1-3/gemini-4-neon:high\tGemini 4 Neon · 150agy (High)",
+        "1-3/single-model:medium\tSingle Model · 150agy (Medium)",
+        "1-3/gemini-4-hydrogen\tGemini 4 Hydrogen · 150agy",
+      ].join("\n"),
+    );
+    expect(catalog.models[0]).toMatchObject({
+      ref: { id: "1-3/gemini-4-neon" },
+      label: "Gemini 4 Neon · 150agy",
+      supportedThinkingOptionIds: ["low", "high", "xhigh"],
+    });
+    expect(catalog.models[1]).toEqual({
+      ref: { id: "1-3/single-model:medium" },
+      label: "Single Model · 150agy (Medium)",
+      resolvedModelLabel: "Single Model · 150agy (Medium)",
+    });
+    expect(catalog.models[2]).toEqual({
+      ref: { id: "1-3/gemini-4-hydrogen" },
+      label: "Gemini 4 Hydrogen · 150agy",
+      resolvedModelLabel: "Gemini 4 Hydrogen · 150agy",
+    });
+    expect(splitAntigravityModelAndEffort("1-3/gemini-4-neon:high")).toEqual({
+      modelRef: { id: "1-3/gemini-4-neon" },
+      effort: "high",
+    });
+    expect(antigravityModelArguments({ id: "1-3/gemini-4-neon:high" }, "high")).toEqual([
+      "--model",
+      "1-3/gemini-4-neon:high",
+    ]);
+    expect(antigravityModelArguments({ id: "1-3/gemini-4-neon" }, "high")).toEqual([
+      "--model",
+      "1-3/gemini-4-neon",
+      "--effort",
+      "high",
+    ]);
   });
   it("reads native ACP model IDs without removing effort-like suffixes", () => {
     const catalog = parseAntigravityAcpModelCatalog([
@@ -153,6 +196,55 @@ describe("Antigravity model catalog", () => {
     expect(updatedCatalog.models[0]).not.toHaveProperty("supportedThinkingOptionIds");
     expect(updatedCatalog.thinkingOptions).toEqual([]);
     expect(updatedCatalog.defaultThinkingOptionId).toBeUndefined();
+  });
+  it("resolves colon-delimited, grouped, and baked-in ACP model choices safely", () => {
+    const groupedOptions = [
+      { value: "gemini-4-neon-·-150agy", name: "Gemini 4 Neon · 150agy" },
+      { value: "1-3/baked:high", name: "Baked · 150agy (High)" },
+      { value: "1-3/baked:low", name: "Baked · 150agy (Low)" },
+      { value: "1-3/sole:medium", name: "Sole · 150agy (Medium)" },
+    ];
+    const available = [
+      { modelId: "1-3/gemini-4-neon:high", name: "Gemini 4 Neon · 150agy (High)" },
+      { modelId: "1-3/gemini-4-neon:xhigh", name: "Gemini 4 Neon · 150agy (XHigh)" },
+    ];
+
+    expect(
+      resolveAntigravityAcpModelSelection(groupedOptions, available, "1-3/gemini-4-neon:high"),
+    ).toEqual({
+      targetValue: "gemini-4-neon-·-150agy",
+      impliedThinking: "high",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(groupedOptions, available, "1-3/gemini-4-neon", "xhigh"),
+    ).toEqual({
+      targetValue: "gemini-4-neon-·-150agy",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(groupedOptions, available, "1-3/baked", "high"),
+    ).toEqual({
+      targetValue: "1-3/baked:high",
+      bakedInThinking: true,
+    });
+    expect(resolveAntigravityAcpModelSelection(groupedOptions, available, "1-3/sole")).toEqual({
+      targetValue: "1-3/sole:medium",
+      bakedInThinking: true,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [
+          { value: "dup-a", name: "Gemini 4 Neon · 150agy" },
+          { value: "dup-b", name: "Gemini 4 Neon · 150agy" },
+        ],
+        available,
+        "1-3/gemini-4-neon:high",
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(groupedOptions, available, "1-3/missing:high"),
+    ).toBeUndefined();
   });
   it("rejects empty model catalogs", () =>
     expect(() => parseAntigravityAcpModelCatalog([])).toThrow("no usable Models"));

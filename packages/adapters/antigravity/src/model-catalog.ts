@@ -2,7 +2,8 @@
  * Projects `agy models` output into a Host Model Catalog.
  *
  * The Antigravity CLI bakes reasoning effort into the Model ID it lists
- * (`gemini-3.7-flash-high`), but it also accepts the base ID paired with a
+ * (`gemini-3.7-flash-high` for standard models, or `1-3/gemini-4-neon:high`
+ * for remote/gateway catalogs), but it also accepts the base ID paired with a
  * separate `--effort` flag and rejects the two forms when they are combined:
  *
  *   --model gemini-3.1-pro                 -> requires --effort (available: low, high)
@@ -37,10 +38,14 @@ const EFFORT_LABELS = new Map<string, string>([
   ["xhigh", "XHigh"],
 ]);
 
-const EFFORT_SUFFIX_PATTERN = /^(?<base>.+)-(?<effort>low|medium|high|xhigh)$/u;
+const EFFORT_SUFFIX_PATTERN = /^(?<base>.+)[:-](?<effort>low|medium|high|xhigh)$/u;
 
 /** Trailing effort in the CLI's display label, e.g. `Gemini 3.1 Pro (Low)`. */
 const EFFORT_LABEL_SUFFIX_PATTERN = /\s*\((?:low|medium|high|xhigh)\)$/iu;
+
+function stripEffortLabel(label: string): string {
+  return label.replace(EFFORT_LABEL_SUFFIX_PATTERN, "").trim() || label.trim();
+}
 
 interface ListedModel {
   readonly rawId: string;
@@ -64,7 +69,7 @@ function listedModel(line: string): ListedModel | null {
     rawId: id,
     rawLabel: label,
     baseId: match.groups.base as string,
-    baseLabel: label.replace(EFFORT_LABEL_SUFFIX_PATTERN, "").trim() || label,
+    baseLabel: stripEffortLabel(label),
     effort: match.groups.effort as string,
   };
 }
@@ -258,4 +263,130 @@ export function splitAntigravityModelAndEffort(rawModelId: string): {
     }
   }
   return { modelRef: harnessModelRefSchema.parse({ id: rawModelId.trim() }) };
+}
+
+export interface AntigravityAcpModelResolution {
+  readonly targetValue: string;
+  readonly impliedThinking?: HarnessThinkingOptionId;
+  readonly bakedInThinking: boolean;
+}
+
+function matchModelChoiceByName(
+  options: readonly AntigravityAcpConfigOption["options"][number][],
+  name: string,
+): { matched?: AntigravityAcpConfigOption["options"][number]; ambiguous: boolean } {
+  const target = name.trim();
+  if (!target) return { ambiguous: false };
+  const matches = options.filter((choice) => choice.name.trim() === target);
+  if (matches.length === 1 && matches[0]) return { matched: matches[0], ambiguous: false };
+  return { ambiguous: matches.length > 1 };
+}
+
+/**
+ * Resolves a Host Model ID (base, effort-suffixed with `-` or `:`, or ACP-grouped)
+ * against the session's ACP `configOptions[id="model"].options`.
+ */
+export function resolveAntigravityAcpModelSelection(
+  options: readonly AntigravityAcpConfigOption["options"][number][],
+  availableModels: readonly AntigravityAcpAvailableModel[],
+  requestedModelId: string,
+  requestedThinking?: HarnessThinkingOptionId,
+): AntigravityAcpModelResolution | undefined {
+  if (options.some((choice) => choice.value === requestedModelId)) {
+    return { targetValue: requestedModelId, bakedInThinking: false };
+  }
+
+  const split = splitAntigravityModelAndEffort(requestedModelId);
+  if (split.effort && options.some((choice) => choice.value === split.modelRef.id)) {
+    return {
+      targetValue: split.modelRef.id,
+      impliedThinking: split.effort,
+      bakedInThinking: false,
+    };
+  }
+
+  // Remote/gateway catalogs expose colon-delimited IDs in `agy models` and ACP
+  // `models.availableModels` (e.g. `1-3/gemini-4-neon:high`), while ACP `configOptions`
+  // groups multi-effort models under slugified display-name values (`gemini-4-neon-·-150agy`).
+  const exactAvailable = availableModels.find((entry) => entry.modelId === requestedModelId);
+  if (exactAvailable) {
+    const rawName = exactAvailable.name.trim();
+    const exactNameMatch = matchModelChoiceByName(options, rawName);
+    if (exactNameMatch.matched) {
+      return {
+        targetValue: exactNameMatch.matched.value,
+        ...(split.effort ? { impliedThinking: split.effort } : {}),
+        bakedInThinking: false,
+      };
+    }
+    if (!exactNameMatch.ambiguous) {
+      const baseName = stripEffortLabel(rawName);
+      if (baseName !== rawName) {
+        const baseNameMatch = matchModelChoiceByName(options, baseName);
+        if (baseNameMatch.matched) {
+          return {
+            targetValue: baseNameMatch.matched.value,
+            ...(split.effort ? { impliedThinking: split.effort } : {}),
+            bakedInThinking: false,
+          };
+        }
+      }
+    }
+  } else {
+    const groupEntries = availableModels.filter(
+      (entry) => splitAntigravityModelAndEffort(entry.modelId).modelRef.id === split.modelRef.id,
+    );
+    if (groupEntries.length > 0) {
+      const baseNames = new Set(groupEntries.map((entry) => stripEffortLabel(entry.name)));
+      if (baseNames.size === 1) {
+        const [baseName] = baseNames;
+        const baseNameMatch = baseName ? matchModelChoiceByName(options, baseName) : undefined;
+        if (baseNameMatch?.matched) {
+          return {
+            targetValue: baseNameMatch.matched.value,
+            ...(split.effort ? { impliedThinking: split.effort } : {}),
+            bakedInThinking: false,
+          };
+        }
+      }
+      if (groupEntries.length === 1 && groupEntries[0] && !split.effort) {
+        const sole = groupEntries[0];
+        const soleSplit = splitAntigravityModelAndEffort(sole.modelId);
+        if (!requestedThinking || soleSplit.effort === requestedThinking) {
+          const soleNameMatch = matchModelChoiceByName(options, sole.name);
+          if (soleNameMatch.matched) {
+            return {
+              targetValue: soleNameMatch.matched.value,
+              bakedInThinking: Boolean(soleSplit.effort),
+            };
+          }
+        }
+      }
+    }
+  }
+
+  if (requestedThinking) {
+    const baked = options.find(
+      (choice) =>
+        choice.value === `${requestedModelId}-${requestedThinking}` ||
+        choice.value === `${requestedModelId}:${requestedThinking}`,
+    );
+    if (baked) {
+      return { targetValue: baked.value, bakedInThinking: true };
+    }
+  } else {
+    const variants = options.filter((choice) => {
+      const separator = choice.value[requestedModelId.length];
+      return (
+        choice.value.startsWith(requestedModelId) &&
+        (separator === "-" || separator === ":") &&
+        /^(?:low|medium|high|xhigh)$/u.test(choice.value.slice(requestedModelId.length + 1))
+      );
+    });
+    if (variants.length === 1 && variants[0]) {
+      return { targetValue: variants[0].value, bakedInThinking: true };
+    }
+  }
+
+  return undefined;
 }

@@ -35,9 +35,18 @@ import { registerSkillReferences } from "./skill-reference.ts";
 import { refreshClaimDecoration, registerClaimDecoration } from "./claim-decor.ts";
 import { registerTextRefDecoration, rescanTextRefs, TextRefNode } from "./text-ref.ts";
 import type { EditorProjection } from "./projection.ts";
-import { $composerLayout, $projectComposer, detectOffsetOfClipboardOffset } from "./projection.ts";
-import { $replaceDetectSpanWithNodes, $replaceDetectSpanWithText } from "./span-map.ts";
-import type { DetectSpan } from "./span-map.ts";
+import {
+  $composerLayout,
+  $detectOffsetOfPoint,
+  $projectComposer,
+  detectOffsetOfClipboardOffset,
+} from "./projection.ts";
+import {
+  $replaceDetectSpanWithNodes,
+  $replaceDetectSpanWithText,
+  $selectDetectPoints,
+} from "./span-map.ts";
+import type { DetectSelection, DetectSpan } from "./span-map.ts";
 
 type Lexicon = ReadonlyMap<"/" | "@" | "#", readonly string[]>;
 
@@ -333,6 +342,35 @@ export class DraftEditorRuntime {
     if (this.projection.selection !== null) return this.projection.selection;
     const at = this.projection.detectText.length;
     return { start: at, end: at };
+  }
+
+  /**
+   * Read the live directed selection in detect coordinates (preserving anchor/focus
+   * direction across cross-editor handoff); returns null when no range selection exists.
+   */
+  detectSelection(): DetectSelection | null {
+    return this.editor.getEditorState().read(() => {
+      const selection = $getSelection();
+      if (!$isRangeSelection(selection)) return null;
+      const layout = $composerLayout();
+      const anchor = $detectOffsetOfPoint(layout, selection.anchor);
+      const focus = $detectOffsetOfPoint(layout, selection.focus);
+      return anchor === null || focus === null ? null : { anchor, focus };
+    });
+  }
+
+  /**
+   * Restore directed anchor/focus detect offsets onto this editor without creating
+   * a separate undo entry.
+   * @param selection - directed detect offsets to apply.
+   * @returns whether both endpoints mapped onto the current document.
+   */
+  selectDetectPoints(selection: DetectSelection): boolean {
+    let applied = false;
+    this.applyEdit(() => {
+      applied = $selectDetectPoints(selection);
+    }, HISTORY_MERGE_TAG);
+    return applied;
   }
 
   /**

@@ -1,6 +1,15 @@
 /** DOM and keymap bindings installed by the InputBar's existing effects. */
 import type { MouseEvent, MutableRefObject, RefObject } from "react";
-import type { LexicalEditor } from "lexical";
+import type { BaseSelection, LexicalEditor } from "lexical";
+import {
+  $getNodeByKey,
+  $getRoot,
+  $getSelection,
+  $isRangeSelection,
+  $onUpdate,
+  $setSelection,
+  SKIP_SCROLL_INTO_VIEW_TAG,
+} from "lexical";
 import type { ComposerKeyboard } from "../../contract/draft-editor.ts";
 import type { ComposerPrimaryAction } from "../../contract/input.ts";
 import type { ComposerBarProps } from "../../contract/slots.ts";
@@ -49,18 +58,76 @@ export function revealDraftSelection(scrollRef: RefObject<HTMLDivElement>): void
   else if (rect.top < box.top) scrollEl.scrollTop -= box.top - rect.top;
 }
 
+function $hasValidSelection(selection: BaseSelection): boolean {
+  if ($isRangeSelection(selection)) {
+    return (
+      $getNodeByKey(selection.anchor.key) !== null && $getNodeByKey(selection.focus.key) !== null
+    );
+  }
+  return selection.getNodes().length > 0;
+}
+
+function $restoreOrSelectEnd(savedSelection: BaseSelection | null, placement?: "end"): void {
+  if (placement === "end") {
+    const root = $getRoot();
+    if (root.getChildrenSize() !== 0) root.selectEnd();
+    return;
+  }
+  if (savedSelection !== null && $hasValidSelection(savedSelection)) {
+    $setSelection(savedSelection.clone());
+    return;
+  }
+  const root = $getRoot();
+  if (root.getChildrenSize() !== 0) root.selectEnd();
+}
+
 /**
- * Focus the borrowed editor and reveal its restored selection.
+ * Focus the borrowed editor and reveal its restored selection without letting
+ * native DOM focus reset the caret to offset 0.
  * @param editor - the Session-owned editor.
- * @param revealSelection - reveal the selection after Lexical restores it.
+ * @param revealSelection - optional callback run after Lexical restores the selection.
+ * @param placement - pass `"end"` to force the caret to the end of the draft.
  */
-export function focusDraftEditor(editor: LexicalEditor, revealSelection: () => void): void {
-  // Lexical's focus() restores the editor selection but never calls the DOM
-  // focus itself; preventScroll keeps the conversation scrollport still.
-  editor.getRootElement()?.focus({ preventScroll: true });
-  editor.focus(() => {
-    revealSelection();
-  });
+export function focusDraftEditor(
+  editor: LexicalEditor,
+  revealSelection?: () => void,
+  placement?: "end",
+): void {
+  const root = editor.getRootElement();
+  if (root === null) return;
+  const doc = root.ownerDocument;
+  const alreadyFocused = root.contains(doc.activeElement);
+  if (alreadyFocused && editor.isComposing()) return;
+  if (editor._updating) {
+    const liveSelection = placement === "end" ? null : ($getSelection()?.clone() ?? null);
+    if (!alreadyFocused) root.focus({ preventScroll: true });
+    $restoreOrSelectEnd(liveSelection, placement);
+    if (revealSelection !== undefined) $onUpdate(revealSelection);
+    return;
+  }
+  // Capture Lexical's saved selection BEFORE calling native root.focus():
+  // focusing an unfocused contenteditable synchronously places the browser's
+  // native DOM caret at offset 0, which a plain editor.focus() would adopt and
+  // jump the caret to the start of the draft.
+  const savedSelection =
+    placement === "end"
+      ? null
+      : editor.getEditorState().read(() => $getSelection()?.clone() ?? null);
+  if (!alreadyFocused) {
+    // preventScroll keeps the conversation scrollport still; focusing before
+    // the update also lets preserveExternalSelection allow DOM selection sync.
+    root.focus({ preventScroll: true });
+  }
+  editor.update(
+    () => {
+      $restoreOrSelectEnd(savedSelection, placement);
+    },
+    {
+      discrete: true,
+      tag: SKIP_SCROLL_INTO_VIEW_TAG,
+      ...(revealSelection === undefined ? {} : { onUpdate: revealSelection }),
+    },
+  );
 }
 
 /**
@@ -85,12 +152,13 @@ export function refreshDraftCaret(editor: LexicalEditor): void {
       return;
     }
   }
-  const target = root.firstChild ?? root;
-  const range = doc.createRange();
-  range.setStart(target, 0);
-  range.collapse(true);
-  selection.removeAllRanges();
-  selection.addRange(range);
+  const savedSelection = editor.getEditorState().read(() => $getSelection()?.clone() ?? null);
+  editor.update(
+    () => {
+      $restoreOrSelectEnd(savedSelection);
+    },
+    { discrete: true, tag: SKIP_SCROLL_INTO_VIEW_TAG },
+  );
 }
 
 /**
@@ -256,5 +324,8 @@ export function keepDraftFocus(
 ): void {
   if (!shouldAutoFocusTextInput()) return;
   event.preventDefault();
-  editor?.getRootElement()?.focus({ preventScroll: true });
+  if (editor === null) return;
+  const root = editor.getRootElement();
+  if (root === null || root.contains(root.ownerDocument.activeElement)) return;
+  focusDraftEditor(editor);
 }

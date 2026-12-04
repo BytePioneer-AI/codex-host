@@ -29,7 +29,13 @@ function stubBrowserDevice(options: {
 }
 
 function fakeEditor(root: HTMLElement | null): LexicalEditor {
-  return { getRootElement: () => root } as unknown as LexicalEditor;
+  return {
+    getRootElement: () => root,
+    isComposing: () => false,
+    _updating: false,
+    getEditorState: () => ({ read: () => null }),
+    update: () => {},
+  } as unknown as LexicalEditor;
 }
 
 describe("blurActiveAnnotationEditor", () => {

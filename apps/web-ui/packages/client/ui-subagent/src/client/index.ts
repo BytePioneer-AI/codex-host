@@ -65,11 +65,12 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["resources", "sidebarRightTabs"], (scope) => {
     registerSidebarChat(scope, ctx.locale.bind(NS));
   });
-  const catalogActions = (_parentSessionId: SessionId): SubagentCatalogInjected => ({
+  const catalogActions = (currentSessionId: SessionId): SubagentCatalogInjected => ({
     openChild(address: SubagentAddress) {
       ctx.uiWorkspace.openSession(address);
     },
     openChildAside(address: SubagentAddress) {
+      if (address.childSessionId === currentSessionId) return;
       ctx.sidebarRight.openResource(subagentChatAddress(address), {
         kind: "subagentchat",
         preferNewPane: true,

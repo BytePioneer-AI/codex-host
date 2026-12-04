@@ -47,7 +47,7 @@ export function ComposerContentEditable({
     if (editor === null) return;
     editor.setRootElement(el);
     return () => {
-      editor.setRootElement(null);
+      if (editor.getRootElement() === el) editor.setRootElement(null);
     };
   }, [editor]);
   useLayoutEffect(() => {

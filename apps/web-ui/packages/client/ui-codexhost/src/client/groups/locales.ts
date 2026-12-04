@@ -131,6 +131,8 @@ export const en = {
   "composer.replyTooltipNoLastSpeaker":
     "Room default continues the last speaker, but no active speaker is available — saved as context only",
   "composer.replyTooltipMutedMention": "Mentioned member is muted — no one will be woken",
+  "composer.replyMenuMemberSection": "Reply to (this message)",
+  "composer.replyMenuExplicitMemberSection": "Set by @ in draft · add member",
   "composer.replyMenuDefaultSection": "Default when no @",
   "composer.replyMenuLastSpeaker": "Continue last speaker ({name})",
   "composer.replyCancel": "Cancel reply",
@@ -331,6 +333,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "composer.replyTooltipNoLastSpeaker":
     "群默认续聊上一位，但当前无活跃的最近发言者，本条仅记录作背景",
   "composer.replyTooltipMutedMention": "正文 @ 的成员已静音，本条不会唤醒任何成员",
+  "composer.replyMenuMemberSection": "仅本条回复给",
+  "composer.replyMenuExplicitMemberSection": "正文已有 @ · 点选追加成员",
   "composer.replyMenuDefaultSection": "未 @ 时默认策略",
   "composer.replyMenuLastSpeaker": "续聊上一位（{name}）",
   "composer.replyCancel": "取消回复",

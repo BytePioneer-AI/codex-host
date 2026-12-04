@@ -5,8 +5,10 @@ import {
   type GroupMember,
 } from "@codexhost/shared-contracts";
 import {
+  appendMentionToDraftTail,
   deriveGroupComposerReplyTarget,
   serializeMentionDraft,
+  type MentionDraft,
 } from "../src/client/groups/reply-target.ts";
 
 type ReplyTargetRoom = Parameters<typeof deriveGroupComposerReplyTarget>[0]["room"];
@@ -168,6 +170,45 @@ describe("deriveGroupComposerReplyTarget", () => {
       room.members,
     );
     expect(content).toBe(`${aliceLink} and \`@all\` ${bobLink}`);
+    expect(deriveGroupComposerReplyTarget({ room, content })).toEqual({
+      kind: "members",
+      source: "explicit",
+      members: [alice, bob],
+    });
+  });
+
+  it("resolves single-message member override ahead of room default and ignores inactive members", () => {
+    const allRoom = withPolicy("all");
+    expect(
+      deriveGroupComposerReplyTarget({ room: allRoom, content: "ping", overrideMemberId: "bob" }),
+    ).toEqual({
+      kind: "members",
+      source: "override",
+      members: [bob],
+      targetMemberIds: ["bob"],
+    });
+    expect(
+      deriveGroupComposerReplyTarget({ room: allRoom, content: "ping", overrideMemberId: "muted" }),
+    ).toEqual({
+      kind: "all",
+      source: "default",
+      members: [alice, bob, allHands],
+    });
+  });
+
+  it("explicit @mention in content takes precedence over single-message member override", () => {
+    const content = serializeMentionDraft(plainDraft("@Alice check"), room.members);
+    expect(deriveGroupComposerReplyTarget({ room, content, overrideMemberId: "bob" })).toEqual({
+      kind: "members",
+      source: "explicit",
+      members: [alice],
+    });
+  });
+
+  it("appendMentionToDraftTail closes open fenced blocks before appending a structured mention", () => {
+    const base: MentionDraft = { text: "@Alice look:\n```ts\nconst x = 1;", spans: [] };
+    const { draft } = appendMentionToDraftTail(base, bob.displayName, bob.memberId);
+    const content = serializeMentionDraft(draft, room.members);
     expect(deriveGroupComposerReplyTarget({ room, content })).toEqual({
       kind: "members",
       source: "explicit",

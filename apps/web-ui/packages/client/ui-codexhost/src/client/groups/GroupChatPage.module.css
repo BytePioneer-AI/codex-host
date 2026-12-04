@@ -1584,6 +1584,21 @@
   max-width: min(312px, calc(100vw - 24px));
 }
 
+.replyMenuRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.replyMenuText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Native circular blue send button (matches InputBar.module.css .primary) */
 .sendBtn {
   display: grid;

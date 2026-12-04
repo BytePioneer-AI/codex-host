@@ -21,17 +21,19 @@ export interface MentionDraft {
 
 type ReplyTargetRoom = Pick<GroupRoom, "members" | "unmentionedPolicy" | "lastSpeakerMemberId">;
 
-type GroupReplyTargetResolution =
+export type GroupReplyTargetResolution =
   | {
       readonly kind: "all" | "members";
-      readonly source: "explicit" | "default";
+      readonly source: "explicit" | "override" | "default";
       readonly members: readonly GroupMember[];
+      readonly targetMemberIds?: readonly string[];
     }
   | {
       readonly kind: "none";
       readonly source: "explicit" | "default";
       readonly members: readonly [];
       readonly reason?: "no_last_speaker" | "no_active_members" | "muted_mention";
+      readonly targetMemberIds?: undefined;
     };
 
 function escapeRegex(text: string): string {
@@ -46,13 +48,24 @@ function isIndentedCodeLine(line: string): boolean {
   return /^(?: {4}| {0,3}\t)/u.test(line);
 }
 
-/** Mask Markdown code without shifting prose offsets, so replacements preserve the original draft. */
-function maskCode(content: string): string {
+interface CodeBlockScan {
+  readonly proseLines: string[];
+  readonly openFence: { readonly run: string; readonly quotes: number } | undefined;
+  readonly inIndentedCode: boolean;
+  readonly endsOnIndentedBlank: boolean;
+}
+
+/** Scan Markdown fenced & indented code blocks while preserving line offsets in `proseLines`. */
+function scanCodeBlocks(content: string): CodeBlockScan {
+  const lines = content.split("\n");
   let fence: { run: string; quotes: number } | undefined;
   let inParagraph = false;
   let prevQuotes = 0;
+  let inIndentedCode = false;
+  let endsOnIndentedBlank = false;
+  const proseLines: string[] = [];
 
-  const prose = content.split("\n").map((line) => {
+  for (const line of lines) {
     let body = line;
     let quotes = 0;
     while (/^ {0,3}>[ \t]?/u.test(body)) {
@@ -60,6 +73,7 @@ function maskCode(content: string): string {
       quotes++;
     }
     const blank = body.trim().length === 0;
+    endsOnIndentedBlank = false;
     if (fence && quotes < fence.quotes && !blank) fence = undefined;
     if (quotes !== prevQuotes && isIndentedCodeLine(body)) inParagraph = false;
     prevQuotes = quotes;
@@ -70,24 +84,43 @@ function maskCode(content: string): string {
     if (fence) {
       if (run && run[0] === fence.run[0] && run.length >= fence.run.length && !rest.trim()) {
         fence = undefined;
+        inParagraph = false;
       }
-      return " ".repeat(line.length);
+      inIndentedCode = false;
+      proseLines.push(" ".repeat(line.length));
+      continue;
     }
-    if (blank || (!inParagraph && isIndentedCodeLine(body))) {
+    if (blank) {
+      if (!inParagraph && isIndentedCodeLine(body)) endsOnIndentedBlank = true;
       inParagraph = false;
-      return " ".repeat(line.length);
+      proseLines.push(" ".repeat(line.length));
+      continue;
     }
+    if (!inParagraph && isIndentedCodeLine(body)) {
+      inIndentedCode = true;
+      proseLines.push(" ".repeat(line.length));
+      continue;
+    }
+    inIndentedCode = false;
     if (run && (run[0] === "~" || !rest.includes("`"))) {
       fence = { run, quotes };
       inParagraph = false;
-      return " ".repeat(line.length);
+      proseLines.push(" ".repeat(line.length));
+      continue;
     }
 
     inParagraph = true;
-    return body.padStart(line.length, " ");
-  });
+    proseLines.push(body.padStart(line.length, " "));
+  }
 
-  return prose
+  return { proseLines, openFence: fence, inIndentedCode, endsOnIndentedBlank };
+}
+
+/** Mask Markdown code without shifting prose offsets, so replacements preserve the original draft. */
+function maskCode(content: string): string {
+  const { proseLines } = scanCodeBlocks(content);
+
+  return proseLines
     .join("\n")
     .split(/(\n\s*\n)/u)
     .map((paragraph) => {
@@ -117,6 +150,59 @@ function maskCode(content: string): string {
       return output + paragraph.slice(cursor);
     })
     .join("");
+}
+
+/**
+ * Safely append a structured `@label` mention to the tail of a draft without modifying
+ * existing text or spans. Closes open fenced blocks or exits indented code blocks first
+ * so the appended mention stays in prose.
+ */
+export function appendMentionToDraftTail(
+  draft: MentionDraft,
+  label: string,
+  target: string,
+): { readonly draft: MentionDraft; readonly nextCursor: number } {
+  const cleanLabel = label.trim().replace(/^@+/u, "");
+  const token = `@${cleanLabel}`;
+  const baseText = draft.text;
+
+  let separator = "";
+  if (baseText.length > 0) {
+    const scan = scanCodeBlocks(baseText);
+    if (scan.openFence !== undefined) {
+      const lineBreak = baseText.endsWith("\n") ? "" : "\n";
+      const quotePrefix = "> ".repeat(scan.openFence.quotes);
+      const afterClose = scan.openFence.quotes > 0 ? "\n\n" : "\n";
+      separator = `${lineBreak}${quotePrefix}${scan.openFence.run}${afterClose}`;
+    } else if (scan.inIndentedCode || scan.endsOnIndentedBlank) {
+      if (/\r?\n[ \t]*\r?\n$/u.test(baseText) && !scan.endsOnIndentedBlank) {
+        separator = "";
+      } else if (baseText.endsWith("\n")) {
+        separator = "\n";
+      } else {
+        separator = "\n\n";
+      }
+    } else if (!/\s$/u.test(baseText)) {
+      separator = " ";
+    }
+  }
+
+  const tokenStart = baseText.length + separator.length;
+  const nextText = `${baseText}${separator}${token} `;
+  const nextSpans: ComposerMentionSpan[] = [
+    ...draft.spans,
+    {
+      start: tokenStart,
+      end: tokenStart + token.length,
+      token,
+      label: cleanLabel,
+      target,
+    },
+  ];
+  return {
+    draft: { text: nextText, spans: nextSpans },
+    nextCursor: nextText.length,
+  };
 }
 
 function serializeSpans(draft: MentionDraft): string {
@@ -198,9 +284,11 @@ export function serializeMentionDraft(
 export function deriveGroupComposerReplyTarget({
   room,
   content,
+  overrideMemberId = null,
 }: {
   readonly room: ReplyTargetRoom;
   readonly content: string;
+  readonly overrideMemberId?: string | null;
 }): GroupReplyTargetResolution {
   const activeMembers = room.members.filter((member) => member.status === "active");
   const addressed = new Set<string>();
@@ -229,6 +317,17 @@ export function deriveGroupComposerReplyTarget({
     return members.length > 0
       ? { kind: "members", source: "explicit", members }
       : { kind: "none", source: "explicit", members: [], reason: "muted_mention" };
+  }
+  if (overrideMemberId !== null) {
+    const overridden = activeMembers.find((member) => member.memberId === overrideMemberId);
+    if (overridden !== undefined) {
+      return {
+        kind: "members",
+        source: "override",
+        members: [overridden],
+        targetMemberIds: [overridden.memberId],
+      };
+    }
   }
   if (room.unmentionedPolicy === "all") {
     return activeMembers.length > 0

@@ -163,6 +163,9 @@ export function GroupChatPage({
       content: payload.content,
       ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
       ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
+      ...(payload.targetMemberIds === undefined
+        ? {}
+        : { targetMemberIds: payload.targetMemberIds }),
     });
   };
 

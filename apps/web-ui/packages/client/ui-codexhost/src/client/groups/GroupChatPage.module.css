@@ -1584,33 +1584,6 @@
   max-width: min(312px, calc(100vw - 24px));
 }
 
-.replyMenuRow {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.replyMenuText {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.replyMenuAllBadge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 14%, transparent);
-  color: var(--dsw-alias-button-info-fill, #4d6bfe);
-}
-
 /* Native circular blue send button (matches InputBar.module.css .primary) */
 .sendBtn {
   display: grid;

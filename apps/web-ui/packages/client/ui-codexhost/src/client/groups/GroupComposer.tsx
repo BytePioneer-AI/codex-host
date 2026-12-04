@@ -34,11 +34,9 @@ import { formatAttachmentBytes, isGroupAttachmentsEnabled, uploadGroupAttachment
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
-  appendMentionToDraftTail,
-  resolveGroupReplyTarget,
+  deriveGroupComposerReplyTarget,
   serializeMentionDraft,
   type ComposerMentionSpan,
-  type GroupReplyOverride,
   type MentionDraft,
 } from "./reply-target.ts";
 import css from "./GroupChatPage.module.css";
@@ -60,8 +58,6 @@ export interface GroupComposerSendPayload {
   readonly content: string;
   readonly attachments?: readonly GroupAttachment[];
   readonly replyToSeq?: number;
-  readonly targetMemberIds?: string[];
-  readonly mentionAll?: boolean;
 }
 
 export interface GroupComposerProps {
@@ -246,7 +242,6 @@ export function GroupComposer({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [replyMenuOpen, setReplyMenuOpen] = useState(false);
-  const [replyOverride, setReplyOverride] = useState<GroupReplyOverride | null>(null);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -269,7 +264,6 @@ export function GroupComposer({
     revokeAllPreviews();
     setDragging(false);
     setMentionMatch(null);
-    setReplyOverride(null);
     setReplyMenuOpen(false);
     setError(null);
   }, [room.roomId]);
@@ -286,16 +280,12 @@ export function GroupComposer({
   );
   const allToken = t("composer.all");
   const allLabel = allToken.replace(/^@/u, "");
-  const replyState = useMemo(
-    () =>
-      resolveGroupReplyTarget({
-        room,
-        draft,
-        override: replyOverride,
-        extraAllLabels: [allLabel],
-      }),
-    [room, draft, replyOverride, allLabel],
+  const content = useMemo(() => serializeMentionDraft(draft, room.members), [draft, room.members]);
+  const effectiveReply = useMemo(
+    () => deriveGroupComposerReplyTarget({ room, content }),
+    [room, content],
   );
+  const lastSpeaker = activeMembers.find((member) => member.memberId === room.lastSpeakerMemberId);
 
   // Auto-prepend `@displayName ` mention span when user clicks Reply on an agent message.
   useEffect(() => {
@@ -392,24 +382,6 @@ export function GroupComposer({
     requestAnimationFrame(() => {
       el.focus();
       el.setSelectionRange(nextCursor, nextCursor);
-    });
-  };
-
-  const appendMentionFromReplyMenu = (label: string, target: string): void => {
-    if (sending) return;
-    let nextCursor = 0;
-    setDraft((prev) => {
-      const appended = appendMentionToDraftTail(prev, label, target);
-      nextCursor = appended.nextCursor;
-      return appended.draft;
-    });
-    setMentionMatch(null);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(nextCursor, nextCursor);
-      }
     });
   };
 
@@ -579,16 +551,14 @@ export function GroupComposer({
     setError(null);
     try {
       await onSend({
-        content: serializeMentionDraft(draft),
+        content,
         ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         ...(replyTarget ? { replyToSeq: replyTarget.seq } : {}),
-        ...replyState.sendRouting,
       });
       setDraft({ text: "", spans: [] });
       setAttachments([]);
       revokeAllPreviews();
       setMentionMatch(null);
-      setReplyOverride(null);
       onClearReply();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -666,20 +636,6 @@ export function GroupComposer({
         replyTarget.senderName ??
         t("timeline.you"));
 
-  const {
-    effective: effectiveReply,
-    defaultTarget,
-    explicit: explicitMentions,
-    activeOverride,
-  } = replyState;
-  const defaultSummaryLabel =
-    defaultTarget.kind === "all"
-      ? t("composer.replyAll")
-      : defaultTarget.kind === "members"
-        ? defaultTarget.members[0]!.displayName
-        : defaultTarget.reason === "no_last_speaker"
-          ? t("composer.replyNoRecentSpeaker")
-          : t("composer.replyNone");
   const replyTriggerLabel =
     effectiveReply.kind === "all"
       ? t("composer.replyAll")
@@ -707,137 +663,24 @@ export function GroupComposer({
             ? t("composer.replyTooltipMutedMention")
             : t("composer.replyTooltipNone");
 
-  const replyMenuItems = useMemo<MenuEntry[]>(() => {
-    const entries: MenuEntry[] = [];
-    if (explicitMentions.hasExplicit) {
-      entries.push({
-        type: "label",
-        id: "hint:explicit",
-        text: t("composer.replyMenuExplicitHint"),
-      });
-    }
-    entries.push({
-      id: "target:default",
-      label: t("composer.replyMenuDefault", { summary: defaultSummaryLabel }),
-      disabled: explicitMentions.hasExplicit,
-    });
-    entries.push({
-      id: "target:none",
-      label: t("composer.replyMenuNone"),
-      disabled: explicitMentions.hasExplicit,
-    });
-    if (activeMembers.length > 0) {
-      entries.push({
-        id: "target:all",
-        label: (
-          <span className={css.replyMenuRow}>
-            <span className={css.replyMenuAllBadge} aria-hidden="true">
-              <AtSignIcon size={10} />
-            </span>
-            <span className={css.replyMenuText}>
-              {t("composer.replyMenuAll", { count: String(activeMembers.length) })}
-            </span>
-          </span>
-        ),
-        disabled: explicitMentions.mentionAll,
-      });
-      entries.push({ type: "separator", id: "sep:members" });
-      for (const member of activeMembers) {
-        entries.push({
-          id: `target:member:${member.memberId}`,
-          label: (
-            <span className={css.replyMenuRow}>
-              <MemberAvatar member={member} size={16} />
-              <span className={css.replyMenuText}>{member.displayName}</span>
-            </span>
-          ),
-          disabled: explicitMentions.mentionAll,
-        });
-      }
-    }
-    entries.push({ type: "separator", id: "sep:policy" });
-    entries.push({
-      type: "label",
-      id: "label:policy",
-      text: t("composer.replyMenuRoomDefaultHeading"),
-    });
-    for (const policy of ["none", "last_speaker", "all"] as const) {
-      entries.push({
-        id: `policy:${policy}`,
-        label: t(`settings.unmentioned.${policy}`),
-      });
-    }
-    return entries;
-  }, [
-    activeMembers,
-    defaultSummaryLabel,
-    explicitMentions.hasExplicit,
-    explicitMentions.mentionAll,
-    t,
-  ]);
-
-  const replyMenuSelectedIds = useMemo<string[]>(() => {
-    const selected = [`policy:${room.unmentionedPolicy}`];
-    if (explicitMentions.hasExplicit) {
-      if (explicitMentions.mentionAll) {
-        selected.push("target:all");
-      } else {
-        for (const member of explicitMentions.activeMembers) {
-          selected.push(`target:member:${member.memberId}`);
-        }
-      }
-    } else if (activeOverride === null) {
-      selected.push("target:default");
-    } else if (activeOverride.kind === "none") {
-      selected.push("target:none");
-    } else if (activeOverride.kind === "all") {
-      selected.push("target:all");
-    } else {
-      selected.push(`target:member:${activeOverride.memberId}`);
-    }
-    return selected;
-  }, [activeOverride, explicitMentions, room.unmentionedPolicy]);
+  const replyPolicies = ["none", "last_speaker", "all"] as const;
+  const replyMenuItems: MenuEntry[] = [
+    { type: "label", id: "policy-label", text: t("composer.replyMenuDefaultSection") },
+    ...replyPolicies.map((policy) => ({
+      id: policy,
+      label:
+        policy === "last_speaker" && lastSpeaker !== undefined
+          ? t("composer.replyMenuLastSpeaker", { name: lastSpeaker.displayName })
+          : t(`settings.unmentioned.${policy}`),
+    })),
+  ];
 
   const handleReplyMenuSelect = (id: string): void => {
+    const policy = replyPolicies.find((option) => option === id);
+    if (policy === undefined) return;
     setReplyMenuOpen(false);
-    if (id === "target:default") {
-      setReplyOverride(null);
-      return;
-    }
-    if (id === "target:none") {
-      setReplyOverride({ kind: "none" });
-      return;
-    }
-    if (id === "target:all") {
-      if (explicitMentions.hasExplicit) {
-        if (!explicitMentions.mentionAll) {
-          appendMentionFromReplyMenu(allLabel, GROUP_MEMBER_MENTION_ALL_TARGET);
-        }
-      } else {
-        setReplyOverride({ kind: "all" });
-      }
-      return;
-    }
-    if (id.startsWith("target:member:")) {
-      const memberId = id.slice("target:member:".length);
-      if (explicitMentions.hasExplicit) {
-        if (
-          !explicitMentions.mentionAll &&
-          !explicitMentions.activeMembers.some((member) => member.memberId === memberId)
-        ) {
-          const member = memberById.get(memberId);
-          if (member !== undefined) appendMentionFromReplyMenu(member.displayName, member.memberId);
-        }
-      } else {
-        setReplyOverride({ kind: "member", memberId });
-      }
-      return;
-    }
-    if (id.startsWith("policy:")) {
-      const policy = id.slice("policy:".length) as GroupUnmentionedPolicy;
-      if (policy !== room.unmentionedPolicy) {
-        void onChangePolicy(policy).catch(() => undefined);
-      }
+    if (policy !== room.unmentionedPolicy) {
+      void onChangePolicy(policy).catch(() => undefined);
     }
   };
 
@@ -1104,7 +947,7 @@ export function GroupComposer({
                 className={css.replyMenuAnchor}
                 listClassName={css.replyMenu}
                 items={replyMenuItems}
-                selectedIds={replyMenuSelectedIds}
+                selectedId={room.unmentionedPolicy}
                 onSelect={handleReplyMenuSelect}
                 anchor={
                   <button

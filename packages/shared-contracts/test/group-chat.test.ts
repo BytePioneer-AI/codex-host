@@ -91,6 +91,69 @@ describe("Group Chat contracts", () => {
     ).toBe(true);
   });
 
+  it("keeps pinned default member forward-compatible with v0.34.0 rooms and normalizes legacy reads", () => {
+    const v034RoomSchema = z.object({
+      roomId: contracts.groupRoomIdSchema,
+      unmentionedPolicy: z.enum(["none", "last_speaker", "all"]),
+    });
+    const pinned = { ...room, unmentionedPolicy: "none" as const, unmentionedMemberId: memberId };
+    const parsed = contracts.groupRoomSchema.parse(pinned);
+    expect(parsed).toEqual(pinned);
+    expect(v034RoomSchema.parse(parsed)).toEqual({ roomId, unmentionedPolicy: "none" });
+    expect(
+      contracts.groupRoomSchema.parse({
+        ...room,
+        unmentionedPolicy: "member",
+        unmentionedMemberId: memberId,
+      }),
+    ).toEqual(pinned);
+    expect(
+      contracts.groupRoomSchema.safeParse({ ...room, unmentionedPolicy: "member" }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupRoomSchema.safeParse({
+        ...room,
+        unmentionedPolicy: "all",
+        unmentionedMemberId: memberId,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts member reply policy edits but rejects conflicting or creation-time member defaults", () => {
+    const pin = { unmentionedPolicy: "none" as const, unmentionedMemberId: memberId };
+    expect(contracts.groupsUpdateParamsSchema.parse({ roomId, ...pin })).toEqual({
+      roomId,
+      ...pin,
+    });
+    expect(
+      contracts.groupsUpdateParamsSchema.parse({ roomId, unmentionedMemberId: memberId }),
+    ).toEqual({
+      roomId,
+      unmentionedMemberId: memberId,
+    });
+    const clear = { roomId, unmentionedPolicy: "none" as const, unmentionedMemberId: null };
+    expect(contracts.groupsUpdateParamsSchema.parse(clear)).toEqual(clear);
+    expect(
+      contracts.groupsUpdateParamsSchema.safeParse({
+        roomId,
+        unmentionedPolicy: "all",
+        unmentionedMemberId: memberId,
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsCreateParamsSchema.safeParse({
+        members: [harnessInput],
+        unmentionedPolicy: "member",
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsCreateParamsSchema.safeParse({
+        members: [harnessInput],
+        unmentionedMemberId: memberId,
+      }).success,
+    ).toBe(false);
+  });
+
   it.each([
     [
       "list",

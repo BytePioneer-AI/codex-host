@@ -1,5 +1,13 @@
 /** Two-row frosted HUD Group Chat header: identity + actions on row 1, direct-jump member status pills on row 2. */
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import {
   MAX_GROUP_AGENT_HOPS,
@@ -7,7 +15,6 @@ import {
   resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
-  type GroupUnmentionedPolicy,
 } from "@codexhost/shared-contracts";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
@@ -41,6 +48,14 @@ import {
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import {
+  applyPendingReplyPolicy,
+  createLatestPolicyQueue,
+  resolveReplyPolicySelectionId,
+  type LatestPolicyQueue,
+  type PendingReplyPolicy,
+  type ReplyPolicySelectionId,
+} from "./reply-target.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -118,6 +133,17 @@ export function GroupChatHeader({
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [jumpHint, setJumpHint] = useState<string | null>(null);
+  const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
+  policyQueueRef.current ??= createLatestPolicyQueue({
+    onPendingChange: (next) => setPendingPolicy(next),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setJumpHint(translateRef.current("composer.policyUpdateFailed", { message: msg }));
+    },
+  });
   const settingsIme = useImeGuard(
     `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
   );
@@ -134,10 +160,20 @@ export function GroupChatHeader({
     setMemberNameDrafts({});
     setTogglingVisibilityIds(new Set());
     setMemberNameError(null);
+    policyQueueRef.current?.reset();
     setHopsError(null);
   }, [room.roomId]);
 
+  useEffect(() => () => policyQueueRef.current?.reset(), []);
+
   const members = visibleRoomMembers(room);
+  const displayRoom = useMemo(
+    () => applyPendingReplyPolicy(room, pendingPolicy),
+    [room, pendingPolicy],
+  );
+  const savedPolicyId = resolveReplyPolicySelectionId(room);
+  const selectedPolicyId = pendingPolicy?.id ?? savedPolicyId;
+  const defaultMemberId = displayRoom.unmentionedMemberId;
   const memberSidebarVisibilitySupported = canToggleMemberSidebarVisibility(
     room,
     supportsMemberSidebarVisibility,
@@ -403,20 +439,34 @@ export function GroupChatHeader({
 
               <div className={css.settingsField}>
                 <span className={css.settingsLabel}>{t("settings.unmentioned")}</span>
-                <SelectField<GroupUnmentionedPolicy>
+                <SelectField<ReplyPolicySelectionId>
                   size="sm"
                   portal={false}
                   ariaLabel={t("settings.unmentioned")}
-                  value={room.unmentionedPolicy}
+                  value={selectedPolicyId}
                   options={[
-                    { value: "none", label: t("settings.unmentioned.none") },
-                    { value: "last_speaker", label: t("settings.unmentioned.last_speaker") },
-                    { value: "all", label: t("settings.unmentioned.all") },
+                    { value: "policy:none", label: t("settings.unmentioned.none") },
+                    { value: "policy:last_speaker", label: t("settings.unmentioned.last_speaker") },
+                    { value: "policy:all", label: t("settings.unmentioned.all") },
+                    ...members
+                      .filter(
+                        (member) =>
+                          member.status === "active" || member.memberId === defaultMemberId,
+                      )
+                      .map((member) => ({
+                        value: `member:${member.memberId}` as const,
+                        label: t(
+                          member.status === "muted"
+                            ? "settings.unmentioned.memberMuted"
+                            : "settings.unmentioned.member",
+                          { name: member.displayName },
+                        ),
+                      })),
                   ]}
                   onChange={(next) => {
-                    void groupStore
-                      .updateRoom({ roomId: room.roomId, unmentionedPolicy: next })
-                      .catch(() => undefined);
+                    policyQueueRef.current?.select(next, savedPolicyId, async (patch) => {
+                      await groupStore.updateRoom({ roomId: room.roomId, ...patch });
+                    });
                   }}
                 />
               </div>

@@ -2359,3 +2359,265 @@ it("guards stale turn commits and compaction markers with binding generations an
     host.close();
   }
 });
+
+it("ignores stale listGroupRooms snapshots for rooms saved concurrently during list()", async () => {
+  const { fixture, call, create } = await setup();
+  const {
+    roomId,
+    members: [member],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "a" }]);
+  const threadT = member!.threadId;
+  const threadU = await startExternalThread(fixture, "codexhost/pi-native", 26);
+
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId,
+    content: "Snapshot Guard Memory",
+    expectedVersion: 0,
+  });
+
+  const deliveredContexts: string[] = [];
+  let turnSeq = 0;
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (targetThreadId) => {
+      if (targetThreadId === threadT || targetThreadId === threadU) {
+        return { threadId: targetThreadId, harnessId: "pi", cwd: "/synthetic" };
+      }
+      return null;
+    },
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `snapshot-turn-${++turnSeq}`;
+      deliveredContexts.push(context);
+      queueMicrotask(() => {
+        host.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: () => undefined,
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    // Capture a stale snapshot (room still bound to threadT) and suspend list() before it returns.
+    const staleSnapshot = await fixture.mappingStore.listGroupRooms();
+    let releaseStaleList: ((rooms: typeof staleSnapshot) => void) | null = null;
+    const listSpy = vi.spyOn(fixture.mappingStore, "listGroupRooms").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseStaleList = resolve;
+        }),
+    );
+
+    const pendingList = host.list();
+    await vi.waitFor(() => expect(listSpy).toHaveBeenCalledTimes(1));
+
+    // While list() is in flight, rebind member from T -> U, prime U to steady state, and compact U.
+    await host.rebindMember({ roomId, memberId: member!.memberId, threadId: threadU });
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("a", member!.memberId)} prime U`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(1));
+    host.threadCompacted(threadU);
+
+    // Release the stale list snapshot (bound to T): it must NOT overwrite U's index or clear (roomId, U) compaction.
+    releaseStaleList!(staleSnapshot);
+    await pendingList;
+
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("a", member!.memberId)} wake U after stale list`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(2));
+    expect(deliveredContexts[1]).toContain("Public group chat:");
+    expect(deliveredContexts[1]).toContain(
+      '<memory version="1">\nSnapshot Guard Memory\n</memory>',
+    );
+  } finally {
+    host.close();
+  }
+});
+
+it("does not clear compaction markers when updating an already-removed member whose thread rejoined", async () => {
+  const { fixture, call, create } = await setup();
+  const {
+    roomId,
+    members: [m1],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "old" }]);
+  const sharedThread = m1!.threadId;
+
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId,
+    content: "Rejoined Member Memory",
+    expectedVersion: 0,
+  });
+
+  const deliveredContexts: string[] = [];
+  let turnSeq = 0;
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (targetThreadId) =>
+      targetThreadId === sharedThread
+        ? { threadId: sharedThread, harnessId: "pi", cwd: "/synthetic" }
+        : null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `rejoin-turn-${++turnSeq}`;
+      deliveredContexts.push(context);
+      queueMicrotask(() => {
+        host.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: () => undefined,
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    await host.list();
+    await host.removeMember({ roomId, memberId: m1!.memberId });
+    const { member: m2 } = await host.addMember({
+      roomId,
+      member: { kind: "existing", threadId: sharedThread, handle: "rejoined" },
+    });
+
+    // Prime m2 so it reaches steady state with v1 memory synced.
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("rejoined", m2.memberId)} prime rejoined`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(1));
+
+    // Compact sharedThread, then edit the already-removed m1's note.
+    host.threadCompacted(sharedThread);
+    await host.updateMember({
+      roomId,
+      memberId: m1!.memberId,
+      note: "updated note on removed member",
+    });
+
+    // m2 MUST still receive compaction recovery (rules + memory).
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("rejoined", m2.memberId)} after removed note edit`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(2));
+    expect(deliveredContexts[1]).toContain("Public group chat:");
+    expect(deliveredContexts[1]).toContain(
+      '<memory version="1">\nRejoined Member Memory\n</memory>',
+    );
+  } finally {
+    host.close();
+  }
+});
+
+it("retries full memory reconciliation and never injects unreconciled content under a stale version", async () => {
+  const { fixture, call, create } = await setup();
+  const {
+    roomId,
+    members: [member],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "a" }]);
+
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId,
+    content: "Committed v1",
+    expectedVersion: 0,
+  });
+
+  const deliveredContexts: string[] = [];
+  const diagnosed: unknown[] = [];
+  let turnSeq = 0;
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `reconcile-turn-${++turnSeq}`;
+      deliveredContexts.push(context);
+      queueMicrotask(() => {
+        host.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: () => undefined,
+    changed: () => undefined,
+    diagnose: (error) => {
+      diagnosed.push(error);
+    },
+  });
+
+  try {
+    await host.list();
+    // Initial wake syncs v1.
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("a", member!.memberId)} init v1`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(1));
+
+    // Disk drifts to new content while room metadata stays at v1, and thread compacts.
+    await fixture.mappingStore.writeGroupMemory(roomId, "Orphaned v2 content");
+    host.threadCompacted(member!.threadId);
+
+    // Fail both reconciliation saveGroupRoom attempts during prepare; allow post() and commit saveGroupRoom to succeed.
+    const originalSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+    let failReconcileSaves = 2;
+    const saveSpy = vi
+      .spyOn(fixture.mappingStore, "saveGroupRoom")
+      .mockImplementation(async (r) => {
+        if (r.roomId === roomId && r.memoryVersion === 2 && failReconcileSaves > 0) {
+          failReconcileSaves--;
+          throw new Error("Synthetic reconcile save failure");
+        }
+        return originalSave(r);
+      });
+
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("a", member!.memberId)} wake while reconcile save fails`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(2));
+    expect(failReconcileSaves).toBe(0);
+    expect(diagnosed.length).toBeGreaterThanOrEqual(2);
+
+    // Must NOT inject Orphaned v2 content under stale version="1"; rules and message still deliver.
+    expect(deliveredContexts[1]).toContain("Public group chat:");
+    expect(deliveredContexts[1]).toContain("wake while reconcile save fails");
+    expect(deliveredContexts[1]).not.toContain("<memory");
+    expect(deliveredContexts[1]).not.toContain("Orphaned v2 content");
+    expect((await host.get({ roomId })).room!.members[0]?.lastMemoryVersion).toBe(1);
+    saveSpy.mockRestore();
+
+    // Next wake fails the first read transiently, then succeeds on the in-wake full reconciliation retry.
+    const originalRead = fixture.mappingStore.readGroupMemory.bind(fixture.mappingStore);
+    vi.spyOn(fixture.mappingStore, "readGroupMemory")
+      .mockRejectedValueOnce(new Error("Transient read glitch"))
+      .mockImplementation(originalRead);
+
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("a", member!.memberId)} wake with transient read recovery`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(3));
+    expect(deliveredContexts[2]).toContain("Public group chat:");
+    expect(deliveredContexts[2]).toContain('<memory version="2">\nOrphaned v2 content\n</memory>');
+    expect((await host.get({ roomId })).room!.members[0]?.lastMemoryVersion).toBe(2);
+  } finally {
+    host.close();
+  }
+});

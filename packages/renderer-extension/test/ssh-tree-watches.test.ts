@@ -91,3 +91,32 @@ it("does not retry an unsupported watch on the same SSH connection", () => {
     watches.dispose();
   }
 });
+
+it("keeps a new subscriber when the old one unsubscribes during route invalidation", () => {
+  vi.useFakeTimers();
+  const host = "remote-ssh:reentrant";
+  const makeClient = (rev: number) => ({
+    watchThreadTree: vi.fn((receive: (value: ThreadTreeSnapshot) => void) => {
+      receive(snapshot(rev));
+      return () => {};
+    }),
+  });
+  let route = makeClient(1);
+  const service = createSshTreeWatches(() => route);
+  const stopFirst = service.subscribe(host, (value) => {
+    if (!value) stopFirst();
+  });
+  route = makeClient(2);
+  const second = vi.fn();
+  const stopSecond = service.subscribe(host, second);
+  expect(second).toHaveBeenLastCalledWith(snapshot(2));
+  expect(second.mock.calls.filter(([value]) => value?.revision === 2)).toHaveLength(1);
+  const third = vi.fn();
+  const stopThird = service.subscribe(host, third);
+  stopSecond();
+  route = makeClient(3);
+  vi.advanceTimersByTime(1000);
+  expect(third).toHaveBeenLastCalledWith(snapshot(3));
+  stopThird();
+  expect(vi.getTimerCount()).toBe(0);
+});

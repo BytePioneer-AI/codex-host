@@ -253,9 +253,18 @@ export function createDesktopExtensionApi(
       throw new Error("Invalid Desktop extension marker name");
     return `data-cx-${id}-${name}`;
   };
+  const scopedHost = (host: string | undefined) => {
+    const checked = checkedHost(host);
+    if (checked && checked !== "local" && !bridge.watchHostTree)
+      throw new Error("Host-scoped Desktop operations are unavailable");
+    return checked;
+  };
   const api: DesktopExtensionRuntimeApiV1 = {
     id,
     apiVersion: 1,
+    ...(bridge.watchHostTree
+      ? { capabilities: Object.freeze({ hostScopedThreads: true as const }) }
+      : {}),
     signal: abort.signal,
     sidebar: {
       observeRows(callback) {
@@ -304,7 +313,8 @@ export function createDesktopExtensionApi(
         ? {
             watchHostTree(host: string, cb: (value: ThreadTreeSnapshot | null) => void) {
               guard();
-              checkedHost(host);
+              if (typeof host !== "string") throw new Error("Expected a Desktop Host");
+              scopedHost(host);
               return track(bridge.watchHostTree!(host, (tree) => delivery(cb, tree)));
             },
           }
@@ -327,7 +337,7 @@ export function createDesktopExtensionApi(
                 bridge.watchUnread!(
                   [...new Set(threadIds)],
                   (snapshot) => delivery(callback, Object.freeze({ ...snapshot })),
-                  checkedHost(options?.hostId),
+                  scopedHost(options?.hostId),
                 ),
               );
             },
@@ -337,7 +347,7 @@ export function createDesktopExtensionApi(
     navigate: {
       async openThread(threadId, options) {
         guard();
-        const host = checkedHost(options?.hostId);
+        const host = scopedHost(options?.hostId);
         navigation.abort();
         navigation = new AbortController();
         await bridge.openThread(threadId, navigation.signal, host);
@@ -354,7 +364,7 @@ export function createDesktopExtensionApi(
         : {}),
       describe(harnessId, options) {
         guard();
-        return bridge.describe(harnessId, checkedHost(options?.hostId));
+        return bridge.describe(harnessId, scopedHost(options?.hostId));
       },
     },
     dom: {

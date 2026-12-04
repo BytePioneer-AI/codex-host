@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { DesktopThreadUnreadSnapshot } from "@codexhost/shared-contracts";
 import {
   createDesktopThreadUnreadWatcher,
@@ -8,6 +8,7 @@ import {
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
+  vi.useRealTimers();
   for (const stop of cleanups.splice(0)) stop();
   document.body.replaceChildren();
 });
@@ -222,4 +223,42 @@ it("uses the requested SSH marker bucket independently of local readiness, colli
   const n = values.length;
   f.change({ [remote]: ["read"] });
   expect(values).toHaveLength(n);
+});
+
+it("invalidates unread on a same-ID reconnect and across subscriptions after switching accounts", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const host = "remote-ssh:fixture";
+  let connection: object | null = {};
+  const watch = createDesktopThreadUnreadWatcher(f.owner, f.imported, () => connection);
+  const values: DesktopThreadUnreadSnapshot[] = [];
+  const attach = () => {
+    const stop = watch(["read"], (value) => values.push(value), host);
+    cleanups.push(stop);
+    return stop;
+  };
+  const summary = { conversationId: "read", hostId: host, hasUnreadTurn: true };
+  f.entries.set("local:read", { summary });
+  f.change({ [host]: ["read"] });
+  let stop = attach();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(values.at(-1)).toEqual({ read: true });
+  connection = null;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(values.at(-1)).toEqual({ read: null });
+  connection = {};
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(values.at(-1)).toEqual({ read: null });
+  f.entries.set("local:read", { summary: { ...summary } });
+  f.change({ [host]: ["read"] });
+  expect(values.at(-1)).toEqual({ read: true });
+  stop();
+  f.change({ local: [] }, "another-account");
+  stop = attach();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(values.at(-1)).toEqual({ read: null });
+  f.entries.set("local:read", { summary: { ...summary, hasUnreadTurn: false } });
+  f.change({ local: [] });
+  expect(values.at(-1)).toEqual({ read: false });
+  stop();
 });

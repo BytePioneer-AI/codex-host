@@ -52,6 +52,7 @@ export function isNativeSidebarUnread(value: unknown): value is NativeSidebarUnr
 export function createDesktopThreadUnreadWatcher(
   ownerWindow: Window,
   importModule?: (url: string) => Promise<Record<string, unknown>>,
+  resolveSshConnection?: (hostId: string) => object | null,
 ) {
   function cachedService<T>(match: (value: unknown) => value is T) {
     let loading: Promise<T | null> | undefined;
@@ -70,6 +71,43 @@ export function createDesktopThreadUnreadWatcher(
   const loadState = cachedService(isNativeThreadReadState);
   const loadReader = cachedService(isNativeSidebarUnread);
 
+  // Keep identity observations across overlapping and replacement subscriptions.
+  const sshState = new Map<
+    string,
+    {
+      account: string;
+      connection: object | null;
+      generation: number;
+      catalogEntries: WeakMap<object, number>;
+      catalogs: WeakSet<object>;
+      buckets: WeakMap<object, number>;
+    }
+  >();
+  const connectionChecks = new Set<() => void>();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const defaultConnection = {};
+  const connectionFor = (hostId: string) =>
+    resolveSshConnection ? resolveSshConnection(hostId) : defaultConnection;
+  function getSshState(hostId: string, account: string, connection: object | null) {
+    let state = sshState.get(hostId);
+    if (!state) {
+      state = {
+        account,
+        connection,
+        generation: 0,
+        catalogEntries: new WeakMap(),
+        catalogs: new WeakSet(),
+        buckets: new WeakMap(),
+      };
+      sshState.set(hostId, state);
+    } else if (state.account !== account || state.connection !== connection) {
+      state.account = account;
+      state.connection = connection;
+      state.generation++;
+    }
+    return state;
+  }
+
   return (
     threadIds: readonly string[],
     receive: (snapshot: DesktopThreadUnreadSnapshot) => void,
@@ -80,6 +118,7 @@ export function createDesktopThreadUnreadWatcher(
     let revision = 0;
     let stopScope = () => {};
     let stopState = () => {};
+    let stopConnection = () => {};
     let previous: DesktopThreadUnreadSnapshot | undefined;
     const unknown = () => Object.fromEntries(ids.map((id) => [id, null]));
     const publish = (snapshot: DesktopThreadUnreadSnapshot) => {
@@ -91,47 +130,52 @@ export function createDesktopThreadUnreadWatcher(
     publish(unknown());
     if (ids.length) {
       void Promise.all([loadState(), loadReader()]).then(([state, unread]) => {
-        if (disposed || !state || (!unread && hostId === "local")) return;
-        let lastIdentity = state.identityKey();
-        let entries = new Map<string, unknown>();
-        let retiredEntries = new Map<string, unknown>();
+        if (disposed || !state || !unread) return;
+        let connection = hostId === "local" ? null : connectionFor(hostId);
         const refresh = () => {
           const current = ++revision;
           stopScope();
           stopScope = () => {};
           if (disposed) return;
-          // Desktop persists unread UUIDs per execution Host. Its live sidebar selector,
-          // in contrast, is keyed by "local:<uuid>" even for SSH rows.
-          if (!unread) return publish(unknown());
+          const identity = state.identityKey();
+          const remote = hostId !== "local";
+          connection = remote ? connectionFor(hostId) : null;
+          const identityState = remote ? getSshState(hostId, identity, connection) : undefined;
+          if (remote && !connection) return publish(unknown());
+          const generation = identityState?.generation;
           const scope = readRendererAppScope(ownerWindow.document);
           if (!scope) return publish(unknown());
           try {
             const ready = () => {
               const saved = state.read();
-              return (
-                state.isReady() &&
-                record(saved) &&
-                (hostId !== "local" || Array.isArray(saved.local))
-              );
+              return state.isReady() && record(saved) && (remote || Array.isArray(saved.local));
             };
             if (!ready()) return publish(unknown());
-            const identity = state.identityKey();
-            if (identity !== lastIdentity) {
-              lastIdentity = identity;
-              retiredEntries = entries;
-              entries = new Map();
-            }
             const closeScope = scope.watch(({ get }) => {
               if (disposed || current !== revision) return;
               try {
-                if (!ready() || identity !== state.identityKey()) return publish(unknown());
+                if (
+                  !ready() ||
+                  identity !== state.identityKey() ||
+                  (identityState &&
+                    (identityState.generation !== generation ||
+                      connectionFor(hostId) !== connection))
+                )
+                  return publish(unknown());
                 const saved = state.read();
                 const bucket =
                   record(saved) && Object.hasOwn(saved, hostId) ? saved[hostId] : undefined;
+                const bucketEpoch = Array.isArray(bucket)
+                  ? identityState?.buckets.get(bucket)
+                  : undefined;
                 const marked =
-                  Array.isArray(bucket) && bucket.every((id) => typeof id === "string")
+                  Array.isArray(bucket) &&
+                  bucket.every((id) => typeof id === "string") &&
+                  (bucketEpoch === undefined || bucketEpoch === generation)
                     ? new Set<string>(bucket)
                     : null;
+                if (marked && identityState && bucketEpoch === undefined)
+                  identityState.buckets.set(bucket as string[], identityState.generation);
                 let others: Set<string> | undefined;
                 const markedElsewhere = (id: string) => {
                   if (!others) {
@@ -147,11 +191,14 @@ export function createDesktopThreadUnreadWatcher(
                   ids.map((id) => {
                     const key = `local:${id}`;
                     let catalogHost: unknown;
-                    let catalogEntry: unknown;
+                    let catalogEntry: Record<string, unknown> | undefined;
+                    let catalog: Map<unknown, unknown> | undefined;
+                    let summaryUnread: unknown;
                     const value = unread((...args) => {
                       const dependency = get(...args);
                       if (record(dependency) && dependency.byKey instanceof Map) {
-                        const entry: unknown = dependency.byKey.get(key);
+                        catalog = dependency.byKey;
+                        const entry: unknown = catalog.get(key);
                         if (
                           record(entry) &&
                           record(entry.summary) &&
@@ -159,20 +206,35 @@ export function createDesktopThreadUnreadWatcher(
                         ) {
                           catalogHost = entry.summary.hostId;
                           catalogEntry = entry;
+                          summaryUnread = entry.summary.hasUnreadTurn;
                         }
                       }
                       return dependency;
                     }, key);
-                    if (catalogEntry) entries.set(id, catalogEntry);
-                    else entries.delete(id);
-                    // The native live selector has no host argument. Never borrow it
-                    // for a remote row whose catalog entry is missing or owned elsewhere.
-                    if (
-                      hostId !== "local" &&
-                      (catalogHost !== hostId ||
-                        (!marked && retiredEntries.get(id) === catalogEntry))
-                    )
-                      return [id, null];
+                    // Without exact ownership the native live selector can read another Host.
+                    if (identityState) {
+                      if (!catalogEntry || !catalog || catalogHost !== hostId) return [id, null];
+                      const entryEpoch = identityState.catalogEntries.get(catalogEntry);
+                      if (!identityState.catalogs.has(catalog)) {
+                        identityState.catalogs.add(catalog);
+                        // Record entries a later subscription may request after a reconnect.
+                        for (const item of catalog.values()) {
+                          if (
+                            record(item) &&
+                            record(item.summary) &&
+                            item.summary.hostId === hostId &&
+                            !identityState.catalogEntries.has(item)
+                          ) {
+                            identityState.catalogEntries.set(item, identityState.generation);
+                          }
+                        }
+                      }
+                      if (entryEpoch === undefined)
+                        identityState.catalogEntries.set(catalogEntry, identityState.generation);
+                      if (marked) return [id, marked.has(id)];
+                      if (entryEpoch !== undefined && entryEpoch !== generation) return [id, null];
+                      return [id, typeof summaryUnread === "boolean" ? summaryUnread : null];
+                    }
                     if (catalogHost !== undefined && catalogHost !== hostId)
                       return [id, marked?.has(id) ?? null];
                     if (catalogHost === undefined && markedElsewhere(id))
@@ -191,12 +253,29 @@ export function createDesktopThreadUnreadWatcher(
             publish(unknown());
           }
         };
+        if (hostId !== "local" && resolveSshConnection) {
+          const check = () => {
+            if (!disposed && connectionFor(hostId) !== connection) refresh();
+          };
+          connectionChecks.add(check);
+          timer ??= setInterval(() => {
+            for (const checkConnection of [...connectionChecks]) checkConnection();
+          }, 1000);
+          stopConnection = () => {
+            connectionChecks.delete(check);
+            if (!connectionChecks.size) {
+              clearInterval(timer);
+              timer = undefined;
+            }
+          };
+        }
         try {
           stopState = state.subscribe({ type: "snapshot", listener: refresh });
           refresh();
         } catch {
           stopScope();
           stopState();
+          stopConnection();
           publish(unknown());
         }
       });
@@ -206,6 +285,7 @@ export function createDesktopThreadUnreadWatcher(
       revision++;
       stopScope();
       stopState();
+      stopConnection();
     };
   };
 }

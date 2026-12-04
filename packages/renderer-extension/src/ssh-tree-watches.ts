@@ -26,8 +26,9 @@ export function createSshTreeWatches(
   };
   const retire = (e: Entry) => {
     e.generation++;
-    e.stop?.();
+    const stop = e.stop;
     e.stop = undefined;
+    stop?.();
   };
   const refresh = (host: string, e: Entry) => {
     const client = resolve(host);
@@ -50,6 +51,7 @@ export function createSshTreeWatches(
           : Date.now() + Math.min(60000, 1000 * 2 ** Math.min(e.failures++, 6));
       if (e.snapshot) publish(e, null);
     };
+    e.stop = () => {};
     try {
       const stop = client.watchThreadTree((value) => {
         if (!current() || resolve(host) !== client) return;
@@ -77,22 +79,36 @@ export function createSshTreeWatches(
         };
         entries.set(host, e);
       }
-      refresh(host, e);
-      e.listeners.add(listener);
-      // A new subscription can receive its initial snapshot synchronously.
-      if (e.snapshot) listener(structuredClone(e.snapshot));
-      timer ??= setInterval(() => {
-        for (const [id, entry] of entries) refresh(id, entry);
-      }, 1000);
-      return () => {
-        if (!e.listeners.delete(listener) || e.listeners.size) return;
-        retire(e);
+      const entry = e;
+      let delivered = false;
+      const receive: Receive = (value) => {
+        delivered = true;
+        listener(value);
+      };
+      const unsubscribe = () => {
+        if (!entry.listeners.delete(receive) || entry.listeners.size || entries.get(host) !== entry)
+          return;
         entries.delete(host);
+        retire(entry);
         if (!entries.size) {
           clearInterval(timer);
           timer = undefined;
         }
       };
+      entry.listeners.add(receive);
+      try {
+        refresh(host, entry);
+        if (!delivered && entry.snapshot) receive(structuredClone(entry.snapshot));
+      } catch (error) {
+        unsubscribe();
+        throw error;
+      }
+      if (entries.size) {
+        timer ??= setInterval(() => {
+          for (const [id, current] of entries) refresh(id, current);
+        }, 1000);
+      }
+      return unsubscribe;
     },
     dispose() {
       clearInterval(timer);

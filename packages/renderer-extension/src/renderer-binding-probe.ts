@@ -4230,7 +4230,7 @@ export function installRendererBindingProbe(
       host === "local"
         ? treeRelay.subscribeScoped(receive)
         : sshTreeWatches.subscribe(host, receive),
-    watchUnread: createDesktopThreadUnreadWatcher(window),
+    watchUnread: createDesktopThreadUnreadWatcher(window, undefined, modelClientForHost),
     onHarnessChange(listener) {
       harnessChangeListeners.add(listener);
       return () => {

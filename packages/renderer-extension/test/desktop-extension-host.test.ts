@@ -437,3 +437,39 @@ it("a later navigation supersedes an in-flight click, and metadata listeners sto
   expect(changed).toHaveBeenCalledTimes(1);
   expect(stop).toHaveBeenCalledOnce();
 });
+
+it("advertises and gates host-scoped operations separately from version 1", async () => {
+  const hostId = "remote-ssh:fixture";
+  const openThread = vi.fn(async () => {});
+  const watchUnread = vi.fn(() => () => {});
+  const describe = vi.fn(() => ({ name: "Fixture" }));
+  const bridge = {
+    ready: () => true,
+    sidebar: { rows: () => [], observe: () => () => {} },
+    watchTree: () => () => {},
+    watchUnread,
+    openThread,
+    describe,
+  };
+  const old = createDesktopExtensionApi("legacy", bridge, () => {});
+  expect(old.api.apiVersion).toBe(1);
+  expect(old.api.capabilities?.hostScopedThreads).toBeUndefined();
+  await expect(old.api.navigate.openThread("same-id", { hostId })).rejects.toThrow("Host-scoped");
+  expect(() => old.api.threads.watchUnread!(["same-id"], () => {}, { hostId })).toThrow(
+    "Host-scoped",
+  );
+  expect(() => old.api.harnesses.describe("codex", { hostId })).toThrow("Host-scoped");
+  expect(openThread).not.toHaveBeenCalled();
+  expect(watchUnread).not.toHaveBeenCalled();
+  expect(describe).not.toHaveBeenCalled();
+  await old.api.navigate.openThread("local-id");
+  expect(openThread).toHaveBeenLastCalledWith("local-id", expect.any(AbortSignal), undefined);
+  const current = createDesktopExtensionApi(
+    "current",
+    { ...bridge, watchHostTree: () => () => {} },
+    () => {},
+  );
+  expect(current.api.capabilities?.hostScopedThreads).toBe(true);
+  await current.api.navigate.openThread("same-id", { hostId });
+  expect(openThread).toHaveBeenLastCalledWith("same-id", expect.any(AbortSignal), hostId);
+});

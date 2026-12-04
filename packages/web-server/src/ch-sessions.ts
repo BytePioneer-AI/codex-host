@@ -1040,11 +1040,31 @@ export class ChSessions {
       harnessId: inspection.owner === "codex" ? "codex" : inspection.harnessId,
     };
   }
-  private view(id: string, reuseIdle = false): Promise<ChThreadHistory> {
+  private view(
+    id: string,
+    reuseIdle = false,
+    options?: { swr?: boolean; expectedView?: ChThreadHistory },
+  ): Promise<ChThreadHistory> {
     id = this.id(id);
+    const swr = options?.swr === true;
+    const expectedView = options?.expectedView;
     const state = this.threads.get(id);
     const existing = state?.reading;
-    if (existing) return reuseIdle ? existing : existing.then(() => this.view(id));
+    if (existing) {
+      if (reuseIdle) return existing;
+      if (swr) {
+        if (state?.swrReading && (!expectedView || state.view === expectedView)) return existing;
+        return existing.then(() => {
+          if (this.closed) return expectedView ?? this.threads.view(id)!;
+          const current = this.threads.view(id);
+          if (expectedView && (current !== expectedView || !expectedView.log.hasFollowers)) {
+            return expectedView;
+          }
+          return this.view(id, false, options);
+        });
+      }
+      return existing.then(() => this.view(id));
+    }
     const cached = state?.view;
     const row = this.rows.get(id);
     if (
@@ -1058,7 +1078,7 @@ export class ChSessions {
       Date.now() - (state?.historyReadAt ?? 0) < 30_000
     )
       return Promise.resolve(cached);
-    const reading = this.readView(id, !reuseIdle)
+    const reading = this.readView(id, !reuseIdle, swr)
       .catch((error: unknown) => {
         if (
           !this.closed &&
@@ -1067,21 +1087,26 @@ export class ChSessions {
           (error.code === "host/resync" || error.code === -32094)
         ) {
           this.finishReading(id, reading);
-          return this.view(id, reuseIdle);
+          if (swr && expectedView && !expectedView.log.hasFollowers) return expectedView;
+          return this.view(id, reuseIdle, options);
         }
         throw error;
       })
       .finally(() => this.finishReading(id, reading));
-    this.threads.ensure(id).reading = reading;
+    const tracked = this.threads.ensure(id);
+    tracked.reading = reading;
+    if (swr) tracked.swrReading = true;
+    else delete tracked.swrReading;
     return reading;
   }
   private finishReading(id: string, reading: Promise<ChThreadHistory>): void {
     const state = this.threads.get(id);
     if (state?.reading !== reading) return;
     delete state.reading;
+    delete state.swrReading;
     this.threads.prune(id);
   }
-  private async readView(id: string, force: boolean): Promise<ChThreadHistory> {
+  private async readView(id: string, force: boolean, swr = false): Promise<ChThreadHistory> {
     const configurationRevision = this.threads.get(id)?.configurationRevision ?? 0;
     let row = this.rows.get(id) ?? this.threads.view(id)?.thread;
     let harnessId = this.threads.harnessId(id);
@@ -1209,7 +1234,10 @@ export class ChSessions {
       view.log.setProjection("nativeConnection", {
         state: this.hostOnline ? "connected" : "reconnecting",
       });
-    this.threads.ensure(id).historyReadAt = Date.now();
+    // Background SWR reconciliation must not extend idle eviction after all followers left.
+    if (!swr || view.log.hasFollowers) {
+      this.threads.ensure(id).historyReadAt = Date.now();
+    }
     const name = await this.catalog.name(harnessId);
     if (this.threads.view(id) !== view)
       throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
@@ -3000,22 +3028,48 @@ export class ChSessions {
       sink.onClose(() => unfollow?.());
       const cachedState = this.threads.get(threadId);
       const cachedView =
-        this.realtime && !cachedState?.reading && cachedState?.view?.isLoaded
+        this.realtime &&
+        cachedState?.followedOnce &&
+        cachedState.view?.isLoaded &&
+        (!cachedState.reading || cachedState.swrReading)
           ? cachedState.view
           : undefined;
       if (cachedView) {
+        const followAt = Date.now();
+        cachedState!.historyReadAt = followAt;
         if (cachedState?.usageReadAt !== undefined && !cachedState.usage)
           this.loadUsage(cachedView, true);
         cachedView.log.follow(toolOutputSink(cachedView.log, sink), request);
         // Push the cached window immediately (SWR) and reconcile against Host in the background
         // so changes made while unfollowed stream in cursor order without blocking first paint.
-        void this.view(request.address.sessionId, false).catch((error: unknown) => {
+        const onReconcileError = (error: unknown) => {
           if (sink.closed || this.closed) return;
           sink.fail(
             error instanceof RpcError ? error.code : "host/disconnected",
             error instanceof Error ? error.message : "CH is unavailable; refresh to reconnect.",
+            error instanceof RpcError ? error.details : undefined,
           );
-        });
+        };
+        if (cachedState?.swrReading && cachedState.reading) {
+          void cachedState.reading.catch(onReconcileError);
+        } else {
+          // Schedule via setImmediate so rapid switch-away / immediate sink close cancels
+          // cleanly before issuing a Host snapshot, matching prefetchOlder().
+          const reconcile = setImmediate(() => {
+            if (
+              sink.closed ||
+              this.closed ||
+              this.threads.view(threadId) !== cachedView ||
+              !cachedView.log.hasFollowers
+            )
+              return;
+            void this.view(request.address.sessionId, false, {
+              swr: true,
+              expectedView: cachedView,
+            }).catch(onReconcileError);
+          });
+          sink.onClose(() => clearImmediate(reconcile));
+        }
         const prefetch = setImmediate(() => {
           if (!sink.closed && !this.closed) void cachedView.prefetchOlder().catch(() => {});
         });
@@ -3028,6 +3082,7 @@ export class ChSessions {
       // Reopening a Thread must not retain a snapshot that went stale while it
       // had no realtime follower. The initial open already has a read in flight.
       const tracked = this.threads.get(view.thread.id);
+      if (tracked && tracked.view === view) tracked.followedOnce = true;
       if (tracked?.usageReadAt !== undefined && !tracked.usage) this.loadUsage(view, true);
       view.log.follow(toolOutputSink(view.log, sink), request);
       // Publish first; prefetch just one older page, never drain all history.

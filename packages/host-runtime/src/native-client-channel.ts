@@ -627,7 +627,11 @@ export class NativeClientChannel {
     return this.#request(method, params);
   }
 
-  async #request(method: string, params: JsonObject): Promise<NativeClientReply> {
+  async #request(
+    method: string,
+    params: JsonObject,
+    options?: { onRetry?: () => void },
+  ): Promise<NativeClientReply> {
     const threadId = threadIdFromParams(params);
     if (method === "codexhost/thread/collaboration-mode/select") {
       if (!threadId || (params.mode !== "plan" && params.mode !== "default"))
@@ -690,7 +694,7 @@ export class NativeClientChannel {
         method === "thread/queue/add" ||
         method === "thread/queue/start" ||
         method === "codexhost/thread/queue/send-now");
-    if (!sending) return this.#dispatchRequest(method, params);
+    if (!sending) return this.#dispatchRequest(method, params, options);
     const pending = this.#unconfirmedModes.get(threadId);
     if (
       pending &&
@@ -709,7 +713,7 @@ export class NativeClientChannel {
       };
     this.#sending.set(threadId, (this.#sending.get(threadId) ?? 0) + 1);
     try {
-      return await this.#dispatchRequest(method, params);
+      return await this.#dispatchRequest(method, params, options);
     } finally {
       const remaining = (this.#sending.get(threadId) ?? 1) - 1;
       if (remaining) this.#sending.set(threadId, remaining);
@@ -717,7 +721,11 @@ export class NativeClientChannel {
     }
   }
 
-  async #dispatchRequest(method: string, params: JsonObject): Promise<NativeClientReply> {
+  async #dispatchRequest(
+    method: string,
+    params: JsonObject,
+    options?: { onRetry?: () => void },
+  ): Promise<NativeClientReply> {
     const generation = this.#generationToken;
     const stale = (): NativeClientReply => ({
       error: {
@@ -838,6 +846,7 @@ export class NativeClientChannel {
     // read errors within one bounded window; persistent errors and writes stay intact.
     for (const delayMs of [50, 100, 200, 400]) {
       if (!shouldRetryMaterialization(reply)) break;
+      options?.onRetry?.();
       await delay(delayMs);
       if (generation !== this.#generationToken) return stale();
       reply = await this.#host.request(method, params);
@@ -1138,8 +1147,34 @@ export class NativeClientChannel {
         }
       }
       const applyHistory = this.#asyncQuestions.captureHistory(threadId);
+      let readRetrying = false;
+      let readFailed = false;
+      const readPromise = this.#request(
+        "thread/read",
+        { threadId, includeTurns: false },
+        {
+          onRetry: () => {
+            readRetrying = true;
+          },
+        },
+      ).then((reply) => {
+        if ("error" in reply) readFailed = true;
+        return reply;
+      });
+      readPromise.catch(() => {});
+      // Yield two microtasks so a fast empty-rollout retry or immediate thread/read
+      // failure defers sibling RPCs until metadata materializes, while real IPC
+      // round-trips still dispatch thread/turns/list and thread/queue/list in parallel.
+      await Promise.resolve();
+      await Promise.resolve();
+      if (readRetrying || readFailed) {
+        const read = await readPromise;
+        assertGeneration();
+        if ("error" in read)
+          throw new ClientChannelRequestError(read.error.code, read.error.message);
+      }
       const [read, turnsReply, queueReply, handoff, roleSnapshot] = await Promise.all([
-        this.#request("thread/read", { threadId, includeTurns: false }),
+        readPromise,
         this.#request("thread/turns/list", {
           threadId,
           limit: 5,

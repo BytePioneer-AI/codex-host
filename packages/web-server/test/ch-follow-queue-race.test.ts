@@ -217,3 +217,84 @@ it("pushes cached loaded view immediately on session/follow and reconciles host 
     assert.ok(eventSeqs[i]! > eventSeqs[i - 1]!, "reconciled event seqs must never move backwards");
   }
 });
+
+it("skips cancelled SWR reconciliations and coalesces rapid reopen without serial double reads", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "ch-follow-swr-rapid-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  const row = host.add("rapid-thread", directory);
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(directory), directory),
+    new EventHub(directory),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  const streams = new Streams();
+  sessions.register(rpc, streams);
+  const follow = streams.endpoints.get("session/follow");
+  assert.ok(follow);
+
+  const makeSink = (id: string) => {
+    const frames: Array<Record<string, unknown>> = [];
+    const cleanups: Array<() => void> = [];
+    let closed = false;
+    const sink: StreamSink = {
+      id,
+      get closed() {
+        return closed;
+      },
+      push: (frame) => frames.push(frame as Record<string, unknown>),
+      onClose: (cleanup) => cleanups.push(cleanup),
+      end: () => {
+        closed = true;
+        for (const cleanup of cleanups.splice(0)) cleanup();
+      },
+      fail: (code, message) => {
+        throw new Error(`${code}: ${message}`);
+      },
+    };
+    return { sink, frames };
+  };
+
+  // Warm the view once via follow.
+  const warm = makeSink("warm");
+  await follow({ request: { address: { sessionId: row.id } } }, warm.sink);
+  warm.sink.end();
+  const snapshotsAfterWarm = host.snapshots;
+
+  // Immediate open + close (rapid A -> B -> C switch-away) must not pile up background snapshots.
+  const transient = makeSink("transient");
+  await follow({ request: { address: { sessionId: row.id } } }, transient.sink);
+  transient.sink.end();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(host.snapshots, snapshotsAfterWarm);
+
+  // While one SWR snapshot is in flight, a second follow gets the cached frame immediately
+  // and shares the in-flight SWR read instead of chaining a second serial snapshot.
+  const requested = Promise.withResolvers<undefined>();
+  const release = Promise.withResolvers<undefined>();
+  t.after(() => release.resolve(undefined));
+  host.delaySnapshot = async () => {
+    requested.resolve(undefined);
+    await release.promise;
+  };
+  const firstReopen = makeSink("reopen-1");
+  t.after(() => firstReopen.sink.end());
+  await follow({ request: { address: { sessionId: row.id } } }, firstReopen.sink);
+  await requested.promise;
+
+  const secondReopen = makeSink("reopen-2");
+  t.after(() => secondReopen.sink.end());
+  await follow({ request: { address: { sessionId: row.id } } }, secondReopen.sink);
+  assert.equal(secondReopen.frames[0]?.type, "snapshot");
+
+  host.delaySnapshot = undefined;
+  release.resolve(undefined);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(
+    host.snapshots,
+    snapshotsAfterWarm + 1,
+    "concurrent SWR follow must share the in-flight read instead of chaining a duplicate snapshot",
+  );
+});

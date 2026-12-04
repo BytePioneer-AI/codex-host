@@ -322,4 +322,28 @@ describe("Codex session usage capability", () => {
       await plugin.close();
     }
   });
+
+  it("invalidates cached session usage when a new rollout or archive shard appears for the same thread", async () => {
+    await writeFile(file, line("session_meta", { id: thread, session_id: thread }) + request("r1"));
+    const plugin = adapter();
+    try {
+      const first = await plugin.sessionUsage.read(thread, signal());
+      expect(first?.usage?.inputTokens).toBe(100);
+
+      // Add a second shard for the same thread in archived_sessions without modifying the original file.
+      const archivedDir = path.join(home, "archived_sessions");
+      await mkdir(archivedDir, { recursive: true });
+      const shard = path.join(archivedDir, `rollout-2026-01-02T00-00-00-${thread}.jsonl`);
+      await writeFile(
+        shard,
+        line("session_meta", { id: thread, session_id: thread }) + request("r2", "model-b"),
+      );
+
+      const second = await plugin.sessionUsage.read(thread, signal());
+      expect(second?.usage?.inputTokens).toBe(200);
+      expect(second?.requests.map((r) => r.model)).toEqual(["model-a", "model-b"]);
+    } finally {
+      await plugin.close();
+    }
+  });
 });

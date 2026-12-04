@@ -293,13 +293,17 @@ export class ChThreadHistory extends ChThreadView {
           "CH history was rewritten. Reload this page to reopen its current history.",
         );
       if (!this.loaded) {
-        this.pagination.cursor = recent.nextCursor;
-        const chronological = descending.reverse();
+        const chronological = [...descending].reverse();
         await this.prewarmImages?.(chronological);
+        if (isStale()) return;
         this.ensureCurrent();
+        this.pagination.cursor = recent.nextCursor;
         this.update({ ...thread, turns: chronological }, snapshot?.activeTurnId);
         this.loaded = true;
       } else {
+        await this.prewarmImages?.(descending);
+        if (isStale()) return;
+        this.ensureCurrent();
         if (!newestKnown) this.pagination.cursor = recent.nextCursor;
         const newTurns = newestKnown
           ? descending.slice(
@@ -313,8 +317,6 @@ export class ChThreadHistory extends ChThreadView {
           ...this.thread.turns.map((turn) => incoming.get(turn.id) ?? turn),
           ...newTurns.reverse().filter((turn) => !known.has(turn.id)),
         ];
-        await this.prewarmImages?.(descending);
-        this.ensureCurrent();
         this.update(
           {
             ...thread,

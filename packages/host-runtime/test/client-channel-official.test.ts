@@ -1389,3 +1389,43 @@ it("dispatches thread/read, thread/turns/list, and thread/queue/list in parallel
   expect(snapshot.queue?.items).toHaveLength(1);
   expect(snapshot.queue?.items[0]?.clientUserMessageId).toBe("q-1");
 });
+
+it("does not emit unhandledRejection when handoff or roleSnapshot rejects after early snapshot failure", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const events = new ClientChannelEvents();
+    const host = new ClientChannelHost({
+      events,
+      locateExternalThread: async () => ({ kind: "official" }),
+      loadedThread: () => undefined,
+      readThreadHandoff: () =>
+        new Promise((_, reject) => setTimeout(() => reject(new Error("handoff boom")), 5)),
+      readThreadRoleSnapshot: () =>
+        new Promise((_, reject) => setTimeout(() => reject(new Error("role boom")), 5)),
+      environment: () => ({}),
+      request: async () => ({ error: { code: -32601, message: "unused" } }),
+      notify: () => {},
+      onNativeResponse: () => {},
+      native: {
+        events,
+        respond: async () => {},
+        request: async (method: string) => {
+          if (method === "thread/resume") {
+            return { error: { code: -32600, message: "resume failed early" } };
+          }
+          return { error: { code: -32601, message: `Unexpected ${method}` } };
+        },
+      },
+    } as never);
+
+    await expect(host.clientSnapshot("early-fail-thread")).rejects.toThrow("resume failed early");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});

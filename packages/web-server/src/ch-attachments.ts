@@ -1,5 +1,6 @@
 /** Disposable native attachment presentation. CH history owns references; local files own bytes. */
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { stat as statAsync } from "node:fs/promises";
 import { basename, resolve, isAbsolute } from "node:path";
 import {
@@ -35,7 +36,9 @@ function unavailable(): never {
 }
 
 interface CachedPathInspection {
+  ino: number;
   mtimeMs: number;
+  ctimeMs: number;
   size: number;
   ref: WebImageRef;
   fingerprint: string;
@@ -43,6 +46,33 @@ interface CachedPathInspection {
 
 const MAX_INSPECTED_PATHS = 256;
 const PREWARM_CONCURRENCY = 4;
+
+function normalizeLocalPath(path: string): string {
+  return process.platform === "win32" ? path.replace(/^\/(?=[A-Za-z]:[/\\])/u, "") : path;
+}
+
+function isSafePrewarmPath(path: string): boolean {
+  return (
+    isAbsolute(path) &&
+    !path.startsWith("\\\\") &&
+    !path.startsWith("//") &&
+    !/[\u0000-\u001f\u007f]/u.test(path) &&
+    !path.split(/[\\/]/u).includes("..")
+  );
+}
+
+function statMatchesInspection(
+  info: { isFile(): boolean; ino: number; mtimeMs: number; ctimeMs: number; size: number },
+  cached: CachedPathInspection,
+): boolean {
+  return (
+    info.isFile() &&
+    info.ino === cached.ino &&
+    info.mtimeMs === cached.mtimeMs &&
+    info.ctimeMs === cached.ctimeMs &&
+    info.size === cached.size
+  );
+}
 
 export class ChAttachments {
   private readonly viewedImages = new Map<string, { ref: ImageRef; bytes: Buffer }>();
@@ -62,6 +92,20 @@ export class ChAttachments {
       const oldest = this.inspectedPaths.keys().next().value;
       if (oldest !== undefined) this.inspectedPaths.delete(oldest);
     }
+  }
+
+  private rememberFreshPrewarmedPath(path: string, entry: CachedPathInspection): void {
+    this.freshPrewarmedPaths.delete(path);
+    this.freshPrewarmedPaths.set(path, entry);
+    if (this.freshPrewarmedPaths.size > MAX_INSPECTED_PATHS) {
+      const oldest = this.freshPrewarmedPaths.keys().next().value;
+      if (oldest !== undefined) this.freshPrewarmedPaths.delete(oldest);
+    }
+  }
+
+  private invalidatePathCache(path: string): void {
+    this.freshPrewarmedPaths.delete(path);
+    this.inspectedPaths.delete(path);
   }
 
   private async bytesAsync(source: NativeImageSource): Promise<ReturnType<typeof inspectImage>> {
@@ -112,35 +156,37 @@ export class ChAttachments {
       while (index < tasks.length) {
         const task = tasks[index++];
         if (!task) break;
-        const normalizedPath =
-          process.platform === "win32"
-            ? task.path.replace(/^\/(?=[A-Za-z]:[/\\])/u, "")
-            : task.path;
+        const normalizedPath = normalizeLocalPath(task.path);
+        if (!isSafePrewarmPath(normalizedPath)) {
+          this.invalidatePathCache(task.path);
+          continue;
+        }
         try {
           const info = await statAsync(normalizedPath);
-          if (!info.isFile()) continue;
+          if (!info.isFile()) {
+            this.invalidatePathCache(task.path);
+            continue;
+          }
           const cached = this.inspectedPaths.get(task.path);
-          if (
-            task.kind === "user" &&
-            cached &&
-            cached.mtimeMs === info.mtimeMs &&
-            cached.size === info.size
-          ) {
+          if (task.kind === "user" && cached && statMatchesInspection(info, cached)) {
             this.rememberInspectedPath(task.path, cached);
-            this.freshPrewarmedPaths.set(task.path, cached);
+            this.rememberFreshPrewarmedPath(task.path, cached);
             continue;
           }
           const bytes = await readImageFileAsync(task.path);
+          const after = await statAsync(normalizedPath);
           const inspected = inspectImage(bytes);
           const entry: CachedPathInspection = {
-            mtimeMs: info.mtimeMs,
-            size: info.size,
+            ino: after.ino,
+            mtimeMs: after.mtimeMs,
+            ctimeMs: after.ctimeMs,
+            size: after.size,
             ref: inspected.ref,
             fingerprint: inspected.leaf,
           };
           this.rememberInspectedPath(task.path, entry);
-          this.freshPrewarmedPaths.set(task.path, entry);
-          if (task.kind === "imageView") {
+          this.rememberFreshPrewarmedPath(task.path, entry);
+          if (task.kind === "imageView" && !this.viewedImages.has(task.attachmentId)) {
             const label = basename(task.path.replaceAll("\\", "/"));
             this.rememberImageView(
               {
@@ -153,7 +199,7 @@ export class ChAttachments {
             );
           }
         } catch {
-          this.freshPrewarmedPaths.delete(task.path);
+          this.invalidatePathCache(task.path);
         }
       }
     };
@@ -215,12 +261,23 @@ export class ChAttachments {
     if (path !== undefined && observationId === undefined) {
       const prewarmed = this.freshPrewarmedPaths.get(path);
       if (prewarmed) {
-        return {
-          ...prewarmed.ref,
-          attachmentId,
-          name: label,
-          fingerprint: prewarmed.fingerprint,
-        };
+        let fresh = false;
+        try {
+          const info = statSync(normalizeLocalPath(path));
+          fresh = statMatchesInspection(info, prewarmed);
+        } catch {
+          fresh = false;
+        }
+        if (fresh) {
+          this.rememberFreshPrewarmedPath(path, prewarmed);
+          return {
+            ...prewarmed.ref,
+            attachmentId,
+            name: label,
+            fingerprint: prewarmed.fingerprint,
+          };
+        }
+        this.invalidatePathCache(path);
       }
     }
     const fallback: ImageRef = {
@@ -383,7 +440,11 @@ export class ChAttachments {
   ): Promise<{ attachment: ImageRef; data: string }> {
     try {
       const image = await this.bytesAsync(source);
-      if (expected.fingerprint && expected.fingerprint !== image.leaf) return unavailable();
+      if (expected.fingerprint && expected.fingerprint !== image.leaf) {
+        const path = imagePath(source);
+        if (path !== undefined) this.invalidatePathCache(path);
+        return unavailable();
+      }
       return {
         attachment: { ...expected, ...image.ref, attachmentId, fingerprint: image.leaf },
         data: image.bytes.toString("base64"),
@@ -458,7 +519,11 @@ export class ChAttachments {
   ): { attachment: ImageRef; data: string } {
     try {
       const image = this.bytes(source);
-      if (expected.fingerprint && expected.fingerprint !== image.leaf) return unavailable();
+      if (expected.fingerprint && expected.fingerprint !== image.leaf) {
+        const path = imagePath(source);
+        if (path !== undefined) this.invalidatePathCache(path);
+        return unavailable();
+      }
       return {
         attachment: { ...expected, ...image.ref, attachmentId, fingerprint: image.leaf },
         data: image.bytes.toString("base64"),

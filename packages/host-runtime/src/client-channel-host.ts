@@ -523,12 +523,17 @@ export class ClientChannelHost {
       throw new ClientChannelRequestError(location.error.code, location.error.message);
     if (location.kind === "official") {
       if (!this.#native) throw new Error("Thread is not owned by this local Host");
+      const handoff = this.#host.readThreadHandoff?.(threadId).then((value) => value ?? undefined);
+      const roleSnapshot = this.#host
+        .readThreadRoleSnapshot?.(threadId)
+        .then((value) => value ?? undefined);
+      // Absorb early rejections if `snapshot()` throws before awaiting these in `Promise.all`.
+      handoff?.catch(() => {});
+      roleSnapshot?.catch(() => {});
       return this.#native.snapshot(threadId, options, {
         includeQueue: true,
-        handoff: this.#host.readThreadHandoff?.(threadId).then((value) => value ?? undefined),
-        roleSnapshot: this.#host
-          .readThreadRoleSnapshot?.(threadId)
-          .then((value) => value ?? undefined),
+        handoff,
+        roleSnapshot,
         clientIdForTurn: (turnId) => this.#clientReceipts.clientIdForTurn(threadId, turnId),
       });
     }

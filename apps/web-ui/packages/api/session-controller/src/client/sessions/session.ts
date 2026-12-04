@@ -976,13 +976,19 @@ export class Session implements SessionFace {
     // page/baseline pair instead of applying it to an unrelated repair cut.
     const currentSnapshot = this.eventSource.getSnapshot();
     const visible = this.assistantStream.replace(entries, assistantStream);
+    const hasTransientEntry =
+      assistantStream?.activeAttempt !== undefined ||
+      visible.some((entry) => entry.type === "transient") ||
+      currentSnapshot.entries.some((entry) => entry.type === "transient");
     const sameWindow =
       unchanged &&
+      !hasTransientEntry &&
       visible.length === currentSnapshot.entries.length &&
       hasMore === currentSnapshot.hasMore &&
-      (visible.length === 0 ||
-        (visible[0]?.event.seq === currentSnapshot.entries[0]?.event.seq &&
-          visible.at(-1)?.event.seq === currentSnapshot.entries.at(-1)?.event.seq));
+      visible.every((entry, index) => {
+        const current = currentSnapshot.entries[index];
+        return current?.type === entry.type && current.event.seq === entry.event.seq;
+      });
     this.baseSeq = SessionLogOffset(entries[0]?.event.seq ?? 0);
     this.hasMore = hasMore;
     if (this.pendingHistory !== null) {

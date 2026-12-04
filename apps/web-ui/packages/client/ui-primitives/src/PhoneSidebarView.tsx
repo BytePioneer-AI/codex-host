@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   type ReactNode,
+  type RefObject,
   type MutableRefObject,
 } from "react";
 import { createPortal } from "react-dom";
@@ -17,6 +18,7 @@ import css from "./PhoneSidebarView.module.css";
 
 const PhoneSidebarContext = createContext<{
   target: HTMLElement | null;
+  drawer: RefObject<HTMLElement>;
   backLabel: string;
   open: boolean;
   close: () => void;
@@ -26,6 +28,7 @@ const PhoneSidebarContext = createContext<{
 
 export function PhoneSidebarProvider({
   target,
+  drawer,
   backLabel,
   open,
   close,
@@ -33,6 +36,7 @@ export function PhoneSidebarProvider({
   children,
 }: {
   target: HTMLElement | null;
+  drawer: RefObject<HTMLElement>;
   backLabel: string;
   open: boolean;
   close: () => void;
@@ -41,8 +45,9 @@ export function PhoneSidebarProvider({
 }) {
   const returnFocus = useRef<HTMLElement | null>(null);
   const value = useMemo(
-    () => (target === null ? null : { target, backLabel, open, close, enterView, returnFocus }),
-    [target, backLabel, open, close, enterView],
+    () =>
+      target === null ? null : { target, drawer, backLabel, open, close, enterView, returnFocus },
+    [target, drawer, backLabel, open, close, enterView],
   );
   return <PhoneSidebarContext.Provider value={value}>{children}</PhoneSidebarContext.Provider>;
 }
@@ -55,15 +60,16 @@ export function usePhoneSidebar() {
 export function PhoneSidebarView({
   title,
   onBack,
-  footerBackLabel,
+  details,
+  returnTo,
   children,
   className,
   onKeyDownCapture,
 }: {
   title: string;
   onBack: () => void;
-  /** Optional thumb-reachable return for the session details view only. */
-  footerBackLabel?: string | undefined;
+  details?: ReactNode;
+  returnTo?: HTMLElement | null | undefined;
   children: ReactNode;
   className?: string | undefined;
   onKeyDownCapture?: React.KeyboardEventHandler<HTMLDivElement> | undefined;
@@ -71,22 +77,22 @@ export function PhoneSidebarView({
   const sidebar = usePhoneSidebar();
   const view = useRef<HTMLDivElement>(null);
   const target = sidebar?.target;
+  const drawer = sidebar?.drawer;
   const enterView = sidebar?.enterView;
   const returnFocus = sidebar?.returnFocus;
   useLayoutEffect(() => enterView?.(), [enterView]);
   useLayoutEffect(() => {
     const active = document.activeElement;
-    const previous = active instanceof HTMLElement && active !== document.body ? active : null;
-    const content = target?.parentElement?.querySelector<HTMLElement>(
-      "[data-phone-sidebar-content]",
-    );
+    const previous =
+      returnTo ?? (active instanceof HTMLElement && active !== document.body ? active : null);
+    const content = drawer?.current?.querySelector<HTMLElement>("[data-phone-sidebar-content]");
     if (previous && content?.contains(previous) && returnFocus) returnFocus.current = previous;
     if (content) content.inert = true;
     return () => {
       queueMicrotask(() => {
         if (content) content.inert = target?.querySelector("[data-phone-sidebar-view]") !== null;
         const focused = document.activeElement;
-        if (!target?.closest("[data-phone-drawer][data-open]")) return;
+        if (!drawer?.current?.hasAttribute("data-open")) return;
         if (
           focused !== document.body &&
           focused?.isConnected &&
@@ -94,9 +100,7 @@ export function PhoneSidebarView({
           content?.contains(focused) !== true
         )
           return;
-        const fallback = target
-          ?.closest("[data-phone-drawer]")
-          ?.querySelector<HTMLElement>("[data-phone-sidebar-return]");
+        const fallback = drawer?.current?.querySelector<HTMLElement>("[data-phone-sidebar-return]");
         const control =
           previous?.isConnected && previous.getClientRects().length > 0
             ? previous
@@ -106,7 +110,7 @@ export function PhoneSidebarView({
         control?.focus({ preventScroll: true });
       });
     };
-  }, [target, returnFocus]);
+  }, [target, drawer, returnFocus, returnTo]);
   useModalLayer(view, sidebar?.open === true, onBack);
   const back = useRef(onBack);
   back.current = onBack;
@@ -117,41 +121,39 @@ export function PhoneSidebarView({
     if (closed) back.current();
   }, [sidebar?.open]);
   if (sidebar?.target == null) return null;
-  const content = (
-    <>
-      <div className={css.header}>
-        <button type="button" className={css.back} aria-label={sidebar.backLabel} onClick={onBack}>
-          <IconChevronLeftOutlineRegular />
-        </button>
-        <h2>{title}</h2>
-      </div>
-      {children}
-    </>
-  );
   return createPortal(
-    <div
-      ref={view}
-      className={clsx(className, css.view, footerBackLabel !== undefined && css.withFooter)}
-      data-phone-sidebar-view
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      tabIndex={-1}
-      onKeyDownCapture={onKeyDownCapture}
-      onClick={(event) => event.stopPropagation()}
-    >
-      {footerBackLabel === undefined ? (
-        content
-      ) : (
-        <>
-          <div className={css.content}>{content}</div>
-          <div className={css.footer}>
-            <button type="button" className={css.footerBack} onClick={onBack}>
-              {footerBackLabel}
-            </button>
-          </div>
-        </>
-      )}
+    <div className={css.layer} onClick={(event) => event.stopPropagation()}>
+      <button
+        type="button"
+        className={css.scrim}
+        aria-hidden="true"
+        tabIndex={-1}
+        onClick={onBack}
+      />
+      <div
+        ref={view}
+        className={clsx(className, css.view)}
+        data-phone-sidebar-view
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabIndex={-1}
+        onKeyDownCapture={onKeyDownCapture}
+      >
+        <div className={css.header}>
+          <button
+            type="button"
+            className={css.back}
+            aria-label={sidebar.backLabel}
+            onClick={onBack}
+          >
+            <IconChevronLeftOutlineRegular />
+          </button>
+          <h2>{title}</h2>
+        </div>
+        {details}
+        {children}
+      </div>
     </div>,
     sidebar.target,
   );

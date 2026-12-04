@@ -128,6 +128,7 @@ export function ProjectDefaultHarnessDialog({
 
   return (
     <Modal
+      phoneSidebar
       open
       onClose={close}
       closeLabel={t("close")}

@@ -59,3 +59,25 @@
     inset: -12px -4px;
   }
 }
+
+:global(html[data-ios-vv]) .switch {
+  width: 51px;
+  height: 31px;
+}
+:global(html[data-ios-vv]) .switch[aria-checked="true"] {
+  background: var(--dsw-alias-state-success-primary, #248a3d);
+}
+:global(html[data-ios-vv]) .switch .thumb {
+  width: 27px;
+  height: 27px;
+  background: white;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.18);
+}
+:global(html[data-ios-vv]) .switch[aria-checked="true"] .thumb {
+  transform: translateX(20px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .thumb {
+    transition: none;
+  }
+}

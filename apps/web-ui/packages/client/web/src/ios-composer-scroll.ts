@@ -3,16 +3,7 @@
  * @module @deepseek-ai/dsh-client-web/src/ios-composer-scroll
  */
 
-/**
- * Detect WebKit on iPhone, iPad and desktop-mode iPad.
- * @returns true when the page runs on iOS or iPadOS.
- */
-function isAppleTouchDevice(): boolean {
-  return (
-    /iPhone|iPad|iPod/u.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
-  );
-}
+import { isAppleTouchDevice } from "@deepseek-ai/dsh-client-ui-primitives/src/apple-touch-device.ts";
 
 /**
  * Stop the composer editor from scrolling the page itself on iOS. Lexical reveals the caret

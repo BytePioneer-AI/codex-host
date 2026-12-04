@@ -85,6 +85,7 @@ export type {
 export { ShortcutKeys } from "./ShortcutKeys.tsx";
 export { observeComposition } from "./keyboard-composition.ts";
 export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
+export { isPhoneLayoutSize, useCoarsePointer, usePhoneLayout } from "./phone-layout.ts";
 export { closeTopModal, isBehindModal, modalSelector, useModalLayer } from "./useModalLayer.ts";
 export { Modal } from "./Modal.tsx";
 export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
@@ -225,3 +226,4 @@ export { ImageLightbox } from "./ImageLightbox.tsx";
 export type { ImageLightboxLabels } from "./ImageLightbox.tsx";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
 export { setHarnessIconSourceResolver } from "./harness-icon-sources.ts";
+export { isAppleTouchDevice } from "./apple-touch-device.ts";

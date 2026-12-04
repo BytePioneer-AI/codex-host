@@ -3,17 +3,7 @@
  * @module @deepseek-ai/dsh-client-web/src/ios-focus-zoom
  */
 
-/**
- * Detect WebKit on iPhone, iPad and desktop-mode iPad. Every iOS browser uses
- * WebKit, so this covers Safari and third-party browsers alike.
- * @returns true when the page runs on iOS or iPadOS.
- */
-function isAppleTouchDevice(): boolean {
-  return (
-    /iPhone|iPad|iPod/u.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
-  );
-}
+import { isAppleTouchDevice } from "@deepseek-ai/dsh-client-ui-primitives/src/apple-touch-device.ts";
 
 /**
  * Keep iOS from zooming the page when an editable element below 16px gains

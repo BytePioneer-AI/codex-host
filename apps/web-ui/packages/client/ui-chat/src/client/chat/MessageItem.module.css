@@ -601,3 +601,8 @@ button.fileCard:active {
   gap: 8px;
   margin-top: 8px;
 }
+
+:global([data-phone]) .bubble {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, var(--dsw-alias-bg-base));
+  border-radius: 20px;
+}

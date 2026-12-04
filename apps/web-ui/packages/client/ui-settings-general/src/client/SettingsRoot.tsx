@@ -26,6 +26,8 @@ import {
   ConnectionIndicator,
   Tooltip,
   useModalLayer,
+  usePhoneLayout,
+  IconChevronLeftOutlineRegular,
   IconCloseOutlineRegular,
   IconSettingsAboutOutline,
   IconSettingsAccountsOutline,
@@ -152,7 +154,7 @@ type PanelProps = {
   t: SettingsRootComponentProps["t"];
   renderSlot: SettingsRootComponentProps["renderSlot"];
   activeId: string | undefined;
-  onSelect: (id: string) => void;
+  onSelect: (id: string | undefined) => void;
   onClose: () => void;
 };
 
@@ -175,7 +177,17 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
 
   const panel = useRef<HTMLDivElement>(null);
   const navList = useRef<HTMLDivElement>(null);
+  const phone = usePhoneLayout();
+  // Phone settings is a list, then the chosen section. Desktop keeps both.
+  const drilled = activeId !== undefined;
+  const selectedButton = useRef<HTMLButtonElement | null>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
   useModalLayer(panel, true, onClose);
+  useEffect(() => {
+    if (!phone) return;
+    if (drilled) backButton.current?.focus({ preventScroll: true });
+    else selectedButton.current?.focus({ preventScroll: true });
+  }, [phone, drilled]);
 
   useEffect(() => {
     const activeButton = navList.current?.querySelector<HTMLButtonElement>('[aria-current="true"]');
@@ -193,10 +205,13 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
         ref={panel}
         tabIndex={-1}
         data-shortcut-modal="settings"
-        className={css.panel}
+        className={clsx(css.panel, phone && css.phoneStack, phone && drilled && css.drilled)}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={titleId}
+        aria-labelledby={phone && drilled ? undefined : titleId}
+        aria-label={
+          phone && drilled ? orderedRows.find((row) => row.id === active)?.label : undefined
+        }
       >
         <nav className={css.nav}>
           <div
@@ -205,6 +220,12 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
             tabIndex={-1}
             data-modal-autofocus={active === undefined ? "" : undefined}
           >
+            {phone && (
+              <button type="button" className={css.phoneClose} onClick={onClose}>
+                <IconCloseOutlineRegular size={16} />
+                <span className={css.hiddenLabel}>{t("close")}</span>
+              </button>
+            )}
             {renderSlot("settings.header", {})}
           </div>
           <div ref={navList} className={css.navList}>
@@ -222,7 +243,8 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
                     className={clsx(css.navCell, row.id === active && css.active)}
                     aria-current={row.id === active ? "true" : undefined}
                     data-modal-autofocus={row.id === active ? "" : undefined}
-                    onClick={() => {
+                    onClick={(event) => {
+                      selectedButton.current = event.currentTarget;
                       onSelect(row.id);
                     }}
                   >
@@ -237,6 +259,17 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
         </nav>
         <div className={css.content}>
           <div className={css.header}>
+            {phone && drilled && (
+              <button
+                ref={backButton}
+                type="button"
+                className={css.stackBack}
+                aria-label={t("backToList")}
+                onClick={() => onSelect(undefined)}
+              >
+                <IconChevronLeftOutlineRegular />
+              </button>
+            )}
             <div className={css.actions}>{renderSlot("settings.action", {})}</div>
             <button type="button" className={css.close} onClick={onClose}>
               <IconCloseOutlineRegular size={14} />

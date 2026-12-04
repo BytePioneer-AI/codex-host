@@ -290,6 +290,38 @@
   bottom: calc(var(--dsh-composer-height, 152px) + 16px);
 }
 
+/* Phone: the composer is outside the scroller, so the sticky offset above
+   would lift this control by the composer height a second time, and a sticky
+   box still rides a fast flick. Pin it to the viewport, centered, just above
+   the seat. On iOS the layout viewport stays full height while the keyboard
+   is open, so the visual-viewport box is the anchor. */
+:global([data-phone]) .toBottomSlot {
+  position: fixed;
+  top: auto;
+  right: 0;
+  bottom: calc(var(--dsh-composer-height, 140px) + 12px);
+  left: 0;
+  justify-content: center;
+  padding-right: 0;
+}
+
+:global(html[data-ios-vv]) .toBottomSlot {
+  top: calc(
+    var(--dsh-vv-top, 0px) + var(--dsh-vv-height, 100dvh) - var(--dsh-composer-height, 140px) - 12px
+  );
+  bottom: auto;
+}
+
+:global([data-phone]) .toBottom {
+  width: 40px;
+  height: 40px;
+  margin-top: -40px;
+}
+
+:global([data-phone]) .toBottom:active {
+  opacity: 0.6;
+}
+
 .toBottom {
   display: flex;
   align-items: center;

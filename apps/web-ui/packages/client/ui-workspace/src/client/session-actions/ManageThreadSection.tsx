@@ -46,6 +46,7 @@ export function ThreadSectionActions({
   return (
     <Menu
       open={open}
+      phoneSidebarTitle={section.name}
       onClose={() => setOpen(false)}
       items={[
         { id: "rename", label: t("section.rename.title") },

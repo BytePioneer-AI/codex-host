@@ -18,7 +18,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ReactNode } from "react";
 import {
   focusWithoutRing,
+  isPhoneLayoutSize,
   PhoneSidebarProvider,
+  useCoarsePointer,
   useModalLayer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -31,7 +33,6 @@ import {
   CENTER_MIN,
   clampWidth,
   computeColumns,
-  PHONE_BREAKPOINT,
   RIGHTBAR_DEFAULT_RATIO,
   RIGHTBAR_MAX_RATIO,
   RIGHTBAR_MIN,
@@ -44,6 +45,7 @@ import type { RightbarOwnerProps } from "./index.ts";
 import { bindPhoneRightbarMotion } from "./phone-rightbar-motion.ts";
 import { usePhoneDrawerMotion } from "./use-phone-drawer-motion.ts";
 import type { createLayoutStore } from "./stores.ts";
+import { installIosVisualViewport } from "./ios-visual-viewport.ts";
 import css from "./AppFrame.module.css";
 
 /** Full composed props: runtime share + child-slot render share + store share. */
@@ -175,6 +177,10 @@ export function AppFrame({
   const layoutInfo = useStore((state) => state.layoutInfo);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const viewport = layoutInfo.viewportWidth;
+  const [frameHeight, setFrameHeight] = useState(() =>
+    typeof window === "undefined" ? 0 : window.innerHeight,
+  );
+  const coarse = useCoarsePointer();
 
   // Track the frame's own box (not the window): rAF-throttled ResizeObserver.
   useLayoutEffect(() => {
@@ -184,8 +190,11 @@ export function AppFrame({
     let raf: number | null = null;
     let disposed = false;
     const measure = () => {
-      const width = el.getBoundingClientRect().width;
-      if (width > 0) actions.setViewportWidth(width);
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0) {
+        actions.setViewportWidth(rect.width);
+        setFrameHeight(rect.height);
+      }
     };
     measure();
     const observer = new ResizeObserver(() => {
@@ -205,7 +214,9 @@ export function AppFrame({
 
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE;
   // Phone frames keep no icon rail: the sidebar opens as a drawer over the conversation.
-  const phone = viewport < PHONE_BREAKPOINT;
+  // Landscape iPhones are wider than PHONE_BREAKPOINT; the short side still counts.
+  const phone = isPhoneLayoutSize(viewport, frameHeight, coarse);
+  useLayoutEffect(() => (phone ? installIosVisualViewport(window) : undefined), [phone]);
   const bindSwipeNavigation = useCallback<RightbarOwnerProps["bindSwipeNavigation"]>(
     (surface) => {
       const frame = frameRef.current;
@@ -457,7 +468,6 @@ export function AppFrame({
               <div className={css.phoneDrawerContent} data-phone-sidebar-content>
                 {sidebar}
               </div>
-              <div ref={setPhoneViewTarget} className={css.phoneViews} />
             </div>
             <div
               className={css.phoneDrawerEdge}
@@ -469,6 +479,7 @@ export function AppFrame({
               }}
             />
           </div>
+          <div ref={setPhoneViewTarget} className={css.phoneViews} />
         </>
       ) : (
         <div className={css.sidebarCol}>{sidebar}</div>
@@ -518,6 +529,7 @@ export function AppFrame({
   );
   return (
     <PhoneSidebarProvider
+      drawer={drawerRef}
       target={phone ? phoneViewTarget : null}
       open={drawerPresent}
       close={closePhoneSidebar}

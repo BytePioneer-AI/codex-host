@@ -75,3 +75,13 @@
     transition: none;
   }
 }
+
+:global(html[data-ios-vv]) .control,
+:global(html[data-ios-vv]) .indicator,
+:global(html[data-ios-vv]) .tab {
+  border-radius: 999px;
+}
+:global(html[data-ios-vv]) .tab {
+  height: 36px;
+  font-size: 14px;
+}

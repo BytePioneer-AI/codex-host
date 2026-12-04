@@ -5,7 +5,7 @@ type State = { open: boolean; activeId: string | undefined };
 type Actions = {
   open(draft: State): void;
   close(draft: State): void;
-  select(draft: State, id: string): void;
+  select(draft: State, id: string | undefined): void;
   openSection(draft: State, id: string): void;
 };
 
@@ -24,7 +24,7 @@ export function createSettingsShellStore(): EngineStoreHandle<State, Actions> {
         d.open = false;
         d.activeId = undefined;
       },
-      select: (d, id: string) => {
+      select: (d, id: string | undefined) => {
         d.activeId = id;
       },
       openSection: (d, id: string) => {

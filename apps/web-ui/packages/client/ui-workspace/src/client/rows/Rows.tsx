@@ -409,6 +409,7 @@ export function ProjectRowItem({
             onClose={() => {
               setMenuOpen(false);
             }}
+            phoneSidebarTitle={label}
             items={workspaceMenuItems}
             onSelect={(id) => {
               setMenuOpen(false);
@@ -1002,7 +1003,6 @@ export const SessionNodeItem = memo(
                     portal
                     autoFocus
                     phoneSidebarTitle={title}
-                    phoneSidebarFooterBackLabel={t("session.backToList")}
                     phoneSidebarDetails={
                       <div className={css.phoneDetails}>
                         <SessionHoverContent node={node} now={now} renderSlot={renderSlot} t={t} />

@@ -124,10 +124,8 @@ export function usePhoneDrawerMotion(
       [...document.querySelectorAll('[aria-modal="true"], [role="menu"], dialog[open]')].every(
         (layer) =>
           layer === element ||
-          (element.contains(layer) &&
-            (layer.hasAttribute("data-phone-sidebar-view") ||
-              (layer.getAttribute("role") === "menu" &&
-                layer.closest("[data-phone-sidebar-view]") !== null))),
+          layer.getClientRects().length === 0 ||
+          getComputedStyle(layer).visibility === "hidden",
       );
     const begin = (
       id: number,

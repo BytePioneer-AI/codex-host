@@ -867,8 +867,12 @@
 }
 
 /* Frame phone layout only: touch laptops and desktop search keep their rules. */
+:global([data-phone-drawer]) .projectRow {
+  min-height: 52px;
+}
+
 :global([data-phone-drawer]) .sessionRow {
-  min-height: 44px;
+  min-height: 48px;
 }
 
 /* Keep a collapsed Thread's title and summary inside one phone-height row. */
@@ -948,7 +952,21 @@
 }
 
 .phoneDetails {
-  padding: 8px 8px 16px;
+  flex: none;
+  max-height: min(120px, 22dvh);
+  overflow: auto;
+  padding: 4px max(18px, env(safe-area-inset-right)) 10px max(18px, env(safe-area-inset-left));
+  color: var(--dsw-alias-label-secondary);
+}
+
+.phoneDetails .hoverContent {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 3px 10px;
+}
+
+.phoneDetails .hoverPath {
+  flex-basis: 100%;
 }
 
 .phoneDetails .hoverTitle {

@@ -496,7 +496,11 @@ button.crumb:hover {
 }
 
 :global([data-phone]) .crumb {
-  max-width: none;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 0;
   font-size: 15px;
   line-height: 20px;
@@ -1007,6 +1011,69 @@ button.crumb:hover {
 :global(body[data-codexhost-wallpaper]) .root[data-phase="active"] .composerSeat,
 :global(body[data-codexhost-wallpaper]) .embeddedBody[data-content-phase="active"] .composerSeat {
   background: transparent;
+}
+
+/* Phone: the active composer is a sibling of the scroller, not a sticky child
+   of it. iOS momentum and the rubber-band carry a sticky footer with the
+   transcript. `will-change: auto` also keeps the seat from becoming the
+   containing block for fixed menus opened from the composer. */
+:global([data-phone]) .root[data-phase="active"] .composerSeat {
+  position: relative;
+  bottom: auto;
+  margin-top: 0;
+  will-change: auto;
+  background: var(--dsw-alias-bg-base);
+}
+
+:global(body[data-codexhost-wallpaper] [data-phone]) .root[data-phase="active"] .composerSeat {
+  background: transparent;
+}
+
+/* The same editor stays mounted from an empty draft to the first turn. */
+:global([data-phone]) .body[data-content-phase="hero"] > .composerSeat {
+  max-height: 100%;
+  overflow-y: auto;
+  scrollbar-gutter: auto;
+}
+:global([data-phone]) .body[data-content-phase="hero"] .composerHero {
+  align-self: center;
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+}
+:global([data-phone]) .composerSeat {
+  --dsh-composer-text-max-height: min(336px, calc(var(--dsh-vv-height, 100dvh) * 0.32));
+}
+:global(html[data-ios-keyboard])
+  .root[data-phase="active"]:has(:global([data-slot="conversation.header.shortcuts"]) nav) {
+  --dsh-phone-header-height: calc(env(safe-area-inset-top) + 44px);
+}
+:global(html[data-ios-keyboard]) .header :global([data-slot="conversation.header.shortcuts"]) {
+  display: none;
+}
+/* Overlay views (trajectory and the like) expect the seat to cover the bottom
+   of a scroller that does not itself scroll. On a phone the seat is the
+   scroller's sibling, so the view fills the scroller and the seat sits under it. */
+:global([data-phone])
+  .body:has(> .composerSeat [data-conversation-composer-overlay])
+  > .scrollBody {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+:global([data-phone])
+  .body:has(> .composerSeat [data-conversation-composer-overlay])
+  > .scrollBody
+  > :global([data-slot="conversation.session"])
+  > .viewArea {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+:global([data-phone])
+  .body:has(> .scrollBody[data-selection-drag])
+  > .composerSeat
+  :is(input, textarea, [contenteditable="true"], [contenteditable=""]) {
+  pointer-events: none;
 }
 
 /* A mouse selection dragged from the transcript (transcript-selection-drag.ts).

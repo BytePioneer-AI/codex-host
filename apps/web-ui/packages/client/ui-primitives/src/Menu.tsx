@@ -230,13 +230,12 @@ export function Menu({
   listClassName,
   phoneSidebarTitle,
   phoneSidebarDetails,
-  phoneSidebarFooterBackLabel,
 }: {
   open: boolean;
   /** Opt sidebar menus into the phone drawer's internal view, preserving their rows. */
   phoneSidebarTitle?: string;
   phoneSidebarDetails?: ReactNode;
-  /** Explicit session-list return, rendered only in the phone sidebar view. */
+  /** @deprecated Phone sheets now share the header back control. */
   phoneSidebarFooterBackLabel?: string;
   autoFocus?: boolean;
   anchor: ReactNode;
@@ -713,12 +712,16 @@ export function Menu({
     search?.onChange(value);
   };
 
+  const entries = (
+    <>
+      {items.map(renderEntry)}
+      {children}
+    </>
+  );
   const rows = (
     <>
       <div ref={viewportRef} className={css.viewport} role="presentation">
-        {phoneView && phoneSidebarDetails}
-        {items.map(renderEntry)}
-        {children}
+        {phoneView ? <div className={css.phoneRows}>{entries}</div> : entries}
       </div>
       {footer !== undefined && footer.length > 0 && (
         <div className={css.footer} role="presentation">
@@ -735,6 +738,7 @@ export function Menu({
   const list = open && (
     <MenuSurface
       compact={compact}
+      material={phoneView ? "solid" : "translucent"}
       ref={listRef}
       className={clsx(
         css.list,
@@ -829,7 +833,11 @@ export function Menu({
             <PhoneSidebarView
               title={phoneSidebarTitle!}
               onBack={onClose}
-              footerBackLabel={phoneSidebarFooterBackLabel}
+              details={phoneSidebarDetails}
+              returnTo={
+                focusReturnTarget ??
+                rootRef.current?.querySelector<HTMLElement>('[aria-haspopup="menu"], button')
+              }
             >
               {list}
             </PhoneSidebarView>

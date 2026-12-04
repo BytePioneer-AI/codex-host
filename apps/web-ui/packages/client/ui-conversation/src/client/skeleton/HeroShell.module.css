@@ -244,3 +244,7 @@
   line-height: 18px;
   color: var(--dsw-alias-state-error-primary);
 }
+
+:global(html[data-ios-keyboard]) .headline {
+  display: none;
+}

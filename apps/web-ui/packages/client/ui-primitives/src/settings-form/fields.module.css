@@ -178,3 +178,9 @@
     font-size: 16px;
   }
 }
+
+:global(html[data-ios-vv]) .input {
+  min-height: 44px;
+  box-sizing: border-box;
+  font-size: 16px;
+}

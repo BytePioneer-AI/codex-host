@@ -3668,6 +3668,7 @@ function WorkspaceBrowserContent({
       )}
 
       <Modal
+        phoneSidebar
         open={renameTarget !== null}
         onClose={closeRename}
         closeLabel={t("close")}
@@ -3722,6 +3723,7 @@ function WorkspaceBrowserContent({
       </Modal>
 
       <Modal
+        phoneSidebar
         open={deleteTarget !== null}
         onClose={closeDelete}
         closeLabel={t("close")}

@@ -2698,6 +2698,12 @@ it("handles peer tree retirement, control replay, snapshot-rebuild monotonicity,
     updatedAt: 210,
     status: { type: "active" },
     name: "Delegated Child",
+    roleSnapshot: {
+      slug: "reviewer",
+      name: "Review Peer",
+      avatar: "builtin:tester-otter",
+      accentColor: "sage",
+    },
     turns: [],
   };
 
@@ -2926,7 +2932,12 @@ it("handles peer tree retirement, control replay, snapshot-rebuild monotonicity,
   await remote.refresh();
   includeChild = true;
   await remote.refresh();
-  await remote.read(childSessionId);
+  const opened = await remote.read(childSessionId);
+  assert.deepEqual(
+    addedSummaries.find((row) => row.sessionId === childSessionId)?.projections.values.roleSnapshot,
+    childRow.roleSnapshot,
+  );
+  assert.deepEqual(opened.log.projections.roleSnapshot, childRow.roleSnapshot);
   assert.equal(browserState("threadTreeParent")?.value, null);
   assert.deepEqual(browserState("harnessIdentity")?.value, {
     id: "claude-code",
@@ -2969,9 +2980,16 @@ it("handles peer tree retirement, control replay, snapshot-rebuild monotonicity,
   //    catalog projections with strictly higher seq so browser converges.
   closeControl();
   treeParents = {};
+  const updatedRole = {
+    ...defined(childRow.roleSnapshot),
+    avatar: "custom:peer-reviewer.png" as const,
+  };
+  childRow.roleSnapshot = updatedRole;
   await remote.refresh(hostId);
   assert.equal(browserState("threadTreeParent")?.value, parentSessionId);
+  assert.notDeepEqual(browserState("roleSnapshot")?.value, updatedRole);
   await openControl();
+  assert.deepEqual(browserState("roleSnapshot")?.value, updatedRole);
   assert.equal(browserState("threadTreeParent")?.value, null);
   const replayedSeq = defined(browserState("threadTreeParent")).seq;
   assert.ok(replayedSeq > retiredParentSeq);
@@ -3122,9 +3140,11 @@ it("guards stale cross-epoch catalog pages, preserves supplemented parents acros
     async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
       const input = body as Record<string, unknown>;
       if (route === "snapshot") {
-        snapshotCalls++;
-        onSnapshotStart?.(String(input.threadId));
-        if (holdSnapshot) {
+        if (input.truncateToolOutput !== true) {
+          snapshotCalls++;
+          onSnapshotStart?.(String(input.threadId));
+        }
+        if (holdSnapshot && input.truncateToolOutput !== true) {
           const gate = holdSnapshot;
           holdSnapshot = undefined;
           await gate.promise;
@@ -4407,8 +4427,8 @@ it("forwards remote peer questions, external harness approvals, and interaction 
 
   await remote.refresh(hostId);
   const sessionId = remoteSessionId(hostId, threadId);
-  const view = await remote.read(sessionId);
-
+  for (let i = 0; i < 100 && frames.filter((frame) => frame.type === "waterfall").length < 2; i++)
+    await sleep(10);
   const waterfalls = frames.filter((frame) => frame.type === "waterfall");
   assert.equal(waterfalls.length, 2, "both question and external harness approval must be emitted");
   assert.equal(waterfalls[0]?.agentId, sessionId);
@@ -4445,6 +4465,42 @@ it("forwards remote peer questions, external harness approvals, and interaction 
     result: { action: "accept", content: {} },
   });
 
+  pendingInteractions = [pendingInteractions[0]];
+  await remote.refresh(hostId);
+  assert.equal(
+    frames.filter((frame) => frame.type === "waterfall").length,
+    2,
+    "unchanged active catalog does not re-read resolved requests",
+  );
+  for (const disruption of ["reconnect", "reset"] as const) {
+    const after = frames.length;
+    for (const listener of [...listeners]) {
+      if (disruption === "reconnect") {
+        listener({ type: "connection", online: false });
+        listener({ type: "connection", online: true });
+      }
+      listener({
+        type: "hello",
+        version: 1,
+        cursor: { epoch, sequence: 11 },
+        reset: disruption === "reset",
+      });
+    }
+    await remote.refresh(hostId);
+    for (
+      let i = 0;
+      i < 100 && !frames.slice(after).some((frame) => frame.type === "waterfall");
+      i++
+    )
+      await sleep(10);
+    assert.equal(
+      frames.slice(after).filter((frame) => frame.type === "waterfall").length,
+      1,
+      disruption,
+    );
+  }
+
+  const view = await remote.read(sessionId);
   // Verify nativeInteractionError projection and cancellation when peer goes offline.
   nativeInteractionError = "Peer interaction failed";
   pendingInteractions = [
@@ -4488,6 +4544,10 @@ it("forwards remote peer questions, external harness approvals, and interaction 
     0,
     "going offline must clear all pending peer interactions",
   );
+  const offline = frames.findLast((frame) => frame.event === "api-session/added");
+  assert.partialDeepStrictEqual(offline?.args, [
+    { sessionId, running: false, agentAvailable: false },
+  ]);
 });
 
 it("does not revive zombie peer interaction cards when peer disconnects or resets while thread/inspect is in flight", async (t) => {
@@ -4552,7 +4612,7 @@ it("does not revive zombie peer interaction cards when peer disconnects or reset
             thread: { ...row, turns: [] },
             turnsPage: { data: row.turns, nextCursor: null },
             configuration: { native: {} },
-            interactions: pendingInteractions,
+            interactions: input.truncateToolOutput === true ? [] : pendingInteractions,
           } as T;
         }
         const method = String(input.method);
@@ -4923,6 +4983,8 @@ function createPeerIdleFixture(options: {
   hostId: string;
   threads: ChThread[];
   interactionsByThread?: Map<string, unknown[]>;
+  inspectRoleSnapshot?: ChThread["roleSnapshot"];
+  onCatalogRead?: () => Promise<void>;
   onTurnsList?: (
     threadId: string,
     params: Record<string, unknown>,
@@ -4958,9 +5020,10 @@ function createPeerIdleFixture(options: {
       const method = String(input.method);
       const params = (input.params ?? {}) as Record<string, unknown>;
       if (method === "codexhost/thread/catalog/read") {
-        const visible = [...threadMap.values()];
+        const visible = [...threadMap.values()].map((row) => ({ ...row, turns: [] }));
+        await options.onCatalogRead?.();
         return {
-          threads: visible.map((row) => ({ ...row, turns: [] })),
+          threads: visible,
           ownership: visible.map((row) => ({ threadId: row.id, owner: "codex" })),
           officialCursor: { live: null },
           archivedThreadIds: [],
@@ -4976,7 +5039,7 @@ function createPeerIdleFixture(options: {
       }
       if (method === "codexhost/thread/inspect") {
         inspectCalls++;
-        return { owner: "codex", locked: true } as T;
+        return { owner: "codex", locked: true, roleSnapshot: options.inspectRoleSnapshot } as T;
       }
       if (method === "thread/turns/list") {
         const threadId = String(params.threadId);
@@ -5035,8 +5098,9 @@ function createPeerIdleFixture(options: {
     originalDiscard(threadId);
   };
 
+  const events = new EventHub("peer-idle-eviction");
   const remote = new RemoteSessions(
-    new EventHub("peer-idle-eviction"),
+    events,
     async (op) => {
       if (op.kind === "hosts") {
         return [
@@ -5141,6 +5205,7 @@ function createPeerIdleFixture(options: {
     source,
     rpc,
     discarded,
+    events,
     get snapshotCalls() {
       return snapshotCalls;
     },
@@ -5155,6 +5220,97 @@ function createPeerIdleFixture(options: {
     },
   };
 }
+
+it("keeps newer Peer detail status and Role when a stale catalog page and final list arrive", async (t) => {
+  const hostId = "remote-peer:catalog-race";
+  const row: ChThread = {
+    id: "race",
+    cwd: "/fixture",
+    modelProvider: "openai",
+    createdAt: 100,
+    updatedAt: 200,
+    status: { type: "idle" },
+    turns: [],
+  };
+  const staleRole = {
+    slug: "reviewer",
+    name: "Old",
+    avatar: "builtin:tester-otter",
+    accentColor: "sage",
+  } as const;
+  const newRole = { ...staleRole, name: "New" };
+  let gate: { started: () => void; release: Promise<void> } | undefined;
+  const f = createPeerIdleFixture({
+    hostId,
+    threads: [row],
+    inspectRoleSnapshot: newRole,
+    onCatalogRead: async () => {
+      gate?.started();
+      await gate?.release;
+    },
+  });
+  t.after(() => f.close());
+  const summaries: unknown[] = [];
+  f.events.handler(
+    {},
+    {
+      id: "catalog-race",
+      closed: false,
+      end() {},
+      fail() {},
+      onClose() {},
+      push(frame) {
+        if (
+          frame &&
+          typeof frame === "object" &&
+          "event" in frame &&
+          frame.event === "api-session/added" &&
+          "args" in frame &&
+          Array.isArray(frame.args)
+        )
+          summaries.push(frame.args[0]);
+      },
+    },
+  );
+  await f.remote.refresh(hostId);
+  const id = remoteSessionId(hostId, row.id);
+  assert.partialDeepStrictEqual(summaries.at(-1), { sessionId: id, running: false });
+  assert.equal(
+    Object.hasOwn(
+      (summaries.at(-1) as { projections: { values: object } }).projections.values,
+      "roleSnapshot",
+    ),
+    false,
+  );
+  const opened = await f.remote.read(id);
+  assert.deepEqual(opened.log.projections.roleSnapshot, newRole, "inspect supplies a missing Role");
+
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  gate = { started: started.resolve, release: release.promise };
+  row.roleSnapshot = staleRole;
+  const refreshing = f.remote.refresh(hostId);
+  await started.promise;
+  row.status = { type: "active" };
+  row.roleSnapshot = newRole;
+  await f.remote.read(id, true);
+  gate = undefined;
+  release.resolve();
+  await refreshing;
+  assert.partialDeepStrictEqual(summaries.at(-1), {
+    sessionId: id,
+    running: true,
+    projections: { values: { roleSnapshot: newRole } },
+  });
+  assert.deepEqual(opened.log.projections.roleSnapshot, newRole);
+  delete row.roleSnapshot;
+  await f.remote.refresh(hostId);
+  assert.deepEqual(
+    opened.log.projections.roleSnapshot,
+    newRole,
+    "legacy catalog cannot erase the Role",
+  );
+});
 
 it("evicts unfollowed idle Peer views from RemoteSessions and PeerThreadSource after IDLE_VIEW_MS and advances seq on reopen", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });

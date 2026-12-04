@@ -87,6 +87,7 @@ export function HarnessSelect({
   handoff,
   openConnections,
   roles,
+  roleSnapshot: threadRole,
   locked,
   t,
 }: ModelSelectInjected & { locked: boolean } & PropsLocale<"model">) {
@@ -111,8 +112,8 @@ export function HarnessSelect({
     roles?.getDraftRoleSlug ?? noopNull,
   );
   const roleSnapshot = useSyncExternalStore(
-    roles?.subscribe ?? noopSubscribe,
-    roles?.getRoleSnapshot ?? noopNull,
+    threadRole?.subscribe ?? noopSubscribe,
+    threadRole?.getRoleSnapshot ?? noopNull,
   );
   const deferRemoteIcon = iconHost?.isRemoteSession === true && iconHostId === undefined;
   const [open, setOpen] = useState(false);
@@ -557,6 +558,7 @@ export function HarnessSelect({
               <>
                 <RoleAvatar
                   avatar={shownRole.avatar}
+                  hostId={iconHostId}
                   accentColor={shownRole.accentColor}
                   size={24}
                   fallback={

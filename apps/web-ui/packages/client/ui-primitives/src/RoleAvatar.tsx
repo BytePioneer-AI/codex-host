@@ -7,6 +7,7 @@ import css from "./RoleAvatar.module.css";
 
 export interface RoleAvatarProps {
   avatar: RoleAvatarRef | string;
+  hostId?: string | undefined;
   /** Tints the 1px ring; neutral when omitted. */
   accentColor?: RoleAccentColor | undefined;
   size?: number;
@@ -22,6 +23,7 @@ export interface RoleAvatarProps {
 
 export function RoleAvatar({
   avatar,
+  hostId,
   accentColor,
   size = 22,
   label,
@@ -31,7 +33,7 @@ export function RoleAvatar({
   className,
 }: RoleAvatarProps): ReactNode {
   const [failed, setFailed] = useState<string | null>(null);
-  const src = roleAvatarUrl(avatar);
+  const src = roleAvatarUrl(avatar, hostId);
   const broken = failed === src || src === "";
   const ring = accentColor === undefined ? undefined : ROLE_ACCENT_SWATCHES[accentColor];
   return (

@@ -114,8 +114,8 @@ it("registers shared Host observation before reading a followed Thread and relea
   assert.equal(signals[0]?.aborted, false);
 
   const reads = host.snapshots;
+  // The lost stream re-registers on its own, without waiting for an unrelated change.
   defined(disconnected[0])();
-  host.changed(row.id);
   await wait(() => signals.length === 2 && host.snapshots > reads);
 
   host.connection(false);

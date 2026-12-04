@@ -83,6 +83,9 @@ export class NativeThreadIdleRelease {
   readonly #closing = new Map<string, Promise<void>>();
   readonly #pending = new Set<Promise<unknown>>();
   readonly #scheduled = new Set<string>();
+  /** Tracking states whose timed-out unsubscribe is still in flight; a resume replaces the
+   * state, so this only stops repeating the same unsubscribe, never a later release. */
+  readonly #unsettled = new WeakSet<TrackedNativeThread>();
   /** Nothing is released until the Host applies the saved or default preference. */
   #settings: IdleReleaseSettings = { ...DEFAULT_IDLE_RELEASE_SETTINGS, enabled: false };
   #timer: NodeJS.Timeout | undefined;
@@ -220,6 +223,7 @@ export class NativeThreadIdleRelease {
       !this.#stopped &&
       this.#settings.enabled &&
       !!state &&
+      !this.#unsettled.has(state) &&
       !this.#closing.has(threadId) &&
       !this.#operations.has(threadId) &&
       !this.#followers.has(threadId) &&
@@ -288,15 +292,18 @@ export class NativeThreadIdleRelease {
         // the next operation re-subscribes, and still drop idle tracking if the in-flight
         // unsubscribe completes before any newer track() replaces this state.
         this.options.onUnsubscribed?.(threadId);
-        void unsubscribing.then(
-          () => {
-            if (this.#threads.get(threadId) === state) {
-              this.#threads.delete(threadId);
-              this.options.onUnsubscribed?.(threadId);
-            }
-          },
-          (lateError) => this.options.diagnose(lateError),
-        );
+        this.#unsettled.add(state);
+        void unsubscribing
+          .then(
+            () => {
+              if (this.#threads.get(threadId) === state) {
+                this.#threads.delete(threadId);
+                this.options.onUnsubscribed?.(threadId);
+              }
+            },
+            (lateError) => this.options.diagnose(lateError),
+          )
+          .finally(() => this.#unsettled.delete(state));
       }
       this.options.diagnose(error);
     } finally {

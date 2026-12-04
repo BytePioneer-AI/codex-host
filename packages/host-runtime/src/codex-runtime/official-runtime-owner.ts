@@ -43,7 +43,7 @@ interface Pending {
   method: string;
   params: JsonObject;
   turnStart?: PendingTurnStart;
-  snapshotStartOrdinal?: number;
+  snapshotOrdinal?: number;
   finish(): void;
 }
 interface Client {
@@ -105,7 +105,8 @@ export class OfficialRuntimeOwner {
   readonly #executionHosts = new WeakMap<Set<Client>, string>();
   /** Bounded set of recently completed `threadId\0turnId` pairs to reject late starts/responses. */
   readonly #completedTurns = new Set<string>();
-  /** Per-Thread monotonic ordinal incremented whenever a Turn start is observed. */
+  /** Per-Thread ordinal of the latest observed Turn start, from the shared event sequence. A
+   * snapshot sent after it may clear the Thread's Turns; one sent before it may not. */
   readonly #threadStartOrdinal = new Map<string, number>();
   #nextEventOrdinal = 0;
   readonly #threadModelSettings = new Map<string, JsonObject & { model: string }>();
@@ -474,7 +475,7 @@ export class OfficialRuntimeOwner {
       const runtime = await this.#connection(client);
       await this.#restoreBeforeRequest(client, runtime, method, params);
       const forwarded = this.#forwardParams(method, params);
-      const snapshotStartOrdinal = this.#snapshotStartOrdinal(method, params);
+      const snapshotOrdinal = this.#snapshotOrdinal(method, params);
       beforeSend?.();
       if (turnStart) client.pendingTurnStarts.add(turnStart);
       response = await runtime.request(method, forwarded);
@@ -485,7 +486,7 @@ export class OfficialRuntimeOwner {
         this.#phase !== "running"
       )
         throw new OfficialAdmissionError("unavailable");
-      this.#remember(client, method, params, response, turnStart, snapshotStartOrdinal);
+      this.#remember(client, method, params, response, turnStart, snapshotOrdinal);
       return response;
     } finally {
       if (turnStart) client.pendingTurnStarts.delete(turnStart);
@@ -523,7 +524,7 @@ export class OfficialRuntimeOwner {
       const runtime = await this.#connection(client);
       await this.#restoreBeforeRequest(client, runtime, method, params);
       if (object(value.params)) value = { ...value, params: this.#forwardParams(method, params) };
-      const snapshotStartOrdinal = this.#snapshotStartOrdinal(method, params);
+      const snapshotOrdinal = this.#snapshotOrdinal(method, params);
       if (typeof value.id === "string" || typeof value.id === "number") {
         const key = requestKey(value.id);
         if (client.pending.has(key)) throw new Error("Duplicate official request ID");
@@ -534,7 +535,7 @@ export class OfficialRuntimeOwner {
           method,
           params,
           ...(turnStart ? { turnStart } : {}),
-          ...(snapshotStartOrdinal !== undefined ? { snapshotStartOrdinal } : {}),
+          ...(snapshotOrdinal !== undefined ? { snapshotOrdinal } : {}),
           finish,
         });
       }
@@ -665,7 +666,7 @@ export class OfficialRuntimeOwner {
           pending.params,
           value,
           pending.turnStart,
-          pending.snapshotStartOrdinal,
+          pending.snapshotOrdinal,
         );
         client.pending.delete(requestKey(value.id));
         pending.finish();
@@ -718,7 +719,7 @@ export class OfficialRuntimeOwner {
     this.#threadStartOrdinal.set(threadId, ++this.#nextEventOrdinal);
   }
 
-  #snapshotStartOrdinal(method: string, params: JsonObject): number | undefined {
+  #snapshotOrdinal(method: string, params: JsonObject): number | undefined {
     if (
       typeof params.threadId === "string" &&
       (method === "thread/read" ||
@@ -727,7 +728,7 @@ export class OfficialRuntimeOwner {
           params.sortDirection === "desc" &&
           params.cursor == null))
     )
-      return this.#threadStartOrdinal.get(params.threadId) ?? 0;
+      return ++this.#nextEventOrdinal;
   }
 
   #reconcileThreadSnapshot(
@@ -735,7 +736,7 @@ export class OfficialRuntimeOwner {
     method: "thread/read" | "thread/resume" | "thread/turns/list",
     threadId: string,
     thread: JsonObject,
-    snapshotStartOrdinal: number,
+    snapshotOrdinal: number,
   ): void {
     const snapshotActiveIds = new Set<string>();
     const snapshotCompletedIds = new Set<string>();
@@ -770,13 +771,13 @@ export class OfficialRuntimeOwner {
     for (const recentId of [...snapshotCompletedIds].slice(-MAX_SNAPSHOT_COMPLETED_TO_REMEMBER)) {
       this.#rememberCompletedTurn(threadId, recentId);
     }
-    if ((this.#threadStartOrdinal.get(threadId) ?? 0) !== snapshotStartOrdinal) return;
+    if ((this.#threadStartOrdinal.get(threadId) ?? 0) > snapshotOrdinal) return;
     const statusType = object(thread.status) ? thread.status.type : undefined;
     if (
       (statusType === "idle" || statusType === "notLoaded" || statusType === "systemError") &&
       snapshotActiveIds.size === 0
     ) {
-      // Snapshot start ordinal matches the latest start, so every tracked Turn has ended.
+      // No Turn start was observed after this snapshot was sent, so every tracked Turn has ended.
       // Remember them so an older out-of-order active snapshot cannot resurrect them.
       this.#clearThreadActiveTurns(threadId);
       return;
@@ -792,6 +793,7 @@ export class OfficialRuntimeOwner {
           }
         }
       }
+      let discovered = false;
       for (const activeId of snapshotActiveIds) {
         if (snapshotCompletedIds.has(activeId) || this.isTurnCompleted(threadId, activeId))
           continue;
@@ -803,12 +805,20 @@ export class OfficialRuntimeOwner {
         if (!observers) {
           observers = new Set();
           current.set(activeId, observers);
+          discovered = true;
         }
         if (subscribed) observers.add(client);
       }
       if (current && current.size === 0) {
         this.#activeTurns.delete(threadId);
       }
+      // A Turn learned from this snapshot counts as started when the snapshot was sent:
+      // an idle snapshot sent earlier must not clear it, while a later one still may.
+      if (discovered)
+        this.#threadStartOrdinal.set(
+          threadId,
+          Math.max(this.#threadStartOrdinal.get(threadId) ?? 0, snapshotOrdinal),
+        );
     }
   }
 
@@ -838,7 +848,7 @@ export class OfficialRuntimeOwner {
     params: JsonObject,
     response: JsonObject,
     turnStart?: PendingTurnStart,
-    snapshotStartOrdinal?: number,
+    snapshotOrdinal?: number,
   ): void {
     if (response.error) return;
     if (object(response.result)) {
@@ -872,21 +882,21 @@ export class OfficialRuntimeOwner {
         typeof params.threadId === "string" &&
         object(response.result.thread) &&
         response.result.thread.id === params.threadId &&
-        snapshotStartOrdinal !== undefined
+        snapshotOrdinal !== undefined
       ) {
         this.#reconcileThreadSnapshot(
           client,
           method,
           params.threadId,
           response.result.thread,
-          snapshotStartOrdinal,
+          snapshotOrdinal,
         );
       }
       if (
         method === "thread/turns/list" &&
         typeof params.threadId === "string" &&
         client.threads.get(params.threadId)?.generation === this.#generation &&
-        snapshotStartOrdinal !== undefined &&
+        snapshotOrdinal !== undefined &&
         Array.isArray(response.result.data)
       ) {
         this.#reconcileThreadSnapshot(
@@ -894,7 +904,7 @@ export class OfficialRuntimeOwner {
           method,
           params.threadId,
           { status: { type: "active" }, turns: response.result.data },
-          snapshotStartOrdinal,
+          snapshotOrdinal,
         );
       }
     }

@@ -1934,6 +1934,72 @@ describe("single official runtime owner", () => {
     }
   });
 
+  it("keeps a Turn adopted by a later snapshot when an earlier-sent idle snapshot returns afterwards", async () => {
+    const f = fixture();
+    const a = f.attach();
+    const b = f.attach();
+    try {
+      await f.owner.start();
+      await a.client.initialize(initialization);
+      await b.client.initialize(initialization);
+      f.gate.initialized();
+
+      let idleId: string | number | null = null;
+      let activeId: string | number | null = null;
+      f.connection(0, 0).setResponse((request) => {
+        if (request.method === "thread/read") {
+          idleId = (request.id ?? null) as string | number | null;
+          return null;
+        }
+        return { id: request.id ?? null, result: {} };
+      });
+      f.connection(0, 1).setResponse((request) => {
+        if (request.method === "thread/read") {
+          activeId = (request.id ?? null) as string | number | null;
+          return null;
+        }
+        return { id: request.id ?? null, result: {} };
+      });
+
+      const staleIdle = a.client.request("thread/read", {
+        threadId: "thread-late",
+        includeTurns: false,
+      });
+      await vi.waitFor(() => expect(idleId).not.toBeNull());
+      const discovery = b.client.request("thread/read", {
+        threadId: "thread-late",
+        includeTurns: true,
+      });
+      await vi.waitFor(() => expect(activeId).not.toBeNull());
+
+      // The later-sent snapshot reports the running Turn first; the earlier idle one arrives last.
+      f.connection(0, 1).emit({
+        id: activeId,
+        result: {
+          thread: {
+            id: "thread-late",
+            status: { type: "active" },
+            turns: [{ id: "turn-late", status: "inProgress" }],
+          },
+        },
+      });
+      await discovery;
+      expect(f.owner.activeTurnId("thread-late")).toBe("turn-late");
+
+      f.connection(0, 0).emit({
+        id: idleId,
+        result: { thread: { id: "thread-late", status: { type: "idle" } } },
+      });
+      await staleIdle;
+      expect(f.owner.activeTurnId("thread-late")).toBe("turn-late");
+      expect(f.owner.isTurnCompleted("thread-late", "turn-late")).toBe(false);
+    } finally {
+      await f.owner.stop();
+      a.client.close();
+      b.client.close();
+    }
+  });
+
   it.each(["path", "history"] as const)(
     "ignores thread/resume snapshots whose returned thread.id differs when %s is supplied",
     async (field) => {

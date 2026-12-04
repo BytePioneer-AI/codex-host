@@ -122,6 +122,12 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
     { migrateLegacy: false },
   );
   const updateClient = {
+    ...(modelClient.getGitHubStarStatus && {
+      getGitHubStarStatus: modelClient.getGitHubStarStatus,
+    }),
+    ...(modelClient.starGitHubRepository && {
+      starGitHubRepository: modelClient.starGitHubRepository,
+    }),
     checkUpdate: () => modelClient.checkUpdate(),
     startUpdate: () => modelClient.startUpdate(),
     readUpdateStatus: () => modelClient.readUpdateStatus(),

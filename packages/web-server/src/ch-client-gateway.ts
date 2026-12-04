@@ -5,6 +5,8 @@ import {
   clientSnapshotRequestSchema,
   CLIENT_REQUEST_LIMIT_BYTES,
   GROUP_ROOMS_CAPABILITY,
+  GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_STATUS_METHOD,
   THREAD_SECTION_CAPABILITY,
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
@@ -22,7 +24,7 @@ export async function serveChClientGateway(
   host: Pick<ChHostClient, "realtime"> | undefined,
   request: IncomingMessage,
   response: ServerResponse,
-  { authenticated = false, safeMode = false } = {},
+  { authenticated = false, safeMode = false, localOwner = false } = {},
 ): Promise<void> {
   const reply = async (status: number, value: unknown): Promise<void> => {
     const contentType = "application/json; charset=utf-8";
@@ -149,6 +151,14 @@ export async function serveChClientGateway(
             message: "Peer watch nudge is internal to the Web server",
           },
         });
+        return;
+      }
+      if (
+        (input.method === GITHUB_STAR_STATUS_METHOD || input.method === GITHUB_STAR_ADD_METHOD) &&
+        !localOwner
+      ) {
+        // A remote Web client cannot use the local Host owner's GitHub credentials.
+        await reply(200, { result: { ghAvailable: false, starred: false } });
         return;
       }
       if (input.method === PRODUCT_TELEMETRY_SIGNAL_METHOD) {

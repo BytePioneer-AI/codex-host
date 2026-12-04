@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { it } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
+  GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_STATUS_METHOD,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_ASSETS_PREFIX,
   HOST_EXTENSION_UPLOAD_PATH,
@@ -43,9 +45,14 @@ it(
       extensions: [],
     };
     const requestHost = host.request.bind(host);
-    t.mock.method(host, "request", (method: string, params: Record<string, unknown>) =>
-      method === HOST_EXTENSIONS_RPC.list ? Promise.resolve(list) : requestHost(method, params),
-    );
+    t.mock.method(host, "request", (method: string, params: Record<string, unknown>) => {
+      if (method === HOST_EXTENSIONS_RPC.list) return Promise.resolve(list);
+      if (method === GITHUB_STAR_STATUS_METHOD || method === GITHUB_STAR_ADD_METHOD) {
+        assert.deepEqual(params, {});
+        return Promise.resolve({ ghAvailable: true, starred: method === GITHUB_STAR_ADD_METHOD });
+      }
+      return requestHost(method, params);
+    });
     const control = await startFakeChChannel(host, directory);
     t.after(() => control.close());
     const cdp = await startFakeChDebugger(host);
@@ -100,6 +107,21 @@ it(
     });
     assert.equal(listed.status, 200);
     assert.deepEqual(await listed.json(), { result: list });
+    for (const method of [GITHUB_STAR_STATUS_METHOD, GITHUB_STAR_ADD_METHOD]) {
+      for (const forwarded of [false, true]) {
+        const reply = await fetch(`${origin}/api/ch/v1/rpc`, {
+          method: "POST",
+          headers: forwarded ? { ...headers, "x-forwarded-for": "192.0.2.1" } : headers,
+          body: JSON.stringify({ method, params: {} }),
+        });
+        assert.equal(reply.status, forwarded ? 401 : 200);
+        if (!forwarded) {
+          assert.deepEqual(await reply.json(), {
+            result: { ghAvailable: true, starred: method === GITHUB_STAR_ADD_METHOD },
+          });
+        }
+      }
+    }
     assert.equal(
       (
         await fetch(`${origin}/api/ch/v1/events`, {
@@ -391,6 +413,15 @@ it("preserves numeric Host errors on every native client operation", async (t) =
   });
   assert.equal(deniedPeerWatchNudge.status, 403);
   assert.match(await deniedPeerWatchNudge.text(), /internal to the Web server/u);
+  for (const method of [GITHUB_STAR_STATUS_METHOD, GITHUB_STAR_ADD_METHOD]) {
+    const star = await fetch(`${base}/rpc`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method, params: {} }),
+    });
+    assert.equal(star.status, 200);
+    assert.deepEqual(await star.json(), { result: { ghAvailable: false, starred: false } });
+  }
   const operations = {
     snapshot: { threadId: "shared" },
     rpc: { method: "turn/start", params: { threadId: "shared" } },

@@ -992,6 +992,9 @@ const server = createWebServer((request, response) => {
       await serveChClientGateway(chHost, request, response, {
         authenticated: requestAuth !== undefined,
         safeMode: values["safe-mode"],
+        localOwner:
+          !trust.relaySockets.has(request.socket) &&
+          (auth === undefined ? isLocalConnection(request) : requestAuth?.local === true),
       });
       return;
     }

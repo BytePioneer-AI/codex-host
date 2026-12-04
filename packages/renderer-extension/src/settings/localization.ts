@@ -331,7 +331,9 @@ export interface RendererSettingsMessages {
     readonly fullNotes: string;
   };
   readonly updateStarCallout: string;
-  readonly updateStarLink: string;
+  readonly githubStar: string;
+  readonly githubStarred: string;
+  readonly githubStarring: string;
   readonly macosSigningTitle: string;
   readonly macosSigningDescription: string;
   readonly macosSigningStatusEnabled: string;
@@ -706,9 +708,10 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     acknowledge: "Got it",
     fullNotes: "View full release notes",
   }),
-  updateStarCallout:
-    "If CodexHost has helped you, please Star it on GitHub. It means a lot to us 👉",
-  updateStarLink: "GitHub",
+  updateStarCallout: "If CodexHost has helped you, give it a star on GitHub.",
+  githubStar: "Star",
+  githubStarred: "Starred",
+  githubStarring: "Starring…",
   macosSigningTitle: "Keep macOS permissions after updates",
   macosSigningDescription:
     "Avoid re-granting notification or microphone permissions on updates (verified once on this Mac).",
@@ -1077,8 +1080,10 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
     acknowledge: "我知道了",
     fullNotes: "查看完整更新说明",
   }),
-  updateStarCallout: "如果 CodexHost 帮到了你，请在 GitHub 点个 Star，这对我们意义重大 👉",
-  updateStarLink: "GitHub",
+  updateStarCallout: "如果 CodexHost 帮到了你，请在 GitHub 点个 Star。",
+  githubStar: "Star",
+  githubStarred: "已 Star",
+  githubStarring: "正在 Star…",
   macosSigningTitle: "更新后保留系统权限",
   macosSigningDescription: "避免每次更新后重新授予通知、麦克风等权限（仅需本机验证一次）。",
   macosSigningStatusEnabled: "已开启",

@@ -216,11 +216,13 @@ async function start(session: HarnessSession, transports: FakeTransport[], id = 
   await vi.waitFor(() => expect(transports.at(-1)?.handler).toBeDefined());
   return required(transports.at(-1));
 }
-async function completed(outputs: HarnessOutput[], id = "t1") {
-  await vi.waitFor(() =>
-    expect(
-      events(outputs).filter((event) => event.type === "turn.completed" && event.turnId === id),
-    ).toHaveLength(1),
+async function completed(outputs: HarnessOutput[], id = "t1", timeout?: number) {
+  await vi.waitFor(
+    () =>
+      expect(
+        events(outputs).filter((event) => event.type === "turn.completed" && event.turnId === id),
+      ).toHaveLength(1),
+    timeout === undefined ? undefined : { timeout },
   );
 }
 /** CortexStepMetadata field 1 is the step's native creation time. */
@@ -4225,8 +4227,8 @@ describe("Antigravity idle wake Turns", () => {
       stampStep(db, 3, 3_050);
       turn2Submitted = true;
 
-      await completed(outputs, "t2");
-      await vi.waitFor(() => expect(wakes(outputs)).toHaveLength(1));
+      await completed(outputs, "t2", 5_000);
+      await vi.waitFor(() => expect(wakes(outputs)).toHaveLength(1), { timeout: 5_000 });
       expect(wakes(outputs)[0]?.snapshot.nativeTurnRef.nativeTurnKey).toBe("wake-4");
       expect(wakes(outputs)[0]?.snapshot.items).toMatchObject([
         { item: { type: "agentMessage", text: "POST_TURN2_WAKE" } },

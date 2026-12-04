@@ -31,6 +31,7 @@ export * from "./web.js";
 export * from "./web-tool-output.js";
 export * from "./desktop-shell.js";
 export * from "./telemetry.js";
+export * from "./github-star.js";
 export {
   CONSOLE_HOST_METHODS,
   CONSOLE_OPEN_METHOD,

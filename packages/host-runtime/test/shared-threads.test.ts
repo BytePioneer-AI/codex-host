@@ -549,4 +549,86 @@ describe("shared external Threads", () => {
       await ssh.collector.waitFor((m) => m.method === "turn/completed");
     },
   );
+
+  it("reads the shared Mapping Store directly with live owner state when in-process", async () => {
+    const sharedDir = mkdtempSync(path.join(tmpdir(), "shared-inproc-"));
+    const sharedStore = new MappingStore({ directory: sharedDir });
+    await sharedStore.initialize();
+    const inprocOwner = new SharedThreadOwner();
+    const inprocAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const inprocHost = new AppServerHost({
+      stockCodexPath: "/unused",
+      arguments: [],
+      externalOnly: true,
+      mappingStore: sharedStore,
+      closeMappingStoreOnExit: false,
+      desktopInput: inprocOwner.input,
+      desktopOutput: inprocOwner.output,
+      diagnosticOutput: new PassThrough(),
+      externalAdapters: new Map([["pi", inprocAdapter]]),
+    });
+    const inprocRun = inprocHost.run();
+    const inprocBridge = new SharedThreadBridge({
+      connect: async () => inprocOwner.connect(),
+      delegateCreates: true,
+      ownsNativeSections: true,
+      diagnose: () => undefined,
+    });
+    const inprocListSpy = vi.spyOn(inprocBridge, "list");
+    const inprocOwnershipSpy = vi.spyOn(inprocBridge, "ownership");
+    const desktop = createFixture({
+      mappingStore: sharedStore,
+      closeMappingStoreOnExit: false,
+      sharedThreads: inprocBridge,
+      sharedExternalStoreOwner: inprocHost.sharedExternalStoreOwner(),
+    });
+    const official = new JsonLineCollector(desktop.official.stdin);
+    desktop.official.stdin.on("data", () => {
+      for (const request of official.messages.splice(0)) {
+        desktop.official.stdout.write(
+          `${JSON.stringify({
+            id: request.id,
+            result: { data: [], nextCursor: null, backwardsCursor: null },
+          })}\n`,
+        );
+      }
+    });
+    cleanup.push(async () => {
+      desktop.host.close();
+      await desktop.running;
+      inprocHost.close();
+      await inprocRun;
+      inprocOwner.close();
+      inprocOwner.output.end();
+      await sharedStore.close();
+      rmSync(sharedDir, { recursive: true, force: true });
+    });
+
+    await desktop.ready;
+    const threadId = await startPiThread(desktop);
+    await rpc(desktop, 20, "turn/start", {
+      threadId,
+      input: [{ type: "text", text: "running turn" }],
+    });
+    await desktop.collector.waitFor((m) => m.method === "turn/started");
+
+    const listed = await rpc(desktop, 21, "thread/list", {});
+    expect(listed).toMatchObject({
+      result: { data: [{ id: threadId, status: { type: "active" } }] },
+    });
+    const catalog = await rpc(desktop, 22, "codexhost/thread/catalog/read", {});
+    expect(catalog).toMatchObject({
+      result: {
+        threads: [{ id: threadId, status: { type: "active" } }],
+        ownership: [{ threadId, owner: "external", harnessId: "pi" }],
+      },
+    });
+    expect(inprocListSpy).not.toHaveBeenCalled();
+    expect(inprocOwnershipSpy).not.toHaveBeenCalled();
+
+    const read = await rpc(desktop, 23, "thread/read", { threadId, includeTurns: true });
+    expect(read).not.toHaveProperty("error");
+    session(inprocAdapter).succeedTurn();
+    await desktop.collector.waitFor((m) => m.method === "turn/completed");
+  });
 });

@@ -290,6 +290,53 @@ describe("RoleCatalogService", () => {
     expect(postCount).toBe(5);
   });
 
+  it("does not burn local like quota when remote /roles/like fails, and awaits slower likes responses within 2s", async () => {
+    const home = await makeHome();
+    let failLike = true;
+    const diagnostics: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/roles/likes.json")) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        return jsonResponse({
+          generatedAt: "2026-12-04T10:00:00.000Z",
+          likes: { reviewer: 42 },
+        });
+      }
+      if (url.endsWith("/roles/like") && init?.method === "POST") {
+        if (failLike) {
+          return jsonResponse({ error: "Not found" }, 404);
+        }
+        return jsonResponse({ ok: true, slug: "reviewer", likes: 43 });
+      }
+      return jsonResponse(catalogDoc());
+    };
+
+    const service = new RoleCatalogService({
+      codexhostHome: home,
+      urls: ["https://primary.example/roles.json"],
+      statsUrl: "https://stats.example",
+      fetchImpl,
+      diagnose: (msg) => diagnostics.push(msg),
+    });
+
+    const catalog = await service.getCatalog();
+    expect(catalog.likes).toEqual({ reviewer: 42 });
+
+    await expect(service.likeRole("reviewer")).rejects.toThrow("HTTP 404");
+    expect(diagnostics.some((line) => line.includes("HTTP 404"))).toBe(true);
+
+    // Local quota was not consumed by the failed 404 request; retry succeeds cleanly.
+    failLike = false;
+    const retry = await service.likeRole("reviewer");
+    expect(retry).toEqual({
+      slug: "reviewer",
+      likes: 43,
+      myLikes: 1,
+      maxLikes: 5,
+    });
+  });
+
   it("materializes catalog:<file> avatars by racing mirrors and aborting stalled sources on save", async () => {
     const home = await makeHome();
     const store = new RoleStore({ directory: join(home, "roles") });

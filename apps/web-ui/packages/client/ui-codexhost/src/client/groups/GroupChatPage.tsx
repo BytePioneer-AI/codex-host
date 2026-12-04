@@ -1,12 +1,7 @@
 /** Main-column Multi-Harness Group Chat panel (`GROUP_CHAT_PANEL_ID = "codexhost-group-chat"`). */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
-import type {
-  AgentRole,
-  GroupCreateMemberInput,
-  GroupMessage,
-  GroupUnmentionedPolicy,
-} from "@codexhost/shared-contracts";
+import type { AgentRole, GroupCreateMemberInput, GroupMessage } from "@codexhost/shared-contracts";
 import type {
   ISessions,
   SessionId,
@@ -25,6 +20,7 @@ import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import { GroupTimeline } from "./GroupTimeline.tsx";
 import { GroupLiveObserver, type GroupLiveObserverTarget } from "./live-observer.ts";
+import { GroupWidthControls } from "./GroupWidthControls.tsx";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -47,6 +43,7 @@ export interface GroupChatPageFace {
     | undefined;
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
   readonly loadMoreSessions?: (() => Promise<void>) | undefined;
+  readonly supportsMemberSidebarVisibility?: boolean | undefined;
 }
 
 export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroups">;
@@ -68,6 +65,7 @@ export function GroupChatPage({
   searchSessions,
   loadSessionSummary,
   loadMoreSessions,
+  supportsMemberSidebarVisibility,
   t,
 }: GroupChatPageProps): ReactNode {
   const state = useSyncExternalStore(
@@ -105,6 +103,7 @@ export function GroupChatPage({
   const stoppingThreadsRef = useRef<Map<string, string>>(new Map());
   const stoppingRequestSeqRef = useRef<Map<string, number>>(new Map());
   const mountedRoomIdRef = useRef<string | null>(null);
+  const [bodyEl, setBodyEl] = useState<HTMLDivElement | null>(null);
 
   const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
   mountedRoomIdRef.current = activeRoomId;
@@ -284,15 +283,7 @@ export function GroupChatPage({
       content: payload.content,
       ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
       ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
-      ...(payload.targetMemberIds === undefined
-        ? {}
-        : { targetMemberIds: payload.targetMemberIds }),
-      ...(payload.mentionAll === true ? { mentionAll: true } : {}),
     });
-  };
-
-  const handleChangePolicy = async (policy: GroupUnmentionedPolicy): Promise<void> => {
-    await groupStore.updateRoom({ roomId: room.roomId, unmentionedPolicy: policy });
   };
 
   const handleStopMember =
@@ -380,7 +371,6 @@ export function GroupChatPage({
   const allTargetsStopping =
     liveTargets.length > 0 &&
     liveTargets.every((target) => stoppingMemberIds.has(target.member.memberId));
-
   return (
     <div className={css.page} data-group-chat-page={room.roomId}>
       <GroupChatHeader
@@ -389,6 +379,7 @@ export function GroupChatPage({
         sessionStatuses={sessionStatuses}
         groupStore={groupStore}
         onOpenAddMember={() => setAddMemberOpen(true)}
+        supportsMemberSidebarVisibility={supportsMemberSidebarVisibility}
         t={t}
       />
 
@@ -417,58 +408,63 @@ export function GroupChatPage({
         </div>
       )}
 
-      {state.roomError !== null && messages.length === 0 ? (
-        <div className={css.centerState} role="alert">
-          <IconWarningOutlineRegular size={18} />
-          <span>{t("load.failed", { message: state.roomError })}</span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              void groupStore.loadRoom(room.roomId).catch(() => undefined);
+      <div ref={setBodyEl} className={css.pageBody}>
+        <GroupWidthControls container={bodyEl} />
+        {state.roomError !== null && messages.length === 0 ? (
+          <div className={css.centerState} role="alert">
+            <IconWarningOutlineRegular size={18} />
+            <span>{t("load.failed", { message: state.roomError })}</span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void groupStore.loadRoom(room.roomId).catch(() => undefined);
+              }}
+            >
+              {t("retry")}
+            </Button>
+          </div>
+        ) : loadingRoom ? (
+          <div className={css.centerState}>
+            <StateDot state="ongoing" />
+            <span>{t("loading")}</span>
+          </div>
+        ) : (
+          <GroupTimeline
+            room={room}
+            messages={messages}
+            hasMore={hasMore}
+            loadingOlder={loadingOlder}
+            liveEntries={liveEntries}
+            harnessLabelOf={harnessLabelOf}
+            groupStore={groupStore}
+            onLoadEarlier={() => {
+              void groupStore.loadOlderMessages(room.roomId).catch(() => undefined);
             }}
-          >
-            {t("retry")}
-          </Button>
-        </div>
-      ) : loadingRoom ? (
-        <div className={css.centerState}>
-          <StateDot state="ongoing" />
-          <span>{t("loading")}</span>
-        </div>
-      ) : (
-        <GroupTimeline
+            onJumpThread={(threadId) => groupStore.jumpToMemberThread(room.roomId, threadId)}
+            onStopMember={handleStopMember}
+            stoppingMemberIds={stoppingMemberIds}
+            onReply={(msg) => setReplyTarget(msg)}
+            onFollowingTailChange={setFollowingTail}
+            t={t}
+          />
+        )}
+
+        <GroupComposer
+          key={room.roomId}
           room={room}
-          messages={messages}
-          hasMore={hasMore}
-          loadingOlder={loadingOlder}
-          liveEntries={liveEntries}
-          harnessLabelOf={harnessLabelOf}
-          groupStore={groupStore}
-          onLoadEarlier={() => {
-            void groupStore.loadOlderMessages(room.roomId).catch(() => undefined);
+          replyTarget={replyTarget}
+          runningCount={liveTargets.length}
+          stoppingAll={allTargetsStopping}
+          onStopAll={handleStopAll}
+          onClearReply={() => setReplyTarget(null)}
+          onSend={handleSend}
+          onChangePolicy={async (patch) => {
+            await groupStore.updateRoom({ roomId: room.roomId, ...patch });
           }}
-          onJumpThread={(threadId) => groupStore.jumpToMemberThread(room.roomId, threadId)}
-          onStopMember={handleStopMember}
-          stoppingMemberIds={stoppingMemberIds}
-          onReply={(msg) => setReplyTarget(msg)}
-          onFollowingTailChange={setFollowingTail}
           t={t}
         />
-      )}
-
-      <GroupComposer
-        key={room.roomId}
-        room={room}
-        replyTarget={replyTarget}
-        runningCount={liveTargets.length}
-        stoppingAll={allTargetsStopping}
-        onStopAll={handleStopAll}
-        onClearReply={() => setReplyTarget(null)}
-        onSend={handleSend}
-        onChangePolicy={handleChangePolicy}
-        t={t}
-      />
+      </div>
 
       <GroupEditorModal
         open={addMemberOpen}

@@ -718,7 +718,7 @@ export function installCurrentRendererAdapter(): {
     permissionModeId?: HarnessPermissionModeId,
     composer?: Element,
   ): boolean;
-  canOpenHandoff(composer: Element): boolean;
+  canOpenHandoff(composer: Element, hostId?: string | null): boolean;
   openHandoff(composer: Element, targetHarnessId?: string, anchor?: HTMLElement): boolean;
   dispose(): void;
 } {
@@ -867,6 +867,14 @@ export function installCurrentRendererAdapter(): {
     checkUpdate: () => settingsModelClient().checkUpdate(),
     startUpdate: () => settingsModelClient().startUpdate(),
     readUpdateStatus: () => settingsModelClient().readUpdateStatus(),
+    async getGitHubStarStatus() {
+      const client = disposed ? null : clients.forHost("local");
+      return (await client?.getGitHubStarStatus?.()) ?? { ghAvailable: false, starred: false };
+    },
+    async starGitHubRepository() {
+      const client = disposed ? null : clients.forHost("local");
+      return (await client?.starGitHubRepository?.()) ?? { ghAvailable: false, starred: false };
+    },
     openWeb: async () => {
       const client = disposed ? null : clients.forHost("local");
       if (!client?.openWeb) throw new Error("The local Host is unavailable");
@@ -1035,7 +1043,8 @@ export function installCurrentRendererAdapter(): {
     status: liveStatus,
     modelControl,
     applyAgent,
-    canOpenHandoff: (composer: Element) => handoffControl.canOpenForComposer(composer),
+    canOpenHandoff: (composer: Element, hostId?: string | null) =>
+      handoffControl.canOpenForComposer(composer, hostId),
     openHandoff: (composer: Element, targetHarnessId?: string, anchor?: HTMLElement) =>
       handoffControl.openForComposer(composer, {
         ...(targetHarnessId === undefined ? {} : { targetHarnessId }),

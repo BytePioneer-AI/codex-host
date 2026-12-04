@@ -407,8 +407,6 @@ export class CopilotHarnessSession implements HarnessSession {
         if (!this.active) {
           const id = hostTurnIdSchema.parse(randomUUID());
           this.active = this.startTurn(id);
-          this.active.accepted = true;
-          this.active.identity.resolve(undefined);
           this.emit({
             type: "turn.autonomous.started",
             turnId: id,

@@ -6,6 +6,7 @@ import {
   groupMessageSchema,
   groupRoomIdSchema,
   groupRoomSchema,
+  normalizeGroupRoomMaxAgentHops,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
@@ -79,7 +80,7 @@ export class GroupRooms {
     const text = await readText(file);
     if (text === null) return null;
     try {
-      const room = groupRoomSchema.parse(JSON.parse(text));
+      const room = normalizeGroupRoomMaxAgentHops(groupRoomSchema.parse(JSON.parse(text)));
       if (room.roomId !== roomId) throw new Error("Room ID does not match filename");
       return room;
     } catch (error) {
@@ -89,7 +90,7 @@ export class GroupRooms {
   }
 
   async save(room: GroupRoom): Promise<GroupRoom> {
-    const parsed = groupRoomSchema.parse(room);
+    const parsed = normalizeGroupRoomMaxAgentHops(groupRoomSchema.parse(room));
     await atomicWrite(this.roomFile(parsed.roomId), `${JSON.stringify(parsed, null, 2)}\n`);
     return parsed;
   }

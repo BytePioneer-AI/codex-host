@@ -112,6 +112,30 @@ pub fn process_snapshot(process_id: u32) -> Result<ProcessSnapshot, PlatformErro
     })
 }
 
+/// Like `process_snapshot`, but on macOS a process whose executable was unlinked
+/// after exec reports the exec path recorded at start instead of failing. That
+/// path is readable and writable by the target process, so use this only where
+/// the identity is proven another way, such as the Controller's HMAC handshake.
+/// Linux and Windows already report an unlinked image through `process_snapshot`.
+#[cfg(target_os = "macos")]
+pub fn process_snapshot_with_recorded_executable(
+    process_id: u32,
+) -> Result<ProcessSnapshot, PlatformError> {
+    match unix_process_snapshot(process_id) {
+        Ok(snapshot) => Ok(snapshot),
+        Err(error) => {
+            super::macos_recorded_executable::unlinked_process_snapshot(process_id)?.ok_or(error)
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn process_snapshot_with_recorded_executable(
+    process_id: u32,
+) -> Result<ProcessSnapshot, PlatformError> {
+    process_snapshot(process_id)
+}
+
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn process_snapshot(_process_id: u32) -> Result<ProcessSnapshot, PlatformError> {
     Err(PlatformError::Unsupported(

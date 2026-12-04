@@ -51,10 +51,10 @@ export const DEFAULT_DESKTOP_CATALOG_EXTENSIONS: readonly DefaultDesktopCatalogE
   Object.freeze([
     Object.freeze({
       id: "sidebar-thread-tree-lite",
-      version: "0.1.2",
-      sha256: "e14525b565e3083027fff93789f2ecfb73eb51ce3c4b82a41185cf089a51f913",
+      version: "0.1.3",
+      sha256: "341fb5e16dde83e44a2b98857177a50db9b0baa16eac6d9145ce547b63c3a424",
       downloadUrl:
-        "https://github.com/BytePioneer-AI/codexhost-ext-sidebar-thread-tree-lite/releases/download/v0.1.2/sidebar-thread-tree-lite.zip",
+        "https://github.com/BytePioneer-AI/codexhost-ext-sidebar-thread-tree-lite/releases/download/v0.1.3/sidebar-thread-tree-lite.zip",
     }),
   ]);
 const DISABLE_DEFAULT_EXTENSIONS_ENV = "CODEXHOST_DISABLE_DEFAULT_EXTENSIONS";

@@ -15,6 +15,7 @@ import {
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_METHOD,
+  LEGACY_MAX_GROUP_AGENT_HOPS,
   ROLES_SAVE_METHOD,
   clientWorkspaceSnapshotSchema,
   formatGroupMemberMentionLink,
@@ -26,8 +27,10 @@ import {
   groupsReadMessagesResultSchema,
   groupsRebindMemberResultSchema,
   groupsUpdateMemberResultSchema,
+  groupsUpdateResultSchema,
   harnessIdSchema,
   hostThreadIdSchema,
+  resolveGroupMaxAgentHops,
   rolesSaveResultSchema,
   type ClientChannelEvent,
   type JsonObject,
@@ -156,6 +159,9 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   } = await creating;
   expect([reviewer?.handle, pi?.handle, codex?.handle]).toEqual(["reviewer", "pi", "codex"]);
   expect(codex?.displayName).toBe("codex");
+  expect(reviewer?.showInSidebar).toBe(false);
+  expect(pi?.showInSidebar).toBe(false);
+  expect(codex?.showInSidebar).toBe(true);
   expect(reviewer).toMatchObject({
     displayName: "Reviewer",
     note: "Review evidence",
@@ -191,6 +197,43 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   ).toMatchObject({
     member: { status: "muted", note: "Opted out" },
     room: { rosterVersion: rosterVersion + 2 },
+  });
+  expect(
+    groupsUpdateMemberResultSchema.parse(
+      await call(GROUPS_UPDATE_MEMBER_METHOD, {
+        roomId,
+        memberId: reviewer!.memberId,
+        showInSidebar: true,
+      }),
+    ),
+  ).toMatchObject({
+    member: { memberId: reviewer!.memberId, showInSidebar: true },
+    room: { rosterVersion: rosterVersion + 2 },
+  });
+  expect(
+    groupsUpdateMemberResultSchema.parse(
+      await call(GROUPS_UPDATE_MEMBER_METHOD, {
+        roomId,
+        memberId: reviewer!.memberId,
+        showInSidebar: false,
+      }),
+    ),
+  ).toMatchObject({
+    member: { memberId: reviewer!.memberId, showInSidebar: false },
+    room: { rosterVersion: rosterVersion + 2 },
+  });
+  const replacementThread = await startExternalThread(fixture, "codexhost/pi-native", 41);
+  expect(
+    groupsRebindMemberResultSchema.parse(
+      await call(GROUPS_REBIND_MEMBER_METHOD, {
+        roomId,
+        memberId: (added as { member: { memberId: string } }).member.memberId,
+        threadId: replacementThread,
+      }),
+    ),
+  ).toMatchObject({
+    member: { threadId: replacementThread, showInSidebar: true },
+    room: { rosterVersion: rosterVersion + 3 },
   });
   expect(
     (await post(roomId, formatGroupMemberMentionLink("pi", pi!.memberId))).awakenedMemberIds,
@@ -244,6 +287,114 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   });
   expect(await fixture.mappingStore.getThread(pi!.threadId)).toMatchObject({ archived: false });
   expect(events).toContainEqual(expect.objectContaining({ type: "groups-changed", roomId }));
+});
+
+it("keeps the pinned reply default between messages, explicit mentions, and mute changes", async () => {
+  const { call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [pinned, other],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "pinned" },
+    { kind: "harness", harnessId: "pi", handle: "other" },
+  ]);
+  const memberId = pinned!.memberId;
+  const policy = { unmentionedPolicy: "none", unmentionedMemberId: memberId };
+  const updateStatus = (status: string) =>
+    call(GROUPS_UPDATE_MEMBER_METHOD, { roomId, memberId, status });
+  expect(await call(GROUPS_UPDATE_METHOD, { roomId, ...policy })).toMatchObject({ room: policy });
+
+  expect((await post(roomId, "First request")).awakenedMemberIds).toEqual([memberId]);
+  await answer(await started(pinned!.threadId), 0, "First answer");
+  const explicit = await post(
+    roomId,
+    `${formatGroupMemberMentionLink("other", other!.memberId)} check`,
+  );
+  expect(explicit.awakenedMemberIds).toEqual([other!.memberId]);
+  expect(explicit.room).toMatchObject(policy);
+  await answer(await started(other!.threadId), 1, "Other answer");
+  expect((await post(roomId, "Back to the default")).awakenedMemberIds).toEqual([memberId]);
+  await answer(await started(pinned!.threadId), 0, "Default answer");
+
+  // Indented code block containing a structured mention still uses the pinned default.
+  const indented = await post(
+    roomId,
+    `Example:\n\n    ${formatGroupMemberMentionLink("other", other!.memberId)}`,
+  );
+  expect(indented.awakenedMemberIds).toEqual([memberId]);
+  await answer(await started(pinned!.threadId), 0, "Indented answer");
+
+  expect(await updateStatus("muted")).toMatchObject({ room: policy });
+  const context = await post(roomId, "Context while muted");
+  expect(context.awakenedMemberIds).toEqual([]);
+  expect(context.room).toMatchObject(policy);
+  expect(await read(roomId)).toContainEqual(context.message);
+  await updateStatus("active");
+  expect((await post(roomId, "After unmuting")).awakenedMemberIds).toEqual([memberId]);
+  await answer(await started(pinned!.threadId), 0, "Unmuted answer");
+});
+
+it("validates the pinned reply default, clears it on switches/removal, and never falls back on removed mentions", async () => {
+  const { call, create, post } = await setup();
+  const {
+    roomId,
+    members: [first, second],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "first" },
+    { kind: "harness", harnessId: "pi", handle: "second" },
+  ]);
+  const update = async (patch: JsonObject) =>
+    groupsUpdateResultSchema.parse(await call(GROUPS_UPDATE_METHOD, { roomId, ...patch })).room;
+  const pin = (unmentionedMemberId: string) =>
+    update({ unmentionedPolicy: "none", unmentionedMemberId });
+  await expect(
+    update({ unmentionedPolicy: "all", unmentionedMemberId: first!.memberId }),
+  ).rejects.toThrow(/Invalid Group Room request/u);
+  await expect(pin(roomId)).rejects.toThrow(/non-removed room member/u);
+  await pin(first!.memberId);
+  expect(await update({ unmentionedMemberId: second!.memberId })).toMatchObject({
+    unmentionedPolicy: "none",
+    unmentionedMemberId: second!.memberId,
+  });
+  expect(await update({ title: "Renamed Room" })).toMatchObject({
+    title: "Renamed Room",
+    unmentionedPolicy: "none",
+    unmentionedMemberId: second!.memberId,
+  });
+
+  for (const unmentionedPolicy of ["none", "last_speaker", "all"]) {
+    const room = await update({ unmentionedPolicy });
+    expect(room.unmentionedPolicy).toBe(unmentionedPolicy);
+    expect(room).not.toHaveProperty("unmentionedMemberId");
+    await pin(second!.memberId);
+  }
+  const removed = await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: second!.memberId });
+  const room = groupsUpdateResultSchema.parse(removed).room;
+  expect(room.unmentionedPolicy).toBe("none");
+  expect(room).not.toHaveProperty("unmentionedMemberId");
+  await expect(pin(second!.memberId)).rejects.toThrow(/non-removed room member/u);
+  expect((await post(roomId, "No default after removal")).awakenedMemberIds).toEqual([]);
+
+  // Pin remaining active member, then post a stale structured mention targeting the removed member:
+  // Host must NOT fall back to waking the pinned default or all members.
+  await pin(first!.memberId);
+  expect(
+    (
+      await post(
+        roomId,
+        `${formatGroupMemberMentionLink("second", second!.memberId)} stale mention`,
+      )
+    ).awakenedMemberIds,
+  ).toEqual([]);
+  await update({ unmentionedPolicy: "all" });
+  expect(
+    (
+      await post(
+        roomId,
+        `${formatGroupMemberMentionLink("second", second!.memberId)} stale mention under all`,
+      )
+    ).awakenedMemberIds,
+  ).toEqual([]);
 });
 
 it("coalesces while a private Turn is busy and never republishes that Turn", async () => {
@@ -337,14 +488,15 @@ it("starts official Codex Turns natively and reads only the matching completed T
   );
 });
 
-it("stops after five agent hops and clears the breaker on the next human post", async () => {
+it("stops after ten agent hops by default and clears the breaker on the next human post", async () => {
   const { create, post, read, started, answer } = await setup();
-  const { roomId, members } = await create([
+  const { roomId, members, maxAgentHops } = await create([
     { kind: "harness", harnessId: "pi", handle: "a" },
     { kind: "harness", harnessId: "pi", handle: "b" },
   ]);
+  expect(maxAgentHops).toBe(10);
   await post(roomId, `${formatGroupMemberMentionLink("a", "a")} start`);
-  for (let hop = 0; hop <= 5; hop++) {
+  for (let hop = 0; hop <= 10; hop++) {
     const session = hop % 2;
     const turn = await started(members[session]!.threadId);
     await answer(
@@ -357,15 +509,73 @@ it("stops after five agent hops and clears the breaker on the next human post", 
   }
   await vi.waitFor(async () => {
     const messages = await read(roomId);
-    expect(messages.map(({ hopCount }) => hopCount)).toEqual([0, 0, 1, 2, 3, 4, 5, 5]);
+    expect(messages.map(({ hopCount }) => hopCount)).toEqual([
+      0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10,
+    ]);
     expect(messages.at(-1)).toMatchObject({
       senderType: "system",
-      content: expect.stringContaining("5-hop limit"),
+      content: expect.stringContaining("10-hop limit"),
     });
   });
   const resumed = await post(roomId, `${formatGroupMemberMentionLink("a", "a")} resume`);
   expect(resumed.room).toMatchObject({ humanEpoch: 2, relayPaused: false });
   await started(members[0]!.threadId);
+});
+
+it("allows unlimited agent relays at zero and trips the breaker after setting a finite limit", async () => {
+  const { call, create, post, read, started, answer } = await setup();
+  const created = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "a" },
+      { kind: "harness", harnessId: "pi", handle: "b" },
+    ],
+    { maxAgentHops: 0 },
+  );
+  const { roomId, members } = created;
+  expect(created.maxAgentHops).toBe(LEGACY_MAX_GROUP_AGENT_HOPS);
+  expect(created.relayHopLimit).toBe(0);
+  expect(resolveGroupMaxAgentHops(created)).toBe(0);
+  await post(roomId, `${formatGroupMemberMentionLink("a", "a")} kick off`);
+  for (let hop = 0; hop < 4; hop++) {
+    const session = hop % 2;
+    const turn = await started(members[session]!.threadId);
+    await answer(
+      turn,
+      session,
+      session === 0
+        ? `${formatGroupMemberMentionLink("b", "b")} step ${hop}`
+        : `${formatGroupMemberMentionLink("a", "a")} step ${hop}`,
+    );
+  }
+  const hop4Turn = await started(members[0]!.threadId);
+  await vi.waitFor(async () => {
+    const messages = await read(roomId);
+    expect(messages.map(({ hopCount }) => hopCount)).toEqual([0, 0, 1, 2, 3]);
+    expect(messages.some((m) => m.senderType === "system")).toBe(false);
+  });
+
+  const raised = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, maxAgentHops: 50 }),
+  );
+  expect(raised.room.maxAgentHops).toBe(LEGACY_MAX_GROUP_AGENT_HOPS);
+  expect(raised.room.relayHopLimit).toBe(50);
+  expect(resolveGroupMaxAgentHops(raised.room)).toBe(50);
+
+  const updated = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, maxAgentHops: 2 }),
+  );
+  expect(updated.room.maxAgentHops).toBe(2);
+  expect(updated.room.relayHopLimit).toBeUndefined();
+  expect(resolveGroupMaxAgentHops(updated.room)).toBe(2);
+  await answer(hop4Turn, 0, `${formatGroupMemberMentionLink("b", "b")} stop?`);
+  await vi.waitFor(async () => {
+    const messages = await read(roomId);
+    expect(messages.at(-1)).toMatchObject({
+      senderType: "system",
+      hopCount: 4,
+      content: expect.stringContaining("2-hop limit"),
+    });
+  });
 });
 
 it("drops a queued relay and rejects stale replies as relay sources after new human input", async () => {

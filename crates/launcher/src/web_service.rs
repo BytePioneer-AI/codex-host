@@ -9,7 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use codexhost_platform::{
-    configure_background_command, configure_detached_service_command, node_entrypoint_path,
+    PlatformError, ProcessIdentity, ProcessIdentityExpectation, configure_background_command,
+    configure_detached_service_command, node_entrypoint_path, observe_expected_process_identity,
     spawn_supervised,
 };
 use serde::{Deserialize, Serialize};
@@ -57,7 +58,7 @@ impl ReadyOwner {
     /// process is confirmed absent or replaced. An error means presence could
     /// not be inspected and must not be treated as an exit.
     pub fn web_running(&self) -> Result<bool, Box<dyn Error>> {
-        match codexhost_platform::observe_process_identity(self.web_pid) {
+        match observe_expected_process_identity(self.web_pid, expectation(Some(self.pid), None)) {
             Ok(Some(identity)) => Ok(identity.parent_id == self.pid
                 && (self.web_started_at_micros == 0
                     || identity.started_at_micros == self.web_started_at_micros)),
@@ -68,6 +69,22 @@ impl ReadyOwner {
             )
             .into()),
         }
+    }
+}
+
+fn expectation(
+    parent_id: Option<u32>,
+    executable: Option<&Path>,
+) -> ProcessIdentityExpectation<'_> {
+    let executable_name = executable.and_then(|path| {
+        path.to_str()?
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|name| !name.is_empty())
+    });
+    ProcessIdentityExpectation {
+        parent_id,
+        executable_name,
     }
 }
 
@@ -85,6 +102,13 @@ fn publish_ready_record(data: &Path, record: &ReadyOwner) -> Result<(), Box<dyn 
 }
 
 pub(super) fn owner(data: &Path) -> Result<Option<ReadyOwner>, Box<dyn Error>> {
+    owner_with(data, observe_expected_process_identity)
+}
+
+fn owner_with<F>(data: &Path, mut observe: F) -> Result<Option<ReadyOwner>, Box<dyn Error>>
+where
+    F: FnMut(u32, ProcessIdentityExpectation<'_>) -> Result<Option<ProcessIdentity>, PlatformError>,
+{
     let bytes = match fs::read(data.join(READY)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -99,7 +123,7 @@ pub(super) fn owner(data: &Path) -> Result<Option<ReadyOwner>, Box<dyn Error>> {
     // A supervisor that cannot be inspected is not known to have exited:
     // report the failure instead of treating it as absent, so ensure and stop
     // never race a live Web on the strength of a failed query.
-    match codexhost_platform::observe_process_identity(record.pid) {
+    match observe(record.pid, expectation(None, Some(&record.executable))) {
         Ok(Some(identity)) if identity.started_at_micros == record.started_at_micros => {
             Ok(Some(record))
         }
@@ -153,7 +177,7 @@ pub(super) fn ensure(
         }
         thread::sleep(Duration::from_millis(25));
     }
-    stop_orphaned_web_service(&options.data, expected_runtime)?;
+    stop_orphaned_web_service(&options.data, expected_runtime, Some(&options.node))?;
     let launches = options.data.join("service-launches");
     fs::create_dir_all(&launches)?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -417,7 +441,25 @@ fn remove_ready_record_if_owned(
 fn stop_orphaned_web_service(
     data: &Path,
     expected_runtime: Option<&Path>,
+    expected_web_exe: Option<&Path>,
 ) -> Result<bool, Box<dyn Error>> {
+    stop_orphaned_web_service_with(
+        data,
+        expected_runtime,
+        expected_web_exe,
+        observe_expected_process_identity,
+    )
+}
+
+fn stop_orphaned_web_service_with<F>(
+    data: &Path,
+    expected_runtime: Option<&Path>,
+    expected_web_exe: Option<&Path>,
+    mut observe: F,
+) -> Result<bool, Box<dyn Error>>
+where
+    F: FnMut(u32, ProcessIdentityExpectation<'_>) -> Result<Option<ProcessIdentity>, PlatformError>,
+{
     let _guard = lifecycle_lock(data, READY_LOCK)?;
     let file = data.join(READY);
     let bytes = match fs::read(&file) {
@@ -436,7 +478,8 @@ fn stop_orphaned_web_service(
     };
     // A supervisor that could not be inspected is not known to have exited;
     // report the failure so the record stays available for retries.
-    match codexhost_platform::observe_process_identity(record.pid) {
+    let supervisor_expected = expectation(None, Some(&record.executable));
+    match observe(record.pid, supervisor_expected) {
         Ok(Some(identity)) if identity.started_at_micros == record.started_at_micros => {
             return Ok(false);
         }
@@ -476,7 +519,8 @@ fn stop_orphaned_web_service(
         remove_file(&file)?;
         return Ok(false);
     }
-    let identity = match codexhost_platform::observe_process_identity(record.web_pid) {
+    let web_expected = expectation(Some(record.pid), expected_web_exe);
+    let identity = match observe(record.web_pid, web_expected) {
         Ok(Some(identity)) => identity,
         Ok(None) => {
             // The child is confirmed gone; the record is no longer retryable.
@@ -500,7 +544,7 @@ fn stop_orphaned_web_service(
     let started = Instant::now();
     let mut forced = false;
     loop {
-        match codexhost_platform::observe_process_identity(record.web_pid) {
+        match observe(record.web_pid, web_expected) {
             Ok(None) => break,
             Ok(Some(current)) if current.started_at_micros != record.web_started_at_micros => {
                 break;
@@ -534,12 +578,13 @@ pub(super) fn stop(
     expected_runtime: Option<&Path>,
 ) -> Result<bool, Box<dyn Error>> {
     let Some(record) = owner(&options.data)? else {
-        return stop_orphaned_web_service(&options.data, expected_runtime);
+        return stop_orphaned_web_service(&options.data, expected_runtime, Some(&options.node));
     };
     publish_status(&options.data.join(STOP), "stop\n")?;
     let started = Instant::now();
+    let supervisor_expected = expectation(None, Some(&record.executable));
     loop {
-        match codexhost_platform::observe_process_identity(record.pid) {
+        match observe_expected_process_identity(record.pid, supervisor_expected) {
             Ok(Some(identity)) if identity.started_at_micros == record.started_at_micros => {}
             // Absent or replaced: the supervisor is confirmed gone.
             Ok(_) => break,
@@ -555,7 +600,7 @@ pub(super) fn stop(
     // The supervisor may have died abnormally instead of exiting cleanly
     // after the stop request; re-check under the ready lock for a Web child
     // it left behind holding the port.
-    stop_orphaned_web_service(&options.data, expected_runtime)?;
+    stop_orphaned_web_service(&options.data, expected_runtime, Some(&options.node))?;
     Ok(true)
 }
 

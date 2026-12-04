@@ -164,6 +164,25 @@
   }
 }
 
+/* iOS can skip painting a negative-z-index blur behind a pinned page, which
+   leaves a composer you can tap and cannot see. The fill lives on the card.
+   16px keeps iOS from zooming the page when the editor takes focus. */
+:global([data-phone]) .card {
+  background: var(--dsw-specific-input-major);
+  box-shadow: var(--dsw-elevation-soft);
+  font-size: max(16px, var(--dsh-content-font-size, 16px));
+}
+
+:global([data-phone]) .card::before {
+  content: none;
+  display: none;
+}
+
+/* The context meter under the card gives the keyboard that room instead. */
+:global(html[data-ios-keyboard]) .dock {
+  display: none;
+}
+
 /* No-workspace trigger state: an inset 1px dashed outline marks the card as a
    workspace picker rather than a live composer. Keeping the complete stroke
    inside the rounded box prevents clipped corner pixels from reading heavier. */

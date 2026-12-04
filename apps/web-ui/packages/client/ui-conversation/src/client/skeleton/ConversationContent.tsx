@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
+import { usePhoneLayout } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
 import type {
@@ -86,11 +87,21 @@ export function ConversationContent(props: ConversationContentProps) {
   // seat leaves visible. Callback ref, not an effect; stable identity prevents
   // observer churn while the first blank session fills the resident body
   // outlet.
+  const phone = usePhoneLayout();
+  // On a phone the active composer sits outside the transcript scroller.
+  // A sticky footer inside that scroller rides iOS momentum and the rubber-band.
+  const pinComposer = phone && phase === "active";
   const seatObserver = useRef<ResizeObserver | null>(null);
   const seatResizeRef = useCallback((seat: HTMLDivElement | null): void => {
     seatObserver.current?.disconnect();
     seatObserver.current = null;
-    const scroller = seat?.parentElement ?? null;
+    const parent = seat?.parentElement ?? null;
+    const scroller =
+      parent === null
+        ? null
+        : parent.hasAttribute("data-conversation-scroll")
+          ? parent
+          : parent.querySelector<HTMLElement>(":scope > [data-conversation-scroll]");
     if (seat === null || scroller === null) return;
     seatObserver.current = new ResizeObserver(() => {
       scroller.style.setProperty("--dsh-composer-height", `${seat.offsetHeight}px`);
@@ -307,8 +318,9 @@ export function ConversationContent(props: ConversationContentProps) {
     >
       <div className={css.scrollBody} data-conversation-scroll="">
         {sessionId === undefined ? null : <Views />}
-        {composerSeat}
+        {pinComposer ? null : composerSeat}
       </div>
+      {pinComposer ? composerSeat : null}
       <WidthControls container={body} phase={phase} />
       <ThreadReferenceDropTarget
         key={sessionId}

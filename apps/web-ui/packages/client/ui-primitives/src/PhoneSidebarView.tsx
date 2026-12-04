@@ -129,30 +129,39 @@ export function PhoneSidebarView({
     </>
   );
   return createPortal(
-    <div
-      ref={view}
-      className={clsx(className, css.view, footerBackLabel !== undefined && css.withFooter)}
-      data-phone-sidebar-view
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      tabIndex={-1}
-      onKeyDownCapture={onKeyDownCapture}
-      onClick={(event) => event.stopPropagation()}
-    >
-      {footerBackLabel === undefined ? (
-        content
-      ) : (
-        <>
-          <div className={css.content}>{content}</div>
-          <div className={css.footer}>
-            <button type="button" className={css.footerBack} onClick={onBack}>
-              {footerBackLabel}
-            </button>
-          </div>
-        </>
-      )}
-    </div>,
+    <>
+      <button
+        type="button"
+        className={css.scrim}
+        aria-hidden="true"
+        tabIndex={-1}
+        onClick={onBack}
+      />
+      <div
+        ref={view}
+        className={clsx(className, css.view, footerBackLabel !== undefined && css.withFooter)}
+        data-phone-sidebar-view
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabIndex={-1}
+        onKeyDownCapture={onKeyDownCapture}
+        onClick={(event) => event.stopPropagation()}
+      >
+        {footerBackLabel === undefined ? (
+          content
+        ) : (
+          <>
+            <div className={css.content}>{content}</div>
+            <div className={css.footer}>
+              <button type="button" className={css.footerBack} onClick={onBack}>
+                {footerBackLabel}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </>,
     sidebar.target,
   );
 }

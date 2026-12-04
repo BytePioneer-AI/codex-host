@@ -78,6 +78,36 @@ body[data-codexhost-wallpaper] > #root {
   }
 }
 
+/* iOS phone and the home-screen app: the soft keyboard does not shrink the
+   layout viewport, so Safari pans the page and the header leaves the screen.
+   installIosVisualViewport publishes the visual viewport on <html>. */
+html[data-ios-vv],
+html[data-ios-vv] body {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+html[data-ios-vv] #root {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--dsh-vv-top, 0px);
+  height: var(--dsh-vv-height, 100%);
+}
+
+html[data-ios-vv] [role="presentation"]:has(> [role="dialog"][aria-modal="true"]) {
+  top: var(--dsh-vv-top, 0px);
+  bottom: auto;
+  box-sizing: border-box;
+  height: var(--dsh-vv-height, 100%);
+}
+
+html[data-ios-vv] [role="presentation"] > [role="dialog"][aria-modal="true"] {
+  max-block-size: 100%;
+}
+
 /* Desktop shell (Tauri: WKWebView / WebView2): same frame, but driven by a
    trackpad or wheel. The shell has no history swipe to keep, so the root's
    elastic bounce only drags the whole window contents (sidebar, header and

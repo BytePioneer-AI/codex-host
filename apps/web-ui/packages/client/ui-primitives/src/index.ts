@@ -82,6 +82,13 @@ export type {
 export { ShortcutKeys } from "./ShortcutKeys.tsx";
 export { observeComposition } from "./keyboard-composition.ts";
 export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
+export {
+  isPhoneLayoutSize,
+  useCoarsePointer,
+  usePhoneLayout,
+  PHONE_BREAKPOINT_PX,
+  PHONE_LAYOUT_QUERY,
+} from "./phone-layout.ts";
 export { closeTopModal, isBehindModal, modalSelector, useModalLayer } from "./useModalLayer.ts";
 export { Modal } from "./Modal.tsx";
 export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";

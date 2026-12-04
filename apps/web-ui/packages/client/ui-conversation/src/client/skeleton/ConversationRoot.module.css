@@ -920,6 +920,61 @@ button.crumb:hover {
   background: transparent;
 }
 
+/* Phone: the active composer is a sibling of the scroller, not a sticky child
+   of it. iOS momentum and the rubber-band carry a sticky footer with the
+   transcript. `will-change: auto` also keeps the seat from becoming the
+   containing block for fixed menus opened from the composer. */
+:global([data-phone]) .root[data-phase="active"] .composerSeat {
+  position: relative;
+  bottom: auto;
+  margin-top: 0;
+  will-change: auto;
+  background: var(--dsw-alias-bg-base);
+}
+
+:global(body[data-codexhost-wallpaper] [data-phone]) .root[data-phase="active"] .composerSeat {
+  background: transparent;
+}
+
+/* Keyboard open on iOS: the same hero composer docks on the keyboard instead
+   of staying centered in the shortened visual viewport. */
+:global(html[data-ios-keyboard]) .root[data-phase="hero"] .scrollBody,
+:global(html[data-ios-keyboard]) .embeddedBody[data-content-phase="hero"] .scrollBody {
+  justify-content: flex-end;
+}
+
+:global(html[data-ios-keyboard]) .composerHero {
+  align-self: stretch;
+  padding-bottom: 4px;
+}
+
+/* Overlay views (trajectory and the like) expect the seat to cover the bottom
+   of a scroller that does not itself scroll. On a phone the seat is the
+   scroller's sibling, so the view fills the scroller and the seat sits under it. */
+:global([data-phone])
+  .body:has(> .composerSeat [data-conversation-composer-overlay])
+  > .scrollBody {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+:global([data-phone])
+  .body:has(> .composerSeat [data-conversation-composer-overlay])
+  > .scrollBody
+  > :global([data-slot="conversation.session"])
+  > .viewArea {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+:global([data-phone])
+  .body:has(> .scrollBody[data-selection-drag])
+  > .composerSeat
+  :is(input, textarea, [contenteditable="true"], [contenteditable=""]) {
+  pointer-events: none;
+}
+
 /* A mouse selection dragged from the transcript (transcript-selection-drag.ts).
    The seat's editable fields leave hit testing, so WebKit cannot collapse the
    selection into one and focus it; over the rest of the seat (user-select:

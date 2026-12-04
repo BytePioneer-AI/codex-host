@@ -1,6 +1,5 @@
 /** Phone-only right-panel tracking. The panel owner paints only its docked surface. */
 import type { RightbarOwnerProps } from "./index.ts";
-import { PHONE_BREAKPOINT } from "./columns.ts";
 import { isPhoneSidebarGestureTarget } from "./phone-sidebar-swipe.ts";
 
 export function bindPhoneRightbarMotion(
@@ -71,7 +70,6 @@ export function bindPhoneRightbarMotion(
   };
   const available = () =>
     frame.hasAttribute("data-phone") &&
-    frame.getBoundingClientRect().width < PHONE_BREAKPOINT &&
     frame.hasAttribute("data-sidebar-collapsed") &&
     element.isConnected &&
     element.closest("[hidden]") === null &&

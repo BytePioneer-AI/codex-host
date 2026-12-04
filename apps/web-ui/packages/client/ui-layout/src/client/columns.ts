@@ -25,7 +25,12 @@ export const SIDEBAR_COLLAPSED = 56;
  * LG breakpoint); a manual toggle below it re-expands over the squeezed center
  * (stores.ts narrowExpanded). */
 export const SIDEBAR_AUTO_COLLAPSE = 1024;
-/** Below this frame width the sidebar becomes an overlay drawer and the right bar goes fullscreen. */
+/**
+ * Below this frame width the sidebar becomes an overlay drawer and the right
+ * bar goes fullscreen. Landscape phones are wider than this; the phone
+ * predicate in ui-primitives `phone-layout.ts` uses the same portrait cutoff
+ * and adds the short landscape side.
+ */
 export const PHONE_BREAKPOINT = 640;
 /** Right column drag clamp floor. */
 export const RIGHTBAR_MIN = 300;

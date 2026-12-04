@@ -22,6 +22,7 @@ import { BootPage } from "./boot-page.ts";
 import { PwaInstall } from "./pwa-install.ts";
 import { preventIosFocusZoom } from "./ios-focus-zoom.ts";
 import { guardIosComposerPageScroll } from "./ios-composer-scroll.ts";
+import { installIosVisualViewport } from "./ios-visual-viewport.ts";
 import { mountClient } from "./mount.ts";
 import { getStaticModules } from "./seed.ts";
 import { installWindowDragRecall } from "./window-drag/recall.ts";
@@ -71,6 +72,7 @@ export class AppWebEntry {
     }
     preventIosFocusZoom();
     guardIosComposerPageScroll();
+    installIosVisualViewport();
     this.stopWindowVisibilityGate = installWindowVisibilityGate({
       document: container.ownerDocument,
       window: browser ?? undefined,

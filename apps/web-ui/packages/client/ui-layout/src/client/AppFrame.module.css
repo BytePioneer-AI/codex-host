@@ -568,13 +568,9 @@
   --phone-drawer-highlight: color-mix(in srgb, var(--dsw-alias-label-primary) 18%, transparent);
 }
 
-@supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
-  .phoneDrawer {
-    background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 54%, transparent);
-    -webkit-backdrop-filter: blur(20px) saturate(150%);
-    backdrop-filter: blur(20px) saturate(150%);
-  }
-}
+/* The phone drawer stays a solid page. A live backdrop blur is recomputed
+   while the drawer and the transcript move, which stutters on iOS, and a
+   translucent layer there can fail to paint. */
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   .phoneDrawer {
@@ -607,10 +603,16 @@
   min-height: 0;
 }
 
+/* The thread menu rises over the list. The list stays visible and inert
+   (PhoneSidebarView); the scrim on .phoneViews dims it and takes the tap. */
 .phoneDrawer:has([data-phone-sidebar-view]) .phoneDrawerContent {
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
+  opacity: 1;
+  visibility: visible;
+}
+
+.phoneDrawer:has([data-phone-sidebar-view]) .phoneViews {
+  inset: 0;
+  background: rgb(0 0 0 / 0.22);
 }
 
 .phoneViews {

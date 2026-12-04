@@ -469,6 +469,196 @@
   }
 }
 
+/* Phone, including landscape: a bottom sheet with a grouped section list,
+   then the section itself. The portrait media query above turns the nav into
+   capsules; these rules put the list back. */
+.overlay:has(.phoneStack) {
+  align-items: flex-end;
+  box-sizing: border-box;
+  padding-top: max(12px, env(safe-area-inset-top, 0px));
+}
+
+.phoneStack {
+  --dsh-settings-mobile-canvas: var(--dsw-alias-bg-module-platform);
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  height: min(92vh, calc(100vh - max(12px, env(safe-area-inset-top, 0px))));
+  height: min(92dvh, calc(100dvh - max(12px, env(safe-area-inset-top, 0px))));
+  border-top: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 22px 22px 0 0;
+  background: var(--dsh-settings-mobile-canvas);
+}
+
+:global(body[data-ds-dark-theme]) .phoneStack {
+  --dsh-settings-mobile-canvas: var(--dsw-alias-bg-base);
+  background: var(--dsh-settings-mobile-canvas);
+}
+
+.phoneStack .nav {
+  width: 100%;
+  flex: 1;
+  gap: 8px;
+  padding: 12px 0 0;
+  background: transparent;
+  border-right: none;
+  border-bottom: none;
+}
+
+.phoneStack .navTitle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 56px;
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 600;
+}
+
+.phoneStack .navList {
+  flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 0 16px calc(16px + env(safe-area-inset-bottom, 0px));
+  gap: 0;
+}
+
+.phoneStack .navGroup {
+  display: flex;
+  gap: 0;
+}
+
+.phoneStack .navGroupLabel {
+  display: block;
+  padding: 16px 16px 6px;
+  font-size: 13px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.phoneStack .navCell {
+  width: 100%;
+  height: 52px;
+  min-height: 52px;
+  padding: 0 16px;
+  gap: 14px;
+  border-radius: 0;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 400;
+}
+
+.phoneStack .navGroup .navCell:first-of-type {
+  border-radius: 12px 12px 0 0;
+}
+
+.phoneStack .navGroup .navCell:last-of-type {
+  border-radius: 0 0 12px 12px;
+}
+
+.phoneStack .navGroup .navCell:only-of-type {
+  border-radius: 12px;
+}
+
+.phoneStack .navCell + .navCell {
+  box-shadow: inset 0 0.5px 0 var(--dsw-alias-border-l2);
+}
+
+.phoneStack .navCell.active,
+:global(body[data-ds-dark-theme]) .phoneStack .navCell.active {
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 400;
+  box-shadow: none;
+}
+
+.phoneStack .navCell + .navCell.active {
+  box-shadow: inset 0 0.5px 0 var(--dsw-alias-border-l2);
+}
+
+.phoneStack .navCell.active .navIcon {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.phoneStack .navCell::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-left: 8px;
+  border-top: 1.5px solid var(--dsw-alias-label-tertiary);
+  border-right: 1.5px solid var(--dsw-alias-label-tertiary);
+  transform: rotate(45deg);
+}
+
+.phoneStack .navCell:active {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+.phoneClose {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+
+.phoneStack.drilled .phoneClose,
+.phoneStack.drilled .nav {
+  display: none;
+}
+
+.phoneStack:not(.drilled) .content {
+  display: none;
+}
+
+.phoneStack.drilled .content {
+  display: flex;
+  min-height: 0;
+}
+
+.phoneStack .close {
+  display: none;
+}
+
+.stackBack {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+
+.phoneStack.drilled .header {
+  height: auto;
+  min-height: 52px;
+  padding: 8px 12px 0;
+}
+
+.phoneStack .options {
+  padding: 8px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
 /* Visually-hidden text seat (close button accessible name from slot content). */
 .hiddenLabel {
   position: absolute;

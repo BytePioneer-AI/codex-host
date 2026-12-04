@@ -2089,3 +2089,273 @@ it("retains unresolved compaction events when listGroupRooms fails and retries o
     coldHost.close();
   }
 });
+
+it("degrades gracefully on persistent shared memory read failures without blocking sibling rooms", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const roomA = await create([{ kind: "harness", harnessId: "pi", handle: "a" }], {
+    title: "Failing Memory Room A",
+  });
+  const memberA = roomA.members[0]!;
+  const roomB = await create([{ kind: "existing", threadId: memberA.threadId, handle: "a" }], {
+    title: "Healthy Memory Room B",
+  });
+  const memberB = roomB.members[0]!;
+
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId: roomA.roomId,
+    content: "Memory A v1",
+    expectedVersion: 0,
+  });
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId: roomB.roomId,
+    content: "Memory B v1",
+    expectedVersion: 0,
+  });
+
+  // Prime Room A so memberA has lastRosterVersion=1 and lastMemoryVersion=1.
+  await post(roomA.roomId, `${formatGroupMemberMentionLink("a", memberA.memberId)} init A`);
+  const tA1 = await started(memberA.threadId);
+  await answer(tA1, 0, "ack A1");
+  await vi.waitFor(async () => expect((await read(roomA.roomId)).at(-1)?.content).toBe("ack A1"));
+
+  // Update Room A memory to v2 so memberA lags behind, and also mark the shared thread compacted.
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId: roomA.roomId,
+    content: "Memory A v2",
+    expectedVersion: 1,
+  });
+
+  const delivered: Array<{ roomId: string; context: string }> = [];
+  const diagnosed: unknown[] = [];
+  let turnSeq = 0;
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `degrade-turn-${++turnSeq}`;
+      const roomId = context.includes("Failing Memory Room A") ? roomA.roomId : roomB.roomId;
+      delivered.push({ roomId, context });
+      queueMicrotask(() => {
+        host.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: () => undefined,
+    changed: () => undefined,
+    diagnose: (error) => {
+      diagnosed.push(error);
+    },
+  });
+
+  try {
+    await host.list();
+    host.threadCompacted(memberA.threadId);
+
+    const originalReadMemory = fixture.mappingStore.readGroupMemory.bind(fixture.mappingStore);
+    let failRoomAMemory = true;
+    const readMemorySpy = vi
+      .spyOn(fixture.mappingStore, "readGroupMemory")
+      .mockImplementation(async (targetRoomId) => {
+        if (failRoomAMemory && targetRoomId === roomA.roomId) {
+          throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+        }
+        return originalReadMemory(targetRoomId);
+      });
+
+    // Queue Room A (failing memory) followed by Room B (healthy) on the same shared thread.
+    await host.post({
+      roomId: roomA.roomId,
+      content: `${formatGroupMemberMentionLink("a", memberA.memberId)} room A while memory unreadable`,
+    });
+    await host.post({
+      roomId: roomB.roomId,
+      content: `${formatGroupMemberMentionLink("a", memberB.memberId)} room B must not stall`,
+    });
+
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    expect(readMemorySpy).toHaveBeenCalled();
+    expect(diagnosed.length).toBeGreaterThanOrEqual(1);
+
+    // Room A delivered rules and room messages without <memory>, and did NOT advance lastMemoryVersion.
+    const deliveryA1 = delivered.find((entry) => entry.roomId === roomA.roomId);
+    expect(deliveryA1?.context).toContain("Public group chat:");
+    expect(deliveryA1?.context).toContain("room A while memory unreadable");
+    expect(deliveryA1?.context).not.toContain("<memory");
+
+    const roomAAfterFailure = (await host.get({ roomId: roomA.roomId })).room!;
+    expect(roomAAfterFailure.members[0]?.lastMemoryVersion).toBe(1);
+
+    // Sibling Room B on the same thread drained normally with its rules and memory intact.
+    const deliveryB1 = delivered.find((entry) => entry.roomId === roomB.roomId);
+    expect(deliveryB1?.context).toContain("Public group chat:");
+    expect(deliveryB1?.context).toContain('<memory version="1">\nMemory B v1\n</memory>');
+    expect(deliveryB1?.context).toContain("room B must not stall");
+
+    // Once Room A's memory file becomes readable again, the next wake still re-injects rules + v2 memory.
+    failRoomAMemory = false;
+    await host.post({
+      roomId: roomA.roomId,
+      content: `${formatGroupMemberMentionLink("a", memberA.memberId)} room A after memory recovers`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(3));
+    expect(delivered[2]?.context).toContain("Public group chat:");
+    expect(delivered[2]?.context).toContain('<memory version="2">\nMemory A v2\n</memory>');
+    expect(delivered[2]?.context).toContain("room A after memory recovers");
+
+    const roomAAfterRecovery = (await host.get({ roomId: roomA.roomId })).room!;
+    expect(roomAAfterRecovery.members[0]?.lastMemoryVersion).toBe(2);
+
+    // Steady-state wake after recovery confirms the compaction marker was now cleared.
+    await host.post({
+      roomId: roomA.roomId,
+      content: `${formatGroupMemberMentionLink("a", memberA.memberId)} room A steady state`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(4));
+    expect(delivered[3]?.context).not.toContain("Public group chat:");
+    expect(delivered[3]?.context).not.toContain("<memory");
+  } finally {
+    host.close();
+  }
+});
+
+it("guards stale turn commits and compaction markers with binding generations and monotonic tokens across A-B-A rebinds", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [member],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "a" }]);
+  const threadT = member!.threadId;
+  const threadU = await startExternalThread(fixture, "codexhost/pi-native", 25);
+
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId,
+    content: "Durable ABA Memory",
+    expectedVersion: 0,
+  });
+
+  // Initial wake delivers seq=1 and advances cursors to seq=1, rosterVersion=1, memoryVersion=1.
+  await post(roomId, `${formatGroupMemberMentionLink("a", member!.memberId)} initial message`);
+  const initTurn = await started(threadT);
+  await answer(initTurn, 0, "ack init");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("ack init"));
+
+  const deliveredContexts: string[] = [];
+  let releaseFirstTurn: ((turnId: string) => void) | null = null;
+  let firstTurnStartedResolve: (() => void) | null = null;
+  const firstTurnStarted = new Promise<void>((resolve) => {
+    firstTurnStartedResolve = resolve;
+  });
+  let turnSeq = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (targetThreadId) => {
+      if (targetThreadId === threadT || targetThreadId === threadU) {
+        return { threadId: targetThreadId, harnessId: "pi", cwd: "/synthetic" };
+      }
+      return null;
+    },
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      deliveredContexts.push(context);
+      const seq = ++turnSeq;
+      if (seq === 1) {
+        firstTurnStartedResolve?.();
+        return new Promise<string>((resolve) => {
+          releaseFirstTurn = resolve;
+        });
+      }
+      const turnId = `fresh-turn-${seq}`;
+      queueMicrotask(() => {
+        host.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: () => undefined,
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    await host.list();
+    // Mark threadT compacted (token #1) and trigger a wake whose startTurn suspends in flight.
+    host.threadCompacted(threadT);
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("a", member!.memberId)} message before ABA`,
+    });
+    await firstTurnStarted;
+
+    // While the old startTurn is suspended, rebind T -> U -> T (with redeliverFrom=1) and compact T again (token #2).
+    await host.rebindMember({
+      roomId,
+      memberId: member!.memberId,
+      threadId: threadU,
+    });
+    await host.rebindMember({
+      roomId,
+      memberId: member!.memberId,
+      threadId: threadT,
+      redeliverFrom: 1,
+    });
+    host.threadCompacted(threadT);
+
+    // Release the stale startTurn and verify its commit skips persisting cursors and preserves token #2.
+    const saveSpy = vi.spyOn(fixture.mappingStore, "saveGroupRoom");
+    releaseFirstTurn!("stale-aba-turn");
+    // Flush microtasks/timers so #drain's post-startTurn commit lock runs before inspecting room state.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const afterStaleCommit = (await host.get({ roomId })).room!;
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(afterStaleCommit.members[0]).toMatchObject({
+      threadId: threadT,
+      lastDeliveredSeq: 0,
+      lastRosterVersion: 0,
+      lastMemoryVersion: 0,
+    });
+    saveSpy.mockRestore();
+
+    // Complete the stale turn with output: it must NOT publish under the rebound generation,
+    // and releasing the flight must immediately drain the queued redeliverFrom wake on threadT.
+    host.turnCompleted(threadT, "stale-aba-turn", () => "stale reply that must be dropped");
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(2));
+
+    const messagesAfterStaleComplete = (await host.read({ roomId })).messages;
+    expect(
+      messagesAfterStaleComplete.some((msg) => msg.content === "stale reply that must be dropped"),
+    ).toBe(false);
+
+    // The fresh rebound wake must deliver rules, shared memory, and redelivered messages from seq=1.
+    expect(deliveredContexts[1]).toContain("Public group chat:");
+    expect(deliveredContexts[1]).toContain('<memory version="1">\nDurable ABA Memory\n</memory>');
+    expect(deliveredContexts[1]).toContain("initial message");
+    expect(deliveredContexts[1]).toContain("message before ABA");
+
+    // Verify cursors advanced cleanly and the monotonic compaction token (#2) was consumed by the fresh wake.
+    await vi.waitFor(async () => {
+      const latest = (await host.get({ roomId })).room!;
+      const m = latest.members[0]!;
+      expect(m.lastDeliveredSeq).toBe(latest.lastSeq);
+      expect(m.lastMemoryVersion).toBe(1);
+    });
+
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("a", member!.memberId)} steady state after ABA`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(3));
+    expect(deliveredContexts[2]).not.toContain("Public group chat:");
+    expect(deliveredContexts[2]).not.toContain("<memory");
+  } finally {
+    host.close();
+  }
+});

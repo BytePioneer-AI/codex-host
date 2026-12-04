@@ -82,6 +82,7 @@ interface Wake {
 type FinalText = () => string | undefined | Promise<string | undefined>;
 interface Flight {
   wake: Wake;
+  bindingGeneration: number;
   startedAtMs: number;
   turnId?: string;
   early: Map<string, FinalText>;
@@ -102,10 +103,13 @@ export class GroupRoomHost {
   readonly #pumps = new Set<string>();
   readonly #nudged = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
+  readonly #memberBindingGenerations = new Map<string, number>();
   readonly #compactedRoomThreads = new Map<string, number>();
   readonly #unresolvedCompactions = new Map<string, Set<string>>();
   readonly #roomMemberThreads = new Map<string, Set<string>>();
   readonly #memberRoomsByThread = new Map<string, Set<string>>();
+  #nextBindingGeneration = 0;
+  #nextCompactionToken = 0;
   #compactionIndexLoaded = false;
   #compactionIndexPromise: Promise<void> | null = null;
   #pendingCompactionSync: Promise<void> = Promise.resolve();
@@ -118,6 +122,7 @@ export class GroupRoomHost {
     this.#pending.clear();
     this.#flights.clear();
     this.#relayGenerations.clear();
+    this.#memberBindingGenerations.clear();
     this.#compactedRoomThreads.clear();
     this.#unresolvedCompactions.clear();
     this.#roomMemberThreads.clear();
@@ -125,6 +130,23 @@ export class GroupRoomHost {
     this.#compactionIndexLoaded = false;
     this.#compactionIndexPromise = null;
     this.#pendingCompactionSync = Promise.resolve();
+  }
+
+  #memberBindingGeneration(roomId: string, memberId: string): number {
+    return this.#memberBindingGenerations.get(roomMemberKey(roomId, memberId)) ?? 0;
+  }
+
+  #bumpMemberBindingGeneration(roomId: string, memberId: string): number {
+    const next = ++this.#nextBindingGeneration;
+    this.#memberBindingGenerations.set(roomMemberKey(roomId, memberId), next);
+    return next;
+  }
+
+  #purgeRoomBindingGenerations(roomId: string): void {
+    const prefix = `${roomId}:`;
+    for (const key of this.#memberBindingGenerations.keys()) {
+      if (key.startsWith(prefix)) this.#memberBindingGenerations.delete(key);
+    }
   }
 
   #syncRoomMembershipIndex(room: GroupRoom): void {
@@ -235,7 +257,7 @@ export class GroupRoomHost {
     for (const roomId of rooms) {
       if (skip?.has(roomId)) continue;
       const key = roomThreadKey(roomId, threadId);
-      this.#compactedRoomThreads.set(key, (this.#compactedRoomThreads.get(key) ?? 0) + 1);
+      this.#compactedRoomThreads.set(key, ++this.#nextCompactionToken);
     }
   }
 
@@ -648,6 +670,7 @@ export class GroupRoomHost {
       const deleted = await this.options.store.deleteGroupRoom(roomId);
       this.#clearPending(roomId, () => true);
       this.#relayGenerations.delete(roomId);
+      this.#purgeRoomBindingGenerations(roomId);
       this.#purgeRoomCompaction(roomId);
       if (deleted) this.options.changed(roomId);
       return { deleted };
@@ -697,6 +720,7 @@ export class GroupRoomHost {
       validateGroupRoster(room);
       const saved = await this.#save(room);
       if (member.status === "removed") {
+        this.#bumpMemberBindingGeneration(roomId, memberId);
         this.#compactedRoomThreads.delete(roomThreadKey(roomId, member.threadId));
         this.#excludeUnresolvedCompaction(roomId, member.threadId);
       }
@@ -765,6 +789,7 @@ export class GroupRoomHost {
       room.rosterVersion++;
       validateGroupRoster(room);
       const saved = await this.#save(room);
+      this.#bumpMemberBindingGeneration(room.roomId, member.memberId);
       this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, previousThreadId));
       this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, member.threadId));
       this.#excludeUnresolvedCompaction(room.roomId, previousThreadId);
@@ -1094,7 +1119,7 @@ export class GroupRoomHost {
         });
         let activeRoom = room;
         let activeMember = member;
-        let memoryContent: string;
+        let memoryContent: string | undefined;
         try {
           const reconciled = await this.#reconcileMemoryLocked(room);
           activeRoom = reconciled.room;
@@ -1106,32 +1131,39 @@ export class GroupRoomHost {
           memoryContent = reconciled.content;
         } catch (error) {
           this.options.diagnose(error);
-          memoryContent = await this.options.store.readGroupMemory(wake.roomId);
+          try {
+            memoryContent = await this.options.store.readGroupMemory(wake.roomId);
+          } catch (fallbackError) {
+            this.options.diagnose(fallbackError);
+            memoryContent = undefined;
+          }
         }
+        const bindingGeneration = this.#memberBindingGeneration(wake.roomId, wake.memberId);
         const compactionKey = roomThreadKey(wake.roomId, threadId);
-        const compactedEpoch = this.#compactedRoomThreads.get(compactionKey) ?? 0;
-        const compacted = compactedEpoch > 0;
+        const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
+        const compacted = compactedToken > 0;
+        const memoryUnavailable = memoryContent === undefined;
         const includeMemory =
-          compacted ||
-          activeMember.lastRosterVersion === 0 ||
-          activeMember.lastMemoryVersion !== activeRoom.memoryVersion;
-        const { context, imagePaths, memoryDelivered } = packGroupContextWithImages(
-          activeRoom,
-          activeMember,
-          messages,
-          {
-            memory: { version: activeRoom.memoryVersion, content: memoryContent },
-            includeMemory,
-            forceRules: compacted,
-            activities: this.#roomActivities(activeRoom),
-          },
-        );
+          !memoryUnavailable &&
+          (compacted ||
+            activeMember.lastRosterVersion === 0 ||
+            activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
+        const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
+          ...(memoryContent !== undefined
+            ? { memory: { version: activeRoom.memoryVersion, content: memoryContent } }
+            : {}),
+          includeMemory,
+          forceRules: compacted,
+          activities: this.#roomActivities(activeRoom),
+        });
+        const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
         return {
           room: activeRoom,
           member: activeMember,
-          context,
-          imagePaths,
-          compactedEpoch,
+          context: packed.context,
+          imagePaths: packed.imagePaths,
+          bindingGeneration,
+          compactedToken,
           memoryDelivered,
         };
       });
@@ -1142,6 +1174,7 @@ export class GroupRoomHost {
       if (wakes.get(key) !== wake || this.#closed) continue;
       const flight: Flight = {
         wake: { ...wake },
+        bindingGeneration: prepared.bindingGeneration,
         startedAtMs: performance.now(),
         early: new Map(),
       };
@@ -1167,6 +1200,11 @@ export class GroupRoomHost {
         if (!turnId) continue;
         flight.turnId = turnId;
         await this.#lock(wake.roomId, async () => {
+          if (
+            this.#memberBindingGeneration(wake.roomId, wake.memberId) !== prepared.bindingGeneration
+          ) {
+            return;
+          }
           const room = await this.options.store.getGroupRoom(wake.roomId);
           const member = room?.members.find(
             (m) =>
@@ -1182,8 +1220,8 @@ export class GroupRoomHost {
           const compactionKey = roomThreadKey(wake.roomId, threadId);
           if (
             prepared.memoryDelivered &&
-            prepared.compactedEpoch > 0 &&
-            this.#compactedRoomThreads.get(compactionKey) === prepared.compactedEpoch
+            prepared.compactedToken > 0 &&
+            this.#compactedRoomThreads.get(compactionKey) === prepared.compactedToken
           ) {
             this.#compactedRoomThreads.delete(compactionKey);
           }
@@ -1249,6 +1287,9 @@ export class GroupRoomHost {
     const content = await finalText();
     if (this.#closed || !content?.trim() || isGroupNoReply(content)) return;
     await this.#lock(roomId, async () => {
+      if (this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration) {
+        return;
+      }
       const room = await this.options.store.getGroupRoom(roomId);
       const sender = room?.members.find(
         (m) => m.memberId === memberId && m.threadId === threadId && m.status !== "removed",

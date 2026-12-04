@@ -22,6 +22,7 @@ import {
   IconPlusOutlineRegular,
   IconSettingsOutlineRegular,
   IconTrashOutlineRegular,
+  IconWarningOutlineRegular,
   Menu,
   MenuItemButton,
   Modal,
@@ -336,29 +337,53 @@ export function GroupChatHeader({
                 />
               </div>
 
-              <div className={css.settingsHopsRow}>
-                <span className={css.settingsLabel}>{t("settings.maxAgentHops")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={MAX_GROUP_AGENT_HOPS}
-                  className={css.hopsInput}
-                  value={hopsDraft}
-                  onChange={(e) => setHopsDraft(e.target.value)}
-                  onCompositionStart={settingsIme.onCompositionStart}
-                  onCompositionEnd={settingsIme.onCompositionEnd}
-                  onBlur={() => {
-                    settingsIme.onBlur();
-                    commitHops();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !settingsIme.isComposing(e)) {
-                      e.preventDefault();
-                      commitHops();
-                    }
-                  }}
-                />
-              </div>
+              {room.allowAgentMentions && (
+                <>
+                  <div className={css.settingsSwitchRow}>
+                    <span className={css.settingsLabel}>{t("settings.unlimitedAgentHops")}</span>
+                    <Switch
+                      checked={room.unlimitedAgentHops === true}
+                      label={t("settings.unlimitedAgentHops")}
+                      onChange={(next) => {
+                        void groupStore
+                          .updateRoom({ roomId: room.roomId, unlimitedAgentHops: next })
+                          .catch(() => undefined);
+                      }}
+                    />
+                  </div>
+
+                  {room.unlimitedAgentHops === true ? (
+                    <div className={css.settingsCautionNote} role="note">
+                      <IconWarningOutlineRegular size={13} className={css.settingsCautionIcon} />
+                      <span>{t("settings.unlimitedAgentHops.caution")}</span>
+                    </div>
+                  ) : (
+                    <div className={css.settingsHopsRow}>
+                      <span className={css.settingsLabel}>{t("settings.maxAgentHops")}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={MAX_GROUP_AGENT_HOPS}
+                        className={css.hopsInput}
+                        value={hopsDraft}
+                        onChange={(e) => setHopsDraft(e.target.value)}
+                        onCompositionStart={settingsIme.onCompositionStart}
+                        onCompositionEnd={settingsIme.onCompositionEnd}
+                        onBlur={() => {
+                          settingsIme.onBlur();
+                          commitHops();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !settingsIme.isComposing(e)) {
+                            e.preventDefault();
+                            commitHops();
+                          }
+                        }}
+                      />
+                    </div>
+                  )}
+                </>
+              )}
 
               {members.length > 0 && (
                 <div className={css.settingsMembersSection}>

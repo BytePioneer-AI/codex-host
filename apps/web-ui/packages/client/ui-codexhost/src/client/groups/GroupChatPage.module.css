@@ -437,6 +437,33 @@
   text-align: center;
 }
 
+.settingsCautionNote {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 34%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+:global(body[data-ds-dark-theme]) .settingsCautionNote {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warn-primary) 12%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
+.settingsCautionIcon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--dsw-alias-state-warn-primary);
+}
+
 .settingsMembersSection {
   display: flex;
   flex-direction: column;

@@ -368,6 +368,51 @@ it("stops after five agent hops and clears the breaker on the next human post", 
   await started(members[0]!.threadId);
 });
 
+it("allows unbounded agent relays when unlimitedAgentHops is enabled and restores maxAgentHops when disabled", async () => {
+  const { call, create, post, read, started, answer } = await setup();
+  const { roomId, members } = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "a" },
+      { kind: "harness", harnessId: "pi", handle: "b" },
+    ],
+    { maxAgentHops: 2, unlimitedAgentHops: true },
+  );
+  await post(roomId, `${formatGroupMemberMentionLink("a", "a")} kick off`);
+  for (let hop = 0; hop < 4; hop++) {
+    const session = hop % 2;
+    const turn = await started(members[session]!.threadId);
+    await answer(
+      turn,
+      session,
+      session === 0
+        ? `${formatGroupMemberMentionLink("b", "b")} step ${hop}`
+        : `${formatGroupMemberMentionLink("a", "a")} step ${hop}`,
+    );
+  }
+  const hop4Turn = await started(members[0]!.threadId);
+  await vi.waitFor(async () => {
+    const messages = await read(roomId);
+    expect(messages.map(({ hopCount }) => hopCount)).toEqual([0, 0, 1, 2, 3]);
+    expect(messages.some((m) => m.senderType === "system")).toBe(false);
+  });
+
+  // Turning off unlimitedAgentHops restores the saved maxAgentHops (2) breaker.
+  const updated = (await call(GROUPS_UPDATE_METHOD, {
+    roomId,
+    unlimitedAgentHops: false,
+  })) as { room: { maxAgentHops: number; unlimitedAgentHops?: boolean } };
+  expect(updated.room.maxAgentHops).toBe(2);
+  expect(updated.room.unlimitedAgentHops).toBeUndefined();
+  await answer(hop4Turn, 0, `${formatGroupMemberMentionLink("b", "b")} stop?`);
+  await vi.waitFor(async () => {
+    const messages = await read(roomId);
+    expect(messages.at(-1)).toMatchObject({
+      senderType: "system",
+      content: expect.stringContaining("2-hop limit"),
+    });
+  });
+});
+
 it("drops a queued relay and rejects stale replies as relay sources after new human input", async () => {
   const { fixture, create, post, read, started, answer } = await setup();
   const {

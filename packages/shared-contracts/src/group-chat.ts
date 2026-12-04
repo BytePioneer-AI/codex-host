@@ -4,7 +4,7 @@ import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } fr
 
 export const GROUP_CONTEXT_MAX_BYTES = 16_384;
 export const DEFAULT_GROUP_MAX_AGENT_HOPS = 5;
-export const MAX_GROUP_AGENT_HOPS = 20;
+export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
 
 export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8,512}$/u);
@@ -64,6 +64,7 @@ export const groupRoomSchema = z
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
+    unlimitedAgentHops: z.boolean().optional(),
     lastSeq: nonnegativeInteger,
     lastSpeakerMemberId: groupMemberIdSchema.optional(),
     rosterVersion: nonnegativeInteger,
@@ -161,6 +162,7 @@ const roomEdits = {
   unmentionedPolicy: groupUnmentionedPolicySchema.optional(),
   allowAgentMentions: z.boolean().optional(),
   maxAgentHops: maxAgentHopsSchema.optional(),
+  unlimitedAgentHops: z.boolean().optional(),
 };
 
 export const groupsListParamsSchema = z.strictObject({});

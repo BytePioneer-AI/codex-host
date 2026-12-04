@@ -119,7 +119,13 @@ describe("Group Chat contracts", () => {
       "update",
       contracts.GROUPS_UPDATE_METHOD,
       contracts.groupsUpdateParamsSchema,
-      { roomId, maxAgentHops: 20, pinned: true, relayPaused: true },
+      {
+        roomId,
+        maxAgentHops: contracts.MAX_GROUP_AGENT_HOPS,
+        unlimitedAgentHops: true,
+        pinned: true,
+        relayPaused: true,
+      },
       contracts.groupsUpdateResultSchema,
       { room },
     ],
@@ -215,7 +221,7 @@ describe("Group Chat contracts", () => {
     expect(contracts.groupsReadMessagesParamsSchema.safeParse({ roomId, limit: 1.5 }).success).toBe(
       false,
     );
-    for (const maxAgentHops of [0, 21]) {
+    for (const maxAgentHops of [0, contracts.MAX_GROUP_AGENT_HOPS + 1]) {
       expect(contracts.groupsUpdateParamsSchema.safeParse({ roomId, maxAgentHops }).success).toBe(
         false,
       );

@@ -72,7 +72,10 @@ type Store = PropsStore<ReturnType<typeof createSidebarRightStore>>;
 
 /** The child seats this component renders. */
 type Children = PropsRenderSlots<
-  "sidebar.right.pane.tab" | "sidebar.right.pane.tab.title" | "sidebar.right.tab.menu.item"
+  | "sidebar.right.pane.tab"
+  | "sidebar.right.pane.tab.title"
+  | "sidebar.right.tab.menu.item"
+  | "sidebar.right.strip.action"
 >;
 
 /** What the panel reports to the frame: drawn or not, and whether it wants a track. */
@@ -384,7 +387,7 @@ function ExitFullscreenGlyph(): ReactNode {
   );
 }
 
-/** The panel's two controls, placed by the kit at the top-right pane's strip end. */
+/** The panel's top-right strip controls: optional pinned actions followed by fullscreen and collapse. */
 function PanelChrome({
   sessionId,
   fullscreen,
@@ -392,16 +395,31 @@ function PanelChrome({
   t,
   shortcuts,
   toggleFullscreen,
+  renderSlot,
+  activeTabId,
+  activeTabKind,
+  expanded,
 }: Pick<
   PanelProps,
-  "sessionId" | "actions" | "t" | "fullscreen" | "shortcuts" | "toggleFullscreen"
->): ReactNode {
+  "sessionId" | "actions" | "t" | "fullscreen" | "shortcuts" | "toggleFullscreen" | "renderSlot"
+> & {
+  readonly activeTabId: TabId | undefined;
+  readonly activeTabKind: string | undefined;
+  readonly expanded: boolean;
+}): ReactNode {
   const next: DockMode = fullscreen ? "push" : "fullscreen";
   const modeLabel = fullscreen ? t("chrome.exitFullscreen") : t("chrome.toFullscreen");
   const mode = shortcuts.find((entry) => entry.id === "pane.fullscreen.toggle");
   const toggle = shortcuts.find((entry) => entry.id === "sidebar.right.toggle");
   return (
     <>
+      <div className={css.stripActions} data-sidebar-right-strip-actions>
+        {renderSlot("sidebar.right.strip.action", {
+          activeTabKind,
+          activeTabId,
+          expanded,
+        })}
+      </div>
       <Tooltip label={modeLabel} shortcutKeys={mode?.keys} side="bottom" delayMs={500}>
         <button
           type="button"
@@ -458,6 +476,10 @@ function SidebarPanel(
     previousExpanded.current = expanded;
   }, [expanded]);
   const types = panel.useTabTypes((value) => value);
+  const activePane = surface.layout.nodes[surface.layout.activePaneId];
+  const activeTabId = activePane?.kind === "pane" ? activePane.activeTabId : undefined;
+  const activeTabKind =
+    activeTabId === undefined ? undefined : surface.layout.tabs[activeTabId]?.kind;
   return (
     <div
       ref={panelRef}
@@ -504,6 +526,10 @@ function SidebarPanel(
               t={t}
               shortcuts={panel.shortcuts}
               toggleFullscreen={panel.toggleFullscreen}
+              renderSlot={renderSlot}
+              activeTabId={activeTabId}
+              activeTabKind={activeTabKind}
+              expanded={expanded}
             />
           }
           onRoom={reportRoom}

@@ -198,12 +198,77 @@ button.crumb:hover {
   display: flex;
   flex: none;
   align-items: center;
+  gap: 2px;
   margin-left: 8px;
   margin-right: -16px;
 }
 
 .headerCorner:empty,
-.headerCorner:not(:has(:global([data-slot="conversation.session.header.corner"]) > *)) {
+.headerCorner:not(
+  :has(:global([data-slot="conversation.session.header.corner"]) > *, [data-split-pane-close])
+) {
+  display: none;
+}
+
+.splitCloseButton {
+  flex: none;
+  width: 28px;
+  padding: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  color: color-mix(in srgb, var(--dsw-alias-label-secondary) 82%, transparent);
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.splitCloseButton:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+}
+
+.splitCloseIcon {
+  width: 14px;
+  height: 14px;
+}
+
+/* Split-pane chrome refinements: compact header breathing room, subtle focus
+   distinction, and fluid column widths that never overflow narrow panes. */
+.headerSplit {
+  padding-inline: 14px 16px;
+}
+
+.headerSplit:where(:not(:has(.tabs))) {
+  padding: 10px 16px 6px 14px;
+}
+
+.headerSplit[data-split-first="false"] .titleRow {
+  padding-inline-start: 0;
+}
+
+.headerSplit .headerUtilities {
+  margin-left: 10px;
+}
+
+.headerSplit .headerCorner {
+  margin-right: -6px;
+}
+
+.headerSplit .crumb {
+  max-width: min(360px, 100%);
+}
+
+.headerSplitUnfocused .crumbCurrent {
+  color: var(--dsw-alias-label-secondary);
+}
+
+:global([data-split-pane="true"]) .body {
+  --dsh-chat-content-width: min(calc(100% - 32px), 920px);
+  --dsh-composer-card-max-width: min(calc(100% - 20px), 952px);
+  --dsh-composer-side-clearance: 10px;
+  --dsh-composer-dock-inset: 8px;
+}
+
+:global([data-split-pane="true"]) .widthHandle {
   display: none;
 }
 

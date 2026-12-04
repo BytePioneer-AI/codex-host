@@ -256,6 +256,9 @@ export function apply(ctx: ClientContext): void {
               subscribe: (listener: () => void) => sessions.list.subscribe(listener),
               getHostId: () =>
                 sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost?.hostId,
+              getHostOnline: () =>
+                sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost?.state !==
+                "disconnected",
             };
             const handoff: HarnessHandoffControl = {
               subscribe: (listener) => {
@@ -316,6 +319,12 @@ export function apply(ctx: ClientContext): void {
                 : {}),
               select: (selection: ModelSelection, roleSlug?: string | null) =>
                 available ? directory.select(selection, roleSlug) : Promise.resolve(undefined),
+              roleSnapshot: {
+                subscribe: iconHost.subscribe,
+                getRoleSnapshot: () =>
+                  sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.roleSnapshot ??
+                  null,
+              },
               ...(available && !isRemote
                 ? {
                     roles: {
@@ -329,9 +338,6 @@ export function apply(ctx: ClientContext): void {
                       getDraftRoleSlug: () =>
                         sessions.list.getSnapshot().byId[sessionId]?.projectionValues
                           ?.draftRoleSlug ?? null,
-                      getRoleSnapshot: () =>
-                        sessions.list.getSnapshot().byId[sessionId]?.projectionValues
-                          ?.roleSnapshot ?? null,
                     },
                   }
                 : {}),

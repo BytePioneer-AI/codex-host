@@ -47,22 +47,23 @@ function daysSince(raw: string | undefined, nowMs: number): number | null {
 
 /**
  * Determine whether a catalog entry is natively usable on the given host surface.
- * Appearance themes that inject only into Web (`apis.web`) without a Desktop entry
- * (`apis.desktop`) are treated as non-compatible on Desktop even when they also declare
- * a cross-platform `page` or `widget`.
+ * Appearance themes that inject only into one host (`apis.web` without `apis.desktop`,
+ * or `apis.desktop` without `apis.web`) are treated as non-compatible on the opposite
+ * host surface for ranking and featured placement even when they also declare a
+ * cross-platform `page` or `widget`.
  */
 export function isHostExtensionCompatibleWithHost(
   entry: Pick<HostExtensionCatalogEntry, "targets" | "apis" | "categories">,
   host: HostExtensionTarget,
 ): boolean {
   if (!entry.targets.includes(host)) return false;
-  if (
-    host === "desktop" &&
-    entry.categories?.includes("appearance") &&
-    Boolean(entry.apis.web) &&
-    !entry.apis.desktop
-  ) {
-    return false;
+  if (entry.categories?.includes("appearance")) {
+    if (host === "desktop" && Boolean(entry.apis.web) && !entry.apis.desktop) {
+      return false;
+    }
+    if (host === "web" && Boolean(entry.apis.desktop) && !entry.apis.web) {
+      return false;
+    }
   }
   return true;
 }
@@ -117,7 +118,8 @@ export function scoreHostExtensionForRecommended(
 
   const qualityScore = (hasIcon ? 0.15 : 0) + (hasScreenshots ? 0.15 : 0);
 
-  return trendTerm + historyTerm + starsTerm + newBoost + updBoost + qualityScore;
+  const score = trendTerm + historyTerm + starsTerm + newBoost + updBoost + qualityScore;
+  return Number.isFinite(score) ? score : 0;
 }
 
 /**
@@ -189,8 +191,9 @@ function compareByRecommendedScore(
   right: HostExtensionCatalogEntry,
   scores: ReadonlyMap<string, number>,
 ): number {
-  const scoreDelta = (scores.get(right.id) ?? 0) - (scores.get(left.id) ?? 0);
-  if (Math.abs(scoreDelta) > 1e-9) return scoreDelta;
+  const leftScore = scores.get(left.id) ?? 0;
+  const rightScore = scores.get(right.id) ?? 0;
+  if (rightScore !== leftScore) return rightScore - leftScore;
   const downloadsDelta = (right.downloads ?? 0) - (left.downloads ?? 0);
   if (downloadsDelta !== 0) return downloadsDelta;
   const starsDelta = (right.stars ?? 0) - (left.stars ?? 0);
@@ -198,12 +201,56 @@ function compareByRecommendedScore(
   return left.id.localeCompare(right.id, "en");
 }
 
+function uniqueEntrySlots(entry: HostExtensionCatalogEntry): readonly string[] {
+  const slots = entry.slots;
+  if (!slots || slots.length <= 1) return slots ?? [];
+  return [...new Set(slots)];
+}
+
+function recordDiversityCounts(
+  entry: HostExtensionCatalogEntry,
+  authorCounts: Map<string, number>,
+  slotCounts: Map<string, number>,
+): void {
+  const authorKey = entry.author.trim().toLowerCase();
+  if (authorKey !== "") {
+    authorCounts.set(authorKey, (authorCounts.get(authorKey) ?? 0) + 1);
+  }
+  for (const slot of uniqueEntrySlots(entry)) {
+    slotCounts.set(slot, (slotCounts.get(slot) ?? 0) + 1);
+  }
+}
+
+function computeDiversityViolation(
+  entry: HostExtensionCatalogEntry,
+  authorCounts: ReadonlyMap<string, number>,
+  slotCounts: ReadonlyMap<string, number>,
+  maxPerGroup: number,
+): { readonly totalExcess: number; readonly maxCount: number } {
+  const authorKey = entry.author.trim().toLowerCase();
+  const authorNext = authorKey !== "" ? (authorCounts.get(authorKey) ?? 0) + 1 : 0;
+  let totalExcess = authorNext > maxPerGroup ? authorNext - maxPerGroup : 0;
+  let maxCount = authorNext;
+
+  for (const slot of uniqueEntrySlots(entry)) {
+    const slotNext = (slotCounts.get(slot) ?? 0) + 1;
+    if (slotNext > maxPerGroup) {
+      totalExcess += slotNext - maxPerGroup;
+    }
+    if (slotNext > maxCount) {
+      maxCount = slotNext;
+    }
+  }
+
+  return { totalExcess, maxCount };
+}
+
 function applyTopWindowDiversity(
   entries: readonly HostExtensionCatalogEntry[],
   windowSize = TOP_DIVERSITY_WINDOW,
   maxPerGroup = TOP_DIVERSITY_MAX_PER_GROUP,
 ): HostExtensionCatalogEntry[] {
-  if (entries.length <= maxPerGroup) return [...entries];
+  if (windowSize <= 0 || entries.length <= maxPerGroup) return [...entries];
   const topWindow: HostExtensionCatalogEntry[] = [];
   const deferred: HostExtensionCatalogEntry[] = [];
   const authorCounts = new Map<string, number>();
@@ -212,23 +259,44 @@ function applyTopWindowDiversity(
   let index = 0;
   for (; index < entries.length && topWindow.length < windowSize; index += 1) {
     const entry = entries[index]!;
-    const authorKey = entry.author.trim().toLowerCase();
-    const slots = entry.slots ?? [];
-    const authorOverCap = authorKey !== "" && (authorCounts.get(authorKey) ?? 0) >= maxPerGroup;
-    const slotOverCap = slots.some((slot) => (slotCounts.get(slot) ?? 0) >= maxPerGroup);
+    const { totalExcess } = computeDiversityViolation(entry, authorCounts, slotCounts, maxPerGroup);
 
-    if (authorOverCap || slotOverCap) {
+    if (totalExcess > 0) {
       deferred.push(entry);
       continue;
     }
 
     topWindow.push(entry);
-    if (authorKey !== "") {
-      authorCounts.set(authorKey, (authorCounts.get(authorKey) ?? 0) + 1);
+    recordDiversityCounts(entry, authorCounts, slotCounts);
+  }
+
+  // If fewer than `windowSize` fully compliant entries existed (e.g. dual-slot extensions
+  // saturated multiple slot quotas early), backfill remaining top-window slots with the
+  // least-violating deferred candidates instead of blindly dumping over-cap entries in order.
+  while (topWindow.length < windowSize && deferred.length > 0) {
+    let bestIndex = 0;
+    let bestCost = computeDiversityViolation(deferred[0]!, authorCounts, slotCounts, maxPerGroup);
+
+    for (let i = 1; i < deferred.length; i += 1) {
+      const candidateCost = computeDiversityViolation(
+        deferred[i]!,
+        authorCounts,
+        slotCounts,
+        maxPerGroup,
+      );
+      if (
+        candidateCost.totalExcess < bestCost.totalExcess ||
+        (candidateCost.totalExcess === bestCost.totalExcess &&
+          candidateCost.maxCount < bestCost.maxCount)
+      ) {
+        bestIndex = i;
+        bestCost = candidateCost;
+      }
     }
-    for (const slot of slots) {
-      slotCounts.set(slot, (slotCounts.get(slot) ?? 0) + 1);
-    }
+
+    const [picked] = deferred.splice(bestIndex, 1);
+    topWindow.push(picked!);
+    recordDiversityCounts(picked!, authorCounts, slotCounts);
   }
 
   return [...topWindow, ...deferred, ...entries.slice(index)];
@@ -243,17 +311,18 @@ export interface SelectFeaturedHostExtensionsOptions {
 /**
  * Select curated Featured entries for the Marketplace home showcase:
  * - Filters out entries incompatible with the current host surface when `host` is provided.
- * - When any entry in the catalog explicitly sets `featured: true`, picks only compatible
+ * - When any entry in the catalog explicitly sets `featured: true`, returns all compatible
  *   explicitly featured entries ordered by ascending `featuredOrder` (then dynamic score),
- *   strictly capped at `limit` (default 3 to fit one clean 3-column row).
- * - Otherwise falls back to the top `limit` compatible entries by dynamic recommended score.
+ *   without truncating them to `limit`.
+ * - Otherwise falls back to the top `limit` compatible entries (default 3) by official tier
+ *   and dynamic recommended score.
  */
 export function selectFeaturedHostExtensions(
   entries: readonly HostExtensionCatalogEntry[],
   options: SelectFeaturedHostExtensionsOptions = {},
 ): HostExtensionCatalogEntry[] {
-  const limit = Math.max(0, Math.floor(options.limit ?? HOST_EXTENSION_FEATURED_LIMIT));
-  if (limit === 0 || entries.length === 0) return [];
+  if (entries.length === 0) return [];
+  const fallbackLimit = Math.max(0, Math.floor(options.limit ?? HOST_EXTENSION_FEATURED_LIMIT));
   const nowMs = options.nowMs ?? Date.now();
   const host = options.host;
   const compatible = host
@@ -275,9 +344,10 @@ export function selectFeaturedHostExtensions(
         const rightOrder = right.featuredOrder ?? Number.POSITIVE_INFINITY;
         if (leftOrder !== rightOrder) return leftOrder - rightOrder;
         return compareByRecommendedScore(left, right, scores);
-      })
-      .slice(0, limit);
+      });
   }
+
+  if (fallbackLimit === 0) return [];
 
   return [...compatible]
     .sort((left, right) => {
@@ -286,7 +356,7 @@ export function selectFeaturedHostExtensions(
       if (officialDelta !== 0) return officialDelta;
       return compareByRecommendedScore(left, right, scores);
     })
-    .slice(0, limit);
+    .slice(0, fallbackLimit);
 }
 
 export interface RankHostExtensionCatalogOptions {

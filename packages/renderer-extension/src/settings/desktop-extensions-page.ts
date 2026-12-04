@@ -43,6 +43,7 @@ import {
   extensionDescription,
   extensionDisplayName,
   findDesktopSlotConflictForExtension,
+  formatHostExtensionOperationError,
   formatMessage,
   hasCatalogUpdate,
   isToggleBlocked,
@@ -650,6 +651,26 @@ export function createDesktopExtensionsSettingsPage(
 
       const buildDetailModalState = () => {
         const { canInstall, canUninstall } = clientCapabilities();
+        const combinedPending = new Map(pendingMutations);
+        for (const item of listing?.extensions ?? []) {
+          if (
+            item.state === "valid" &&
+            item.operation?.state === "updating" &&
+            !combinedPending.has(item.id)
+          ) {
+            combinedPending.set(item.id, "update");
+          }
+        }
+        const openItem = detailModal.extensionId
+          ? listing?.extensions.find((item) => item.id === detailModal.extensionId)
+          : undefined;
+        const hostFailureFeedback =
+          openItem?.state === "valid" && openItem.operation?.state === "failed"
+            ? {
+                tone: "danger" as const,
+                text: formatHostExtensionOperationError(openItem.operation, copy),
+              }
+            : null;
         return {
           extensions: listing?.extensions ?? [],
           catalogExtensions: catalog?.extensions ?? [],
@@ -660,12 +681,12 @@ export function createDesktopExtensionsSettingsPage(
           unavailable,
           canInstall,
           canUninstall,
-          pendingMutations: new Map(pendingMutations),
+          pendingMutations: combinedPending,
           globalBusy: recovering,
           feedback:
             modalFeedback !== null && modalFeedback.extensionId === detailModal.extensionId
               ? modalFeedback.feedback
-              : null,
+              : hostFailureFeedback,
         };
       };
 
@@ -986,7 +1007,10 @@ export function createDesktopExtensionsSettingsPage(
         const errorId = preferenceId(`host-ext-error-${item.id}`);
         const blocked = isToggleBlocked(item);
         const statusState = itemStatusState(item);
-        const extAction = pendingMutations.get(item.id) ?? null;
+        const hostOperation = item.state === "valid" ? item.operation : undefined;
+        const isHostUpdating = hostOperation?.state === "updating";
+        const isHostUpdateFailed = hostOperation?.state === "failed";
+        const extAction = pendingMutations.get(item.id) ?? (isHostUpdating ? "update" : null);
         const isExtBusy = extAction !== null;
         const controlsDisabled = isExtBusy || recovering;
 
@@ -1051,7 +1075,14 @@ export function createDesktopExtensionsSettingsPage(
           if (!updating) {
             button.append(createRendererSettingsIcon("arrow-up", 11));
           }
-          button.append(createEl(document, "span", "", updating ? copy.updating : copy.update));
+          button.append(
+            createEl(
+              document,
+              "span",
+              "",
+              updating ? copy.updating : isHostUpdateFailed ? copy.retryUpdate : copy.update,
+            ),
+          );
           button.addEventListener("click", (event) => {
             event.stopPropagation?.();
             if (!button.disabled) void installFromCatalog(catalogEntry, true);
@@ -1618,6 +1649,7 @@ export function createDesktopExtensionsSettingsPage(
               id: entry.id,
               expectedDigest: installedItem.digest,
               expectedActivationId: installedItem.activationId,
+              expectedVersion: entry.version,
               source: { type: "catalog", id: entry.id },
             });
           } else if (install) {
@@ -1634,6 +1666,10 @@ export function createDesktopExtensionsSettingsPage(
           setFeedback(buildInstallFeedback(result, isUpdate, fallbackName), modalTargetId);
         } catch (error) {
           if (disposed || context.signal.aborted) return;
+          if (isUpdate) {
+            await refreshInstalledAfterMutation();
+            if (disposed || context.signal.aborted) return;
+          }
           const modalTargetId = detailModal.extensionId === entry.id ? entry.id : null;
           setFeedback(
             {

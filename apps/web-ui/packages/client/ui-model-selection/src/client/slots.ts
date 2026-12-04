@@ -21,8 +21,6 @@ export interface RoleSelectionControl {
   readonly subscribe: (listener: () => void) => () => void;
   /** Role a blank draft is bound to, or null. */
   readonly getDraftRoleSlug: () => string | null;
-  /** Frozen Role identity of a started Thread, or null. */
-  readonly getRoleSnapshot: () => ThreadRoleSnapshot | null;
 }
 
 /** Reactive session handoff trigger injected when Chat context handoff is available. */
@@ -54,12 +52,18 @@ export interface ModelSelectInjected {
   ) => Promise<RemoteResult<void> | undefined>;
   /** Roles offered beside native Harnesses; local Host Sessions only. */
   roles?: RoleSelectionControl;
+  /** Frozen Role identity of the owning Thread, including read-only remote Threads. */
+  roleSnapshot?: {
+    readonly subscribe: (listener: () => void) => () => void;
+    readonly getRoleSnapshot: () => ThreadRoleSnapshot | null;
+  };
   setFavorite?: (provider: string, modelId: string, enabled: boolean) => Promise<void>;
   /** Reactive remote host lookup used to resolve peer-scoped Harness icon URLs. */
   iconHost?: {
     readonly isRemoteSession: boolean;
     readonly subscribe: (listener: () => void) => () => void;
     readonly getHostId: () => string | undefined;
+    readonly getHostOnline?: () => boolean;
   };
   /** Cross-Harness context handoff launcher for bound local sessions. */
   handoff?: HarnessHandoffControl;

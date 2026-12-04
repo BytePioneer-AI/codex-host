@@ -1,4 +1,8 @@
 import {
+  GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_STATUS_METHOD,
+  githubStarStateSchema,
+  type GitHubStarState,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CHANGED_EVENT,
   GROUPS_CREATE_METHOD,
@@ -383,6 +387,8 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   checkUpdate(): Promise<UpdateCheckResult | null>;
   startUpdate(): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
+  getGitHubStarStatus?(): Promise<GitHubStarState>;
+  starGitHubRepository?(): Promise<GitHubStarState>;
   getMacOsSigningStatus?(): Promise<MacOsLocalSigningStatus | null>;
   setupMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
   removeMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
@@ -850,9 +856,19 @@ export function createRendererModelClient(
     },
     async listHostExtensions() {
       const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.list];
-      return schema.result.parse(
-        await manager.sendRequest(HOST_EXTENSIONS_RPC.list, schema.params.parse({})),
-      );
+      try {
+        return schema.result.parse(
+          await manager.sendRequest(
+            HOST_EXTENSIONS_RPC.list,
+            schema.params.parse({ includeOperations: true }),
+          ),
+        );
+      } catch (error) {
+        if (!isInvalidParams(error)) throw error;
+        return schema.result.parse(
+          await manager.sendRequest(HOST_EXTENSIONS_RPC.list, schema.params.parse({})),
+        );
+      }
     },
     async snapshotHostExtensions() {
       const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.snapshot];
@@ -903,11 +919,18 @@ export function createRendererModelClient(
     },
     async updateHostExtension(input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.update>) {
       const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.update];
-      return extensionsChanged(
-        schema.result.parse(
-          await manager.sendRequest(HOST_EXTENSIONS_RPC.update, schema.params.parse(input)),
-        ),
-      );
+      const parsed = schema.params.parse(input);
+      try {
+        return extensionsChanged(
+          schema.result.parse(await manager.sendRequest(HOST_EXTENSIONS_RPC.update, parsed)),
+        );
+      } catch (error) {
+        if (parsed.expectedVersion === undefined || !isInvalidParams(error)) throw error;
+        const { expectedVersion: _omitted, ...legacyParams } = parsed;
+        return extensionsChanged(
+          schema.result.parse(await manager.sendRequest(HOST_EXTENSIONS_RPC.update, legacyParams)),
+        );
+      }
     },
     async enableHostExtension(input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.enable>) {
       const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.enable];
@@ -997,6 +1020,12 @@ export function createRendererModelClient(
         updateEmptyParamsSchema.parse({}),
       );
       return updateStatusResultSchema.parse(result);
+    },
+    async getGitHubStarStatus() {
+      return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_STATUS_METHOD, {}));
+    },
+    async starGitHubRepository() {
+      return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_ADD_METHOD, {}));
     },
     async getMacOsSigningStatus(): Promise<MacOsLocalSigningStatus | null> {
       const result = await manager.sendRequest(

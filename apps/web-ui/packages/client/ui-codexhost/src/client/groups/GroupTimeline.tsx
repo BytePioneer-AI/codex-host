@@ -1,4 +1,4 @@
-/** Public Group Chat timeline: human bubbles, Morandi ambient Agent cards, system dividers, and live running strip. */
+/** Public Group Chat timeline: human bubbles, Morandi ambient Agent cards, system dividers, and live process awareness. */
 import {
   useEffect,
   useLayoutEffect,
@@ -16,7 +16,6 @@ import {
   splitGroupMentionSegments,
   stripGroupMentionLinks,
   type GroupAttachment,
-  type GroupMember,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
@@ -24,9 +23,9 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   IconCloseOutlineRegular,
+  IconWarningOutlineRegular,
   MarkdownDelegateProvider,
   MarkdownText,
-  StateDot,
   Tooltip,
   usePortalContainer,
   type MarkdownPathImages,
@@ -39,6 +38,8 @@ import {
 } from "./api.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { formatMessageClock } from "./derive.ts";
+import { formatLiveActivityPhrase, formatWorkDuration } from "./live-activity.ts";
+import type { GroupLiveMemberEntry } from "./live-observer.ts";
 import { groupMarkdownLabels } from "./locales.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
@@ -48,12 +49,15 @@ export interface GroupTimelineProps {
   readonly messages: readonly GroupMessage[];
   readonly hasMore: boolean;
   readonly loadingOlder: boolean;
-  readonly runningMembers: readonly GroupMember[];
+  readonly liveEntries: readonly GroupLiveMemberEntry[];
   readonly harnessLabelOf: (harnessId: string) => string;
   readonly groupStore: GroupStore;
   readonly onLoadEarlier: () => void;
   readonly onJumpThread: (threadId: string) => void;
+  readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
+  readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
   readonly onReply: (message: GroupMessage) => void;
+  readonly onFollowingTailChange?: ((followingTail: boolean) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -101,16 +105,10 @@ function ReplyActionIcon(): ReactNode {
   );
 }
 
-function OpenExecutionIcon(): ReactNode {
+function StopSquareIcon({ size = 9 }: { readonly size?: number }): ReactNode {
   return (
-    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M6.25 3.75H12.25v6M12 4 4.25 11.75"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+    <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <rect x="2" y="2" width="8" height="8" rx="2" fill="currentColor" />
     </svg>
   );
 }
@@ -120,12 +118,15 @@ export function GroupTimeline({
   messages,
   hasMore,
   loadingOlder,
-  runningMembers,
+  liveEntries,
   harnessLabelOf,
   groupStore,
   onLoadEarlier,
   onJumpThread,
+  onStopMember,
+  stoppingMemberIds,
   onReply,
+  onFollowingTailChange,
   t,
 }: GroupTimelineProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -134,7 +135,24 @@ export function GroupTimeline({
     readonly url: string;
     readonly name: string;
   } | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const stickToBottomRef = useRef(true);
+  const reportedFollowingTailRef = useRef(true);
+
+  const reportFollowingTail = (next: boolean): void => {
+    if (reportedFollowingTailRef.current === next) return;
+    reportedFollowingTailRef.current = next;
+    onFollowingTailChange?.(next);
+  };
+
+  useEffect(() => {
+    if (liveEntries.length === 0) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1_000);
+    return () => window.clearInterval(timer);
+  }, [liveEntries.length]);
 
   useEffect(() => {
     if (!previewImage) return;
@@ -248,9 +266,11 @@ export function GroupTimeline({
         const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
         el.scrollTop = Math.min(saved.scrollTop, maxTop);
         stickToBottomRef.current = false;
+        reportFollowingTail(false);
       } else {
         el.scrollTop = el.scrollHeight;
         stickToBottomRef.current = true;
+        reportFollowingTail(true);
       }
       lastFirstSeqRef.current = firstSeq;
       lastSeqRef.current = latestSeq;
@@ -278,6 +298,7 @@ export function GroupTimeline({
     } else if (appendedNew && (stickToBottomRef.current || latestMessage?.senderType === "user")) {
       el.scrollTop = el.scrollHeight;
       stickToBottomRef.current = true;
+      reportFollowingTail(true);
     }
 
     lastFirstSeqRef.current = firstSeq;
@@ -285,12 +306,19 @@ export function GroupTimeline({
     captureHeadAnchor(el, firstSeq);
   }, [room.roomId, messages, groupStore]);
 
-  // Keep the bottom "working…" status strip in view when the reader is already following the tail.
+  const liveTailSignature = liveEntries
+    .map(
+      (entry) =>
+        `${entry.member.memberId}:${entry.activity.phase}:${String(entry.activity.streamingText?.length ?? 0)}`,
+    )
+    .join("|");
+
+  // Follow live progress rows and streaming text only while the reader is already at the tail.
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (!el || runningMembers.length === 0 || !stickToBottomRef.current) return;
+    if (!el || liveEntries.length === 0 || !stickToBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [runningMembers.length]);
+  }, [liveEntries.length, liveTailSignature]);
 
   const handleScroll = (): void => {
     const el = scrollRef.current;
@@ -298,6 +326,7 @@ export function GroupTimeline({
     const followingTail =
       el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_TAIL_THRESHOLD_PX;
     stickToBottomRef.current = followingTail;
+    reportFollowingTail(followingTail);
     captureHeadAnchor(el, lastFirstSeqRef.current);
     if (hydratedRoomRef.current === room.roomId && saveTimerRef.current === null) {
       const roomId = room.roomId;
@@ -353,7 +382,12 @@ export function GroupTimeline({
 
   return (
     <MarkdownDelegateProvider fileImages={fileImages}>
-      <div ref={scrollRef} className={css.timelineScroll} onScroll={handleScroll}>
+      <div
+        ref={scrollRef}
+        className={css.timelineScroll}
+        data-group-timeline-scroll=""
+        onScroll={handleScroll}
+      >
         <div className={css.timelineInner}>
           {hasMore && (
             <div className={css.loadEarlierWrap}>
@@ -368,7 +402,7 @@ export function GroupTimeline({
             </div>
           )}
 
-          {messages.length === 0 && runningMembers.length === 0 && (
+          {messages.length === 0 && liveEntries.length === 0 && (
             <div className={css.emptyTimeline}>
               <GroupAvatarStack members={room.members} size="md" />
               <h2 className={css.emptyTitle}>{t("timeline.emptyTitle")}</h2>
@@ -547,6 +581,32 @@ export function GroupTimeline({
                       <span>{harnessLabelOf(harnessId)}</span>
                     </span>
                     {clock && <span className={css.msgTime}>· {clock}</span>}
+                    {(msg.durationMs !== undefined || threadId !== undefined) && (
+                      <span className={css.msgWorkMeta}>
+                        {msg.durationMs !== undefined && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className={css.msgWorkDuration}>
+                              {t("timeline.workedFor", {
+                                duration: formatWorkDuration(msg.durationMs),
+                              })}
+                            </span>
+                          </>
+                        )}
+                        {threadId !== undefined && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              className={css.msgProcessLink}
+                              onClick={() => onJumpThread(threadId)}
+                            >
+                              {t("timeline.viewProcess")}
+                            </button>
+                          </>
+                        )}
+                      </span>
+                    )}
                   </div>
                   {renderReplyQuote(msg.replyToSeq)}
                   <div className={css.agentBody}>
@@ -568,55 +628,164 @@ export function GroupTimeline({
                         <ReplyActionIcon />
                       </button>
                     </Tooltip>
-                    {threadId && (
-                      <Tooltip
-                        label={t("timeline.viewExecution").replace(/\s*↗$/u, "")}
-                        side="bottom"
-                      >
-                        <button
-                          type="button"
-                          className={css.msgActionBtn}
-                          aria-label={t("timeline.viewExecution").replace(/\s*↗$/u, "")}
-                          onClick={() => onJumpThread(threadId)}
-                        >
-                          <OpenExecutionIcon />
-                        </button>
-                      </Tooltip>
-                    )}
                   </div>
                 </div>
               </article>
             );
           })}
 
-          {runningMembers.length > 0 && (
-            <div className={css.runningStatusRow} role="status">
-              <span className={css.runningLeft}>
-                <StateDot state="ongoing" />
-                <span>
-                  {runningMembers.length === 1
-                    ? t("timeline.runningOne", { name: runningMembers[0]!.displayName })
-                    : t("timeline.runningMany", {
-                        names: runningMembers
-                          .map((m) => m.displayName)
-                          .join(t("timeline.nameSeparator")),
-                      })}
-                </span>
-              </span>
-              <span className={css.runningLinks}>
-                {runningMembers.map((member) => (
-                  <button
+          {liveEntries.length > 0 && (
+            <div className={css.liveStack} data-group-live-stack="">
+              {liveEntries.map(({ member, activity, inGracePeriod }) => {
+                const accent = resolveMemberAccent(member);
+                const elapsed = formatWorkDuration(Math.max(0, nowMs - activity.startedAtMs));
+                const canStop = !inGracePeriod && onStopMember !== undefined;
+                const isStopping = stoppingMemberIds?.has(member.memberId) === true;
+                const renderStopButton = (): ReactNode =>
+                  canStop ? (
+                    <button
+                      type="button"
+                      className={css.liveStopBtn}
+                      disabled={isStopping}
+                      aria-label={t("live.stopMember", { name: member.displayName })}
+                      data-group-live-stop={member.memberId}
+                      onClick={() => onStopMember(member.memberId, member.threadId)}
+                    >
+                      <StopSquareIcon size={9} />
+                      <span>{isStopping ? t("live.stopping") : t("live.stop")}</span>
+                    </button>
+                  ) : null;
+
+                if (activity.phase === "streaming" && activity.streamingText) {
+                  return (
+                    <article
+                      key={member.memberId}
+                      className={clsx(css.agentRow, css.streamingRow)}
+                      style={{ ["--member-accent" as string]: accent } as CSSProperties}
+                      data-group-live-member={member.memberId}
+                      data-group-live-phase="streaming"
+                    >
+                      <div className={css.agentAvatarCol}>
+                        <MemberAvatar member={member} size={28} />
+                      </div>
+                      <div className={css.agentCard}>
+                        <div className={css.streamingHeader}>
+                          <div className={css.streamingHeaderLeft}>
+                            <span className={css.agentName}>{member.displayName}</span>
+                            <span className={css.agentHarnessBadge}>
+                              <RoleHarnessIcon harnessId={member.harnessId} size={11} />
+                              <span>{harnessLabelOf(member.harnessId)}</span>
+                            </span>
+                            <span className={css.streamingStatus}>
+                              <span
+                                className={clsx(css.statusDot, css.statusRunning)}
+                                aria-hidden="true"
+                              />
+                              <span>{t("live.replying")}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className={css.liveElapsed}>{elapsed}</span>
+                            </span>
+                          </div>
+                          <div className={css.liveActions}>
+                            {renderStopButton()}
+                            <button
+                              type="button"
+                              className={css.liveJumpBtn}
+                              onClick={() => onJumpThread(member.threadId)}
+                            >
+                              {t("live.view")}
+                            </button>
+                          </div>
+                        </div>
+                        <div className={clsx(css.agentBody, css.streamingBody)}>
+                          <MarkdownText
+                            text={activity.streamingText}
+                            breaks
+                            labels={mdLabels}
+                            pathImages={pathImages}
+                          />
+                          <span className={css.streamingCursor} aria-hidden="true" />
+                        </div>
+                      </div>
+                    </article>
+                  );
+                }
+
+                const phrase = formatLiveActivityPhrase(activity, t);
+                if (activity.phase === "needs-you") {
+                  return (
+                    <div
+                      key={member.memberId}
+                      className={clsx(css.liveRow, css.liveRowNeedsYou)}
+                      role="status"
+                      data-group-live-member={member.memberId}
+                      data-group-live-phase="needs-you"
+                    >
+                      <div className={css.liveRowMain}>
+                        <IconWarningOutlineRegular size={14} className={css.liveNeedsYouIcon} />
+                        <MemberAvatar member={member} size={20} />
+                        <span className={css.liveMemberName}>{member.displayName}</span>
+                        <span className={css.liveSep} aria-hidden="true">
+                          ·
+                        </span>
+                        <span
+                          className={clsx(css.livePhrase, css.livePhraseNeedsYou)}
+                          title={phrase}
+                        >
+                          {phrase}
+                        </span>
+                      </div>
+                      <div className={css.liveActions}>
+                        {renderStopButton()}
+                        <button
+                          type="button"
+                          className={clsx(css.liveJumpBtn, css.liveJumpBtnNeedsYou)}
+                          onClick={() => onJumpThread(member.threadId)}
+                        >
+                          {t("live.handle")}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
                     key={member.memberId}
-                    type="button"
-                    className={css.inspectLinkBtn}
-                    onClick={() => onJumpThread(member.threadId)}
+                    className={css.liveRow}
+                    role="status"
+                    style={{ ["--member-accent" as string]: accent } as CSSProperties}
+                    data-group-live-member={member.memberId}
+                    data-group-live-phase={activity.phase}
                   >
-                    {runningMembers.length === 1
-                      ? t("timeline.inspectThread")
-                      : `${member.displayName} ↗`}
-                  </button>
-                ))}
-              </span>
+                    <div className={css.liveRowMain}>
+                      <MemberAvatar member={member} size={20} />
+                      <span className={css.liveMemberName}>{member.displayName}</span>
+                      <span className={css.liveSep} aria-hidden="true">
+                        ·
+                      </span>
+                      <span className={clsx(css.statusDot, css.statusRunning)} aria-hidden="true" />
+                      <span className={css.livePhrase} title={phrase}>
+                        {phrase}
+                      </span>
+                      <span className={css.liveSep} aria-hidden="true">
+                        ·
+                      </span>
+                      <span className={css.liveElapsed}>{elapsed}</span>
+                    </div>
+                    <div className={css.liveActions}>
+                      {renderStopButton()}
+                      <button
+                        type="button"
+                        className={css.liveJumpBtn}
+                        onClick={() => onJumpThread(member.threadId)}
+                      >
+                        {t("live.view")}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

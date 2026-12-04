@@ -54,12 +54,18 @@ describe("hostExtensionCatalogEntrySchema downloads7d", () => {
 });
 
 describe("isHostExtensionCompatibleWithHost", () => {
-  it("flags web-only appearance themes with cross-platform page as incompatible on Desktop", () => {
+  it("flags single-host appearance themes with cross-platform page as incompatible on the opposite host", () => {
     const webOnlyAppearanceWithPage = makeEntry({
       id: "claude-style",
       targets: ["desktop", "web"],
       apis: { page: 1, web: 1 },
       categories: ["appearance", "interface"],
+    });
+    const desktopOnlyAppearanceWithPage = makeEntry({
+      id: "desktop-glass-theme",
+      targets: ["desktop", "web"],
+      apis: { page: 1, desktop: 1 },
+      categories: ["appearance"],
     });
     const dualAppearance = makeEntry({
       id: "prism-facets",
@@ -82,7 +88,10 @@ describe("isHostExtensionCompatibleWithHost", () => {
 
     expect(isHostExtensionCompatibleWithHost(webOnlyAppearanceWithPage, "web")).toBe(true);
     expect(isHostExtensionCompatibleWithHost(webOnlyAppearanceWithPage, "desktop")).toBe(false);
+    expect(isHostExtensionCompatibleWithHost(desktopOnlyAppearanceWithPage, "desktop")).toBe(true);
+    expect(isHostExtensionCompatibleWithHost(desktopOnlyAppearanceWithPage, "web")).toBe(false);
     expect(isHostExtensionCompatibleWithHost(dualAppearance, "desktop")).toBe(true);
+    expect(isHostExtensionCompatibleWithHost(dualAppearance, "web")).toBe(true);
     expect(isHostExtensionCompatibleWithHost(desktopOnly, "web")).toBe(false);
     expect(isHostExtensionCompatibleWithHost(desktopOnly, "desktop")).toBe(true);
     expect(isHostExtensionCompatibleWithHost(purePageTool, "desktop")).toBe(true);
@@ -91,12 +100,20 @@ describe("isHostExtensionCompatibleWithHost", () => {
 });
 
 describe("selectFeaturedHostExtensions", () => {
-  it("filters incompatible featured items by host and strictly caps at 3 entries", () => {
+  it("filters incompatible featured items by host without capping explicit featured entries at 3", () => {
     const entries = [
       makeEntry({
         id: "feat-desktop-only",
         targets: ["desktop"],
         apis: { desktop: 1 },
+        featured: true,
+        featuredOrder: 0,
+      }),
+      makeEntry({
+        id: "feat-desktop-theme-page",
+        targets: ["desktop", "web"],
+        apis: { page: 1, desktop: 1 },
+        categories: ["appearance"],
         featured: true,
         featuredOrder: 0,
       }),
@@ -108,11 +125,33 @@ describe("selectFeaturedHostExtensions", () => {
 
     expect(
       selectFeaturedHostExtensions(entries, { host: "web", nowMs: NOW_MS }).map((e) => e.id),
-    ).toEqual(["feat-1", "feat-2", "feat-3"]);
+    ).toEqual(["feat-1", "feat-2", "feat-3", "feat-4"]);
 
     expect(
       selectFeaturedHostExtensions(entries, { host: "desktop", nowMs: NOW_MS }).map((e) => e.id),
-    ).toEqual(["feat-desktop-only", "feat-1", "feat-2"]);
+    ).toEqual([
+      "feat-desktop-only",
+      "feat-desktop-theme-page",
+      "feat-1",
+      "feat-2",
+      "feat-3",
+      "feat-4",
+    ]);
+  });
+
+  it("caps fallback featured entries to limit when no explicit featured entry exists", () => {
+    const entries = [
+      makeEntry({ id: "ext-1", downloads: 500, downloads7d: 50 }),
+      makeEntry({ id: "ext-2", downloads: 400, downloads7d: 40 }),
+      makeEntry({ id: "ext-3", downloads: 300, downloads7d: 30 }),
+      makeEntry({ id: "ext-4", downloads: 200, downloads7d: 20 }),
+    ];
+
+    expect(
+      selectFeaturedHostExtensions(entries, { host: "web", limit: 3, nowMs: NOW_MS }).map(
+        (e) => e.id,
+      ),
+    ).toEqual(["ext-1", "ext-2", "ext-3"]);
   });
 });
 
@@ -270,6 +309,134 @@ describe("rankHostExtensionCatalogEntries", () => {
       "theme-3",
       "tool-1",
       "tool-2",
+    ]);
+  });
+
+  it("maintains strict weak ordering across all permutations for sub-1e-9 score differences", () => {
+    // 5ms apart within the 14-day update boost window yields ~6.2e-10 score steps (< 1e-9),
+    // which previously caused non-transitive A < B < C < A cycles under an epsilon comparator.
+    const a = makeEntry({
+      id: "a-ext",
+      downloads: 100,
+      downloads7d: 20,
+      updatedAt: new Date(NOW_MS - 1_000_000).toISOString(),
+    });
+    const b = makeEntry({
+      id: "b-ext",
+      downloads: 100,
+      downloads7d: 20,
+      updatedAt: new Date(NOW_MS - 999_995).toISOString(),
+    });
+    const c = makeEntry({
+      id: "c-ext",
+      downloads: 100,
+      downloads7d: 20,
+      updatedAt: new Date(NOW_MS - 999_990).toISOString(),
+    });
+
+    const permutations = [
+      [a, b, c],
+      [a, c, b],
+      [b, a, c],
+      [b, c, a],
+      [c, a, b],
+      [c, b, a],
+    ];
+    for (const perm of permutations) {
+      expect(
+        rankHostExtensionCatalogEntries(perm, {
+          host: "web",
+          sortMode: "recommended",
+          nowMs: NOW_MS,
+        }).map((e) => e.id),
+      ).toEqual(["c-ext", "b-ext", "a-ext"]);
+    }
+  });
+
+  it("prefers compliant single-slot candidates and least-violating backfill after dual-slot extensions saturate quotas", () => {
+    // Two dual-slot extensions saturate both appearance.theme and sidebar.thread-layout quotas.
+    const dual1 = makeEntry({
+      id: "dual-1",
+      author: "a1",
+      slots: ["appearance.theme", "sidebar.thread-layout"],
+      downloads: 500,
+      downloads7d: 100,
+    });
+    const dual2 = makeEntry({
+      id: "dual-2",
+      author: "a2",
+      slots: ["appearance.theme", "sidebar.thread-layout"],
+      downloads: 480,
+      downloads7d: 95,
+    });
+    const dual3OverCap = makeEntry({
+      id: "dual-3-overcap",
+      author: "a3",
+      slots: ["appearance.theme", "sidebar.thread-layout"],
+      downloads: 460,
+      downloads7d: 90,
+    });
+    const badge1 = makeEntry({
+      id: "badge-1",
+      author: "a4",
+      slots: ["sidebar.thread-badge"],
+      downloads: 440,
+      downloads7d: 85,
+    });
+    const badge2 = makeEntry({
+      id: "badge-2",
+      author: "a5",
+      slots: ["sidebar.thread-badge"],
+      downloads: 420,
+      downloads7d: 80,
+    });
+    const plain1 = makeEntry({
+      id: "plain-1",
+      author: "a6",
+      downloads: 400,
+      downloads7d: 75,
+    });
+    const singleThemeDeferred = makeEntry({
+      id: "single-theme-deferred",
+      author: "a7",
+      slots: ["appearance.theme"],
+      downloads: 300,
+      downloads7d: 50,
+    });
+    const plain2Compliant = makeEntry({
+      id: "plain-2-compliant",
+      author: "a8",
+      downloads: 200,
+      downloads7d: 30,
+    });
+
+    // 1) When a compliant candidate exists after over-cap entries, Top 6 must pick it instead of any over-cap item.
+    const withCompliant = rankHostExtensionCatalogEntries(
+      [dual1, dual2, dual3OverCap, badge1, badge2, plain1, singleThemeDeferred, plain2Compliant],
+      { host: "web", sortMode: "recommended", applyDiversity: true, nowMs: NOW_MS },
+    );
+    expect(withCompliant.slice(0, 6).map((e) => e.id)).toEqual([
+      "dual-1",
+      "dual-2",
+      "badge-1",
+      "badge-2",
+      "plain-1",
+      "plain-2-compliant",
+    ]);
+
+    // 2) When only 5 compliant items exist, slot #6 backfills with the single-slot candidate
+    //    (1 cap exceeded) rather than the higher-ranked dual-slot entry (2 caps exceeded).
+    const backfillOnly = rankHostExtensionCatalogEntries(
+      [dual1, dual2, dual3OverCap, badge1, badge2, plain1, singleThemeDeferred],
+      { host: "web", sortMode: "recommended", applyDiversity: true, nowMs: NOW_MS },
+    );
+    expect(backfillOnly.slice(0, 6).map((e) => e.id)).toEqual([
+      "dual-1",
+      "dual-2",
+      "badge-1",
+      "badge-2",
+      "plain-1",
+      "single-theme-deferred",
     ]);
   });
 

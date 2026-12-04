@@ -118,3 +118,114 @@ export function visibleThreadRows<T extends { id: string; tree?: ThreadTreeInfo<
   }
   return result;
 }
+
+/**
+ * Filter hidden nodes out of a display-tree forest without dropping their visible
+ * descendants: each hidden node is removed and its visible children are promoted
+ * to its parent (or to top-level roots), recomputing depth, parentId, descendants,
+ * activity, and updatedAt for every affected subtree.
+ */
+export function pruneThreadTree<
+  T extends {
+    id: string;
+    updatedAt?: number;
+    running?: boolean;
+    runningSubagentCount?: number;
+    pendingInteraction?: string;
+    completed?: boolean;
+    tree?: {
+      depth?: number;
+      parentId?: string | null;
+      children?: readonly T[];
+      descendantIds: readonly string[];
+      descendantCount?: number;
+      activity: { running: number; pendingInteraction: number; completed?: number };
+      updatedAt?: number;
+    };
+  },
+>(roots: readonly T[], shouldHide: (node: T) => boolean): T[] {
+  const reindex = (node: T, depth: number, parentId: string | null): T => {
+    const info = node.tree;
+    if (info === undefined || info.children === undefined) return node;
+    const children = info.children.map((child) => reindex(child, depth + 1, node.id));
+    const descendantIds: string[] = [];
+    const activity = { running: 0, pendingInteraction: 0, completed: 0 };
+    let updatedAt = node.updatedAt ?? 0;
+    for (const child of children) {
+      descendantIds.push(child.id, ...(child.tree?.descendantIds ?? []));
+      updatedAt = Math.max(updatedAt, child.tree?.updatedAt ?? child.updatedAt ?? 0);
+      activity.running +=
+        Number(Boolean(child.running) || (child.runningSubagentCount ?? 0) > 0) +
+        (child.tree?.activity.running ?? 0);
+      activity.pendingInteraction +=
+        Number(child.pendingInteraction !== undefined) +
+        (child.tree?.activity.pendingInteraction ?? 0);
+      activity.completed +=
+        Number(Boolean(child.completed)) + (child.tree?.activity.completed ?? 0);
+    }
+    return {
+      ...node,
+      tree: {
+        ...info,
+        depth,
+        parentId,
+        children,
+        descendantIds,
+        descendantCount: descendantIds.length,
+        activity,
+        updatedAt,
+      },
+    };
+  };
+
+  const visit = (
+    node: T,
+    depth: number,
+    parentId: string | null,
+  ): { nodes: T[]; changed: boolean } => {
+    const hidden = shouldHide(node);
+    const info = node.tree;
+    if (info === undefined || info.children === undefined) {
+      return hidden ? { nodes: [], changed: true } : { nodes: [node], changed: false };
+    }
+    let childChanged = false;
+    const nextChildren: T[] = [];
+    const childDepth = hidden ? depth : depth + 1;
+    const childParentId = hidden ? parentId : node.id;
+    for (const child of info.children) {
+      const res = visit(child, childDepth, childParentId);
+      if (res.changed) childChanged = true;
+      nextChildren.push(...res.nodes);
+    }
+    if (hidden) {
+      return {
+        nodes: nextChildren.map((child) => reindex(child, depth, parentId)),
+        changed: true,
+      };
+    }
+    if (!childChanged && info.depth === depth && info.parentId === parentId) {
+      return { nodes: [node], changed: false };
+    }
+    const sortedChildren = childChanged
+      ? [...nextChildren].sort(
+          (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.id.localeCompare(b.id),
+        )
+      : nextChildren;
+    const rebuilt: T = {
+      ...node,
+      tree: {
+        ...info,
+        depth,
+        parentId,
+        children: sortedChildren,
+      },
+    };
+    return { nodes: [reindex(rebuilt, depth, parentId)], changed: true };
+  };
+
+  const result: T[] = [];
+  for (const root of roots) {
+    result.push(...visit(root, 0, null).nodes);
+  }
+  return result;
+}

@@ -47,11 +47,15 @@ import { EnterBehaviorRow } from "./settings/EnterBehaviorRow.tsx";
 import type { EnterBehaviorRowInjected } from "./settings/EnterBehaviorRow.tsx";
 import { ConversationRoot } from "./skeleton/ConversationRoot.tsx";
 import { ConversationContent } from "./skeleton/ConversationContent.tsx";
-import { ConversationPanel } from "./skeleton/ConversationPanel.tsx";
+import {
+  ConversationPanel,
+  type ConversationPanelInjected,
+} from "./skeleton/ConversationPanel.tsx";
 import { ConversationHeader } from "./skeleton/ConversationHeader.tsx";
 import { ConversationSession, ConversationSessionHeader } from "./skeleton/ConversationSession.tsx";
 import { InputBar } from "./skeleton/InputBar.tsx";
 import { todoDockEntry } from "./skeleton/TodoPanel.tsx";
+import { SplitPaneController } from "./split/controller.ts";
 import { installStopShortcut } from "./stop-shortcut.ts";
 import { TRAJECTORY_VIEW_ID, resolveActiveView } from "./view-selection.ts";
 import { en, NS, zh, type ConversationKey } from "./locales.ts";
@@ -376,6 +380,30 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   }, "ui-conversation: pending new-session draft");
   const inputHub = new InputHub(ctx, t, pendingDraft);
   const composerBlocks = new ComposerBlockRegistry();
+  const workspacesService = ctx.get("workspaces") as
+    | { readonly list: ObservableSnapshot<{ readonly archivedSessionIds: readonly SessionId[] }> }
+    | undefined;
+  const splitController = new SplitPaneController({
+    sessions,
+    openMainSession: (sessionId) => {
+      workspaceNavigation.openSession(sessionId);
+    },
+    isArchived: (sessionId) =>
+      workspacesService?.list.getSnapshot().archivedSessionIds.includes(sessionId) === true,
+  });
+  ctx.effect(() => {
+    const reconcile = () => {
+      splitController.reconcileSessions();
+    };
+    const disposeSessions = sessions.list.subscribe(reconcile);
+    const disposeWorkspaces = workspacesService?.list.subscribe(reconcile);
+    reconcile();
+    return () => {
+      disposeWorkspaces?.();
+      disposeSessions();
+      splitController.dispose();
+    };
+  }, "ui-conversation: split conversation panes");
 
   ctx.inject(["commandUi"], (scope) => {
     const commands = scope.get("commandUi") as FileCommandRegistry;
@@ -546,6 +574,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     slots.register(
       {
         name: "conversation.header",
+        locale: NS,
         children: {
           "conversation.header.leading": { kind: "single", scope: "root" },
           "conversation.header.navigation": { kind: "single", scope: "session-maybe" },
@@ -743,7 +772,33 @@ export function apply(ctx: Context, config: Config = Config({})): void {
         {
           name: "main",
           key: "conversation",
+          locale: NS,
           children: { "main.conversation": { kind: "single", scope: "session-maybe" } },
+          inject: (): ConversationPanelInjected => ({
+            hooks: { splitWorkspace: splitController.snapshot },
+            splitActions: {
+              focusPane: (paneId) => {
+                splitController.focusPane(paneId);
+              },
+              openInSplit: (params) => {
+                splitController.openInSplit(params);
+              },
+              closePane: (paneId) => {
+                splitController.closePane(paneId);
+              },
+              resizeAdjacent: (leftIndex, deltaPx, containerWidth, visiblePaneIds) => {
+                splitController.resizeAdjacent(leftIndex, deltaPx, containerWidth, visiblePaneIds);
+              },
+              equalizeWeights: () => {
+                splitController.equalizeWeights();
+              },
+              setMaxPanes: (maxPanes) => {
+                splitController.setMaxPanes(maxPanes);
+              },
+              mountReference: splitController.mountReference,
+              isReferenceAlive: splitController.isReferenceAlive,
+            },
+          }),
         },
         ConversationPanel,
       );
@@ -760,6 +815,10 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     input: inputHub,
     blocks: composerBlocks,
     maxConcurrentFileUploads,
+    openSessionInSplit: (sessionId, side) => {
+      splitController.openSessionSideBySide(sessionId, side);
+    },
+    splitMaxPanes: splitController.maxPanesSnapshot,
   });
   ctx.plugin(todoDockEntry);
   ctx.plugin(queueDockEntry, inputHub);

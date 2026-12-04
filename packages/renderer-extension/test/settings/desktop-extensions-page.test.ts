@@ -873,6 +873,7 @@ describe("Unified Host extensions settings page", () => {
       id: tree.id,
       expectedDigest: tree.digest,
       expectedActivationId: tree.activationId,
+      expectedVersion: "0.2.0",
       source: { type: "catalog", id: tree.id },
     });
     const updating = must(updateButton());
@@ -1670,7 +1671,7 @@ describe("Unified Host extensions settings page", () => {
     mounted.dispose();
   });
 
-  it("supports marketplace sort switching, 3-slot host-aware featured filtering, search relevance, and hides sort on Installed tab", async () => {
+  it("supports marketplace sort switching, host-aware featured filtering without 3-item cap, search relevance, and hides sort on Installed tab", async () => {
     const entries = [
       makeCatalogEntry({
         id: "feat-web-only",
@@ -1678,6 +1679,15 @@ describe("Unified Host extensions settings page", () => {
         apis: { web: 1 },
         featured: true,
         featuredOrder: 0,
+      }),
+      makeCatalogEntry({
+        id: "web-theme-with-page",
+        targets: ["desktop", "web"],
+        apis: { page: 1, web: 1 },
+        categories: ["appearance"],
+        featured: true,
+        featuredOrder: 0,
+        downloads: 800,
       }),
       makeCatalogEntry({ id: "feat-1", featured: true, featuredOrder: 1, downloads: 500 }),
       makeCatalogEntry({ id: "feat-2", featured: true, featuredOrder: 2, downloads: 400 }),
@@ -1725,7 +1735,7 @@ describe("Unified Host extensions settings page", () => {
       ).toBe(true),
     );
 
-    // Featured excludes web-only entry on Desktop and strictly caps at 3 entries.
+    // Featured excludes desktop-incompatible entries and preserves all compatible explicit featured items.
     const featuredSection = must(
       descendants(mounted.content).find((el) => el.dataset.marketSection === "featured"),
     );
@@ -1733,7 +1743,7 @@ describe("Unified Host extensions settings page", () => {
       descendants(featuredSection)
         .filter((el) => el.tagName === "article")
         .map((el) => el.dataset.extensionId),
-    ).toEqual(["feat-1", "feat-2", "feat-3"]);
+    ).toEqual(["feat-1", "feat-2", "feat-3", "feat-4"]);
 
     const communityIds = () => {
       const community = must(
@@ -1745,12 +1755,27 @@ describe("Unified Host extensions settings page", () => {
     };
 
     // Default recommended puts surging fresh-tabs ahead of stagnant legacy-most-downloads,
-    // and demotes feat-web-only to the end on Desktop.
+    // and demotes desktop-incompatible entries to the end on Desktop.
     const defaultCommunity = communityIds();
     expect(defaultCommunity.indexOf("fresh-tabs")).toBeLessThan(
       defaultCommunity.indexOf("legacy-most-downloads"),
     );
-    expect(defaultCommunity.at(-1)).toBe("feat-web-only");
+    expect(defaultCommunity.slice(-2)).toEqual(["web-theme-with-page", "feat-web-only"]);
+
+    // Cross-platform page Web theme is demoted in ranking but NOT mislabeled as "仅 Web 端";
+    // pure Web-only entry keeps its "仅 Web 端" badge.
+    const webThemeCard = must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "article" && el.dataset.extensionId === "web-theme-with-page",
+      ),
+    );
+    const pureWebCard = must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "article" && el.dataset.extensionId === "feat-web-only",
+      ),
+    );
+    expect(textOf(webThemeCard)).not.toContain("仅 Web 端");
+    expect(textOf(pureWebCard)).toContain("仅 Web 端");
 
     // Switch sort to Most installed: legacy-most-downloads moves to #1 and Featured section hides.
     const sortButton = must(
@@ -1799,5 +1824,133 @@ describe("Unified Host extensions settings page", () => {
     );
     expect(sortWrap.hidden).toBe(true);
     mounted.dispose();
+  });
+
+  it("projects Host-owned updating and shutdown-interrupted failure states across remounts", async () => {
+    const baseTree = sampleList().extensions[0];
+    if (!baseTree || baseTree.state !== "valid") throw new Error("Expected valid fixture");
+    const catalog = sampleCatalog([
+      {
+        id: baseTree.id,
+        format: "codexhost",
+        version: "0.2.0",
+        name: baseTree.manifest.name,
+        description: baseTree.manifest.description,
+        author: "codexhost",
+        repository: "https://github.com/owner/tree",
+        targets: ["desktop", "web"],
+        apis: { page: 1 },
+        downloadUrl: "https://github.com/owner/tree/releases/download/v0.2.0/tree.zip",
+        sha256: "b".repeat(64),
+      },
+    ]);
+
+    // 1) Remount while Host reports updating: button immediately shows 更新中… and is disabled.
+    const updatingMount = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => ({
+        revision: 2,
+        configuration: { revision: 1, enabled: [] },
+        diagnostics: [],
+        extensions: [
+          {
+            ...baseTree,
+            enabled: false,
+            operation: {
+              state: "updating" as const,
+              targetVersion: "0.2.0",
+              startedAt: "2026-12-04T20:00:00.000Z",
+            },
+          },
+        ],
+      })),
+      listHostExtensionCatalog: vi.fn(async () => catalog),
+      updateHostExtension: vi.fn(),
+    }));
+    await vi.waitFor(() => expect(textOf(updatingMount.content)).toContain("更新中…"));
+    const updatingBtn = must(
+      descendants(updatingMount.content).find(
+        (el) => el.tagName === "button" && el.dataset.action === "update",
+      ),
+    );
+    expect(updatingBtn.disabled).toBe(true);
+    expect(updatingBtn.getAttribute("aria-busy")).toBe("true");
+    updatingMount.dispose();
+
+    // 2) Remount while Host reports shutdown-interrupted failure: shows notice and 重试更新 button.
+    const failedMount = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => ({
+        revision: 3,
+        configuration: { revision: 1, enabled: [] },
+        diagnostics: [],
+        extensions: [
+          {
+            ...baseTree,
+            enabled: false,
+            operation: {
+              state: "failed" as const,
+              targetVersion: "0.2.0",
+              startedAt: "2026-12-04T20:00:00.000Z",
+              updatedAt: "2026-12-04T20:00:05.000Z",
+              error: "Extension update was interrupted when CodexHost closed",
+              interruptedByShutdown: true,
+            },
+          },
+        ],
+      })),
+      listHostExtensionCatalog: vi.fn(async () => catalog),
+      installHostExtension: vi.fn(),
+      updateHostExtension: vi.fn(),
+    }));
+    await vi.waitFor(() => expect(textOf(failedMount.content)).toContain("重试更新"));
+    expect(textOf(failedMount.content)).toContain("上次更新因应用退出而中断");
+    const retryBtn = must(
+      descendants(failedMount.content).find(
+        (el) => el.tagName === "button" && el.dataset.action === "update",
+      ),
+    );
+    expect(retryBtn.disabled).toBe(false);
+    // Switch to Installed tab and confirm the interrupted notice + retry button also appear there.
+    must(
+      descendants(failedMount.content).find(
+        (el) => el.tagName === "button" && el.dataset.tab === "installed",
+      ),
+    ).dispatch("click");
+    expect(textOf(failedMount.content)).toContain("上次更新因应用退出而中断");
+    const installedRetryBtn = must(
+      descendants(failedMount.content).find(
+        (el) => el.tagName === "button" && el.dataset.action === "update",
+      ),
+    );
+    expect(installedRetryBtn.disabled).toBe(false);
+    failedMount.dispose();
+
+    // 3) Checksum mismatch error uses localized Chinese message.
+    const checksumMount = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => ({
+        revision: 4,
+        configuration: { revision: 1, enabled: [] },
+        diagnostics: [],
+        extensions: [
+          {
+            ...baseTree,
+            enabled: false,
+            operation: {
+              state: "failed" as const,
+              targetVersion: "0.2.0",
+              startedAt: "2026-12-04T20:00:00.000Z",
+              updatedAt: "2026-12-04T20:00:05.000Z",
+              error: "Extension ZIP SHA-256 mismatch",
+            },
+          },
+        ],
+      })),
+      listHostExtensionCatalog: vi.fn(async () => catalog),
+      installHostExtension: vi.fn(),
+      updateHostExtension: vi.fn(),
+    }));
+    await vi.waitFor(() =>
+      expect(textOf(checksumMount.content)).toContain("安装包完整性校验未通过，请重试。"),
+    );
+    checksumMount.dispose();
   });
 });

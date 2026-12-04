@@ -13,6 +13,7 @@ import type { InboxState } from "@deepseek-ai/dsh-agent/types";
 import type {
   SessionEventLikeEntry,
   SessionEventSource,
+  SessionEventWindow,
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionSeq } from "@deepseek-ai/dsh-session/types";
 import {
@@ -316,6 +317,15 @@ export class SessionInputShell implements SessionInput {
   private failedRestoreRev: number | undefined;
   /** Prompt-recall cursor bound to the revision of the recalled draft. */
   private recallPosition: { readonly seq: SessionSeq; readonly rev: number } | undefined;
+  /** Cached recallable prompts keyed to the last inspected event window snapshot. */
+  private cachedRecallPrompts:
+    | {
+        readonly snapshot: SessionEventWindow;
+        readonly revision: number;
+        readonly entries: readonly SessionEventLikeEntry[];
+        readonly prompts: readonly LoadedPrompt[];
+      }
+    | undefined;
   /** New user input stays ahead of failed sends even when failures arrive out of order. */
   private failedRestorePrefix:
     Pick<DetachedDraft, "draft" | "occurrences" | "responseAnnotations"> | undefined;
@@ -977,6 +987,19 @@ export class SessionInputShell implements SessionInput {
     // update listener re-tracks at the settled caret on its own.
   }
 
+  private recallPrompts(): readonly LoadedPrompt[] {
+    const snapshot = this.deps.events?.getSnapshot();
+    if (snapshot === undefined) return [];
+    const cached = this.cachedRecallPrompts;
+    if (cached !== undefined && cached.snapshot === snapshot) return cached.prompts;
+    const entries = snapshot.entries;
+    if (cached !== undefined && cached.revision === snapshot.revision && cached.entries === entries)
+      return cached.prompts;
+    const prompts = loadedPrompts(entries);
+    this.cachedRecallPrompts = { snapshot, revision: snapshot.revision, entries, prompts };
+    return prompts;
+  }
+
   /**
    * Step through the human prompts in the loaded Session history as plain
    * text. Browsing starts from an empty draft and continues only while the
@@ -988,16 +1011,20 @@ export class SessionInputShell implements SessionInput {
   recallHistory(direction: "older" | "newer"): boolean {
     const phase = this.core.state.phase;
     if (this.disposed || (phase !== "plain" && phase !== "claimed")) return false;
-    const prompts = loadedPrompts(this.deps.events?.getSnapshot().entries ?? []);
+    const position = this.recallPosition?.rev === this.rev ? this.recallPosition : undefined;
+    if (position === undefined) {
+      // Browsing starts only on ArrowUp ("older") from an empty draft.
+      if (direction !== "older" || this.projection.clipboardText !== "") return false;
+    }
+    const prompts = this.recallPrompts();
     // -1 is the empty draft before the newest prompt.
     let index = -1;
-    const position = this.recallPosition?.rev === this.rev ? this.recallPosition : undefined;
-    if (position !== undefined)
+    if (position !== undefined) {
       index = prompts.findIndex(
         (prompt) => prompt.oldest <= position.seq && position.seq <= prompt.newest,
       );
-    else if (this.projection.clipboardText !== "") return false;
-    if (position !== undefined && index < 0) return false;
+      if (index < 0) return false;
+    }
     index += direction === "older" ? 1 : -1;
     if (index < -1 || index >= prompts.length) return false;
     const target = index < 0 ? undefined : prompts[index];
@@ -1167,6 +1194,7 @@ export class SessionInputShell implements SessionInput {
     this.detachedDrafts.clear();
     this.failedDetached.clear();
     this.failedRestorePrefix = undefined;
+    this.cachedRecallPrompts = undefined;
     this.hoveredResponseAnnotationId = undefined;
     this.submittedAnnotationAnchors.clear();
     this.attachmentFlights.clear();

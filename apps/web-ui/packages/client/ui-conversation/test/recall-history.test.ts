@@ -123,4 +123,78 @@ describe("SessionInputShell.recallHistory", () => {
       shell.dispose();
     }
   });
+
+  it("avoids scanning history when recall cannot apply and caches prompts per snapshot revision", () => {
+    let entries = [userEvent(1, "alpha"), userEvent(2, "beta"), userEvent(3, "gamma")];
+    let revision = 1;
+    let snapshotReads = 0;
+    let entriesReads = 0;
+    let currentSnapshot = {
+      get entries() {
+        entriesReads += 1;
+        return entries;
+      },
+      hasMore: false,
+      revision,
+      change: { kind: "replace" as const, entries },
+    };
+    const events: SessionEventSource = {
+      getSnapshot: () => {
+        snapshotReads += 1;
+        return currentSnapshot;
+      },
+      subscribe: () => () => {},
+    };
+    const shell = new SessionInputShell({
+      actx: {} as Context,
+      events,
+      defaultSink: async () => ({ kind: "success" }),
+      commandAttachments: {
+        serialize: async () => [],
+        release: () => {},
+        unsupportedNotice: (token) => token,
+      },
+    });
+
+    try {
+      // ArrowDown from empty draft and ArrowUp/ArrowDown on typed draft must not scan history.
+      expect(shell.recallHistory("newer")).toBe(false);
+      shell.setDraft("in progress");
+      expect(shell.recallHistory("older")).toBe(false);
+      expect(shell.recallHistory("newer")).toBe(false);
+      expect(snapshotReads).toBe(0);
+      expect(entriesReads).toBe(0);
+
+      // Stepping across multiple prompts on the same snapshot scans entries only once.
+      shell.setDraft("");
+      expect(shell.recallHistory("older")).toBe(true);
+      expect(shell.snapshot.draft).toBe("gamma");
+      expect(shell.recallHistory("older")).toBe(true);
+      expect(shell.snapshot.draft).toBe("beta");
+      expect(shell.recallHistory("older")).toBe(true);
+      expect(shell.snapshot.draft).toBe("alpha");
+      expect(shell.recallHistory("newer")).toBe(true);
+      expect(shell.snapshot.draft).toBe("beta");
+      expect(entriesReads).toBe(1);
+
+      // Publishing a new snapshot revision invalidates the cache.
+      entries = [...entries, userEvent(4, "delta")];
+      revision = 2;
+      currentSnapshot = {
+        get entries() {
+          entriesReads += 1;
+          return entries;
+        },
+        hasMore: false,
+        revision,
+        change: { kind: "replace" as const, entries },
+      };
+      shell.setDraft("");
+      expect(shell.recallHistory("older")).toBe(true);
+      expect(shell.snapshot.draft).toBe("delta");
+      expect(entriesReads).toBe(2);
+    } finally {
+      shell.dispose();
+    }
+  });
 });

@@ -42,7 +42,16 @@ export function copyKatexAsTex(event: ClipboardEvent, root: HTMLElement): void {
       ?.textContent?.trim();
     if (tex === undefined) continue;
     const delimiter = formula.closest(".katex-display") === null ? "$" : "$$";
-    formula.replaceWith(`${delimiter}${tex}${delimiter}`);
+    const text = `${delimiter}${tex}${delimiter}`;
+    if (text.includes("\n")) {
+      // Preserve line breaks inside multi-line TeX when Chromium serializes container.innerText.
+      const span = root.ownerDocument.createElement("span");
+      span.style.whiteSpace = "pre-wrap";
+      span.textContent = text;
+      formula.replaceWith(span);
+    } else {
+      formula.replaceWith(text);
+    }
   }
   // innerText applies the browser's own block and line-break serialization,
   // which needs a rendered element; an off-screen child of the root keeps the

@@ -140,7 +140,7 @@ describe("createComposerFileIntake", () => {
       <div id="empty">empty</div>
       <div id="wrapper"><div id="main-card"></div></div>
       <div id="group" data-group-chat-page="room-1"><div id="group-empty">group body</div></div>
-      <div id="modal" role="dialog" aria-modal="true" style="display:none"></div>
+      <div id="modal" role="dialog" aria-modal="true"></div>
     `);
     const doc = dom.window.document;
     const register = createComposerFileIntake();
@@ -185,6 +185,104 @@ describe("createComposerFileIntake", () => {
       expect(add).toHaveBeenCalledTimes(1);
     } finally {
       dispose();
+    }
+  });
+
+  it("routes to the focused split pane even after another split pane previously held focus", () => {
+    const dom = installDom(`
+      <div id="empty">empty</div>
+      <div id="pane-left" data-split-pane="true" data-split-focused="true">
+        <div id="left-card"><button id="left-btn">L</button></div>
+      </div>
+      <div id="pane-right" data-split-pane="true" data-split-focused="false">
+        <div id="right-card"><button id="right-btn">R</button></div>
+      </div>
+    `);
+    const doc = dom.window.document;
+    const register = createComposerFileIntake();
+    const leftAdd = vi.fn();
+    const rightAdd = vi.fn();
+    const disposeLeft = register({
+      card: doc.getElementById("left-card") as HTMLElement,
+      occurrence: "main",
+      accepts: () => true,
+      add: leftAdd,
+    });
+    const disposeRight = register({
+      card: doc.getElementById("right-card") as HTMLElement,
+      occurrence: "main",
+      accepts: () => true,
+      add: rightAdd,
+    });
+
+    try {
+      // Focus left composer first.
+      doc
+        .getElementById("left-btn")!
+        .dispatchEvent(new dom.window.FocusEvent("focusin", { bubbles: true }));
+
+      // User clicks right split pane transcript (no composer focusin) so right pane becomes focused.
+      doc.getElementById("pane-left")!.setAttribute("data-split-focused", "false");
+      doc.getElementById("pane-right")!.setAttribute("data-split-focused", "true");
+
+      const file = new dom.window.File(["img"], "shot.png", { type: "image/png" });
+      const event = dispatchFilePaste(dom, doc.getElementById("empty")!, [file]);
+      expect(event.defaultPrevented).toBe(true);
+      expect(rightAdd).toHaveBeenCalledTimes(1);
+      expect(leftAdd).not.toHaveBeenCalled();
+    } finally {
+      disposeRight();
+      disposeLeft();
+    }
+  });
+
+  it("ignores invisible dialogs/menus and settling hidden embedded composers", () => {
+    const dom = installDom(`
+      <div id="empty">empty</div>
+      <div id="hidden-dialog" role="dialog" aria-modal="true" style="display:none"></div>
+      <div id="hidden-menu" role="menu" style="visibility:hidden"></div>
+      <div id="hidden-search-menu" data-menu-popup="" hidden></div>
+      <div id="main-card"></div>
+      <div id="embedded-body" data-conversation-content="" data-content-phase="settling">
+        <div id="embedded-card"><button id="embedded-btn">E</button></div>
+      </div>
+    `);
+    const doc = dom.window.document;
+    const register = createComposerFileIntake();
+    const mainAdd = vi.fn();
+    const embeddedAdd = vi.fn();
+    const disposeMain = register({
+      card: doc.getElementById("main-card") as HTMLElement,
+      occurrence: "main",
+      accepts: () => true,
+      add: mainAdd,
+    });
+    const disposeEmbedded = register({
+      card: doc.getElementById("embedded-card") as HTMLElement,
+      occurrence: "embedded",
+      accepts: () => true,
+      add: embeddedAdd,
+    });
+
+    try {
+      // Even if the settling embedded composer previously received focus, it must be skipped.
+      doc
+        .getElementById("embedded-btn")!
+        .dispatchEvent(new dom.window.FocusEvent("focusin", { bubbles: true }));
+      const file = new dom.window.File(["img"], "shot.png", { type: "image/png" });
+      const event = dispatchFilePaste(dom, doc.getElementById("empty")!, [file]);
+      expect(event.defaultPrevented).toBe(true);
+      expect(mainAdd).toHaveBeenCalledTimes(1);
+      expect(embeddedAdd).not.toHaveBeenCalled();
+
+      // Making the searchable menu popup visible blocks background composer routing.
+      doc.getElementById("hidden-search-menu")!.removeAttribute("hidden");
+      const blocked = dispatchFilePaste(dom, doc.getElementById("empty")!, [file]);
+      expect(blocked.defaultPrevented).toBe(false);
+      expect(mainAdd).toHaveBeenCalledTimes(1);
+    } finally {
+      disposeEmbedded();
+      disposeMain();
     }
   });
 });

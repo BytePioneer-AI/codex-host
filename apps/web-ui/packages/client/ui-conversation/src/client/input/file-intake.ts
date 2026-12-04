@@ -17,6 +17,25 @@ const EDITABLE =
 /** Surface selector for Group Chat, which manages its own composer and attachments. */
 const GROUP_CHAT_SURFACE = "[data-group-chat-page]";
 
+/** Split-pane focus markers published by ConversationPanel. */
+const SPLIT_PANE_FOCUSED = '[data-split-pane="true"][data-split-focused="true"]';
+const SPLIT_PANE_UNFOCUSED = '[data-split-pane="true"][data-split-focused="false"]';
+
+/** Settling conversation surfaces keep composer seats mounted but hidden until layout resolves. */
+const SETTLING_SURFACE = '[data-content-phase="settling"], [data-phase="settling"]';
+
+/** Whether an element or one of its ancestors is inert, hidden, or not visibly rendered. */
+function isElementHidden(element: Element): boolean {
+  if (element.closest("[inert], [hidden]") !== null) return true;
+  const view = element.ownerDocument.defaultView;
+  if (view === null) return false;
+  for (let current: Element | null = element; current !== null; current = current.parentElement) {
+    const style = view.getComputedStyle(current);
+    if (style.display === "none" || style.visibility === "hidden") return true;
+  }
+  return false;
+}
+
 /**
  * Clipboard files in clipboard order, with members the entry API reports as directories.
  * @param transfer - clipboard payload of one paste event.
@@ -63,11 +82,14 @@ export function createComposerFileIntake(): ComposerFileIntake {
   let uninstall: (() => void) | undefined;
 
   const addressable = (document: Document, origin: Element | null): ComposerFileIntakeTarget[] => {
-    const foreground = [...document.querySelectorAll(modalSelector)].at(-1);
+    const foreground = [...document.querySelectorAll(modalSelector)]
+      .filter((element) => !isElementHidden(element))
+      .at(-1);
     return [...targets].filter(
       (target) =>
         target.card.isConnected &&
-        target.card.closest("[inert], [hidden]") === null &&
+        target.card.closest(SETTLING_SURFACE) === null &&
+        !isElementHidden(target.card) &&
         (foreground === undefined || foreground.contains(target.card)) &&
         !blockedByGroupChat(document, origin, target.card),
     );
@@ -77,7 +99,16 @@ export function createComposerFileIntake(): ComposerFileIntake {
     origin: Element | null,
   ): ComposerFileIntakeTarget | undefined => {
     const candidates = addressable(document, origin).filter((target) => target.accepts());
-    if (focused !== undefined && candidates.includes(focused)) return focused;
+    if (
+      focused !== undefined &&
+      candidates.includes(focused) &&
+      focused.card.closest(SPLIT_PANE_UNFOCUSED) === null
+    )
+      return focused;
+    const focusedSplitPane = candidates.find(
+      (target) => target.occurrence === "main" && target.card.closest(SPLIT_PANE_FOCUSED) !== null,
+    );
+    if (focusedSplitPane !== undefined) return focusedSplitPane;
     return candidates.find((target) => target.occurrence === "main");
   };
 

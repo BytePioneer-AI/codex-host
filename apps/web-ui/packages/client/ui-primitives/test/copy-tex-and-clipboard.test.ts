@@ -59,6 +59,52 @@ describe("copyKatexAsTex", () => {
     expect(data.get("text/html")).toContain("$$\\int_0^1 x^2\\,dx$$");
   });
 
+  it("preserves internal newlines of multi-line display TeX under browser innerText whitespace rules", () => {
+    const multilineTex = "\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}";
+    const dom = installDom(`
+      <div id="md">
+        <p>Intro text</p>
+        <span class="katex-display"><span class="katex"><span class="katex-mathml"><math><semantics><annotation encoding="application/x-tex">${multilineTex}</annotation></semantics></math></span><span class="katex-html">aligned</span></span></span>
+      </div>
+    `);
+    const doc = dom.window.document;
+    const root = doc.getElementById("md") as HTMLElement;
+
+    // Simulate Chromium innerText: collapses whitespace/newlines unless an ancestor sets pre/pre-wrap/pre-line.
+    const serializeInnerText = (node: Node, preserveNewlines: boolean): string => {
+      if (node.nodeType === dom.window.Node.TEXT_NODE) {
+        const text = node.textContent ?? "";
+        return preserveNewlines ? text : text.replace(/\s+/g, " ");
+      }
+      if (!(node instanceof dom.window.Element)) return "";
+      const ws = dom.window.getComputedStyle(node).whiteSpace;
+      const nextPreserve =
+        preserveNewlines || ws === "pre" || ws === "pre-wrap" || ws === "pre-line";
+      return [...node.childNodes].map((child) => serializeInnerText(child, nextPreserve)).join("");
+    };
+    Object.defineProperty(dom.window.HTMLElement.prototype, "innerText", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return serializeInnerText(this, false).trim();
+      },
+    });
+
+    const selection = doc.getSelection()!;
+    const range = doc.createRange();
+    range.selectNodeContents(root);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    const { event, data } = makeCopyEvent(dom);
+    copyKatexAsTex(event, root);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(data.get("text/plain")).toContain(`$$${multilineTex}$$`);
+    expect(data.get("text/html")).toContain(
+      "$$\\begin{aligned}\na &amp;= b \\\\\nc &amp;= d\n\\end{aligned}$$",
+    );
+  });
+
   it("extends a partial selection inside a formula in clipboard only without changing visible selection", () => {
     const dom = installDom(`
       <div id="md">

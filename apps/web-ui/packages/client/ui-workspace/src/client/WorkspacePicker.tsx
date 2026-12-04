@@ -316,6 +316,7 @@ export function WorkspacePickFlow({
         side={side}
         portal
         getAnchorRect={getAnchorRect}
+        focusReturnTarget={anchorRef?.current ?? undefined}
       />
       {open && !addIsTheOnlyEntry && !menuIsEmpty && workspaceSnapshot.phase === "pending" && (
         <div className={css.menuStatus} role="status">

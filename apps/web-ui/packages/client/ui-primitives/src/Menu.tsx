@@ -703,7 +703,8 @@ export function Menu({
   const collapseSubmenuFrom = (e: SyntheticEvent<HTMLDivElement>): void => {
     const row = e.target instanceof Element ? e.target.closest('button[role="menuitem"]') : null;
     if (row === null || row.getAttribute("aria-haspopup") === "menu") return;
-    if (row.closest('[role="menu"]') !== e.currentTarget) return;
+    const menuContainer = hasSearch ? searchRowsRef.current : e.currentTarget;
+    if (row.closest('[role="menu"]') !== menuContainer) return;
     setOpenSubmenuId(null);
   };
 

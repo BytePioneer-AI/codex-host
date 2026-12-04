@@ -3,6 +3,11 @@
  * native rounded composer card with circular send button, and mobile-safe layout. */
 
 .page {
+  --dsh-chat-content-width: var(
+    --dsh-chat-user-width,
+    clamp(680px, calc(var(--dsh-conversation-column-width, 0px) * 0.64), 920px)
+  );
+  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -617,6 +622,15 @@
 }
 
 /* ==================== Timeline (Native Chat Column) ==================== */
+
+.body {
+  overflow: hidden;
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
 
 .timelineScroll {
   flex: 1 1 auto;

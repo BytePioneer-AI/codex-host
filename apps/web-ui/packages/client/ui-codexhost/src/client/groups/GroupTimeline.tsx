@@ -353,7 +353,12 @@ export function GroupTimeline({
 
   return (
     <MarkdownDelegateProvider fileImages={fileImages}>
-      <div ref={scrollRef} className={css.timelineScroll} onScroll={handleScroll}>
+      <div
+        ref={scrollRef}
+        className={css.timelineScroll}
+        data-conversation-scroll=""
+        onScroll={handleScroll}
+      >
         <div className={css.timelineInner}>
           {hasMore && (
             <div className={css.loadEarlierWrap}>

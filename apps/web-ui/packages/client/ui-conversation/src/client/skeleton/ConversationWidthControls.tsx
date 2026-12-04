@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
-import type { ConversationWidthControlsProps } from "../contract/slots.ts";
+import type { ConversationWidthControlsInputProps } from "../contract/slots.ts";
 import css from "./ConversationRoot.module.css";
 
 /** localStorage key for the dragged transcript width preference (px). */
@@ -139,7 +139,10 @@ function WidthHandle(props: {
  * @param props - Mounted Conversation body and current presentation phase.
  * @returns two active-phase width handles, or no controls outside the active phase.
  */
-export function ConversationWidthControls({ container, phase }: ConversationWidthControlsProps) {
+export function ConversationWidthControls({
+  container,
+  phase,
+}: ConversationWidthControlsInputProps) {
   const publishWidths = useCallback((container: HTMLDivElement): void => {
     const target = container.parentElement ?? container;
     const column = container.offsetWidth;

@@ -200,3 +200,5 @@ declare module "@deepseek-ai/cordis" {
     uiConversation: import("./conversation/assembly.ts").UiConversation;
   }
 }
+
+export { ConversationWidthControls } from "./skeleton/ConversationWidthControls.tsx";

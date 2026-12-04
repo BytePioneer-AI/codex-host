@@ -1,6 +1,7 @@
 /** Main-column Multi-Harness Group Chat panel (`GROUP_CHAT_PANEL_ID = "codexhost-group-chat"`). */
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
+import { ConversationWidthControls } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {
   AgentRole,
   GroupCreateMemberInput,
@@ -72,6 +73,7 @@ export function GroupChatPage({
     () => harnessCatalog.getSnapshot(),
   );
 
+  const [body, setBody] = useState<HTMLDivElement | null>(null);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [replyTarget, setReplyTarget] = useState<GroupMessage | null>(null);
 
@@ -210,42 +212,45 @@ export function GroupChatPage({
         </div>
       )}
 
-      {state.roomError !== null && messages.length === 0 ? (
-        <div className={css.centerState} role="alert">
-          <IconWarningOutlineRegular size={18} />
-          <span>{t("load.failed", { message: state.roomError })}</span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              void groupStore.loadRoom(room.roomId).catch(() => undefined);
+      <div ref={setBody} className={css.body}>
+        {state.roomError !== null && messages.length === 0 ? (
+          <div className={css.centerState} role="alert">
+            <IconWarningOutlineRegular size={18} />
+            <span>{t("load.failed", { message: state.roomError })}</span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void groupStore.loadRoom(room.roomId).catch(() => undefined);
+              }}
+            >
+              {t("retry")}
+            </Button>
+          </div>
+        ) : loadingRoom ? (
+          <div className={css.centerState}>
+            <StateDot state="ongoing" />
+            <span>{t("loading")}</span>
+          </div>
+        ) : (
+          <GroupTimeline
+            room={room}
+            messages={messages}
+            hasMore={hasMore}
+            loadingOlder={loadingOlder}
+            runningMembers={activity.runningMembers}
+            harnessLabelOf={harnessLabelOf}
+            groupStore={groupStore}
+            onLoadEarlier={() => {
+              void groupStore.loadOlderMessages(room.roomId).catch(() => undefined);
             }}
-          >
-            {t("retry")}
-          </Button>
-        </div>
-      ) : loadingRoom ? (
-        <div className={css.centerState}>
-          <StateDot state="ongoing" />
-          <span>{t("loading")}</span>
-        </div>
-      ) : (
-        <GroupTimeline
-          room={room}
-          messages={messages}
-          hasMore={hasMore}
-          loadingOlder={loadingOlder}
-          runningMembers={activity.runningMembers}
-          harnessLabelOf={harnessLabelOf}
-          groupStore={groupStore}
-          onLoadEarlier={() => {
-            void groupStore.loadOlderMessages(room.roomId).catch(() => undefined);
-          }}
-          onJumpThread={(threadId) => groupStore.jumpToMemberThread(room.roomId, threadId)}
-          onReply={(msg) => setReplyTarget(msg)}
-          t={t}
-        />
-      )}
+            onJumpThread={(threadId) => groupStore.jumpToMemberThread(room.roomId, threadId)}
+            onReply={(msg) => setReplyTarget(msg)}
+            t={t}
+          />
+        )}
+        <ConversationWidthControls container={body} phase="active" />
+      </div>
 
       <GroupComposer
         key={room.roomId}

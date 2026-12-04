@@ -1,5 +1,5 @@
 /** Main-column Multi-Harness Group Chat panel (`GROUP_CHAT_PANEL_ID = "codexhost-group-chat"`). */
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type {
   AgentRole,
@@ -52,6 +52,7 @@ export interface GroupChatPageFace {
 export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroups">;
 
 const noopUnsubscribe = (): void => {};
+const STOP_PENDING_TIMEOUT_MS = 8_000;
 
 export function GroupChatPage({
   groupStore,
@@ -99,8 +100,12 @@ export function GroupChatPage({
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [replyTarget, setReplyTarget] = useState<GroupMessage | null>(null);
   const [followingTail, setFollowingTail] = useState(true);
+  const [stoppingMemberIds, setStoppingMemberIds] = useState<ReadonlySet<string>>(() => new Set());
+  const stoppingTimersRef = useRef<Map<string, number>>(new Map());
+  const mountedRoomIdRef = useRef<string | null>(null);
 
   const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
+  mountedRoomIdRef.current = activeRoomId;
   const room =
     activeRoomId === null ? undefined : state.rooms.find((item) => item.roomId === activeRoomId);
   const messages = room === undefined ? [] : (state.messagesByRoom[room.roomId] ?? []);
@@ -134,14 +139,55 @@ export function GroupChatPage({
     void groupStore.loadRooms().catch(() => undefined);
   }, [groupStore]);
 
+  const clearStoppingTimer = (memberId: string): void => {
+    const timer = stoppingTimersRef.current.get(memberId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      stoppingTimersRef.current.delete(memberId);
+    }
+  };
+
+  const clearAllStoppingTimers = (): void => {
+    for (const timer of stoppingTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    stoppingTimersRef.current.clear();
+  };
+
+  useEffect(
+    () => () => {
+      mountedRoomIdRef.current = null;
+      clearAllStoppingTimers();
+    },
+    [],
+  );
+
   useEffect(() => {
     setReplyTarget(null);
     setAddMemberOpen(false);
     setFollowingTail(true);
+    clearAllStoppingTimers();
+    setStoppingMemberIds(new Set());
     if (activeRoomId !== null) {
       void groupStore.loadRoom(activeRoomId).catch(() => undefined);
     }
   }, [activeRoomId, groupStore]);
+
+  useEffect(() => {
+    if (stoppingMemberIds.size === 0) return;
+    const activeIds = new Set(liveTargets.map((item) => item.member.memberId));
+    let changed = false;
+    const next = new Set<string>();
+    for (const id of stoppingMemberIds) {
+      if (activeIds.has(id)) {
+        next.add(id);
+      } else {
+        clearStoppingTimer(id);
+        changed = true;
+      }
+    }
+    if (changed) setStoppingMemberIds(next);
+  }, [liveTargets, stoppingMemberIds]);
 
   const harnessLabelOf = (harnessId: string): string =>
     catalogState.value?.groups.find((g) => g.id === harnessId)?.name ??
@@ -235,6 +281,73 @@ export function GroupChatPage({
     await groupStore.updateRoom({ roomId: room.roomId, unmentionedPolicy: policy });
   };
 
+  const handleStopMember =
+    sessions === undefined
+      ? undefined
+      : (memberId: string, threadId: string): void => {
+          const roomAtStart = room.roomId;
+          setStoppingMemberIds((prev) => {
+            if (prev.has(memberId)) return prev;
+            const next = new Set(prev);
+            next.add(memberId);
+            return next;
+          });
+          clearStoppingTimer(memberId);
+          void (async () => {
+            let accepted = false;
+            try {
+              const result = await sessions.using(
+                threadId as SessionId,
+                { source: "groupLivePreview" },
+                (ref) => ref.binding.session.cancel(),
+              );
+              accepted = result.ok;
+              if (result.ok) {
+                liveObserver.suppressGrace(memberId);
+              }
+            } catch {
+              accepted = false;
+            }
+            if (mountedRoomIdRef.current !== roomAtStart) return;
+            if (accepted) {
+              const timer = window.setTimeout(() => {
+                stoppingTimersRef.current.delete(memberId);
+                setStoppingMemberIds((prev) => {
+                  if (!prev.has(memberId)) return prev;
+                  const next = new Set(prev);
+                  next.delete(memberId);
+                  return next;
+                });
+              }, STOP_PENDING_TIMEOUT_MS);
+              stoppingTimersRef.current.set(memberId, timer);
+            } else {
+              clearStoppingTimer(memberId);
+              setStoppingMemberIds((prev) => {
+                if (!prev.has(memberId)) return prev;
+                const next = new Set(prev);
+                next.delete(memberId);
+                return next;
+              });
+            }
+          })();
+        };
+
+  const handleStopAll =
+    sessions === undefined
+      ? undefined
+      : (): void => {
+          if (handleStopMember === undefined) return;
+          for (const target of liveTargets) {
+            if (!stoppingMemberIds.has(target.member.memberId)) {
+              handleStopMember(target.member.memberId, target.member.threadId);
+            }
+          }
+        };
+
+  const allTargetsStopping =
+    liveTargets.length > 0 &&
+    liveTargets.every((target) => stoppingMemberIds.has(target.member.memberId));
+
   return (
     <div className={css.page} data-group-chat-page={room.roomId}>
       <GroupChatHeader
@@ -303,6 +416,8 @@ export function GroupChatPage({
             void groupStore.loadOlderMessages(room.roomId).catch(() => undefined);
           }}
           onJumpThread={(threadId) => groupStore.jumpToMemberThread(room.roomId, threadId)}
+          onStopMember={handleStopMember}
+          stoppingMemberIds={stoppingMemberIds}
           onReply={(msg) => setReplyTarget(msg)}
           onFollowingTailChange={setFollowingTail}
           t={t}
@@ -313,6 +428,9 @@ export function GroupChatPage({
         key={room.roomId}
         room={room}
         replyTarget={replyTarget}
+        runningCount={liveTargets.length}
+        stoppingAll={allTargetsStopping}
+        onStopAll={handleStopAll}
         onClearReply={() => setReplyTarget(null)}
         onSend={handleSend}
         onChangePolicy={handleChangePolicy}

@@ -54,6 +54,8 @@ export interface GroupTimelineProps {
   readonly groupStore: GroupStore;
   readonly onLoadEarlier: () => void;
   readonly onJumpThread: (threadId: string) => void;
+  readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
+  readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
   readonly onReply: (message: GroupMessage) => void;
   readonly onFollowingTailChange?: ((followingTail: boolean) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
@@ -103,6 +105,14 @@ function ReplyActionIcon(): ReactNode {
   );
 }
 
+function StopSquareIcon({ size = 9 }: { readonly size?: number }): ReactNode {
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <rect x="2" y="2" width="8" height="8" rx="2" fill="currentColor" />
+    </svg>
+  );
+}
+
 export function GroupTimeline({
   room,
   messages,
@@ -113,6 +123,8 @@ export function GroupTimeline({
   groupStore,
   onLoadEarlier,
   onJumpThread,
+  onStopMember,
+  stoppingMemberIds,
   onReply,
   onFollowingTailChange,
   t,
@@ -619,9 +631,25 @@ export function GroupTimeline({
 
           {liveEntries.length > 0 && (
             <div className={css.liveStack} data-group-live-stack="">
-              {liveEntries.map(({ member, activity }) => {
+              {liveEntries.map(({ member, activity, inGracePeriod }) => {
                 const accent = resolveMemberAccent(member);
                 const elapsed = formatWorkDuration(Math.max(0, nowMs - activity.startedAtMs));
+                const canStop = !inGracePeriod && onStopMember !== undefined;
+                const isStopping = stoppingMemberIds?.has(member.memberId) === true;
+                const renderStopButton = (): ReactNode =>
+                  canStop ? (
+                    <button
+                      type="button"
+                      className={css.liveStopBtn}
+                      disabled={isStopping}
+                      aria-label={t("live.stopMember", { name: member.displayName })}
+                      data-group-live-stop={member.memberId}
+                      onClick={() => onStopMember(member.memberId, member.threadId)}
+                    >
+                      <StopSquareIcon size={9} />
+                      <span>{isStopping ? t("live.stopping") : t("live.stop")}</span>
+                    </button>
+                  ) : null;
 
                 if (activity.phase === "streaming" && activity.streamingText) {
                   return (
@@ -653,13 +681,16 @@ export function GroupTimeline({
                               <span className={css.liveElapsed}>{elapsed}</span>
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            className={css.liveJumpBtn}
-                            onClick={() => onJumpThread(member.threadId)}
-                          >
-                            {t("live.view")}
-                          </button>
+                          <div className={css.liveActions}>
+                            {renderStopButton()}
+                            <button
+                              type="button"
+                              className={css.liveJumpBtn}
+                              onClick={() => onJumpThread(member.threadId)}
+                            >
+                              {t("live.view")}
+                            </button>
+                          </div>
                         </div>
                         <div className={clsx(css.agentBody, css.streamingBody)}>
                           <MarkdownText
@@ -699,13 +730,16 @@ export function GroupTimeline({
                           {phrase}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        className={clsx(css.liveJumpBtn, css.liveJumpBtnNeedsYou)}
-                        onClick={() => onJumpThread(member.threadId)}
-                      >
-                        {t("live.handle")}
-                      </button>
+                      <div className={css.liveActions}>
+                        {renderStopButton()}
+                        <button
+                          type="button"
+                          className={clsx(css.liveJumpBtn, css.liveJumpBtnNeedsYou)}
+                          onClick={() => onJumpThread(member.threadId)}
+                        >
+                          {t("live.handle")}
+                        </button>
+                      </div>
                     </div>
                   );
                 }
@@ -734,13 +768,16 @@ export function GroupTimeline({
                       </span>
                       <span className={css.liveElapsed}>{elapsed}</span>
                     </div>
-                    <button
-                      type="button"
-                      className={css.liveJumpBtn}
-                      onClick={() => onJumpThread(member.threadId)}
-                    >
-                      {t("live.view")}
-                    </button>
+                    <div className={css.liveActions}>
+                      {renderStopButton()}
+                      <button
+                        type="button"
+                        className={css.liveJumpBtn}
+                        onClick={() => onJumpThread(member.threadId)}
+                      >
+                        {t("live.view")}
+                      </button>
+                    </div>
                   </div>
                 );
               })}

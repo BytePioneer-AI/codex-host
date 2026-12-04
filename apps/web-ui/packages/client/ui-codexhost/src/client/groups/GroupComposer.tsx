@@ -60,6 +60,9 @@ export interface GroupComposerSendPayload {
 export interface GroupComposerProps {
   readonly room: GroupRoom;
   readonly replyTarget: GroupMessage | null;
+  readonly runningCount?: number | undefined;
+  readonly stoppingAll?: boolean | undefined;
+  readonly onStopAll?: (() => void) | undefined;
   readonly onClearReply: () => void;
   readonly onSend: (payload: GroupComposerSendPayload) => Promise<void>;
   readonly onChangePolicy: (policy: GroupUnmentionedPolicy) => Promise<void>;
@@ -254,6 +257,9 @@ function FileChipIcon({ size = 14 }: { readonly size?: number }): ReactNode {
 export function GroupComposer({
   room,
   replyTarget,
+  runningCount = 0,
+  stoppingAll = false,
+  onStopAll,
   onClearReply,
   onSend,
   onChangePolicy,
@@ -557,10 +563,23 @@ export function GroupComposer({
         item.status === "ready" && item.uploaded !== undefined,
     )
     .map((item) => item.uploaded);
+  const hasDraft = text.trim().length > 0 || attachments.length > 0;
   const canSend =
     !sending &&
     readyAttachments.length === attachments.length &&
     (text.trim().length > 0 || readyAttachments.length > 0);
+  const showStopAll = onStopAll !== undefined && runningCount > 0 && !hasDraft && !sending;
+  const stopAllLabel = stoppingAll
+    ? t("composer.stopping")
+    : runningCount > 1
+      ? t("composer.stopAll", { count: String(runningCount) })
+      : t("composer.stop");
+  const primaryLabel = showStopAll
+    ? stopAllLabel
+    : sending
+      ? t("composer.sending")
+      : t("composer.send");
+  const primaryDisabled = showStopAll ? stoppingAll : !canSend;
 
   const handleSend = async (): Promise<void> => {
     if (!canSend) return;
@@ -943,24 +962,39 @@ export function GroupComposer({
               </Menu>
             </div>
 
-            <button
-              type="button"
-              className={css.sendBtn}
-              aria-label={sending ? t("composer.sending") : t("composer.send")}
-              title={sending ? t("composer.sending") : t("composer.send")}
-              disabled={!canSend}
-              onClick={() => void handleSend()}
-            >
-              <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M8 13V3.5M8 3.5L4 7.5M8 3.5L12 7.5"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
+            <Tooltip label={primaryLabel} side="top" disabled={primaryDisabled}>
+              <button
+                type="button"
+                className={css.sendBtn}
+                aria-label={primaryLabel}
+                title={primaryLabel}
+                disabled={primaryDisabled}
+                data-group-composer-action={showStopAll ? "stop" : "send"}
+                onClick={() => {
+                  if (showStopAll) {
+                    onStopAll?.();
+                  } else {
+                    void handleSend();
+                  }
+                }}
+              >
+                {showStopAll ? (
+                  <svg width={14} height={14} viewBox="0 0 16 16" aria-hidden="true">
+                    <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
+                  </svg>
+                ) : (
+                  <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path
+                      d="M8 13V3.5M8 3.5L4 7.5M8 3.5L12 7.5"
+                      stroke="currentColor"
+                      strokeWidth="1.75"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                )}
+              </button>
+            </Tooltip>
           </div>
         </div>
 

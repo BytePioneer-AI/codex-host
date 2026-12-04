@@ -608,4 +608,69 @@ describe("GroupLiveObserver", () => {
       vi.useRealTimers();
     }
   });
+
+  it("bypasses post-turn streaming grace when suppressGrace is triggered before or during grace", () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeSessions();
+      const observer = new GroupLiveObserver(fake.sessions, {
+        graceMs: 2_500,
+        throttleMs: 0,
+        now: () => 30_000,
+      });
+      const alice = makeMember("m-alice", "t-alice");
+      const bob = makeMember("m-bob", "t-bob");
+
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [
+          { member: alice, status: "running" },
+          { member: bob, status: "running" },
+        ],
+        messages: [],
+      });
+      fake.sources
+        .get("t-alice")!
+        .replace([
+          durable("turn/start", { turn: 1 }, 30_000),
+          liveChunk({ type: "text-delta", index: 0, text: "partial alice" }),
+        ]);
+      fake.sources
+        .get("t-bob")!
+        .replace([
+          durable("turn/start", { turn: 1 }, 30_000),
+          liveChunk({ type: "text-delta", index: 0, text: "partial bob" }),
+        ]);
+
+      // Case 1: suppressGrace called before sessionStatus drops -> removes immediately on idle without grace.
+      observer.suppressGrace("m-alice");
+      fake.sources
+        .get("t-alice")!
+        .append(durable("turn/end", { turn: 1, reason: "cancelled" }, 31_000));
+      // Still active briefly: holds current view instead of flashing back to "starting".
+      expect(
+        observer.getSnapshot().entries.find((e) => e.member.memberId === "m-alice")?.activity.phase,
+      ).toBe("streaming");
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: bob, status: "running" }],
+        messages: [],
+      });
+      expect(observer.getSnapshot().entries.map((e) => e.member.memberId)).toEqual(["m-bob"]);
+      expect(fake.retained.has("t-alice")).toBe(false);
+
+      // Case 2: Bob already entered grace before cancel() resolved -> suppressGrace removes immediately.
+      observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
+      expect(observer.getSnapshot().entries).toHaveLength(1);
+      expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(true);
+      observer.suppressGrace("m-bob");
+      expect(observer.getSnapshot().entries).toHaveLength(0);
+      expect(fake.retained.size).toBe(0);
+      observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

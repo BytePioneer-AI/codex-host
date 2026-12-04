@@ -69,6 +69,7 @@ interface TrackedMemberSlot {
   unsubscribeEvents: (() => void) | null;
   graceTimer: ReturnType<typeof setTimeout> | null;
   inGracePeriod: boolean;
+  suppressGrace: boolean;
 }
 
 function latestAgentSeqMap(messages: readonly GroupMessage[]): Map<string, number> {
@@ -199,6 +200,7 @@ export class GroupLiveObserver {
         if (slot.inGracePeriod && currentSeq > slot.baselineSeq) {
           this.clearGraceTimer(slot);
           slot.inGracePeriod = false;
+          slot.suppressGrace = false;
           slot.baselineSeq = currentSeq;
           slot.hasSeenOpenTurn = false;
           slot.lastOpenActivity = null;
@@ -257,6 +259,7 @@ export class GroupLiveObserver {
         unsubscribeEvents: null,
         graceTimer: null,
         inGracePeriod: false,
+        suppressGrace: false,
       };
       this.slots.set(memberId, slot);
       this.tryAttachRetain(slot);
@@ -289,6 +292,18 @@ export class GroupLiveObserver {
     }
 
     if (changed || this.snapshot.roomId !== this.roomId) {
+      this.publishImmediate();
+    }
+  }
+
+  /** Bypass post-turn streaming grace when the user explicitly stops a member Turn. */
+  suppressGrace(memberId: string): void {
+    if (this.disposed) return;
+    const slot = this.slots.get(memberId);
+    if (slot === undefined) return;
+    slot.suppressGrace = true;
+    if (slot.inGracePeriod) {
+      this.removeSlot(memberId);
       this.publishImmediate();
     }
   }
@@ -390,7 +405,11 @@ export class GroupLiveObserver {
     }
 
     // Latest turn in entries is closed (`turn/end` seen) and no pending interaction.
-    if (slot.hasSeenOpenTurn && slot.lastOpenActivity?.phase === "streaming") {
+    if (
+      slot.hasSeenOpenTurn &&
+      slot.lastOpenActivity?.phase === "streaming" &&
+      !slot.suppressGrace
+    ) {
       if (!slot.inGracePeriod) {
         this.enterGracePeriod(slot);
       }
@@ -398,6 +417,7 @@ export class GroupLiveObserver {
     }
 
     if (slot.activeTarget) {
+      if (slot.suppressGrace) return false;
       const next = fallbackActivity(slot.pendingKind, slot.firstObservedAtMs);
       slot.activity = next;
       return !isSameLiveActivity(prevActivity, next) || prevGrace !== slot.inGracePeriod;
@@ -419,6 +439,7 @@ export class GroupLiveObserver {
 
   private shouldKeepGrace(slot: TrackedMemberSlot): boolean {
     return (
+      !slot.suppressGrace &&
       slot.hasSeenOpenTurn &&
       slot.lastOpenActivity?.phase === "streaming" &&
       Boolean(slot.lastOpenActivity.streamingText?.trim())

@@ -10,7 +10,10 @@ import {
   serveCatalogRoleAvatar,
   serveCustomRoleAvatar,
   serveRoleAvatarUpload,
+  servePeerRoleAvatar,
 } from "../src/role-avatars-http.ts";
+
+import { PeerHostClient } from "../src/peer-host-client.ts";
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 4, 5, 6]);
@@ -101,6 +104,86 @@ it("answers invalid or traversal avatar names with 404 and never reads outside t
   }
   const post = await fetch(`${base}/role-avatars/custom/x.png`, { method: "DELETE" });
   assert.equal(post.status, 405);
+});
+
+it("proxies only bounded authenticated custom Peer images", async (t) => {
+  const upstream = createServer((request, response) => {
+    if (request.headers.authorization !== "Bearer fixture-peer-token") {
+      response.writeHead(401).end();
+      return;
+    }
+    switch (request.url) {
+      case "/role-avatars/custom/portrait.png":
+        response.writeHead(200, { "content-type": "image/png", "x-upstream": "private" }).end(PNG);
+        break;
+      case "/role-avatars/custom/not-image.png":
+        response.writeHead(200, { "content-type": "text/html" }).end(PNG);
+        break;
+      case "/role-avatars/custom/oversized.png":
+        response.writeHead(200, { "content-type": "image/png" });
+        response.write(PNG);
+        response.end(Buffer.alloc(ROLE_AVATAR_MAX_BYTES));
+        break;
+      case "/role-avatars/custom/server-error.png":
+        response.writeHead(502).end();
+        break;
+      default:
+        response.writeHead(404).end();
+    }
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  t.after(() => upstream.close());
+  const now = new Date().toISOString();
+  const peer = new PeerHostClient(
+    {
+      peerId: "fixture",
+      name: "Fixture",
+      origin: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
+      token: "fixture-peer-token",
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+    () => {},
+    { allowLoopback: true },
+  );
+  peer.state = "connected";
+  const proxy = createServer((request, response) => {
+    void servePeerRoleAvatar(request, response, request.url ?? "", {
+      client: (hostId) => (hostId === "remote-peer:fixture" ? peer : undefined),
+    });
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  t.after(() => proxy.close());
+  const base = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}/role-avatars/peer/`;
+  const image = await fetch(`${base}%66ixture/custom/portrait.png`);
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get("content-type"), "image/png");
+  assert.equal(image.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(image.headers.has("x-upstream"), false);
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), PNG);
+  const head = await fetch(`${base}fixture/custom/portrait.png`, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  for (const path of [
+    "unknown/custom/portrait.png",
+    "fixture/custom/..%2Fportrait.png",
+    "fixture/custom/%ZZ.png",
+    "fixture/custom/not-image.png",
+    "fixture/custom/oversized.png",
+    "fixture/custom/missing.png",
+  ]) {
+    assert.equal((await fetch(base + path)).status, 404, path);
+  }
+  assert.equal((await fetch(`${base}fixture/custom/server-error.png`)).status, 503);
+  peer.state = "disconnected";
+  const offline = await fetch(`${base}fixture/custom/portrait.png`);
+  assert.equal(offline.status, 503);
+  assert.equal(offline.headers.get("cache-control"), "no-store");
+  peer.state = "connected";
+  const recovered = await fetch(`${base}fixture/custom/portrait.png`);
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), PNG);
 });
 
 it("fetches, validates, caches, and serves curated catalog avatars with mirror fallback", async (t) => {

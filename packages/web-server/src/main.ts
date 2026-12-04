@@ -125,7 +125,9 @@ import {
   serveGroupAttachmentUpload,
 } from "./group-attachments-http.ts";
 import {
+  PEER_ROLE_AVATAR_PREFIX,
   serveCatalogRoleAvatar,
+  servePeerRoleAvatar,
   serveCustomRoleAvatar,
   serveRoleAvatarUpload,
 } from "./role-avatars-http.ts";
@@ -1140,6 +1142,10 @@ const server = createWebServer((request, response) => {
     }
     if (request.method === "GET" && pathname === GROUP_ATTACHMENT_IMAGE_PATH) {
       serveGroupAttachmentImage(images, request, response);
+      return;
+    }
+    if (pathname.startsWith(PEER_ROLE_AVATAR_PREFIX)) {
+      await servePeerRoleAvatar(request, response, pathname, peerManager);
       return;
     }
     if (pathname.startsWith("/role-avatars/")) {

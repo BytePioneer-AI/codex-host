@@ -1100,6 +1100,7 @@ export class SessionManager {
         prev !== undefined &&
         prev.updatedAt === entry.updatedAt &&
         prev.running === entry.running &&
+        prev.agentAvailable === entry.agentAvailable &&
         prev.blank === entry.blank &&
         prev.parentSessionId === entry.parentSessionId &&
         prev.cwd === entry.cwd &&

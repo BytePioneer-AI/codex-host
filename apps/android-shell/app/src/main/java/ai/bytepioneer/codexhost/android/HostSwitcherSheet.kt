@@ -38,6 +38,7 @@ internal class HostSwitcherSheet(
     private val onAddHost: () -> Unit,
     private val onAllHosts: () -> Unit,
     private val onCheckUpdates: () -> Unit,
+    private val onOpenNotifications: () -> Unit,
 ) {
     private val contentView: View = LayoutInflater.from(activity).inflate(
         R.layout.sheet_host_switcher,
@@ -79,6 +80,10 @@ internal class HostSwitcherSheet(
                 return true
             }
         })
+        contentView.findViewById<MaterialButton>(R.id.sheetNotificationsButton).setOnClickListener {
+            dismiss()
+            onOpenNotifications()
+        }
         contentView.findViewById<MaterialButton>(R.id.sheetCheckUpdateButton).setOnClickListener {
             onCheckUpdates()
         }

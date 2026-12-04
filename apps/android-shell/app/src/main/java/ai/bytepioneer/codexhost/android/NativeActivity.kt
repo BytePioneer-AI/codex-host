@@ -1,12 +1,15 @@
 package ai.bytepioneer.codexhost.android
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.view.View
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -17,6 +20,33 @@ import androidx.core.view.updatePadding
 internal abstract class NativeActivity : AppCompatActivity() {
     protected val store by lazy { HostStore(this) }
     protected val uiExecutor by lazy { ContextCompat.getMainExecutor(this) }
+    private val pendingNotificationPermissionCallbacks = mutableListOf<(String) -> Unit>()
+    private var notificationPermissionRequestInFlight = false
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        val state = NotificationCenter.permissionState(this)
+        notificationPermissionRequestInFlight = false
+        val callbacks = pendingNotificationPermissionCallbacks.toList()
+        pendingNotificationPermissionCallbacks.clear()
+        callbacks.forEach { it(state) }
+    }
+
+    protected fun requestNotificationPermission(callback: (String) -> Unit) {
+        if (notificationPermissionRequestInFlight) {
+            pendingNotificationPermissionCallbacks.add(callback)
+            return
+        }
+        val current = NotificationCenter.permissionState(this)
+        if (current != "prompt" || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            callback(current)
+            return
+        }
+        notificationPermissionRequestInFlight = true
+        pendingNotificationPermissionCallbacks.add(callback)
+        NotificationPreferences.markPermissionRequested(this)
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
 
     protected fun installEdgeToEdge(
         root: View,

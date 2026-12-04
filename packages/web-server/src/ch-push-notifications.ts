@@ -11,6 +11,21 @@ const INTERACTION_METHODS = new Set([
   "codexhost/thread/questions/updated",
 ]);
 
+export function isSubagentSnapshotThread(thread: Record<string, unknown>): boolean {
+  if (typeof thread.parentThreadId === "string" && thread.parentThreadId.trim().length > 0) {
+    return true;
+  }
+  const source = thread.source;
+  return (
+    typeof source === "object" &&
+    source !== null &&
+    !Array.isArray(source) &&
+    "subAgent" in source &&
+    (source as { subAgent?: unknown }).subAgent !== undefined &&
+    (source as { subAgent?: unknown }).subAgent !== null
+  );
+}
+
 export interface ChPushNotificationOptions {
   /** Invoked for every deduplicated notification, e.g. to broadcast to online EventHub clients. */
   onNotification?: (message: PushMessage) => void;
@@ -18,6 +33,10 @@ export interface ChPushNotificationOptions {
   hasListeners?: () => boolean;
   /** Maps a Host threadId to the client-facing session/tag ID (e.g. remoteSessionId for Peers). */
   sessionId?: (threadId: string) => string;
+  /** Returns true when notifications from delegated/subagent threads should be suppressed. */
+  suppressSubagentNotifications?: () => boolean;
+  /** Optional fallback check against Host thread-tree metadata for delegated child threads. */
+  isSubagentThread?: (threadId: string) => boolean | Promise<boolean>;
 }
 
 /** Push follows the shared Host, not browser history subscriptions. Only terminal
@@ -27,6 +46,9 @@ export class ChPushNotifications {
   private readonly onNotification: ((message: PushMessage) => void) | undefined;
   private readonly hasOnlineListeners: () => boolean;
   private readonly mapSessionId: (threadId: string) => string;
+  private readonly shouldSuppressSubagentNotifications: () => boolean;
+  private readonly checkSubagentThread:
+    ((threadId: string) => boolean | Promise<boolean>) | undefined;
   private readonly reads = new Map<string, Promise<void>>();
   private readonly delivered = new Set<string>();
   private epoch: string | undefined;
@@ -44,6 +66,9 @@ export class ChPushNotifications {
     this.hasOnlineListeners =
       options.hasListeners ?? (options.onNotification ? () => true : () => false);
     this.mapSessionId = options.sessionId ?? ((threadId) => threadId);
+    this.shouldSuppressSubagentNotifications =
+      options.suppressSubagentNotifications ?? (() => false);
+    this.checkSubagentThread = options.isSubagentThread;
     this.unsubscribe = host.subscribe((event) => this.receive(event));
   }
 
@@ -104,6 +129,13 @@ export class ChPushNotifications {
     if (!this.current(generation) || !this.shouldNotify()) return;
     const snapshot = await this.host.snapshot(event.threadId, { truncateToolOutput: true });
     if (!this.current(generation) || snapshot.cursor.epoch !== event.cursor.epoch) return;
+    if (this.shouldSuppressSubagentNotifications()) {
+      if (isSubagentSnapshotThread(snapshot.thread)) return;
+      if (this.checkSubagentThread !== undefined) {
+        const subagent = await this.checkSubagentThread(event.threadId);
+        if (!this.current(generation) || subagent) return;
+      }
+    }
     const title = threadListTitle({ ...snapshot.thread, id: event.threadId });
     const sessionId = this.mapSessionId(event.threadId);
     const messages: Array<{ key: string; message: PushMessage }> = [];

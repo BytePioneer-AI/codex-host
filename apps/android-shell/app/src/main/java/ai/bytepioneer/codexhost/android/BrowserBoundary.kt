@@ -4,9 +4,11 @@ import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ProfileStore
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import ai.bytepioneer.codexhost.android.core.Origin
@@ -37,6 +39,35 @@ internal object BrowserBoundary {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         WebViewCompat.addDocumentStartJavaScript(view, WEBVIEW_COMPAT_POLYFILL_JS, setOf(origin.address))
     }
+
+    fun installNotificationsBridge(
+        view: WebView,
+        origin: Origin,
+        onMessage: (String, (String) -> Unit) -> Unit,
+    ): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
+        WebViewCompat.addWebMessageListener(
+            view,
+            NOTIFICATION_CHANNEL_NAME,
+            setOf(origin.address),
+        ) { _, message: WebMessageCompat, sourceOrigin, isMainFrame, replyProxy: JavaScriptReplyProxy ->
+            if (!isMainFrame || Origin.parse(sourceOrigin.toString()) != origin) return@addWebMessageListener
+            val payload = message.data ?: return@addWebMessageListener
+            onMessage(payload) { reply ->
+                replyProxy.postMessage(reply)
+            }
+        }
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
+        WebViewCompat.addDocumentStartJavaScript(view, WEBVIEW_NOTIFICATIONS_BRIDGE_JS, setOf(origin.address))
+        return true
+    }
+
+    fun injectNotificationsBridgeFallback(view: WebView) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        view.evaluateJavascript(WEBVIEW_NOTIFICATIONS_BRIDGE_JS, null)
+    }
+
+    private const val NOTIFICATION_CHANNEL_NAME = "__codexhostAndroidNotificationsChannel"
 
     fun cookiesFor(id: String): CookieManager =
         if (supportsMultiProfile()) {
@@ -277,6 +308,120 @@ internal object BrowserBoundary {
               };
             }
           }
+        })();
+    """.trimIndent()
+
+    // Exposes the standard native-shell notification bridge (`window.__codexhostNotifications`)
+    // backed by an origin- and main-frame-scoped AndroidX WebMessageListener channel.
+    private val WEBVIEW_NOTIFICATIONS_BRIDGE_JS = """
+        (function () {
+          if (window !== window.top) return;
+          if (window.__codexhostNotifications) return;
+          var channel = window.__codexhostAndroidNotificationsChannel;
+          if (!channel || typeof channel.postMessage !== "function") return;
+
+          var clickListeners = new Set();
+          var pendingClick = null;
+          var nextRequestId = 1;
+          var pending = Object.create(null);
+
+          function normalizePermission(value) {
+            return value === "granted" || value === "denied" || value === "prompt" || value === "unsupported"
+              ? value
+              : "unsupported";
+          }
+
+          channel.onmessage = function (event) {
+            try {
+              var msg = JSON.parse(String(event && event.data ? event.data : "{}"));
+              var id = msg.id;
+              if (id !== undefined && pending[id]) {
+                var resolver = pending[id];
+                delete pending[id];
+                resolver(msg.result);
+              }
+            } catch (_e) {}
+          };
+
+          function callNative(method, params, fallback) {
+            return new Promise(function (resolve) {
+              var id = nextRequestId++;
+              pending[id] = resolve;
+              try {
+                channel.postMessage(JSON.stringify({ id: id, method: method, params: params || {} }));
+              } catch (_e) {
+                delete pending[id];
+                resolve(fallback);
+              }
+            });
+          }
+
+          window.__codexhostDispatchNotificationClick = function (payload) {
+            var normalized =
+              payload && typeof payload === "object" && typeof payload.sessionId === "string" && payload.sessionId.length > 0
+                ? { sessionId: payload.sessionId }
+                : {};
+            try {
+              window.dispatchEvent(new CustomEvent("codexhost://notification-click", { detail: normalized }));
+            } catch (_e) {}
+            if (clickListeners.size === 0) {
+              pendingClick = normalized;
+              return;
+            }
+            clickListeners.forEach(function (listener) {
+              try {
+                listener(normalized);
+              } catch (_e) {}
+            });
+          };
+
+          window.__CODEXHOST_NATIVE_SHELL__ = true;
+          window.__codexhostNotifications = Object.freeze({
+            getState: function () {
+              return callNative("getState", {}, { enabled: false, permission: "unsupported" }).then(function (raw) {
+                return {
+                  enabled: Boolean(raw && raw.enabled),
+                  permission: normalizePermission(raw && raw.permission)
+                };
+              });
+            },
+            requestPermission: function () {
+              return callNative("requestPermission", {}, "unsupported").then(normalizePermission);
+            },
+            setEnabled: function (enabled) {
+              return callNative("setEnabled", { enabled: Boolean(enabled) }, false).then(Boolean);
+            },
+            send: function (payload) {
+              var params = {
+                kind: payload && typeof payload.kind === "string" ? payload.kind : "turn",
+                title: payload && typeof payload.title === "string" ? payload.title : "",
+                body: payload && typeof payload.body === "string" ? payload.body : "",
+                tag: payload && typeof payload.tag === "string" ? payload.tag : "",
+                sessionId: payload && typeof payload.sessionId === "string" ? payload.sessionId : ""
+              };
+              return callNative("send", params, false).then(Boolean);
+            },
+            onClick: function (listener) {
+              if (typeof listener !== "function") return function () {};
+              clickListeners.add(listener);
+              if (pendingClick !== null) {
+                var queued = pendingClick;
+                pendingClick = null;
+                try {
+                  listener(queued);
+                } catch (_e) {}
+              }
+              return function () {
+                clickListeners.delete(listener);
+              };
+            },
+            openSystemSettings: function () {
+              return callNative("openSettings", {}, true).then(function () {});
+            }
+          });
+          try {
+            window.dispatchEvent(new CustomEvent("codexhost://notifications-bridge-ready"));
+          } catch (_e) {}
         })();
     """.trimIndent()
 }

@@ -17,6 +17,13 @@ The app version comes from the repository root `package.json`. Release builds re
 
 Inside a session, the WebView runs full-bleed with zero swipe-gesture conflicts; the left Web sidebar footer exposes a **Switch computer** action via a minimal zero-credential JavaScript bridge (`__codexhostAndroidHostSwitcher`) that opens the native host-switcher bottom sheet (falling back to a slim top micro-pill when connected to an older Web server without the sidebar action). Once a session page has committed visibly, transient network drops or app switches keep the live WebView mounted so the Web UI's own connection loop can recover silently; initial offline launches retry automatically when connectivity returns, and background OS WebView renderer evictions reconnect automatically on resume.
 
+## Notifications
+
+The shell exposes the standard native-shell notification bridge (`window.__codexhostNotifications`) to the live Web UI so task completion, failure, approval, and input alerts can post native Android notifications and deep-link straight back to the originating host and `?session=<sessionId>`. Two delivery modes are available in the native **Notifications** sheet (both work with existing codexhost servers without Google Play Services):
+
+- **Direct background connection (default)**: An opt-in lightweight `ForegroundService` (`foregroundServiceType="remoteMessaging"`) subscribes to each paired host’s `/api/remote.mux` `$events` stream over Bearer-authenticated WebSockets, working out of the box across public HTTPS, LAN HTTP, and Tailscale.
+- **UnifiedPush (optional WebPush)**: Detects installed UnifiedPush distributors (such as Sunup or ntfy) and registers RFC 8291 / VAPID Web Push subscriptions directly through `codexhost/pushConfig` and `codexhost/pushSubscribe` so alerts wake the app even after it is swiped away, with no ongoing notification bar icon. When no distributor is installed, the sheet links to official distributor downloads in the system browser with a 3-step setup guide.
+
 ## Pairing and security
 
 - Scan the computer’s `<origin>#token=<secret>` QR code or enter its address and token manually. Native login sends `POST /api/auth/login` as JSON without redirects or an `Origin` header. The token never becomes a WebView URL. A successful response must include the expected host-only, HttpOnly sign-in cookie. `401` means the token is invalid; `429` prompts the user to wait.

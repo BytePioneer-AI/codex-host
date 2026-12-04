@@ -59,7 +59,11 @@ export interface PeerHostManagerOptions {
     promptTimeoutMs?: number;
   };
   /** Optional hook attaching to each enabled Peer's realtime channel; returns a cleanup callback. */
-  onPeerRealtime?: (hostId: string, realtime: NonNullable<ChHostClient["realtime"]>) => () => void;
+  onPeerRealtime?: (
+    hostId: string,
+    realtime: NonNullable<ChHostClient["realtime"]>,
+    host: ChHostClient,
+  ) => () => void;
 }
 
 const MAX_LINKED_PEER_IDS = 128;
@@ -322,7 +326,7 @@ export class PeerHostManager {
       if (this.onPeerRealtime) {
         this.peerRealtimeCleanups.set(
           record.peerId,
-          this.onPeerRealtime(next.hostId, host.realtime),
+          this.onPeerRealtime(next.hostId, host.realtime, host),
         );
       }
     }

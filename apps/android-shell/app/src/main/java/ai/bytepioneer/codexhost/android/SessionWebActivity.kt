@@ -36,9 +36,20 @@ import ai.bytepioneer.codexhost.android.core.AuthSessionClient
 import ai.bytepioneer.codexhost.android.core.HostProfile
 import ai.bytepioneer.codexhost.android.core.NetworkLossAction
 import ai.bytepioneer.codexhost.android.core.Origin
+import ai.bytepioneer.codexhost.android.core.RemoteNotificationMessage
+import ai.bytepioneer.codexhost.android.core.RemoteNotificationProtocol
 import ai.bytepioneer.codexhost.android.core.RenderProcessRecovery
 import ai.bytepioneer.codexhost.android.core.SessionAuthRecovery
 import ai.bytepioneer.codexhost.android.core.SessionNetworkRecovery
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.CircularProgressIndicator
@@ -71,6 +82,79 @@ internal class SessionWebActivity : NativeActivity() {
         fun openHostSwitcher() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) switcherSheet.show()
+            }
+        }
+    }
+
+    private data class PendingSessionTarget(
+        val hostId: String,
+        val sessionId: String,
+        var deliveredViaUrl: Boolean = false,
+    )
+
+    private fun handleNotificationChannelMessage(raw: String, reply: (String) -> Unit) {
+        if (isFinishing || isDestroyed) return
+        val root = runCatching { bridgeJson.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return
+        val requestId = root["id"]?.jsonPrimitive?.intOrNull ?: return
+        val method = root["method"]?.jsonPrimitive?.contentOrNull ?: return
+        val params = root["params"] as? JsonObject
+        fun sendReply(result: kotlinx.serialization.json.JsonElement) {
+            if (isFinishing || isDestroyed) return
+            runCatching {
+                reply(
+                    buildJsonObject {
+                        put("id", requestId)
+                        put("result", result)
+                    }.toString(),
+                )
+            }
+        }
+        when (method) {
+            "getState" -> {
+                val permission = NotificationCenter.permissionState(this)
+                val enabled = NotificationPreferences.isEnabled(this) && permission == "granted"
+                sendReply(
+                    buildJsonObject {
+                        put("enabled", enabled)
+                        put("permission", permission)
+                    },
+                )
+            }
+            "requestPermission" -> {
+                requestNotificationPermission { permission ->
+                    sendReply(JsonPrimitive(permission))
+                }
+            }
+            "setEnabled" -> {
+                val enabled = params?.get("enabled")?.jsonPrimitive?.booleanOrNull == true
+                val effective = if (enabled && !NotificationCenter.canPostNotifications(this)) {
+                    NotificationPreferences.setEnabled(this, false)
+                    false
+                } else {
+                    NotificationPreferences.setEnabled(this, enabled)
+                    enabled
+                }
+                NotificationRuntime.sync(this)
+                sendReply(JsonPrimitive(effective))
+            }
+            "send" -> {
+                val sent = NotificationCenter.postAlert(
+                    context = this,
+                    hostId = id,
+                    hostName = currentHostName.takeIf { it.isNotBlank() },
+                    message = RemoteNotificationMessage(
+                        kind = params?.get("kind")?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifEmpty { "turn" },
+                        title = params?.get("title")?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                        body = params?.get("body")?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                        tag = params?.get("tag")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
+                        sessionId = params?.get("sessionId")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
+                    ),
+                )
+                sendReply(JsonPrimitive(sent))
+            }
+            "openSettings" -> {
+                notificationSettingsSheet.show()
+                sendReply(JsonPrimitive(true))
             }
         }
     }
@@ -122,7 +206,10 @@ internal class SessionWebActivity : NativeActivity() {
     @Volatile
     private var currentHostName = ""
     private var sessionState = SessionState.CONNECTING
+    private var notificationsBridgeInstalled = false
+    private var pendingSessionTarget: PendingSessionTarget? = null
     private lateinit var id: String
+    private lateinit var notificationSettingsSheet: NotificationSettingsSheet
     private lateinit var fallbackPillBar: View
     private lateinit var pillStatusDot: View
     private lateinit var pillHostName: TextView
@@ -140,6 +227,12 @@ internal class SessionWebActivity : NativeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         id = intent.getStringExtra(EXTRA_ID).orEmpty()
+        val initialSessionId = intent.getStringExtra(EXTRA_SESSION_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        pendingSessionTarget = if (id.isNotBlank() && initialSessionId != null) {
+            PendingSessionTarget(hostId = id, sessionId = initialSessionId)
+        } else {
+            null
+        }
         setContentView(R.layout.activity_session_web)
 
         val root = findViewById<View>(R.id.rootContainer)
@@ -157,6 +250,13 @@ internal class SessionWebActivity : NativeActivity() {
         coverMessage = findViewById(R.id.coverMessage)
         retry = findViewById(R.id.retryButton)
 
+        notificationSettingsSheet = NotificationSettingsSheet(
+            activity = this,
+            requestPermission = ::requestNotificationPermission,
+            activeHostForTest = { id.takeIf { it.isNotBlank() }?.let { it to currentHostName.takeIf { n -> n.isNotBlank() } } },
+            onOpenUrl = ::openInBrowser,
+        )
+
         switcherSheet = HostSwitcherSheet(
             activity = this,
             loadHosts = { store.list() },
@@ -170,6 +270,7 @@ internal class SessionWebActivity : NativeActivity() {
             onCheckUpdates = {
                 HostActions.checkForUpdates(this, { checkingUpdate }, { checkingUpdate = it }, ::openInBrowser)
             },
+            onOpenNotifications = { notificationSettingsSheet.show() },
         )
 
         findViewById<View>(R.id.hostPill).setOnClickListener { switcherSheet.show() }
@@ -200,11 +301,32 @@ internal class SessionWebActivity : NativeActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val targetId = intent.getStringExtra(EXTRA_ID).orEmpty()
-        if (targetId.isNotBlank()) switchToHost(targetId)
+        val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        if (targetId.isBlank()) return
+        if (targetId == id && !revoked && !failed) {
+            if (sessionId != null) {
+                if (!cover.isVisible && web != null) {
+                    pendingSessionTarget = null
+                    dispatchNotificationClickToWeb(sessionId)
+                } else {
+                    pendingSessionTarget = PendingSessionTarget(hostId = targetId, sessionId = sessionId)
+                }
+            }
+            return
+        }
+        pendingSessionTarget = if (sessionId != null) {
+            PendingSessionTarget(hostId = targetId, sessionId = sessionId)
+        } else {
+            null
+        }
+        switchToHost(targetId)
     }
 
     override fun onResume() {
         super.onResume()
+        syncForegroundHostId()
+        NotificationRuntime.sync(this)
+        if (notificationSettingsSheet.isShowing) notificationSettingsSheet.refresh()
         refreshHostUi()
         if (reconnectOnResume && !revoked) {
             reconnectOnResume = false
@@ -213,6 +335,21 @@ internal class SessionWebActivity : NativeActivity() {
             maybeAutoReconnectOnNetwork()
         }
         ApkUpdater.resumePendingInstall(this)
+    }
+
+    override fun onPause() {
+        NotificationForegroundService.setForegroundHostId(null)
+        super.onPause()
+    }
+
+    private fun syncForegroundHostId() {
+        val active = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+            !cover.isVisible &&
+            web != null &&
+            !failed &&
+            !revoked &&
+            id.isNotBlank()
+        NotificationForegroundService.setForegroundHostId(if (active) id else null)
     }
 
     private fun maybeAutoReconnectOnNetwork() {
@@ -352,7 +489,10 @@ internal class SessionWebActivity : NativeActivity() {
                 }
                 if (!isOnline()) return@launch showError(R.string.offline, retryOnNetwork = true)
                 val browser = web ?: createWebView(selected)
-                browser.loadUrl(selected.url.toString())
+                val targetForHost = pendingSessionTarget?.takeIf { it.hostId == id }
+                val targetUrl = RemoteNotificationProtocol.buildSessionDeepLink(selected, targetForHost?.sessionId)
+                targetForHost?.deliveredViaUrl = true
+                browser.loadUrl(targetUrl)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -366,6 +506,11 @@ internal class SessionWebActivity : NativeActivity() {
         web = view
         BrowserBoundary.attachProfile(view, id)
         BrowserBoundary.installCompatPolyfills(view, selected)
+        notificationsBridgeInstalled = BrowserBoundary.installNotificationsBridge(
+            view = view,
+            origin = selected,
+            onMessage = ::handleNotificationChannelMessage,
+        )
         BrowserBoundary.cookiesFor(id).setAcceptThirdPartyCookies(view, false)
         view.settings.apply {
             javaScriptEnabled = true
@@ -426,6 +571,17 @@ internal class SessionWebActivity : NativeActivity() {
             updatePillStatusDot()
             view.isVisible = true
             cover.isVisible = false
+            syncForegroundHostId()
+            if (!notificationsBridgeInstalled) {
+                BrowserBoundary.injectNotificationsBridgeFallback(view)
+            }
+            val pendingTarget = pendingSessionTarget
+            if (pendingTarget != null && pendingTarget.hostId == id) {
+                pendingSessionTarget = null
+                if (!pendingTarget.deliveredViaUrl) {
+                    dispatchNotificationClickToWeb(pendingTarget.sessionId)
+                }
+            }
             refreshHostUi()
             scheduleFallbackPillIfUnmounted()
             if (!opened) {
@@ -549,6 +705,7 @@ internal class SessionWebActivity : NativeActivity() {
         updatePillStatusDot()
         web?.isVisible = false
         cover.isVisible = true
+        syncForegroundHostId()
         coverIconTile.setBackgroundResource(R.drawable.bg_emblem_tile)
         coverIcon.clearColorFilter()
         coverIcon.setImageResource(R.drawable.ic_codexhost_mark)
@@ -573,6 +730,7 @@ internal class SessionWebActivity : NativeActivity() {
         web?.stopLoading()
         web?.isVisible = false
         cover.isVisible = true
+        syncForegroundHostId()
         coverIconTile.setBackgroundResource(R.drawable.bg_error_tile)
         coverIcon.setImageResource(R.drawable.ic_alert)
         coverIcon.setColorFilter(ContextCompat.getColor(this, R.color.error_red))
@@ -602,10 +760,17 @@ internal class SessionWebActivity : NativeActivity() {
         finish()
     }
 
+    private fun dispatchNotificationClickToWeb(sessionId: String) {
+        val payload = buildJsonObject { put("sessionId", sessionId) }.toString()
+        val js = "window.__codexhostDispatchNotificationClick && window.__codexhostDispatchNotificationClick($payload);"
+        web?.evaluateJavascript(js, null)
+    }
+
     private fun renameHost(profile: HostProfile) {
         if (deleting) return
         HostActions.showRenameDialog(this, profile) { name ->
             if (runCatching { store.rename(profile.id, name) }.isFailure) tell(R.string.storage_error)
+            NotificationRuntime.sync(this)
             refreshHostUi()
         }
     }
@@ -634,9 +799,17 @@ internal class SessionWebActivity : NativeActivity() {
                                 networkConfigured = false
                             }
                         }
+                        val storedBeforeDelete = runCatching { store.get(profile.id) }.getOrNull()
                         BrowserBoundary.initialize(uiExecutor)
                         BrowserBoundary.deleteProfileData(applicationContext, profile.id)
                         store.delete(profile.id)
+                        UnifiedPushCoordinator.onHostDeleted(
+                            this@SessionWebActivity,
+                            profile.id,
+                            storedBeforeDelete?.profile?.origin,
+                            storedBeforeDelete?.token,
+                        )
+                        NotificationRuntime.sync(this@SessionWebActivity)
                         val remaining = store.list()
                         if (deletingCurrent) {
                             if (remaining.isEmpty()) {
@@ -669,6 +842,7 @@ internal class SessionWebActivity : NativeActivity() {
     private fun closeWebView() {
         opened = false
         pageFinishedAtMillis = null
+        notificationsBridgeInstalled = false
         closePopup()
         uploads.close()
         val browser = web ?: return
@@ -678,6 +852,8 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     override fun onDestroy() {
+        NotificationForegroundService.setForegroundHostId(null)
+        notificationSettingsSheet.dismiss()
         switcherSheet.dismiss()
         fallbackJob?.cancel()
         connection?.cancel()
@@ -688,9 +864,16 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     companion object {
+        private val bridgeJson = Json { ignoreUnknownKeys = true }
         private const val EXTRA_ID = "hostId"
+        private const val EXTRA_SESSION_ID = "sessionId"
         private const val BRIDGE_NAME = "__codexhostAndroidHostSwitcher"
         private const val FALLBACK_WAIT_MS = 1800L
-        fun intent(context: Context, id: String) = Intent(context, SessionWebActivity::class.java).putExtra(EXTRA_ID, id)
+        fun intent(context: Context, id: String, sessionId: String? = null) =
+            Intent(context, SessionWebActivity::class.java)
+                .putExtra(EXTRA_ID, id)
+                .apply {
+                    if (!sessionId.isNullOrBlank()) putExtra(EXTRA_SESSION_ID, sessionId)
+                }
     }
 }

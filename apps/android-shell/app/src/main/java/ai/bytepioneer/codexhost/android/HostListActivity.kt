@@ -36,6 +36,7 @@ internal class HostListActivity : NativeActivity() {
     private lateinit var emptyContainer: View
     private lateinit var recyclerView: RecyclerView
     private lateinit var bottomCtaContainer: View
+    private lateinit var notificationSettingsSheet: NotificationSettingsSheet
     private var deleting = false
     private var checking = false
 
@@ -68,6 +69,17 @@ internal class HostListActivity : NativeActivity() {
         val openPair = { if (!deleting) startActivity(Intent(this, PairHostActivity::class.java)) }
         findViewById<MaterialButton>(R.id.emptyAddButton).setOnClickListener { openPair() }
         findViewById<MaterialButton>(R.id.addHostButton).setOnClickListener { openPair() }
+        notificationSettingsSheet = NotificationSettingsSheet(
+            activity = this,
+            requestPermission = ::requestNotificationPermission,
+            activeHostForTest = {
+                runCatching { store.list().firstOrNull() }.getOrNull()?.let { it.id to it.name }
+            },
+            onOpenUrl = ::openInBrowser,
+        )
+        findViewById<MaterialButton>(R.id.notificationsButton).setOnClickListener {
+            notificationSettingsSheet.show()
+        }
         findViewById<MaterialButton>(R.id.checkUpdateButton).setOnClickListener {
             HostActions.checkForUpdates(this, { checking }, { checking = it }, ::openInBrowser)
         }
@@ -77,7 +89,14 @@ internal class HostListActivity : NativeActivity() {
     override fun onResume() {
         super.onResume()
         refresh()
+        NotificationRuntime.sync(this)
+        if (notificationSettingsSheet.isShowing) notificationSettingsSheet.refresh()
         ApkUpdater.resumePendingInstall(this)
+    }
+
+    override fun onDestroy() {
+        notificationSettingsSheet.dismiss()
+        super.onDestroy()
     }
 
     private fun refresh() {
@@ -106,6 +125,7 @@ internal class HostListActivity : NativeActivity() {
         HostActions.showRenameDialog(this, profile) { name ->
             if (runCatching { store.rename(profile.id, name) }.isFailure) tell(R.string.storage_error)
             refresh()
+            NotificationRuntime.sync(this)
         }
     }
 
@@ -123,9 +143,17 @@ internal class HostListActivity : NativeActivity() {
                             tell(R.string.webview_unsupported)
                             return@launch
                         }
+                        val storedBeforeDelete = runCatching { store.get(profile.id) }.getOrNull()
                         BrowserBoundary.initialize(uiExecutor)
                         BrowserBoundary.deleteProfileData(applicationContext, profile.id)
                         store.delete(profile.id)
+                        UnifiedPushCoordinator.onHostDeleted(
+                            this@HostListActivity,
+                            profile.id,
+                            storedBeforeDelete?.profile?.origin,
+                            storedBeforeDelete?.token,
+                        )
+                        NotificationRuntime.sync(this@HostListActivity)
                         refresh()
                     } catch (cancelled: CancellationException) {
                         throw cancelled

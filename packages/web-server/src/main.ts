@@ -94,11 +94,12 @@ import { SidebarBrowser } from "./sidebar-browser.ts";
 import { registerMisc } from "./misc.ts";
 import { PushNotifier, type PushMessage } from "./push.ts";
 import { ChPushNotifications } from "./ch-push-notifications.ts";
+import { ChThreadTree } from "./ch-thread-tree.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS, HMR_CLIENT_PLUGIN } from "./plugins.ts";
 import { ChSessions } from "./ch-sessions.ts";
 import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
-import { createChHostClient } from "./ch-host-client.ts";
+import { createChHostClient, type ChHostClient } from "./ch-host-client.ts";
 import { RemoteSessions, remoteSessionId } from "./remote-sessions.ts";
 import { serveChClientGateway } from "./ch-client-gateway.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
@@ -431,10 +432,32 @@ const broadcastNotification = (message: PushMessage): void => {
   events.emit("codexhost/notification", message);
 };
 const hasNotificationListeners = (): boolean => events.clientCount > 0;
+const createSubagentChecker = (host: ChHostClient): ((threadId: string) => Promise<boolean>) => {
+  const tree = new ChThreadTree(host);
+  let inflight: Promise<void> | undefined;
+  return async (threadId: string): Promise<boolean> => {
+    if (tree.parent(threadId) !== null) return true;
+    try {
+      inflight ??= tree
+        .refresh()
+        .then(() => undefined)
+        .finally(() => {
+          inflight = undefined;
+        });
+      await inflight;
+    } catch {
+      return false;
+    }
+    return tree.parent(threadId) !== null;
+  };
+};
+const suppressSubagentNotifications = (): boolean => push.suppressSubagentNotifications;
 const pushNotifications = chHost.realtime
   ? new ChPushNotifications(chHost.realtime, push, {
       onNotification: broadcastNotification,
       hasListeners: hasNotificationListeners,
+      suppressSubagentNotifications,
+      isSubagentThread: createSubagentChecker(chHost),
     })
   : undefined;
 const devWebUi = values["dev-web-ui"] === undefined ? undefined : resolve(values["dev-web-ui"]);
@@ -578,11 +601,13 @@ const peerManager = new PeerHostManager(
     localNodeId: localPeerNodeId,
     launcherPath: launcher,
     projector: (threadId) => peerAttachments.projector(threadId),
-    onPeerRealtime: (hostId, realtime) => {
+    onPeerRealtime: (hostId, realtime, peerHost) => {
       const peerNotifications = new ChPushNotifications(realtime, push, {
         onNotification: broadcastNotification,
         hasListeners: hasNotificationListeners,
         sessionId: (threadId) => remoteSessionId(hostId, threadId),
+        suppressSubagentNotifications,
+        isSubagentThread: createSubagentChecker(peerHost),
       });
       const peerWatchNudge = attachPeerWatchNudge({
         hostId,

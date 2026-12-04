@@ -29,17 +29,18 @@
 | B2 | 切换 Thinking | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | 真实 Loader 启动官方 CLI 后，隔离 `magpie` Provider 的 Model 广告 `low` 和 `high`。插件发出切换请求并收到 `high` 生效回执 | 仅在原生广告该选项时启用 |
 | B3 | 权限模式 | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | 真实 `default`→`auto`→`default` 往返及原生确认 | 当前 ACP 子进程作用域 |
 | B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 不支持 | `src/adapter.ts` | | 不发布无人值守策略 |
-| B5 | Fork | 原生有则必做 | P1 | 不支持 | `src/configuration.ts` | | 原生 ACP 广告 Fork，插件未接入 |
+| B5 | Fork | 原生有则必做 | P1 | 不支持 | `src/adapter.ts` | `0.7.1` 的 `session/fork` 校验当前 Session 的工作目录，并复制当前 Session | 原生请求和实现都不接受历史检查点，无法按指定 Turn 分叉 |
 | B6 | 跨目录 Fork | 原生有则必做 | P2 | 不适用 | | | |
 | B7 | 回滚最后一轮 | 原生有则必做 | P1 | 不支持 | | | |
 | B8 | 工具、命令、文件内容 | 原生有则必做 | P0 | 支持 | `src/projection.ts`、`src/history.ts` | 真实 edit 产生实时 `toolExecution` 和 `fileChange`，冷读与恢复保留 journal 中相同的原生统一 diff。真实 shell 的输出和退出码在实时与快照中一致 | 历史文件变更限于有可验证原生 `edit` patch 的记录 |
+| B8a | 命令与 Skill 目录 | 原生有则必做 | P0 | 支持 | `src/acp-transport.ts`、`src/session.ts` | `0.7.1` 的原生 `available_commands_update` 实测含 132 条。真实插件 Session 返回过滤后的 129 条（7 个命令、122 个 Skill，含 `codexhost-delegation`），逐项吻合。`/help` 返回原生临时结果。Fixture 覆盖整表替换、未知命令拒绝与 Skill 参数传递 | Session 独立目录。公共过滤规则在这次对照中排除了 `new`、`model`、`mcp` |
 | B9 | 审批 | 原生有则必做 | P0 | 支持 | `src/session.ts` | 在隔离数据根中用原生 `permission.json` 的 v2 `ask` 规则触发真实 shell 审批。原生提供 Allow once、Allow always 和 Deny，选择 Allow once 后命令输出预期内容并以 `0` 退出 | Deny 响应由 ACP Fixture 覆盖 |
 | B10 | 提问 | 原生有则必做 | P0 | 支持 | `src/session.ts`、`src/questionnaire.ts`、`src/history.ts` | 实机收到 Question 即作答，原生继续成功。提问 Turn 的实时 Ref 与冷读相同，继续 Turn 具有独立 Ref，恢复后两者一致。原进程和恢复后的新 Prompt 均成功。Fixture 覆盖表单与工具元数据逆序、ingress 未完成、重复响应和身份冲突 | 继续 Turn 通过快照提供。确认原生入口就绪最多等待 5 秒，超时返回 `unavailable` |
 | B11 | 原生 Subagent | 原生有则必做 | P2 | 不支持 | | | |
 | B12 | 自主 Turn | 原生有则必做 | P1 | 不支持 | `src/configuration.ts` | | |
-| B13 | 会话用量 | 原生有则必做 | P1 | 不支持 | `src/session.ts` | | 原生可发送 `usage_update`，插件未投影 |
+| B13 | 会话用量 | 原生有则必做 | P1 | 支持 | `src/acp-transport.ts`、`src/session.ts` | Fixture 覆盖打开时的 `initialUsage` 和后续 `session.usage.changed`，验证上下文 Token 和可选的原生 USD 成本 | 仅使用 ACP `usage_update` 已提供的有效字段，缺失字段省略 |
 | B14 | 请求级计量 | 原生有则必做 | P2 | 不支持 | | | |
-| B15 | 接收委派 | 必做（验证项） | P1 | 待验证 | | | |
+| B15 | 接收委派 | 必做（验证项） | P1 | 支持 | 复用 `src/session.ts` 的 Prompt、审批和提问 | 已有真实 loopback 与 Fixture 验证普通 Prompt、审批和提问回落。`0.7.1` 的原生目录包含注入的 `codexhost-delegation` Skill | 已验证接收委派所需的回落能力，多成员端到端委派尚未验证 |
 | B16 | 向下委派 | 原生有则必做 | P2 | 不支持 | | | |
 | C1 | 展示元数据 | 必做 | P1 | 支持 | `manifest.json` | 真实 Loader 读取 Manifest | 未实测 Desktop 显示 |
 | C2 | 手动安装指引 | 必做 | P1 | 支持 | `src/installation.ts`、集成文档 | 官方 Windows 安装路径启动已验证 | |
@@ -59,7 +60,7 @@
 
 MiniMax Code `0.7.1` 可能在提问 Turn 完成前把答复留在原生队列，导致下一 Prompt 被原生拒绝（`An earlier queued message has priority`）。提交答复前，插件通过本 ACP 进程观察到的请求 ID 关联原生 ingress 并等待其完成，期间继续接收 ACP 更新。原生继续 Turn 通过快照提供。冷数据库检查无法观察到完全发生于两次检查之间的 WAL 生命周期。数据根或 Session 目录验证失败时拒绝读取。
 
-两个 ACP 客户端可以向同一 Session 写入。实时 Ref 使用当前 ACP 进程观察到的 `agent_message_chunk.messageId`、`agent_thought_chunk.messageId` 或 `ask_user` 完成更新中的原生 `request_id`。消息按 `(session_id, msg_id)` 关联。提问按 Session 和 `request_id` 验证原生请求记录，再通过 journal 中一致的 `ask_user` 工具结果确认归属。所有证据须指向同一个原生 `turn_id`，并由 ingress 确认终态。原生失败和取消缺少关联证据时保留结果并省略 Ref。
+两个 ACP 客户端可以向同一 Session 写入。实时 Ref 使用当前 ACP 进程观察到的 `agent_message_chunk.messageId`、`agent_thought_chunk.messageId` 或 `ask_user` 完成更新中的原生 `request_id`。消息按 `(session_id, msg_id)` 关联。提问按 Session 和 `request_id` 验证原生请求记录，再通过 journal 中一致的 `ask_user` 工具结果确认归属。所有证据须指向同一个原生 `turn_id`，并由 ingress 确认终态。原生失败和取消缺少关联证据时保留结果并省略 Ref。`help`、`status`、`doctor`、`context`、`skills`、`usage`、`compact` 的直接 ACP 文本响应没有消息 ID 和 journal Turn。成功的直接响应仅作为临时结果发布。经 Model 执行的 Skill 仍须关联 journal。
 
 ## 插件外改动
 
@@ -69,8 +70,8 @@ MiniMax Code `0.7.1` 可能在提问 Turn 完成前把答复留在原生队列�
 
 | 层次 | 命令或方式 | 结果 |
 | --- | --- | --- |
-| Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/minimax-code/test` | 8 个通过，0 个失败 |
+| Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/minimax-code/test/adapter.test.ts` | 12 个通过，覆盖 Session 命令目录、原生命令和 Skill 执行、会话用量及既有行为 |
 | 类型及边界 | `npx tsc -b packages/adapters/minimax-code`、`node tools/check-boundaries.mjs` | 均通过 |
 | 独立构建 | `node packages/adapters/minimax-code/scripts/build-user-plugin.mjs <临时输出目录>` | 成功。外部包只包含已打包的 SDK、`diff` 和 `zod` |
 | 插件加载 | `.scratch/mcode-research/probe-adapter-loopback.mjs`，真实 Host Loader，临时插件根 | 禁用不注册。启用但无 CLI 返回 `notInstalled`。配置官方 `mcode.cmd` 后可以检查、创建、关闭和恢复 |
-| 真实原生验收 | `0.7.1`、Windows、隔离数据根、本地 HTTP loopback | 验证文本、精确身份、恢复、权限模式与 Model 切换、edit、原生失败和取消。早期组合探测的取消请求未到 loopback，独立流式探测随后验证取消、重叠开始和关闭后开始。分次探测验证真实 shell 审批、冷读与恢复的 edit patch，以及立即作答后的独立 Turn。提问 `44b61cee-78b8-4645-b5db-0297bcc48f43` 与继续 `turn_d4e72991-21a6-425d-8b38-8d632dc76ec2` 的 Ref 跨冷读和恢复一致。Model 和 Thinking 切换通过隔离配置接口验证。认证网关推理、Desktop 和委派尚未验收 |
+| 真实原生验收 | `0.7.1`、Windows、隔离数据根、本地 HTTP loopback | 验证文本、精确身份、恢复、权限模式与 Model 切换、edit、原生失败和取消。早期组合探测的取消请求未到 loopback，独立流式探测随后验证取消、重叠开始和关闭后开始。分次探测验证真实 shell 审批、冷读与恢复的 edit patch，以及立即作答后的独立 Turn。提问 `44b61cee-78b8-4645-b5db-0297bcc48f43` 与继续 `turn_d4e72991-21a6-425d-8b38-8d632dc76ec2` 的 Ref 跨冷读和恢复一致。Model 和 Thinking 切换通过隔离配置接口验证。认证网关推理、Desktop 和多成员端到端委派尚未验收 |

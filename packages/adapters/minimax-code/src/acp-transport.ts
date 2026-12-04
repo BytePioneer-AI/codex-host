@@ -9,10 +9,67 @@ import {
   type InitializeResponse,
   type Stream,
 } from "@agentclientprotocol/sdk";
+import {
+  parseHostUsage,
+  type HostUsage,
+  type LiveHarnessCommand,
+} from "@codexhost/harness-adapter";
 import type { Invocation } from "./installation.js";
-import { HARNESS_ID, MiniMaxError, VERIFIED_VERSION, record } from "./native.js";
+import { HARNESS_ID, MiniMaxError, VERIFIED_VERSION, nativeId, record } from "./native.js";
 
 const MAX_FRAME = 8 * 1024 * 1024;
+
+type MiniMaxCommand = LiveHarnessCommand & { input?: { hint: string } };
+
+export type MiniMaxSessionObservation =
+  | { type: "commands.update"; commands: MiniMaxCommand[] }
+  | { type: "usage.update"; usage: HostUsage };
+
+export function projectMiniMaxSessionObservation(
+  update: Record<string, unknown>,
+): MiniMaxSessionObservation | undefined {
+  if (update.sessionUpdate === "available_commands_update") {
+    if (!Array.isArray(update.availableCommands)) return;
+    const commands = update.availableCommands.flatMap((raw): MiniMaxCommand[] => {
+      const command = record(raw);
+      if (!nativeId(command?.name)) return [];
+      const hint = record(command.input)?.hint;
+      return [
+        {
+          name: command.name,
+          ...(typeof command.description === "string" ? { description: command.description } : {}),
+          ...(typeof hint === "string" ? { input: { hint } } : {}),
+        },
+      ];
+    });
+    return { type: "commands.update", commands };
+  }
+  if (update.sessionUpdate === "usage_update") {
+    const usage: HostUsage = {};
+    const { used, size } = update;
+    if (
+      typeof used === "number" &&
+      Number.isSafeInteger(used) &&
+      used >= 0 &&
+      typeof size === "number" &&
+      Number.isSafeInteger(size) &&
+      size > 0
+    ) {
+      usage.contextUsedTokens = used;
+      usage.contextWindowTokens = size;
+    }
+    const cost = record(update.cost);
+    const amount = cost?.amount;
+    if (
+      cost?.currency === "USD" &&
+      typeof amount === "number" &&
+      Number.isFinite(amount) &&
+      amount >= 0
+    )
+      usage.totalCostUsd = amount;
+    if (Object.keys(usage).length) return { type: "usage.update", usage: parseHostUsage(usage) };
+  }
+}
 
 // The SDK's default decoder logs malformed frames verbatim and accepts truncated EOF frames.
 function acpStream(

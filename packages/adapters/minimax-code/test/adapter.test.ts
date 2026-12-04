@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessOutput, HarnessResult } from "@codexhost/harness-adapter";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { projectMiniMaxSessionObservation } from "../src/acp-transport.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
 const nativeSessionId = `mvs_${"1".repeat(32)}`;
@@ -346,7 +347,123 @@ test("correlates validated native questions without text and with reused model t
   expect(conflict.nativeTurnRef).toBeUndefined();
 });
 
+test("preserves valid ACP command hints in the native observation", () => {
+  expect(
+    projectMiniMaxSessionObservation({
+      sessionUpdate: "available_commands_update",
+      availableCommands: [
+        { name: "skill-name", input: { hint: "参数", extra: true } },
+        { name: "help", input: { hint: 0 } },
+        { name: "  " },
+      ],
+    }),
+  ).toEqual({
+    type: "commands.update",
+    commands: [{ name: "skill-name", input: { hint: "参数" } }, { name: "help" }],
+  });
+});
+
+test("replaces the native Session catalog and separates direct command output from a durable Skill Turn", async () => {
+  expect(adapter.liveCommandCatalog).toBe(true);
+  expect(adapter.commandCatalog?.commands ?? []).toEqual([]);
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const { commands } = session;
+  if (!commands) throw new Error("Expected Session commands");
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  const initial = value(await commands.list());
+  expect(initial.source).toBe("live");
+  expect(adapter.commandCatalog?.commands ?? []).toEqual([]);
+  const prewarmed = value(await adapter.open({ kind: "create", cwd, prewarm: true }));
+  if (!prewarmed.commands) throw new Error("Expected prewarmed Session commands");
+  expect(value(await prewarmed.commands.list())).toEqual({ source: "static", commands: [] });
+  expect(initial.commands).toMatchObject([
+    { invocation: "/help", argumentMode: "text" },
+    { invocation: "/skill-name", argumentMode: "text", kind: "skill" },
+  ]);
+  const [help, skill] = initial.commands;
+  if (!help || !skill) throw new Error("Expected help and Skill entries");
+  value(await commands.execute({ commandId: help.id, turnId }));
+  const direct = await completed(outputs);
+  expect(direct).toMatchObject({ outcome: { status: "succeeded" }, ephemeral: true });
+  expect(direct.nativeTurnRef).toBeUndefined();
+  expect(session.initialState.nativeRef).toBeUndefined();
+  expect(direct.items).toContainEqual(
+    expect.objectContaining({
+      event: expect.objectContaining({
+        type: "item.completed",
+        snapshot: expect.objectContaining({
+          item: expect.objectContaining({ type: "agentMessage", text: "MiniMax Code help" }),
+        }),
+      }),
+    }),
+  );
+  expect(value(await commands.list())).toMatchObject({
+    source: "live",
+    commands: [
+      { invocation: "/status" },
+      {
+        id: skill.id,
+        invocation: "/skill-name",
+        description: "[Skill] Replacement skill",
+        kind: "skill",
+      },
+    ],
+  });
+  expect(await commands.execute({ commandId: help.id, turnId })).toMatchObject({
+    ok: false,
+    error: { code: "invalidRequest" },
+  });
+  const skillTurnId = hostTurnIdSchema.parse("11111111-1111-4222-8333-444444444444");
+  value(
+    await commands.execute({
+      commandId: skill.id,
+      turnId: skillTurnId,
+      arguments: { text: "参数" },
+    }),
+  );
+  const durable = await completed(outputs);
+  expect(durable).toMatchObject({
+    turnId: skillTurnId,
+    outcome: { status: "succeeded" },
+    nativeTurnRef: { nativeTurnKey: "ordinary-/skill-name 参数" },
+  });
+  expect(durable.ephemeral).toBeUndefined();
+  expect(
+    value(await session.readSnapshot()).turns.map(({ nativeTurnRef }) => nativeTurnRef),
+  ).toEqual([durable.nativeTurnRef]);
+  await session.close();
+  expect(value(await commands.list())).toEqual({ source: "static", commands: [] });
+});
+
+test("publishes observed ACP Session usage and omits invalid and request-level fields", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  expect(session.initialUsage).toEqual({
+    contextUsedTokens: 20,
+    contextWindowTokens: 200,
+    totalCostUsd: 0,
+  });
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("usage snapshot")));
+  const terminal = await completed(outputs);
+  expect(terminal.outcome.status).toBe("succeeded");
+  expect(
+    terminal.items.flatMap((output) =>
+      output.kind === "event" && /^(session\.usage\.|usage\.)/u.test(output.event.type)
+        ? [output.event]
+        : [],
+    ),
+  ).toEqual([
+    {
+      type: "session.usage.changed",
+      usage: { contextUsedTokens: 42, contextWindowTokens: 200, totalCostUsd: 0.25 },
+    },
+    { type: "session.usage.changed", usage: { contextUsedTokens: 0, contextWindowTokens: 200 } },
+    { type: "session.usage.changed", usage: { totalCostUsd: 0.25 } },
+  ]);
+});
+
 test.each([
+  ["missing-message-id", "failed", "protocolError"],
   ["unattributed", "failed", "protocolError"],
   ["ambiguous", "failed", "protocolError"],
   ["fail", "failed", "nativeFailure"],

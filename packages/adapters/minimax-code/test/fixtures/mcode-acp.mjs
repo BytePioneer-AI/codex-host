@@ -6,7 +6,11 @@ const sessionId = `mvs_${"1".repeat(32)}`;
 const wire = "m:fixture:local:v:thinking";
 const send = (message) =>
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-const update = (update) => send({ method: "session/update", params: { sessionId, update } });
+const update = (update, id = sessionId) =>
+  send({ method: "session/update", params: { sessionId: id, update } });
+const commands = (availableCommands, id) =>
+  update({ sessionUpdate: "available_commands_update", availableCommands }, id);
+const usage = (data) => update({ sessionUpdate: "usage_update", ...data });
 const text = (messageId, text) =>
   update({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } });
 const result = (id, result) => send({ id, result });
@@ -229,6 +233,16 @@ if (process.argv.includes("--version")) {
         });
         break;
       case "session/new":
+        commands([
+          { name: "help", description: "Show help" },
+          { name: "skill-name", description: "[Skill]Fixture skill", input: { hint: "参数" } },
+          { name: "   ", description: "Blank" },
+          { name: "new", description: "Reset Session" },
+          { name: "model", description: "Change Model" },
+          { name: "mcp", description: "Manage MCP" },
+        ]);
+        commands([{ name: "foreign" }], "foreign-session");
+        usage({ used: 20, size: 200, cost: { amount: 0, currency: "USD" } });
         result(id, { sessionId, configOptions: configOptions() });
         break;
       case "session/load":
@@ -236,6 +250,7 @@ if (process.argv.includes("--version")) {
         result(id, { configOptions: configOptions() });
         break;
       case "session/close":
+        commands([{ name: "late" }]);
         result(id, {});
         break;
       case "session/set_config_option":
@@ -257,6 +272,33 @@ if (process.argv.includes("--version")) {
       case "session/prompt": {
         prompt = id;
         const input = params.prompt[0].text;
+        if (input === "/help") {
+          text(undefined, "MiniMax Code ");
+          text(undefined, "help");
+          commands([
+            { name: "status", description: "Show status" },
+            { name: "skill-name", description: "[Skill] Replacement skill" },
+          ]);
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        if (input === "/skill-name 参数" || input === "usage snapshot") {
+          journal(`ordinary-${input}`, `output-${input}`, input);
+          text(`output-${input}`, "answer");
+          if (input === "usage snapshot") {
+            usage({ used: 42, size: 200, cost: { amount: 0.25, currency: "USD" } });
+            usage({ used: 0, size: 200, cost: { amount: 0.5, currency: "EUR" } });
+            usage({ used: 0, size: 0, cost: { amount: 0.25, currency: "USD" } });
+            usage({ used: -1, size: 0.5, cost: { amount: -1, currency: "USD" } });
+          }
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        if (input === "missing-message-id") {
+          text(undefined, "ordinary output");
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
         if (input === "cancel") break;
         if (input === "fail") {
           send({ id, error: { code: -32603, message: "sensitive native error" } });

@@ -11,9 +11,11 @@ import type {
 } from "@agentclientprotocol/sdk";
 import {
   HarnessOutputChannel,
+  LiveHarnessCommandCatalog,
   validateHostApprovalResponse,
   validateHostQuestionResponse,
   type CreateSessionInput,
+  type HarnessCommandCapability,
   type HarnessOutput,
   type HarnessResult,
   type HarnessSession,
@@ -27,6 +29,7 @@ import {
   type HostItemSnapshot,
   type HostQuestionInteraction,
   type HostThreadSnapshot,
+  type HostUsage,
   type InteractionClosedEvent,
   type OpenSessionInput,
   type TurnOutcome,
@@ -34,10 +37,16 @@ import {
 } from "@codexhost/harness-adapter";
 import {
   hostInteractionIdSchema,
+  type HarnessCommandCatalog,
+  type HostItemId,
   type NativeSessionRef,
   type NativeTurnRef,
 } from "@codexhost/shared-contracts";
-import { AcpTransport } from "./acp-transport.js";
+import {
+  AcpTransport,
+  projectMiniMaxSessionObservation,
+  type MiniMaxSessionObservation,
+} from "./acp-transport.js";
 import { capabilities, Configuration } from "./configuration.js";
 import {
   correlatedTurn,
@@ -60,9 +69,14 @@ const REALTIME_KINDS = new Set([
   "tool_call_update",
 ]);
 const CANCELLED_PERMISSION = { outcome: { outcome: "cancelled" } } as const;
+// MiniMax Code 0.7.1 直接在 ACP 中处理这些命令，不创建 journal Turn。
+const LOCAL_COMMAND_PROMPT = /^\/(?:help|status|doctor|context|skills|usage|compact)(?:\s|$)/u;
+
+type NativeObservation = { sessionId: string; event: MiniMaxSessionObservation };
 
 type Turn = {
   id: TurnStartCommand["turnId"];
+  commandItemId?: HostItemId;
   messageIds: Set<string>;
   questionnaireCalls: Map<string, string>;
   submittedQuestionnaires: Set<string>;
@@ -87,13 +101,29 @@ type CommandResult =
 
 export class MiniMaxSession implements HarnessSession {
   readonly harnessId = HARNESS_ID;
-  readonly initialUsage = null;
+  initialUsage: HostUsage | null = null;
+  readonly #commandCatalog = new LiveHarnessCommandCatalog({
+    idPrefix: `${HARNESS_ID}:live:`,
+    builtIns: { commands: [] },
+  });
+  #commands: HarnessCommandCatalog = { commands: [], source: "static" };
+  readonly commands: HarnessCommandCapability = {
+    list: async () => ({ ok: true, value: this.#commands }),
+    execute: async ({ turnId, commandId, arguments: args }) => {
+      const text = this.#commandCatalog.promptFor(commandId, args?.text);
+      if (text === null)
+        return failure(new MiniMaxError("invalidRequest", "Unknown MiniMax Code command"));
+      return this.execute({ type: "turn.start", turnId, input: [{ type: "text", text }] });
+    },
+  };
   readonly #output = new HarnessOutputChannel<HarnessOutput>();
   readonly outputs = this.#output.outputs;
   readonly #transport: AcpTransport;
   readonly #interactions = new Map<string, PendingInteraction>();
   readonly #pastNotifications = new Set<string>();
   #configuration = new Configuration(undefined);
+  #opening = true;
+  #newSessionObservations: NativeObservation[] | undefined;
   #sessionId?: string;
   #nativeRef?: NativeSessionRef;
   #active: Turn | undefined;
@@ -155,19 +185,30 @@ export class MiniMaxSession implements HarnessSession {
     } else {
       this.#prewarmInput = input;
     }
+    this.#opening = false;
   }
 
   #prewarmInput: CreateSessionInput | undefined;
 
   async #create(input: CreateSessionInput): Promise<void> {
-    const response = await this.#transport.rpc(
-      this.#transport.connection.newSession({ cwd: this.cwd, mcpServers: [] }),
-      30_000,
-    );
-    if (!nativeId(response?.sessionId))
-      throw new MiniMaxError("protocolError", "MiniMax Code did not return a Session ID");
-    sessionRef(response.sessionId, this.root);
-    this.#sessionId = response.sessionId;
+    const observations: NativeObservation[] = [];
+    this.#newSessionObservations = observations;
+    let response;
+    try {
+      response = await this.#transport.rpc(
+        this.#transport.connection.newSession({ cwd: this.cwd, mcpServers: [] }),
+        30_000,
+      );
+      if (!nativeId(response?.sessionId))
+        throw new MiniMaxError("protocolError", "MiniMax Code did not return a Session ID");
+      sessionRef(response.sessionId, this.root);
+      this.#sessionId = response.sessionId;
+    } finally {
+      this.#newSessionObservations = undefined;
+    }
+    for (const { sessionId, event } of observations) {
+      if (sessionId === this.#sessionId) this.#observe(event);
+    }
     this.#configuration = new Configuration(response.configOptions);
     if (input.model)
       await this.#setConfiguration(
@@ -398,6 +439,9 @@ export class MiniMaxSession implements HarnessSession {
       throw new MiniMaxError("invalidState", "MiniMax Code Session is not available");
     const turn: Turn = {
       id: command.turnId,
+      ...(command.input.length === 1 && LOCAL_COMMAND_PROMPT.test(command.input[0]?.text ?? "")
+        ? { commandItemId: itemId("agentMessage", `command:${command.turnId}`) }
+        : {}),
       messageIds: new Set(),
       questionnaireCalls: new Map(),
       submittedQuestionnaires: new Set(),
@@ -492,7 +536,13 @@ export class MiniMaxSession implements HarnessSession {
           outcome = { status: "failed", error: nativeError(error) };
       }
     }
-    if (outcome.status === "succeeded" && !nativeTurnRef) {
+    const ephemeral =
+      outcome.status === "succeeded" &&
+      turn.commandItemId !== undefined &&
+      turn.items.has(turn.commandItemId) &&
+      !turn.messageIds.size &&
+      !turn.tools.size;
+    if (outcome.status === "succeeded" && !nativeTurnRef && !ephemeral) {
       outcome = {
         status: "failed",
         error: nativeError(
@@ -520,6 +570,7 @@ export class MiniMaxSession implements HarnessSession {
       type: "turn.completed",
       turnId: turn.id,
       outcome,
+      ...(ephemeral ? { ephemeral: true } : {}),
       ...(nativeTurnRef ? { nativeTurnRef } : {}),
     });
     if (this.#fault) this.#finishFault();
@@ -553,12 +604,41 @@ export class MiniMaxSession implements HarnessSession {
     }
   }
 
+  #onCommandsUpdate(
+    commands: Extract<MiniMaxSessionObservation, { type: "commands.update" }>["commands"] | null,
+  ): void {
+    const catalog = this.#commandCatalog.update(commands);
+    this.#commands = {
+      source: commands === null ? "static" : "live",
+      commands: catalog.commands.map((command) =>
+        command.description?.startsWith("[Skill]") ? { ...command, kind: "skill" } : command,
+      ),
+    };
+  }
+
+  #observe(event: MiniMaxSessionObservation): void {
+    if (this.#closing || this.#fault) return;
+    if (event.type === "commands.update") this.#onCommandsUpdate(event.commands);
+    else if (this.#opening) this.initialUsage = event.usage;
+    else this.#event({ type: "session.usage.changed", usage: event.usage });
+  }
+
   #applyUpdate(params: SessionNotification): void {
     const update = record(params?.update);
     if (!update || !nativeId(params?.sessionId) || !nativeId(update.sessionUpdate))
       throw new Error();
-    if (params.sessionId !== this.#sessionId) return;
     const kind = update.sessionUpdate;
+    if (kind === "available_commands_update" || kind === "usage_update") {
+      if (this.#closing || this.#fault) return;
+      if (params.sessionId !== this.#sessionId && !this.#newSessionObservations) return;
+      const event = projectMiniMaxSessionObservation(update);
+      if (event) {
+        if (params.sessionId === this.#sessionId) this.#observe(event);
+        else this.#newSessionObservations?.push({ sessionId: params.sessionId, event });
+      }
+      return;
+    }
+    if (params.sessionId !== this.#sessionId) return;
     if (kind === "config_option_update") {
       if (!this.#active && !this.#nativeRef) return;
       if (
@@ -573,6 +653,15 @@ export class MiniMaxSession implements HarnessSession {
     }
     if (!REALTIME_KINDS.has(kind)) return;
     const turn = this.#active;
+    if (
+      kind === "agent_message_chunk" &&
+      update.messageId === undefined &&
+      turn?.commandItemId &&
+      !turn.settled
+    ) {
+      this.#textUpdate(turn, turn.commandItemId, "agentMessage", update.content);
+      return;
+    }
     const textKind = kind === "agent_message_chunk" || kind === "agent_thought_chunk";
     const id = textKind ? update.messageId : update.toolCallId;
     if (!nativeId(id)) throw new Error();
@@ -593,27 +682,8 @@ export class MiniMaxSession implements HarnessSession {
     if (this.#pastNotifications.has(notificationKey) && !reusedQuestionTool) return;
     if (textKind) {
       turn.messageIds.add(id);
-      const content = record(update.content);
-      if (content?.type !== "text" || typeof content.text !== "string") throw new Error();
       const type = kind === "agent_message_chunk" ? "agentMessage" : "reasoning";
-      const key = itemId(type, id);
-      const previous = turn.items.get(key)?.item;
-      if (previous?.type === type) {
-        turn.items.set(key, {
-          item: { ...previous, text: previous.text + content.text },
-          outcome: { status: "succeeded" },
-        });
-        this.#event({
-          type: "item.updated",
-          turnId: turn.id,
-          itemId: key,
-          update: { type: "text.append", text: content.text },
-        });
-      } else {
-        const item = { type, itemId: key, text: content.text } as const;
-        turn.items.set(key, { item, outcome: { status: "succeeded" } });
-        this.#event({ type: "item.started", turnId: turn.id, item });
-      }
+      this.#textUpdate(turn, itemId(type, id), type, update.content);
       return;
     }
     const previous = turn.tools.get(id);
@@ -653,6 +723,33 @@ export class MiniMaxSession implements HarnessSession {
           itemId: item.itemId,
           update: { type: "fileChanges.replace", changes: item.changes },
         });
+    }
+  }
+
+  #textUpdate(
+    turn: Turn,
+    key: HostItemId,
+    type: "agentMessage" | "reasoning",
+    rawContent: unknown,
+  ): void {
+    const content = record(rawContent);
+    if (content?.type !== "text" || typeof content.text !== "string") throw new Error();
+    const previous = turn.items.get(key)?.item;
+    if (previous?.type === type) {
+      turn.items.set(key, {
+        item: { ...previous, text: previous.text + content.text },
+        outcome: { status: "succeeded" },
+      });
+      this.#event({
+        type: "item.updated",
+        turnId: turn.id,
+        itemId: key,
+        update: { type: "text.append", text: content.text },
+      });
+    } else {
+      const item = { type, itemId: key, text: content.text } as const;
+      turn.items.set(key, { item, outcome: { status: "succeeded" } });
+      this.#event({ type: "item.started", turnId: turn.id, item });
     }
   }
 
@@ -843,6 +940,7 @@ export class MiniMaxSession implements HarnessSession {
   }
 
   async #close(): Promise<void> {
+    this.#onCommandsUpdate(null);
     const turn = this.#active;
     if (turn && !this.#fault) await this.#cancel(turn).catch(() => {});
     if (turn) await turn.done;

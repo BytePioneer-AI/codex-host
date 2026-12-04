@@ -48,6 +48,7 @@ async function verifiedCli(
 
 export class MiniMaxCodeAdapter implements HarnessAdapter {
   readonly harnessId = HARNESS_ID;
+  readonly liveCommandCatalog = true;
   readonly #sessions = new Set<MiniMaxSession>();
   readonly #inspections = new Set<AcpTransport>();
   #closed = false;

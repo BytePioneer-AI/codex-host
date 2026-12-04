@@ -10,12 +10,23 @@ import {
   resolveWorkspacePath,
 } from "@deepseek-ai/dsh-util-workspace-path";
 import type { GroupRoom } from "@codexhost/shared-contracts";
-import type { GroupOpenFileOptions } from "./GroupTimeline.tsx";
+import { isSafeGroupFilePath, type GroupOpenFileOptions } from "./GroupMessageMarkdown.tsx";
 
 export type GroupSidebarRightFace = Pick<
   ClientContext["sidebarRight"],
   "mounted" | "openTabIn" | "openResourceIn"
 >;
+
+export type SidebarMountWaitResult = "mounted" | "cancelled" | "timeout";
+
+export class GroupFileOpenTimeoutError extends Error {
+  readonly code = "group/sidebar-mount-timeout";
+
+  constructor(message = "Timed out waiting for the right sidebar to load.") {
+    super(message);
+    this.name = "GroupFileOpenTimeoutError";
+  }
+}
 
 export interface OpenGroupWorkspaceFileDeps {
   readonly getActiveRoom: () => GroupRoom | undefined;
@@ -25,40 +36,68 @@ export interface OpenGroupWorkspaceFileDeps {
   readonly workspaceFiles: Pick<ClientContext["remote"]["workspaceFiles"], "stat">;
   readonly openWorkspacePath: ClientContext["remote"]["session"]["openWorkspacePath"];
   readonly getSidebarRight: () => GroupSidebarRightFace | undefined;
+  readonly isNavigationCancelled?: (() => boolean) | undefined;
+  readonly subscribeNavigation?: ((listener: () => void) => () => void) | undefined;
   readonly mountTimeoutMs?: number | undefined;
 }
 
 /**
- * Wait until `sidebarRight.mounted` equals `sessionId`, resolving `false` on timeout.
- * Leaving the Group Chat main panel unmounts the group view and mounts the target member
- * session's right sidebar asynchronously on the next render pass.
+ * Wait until `sidebarRight.mounted` equals `sessionId`, distinguishing:
+ * - `"mounted"`: the target session's right sidebar mounted in time.
+ * - `"cancelled"`: the user navigated away (switched panels or mounted another session).
+ * - `"timeout"`: the sidebar never mounted within `timeoutMs`.
  */
 export function waitForSidebarMounted(
   mounted: GroupSidebarRightFace["mounted"],
   sessionId: SessionId,
   timeoutMs = 2000,
-): Promise<boolean> {
-  if (mounted.getSnapshot() === sessionId) return Promise.resolve(true);
-  return new Promise<boolean>((resolve) => {
+  options?: {
+    readonly isCancelled?: (() => boolean) | undefined;
+    readonly subscribeCancel?: ((listener: () => void) => () => void) | undefined;
+  },
+): Promise<SidebarMountWaitResult> {
+  const initialMounted = mounted.getSnapshot();
+  if (initialMounted === sessionId) return Promise.resolve("mounted");
+  if (options?.isCancelled?.()) return Promise.resolve("cancelled");
+  return new Promise<SidebarMountWaitResult>((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (ok: boolean): void => {
+    let unsubMounted: (() => void) | undefined;
+    let unsubCancel: (() => void) | undefined;
+    const finish = (result: SidebarMountWaitResult): void => {
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
-      unsubscribe();
-      resolve(ok);
+      unsubMounted?.();
+      unsubCancel?.();
+      resolve(result);
     };
-    const unsubscribe = mounted.subscribe(() => {
-      if (mounted.getSnapshot() === sessionId) {
-        finish(true);
+    const evaluate = (): void => {
+      const current = mounted.getSnapshot();
+      if (current === sessionId) {
+        finish("mounted");
+        return;
       }
-    });
-    if (mounted.getSnapshot() === sessionId) {
-      finish(true);
-      return;
-    }
-    timer = setTimeout(() => finish(mounted.getSnapshot() === sessionId), timeoutMs);
+      if (
+        options?.isCancelled?.() ||
+        (current !== undefined && current !== initialMounted && current !== sessionId)
+      ) {
+        finish("cancelled");
+      }
+    };
+    unsubMounted = mounted.subscribe(evaluate);
+    unsubCancel = options?.subscribeCancel?.(evaluate);
+    evaluate();
+    if (settled) return;
+    timer = setTimeout(() => {
+      if (mounted.getSnapshot() === sessionId) {
+        finish("mounted");
+      } else if (options?.isCancelled?.()) {
+        finish("cancelled");
+      } else {
+        finish("timeout");
+      }
+    }, timeoutMs);
   });
 }
 
@@ -74,7 +113,13 @@ export async function openGroupWorkspaceFile(
   path: string,
   options?: GroupOpenFileOptions,
 ): Promise<void> {
+  if (!isSafeGroupFilePath(path)) {
+    throw new Error("Unsupported file path.");
+  }
   const room = deps.getActiveRoom();
+  if (room?.remote !== undefined && room.remote.filePreview !== true) {
+    throw new Error("File preview is unavailable for this remote room.");
+  }
   const rawThreadId =
     options?.threadId ??
     room?.members.find((m) => m.status !== "removed")?.threadId ??
@@ -86,11 +131,17 @@ export async function openGroupWorkspaceFile(
   const cwd = options?.cwd ?? deps.getSessionCwd(sessionId) ?? room?.defaultCwd;
 
   if (options?.external || options?.reveal) {
+    if (room?.remote !== undefined) {
+      throw new Error("Opening Host files requires a local session.");
+    }
     let absolutePath = resolveWorkspacePath(cwd, path);
     if (!options.reveal || !isAbsoluteWorkspacePath(absolutePath)) {
       const meta = await deps.workspaceFiles.stat(sessionId, path);
       if (!meta.ok) throw new Error(meta.error.message);
       absolutePath = meta.value.absolutePath;
+    }
+    if (!isSafeGroupFilePath(absolutePath)) {
+      throw new Error("Unsupported file path.");
     }
     const result = await deps.openWorkspacePath({
       sessionId,
@@ -107,7 +158,7 @@ export async function openGroupWorkspaceFile(
   }
 
   const statPromise = deps.workspaceFiles.stat(sessionId, path);
-  if (sidebar.mounted.getSnapshot() !== sessionId) {
+  if (sidebar.mounted.getSnapshot() !== sessionId || deps.isNavigationCancelled?.()) {
     if (room !== undefined) {
       deps.jumpToMemberThread(room.roomId, rawThreadId);
     } else {
@@ -115,11 +166,18 @@ export async function openGroupWorkspaceFile(
     }
   }
 
-  const [meta, mounted] = await Promise.all([
+  const [meta, mountResult] = await Promise.all([
     statPromise,
-    waitForSidebarMounted(sidebar.mounted, sessionId, deps.mountTimeoutMs ?? 2000),
+    waitForSidebarMounted(sidebar.mounted, sessionId, deps.mountTimeoutMs ?? 2000, {
+      isCancelled: deps.isNavigationCancelled,
+      subscribeCancel: deps.subscribeNavigation,
+    }),
   ]);
-  if (!mounted || sidebar.mounted.getSnapshot() !== sessionId) return;
+  if (mountResult === "cancelled") return;
+  if (mountResult === "timeout") {
+    throw new GroupFileOpenTimeoutError();
+  }
+  if (sidebar.mounted.getSnapshot() !== sessionId || deps.isNavigationCancelled?.()) return;
 
   if (
     !meta.ok &&

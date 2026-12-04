@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { getActiveResourcesInfo } from "node:process";
 import { test } from "node:test";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { DshWebServices } from "../src/dsh-web-services.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { EventHub, RpcRegistry, StreamRegistry, type StreamSink } from "../src/transport.ts";
 import {
   downloadWorkspaceFile,
   issueWorkspaceDownloadTicket,
@@ -328,3 +329,208 @@ test(
     }
   },
 );
+
+test("workspace file open, ticket, and download reject UNC/device paths and control characters", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ch-unsafe-paths-"));
+  const tickets = new WorkspaceDownloadTickets();
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    if (request.method === "POST" && url.pathname === "/ticket") {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        void issueWorkspaceDownloadTicket(
+          response,
+          Buffer.concat(chunks).toString("utf8"),
+          (id) => (id === "known" ? root : undefined),
+          tickets,
+          "token-a",
+        );
+      });
+      return;
+    }
+    void downloadWorkspaceFile(request, response, url, (id) => (id === "known" ? root : undefined));
+  });
+  try {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const base = `http://127.0.0.1:${address.port}`;
+
+    const unsafePaths = [
+      "\\\\server\\share\\secret.txt",
+      "//server/share/secret.txt",
+      "\\\\?\\C:\\Windows\\win.ini",
+      "bad\u0000name.txt",
+      "bad\nname.txt",
+      "bad\rname.txt",
+    ];
+    for (const badPath of unsafePaths) {
+      await assert.rejects(openWorkspaceFile(join(root, "launcher"), badPath), {
+        code: "gateway/bad-request",
+      });
+      const ticketRes = await fetch(`${base}/ticket`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: "known", path: badPath }),
+      });
+      assert.equal(
+        ticketRes.status,
+        404,
+        `expected 404 from ticket for ${JSON.stringify(badPath)}`,
+      );
+      const downloadRes = await fetch(
+        `${base}/download?${new URLSearchParams({ sessionId: "known", path: badPath })}`,
+      );
+      assert.equal(
+        downloadRes.status,
+        404,
+        `expected 404 from download for ${JSON.stringify(badPath)}`,
+      );
+    }
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("DshWebServices lazily warms uncached local thread workspaces for workspaceFiles RPC and streams", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ch-dsh-warm-"));
+  const workspace = join(root, "workspace");
+  await mkdir(workspace, { recursive: true });
+  await writeFile(join(workspace, "notes.md"), "# Hello group\n");
+
+  const known = new Map<string, string>();
+  const ensured: string[] = [];
+  const dsh = await DshWebServices.open({
+    workspaceRoot: workspace,
+    threadWorkspace: (id) => known.get(id),
+    fileWorkspace: (id) => known.get(id),
+    ensureFileWorkspace: async (id, signal) => {
+      ensured.push(id);
+      if (signal?.aborted) return undefined;
+      if (id === "uncached-thread") {
+        known.set(id, workspace);
+        return workspace;
+      }
+      return undefined;
+    },
+  });
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      void dsh
+        .handleApiRequest(request, Buffer.concat(chunks).toString("utf8"), response)
+        .then((handled) => {
+          if (!handled && !response.writableEnded) response.writeHead(404).end();
+        });
+    });
+  });
+  try {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const base = `http://127.0.0.1:${address.port}`;
+
+    // Unary workspaceFiles/stat warms the uncached thread workspace on demand.
+    const statRes = await fetch(`${base}/api/workspaceFiles/stat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "client-request",
+        rpcId: "warm-stat-1",
+        method: "workspaceFiles/stat",
+        payload: {
+          args: {
+            workspaceFileScopeId: "uncached-thread",
+            path: "notes.md",
+          },
+        },
+      }),
+    });
+    assert.equal(statRes.status, 200);
+    const statJson = (await statRes.json()) as {
+      result?: { ok?: boolean; value?: { absolutePath?: string; bytes?: number } };
+    };
+    assert.equal(statJson.result?.ok, true);
+    assert.equal(statJson.result?.value?.absolutePath, await realpath(join(workspace, "notes.md")));
+    assert.deepEqual(ensured, ["uncached-thread"]);
+
+    // Subsequent request hits the warmed cache without re-running ensureFileWorkspace.
+    const secondRes = await fetch(`${base}/api/workspaceFiles/stat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "client-request",
+        rpcId: "warm-stat-2",
+        method: "workspaceFiles/stat",
+        payload: {
+          args: {
+            workspaceFileScopeId: "uncached-thread",
+            path: "notes.md",
+          },
+        },
+      }),
+    });
+    assert.equal(secondRes.status, 200);
+    assert.deepEqual(ensured, ["uncached-thread"]);
+
+    // Stream workspaceFiles/changes also warms an uncached thread workspace before opening.
+    known.delete("uncached-thread");
+    const pushed: unknown[] = [];
+    let closed = false;
+    let onCloseCb: (() => void) | undefined;
+    let failed: { code: string; message: string } | undefined;
+    const ready = new Promise<void>((resolve, reject) => {
+      const sink: StreamSink = {
+        get closed() {
+          return closed;
+        },
+        input: {
+          async *[Symbol.asyncIterator]() {
+            // no client input
+          },
+        },
+        push(value) {
+          pushed.push(value);
+          closed = true;
+          onCloseCb?.();
+          resolve();
+        },
+        end() {
+          closed = true;
+          resolve();
+        },
+        fail(code, message) {
+          failed = { code, message };
+          closed = true;
+          reject(new Error(`${code}: ${message}`));
+        },
+        onClose(fn) {
+          onCloseCb = fn;
+        },
+      };
+      const claimed = dsh.stream(
+        "workspaceFiles/changes",
+        { workspaceFileScopeId: "uncached-thread", path: workspace },
+        sink,
+      );
+      assert.equal(claimed, true);
+    });
+    await ready;
+    assert.equal(failed, undefined);
+    assert.deepEqual(pushed[0], { kind: "ready" });
+    assert.deepEqual(ensured, ["uncached-thread", "uncached-thread"]);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+    await dsh.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

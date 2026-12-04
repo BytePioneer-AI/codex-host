@@ -776,6 +776,8 @@ export function apply(ctx: ClientContext): void {
           workspaceFiles: scope.remote.workspaceFiles,
           openWorkspacePath: scope.remote.session.openWorkspacePath,
           getSidebarRight: () => scope.get("sidebarRight"),
+          isNavigationCancelled: () => scope.layout.panelInfo.getSnapshot().activePanelId !== null,
+          subscribeNavigation: (listener) => scope.layout.panelInfo.subscribe(listener),
         },
         path,
         options,

@@ -267,6 +267,9 @@ export const en = {
   "markdown.linkMenu.openFolder": "Open containing folder",
   "markdown.fileOpen.failed": "Couldn’t open file: {message}",
   "markdown.fileOpen.copiedFallback": "File path copied",
+  "markdown.fileOpen.sidebarTimeout":
+    "Right sidebar took too long to load. Please try opening the file again.",
+  "markdown.fileOpen.invalidPath": "Unsupported file path",
 } as const;
 
 export type GroupsLocaleKey = keyof typeof en;
@@ -531,6 +534,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "markdown.linkMenu.openFolder": "打开所在文件夹",
   "markdown.fileOpen.failed": "无法打开文件：{message}",
   "markdown.fileOpen.copiedFallback": "已复制文件路径",
+  "markdown.fileOpen.sidebarTimeout": "右侧文件预览栏加载超时，请重试打开该文件。",
+  "markdown.fileOpen.invalidPath": "不支持的文件路径",
 };
 
 export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): MarkdownLabels {

@@ -96,6 +96,8 @@ export interface GroupStoreState {
   readonly showInSidebar: boolean;
   /** Monotonic sequence for the one-shot "Hidden, re-enable in Settings" toast. */
   readonly hideToastSeq: number | null;
+  /** Shell-overlay notice toast that survives main-panel unmount (e.g. thread jumps). */
+  readonly noticeToast: { readonly seq: number; readonly text: string } | null;
 }
 
 function sortRooms(rooms: readonly GroupRoom[]): GroupRoom[] {
@@ -150,6 +152,7 @@ export class GroupStore {
     deleteRoomId: null,
     showInSidebar: readPersistedShowInSidebar(),
     hideToastSeq: null,
+    noticeToast: null,
   });
 
   readonly sidebarRooms: SnapshotStore<readonly SidebarGroupRoomItem[]> = createSnapshotStore<
@@ -162,6 +165,7 @@ export class GroupStore {
   private roomStale = new Set<string>();
   private messageWindowGen = new Map<string, number>();
   private hideToastCounter = 0;
+  private noticeToastCounter = 0;
   /** Per-room reading scroll memory so revisiting a group restores where the reader left off. */
   private scrollStateByRoom = new Map<string, GroupScrollState>();
   /** Member Thread IDs currently expected to complete a group-triggered Turn, mapped to expiry timestamp. */
@@ -583,6 +587,24 @@ export class GroupStore {
     if (this.store.getSnapshot().hideToastSeq === null) return;
     this.store.update((draft) => {
       draft.hideToastSeq = null;
+    });
+  }
+
+  /** Show a shell-level toast that stays visible even after jumping from Group Chat to a member Thread. */
+  showNotice(text: string): void {
+    this.noticeToastCounter += 1;
+    const seq = this.noticeToastCounter;
+    this.store.update((draft) => {
+      draft.noticeToast = { seq, text };
+    });
+  }
+
+  clearNotice(seq?: number): void {
+    const current = this.store.getSnapshot().noticeToast;
+    if (current === null) return;
+    if (seq !== undefined && current.seq !== seq) return;
+    this.store.update((draft) => {
+      draft.noticeToast = null;
     });
   }
 

@@ -1230,11 +1230,13 @@ export class Workspaces {
 
   byExactPath(path: string): WorkspaceView | undefined {
     if (this.nativeWorkspaces) {
+      if (!isAbsolute(path)) return undefined;
+      const absolute = resolve(path);
       let multiRootMatch: WorkspaceView | undefined;
       for (const item of this.nativeWorkspaces) {
         if (!item.projectId) continue;
         const roots = this.nativeRoots.get(item.projectId);
-        if (!roots?.includes(path)) continue;
+        if (!roots?.some((root) => isAbsolute(root) && resolve(root) === absolute)) continue;
         if (roots.length === 1) return item;
         multiRootMatch ??= item;
       }

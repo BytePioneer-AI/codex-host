@@ -13,11 +13,17 @@ import {
 export interface OmpNativeModelRef {
   provider: string;
   id: string;
+  serviceTier?: "priority";
 }
 
-export interface OmpNativeModel extends OmpNativeModelRef {
+export interface OmpNativeModel extends Pick<OmpNativeModelRef, "provider" | "id"> {
   reasoning: boolean;
+  api?: string;
+  fastEligible?: false;
+  serviceTiers?: readonly string[];
 }
+
+type OmpModelMetadata = Omit<OmpNativeModel, "reasoning">;
 
 const OMP_MODEL_REF_PREFIX = "omp-model-v1.";
 const OMP_DRAFT_THINKING_OPTION_IDS = [
@@ -56,6 +62,16 @@ function modelLabel({ provider, id }: OmpNativeModelRef): string {
   return `${provider} / ${id}`;
 }
 
+export function supportsOmpChatGptFast(model: OmpModelMetadata): boolean {
+  return (
+    model.provider === "openai-codex" &&
+    model.api === "openai-codex-responses" &&
+    model.fastEligible !== false &&
+    /^gpt(?:[-.]|$)/iu.test(model.id) &&
+    (!model.serviceTiers?.length || model.serviceTiers.includes("priority"))
+  );
+}
+
 function encodedId({ provider, id }: OmpNativeModelRef): string {
   return `${OMP_MODEL_REF_PREFIX}${Buffer.from(JSON.stringify([provider, id])).toString("base64url")}`;
 }
@@ -66,13 +82,20 @@ export function encodeOmpModelRef(
 ): HarnessModelRef {
   assertNativePart(model.provider, "Model provider");
   assertNativePart(model.id, "Model id");
-  return harnessModelRefSchema.parse({ id });
+  return harnessModelRefSchema.parse({
+    id,
+    ...(model.serviceTier && { serviceTier: model.serviceTier }),
+  });
 }
 
-export function createOmpModelIndex(models: readonly OmpNativeModelRef[]) {
-  const entries = new Map(
-    models.map(({ provider, id }) => [JSON.stringify([provider, id]), { provider, model: id, id }]),
-  );
+export function createOmpModelIndex(models: readonly OmpModelMetadata[]) {
+  const entries = new Map<string, OmpModelMetadata & { model: string }>();
+  for (const entry of models) {
+    const pair = JSON.stringify([entry.provider, entry.id]);
+    if (entry.api || entry.serviceTiers || !entries.has(pair)) {
+      entries.set(pair, { ...entry, model: entry.id });
+    }
+  }
   const byId = compositeModelRefIds([...entries.values()], (entry) => encodedId(entry));
   const idsByPair = new Map(
     [...byId].map(([id, entry]) => [JSON.stringify([entry.provider, entry.model]), id]),
@@ -95,17 +118,24 @@ export function resolveOmpModelRef(
   index: ReturnType<typeof createOmpModelIndex>,
 ): OmpNativeModelRef {
   const model = index.byId.get(ref.id);
-  if (!model || ref.serviceTier) {
+  if (
+    !model ||
+    (ref.serviceTier && (ref.serviceTier !== "priority" || !supportsOmpChatGptFast(model)))
+  ) {
     throw new Error("Model Ref is not in the current Omp Model catalog");
   }
-  return { provider: model.provider, id: model.id };
+  return {
+    provider: model.provider,
+    id: model.id,
+    ...(ref.serviceTier && { serviceTier: ref.serviceTier }),
+  };
 }
 
 export function normalizeStoredOmpModelRef(
   ref: HarnessModelRef,
   catalog: HarnessModelCatalog,
 ): HarnessModelRef | undefined {
-  if (!ref.id.startsWith(OMP_MODEL_REF_PREFIX) || ref.serviceTier) return undefined;
+  if (!ref.id.startsWith(OMP_MODEL_REF_PREFIX)) return undefined;
   let tuple: unknown;
   try {
     tuple = JSON.parse(
@@ -125,9 +155,13 @@ export function normalizeStoredOmpModelRef(
   const encoded = encodedId(native);
   if (encoded !== ref.id) return undefined;
   const readable = readableId(native);
-  return catalog.models.find(
-    ({ ref, label }) => ref.id === encoded || (ref.id === readable && label === modelLabel(native)),
-  )?.ref;
+  const base = catalog.models.find(
+    ({ ref, label }) =>
+      !ref.serviceTier &&
+      (ref.id === encoded || (ref.id === readable && label === modelLabel(native))),
+  );
+  if (!base || !ref.serviceTier) return base?.ref;
+  return ref.serviceTier === "priority" ? base.fastModel : undefined;
 }
 
 export function sameOmpModel(
@@ -164,12 +198,10 @@ export function normalizeOmpModelCatalog(
   effectiveModel: OmpNativeModelRef | null,
   thinkingLevels: readonly HarnessThinkingOptionId[] | null,
   effectiveThinkingOptionId: HarnessThinkingOptionId | null,
+  speedAvailable = false,
 ): HarnessModelCatalog {
   const index = createOmpModelIndex(nativeModels);
-  const byRef = new Map<
-    string,
-    { model: HarnessModelCatalog["models"][number]; reasoning: boolean }
-  >();
+  const byRef = new Map<HarnessModelRef["id"], OmpNativeModel>();
   for (const native of nativeModels) {
     const ref = index.ref(native);
     const existing = byRef.get(ref.id);
@@ -177,17 +209,16 @@ export function normalizeOmpModelCatalog(
       if (existing.reasoning !== native.reasoning) {
         throw new Error("Omp duplicate Model entries disagree on reasoning capability");
       }
+      if (supportsOmpChatGptFast(existing) !== supportsOmpChatGptFast(native)) {
+        throw new Error("Omp duplicate Model entries disagree on service tiers");
+      }
       continue;
     }
-    byRef.set(ref.id, {
-      model: {
-        ref,
-        label: modelLabel(native),
-      },
-      reasoning: native.reasoning,
-    });
+    byRef.set(ref.id, native);
   }
-  const defaultModel = effectiveModel ? index.ref(effectiveModel) : undefined;
+  const defaultModel = effectiveModel
+    ? index.ref({ provider: effectiveModel.provider, id: effectiveModel.id })
+    : undefined;
   if (defaultModel && !byRef.has(defaultModel.id)) {
     throw new Error("Omp effective Model is absent from the available Model catalog");
   }
@@ -207,10 +238,14 @@ export function normalizeOmpModelCatalog(
     : [];
   const allThinkingOptionIds = thinkingOptions.map(({ id }) => id);
   const offThinkingOptionId = thinkingOptions.find(({ id }) => id === "off")?.id;
-  const models = [...byRef.values()]
-    .map(({ model, reasoning }) => ({
-      ...model,
-      supportedThinkingOptionIds: reasoning
+  const models = [...byRef]
+    .map(([id, native]) => ({
+      ref: { id },
+      label: modelLabel(native),
+      ...(speedAvailable && supportsOmpChatGptFast(native)
+        ? { fastModel: { id, serviceTier: "priority" as const } }
+        : {}),
+      supportedThinkingOptionIds: native.reasoning
         ? allThinkingOptionIds
         : offThinkingOptionId
           ? [offThinkingOptionId]

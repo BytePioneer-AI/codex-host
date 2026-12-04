@@ -646,6 +646,7 @@ export function projectReplayedEventsToTurns(params: {
   nativeSessionId: string;
   cwd: string;
   events: readonly NativeReplayEvent[];
+  eventTimestamps?: readonly (number | undefined)[];
   outputLimit?: number;
 }): HostTurnSnapshot[] {
   const turns: HostTurnSnapshot[] = [];
@@ -708,12 +709,30 @@ export function projectReplayedEventsToTurns(params: {
     active = { turnId, turn, tracker };
     return active;
   };
-  for (const event of params.events) {
+  const observeTurnTime = (
+    turn: HostTurnSnapshot,
+    event: NativeReplayEvent,
+    eventIndex: number,
+  ) => {
+    const ts =
+      params.eventTimestamps?.[eventIndex] ??
+      (event.type === "history.autonomous" ? event.createdAtMs : undefined);
+    if (ts === undefined || !Number.isFinite(ts) || ts < 0) return;
+    const ms = Math.floor(ts);
+    turn.startedAtMs ??= ms;
+    turn.completedAtMs =
+      turn.completedAtMs === undefined
+        ? Math.max(turn.startedAtMs, ms)
+        : Math.max(turn.completedAtMs, turn.startedAtMs, ms);
+  };
+  for (const [eventIndex, event] of params.events.entries()) {
     if (event.type === "history.autonomous") {
-      begin(undefined, event.stepIndex);
+      const started = begin(undefined, event.stepIndex);
+      observeTurnTime(started.turn, event, eventIndex);
       userRun = false;
     } else if (event.type === "user.text") {
       const { turn } = !active || !userRun ? begin(event.nativeTurnIndex) : active;
+      observeTurnTime(turn, event, eventIndex);
       if (event.nativeTurnIndex !== undefined && event.nativeTurnIndex !== nativeTurnIndex) {
         // Consecutive unanswered inputs form one Turn at the last native boundary.
         nativeTurnIndex = event.nativeTurnIndex;
@@ -728,6 +747,7 @@ export function projectReplayedEventsToTurns(params: {
       textItem = undefined;
     } else if (event.type === "agent.text" || event.type === "agent.thought") {
       const { turn, turnId } = active ?? begin();
+      observeTurnTime(turn, event, eventIndex);
       userRun = false;
       const type = event.type === "agent.text" ? "agentMessage" : "reasoning";
       if (textItem?.item.type === type) textItem.item.text += event.text;
@@ -743,11 +763,13 @@ export function projectReplayedEventsToTurns(params: {
         turn.items.push(textItem);
       }
     } else if (event.type === "tool.call" || event.type === "tool.update") {
-      const { tracker } = active ?? begin();
+      const current = active ?? begin();
+      observeTurnTime(current.turn, event, eventIndex);
       userRun = false;
-      tracker.handleToolEvent(event);
+      current.tracker.handleToolEvent(event);
     } else if (event.type === "history.compaction") {
       const { turn } = active ?? begin();
+      observeTurnTime(turn, event, eventIndex);
       userRun = false;
       textItem = undefined;
       turn.items.push({

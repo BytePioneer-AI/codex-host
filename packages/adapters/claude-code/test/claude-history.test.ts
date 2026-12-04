@@ -1077,4 +1077,20 @@ describe("Claude history mapping", () => {
       ),
     ).toThrow("duplicate message IDs");
   });
+
+  it("preserves historical turn timestamps from transcript records", () => {
+    const started = "2026-11-20T10:00:00.000Z";
+    const completed = "2026-11-20T10:00:12.500Z";
+    const snapshot = mapClaudeSnapshot(
+      [
+        { ...message("user", "u1", "first"), timestamp: started },
+        { ...message("assistant", "a1", "answer", "end_turn"), timestamp: completed },
+      ],
+      sessionId,
+    );
+    expect(snapshot.turns[0]).toMatchObject({
+      startedAtMs: Date.parse(started),
+      completedAtMs: Date.parse(completed),
+    });
+  });
 });

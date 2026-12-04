@@ -19,6 +19,7 @@ import type { ExternalTurnSteering } from "./external-turn-steering.js";
 
 export interface ProjectedTurn {
   projector: CodexTurnProjector;
+  startedAtMs?: number;
 }
 
 export type ExternalThreadStatus = { type: "active"; activeFlags: [] } | { type: "idle" };
@@ -171,6 +172,7 @@ export interface ExternalTurnProjectionHost {
     "getDelegationByChild" | "setDelegationStatus"
   >;
   readonly steering: Pick<ExternalTurnSteering, "hasPending" | "terminal">;
+  onTurnCompleted?(thread: ExternalThread, turn: JsonObject): void;
   readonly queue: Pick<ExternalThreadQueue, "pause">;
   /** Turns started by an explicit /compact command, announced when compaction begins. */
   readonly manualCompactionTurns: WeakMap<ExternalThread, HostTurnId>;
@@ -187,6 +189,7 @@ export interface ExternalTurnProjectionHost {
   persistTerminalIdentity(
     thread: ExternalThread,
     event: Parameters<ExternalThreadRuntime["persistTerminalIdentity"]>[1],
+    timing?: Parameters<ExternalThreadRuntime["persistTerminalIdentity"]>[2],
   ): Promise<Error | null>;
   retainFailedTurn(...args: Parameters<ExternalThreadRuntime["retainFailedTurn"]>): Promise<void>;
   captureCompletedPreview(thread: ExternalThread, turn: JsonObject): Promise<void>;
@@ -226,12 +229,14 @@ export class ExternalTurnProjection {
       if (thread.running || thread.activeTurnId) {
         throw new Error("External autonomous Turn started while another Turn is active");
       }
+      const startedAtMs = Date.now();
       const projection: ProjectedTurn = {
+        startedAtMs,
         projector: new CodexTurnProjector({
           threadId: thread.id,
           turnId: event.turnId,
           cwd: thread.cwd,
-          startedAtMs: Date.now(),
+          startedAtMs,
           initialInput: event.input,
         }),
       };
@@ -286,7 +291,12 @@ export class ExternalTurnProjection {
           (thread.ephemeralTurnIds.has(event.turnId) && !conversationalCommand)
         : thread.ephemeralTurnIds.has(event.turnId);
     if (event.type === "turn.completed" && !ephemeralTurn) {
-      const persistenceError = await this.#host.persistTerminalIdentity(thread, event);
+      const completedAtMs = Date.now();
+      const startedAtMs = projection.startedAtMs ?? completedAtMs;
+      const persistenceError = await this.#host.persistTerminalIdentity(thread, event, {
+        startedAtMs,
+        completedAtMs: Math.max(startedAtMs, completedAtMs),
+      });
       if (persistenceError) {
         this.#host.outputFailed(thread);
         event = {
@@ -334,9 +344,11 @@ export class ExternalTurnProjection {
       if (!ephemeralTurn) void this.#host.touchThread(thread);
       await this.#host.setThreadStatus(thread, { type: "active", activeFlags: [] });
     }
+    let completedTurnSnapshot: JsonObject | undefined;
     if (event.type === "turn.completed") {
       if (!result.completedTurn) throw new Error("Turn projector returned no completed Turn");
       const turn = projection.projector.snapshotTurn(result.completedTurn);
+      completedTurnSnapshot = turn;
       if (thread.ephemeralTurnIds.delete(event.turnId)) {
         if (thread.clientCommand?.turn.id === event.turnId) {
           // Settle an already visible command card without repeating the reply in it.
@@ -422,6 +434,8 @@ export class ExternalTurnProjection {
       await this.#host.writeJson(message);
     }
     if (event.type === "turn.completed") {
+      const turn = completedTurnSnapshot ?? thread.turns.at(-1);
+      if (turn?.id === event.turnId) this.#host.onTurnCompleted?.(thread, turn);
       await this.#host.setThreadStatus(
         thread,
         this.#host.hasRunningSubagents(thread.id)

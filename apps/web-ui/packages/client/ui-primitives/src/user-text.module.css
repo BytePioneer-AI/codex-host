@@ -8,6 +8,13 @@
   line-height: inherit;
 }
 
+.webLink a {
+  color: var(--dsw-alias-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
 .refChip {
   /* Plain inline, NOT inline-flex: a flex container takes its baseline from
      its first flex item — the icon svg, which has no text baseline — so the

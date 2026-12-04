@@ -256,6 +256,8 @@ export class ExtensionContributionRegistry {
           name: "settings.section",
           id: slotId,
           order: EXTENSION_CONTRIBUTION_ORDER,
+          group: "extensions",
+          icon: "extensions",
           label: () => resolveContributionTitle(this.ctx, page.title),
         },
         Component,

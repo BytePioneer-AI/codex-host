@@ -828,12 +828,7 @@ export const InputBar = memo(function InputBar({
             <div className={css.controlScroll} data-toolbar-scroll>
               <div className={css.tools} hidden={activity} data-composer-tools>
                 <div className={css.addSeat} data-toolbar-fixed="start">
-                  <Tooltip
-                    portal={toolbarLayout.phone}
-                    label={commandMenuLabel}
-                    side="top"
-                    delayMs={500}
-                  >
+                  <Tooltip portal label={commandMenuLabel} side="top" delayMs={500}>
                     <button
                       type="button"
                       className={css.add}
@@ -916,7 +911,7 @@ export const InputBar = memo(function InputBar({
                 <div className={css.submitSeat} data-toolbar-fixed="end">
                   {interruptible && (
                     <Tooltip
-                      portal={toolbarLayout.phone}
+                      portal
                       label={t("input.stop")}
                       shortcutKeys={stopKeys}
                       side="top"
@@ -938,7 +933,7 @@ export const InputBar = memo(function InputBar({
                     </Tooltip>
                   )}
                   <Tooltip
-                    portal={toolbarLayout.phone}
+                    portal
                     label={primaryStops ? t("input.stop") : primaryLabel}
                     shortcutKeys={primaryStops ? stopKeys : undefined}
                     side="top"

@@ -1,0 +1,932 @@
+/** Two-row frosted HUD Group Chat header: identity + actions on row 1, direct-jump member status pills on row 2. */
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import clsx from "clsx";
+import {
+  MAX_GROUP_AGENT_HOPS,
+  resolveGroupMaxAgentHops,
+  resolveRemotePeerColor,
+  type GroupMember,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
+import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
+import {
+  Button,
+  IconChevronDownOutlineRegular,
+  IconEditOutlineRegular,
+  IconEllipsisOutlineRegular,
+  IconPinFillRegular,
+  IconPinOutlineRegular,
+  IconPlusOutlineRegular,
+  IconSettingsOutlineRegular,
+  IconTrashOutlineRegular,
+  IconWarningOutlineRegular,
+  Menu,
+  MenuItemButton,
+  Modal,
+  Switch,
+  Toast,
+  Tooltip,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import { SelectField } from "../SelectField.tsx";
+import {
+  canToggleMemberSidebarVisibility,
+  deriveMemberRuntimeStatus,
+  isGroupMemberVisibleInSidebar,
+  parseGroupMaxAgentHopsInput,
+  visibleRoomMembers,
+} from "./derive.ts";
+import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import { useImeGuard } from "./ime-guard.ts";
+import {
+  applyPendingReplyPolicy,
+  createLatestPolicyQueue,
+  resolveReplyPolicySelectionId,
+  type LatestPolicyQueue,
+  type PendingReplyPolicy,
+  type ReplyPolicySelectionId,
+} from "./reply-target.ts";
+import type { GroupStore } from "./store.ts";
+import css from "./GroupChatPage.module.css";
+
+export interface GroupChatHeaderProps {
+  readonly room: GroupRoom;
+  readonly sessionList: SessionListState;
+  readonly sessionStatuses: SessionStatusSnapshot;
+  readonly groupStore: GroupStore;
+  readonly onOpenAddMember: () => void;
+  readonly supportsMemberSidebarVisibility?: boolean | undefined;
+  readonly t: TranslateNS<"codexhostGroups">;
+}
+
+function EyeIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M1.5 8c1.1-3.05 3.68-4.75 6.5-4.75S13.4 4.95 14.5 8c-1.1 3.05-3.68 4.75-6.5 4.75S2.6 11.05 1.5 8Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="8" r="2.1" fill="currentColor" />
+    </svg>
+  );
+}
+
+function EyeOffIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.2 2.2L13.8 13.8M6.53 6.53a2.1 2.1 0 0 0 2.94 2.94M4.3 4.35C2.96 5.28 1.98 6.62 1.5 8c1.1 3.05 3.68 4.75 6.5 4.75 1.15 0 2.23-.28 3.2-.78M7.34 3.3c.22-.03.44-.05.66-.05 2.82 0 5.4 1.7 6.5 4.75-.38 1.05-1 2-1.82 2.75"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function GroupChatHeader({
+  room,
+  sessionList,
+  sessionStatuses,
+  groupStore,
+  onOpenAddMember,
+  supportsMemberSidebarVisibility = false,
+  t,
+}: GroupChatHeaderProps): ReactNode {
+  const effectiveMaxAgentHops = resolveGroupMaxAgentHops(room);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [nameDraft, setNameDraft] = useState(room.title);
+  const [hopsDraft, setHopsDraft] = useState(String(effectiveMaxAgentHops));
+  const [hopsError, setHopsError] = useState<string | null>(null);
+  const activeRoomIdRef = useRef(room.roomId);
+  activeRoomIdRef.current = room.roomId;
+  const hopsInputId = useId();
+  const hopsHintId = `${hopsInputId}-hint`;
+  const [memberNamesOpen, setMemberNamesOpen] = useState(false);
+  const [memberNameDrafts, setMemberNameDrafts] = useState<Record<string, string>>({});
+  const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
+  const [togglingVisibilityIds, setTogglingVisibilityIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [memberNameError, setMemberNameError] = useState<string | null>(null);
+  const [openMemberMenuId, setOpenMemberMenuId] = useState<string | null>(null);
+  const [editingMember, setEditingMember] = useState<GroupMember | null>(null);
+  const [editDisplayName, setEditDisplayName] = useState("");
+  const [editNote, setEditNote] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingMember, setSavingMember] = useState(false);
+  const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
+  const [removingBusy, setRemovingBusy] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [jumpHint, setJumpHint] = useState<string | null>(null);
+  const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
+  policyQueueRef.current ??= createLatestPolicyQueue({
+    onPendingChange: (next) => setPendingPolicy(next),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setJumpHint(translateRef.current("composer.policyUpdateFailed", { message: msg }));
+    },
+  });
+  const settingsIme = useImeGuard(
+    `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
+  );
+  const editMemberIme = useImeGuard(editingMember?.memberId ?? null);
+
+  useEffect(() => {
+    setNameDraft(room.title);
+    setHopsDraft(String(effectiveMaxAgentHops));
+    setHopsError(null);
+  }, [room.title, effectiveMaxAgentHops]);
+
+  useEffect(() => {
+    setMemberNamesOpen(false);
+    setMemberNameDrafts({});
+    setTogglingVisibilityIds(new Set());
+    setMemberNameError(null);
+    policyQueueRef.current?.reset();
+    setHopsError(null);
+  }, [room.roomId]);
+
+  useEffect(() => () => policyQueueRef.current?.reset(), []);
+
+  const members = visibleRoomMembers(room);
+  const displayRoom = useMemo(
+    () => applyPendingReplyPolicy(room, pendingPolicy),
+    [room, pendingPolicy],
+  );
+  const savedPolicyId = resolveReplyPolicySelectionId(room);
+  const selectedPolicyId = pendingPolicy?.id ?? savedPolicyId;
+  const defaultMemberId = displayRoom.unmentionedMemberId;
+  const memberSidebarVisibilitySupported = canToggleMemberSidebarVisibility(
+    room,
+    supportsMemberSidebarVisibility,
+  );
+  const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
+
+  const isUnindexedRemoteThread = (member: GroupMember): boolean => {
+    if (room.remote === undefined || member.harnessId !== "codex" || member.lastDeliveredSeq > 0) {
+      return false;
+    }
+    const sid = member.threadId as SessionId;
+    return sessionList.byId[sid] === undefined && sessionStatuses.get(sid) === undefined;
+  };
+
+  const handleJumpMemberThread = (member: GroupMember): void => {
+    if (isUnindexedRemoteThread(member)) {
+      setJumpHint(t("member.jumpPendingToast", { name: member.displayName }));
+      return;
+    }
+    groupStore.jumpToMemberThread(room.roomId, member.threadId);
+  };
+
+  const saveInlineMemberName = async (member: GroupMember): Promise<void> => {
+    const draft = (memberNameDrafts[member.memberId] ?? member.displayName).trim();
+    if (
+      !draft ||
+      draft === member.displayName ||
+      savingMemberId !== null ||
+      togglingVisibilityIds.has(member.memberId)
+    ) {
+      return;
+    }
+    setSavingMemberId(member.memberId);
+    setMemberNameError(null);
+    try {
+      await groupStore.updateMember({
+        roomId: room.roomId,
+        memberId: member.memberId,
+        displayName: draft,
+      });
+      setMemberNameDrafts((prev) => {
+        const { [member.memberId]: _cleared, ...rest } = prev;
+        return rest;
+      });
+    } catch (err: unknown) {
+      setMemberNameError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingMemberId(null);
+    }
+  };
+
+  const toggleMemberSidebarVisibility = async (member: GroupMember): Promise<void> => {
+    if (
+      !memberSidebarVisibilitySupported ||
+      savingMemberId === member.memberId ||
+      togglingVisibilityIds.has(member.memberId)
+    ) {
+      return;
+    }
+    setTogglingVisibilityIds((prev) => new Set(prev).add(member.memberId));
+    setMemberNameError(null);
+    try {
+      await groupStore.updateMember({
+        roomId: room.roomId,
+        memberId: member.memberId,
+        showInSidebar: !isGroupMemberVisibleInSidebar(member),
+      });
+    } catch (err: unknown) {
+      setMemberNameError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTogglingVisibilityIds((prev) => {
+        if (!prev.has(member.memberId)) return prev;
+        const next = new Set(prev);
+        next.delete(member.memberId);
+        return next;
+      });
+    }
+  };
+
+  const saveRoomName = (): void => {
+    const trimmed = nameDraft.trim();
+    if (!trimmed || trimmed === room.title) return;
+    void groupStore.updateRoom({ roomId: room.roomId, title: trimmed }).catch(() => undefined);
+  };
+
+  const commitHops = (): void => {
+    const parsed = parseGroupMaxAgentHopsInput(hopsDraft);
+    if (parsed === null) {
+      setHopsDraft(String(effectiveMaxAgentHops));
+      setHopsError(null);
+      return;
+    }
+    setHopsDraft(String(parsed));
+    setHopsError(null);
+    if (parsed !== effectiveMaxAgentHops) {
+      const targetRoomId = room.roomId;
+      const previousHops = effectiveMaxAgentHops;
+      void groupStore
+        .updateRoom({ roomId: targetRoomId, maxAgentHops: parsed })
+        .catch((err: unknown) => {
+          if (activeRoomIdRef.current !== targetRoomId) return;
+          setHopsDraft(String(previousHops));
+          setHopsError(err instanceof Error ? err.message : String(err));
+        });
+    }
+  };
+
+  const startEditMember = (member: GroupMember): void => {
+    setOpenMemberMenuId(null);
+    setEditingMember(member);
+    setEditDisplayName(member.displayName);
+    setEditNote(member.note ?? "");
+    setEditError(null);
+  };
+
+  const saveMemberEdits = async (): Promise<void> => {
+    if (!editingMember || savingMember) return;
+    const trimmedName = editDisplayName.trim() || editingMember.displayName;
+    setSavingMember(true);
+    setEditError(null);
+    try {
+      await groupStore.updateMember({
+        roomId: room.roomId,
+        memberId: editingMember.memberId,
+        displayName: trimmedName,
+        note: editNote.trim(),
+      });
+      setEditingMember(null);
+    } catch (err: unknown) {
+      setEditError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingMember(false);
+    }
+  };
+
+  const confirmRemoveMember = async (): Promise<void> => {
+    if (!removingMember || removingBusy) return;
+    setRemovingBusy(true);
+    setRemoveError(null);
+    try {
+      await groupStore.removeMember(room.roomId, removingMember.memberId);
+      setRemovingMember(null);
+    } catch (err: unknown) {
+      setRemoveError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRemovingBusy(false);
+    }
+  };
+
+  return (
+    <header className={css.header} data-window-drag>
+      <div className={css.headerRow1}>
+        <div className={css.headerIdentity}>
+          <GroupAvatarStack members={room.members} size="md" />
+          <div className={css.headerTitleBlock}>
+            <h1 className={css.roomTitle} title={room.title}>
+              {room.title}
+            </h1>
+            {room.remote !== undefined && (
+              <span
+                className={css.remoteHostPill}
+                data-color={resolveRemotePeerColor(room.remote.hostId, room.remote.color)}
+                title={room.remote.displayName}
+              >
+                <span className={css.remoteHostPillDot} aria-hidden="true" />
+                <span className={css.remoteHostPillName}>{room.remote.displayName}</span>
+              </span>
+            )}
+            <span
+              className={css.workspacePill}
+              title={t("header.workspace", { name: room.defaultCwd })}
+            >
+              {workspaceName}
+            </span>
+            {room.relayPaused && (
+              <Tooltip label={t("header.resumeRelay")} side="bottom">
+                <button
+                  type="button"
+                  className={css.pausedBadge}
+                  onClick={() => {
+                    void groupStore
+                      .updateRoom({ roomId: room.roomId, relayPaused: false })
+                      .catch(() => undefined);
+                  }}
+                >
+                  {t("header.relayPausedBadge")}
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        </div>
+
+        <div className={css.headerActions}>
+          {room.remote === undefined && (
+            <Tooltip label={t("header.addMember")} side="bottom">
+              <button
+                type="button"
+                className={clsx(css.headerActionBtn, css.headerPrimaryBtn)}
+                aria-label={t("header.addMember")}
+                onClick={onOpenAddMember}
+              >
+                <IconPlusOutlineRegular size={13} />
+                <span className={css.actionBtnLabel}>{t("header.addMember")}</span>
+              </button>
+            </Tooltip>
+          )}
+
+          <Menu
+            open={settingsOpen}
+            onClose={() => {
+              setSettingsOpen(false);
+              setMemberNamesOpen(false);
+              setMemberNameError(null);
+              setHopsError(null);
+            }}
+            align="end"
+            portal
+            anchor={
+              <Tooltip label={t("header.settings")} side="bottom" align="end">
+                <button
+                  type="button"
+                  className={clsx(css.headerActionBtn, css.headerIconOnlyBtn)}
+                  aria-label={t("header.settings")}
+                  aria-expanded={settingsOpen}
+                  onClick={() => setSettingsOpen((prev) => !prev)}
+                >
+                  <IconSettingsOutlineRegular size={14} />
+                </button>
+              </Tooltip>
+            }
+          >
+            <div className={css.settingsPopover} onClick={(e) => e.stopPropagation()}>
+              <div className={css.settingsTitle}>{t("settings.title")}</div>
+
+              <div className={css.settingsField}>
+                <span className={css.settingsLabel}>{t("settings.name")}</span>
+                <div className={css.settingsNameRow}>
+                  <input
+                    type="text"
+                    className={css.settingsInput}
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    onCompositionStart={settingsIme.onCompositionStart}
+                    onCompositionEnd={settingsIme.onCompositionEnd}
+                    onBlur={settingsIme.onBlur}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !settingsIme.isComposing(e)) {
+                        e.preventDefault();
+                        saveRoomName();
+                      }
+                    }}
+                  />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={nameDraft.trim() === "" || nameDraft.trim() === room.title}
+                    onClick={saveRoomName}
+                  >
+                    {t("save")}
+                  </Button>
+                </div>
+              </div>
+
+              <div className={css.settingsField}>
+                <span className={css.settingsLabel}>{t("settings.unmentioned")}</span>
+                <SelectField<ReplyPolicySelectionId>
+                  size="sm"
+                  portal={false}
+                  ariaLabel={t("settings.unmentioned")}
+                  value={selectedPolicyId}
+                  options={[
+                    { value: "policy:none", label: t("settings.unmentioned.none") },
+                    { value: "policy:last_speaker", label: t("settings.unmentioned.last_speaker") },
+                    { value: "policy:all", label: t("settings.unmentioned.all") },
+                    ...members
+                      .filter(
+                        (member) =>
+                          member.status === "active" || member.memberId === defaultMemberId,
+                      )
+                      .map((member) => ({
+                        value: `member:${member.memberId}` as const,
+                        label: t(
+                          member.status === "muted"
+                            ? "settings.unmentioned.memberMuted"
+                            : "settings.unmentioned.member",
+                          { name: member.displayName },
+                        ),
+                      })),
+                  ]}
+                  onChange={(next) => {
+                    policyQueueRef.current?.select(next, savedPolicyId, async (patch) => {
+                      await groupStore.updateRoom({ roomId: room.roomId, ...patch });
+                    });
+                  }}
+                />
+              </div>
+
+              <div className={css.settingsSwitchRow}>
+                <span className={css.settingsLabel}>{t("settings.allowAgentMentions")}</span>
+                <Switch
+                  checked={room.allowAgentMentions}
+                  label={t("settings.allowAgentMentions")}
+                  onChange={(next) => {
+                    void groupStore
+                      .updateRoom({ roomId: room.roomId, allowAgentMentions: next })
+                      .catch(() => undefined);
+                  }}
+                />
+              </div>
+
+              {room.allowAgentMentions && (
+                <>
+                  <div className={css.settingsHopsRow}>
+                    <div>
+                      <label className={css.settingsLabel} htmlFor={hopsInputId}>
+                        {t("settings.maxAgentHops")}
+                      </label>
+                      <div className={css.settingsHopsHint} id={hopsHintId}>
+                        {t("settings.maxAgentHops.hint")}
+                      </div>
+                    </div>
+                    <input
+                      id={hopsInputId}
+                      aria-describedby={hopsHintId}
+                      type="number"
+                      min={0}
+                      max={MAX_GROUP_AGENT_HOPS}
+                      className={css.hopsInput}
+                      value={hopsDraft}
+                      onChange={(e) => {
+                        setHopsDraft(e.target.value);
+                        setHopsError(null);
+                      }}
+                      onCompositionStart={settingsIme.onCompositionStart}
+                      onCompositionEnd={settingsIme.onCompositionEnd}
+                      onBlur={() => {
+                        settingsIme.onBlur();
+                        commitHops();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !settingsIme.isComposing(e)) {
+                          e.preventDefault();
+                          commitHops();
+                        }
+                      }}
+                    />
+                  </div>
+                  {hopsError !== null && (
+                    <div className={css.settingsMemberError} role="alert">
+                      {hopsError}
+                    </div>
+                  )}
+                  {effectiveMaxAgentHops === 0 ? (
+                    <div className={css.settingsCautionNote} role="note">
+                      <IconWarningOutlineRegular size={13} className={css.settingsCautionIcon} />
+                      <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
+                    </div>
+                  ) : null}
+                </>
+              )}
+
+              {members.length > 0 && (
+                <div className={css.settingsMembersSection}>
+                  <button
+                    type="button"
+                    className={css.settingsMembersToggle}
+                    aria-expanded={memberNamesOpen}
+                    onClick={() => {
+                      setMemberNamesOpen((v) => !v);
+                      setMemberNameError(null);
+                    }}
+                  >
+                    <span className={css.settingsLabel}>
+                      {t("settings.memberNames", { count: String(members.length) })}
+                    </span>
+                    <IconChevronDownOutlineRegular
+                      size={12}
+                      className={clsx(
+                        css.settingsMembersChevron,
+                        memberNamesOpen && css.settingsMembersChevronOpen,
+                      )}
+                    />
+                  </button>
+                  {memberNamesOpen && (
+                    <div className={css.settingsMembersList}>
+                      {members.map((member) => {
+                        const draft = memberNameDrafts[member.memberId] ?? member.displayName;
+                        const trimmed = draft.trim();
+                        const dirty = trimmed.length > 0 && trimmed !== member.displayName;
+                        const rowBusy =
+                          savingMemberId === member.memberId ||
+                          togglingVisibilityIds.has(member.memberId);
+                        const visibleInSidebar = isGroupMemberVisibleInSidebar(member);
+                        const visibilityLabel = t(
+                          visibleInSidebar
+                            ? "member.sidebarVisibleTooltip"
+                            : "member.sidebarHiddenTooltip",
+                        );
+                        return (
+                          <div key={member.memberId} className={css.settingsMemberRow}>
+                            <MemberAvatar member={member} size={18} />
+                            <input
+                              type="text"
+                              className={css.settingsMemberInput}
+                              aria-label={t("member.displayNameLabel")}
+                              placeholder={t("member.displayNamePlaceholder")}
+                              value={draft}
+                              disabled={rowBusy}
+                              onChange={(e) => {
+                                setMemberNameDrafts((prev) => ({
+                                  ...prev,
+                                  [member.memberId]: e.target.value,
+                                }));
+                                setMemberNameError(null);
+                              }}
+                              onCompositionStart={settingsIme.onCompositionStart}
+                              onCompositionEnd={settingsIme.onCompositionEnd}
+                              onBlur={settingsIme.onBlur}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && !settingsIme.isComposing(e) && dirty) {
+                                  e.preventDefault();
+                                  void saveInlineMemberName(member);
+                                }
+                              }}
+                            />
+                            {dirty && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={rowBusy}
+                                onClick={() => void saveInlineMemberName(member)}
+                              >
+                                {t("save")}
+                              </Button>
+                            )}
+                            {memberSidebarVisibilitySupported && (
+                              <Tooltip label={visibilityLabel} side="top" align="end" portal>
+                                <button
+                                  type="button"
+                                  className={clsx(
+                                    css.settingsMemberVisibilityBtn,
+                                    visibleInSidebar && css.settingsMemberVisibilityBtnVisible,
+                                  )}
+                                  aria-label={visibilityLabel}
+                                  aria-pressed={visibleInSidebar}
+                                  data-member-sidebar-toggle={member.memberId}
+                                  disabled={rowBusy}
+                                  onClick={() => void toggleMemberSidebarVisibility(member)}
+                                >
+                                  {visibleInSidebar ? <EyeIcon /> : <EyeOffIcon />}
+                                </button>
+                              </Tooltip>
+                            )}
+                            <Tooltip label={t("member.remove")} side="top" align="end" portal>
+                              <button
+                                type="button"
+                                className={css.settingsMemberRemoveBtn}
+                                aria-label={t("member.remove")}
+                                disabled={rowBusy}
+                                onClick={() => {
+                                  setSettingsOpen(false);
+                                  setMemberNamesOpen(false);
+                                  setRemoveError(null);
+                                  setRemovingMember(member);
+                                }}
+                              >
+                                <IconTrashOutlineRegular size={13} />
+                              </button>
+                            </Tooltip>
+                          </div>
+                        );
+                      })}
+                      {memberNameError !== null && (
+                        <div className={css.settingsMemberError} role="alert">
+                          {memberNameError}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className={css.settingsDivider} />
+
+              <div className={css.settingsFooterActions}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  icon={
+                    room.pinned ? (
+                      <IconPinFillRegular size={13} />
+                    ) : (
+                      <IconPinOutlineRegular size={13} />
+                    )
+                  }
+                  onClick={() => {
+                    void groupStore
+                      .updateRoom({ roomId: room.roomId, pinned: !room.pinned })
+                      .catch(() => undefined);
+                  }}
+                >
+                  {room.pinned ? t("settings.unpin") : t("settings.pin")}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className={css.dangerTextBtn}
+                  icon={<IconTrashOutlineRegular size={13} />}
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    groupStore.openDeleteModal(room.roomId);
+                  }}
+                >
+                  {t("settings.delete")}
+                </Button>
+              </div>
+            </div>
+          </Menu>
+        </div>
+      </div>
+
+      {/* Row 2: Member Status Pills (avatar + displayName + live status dot, no @handle) */}
+      <div className={css.memberStrip} role="list">
+        {members.map((member) => {
+          const runtime = deriveMemberRuntimeStatus(member, sessionList, sessionStatuses);
+          const accent = resolveMemberAccent(member);
+          const statusClass = {
+            running: css.statusRunning,
+            "needs-you": css.statusNeedsYou,
+            idle: css.statusIdle,
+            muted: css.statusMuted,
+          }[runtime.status];
+          const statusLabel = t(`member.status.${runtime.status}`);
+          const pendingRemote = isUnindexedRemoteThread(member);
+
+          return (
+            <div
+              key={member.memberId}
+              role="listitem"
+              style={{ ["--member-accent" as string]: accent } as CSSProperties}
+              className={clsx(
+                css.memberPill,
+                runtime.status === "muted" && css.memberPillMuted,
+                runtime.status === "needs-you" && css.memberPillNeedsYou,
+              )}
+              data-group-member-pill={member.memberId}
+            >
+              <Tooltip
+                label={`${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {
+                  name: member.displayName,
+                })} · ${statusLabel}`}
+                side="bottom"
+              >
+                <button
+                  type="button"
+                  className={css.memberPillJump}
+                  onClick={() => handleJumpMemberThread(member)}
+                >
+                  <MemberAvatar member={member} size={18} />
+                  <span className={css.memberPillName}>{member.displayName}</span>
+                  <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
+                </button>
+              </Tooltip>
+
+              <Menu
+                open={openMemberMenuId === member.memberId}
+                onClose={() => setOpenMemberMenuId(null)}
+                align="end"
+                dense
+                portal
+                anchor={
+                  <button
+                    type="button"
+                    className={css.memberPillMenuBtn}
+                    aria-label={t("member.menu", { name: member.displayName })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenMemberMenuId((prev) =>
+                        prev === member.memberId ? null : member.memberId,
+                      );
+                    }}
+                  >
+                    <IconEllipsisOutlineRegular size={12} />
+                  </button>
+                }
+              >
+                <MenuItemButton
+                  onSelect={() => {
+                    setOpenMemberMenuId(null);
+                    handleJumpMemberThread(member);
+                  }}
+                >
+                  {t("member.openThread")}
+                </MenuItemButton>
+                <MenuItemButton
+                  onSelect={() => {
+                    setOpenMemberMenuId(null);
+                    void groupStore
+                      .updateMember({
+                        roomId: room.roomId,
+                        memberId: member.memberId,
+                        status: member.status === "muted" ? "active" : "muted",
+                      })
+                      .catch(() => undefined);
+                  }}
+                >
+                  {member.status === "muted" ? t("member.unmute") : t("member.mute")}
+                </MenuItemButton>
+                <MenuItemButton
+                  icon={<IconEditOutlineRegular size={13} />}
+                  onSelect={() => startEditMember(member)}
+                >
+                  {t("member.edit")}
+                </MenuItemButton>
+                <MenuItemButton
+                  separatorBefore
+                  danger
+                  icon={<IconTrashOutlineRegular size={13} />}
+                  onSelect={() => {
+                    setOpenMemberMenuId(null);
+                    setRemoveError(null);
+                    setRemovingMember(member);
+                  }}
+                >
+                  {t("member.remove")}
+                </MenuItemButton>
+              </Menu>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Edit Member Modal (displayName + optional note only, no handle/ID) */}
+      <Modal
+        open={editingMember !== null}
+        onClose={() => {
+          if (!savingMember) setEditingMember(null);
+        }}
+        title={t("member.editTitle")}
+        closeLabel={t("close")}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={savingMember}
+              onClick={() => setEditingMember(null)}
+            >
+              {t("cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={savingMember || editDisplayName.trim() === ""}
+              onClick={() => void saveMemberEdits()}
+            >
+              {t("save")}
+            </Button>
+          </>
+        }
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <label className={css.settingsField}>
+            <span className={css.settingsLabel}>{t("member.displayNameLabel")}</span>
+            <input
+              type="text"
+              data-modal-autofocus
+              className={css.settingsInput}
+              placeholder={t("member.displayNamePlaceholder")}
+              value={editDisplayName}
+              onChange={(e) => {
+                setEditDisplayName(e.target.value);
+                setEditError(null);
+              }}
+              onCompositionStart={editMemberIme.onCompositionStart}
+              onCompositionEnd={editMemberIme.onCompositionEnd}
+              onBlur={editMemberIme.onBlur}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !editMemberIme.isComposing(e)) {
+                  e.preventDefault();
+                  void saveMemberEdits();
+                }
+              }}
+            />
+          </label>
+          <label className={css.settingsField}>
+            <span className={css.settingsLabel}>{t("member.noteLabel")}</span>
+            <input
+              type="text"
+              className={css.settingsInput}
+              placeholder={t("member.notePlaceholder")}
+              value={editNote}
+              onChange={(e) => setEditNote(e.target.value)}
+            />
+          </label>
+          {editError !== null && (
+            <div
+              style={{ fontSize: 12, color: "var(--dsw-alias-state-error-primary)" }}
+              role="alert"
+            >
+              {editError}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Remove Member Confirmation Modal */}
+      <Modal
+        open={removingMember !== null}
+        onClose={() => {
+          if (!removingBusy) {
+            setRemoveError(null);
+            setRemovingMember(null);
+          }
+        }}
+        title={removingMember ? t("member.removeTitle", { name: removingMember.displayName }) : ""}
+        description={
+          removingMember ? t("member.removeDesc", { name: removingMember.displayName }) : undefined
+        }
+        closeLabel={t("close")}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={removingBusy}
+              onClick={() => {
+                setRemoveError(null);
+                setRemovingMember(null);
+              }}
+            >
+              {t("cancel")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className={css.dangerTextBtn}
+              disabled={removingBusy}
+              onClick={() => void confirmRemoveMember()}
+            >
+              {t("member.removeConfirm")}
+            </Button>
+          </>
+        }
+      >
+        {removeError !== null && (
+          <div className={css.modalError} role="alert">
+            {removeError}
+          </div>
+        )}
+      </Modal>
+
+      {jumpHint !== null && <Toast text={jumpHint} onDone={() => setJumpHint(null)} />}
+    </header>
+  );
+}

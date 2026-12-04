@@ -2,10 +2,31 @@ import { SETTINGS_TRIGGER_ATTRIBUTE } from "./trigger.js";
 
 const NAVIGATION_RAIL_SELECTOR = "nav[data-app-navigation-rail]";
 const RAIL_DESTINATION_SELECTOR = "[data-sidebar-destination]";
+const CODEXHOST_RAIL_TRIGGERS_SELECTOR = `[${SETTINGS_TRIGGER_ATTRIBUTE}], [data-codexhost-groups-trigger], [data-codexhost-roles-trigger]`;
 const RAIL_OPEN_ATTRIBUTE = "data-codexhost-settings-open";
 const RAIL_STYLE_ATTRIBUTE = "data-codexhost-settings-rail-style";
 const RAIL_EDGE_PROPERTY = "--codexhost-settings-rail-right";
 const RAIL_TOP_PROPERTY = "--codexhost-settings-rail-top";
+
+const railOpenCounts = new WeakMap<HTMLElement, number>();
+
+function incrementRailOpen(rail: HTMLElement | null): void {
+  if (!rail) return;
+  const next = (railOpenCounts.get(rail) ?? 0) + 1;
+  railOpenCounts.set(rail, next);
+  rail.setAttribute(RAIL_OPEN_ATTRIBUTE, "");
+}
+
+function decrementRailOpen(rail: HTMLElement | null): void {
+  if (!rail) return;
+  const next = Math.max(0, (railOpenCounts.get(rail) ?? 1) - 1);
+  if (next === 0) {
+    railOpenCounts.delete(rail);
+    rail.removeAttribute(RAIL_OPEN_ATTRIBUTE);
+  } else {
+    railOpenCounts.set(rail, next);
+  }
+}
 
 /**
  * Native rail buttons draw their selected state with `[data-selected]::before`
@@ -88,7 +109,7 @@ export function attachRendererSettingsRailPage(
     if (disposed) return;
     const nextRail = findRail(ownerDocument);
     if (nextRail !== rail) {
-      rail?.removeAttribute(RAIL_OPEN_ATTRIBUTE);
+      decrementRailOpen(rail);
       rail = nextRail;
       bindRail();
     }
@@ -103,7 +124,7 @@ export function attachRendererSettingsRailPage(
   const onDocumentClick = (event: MouseEvent): void => {
     if (!(event.target instanceof Element)) return;
     if (!event.target.closest(NAVIGATION_RAIL_SELECTOR)) return;
-    if (event.target.closest(`[${SETTINGS_TRIGGER_ATTRIBUTE}]`)) return;
+    if (event.target.closest(CODEXHOST_RAIL_TRIGGERS_SELECTOR)) return;
     const destination = event.target.closest(RAIL_DESTINATION_SELECTOR);
     if (!destination) return;
     // Settings only covers the native page. Reselecting an already-current Home
@@ -140,7 +161,7 @@ export function attachRendererSettingsRailPage(
     railMutations?.disconnect();
     railResize?.disconnect();
     if (rail) {
-      rail.setAttribute(RAIL_OPEN_ATTRIBUTE, "");
+      incrementRailOpen(rail);
       railMutations?.observe(rail, {
         subtree: true,
         childList: true,
@@ -170,7 +191,7 @@ export function attachRendererSettingsRailPage(
       ownerWindow?.removeEventListener("resize", place);
       ownerWindow?.removeEventListener("popstate", checkNavigation);
       ownerWindow?.removeEventListener("hashchange", checkNavigation);
-      rail?.removeAttribute(RAIL_OPEN_ATTRIBUTE);
+      decrementRailOpen(rail);
       style.remove();
     },
   };

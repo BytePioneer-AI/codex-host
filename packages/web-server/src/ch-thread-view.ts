@@ -6,12 +6,14 @@ import {
   type THREAD_STEER_STRICT_TARGET_FIELD,
   type ClientFileOperation,
   type ClientThreadImportSource,
+  type ThreadRoleSnapshot,
   type ClientThreadSnapshot,
   type WebFileDiff,
   type WebToolOutputReference,
   type WebTurnFileSummary,
 } from "@codexhost/shared-contracts";
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
+import { nativeHeartbeatText } from "./native-heartbeat.ts";
 import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener } from "./session-log.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
@@ -72,6 +74,8 @@ export interface ChThread {
   canAcceptDirectInput?: boolean;
   [THREAD_STEER_STRICT_TARGET_FIELD]?: boolean;
   codexhostImportSource?: ClientThreadImportSource | undefined;
+  /** Role identity copied when the Thread started; the Role itself may later change or vanish. */
+  roleSnapshot?: ThreadRoleSnapshot | undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -642,7 +646,14 @@ export class ChThreadView {
 
   private displayItems(turn: ChTurn): ChItem[] {
     const items = conversationItems(turn);
-    return this.harnessId === "codex" ? externalImportHistoryItems(turn, items) : items;
+    if (this.harnessId !== "codex") return items;
+    return externalImportHistoryItems(turn, items).map((item) => {
+      if (item.type !== "agentMessage" || (item.phase != null && item.phase !== "final_answer"))
+        return item;
+      const original = String(item.codexhostNativeText ?? item.text ?? "");
+      const text = nativeHeartbeatText(original, finished(turn.status));
+      return text === original ? item : { ...item, text, codexhostNativeText: text };
+    });
   }
 
   private publishMessageTimes(): void {

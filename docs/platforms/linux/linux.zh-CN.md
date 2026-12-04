@@ -1,6 +1,6 @@
 # Linux 支持
 
-codexhost 通过 npm 包或自带运行时的 `.tar.gz` 压缩包支持 x64 和 ARM64 Linux。要使用 Codex Desktop，请先安装与当前架构匹配的官方 ChatGPT App；只用 Web 时不需要。
+codexhost 通过 npm 包或自带运行时的 `.tar.gz` 压缩包支持 x64 和 ARM64 Linux。要使用 Codex Desktop，请先安装与当前架构匹配的官方 ChatGPT App；只用 Web 时不需要。无桌面服务器安装后，可直接运行 `codexhost web pair` 配置远程访问（详见[终端配对](../../product/web-remote-access.md#终端配对)）。
 
 ### npm
 
@@ -34,13 +34,19 @@ Linux 版本支持 x86-64 和 ARM64 上的官方 ChatGPT `.deb` 和 `.rpm` 包�
 
 运行时要求 `/proc` 已挂载，并且 Linux 支持 `pidfd`。目前不支持 Snap、Flatpak、AppImage、本地或迁移后的 ChatGPT 安装、包装脚本或 `alternatives` 启动器以及跨架构执行，也不支持 Alpine 等基于 musl 的发行版。codexhost 不发布 `.deb` 或 `.rpm` 包。
 
-启动 Host 和 Web 服务时，`HOME` 必须设为绝对路径。设置了 `XDG_RUNTIME_DIR` 和自定义数据目录时也一样。服务在 `$HOME/.codexhost/independent-processes` 下登记监管进程，npm 更新在 `$HOME/.codexhost/updates` 中保存状态。
+启动 Host 和 Web 服务时，`HOME` 必须设为绝对路径。设置了 `XDG_RUNTIME_DIR` 和自定义数据目录时也一样。服务归属记录与 npm 更新状态均保存在 `$HOME/.codexhost` 下。
 
 ## Renderer 兼容性
 
 Renderer 集成失败会在后台恢复，不会显示兼容弹窗，也不会写入本地警告确认。外部 Agent 集成不可用时，受管 Desktop 仍可通过官方 Codex 路由使用。Controller 的首次握手仍会对格式错误或不受支持的 readiness 输出按失败关闭处理。
 
 ## 进程所有权
+
+Host 和 Web 的监督进程把 Schema 2 的归属记录写入 `~/.codexhost/service-registry/`，并在同级 `independent-processes/` 目录写入 v1 兼容镜像。两份记录都在启动受管子进程前原子发布。发布兼容镜像需要挂载支持目标已存在时拒绝替换的原子重命名，或支持硬链接。任一发布失败都会中止启动，包括同一监督进程已有 v1 镜像的情况。注册从 `Prepared` 开始，绑定已核验身份的直接子进程后进入 `Committed`；只有在正常退出且仍有已绑定的子进程存活时，监督进程才会写入 `HandoffOnly`。异常退出保留最后成功发布的状态。
+
+在 ext2/3/4、XFS、Btrfs、F2FS、tmpfs 和 overlayfs 上，扫描使用 inode 固定不变的 `service-registry/.lock`，先采样 `/proc`，再读取注册表。回收前先确认监督进程已退出，再重读最新代记录；只有记录中的子进程也全部退出，才删除记录。未知 Schema 的记录保留不删，并暂缓清理归属不明的进程；普通后代仍可凭已验证的活父边归属。其他文件系统（包括 NFS、FUSE、ZFS 和 9p）走无锁路径并增加回收宽限期，原子重命名和可见性取决于具体挂载配置。两个目录均只允许单主机、单 PID 命名空间使用。
+
+启动时注入的内部标记辅助判断重新收养后的归属；服务标记本身不能证明进程已转移。Desktop 跳过归属待定的进程，包括只能经由待定父进程追溯到 Desktop 的后代。启动器同组进程的服务标记未经核验或归属标记不可读时，该进程也保持待定。Desktop 会话保留启动阶段已确认的转移记录。若回滚的最终扫描失败，Desktop 会报告清理不完整，并尝试终止和回收启动器。每个观察器最多固定 128 个已确认转移实例的 stat 文件；无法固定时保留已确认的 PID 与启动时间，直到确认退出或替换；身份不可核验时保守暂缓清理。监督进程退出后，记录中的子进程 stat inode 可能发生变化；如果此前未确认过该实例，PID 和启动时间相同但 inode 不匹配时，归属仍待定。
 
 codexhost 不会接管独立运行的 ChatGPT App。启动 codexhost 前，请完全退出 ChatGPT。受管启动会直接启动已校验的 Desktop 可执行文件，并通过 `/proc` 监督它；普通 ChatGPT 启动仍使用官方启动器。只有重新校验 PID、启动时间和可执行文件身份后才会发送关闭信号。
 

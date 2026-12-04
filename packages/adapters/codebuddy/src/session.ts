@@ -71,6 +71,7 @@ import {
   compactionEvidenceForTurn,
   historyUsage,
   historyUsageRequests,
+  nativeRawHistoryRows,
   pendingNativeHistoryRewind,
   readNativeHistory,
   snapshotFromHistory,
@@ -256,6 +257,17 @@ export class CodeBuddySession implements HarnessSession {
       this.#usage = historyUsage(history);
       this.#meterHistory(history, true);
       rewind = pendingNativeHistoryRewind(history);
+      // A pending rewind anchored at a nonexistent parent cannot be restored; fail closed
+      // before touching the client even though the display/usage reads tolerate the gap.
+      if (rewind?.forkPointId) {
+        const knownIds = new Set(
+          nativeRawHistoryRows(history)
+            .map((row) => text(row.id))
+            .filter(Boolean),
+        );
+        if (!knownIds.has(rewind.forkPointId))
+          throw new CodeBuddyError("protocolError", "Native history parent is missing");
+      }
     } else {
       // A new Session has no native requests yet.
       this.#emit({ type: "usage.history", complete: true });
@@ -305,7 +317,10 @@ export class CodeBuddySession implements HarnessSession {
             }
           : {}),
       });
-      this.#apply(configuration(opened.configOptions, this.profile), false);
+      this.#apply(
+        configuration(opened.configOptions, this.profile, record(opened.models).availableModels),
+        false,
+      );
       if (this.input.kind === "create" && this.input.executionPolicy === "unattended-full-access") {
         // Unlike bypassPermissions, the native fullAccess option also covers HIGH/CRITICAL actions.
         await this.#configure("mode", "fullAccess");
@@ -419,8 +434,9 @@ export class CodeBuddySession implements HarnessSession {
       this.subagents.update(update)
     )
       return;
-    if (update.sessionUpdate === "config_option_update" && this.#config)
-      this.#apply(configuration(update.configOptions, this.profile));
+    if (update.sessionUpdate === "config_option_update" && this.#config) {
+      this.#apply(configuration(update.configOptions, this.profile, this.#config.nativeModels));
+    }
     if (
       update.sessionUpdate === "usage_update" &&
       typeof update.used === "number" &&
@@ -997,7 +1013,7 @@ export class CodeBuddySession implements HarnessSession {
       const generation = this.#generation;
       const loaded = await this.#openClient();
       const restored = await restoreConfiguration(
-        configuration(loaded.configOptions, this.profile),
+        configuration(loaded.configOptions, this.profile, record(loaded.models).availableModels),
         this.#state,
         this.profile,
         this.#configurationRequest(),

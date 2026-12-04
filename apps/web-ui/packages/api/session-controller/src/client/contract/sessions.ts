@@ -94,6 +94,7 @@ export interface ISessions {
     cwd?: string;
     sessionId?: SessionId;
     matchProjectDefault?: boolean;
+    roleSlug?: string;
   }): Promise<SessionId>;
   /**
    * Resolve an already discovered direct-parent address without opening it.

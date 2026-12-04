@@ -23,6 +23,20 @@ declare module "@deepseek-ai/cordis" {
     "codexhost/session-bound"(draftId: string, threadId: string): void;
     "codexhost/preferences-changed"(): void;
     "codexhost/skills/changed"(cwd?: string): void;
+    /** A Role was saved or deleted through the shared Host. */
+    "codexhost/roles/changed"(): void;
+    /** A Group Chat room, roster, or timeline changed on the shared Host. */
+    "codexhost/groups/changed"(payload?: string | { roomId?: string }): void;
+    /** Interactive SSH authentication prompt emitted while connecting/installing an SSH peer. */
+    "codexhost/remote-peers/ssh/authPrompt"(payload: {
+      promptId: string;
+      sessionId?: string;
+      peerId?: string;
+      host: string;
+      kind: "host-key" | "password" | "passphrase" | "otp" | "generic";
+      prompt: string;
+      echo: boolean;
+    }): void;
     "codexhost/display-settings-changed"(): void;
     "codexhost/harness-inspection-changed"(): void;
     "codexhost/preferences-error"(message: string): void;
@@ -41,6 +55,9 @@ export const API_REMOTE_FORWARDED_EVENTS = [
   { event: "codexhost/session-bound", mode: "emit" },
   { event: "codexhost/preferences-changed", mode: "emit" },
   { event: "codexhost/skills/changed", mode: "emit" },
+  { event: "codexhost/roles/changed", mode: "emit" },
+  { event: "codexhost/groups/changed", mode: "emit" },
+  { event: "codexhost/remote-peers/ssh/authPrompt", mode: "emit" },
   { event: "codexhost/display-settings-changed", mode: "emit" },
   { event: "codexhost/harness-inspection-changed", mode: "emit" },
   { event: "codexhost/preferences-error", mode: "emit" },

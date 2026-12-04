@@ -793,11 +793,11 @@ function stubPinnedSidebarDownload(
 it("seeds pinned default Desktop extension once and respects subsequent disable, recover, and uninstall", async () => {
   expect(DEFAULT_DESKTOP_CATALOG_EXTENSIONS).toEqual([
     {
-      id: "sidebar-thread-tree",
-      version: "0.1.5",
-      sha256: "d304ac624a9744492682de17ff9a1aad8cd96c228346bf9687a59b57984e15a0",
+      id: "sidebar-thread-tree-lite",
+      version: "0.1.3",
+      sha256: "341fb5e16dde83e44a2b98857177a50db9b0baa16eac6d9145ce547b63c3a424",
       downloadUrl:
-        "https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree/releases/download/v0.1.5/sidebar-thread-tree.zip",
+        "https://github.com/BytePioneer-AI/codexhost-ext-sidebar-thread-tree-lite/releases/download/v0.1.3/sidebar-thread-tree-lite.zip",
     },
   ]);
   const zip = buildSidebarThreadTreeArchive();
@@ -909,7 +909,7 @@ it("marks pre-existing local installs as seeded without overwriting or force-ena
   const existing = await installHostExtension({
     dataDir,
     source: await source(
-      "sidebar-thread-tree",
+      "sidebar-thread-tree-lite",
       {
         version: "0.0.1-local",
         desktop: { apiVersion: 1, script: "desktop.js" },
@@ -928,12 +928,12 @@ it("marks pre-existing local installs as seeded without overwriting or force-ena
   await manager.seedDefaultDesktopExtensions();
 
   expect(fetchSpy).not.toHaveBeenCalled();
-  expect(await readSeededDefaultHostExtensions(dataDir)).toEqual(["sidebar-thread-tree"]);
+  expect(await readSeededDefaultHostExtensions(dataDir)).toEqual(["sidebar-thread-tree-lite"]);
   expect(await manager.list()).toMatchObject({
     configuration: { enabled: [] },
     extensions: [
       {
-        id: "sidebar-thread-tree",
+        id: "sidebar-thread-tree-lite",
         state: "valid",
         enabled: false,
         digest: existing.digest,

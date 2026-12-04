@@ -5,7 +5,12 @@ import {
   type RemoteHostInstallOptions,
   uninstallRemoteHost,
 } from "./remote-host-install.js";
-import { inspectRemoteHost, startRemoteHost, stopRemoteHost } from "./remote-host-lifecycle.js";
+import {
+  inspectRemoteHost,
+  restartRemoteHost,
+  startRemoteHost,
+  stopRemoteHost,
+} from "./remote-host-lifecycle.js";
 
 interface RemoteCliResources {
   nodePath?: string;
@@ -14,7 +19,7 @@ interface RemoteCliResources {
 }
 
 function parseRemoteCliArguments(arguments_: readonly string[]): {
-  command: "install" | "start" | "stop" | "status" | "uninstall" | "help";
+  command: "install" | "start" | "stop" | "restart" | "status" | "uninstall" | "help";
   options: RemoteHostInstallOptions;
 } {
   const command = arguments_[0];
@@ -25,6 +30,7 @@ function parseRemoteCliArguments(arguments_: readonly string[]): {
     command !== "install" &&
     command !== "start" &&
     command !== "stop" &&
+    command !== "restart" &&
     command !== "status" &&
     command !== "uninstall"
   ) {
@@ -95,6 +101,7 @@ export async function runRemoteHostCli(input: {
           "  codexhost remote install [--stock-codex PATH] [--shared-data DIRECTORY] [--session ssh|desktop] [--native-host ssh|shared]",
           "  codexhost remote start",
           "  codexhost remote stop",
+          "  codexhost remote restart",
           "  codexhost remote status",
           "  codexhost remote uninstall",
           "",
@@ -116,6 +123,11 @@ export async function runRemoteHostCli(input: {
     }
     if (parsed.command === "stop") {
       const result = await stopRemoteHost(options);
+      output.write(`${JSON.stringify(result, null, 2)}\n`);
+      return 0;
+    }
+    if (parsed.command === "restart") {
+      const result = await restartRemoteHost(options);
       output.write(`${JSON.stringify(result, null, 2)}\n`);
       return 0;
     }

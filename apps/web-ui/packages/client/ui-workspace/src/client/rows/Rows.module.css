@@ -336,6 +336,7 @@
 
 .projectRow:focus-visible,
 .sessionRow:focus-visible,
+.searchResultRow:focus-visible,
 .iconButton:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: -2px;
@@ -529,7 +530,8 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.slot:has([data-harness-id]) {
+.slot:has([data-harness-id]),
+.slot:has([data-role-avatar]) {
   width: 14px;
   color: inherit;
 }
@@ -539,18 +541,37 @@
   margin-left: 8px;
 }
 
+.sessionRow:has([data-role-avatar]) .title,
+.searchResultHeading:has([data-role-avatar]) .searchResultTitle {
+  margin-left: 10px;
+}
+
+.sessionRow:has([data-role-badge]) .title {
+  margin-left: 5px;
+}
+
+.sessionRow:has([data-group-prefix]) .title {
+  margin-left: 4px;
+}
+
 .statusOverlay {
   display: contents;
 }
 
 /* Only an idle ambient decoration may overlay identity; activity lives at the right. */
-.slot:has([data-harness-id]) .statusOverlay {
+.slot:has([data-harness-id]) .statusOverlay,
+.slot:has([data-role-avatar]) .statusOverlay {
   display: inline-flex;
   position: absolute;
   right: -3px;
   bottom: -3px;
   transform: scale(0.65);
   transform-origin: bottom right;
+}
+
+.slot:has([data-role-avatar]) .statusOverlay {
+  right: -5px;
+  bottom: -3px;
 }
 
 .visuallyHidden {
@@ -584,6 +605,13 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.titleGroup {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
 }
 
 .title {
@@ -867,11 +895,39 @@
   align-self: center;
 }
 
-:global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .title {
+:global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .titleGroup {
   grid-column: 2;
   grid-row: 1;
   align-self: center;
+}
+
+:global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .title {
   margin: 0 calc(-1 * var(--dsh-title-ink-bleed)) 0 0;
+}
+
+:global([data-phone-drawer])
+  .sessionRow:has(> [data-thread-summary]):has([data-role-badge])
+  .title {
+  margin-inline-start: 5px;
+}
+
+:global([data-phone-drawer])
+  .sessionRow:has(> [data-thread-summary]):has([data-group-prefix]):not(:has([data-role-badge]))
+  .title {
+  margin-inline-start: 4px;
+}
+
+:global([data-phone-drawer])
+  .sessionRow:has(> [data-thread-summary])
+  :is([data-role-badge], [data-group-prefix]) {
+  margin-inline-start: 0;
+}
+
+:global([data-phone-drawer])
+  .sessionRow:has(> [data-thread-summary])
+  [data-group-prefix]
+  + [data-role-badge] {
+  margin-inline-start: 4px;
 }
 
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .trailing {

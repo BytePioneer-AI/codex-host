@@ -1,19 +1,20 @@
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
-import { harnessModelRefSchema } from "@codexhost/shared-contracts";
+import { harnessModelRefSchema, harnessPermissionModeIdSchema } from "@codexhost/shared-contracts";
 import { ZcodeAdapter } from "../src/adapter.js";
 import type { CliTransport } from "../src/transport.js";
 
 const workspace = { workspacePath: tmpdir(), workspaceKey: tmpdir() };
-function snapshot(available: unknown[]) {
+type CreationMode = "build" | "auto" | "yolo";
+function snapshot(available: unknown[], mode: CreationMode = "build", sessionId = "draft") {
   return {
     protocol: { name: "ZCode Protocol", version: 1 },
     session: {
-      sessionId: "draft",
+      sessionId,
       workspace,
       title: "",
       status: "idle",
-      mode: "build",
+      mode,
       createdAt: 0,
       updatedAt: 0,
       sessionKind: "main",
@@ -21,7 +22,7 @@ function snapshot(available: unknown[]) {
     settings: {
       model: { available },
       thoughtLevel: { enabled: false, available: [] },
-      mode: { current: "build" },
+      mode: { current: mode },
     },
     projection: { status: "idle", contextUsed: 0, contextWindow: 0 },
     messages: [],
@@ -125,4 +126,84 @@ describe("ZCode connection check without available models", () => {
     });
     await adapter.close();
   });
+});
+
+describe("ZCode permission modes when creating a Session", () => {
+  it.each([
+    ["build", true, false, "auto"],
+    ["auto", true, false, "auto"],
+    ["build", false, false, null],
+    ["build", true, true, "yolo"],
+  ] as const)(
+    "handles creation from %s with live auto support %s and unattended policy %s",
+    async (initialMode, acceptsAuto, unattended, expectedMode) => {
+      let mode: CreationMode = initialMode;
+      let subscribedMode: CreationMode | undefined;
+      let transportClosed = false;
+      const closedSessions: string[] = [];
+      const transport = {
+        start: async () => undefined,
+        close: async () => {
+          transportClosed = true;
+        },
+        listen: async () => {
+          subscribedMode = mode;
+        },
+        command: async (_id: null, method: string, params: { config: { mode?: CreationMode } }) => {
+          if (method !== "createSession" || params.config.mode === "auto")
+            throw new Error("Native create does not accept auto");
+          mode = params.config.mode ?? mode;
+          return { result: { type: "createSession", sessionId: "created" } };
+        },
+        request: async (method: string, params?: { sessionId: string; mode?: CreationMode }) => {
+          switch (method) {
+            case "createDraftSession":
+              return snapshot([]);
+            case "closeSession":
+              if (!params) throw new Error("Missing Session to close");
+              closedSessions.push(params.sessionId);
+              return;
+            case "setMode":
+              if (params?.sessionId === "created" && params.mode === "auto" && acceptsAuto)
+                mode = params.mode;
+              return snapshot([], mode, "created");
+            case "readSession":
+              return snapshot([], mode, "created");
+          }
+          throw new Error(`Unexpected request: ${method}`);
+        },
+      };
+      const adapter = new ZcodeAdapter({
+        createTransport: () => transport as unknown as CliTransport,
+      });
+      try {
+        const result = await adapter.open({
+          kind: "create",
+          cwd: tmpdir(),
+          permissionModeId: harnessPermissionModeIdSchema.parse("auto"),
+          ...(unattended ? { executionPolicy: "unattended-full-access" as const } : {}),
+        });
+        if (expectedMode) {
+          expect(result).toMatchObject({
+            ok: true,
+            value: { initialState: { effectivePermissionModeId: expectedMode } },
+          });
+          expect(subscribedMode).toBe(expectedMode);
+        } else {
+          expect(result).toMatchObject({
+            ok: false,
+            error: {
+              code: "nativeFailure",
+              message: "ZCode did not apply the requested permission mode",
+            },
+          });
+          expect(subscribedMode).toBeUndefined();
+          expect(closedSessions).toEqual(["draft", "created"]);
+          expect(transportClosed).toBe(true);
+        }
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
 });

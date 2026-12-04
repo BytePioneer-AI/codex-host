@@ -50,12 +50,132 @@
   min-width: min(236px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
   max-height: min(420px, calc(100dvh - 48px));
-  border-radius: 8px;
+  border-radius: 12px;
 }
 
 .menu [role="presentation"] {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+/* Role rows carry a quiet Harness sub-label, so the picker widens slightly. */
+.menu.menuWide[role="menu"] {
+  width: 272px;
+  min-width: min(272px, calc(100vw - 24px));
+}
+
+/* Compact two-column Role + Harness popover reusing the native Menu frosted glass surface. */
+.menu.menuTwoCol[role="menu"] {
+  width: 520px;
+  min-width: min(520px, calc(100vw - 24px));
+  max-width: min(536px, calc(100vw - 24px));
+  max-height: min(420px, calc(100dvh - 48px));
+  padding: 0;
+  overflow: hidden;
+}
+
+.menu.menuTwoCol[role="menu"] > [role="presentation"]:has(> .columns) {
+  overflow: hidden;
+}
+
+.menu.menuTwoCol[role="menu"] > [role="presentation"]:not(:has(> .columns)) {
+  margin-top: 0;
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.harnessColumn {
+  border-left: 1px solid var(--dsw-alias-border-l2);
+}
+
+.columnTitle {
+  flex: none;
+  padding: 9px 10px 4px;
+}
+
+.columnScroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(356px, 56vh);
+  padding: 2px 6px 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* A bound Role shows its portrait and name; the plain Harness trigger stays icon-only. */
+.trigger.roleTrigger {
+  width: auto;
+  max-width: 168px;
+  gap: 6px;
+  padding: 0 8px 0 2px;
+  border-radius: 14px;
+}
+
+.roleTriggerName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font:
+    500 12px/16px system-ui,
+    sans-serif;
+  color: var(--dsw-alias-label-primary);
+}
+
+.roleIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+
+.roleRowButton {
+  gap: 8px;
+  padding: 5px 10px 5px 7px;
+}
+
+.roleRowButton[data-current] {
+  padding-right: 30px;
+}
+
+.roleName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.roleHarness {
+  flex: 0 2 auto;
+  min-width: 0;
+  max-width: 44%;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .group {
@@ -77,10 +197,10 @@
   gap: 8px;
   min-width: 0;
   width: 100%;
-  min-height: 36px;
-  padding: 6px 34px 6px 8px;
+  min-height: 32px;
+  padding: 5px 30px 5px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font:
@@ -90,6 +210,7 @@
   text-align: left;
   cursor: pointer;
   touch-action: manipulation;
+  transition: background-color 120ms ease;
 }
 
 .rowButton:hover:not(:disabled),
@@ -101,7 +222,7 @@
 .rowButton[data-current],
 .rowButton[data-current]:hover:not(:disabled),
 .rowButton[data-current]:focus-visible {
-  background: var(--dsw-alias-interactive-bg-active);
+  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .rowButton:disabled {
@@ -109,21 +230,22 @@
 }
 
 .rowButton:disabled:not([data-current]) {
-  opacity: 0.5;
+  opacity: 0.48;
 }
 
 .rowIcon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   flex: none;
+  color: var(--dsw-alias-label-primary);
 }
 
 .rowIcon svg {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
 }
 
 .harnessName {
@@ -146,6 +268,14 @@
   width: 24px;
   height: 24px;
   pointer-events: none;
+}
+
+.checkBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
 }
 
 .checkIcon {
@@ -174,7 +304,7 @@
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
@@ -225,17 +355,16 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 32px;
+  min-height: 30px;
   margin-top: 2px;
   padding: 0 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-secondary);
   font:
     500 12px/1 system-ui,
     sans-serif;
-  opacity: 0.72;
   cursor: pointer;
   text-align: left;
   touch-action: manipulation;
@@ -244,7 +373,7 @@
 .moreToggle:hover,
 .moreToggle:focus-visible {
   background: var(--dsw-alias-interactive-bg-hover);
-  opacity: 0.92;
+  color: var(--dsw-alias-label-primary);
   outline: none;
 }
 
@@ -252,13 +381,15 @@
   width: 12px;
   flex: none;
   text-align: center;
+  opacity: 0.75;
 }
 
 .morePanel {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding-left: 8px;
+  padding-left: 6px;
+  margin-top: 2px;
 }
 
 .manageLink {
@@ -267,9 +398,9 @@
   width: 100%;
   min-height: 28px;
   margin-top: 2px;
-  padding: 0 12px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--dsw-alias-link, #6d9fff);
   font:
@@ -291,18 +422,17 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 32px;
-  margin-top: 2px;
-  padding: 0 8px;
+  min-height: 30px;
+  margin-top: 4px;
+  padding: 2px 8px 0;
   border: 0;
   border-top: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: 0 0 4px 4px;
+  border-radius: 0 0 8px 8px;
   background: transparent;
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-tertiary);
   font:
-    500 12px/1 system-ui,
+    500 11.5px/1 system-ui,
     sans-serif;
-  opacity: 0.72;
   cursor: pointer;
   text-align: left;
   touch-action: manipulation;
@@ -311,8 +441,43 @@
 .hideUnusedCta:hover,
 .hideUnusedCta:focus-visible {
   background: var(--dsw-alias-interactive-bg-hover);
-  opacity: 0.92;
+  color: var(--dsw-alias-label-primary);
   outline: none;
+}
+
+@media (max-width: 560px) {
+  .menu.menuTwoCol[role="menu"] {
+    width: 328px;
+    min-width: min(328px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
+    max-height: min(420px, calc(100dvh - 48px));
+  }
+
+  .menu.menuTwoCol[role="menu"] > [role="presentation"]:has(> .columns) {
+    overflow-y: auto;
+  }
+
+  .columns {
+    display: block;
+    flex: none;
+  }
+
+  .column {
+    display: block;
+    flex: none;
+  }
+
+  .harnessColumn {
+    border-left: 0;
+    border-top: 1px solid var(--dsw-alias-border-l2);
+  }
+
+  .columnScroll {
+    flex: none;
+    max-height: none;
+    padding-bottom: 6px;
+    overflow-y: visible;
+  }
 }
 
 @media (max-width: 600px), (pointer: coarse) {
@@ -323,7 +488,7 @@
 
   .rowButton {
     min-height: 44px;
-    padding-block: 10px;
+    padding-block: 8px;
   }
 
   .moreToggle,

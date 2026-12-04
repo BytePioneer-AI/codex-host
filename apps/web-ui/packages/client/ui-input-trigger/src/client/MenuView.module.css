@@ -128,6 +128,11 @@
   color: var(--dsw-alias-menu-icon);
 }
 
+.itemIcon:has([data-role-avatar]) {
+  width: 24px;
+  height: 24px;
+}
+
 .itemIcon svg {
   width: 14px;
   height: 14px;
@@ -142,10 +147,14 @@
 }
 
 /* Names without metadata can use all space left by the icon and drill controls. */
-.item:not(:has(.itemAlias, .itemDescription)) .itemName {
+.item:not(:has(.itemAlias, .itemDescription, .itemHint)) .itemName {
   flex: 0 1 auto;
   min-width: 0;
   max-width: none;
+}
+
+.item:not(:has(.itemDescription)) .itemHint {
+  margin-left: auto;
 }
 
 /* The command name beside a localized title, in the description's ink so
@@ -173,6 +182,19 @@
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
   line-height: 18px;
+}
+
+.itemHint {
+  flex: none;
+  max-width: 28%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-left: 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+  opacity: 0.85;
 }
 
 /* Trailing seat on drillable rows (directories): the Tab keycap hint plus the

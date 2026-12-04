@@ -77,6 +77,38 @@ export function withInjectedText(
   };
 }
 
+/**
+ * For public group wakes, deliver only the Thread's initial `<codexhost_role>` startup
+ * instruction (if still unreleased at index 0) and keep any 1:1 `thread/inject_items`
+ * entries queued for the next private 1:1 Turn.
+ */
+export function withRoleOnlyInjectedText(
+  held:
+    | Pick<StoredThreadRecordV1, "pendingInjectedText" | "releasedInjectedTexts" | "roleSnapshot">
+    | null
+    | undefined,
+  text: string,
+): InjectedTurnText {
+  const pending = held?.pendingInjectedText;
+  const released = held?.releasedInjectedTexts ?? 0;
+  const first = pending?.[0];
+  if (
+    released === 0 &&
+    held?.roleSnapshot !== undefined &&
+    first !== undefined &&
+    first.startsWith(`<codexhost_role slug="${held.roleSnapshot.slug}" `) &&
+    first.endsWith("</codexhost_role>")
+  ) {
+    const prefix = `${first}\n\n`;
+    return {
+      text: `${prefix}${text}`,
+      through: 1,
+      prefix: { length: prefix.length, sha256: sha256(prefix) },
+    };
+  }
+  return { text, through: released };
+}
+
 /** Once the Harness accepted the Turn, release the held text it carried. */
 export async function releaseInjectedText(input: {
   thread: ExternalThread;

@@ -23,6 +23,29 @@ async function git(cwd: string, args: string[]): Promise<string> {
   return stdout.trim();
 }
 
+/** Fast read-only check whether an absolute directory resides inside a Git working tree. */
+export async function isGitWorkingTree(cwd: string): Promise<boolean> {
+  if (!path.isAbsolute(cwd)) return false;
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      [
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+        "-C",
+        cwd,
+        "rev-parse",
+        "--is-inside-work-tree",
+      ],
+      { timeout: 3_000, maxBuffer: 65_536, windowsHide: true },
+    );
+    return stdout.trim() === "true";
+  } catch {
+    return false;
+  }
+}
+
 async function exists(file: string): Promise<boolean> {
   try {
     await lstat(file);
@@ -156,14 +179,14 @@ async function createWorktree(
 }
 
 /** Shared CLI/Host filesystem preparation; callers must resolve their own source cwd. */
-export async function startWithDelegationWorktree(
+export async function startWithDelegationWorktree<T>(
   input: { cwd?: string | undefined; branch?: string | undefined; base?: string | undefined },
-  start: (cwd: string | undefined) => Promise<unknown>,
+  start: (cwd: string | undefined) => Promise<T>,
   options: {
     onWorktreePlanned?: (worktree: DelegationWorktree) => Promise<void> | void;
     onWorktreeCreated?: (worktree: DelegationWorktree) => Promise<void> | void;
   } = {},
-): Promise<unknown> {
+): Promise<T | (T & { worktree: DelegationWorktree })> {
   if (input.branch === undefined) {
     if (input.base !== undefined) throw invalid("--base requires --worktree");
     return start(input.cwd);

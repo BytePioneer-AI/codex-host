@@ -1,0 +1,224 @@
+/**
+ * Shared Role directory for every Role surface on this page: the Roles gallery,
+ * the New Thread Harness picker, and the composer `@` menu read one store, so a
+ * save or delete in one place shows everywhere without another fetch.
+ */
+import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
+import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { publishRoleAvatars } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { ModelProviderGroup, ModelSelection } from "@deepseek-ai/dsh-api-remotes/client";
+import {
+  roleModelToSelectionKey,
+  type AgentRole,
+  type RoleAvatar,
+  type RoleCatalogEntry,
+  type RolesCatalogResult,
+  type RolesLikeResult,
+  type SaveAgentRoleInput,
+} from "@codexhost/shared-contracts";
+
+export type {
+  AgentRole,
+  RoleCatalogEntry,
+  RolesCatalogResult,
+  RolesLikeResult,
+  SaveAgentRoleInput,
+} from "@codexhost/shared-contracts";
+
+/** Observable Role list and its load lifecycle. */
+export interface AgentRoleState {
+  readonly roles: readonly AgentRole[];
+  readonly status: "idle" | "loading" | "ready" | "error";
+  readonly error: string | null;
+}
+
+/** A failed Role RPC, keeping the server's error code. */
+export class RoleRequestError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+  }
+}
+
+async function roleCall<T>(method: string, args: Record<string, unknown>): Promise<T> {
+  const response = await fetch(`api/codexhost/roles/${method}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      type: "client-request",
+      rpcId: randomUUID(),
+      method: `codexhost/roles/${method}`,
+      payload: { args },
+    }),
+  });
+  if (!response.ok) throw new RoleRequestError(`HTTP ${String(response.status)}`, "http");
+  const envelope = (await response.json()) as {
+    result: { ok: true; value: T } | { ok: false; error: { message: string; code: string } };
+  };
+  if (!envelope.result.ok)
+    throw new RoleRequestError(envelope.result.error.message, envelope.result.error.code);
+  return envelope.result.value;
+}
+
+function sortRoles(roles: readonly AgentRole[]): AgentRole[] {
+  return [...roles].sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/** The page-wide Role directory; one instance lives on `ctx.modelDirectories.roles`. */
+export class AgentRoleStore {
+  readonly store: SnapshotStore<AgentRoleState> = createSnapshotStore<AgentRoleState>({
+    roles: [],
+    status: "idle",
+    error: null,
+  });
+  private inflight: Promise<readonly AgentRole[]> | undefined;
+  private stale = false;
+
+  /**
+   * Load the Role list once; concurrent callers share the in-flight read.
+   * @returns the current Roles.
+   */
+  load(): Promise<readonly AgentRole[]> {
+    const state = this.store.getSnapshot();
+    if (state.status === "ready" && !this.stale) return Promise.resolve(state.roles);
+    return this.refresh();
+  }
+
+  /** Re-read the list, e.g. after another tab changed it. */
+  refresh(): Promise<readonly AgentRole[]> {
+    if (this.inflight !== undefined) {
+      this.stale = true;
+      return this.inflight;
+    }
+    this.stale = false;
+    this.store.update((draft) => {
+      if (draft.status !== "ready") draft.status = "loading";
+      draft.error = null;
+    });
+    const locale =
+      (typeof document !== "undefined" ? document.documentElement.lang : "") ||
+      (typeof navigator !== "undefined" ? navigator.language : "");
+    const operation = roleCall<{ roles: AgentRole[] }>("list", locale ? { locale } : {})
+      .then(({ roles }) => {
+        this.replace(roles);
+        return this.store.getSnapshot().roles;
+      })
+      .catch((error: unknown) => {
+        this.store.update((draft) => {
+          draft.status = "error";
+          draft.error = error instanceof Error ? error.message : String(error);
+        });
+        throw error;
+      })
+      .finally(() => {
+        this.inflight = undefined;
+        if (this.stale) void this.refresh().catch(() => undefined);
+      });
+    this.inflight = operation;
+    return operation;
+  }
+
+  /**
+   * Create or update a Role; the store reflects the saved Role immediately.
+   * @param input - Role fields; omit `slug` to let the Host derive one.
+   * @returns the persisted Role.
+   */
+  async save(input: SaveAgentRoleInput): Promise<AgentRole> {
+    const { role } = await roleCall<{ role: AgentRole }>("save", { ...input });
+    this.replace([...this.store.getSnapshot().roles.filter((r) => r.slug !== role.slug), role]);
+    return role;
+  }
+
+  /**
+   * Delete a Role; existing Threads keep their frozen Role snapshot.
+   * @param slug - Role to remove.
+   */
+  async remove(slug: string): Promise<void> {
+    await roleCall<{ deleted: boolean }>("delete", { slug });
+    this.replace(this.store.getSnapshot().roles.filter((role) => role.slug !== slug));
+  }
+
+  /** Fetch the curated Role catalog from the Host (cached with mirror fallback). */
+  async loadCatalog(refresh = false): Promise<RolesCatalogResult> {
+    return roleCall<RolesCatalogResult>("catalog", refresh ? { refresh: true } : {});
+  }
+
+  /** Record a like for a curated Role (enforced up to 5 per Role on the Host). */
+  async likeCatalogRole(slug: string): Promise<RolesLikeResult> {
+    return roleCall<RolesLikeResult>("like", { slug });
+  }
+
+  /**
+   * Upload a custom portrait; the server validates type and size by content.
+   * @param file - PNG, JPEG, or WebP image up to 2 MiB.
+   * @returns the avatar reference to store on the Role.
+   */
+  async uploadAvatar(file: Blob): Promise<RoleAvatar> {
+    const response = await fetch("api/codexhost/roles/avatar", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": file.type || "application/octet-stream" },
+      body: file,
+    });
+    const body = (await response.json().catch(() => ({}))) as {
+      avatar?: string;
+      error?: string;
+    };
+    if (!response.ok || typeof body.avatar !== "string")
+      throw new RoleRequestError(body.error ?? `HTTP ${String(response.status)}`, "upload");
+    return body.avatar as RoleAvatar;
+  }
+
+  private replace(roles: readonly AgentRole[]): void {
+    const sorted = sortRoles(roles);
+    publishRoleAvatars(sorted);
+    this.store.update((draft) => {
+      draft.roles = sorted as AgentRole[];
+      draft.status = "ready";
+      draft.error = null;
+    });
+  }
+}
+
+/**
+ * The draft selection a Role pre-fills: its Harness, its Model (or the user's
+ * remembered/first Model of that Harness), and its Thinking option when set.
+ * @param role - Role being selected.
+ * @param group - the Role's Harness group from the ready catalog.
+ * @param remembered - the user's last selection for that Harness, if any.
+ * @returns the selection, or undefined when the Harness has no usable Model.
+ */
+export function roleModelSelection(
+  role: Pick<AgentRole, "harnessId" | "model" | "thinkingOptionId">,
+  group: ModelProviderGroup | undefined,
+  remembered?: ModelSelection,
+): ModelSelection | undefined {
+  const models = group?.models ?? [];
+  const roleModelKey = role.model === undefined ? undefined : roleModelToSelectionKey(role.model);
+  const model =
+    (roleModelKey === undefined ? undefined : models.find((m) => m.id === roleModelKey)) ??
+    (roleModelKey === undefined ? undefined : { id: roleModelKey, reasoning: undefined }) ??
+    models.find((m) => m.id === remembered?.model) ??
+    models[0];
+  if (model === undefined) return undefined;
+  const efforts = model.reasoning?.efforts ?? [];
+  const roleThinking =
+    role.thinkingOptionId !== undefined &&
+    (efforts.length === 0 || efforts.some((option) => option.id === role.thinkingOptionId))
+      ? role.thinkingOptionId
+      : undefined;
+  const reasoningEffort =
+    roleThinking ??
+    (efforts.some((option) => option.id === remembered?.reasoningEffort)
+      ? remembered?.reasoningEffort
+      : undefined) ??
+    model.reasoning?.defaultEffort;
+  return {
+    provider: role.harnessId,
+    model: model.id,
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+  };
+}

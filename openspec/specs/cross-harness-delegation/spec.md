@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change add-cross-harness-delegation. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: 委派能力通过两处内容一致的薄 Agent Skill 发现
 codexhost SHALL 从同一权威模板向 `~/.agents/skills/codexhost-delegation/SKILL.md` 与 `~/.claude/skills/codexhost-delegation/SKILL.md` 安装内容完全一致的用户级 Skill。Skill SHALL 仅服务发起方发现委派能力，并 SHALL 指示 Agent 在执行前通过 Host 提供的 `CODEXHOST_CLI_PATH` 运行 `delegate --help` 获取当前版本的权威用法；该变量缺失时可回退到 PATH 上的 `codexhost`。Host MUST NOT 为委派发现而扫描或改写用户 Turn、追加提示文本，或重写原生 Codex 请求。
 
@@ -37,10 +39,10 @@ codexhost SHALL 从同一权威模板向 `~/.agents/skills/codexhost-delegation/
 - **AND** MUST NOT 复制完整 CLI 命令文档、动态 Thread 标识或结果回流规则
 
 #### Scenario: 任意 Harness 的用户 Turn 被提交
-- **WHEN** 用户向外部 Harness 或原生 Codex Thread 提交 Turn
+- **WHEN** 用户向外部 Harness 或原生 Codex Thread 提交不含有效委派/Role carrier 的普通 Turn
 - **THEN** Host SHALL 将用户输入按该 Harness 的既有语义处理
 - **AND** MUST NOT 为委派发现追加隐藏或可见提示
-- **AND** 原生 Codex 请求的字段与转发语义 SHALL 保持不变
+- **AND** 原生 Codex 请求的字段与转发语义 SHALL 保持不变（含有效委派或 Role carrier 的 Turn 按对应改写规则处理）
 
 #### Scenario: Host 向被委派方投递任务
 - **WHEN** Host 为目标 Harness 创建 Session/Thread 并投递任务 Turn
@@ -626,7 +628,6 @@ Web SHALL 在未发送的 Web 草稿及已创建、可输入的本地共享 exte
 - **THEN** 该请求 MUST NOT 从历史文本、工具输出或屏幕内容重建为可回答请求
 - **AND** 待回答请求 SHALL 只存在于当前 Runtime 内存中
 
-
 ### Requirement: 原生异步委派问题
 
 原生 Codex 的 `delivery: "async"` 结构化问题 SHALL 通过 `pendingQuestions`、answer、wait 和一次性 watch 暴露。Web 与委派 SHALL 共用原生客户端通道的题目解析、待答事实、领取和结算；每题 SHALL 有独立凭证和 `kind: "requestUserInputAsync"`，保留原生题目和来源身份。异步问题 MUST NOT 强制阻塞原生 Turn；同步请求 SHALL 保留原答复格式。
@@ -738,3 +739,32 @@ codexhost SHALL 在共享 Harness 偏好中为每个 Harness 独立保存被委�
 #### Scenario: Codex Desktop 远端主机保持只读边界
 - **WHEN** 调用方对 `remote-ssh*` 或 `remote-control:*` 主机执行 `thread read` 以外的写操作或 `wait`
 - **THEN** 系统明确拒绝且不回退到本机，而 `thread read` 保持既有行为不变
+
+### Requirement: Delegate to a Role via `--role <slug>` with Host-side resolution
+`codexhost delegate start` SHALL accept `--role <slug>` (as an alternative or complement to `--harness`). Host SHALL resolve the Role's `harnessId`, default `model`, `thinkingOptionId`, and startup `instructions` on the Host with precedence `explicit CLI flags > Role config > delegation.byHarness defaults > Harness native default`.
+
+#### Scenario: Delegate with `--role` without repeating Harness or prompt
+- **WHEN** an active Agent runs `codexhost delegate start --role reviewer --task "Review PR #123"`
+- **THEN** Host SHALL resolve `reviewer` from the Role store, create a child Thread on `reviewer`'s bound Harness with `reviewer`'s Model and Thinking defaults, inject `reviewer`'s full Markdown instructions on Turn 1, and persist `roleSnapshot` on the child Thread
+- **AND** the parent Agent MUST NOT be required to supply `--harness` or copy the Role's instructions into `--task`
+
+#### Scenario: Explicit CLI flag overrides Role model
+- **WHEN** a caller runs `codexhost delegate start --role reviewer --model <override-model> --task "..."`
+- **THEN** Host SHALL use `<override-model>` instead of the Role's default model while still injecting `reviewer`'s instructions and persisting `roleSnapshot`
+
+#### Scenario: Unknown Role slug fails cleanly
+- **WHEN** a caller runs `codexhost delegate start --role nonexistent --task "..."`
+- **THEN** Host SHALL reject the request with a structured `ROLE_NOT_FOUND` error without creating any Thread or worktree
+
+### Requirement: `@role` mentions rewrite into LLM-mediated delegation hints
+The delegation mention carrier SHALL support `subagent://codexhost-role/<slug>` links produced by the composer `@` menu. Before sending a Turn to an external Harness or native Codex, Host SHALL strip raw role carrier links to readable `@<Label>` text and append a concise delegation instruction referencing `delegate start --role <slug>` and the Role's short `description`, without injecting the Role's full Markdown `instructions` into the parent context.
+
+#### Scenario: User mentions one or more Roles in a multi-step prompt
+- **WHEN** a user submits a prompt containing `[@调研员](subagent://codexhost-role/researcher)` and `[@审查官](subagent://codexhost-role/reviewer)`
+- **THEN** Host SHALL replace the carrier links with `@调研员` and `@审查官` and append a single delegation hint directing the active Agent to invoke `delegate start --role researcher` and `delegate start --role reviewer` in the user's requested order
+- **AND** Host MUST NOT automatically spawn child Threads bypassing the active Agent
+- **AND** Host MUST NOT inject the full instructions of `researcher` or `reviewer` into the parent Turn
+
+#### Scenario: Role mention in composer `@` picker
+- **WHEN** a user types `@` in the CH Web composer
+- **THEN** Roles SHALL appear above raw Harnesses and files/threads, displaying each Role's avatar, name, 1-line responsibility, and underlying Harness

@@ -51,6 +51,10 @@
 <td width="160" align="center"><a href="https://vibeapi.cc/sign-up?aff=AOYp"><img src="../imgs/sponsors/vibeapi.jpg" alt="VibeAPI" width="145" /></a></td>
 <td><b>VibeAPI</b>의 후원에 감사드립니다! 개발자와 팀을 위해 Codex, Claude 등 주요 AI 모델의 통합 액세스, 99.9% SLA, 95%+ 캐시 적중률 및 24/7 기술 지원을 제공합니다. <a href="https://vibeapi.cc/sign-up?aff=AOYp">VibeAPI 알아보기 →</a></td>
 </tr>
+<tr>
+<td width="160" align="center"><a href="https://mtnapi.com/r/chosde"><img src="../imgs/sponsors/mtnapi.png" alt="Mountains API" width="145" /></a></td>
+<td><b>Mountains API</b>의 후원에 감사드립니다! 더 합리적인 가격으로 ChatGPT 모델을 이용할 수 있으며, 매일 출석 체크로 크레딧을 적립하고 비정기 충전 프로모션 혜택도 받을 수 있습니다. 지금 가입하고 지원 티켓을 제출하면 1.00 테스트 크레딧을 신청할 수 있습니다. <a href="https://mtnapi.com/r/chosde">Mountains API 가입하기 →</a></td>
+</tr>
 </table>
 
 </details>
@@ -150,6 +154,7 @@ npm install -g @codexhost/cli
 codexhost          # 데스크톱 실행 (독립 앱 또는 공식 Codex 확장 모드)
 codexhost app      # 경량 독립 클라이언트 바로 실행
 codexhost web      # 로컬 Web UI 시작
+codexhost web pair # 서버 / SSH 터미널에서 원격 접속 설정
 codexhost status   # 서비스 상태 확인
 codexhost update   # 최신 버전으로 업그레이드
 codexhost shortcut install|remove|status  # macOS / Windows 데스크톱 아이콘 관리

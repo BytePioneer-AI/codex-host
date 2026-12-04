@@ -32,6 +32,15 @@ export function pointerModality(): boolean {
   return pointer;
 }
 
+/** Whether the primary pointer is coarse, as on a phone or touch-first tablet. */
+export function hasCoarsePrimaryPointer(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  );
+}
+
 if (typeof window !== "undefined") {
   window.addEventListener(
     "pointerdown",

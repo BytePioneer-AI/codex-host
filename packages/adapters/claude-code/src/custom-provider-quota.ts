@@ -1,0 +1,425 @@
+import { readFile, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import {
+  harnessAccountSnapshotSchema,
+  type AccountCreditsSnapshot,
+  type HarnessAccountSnapshot,
+} from "@codexhost/shared-contracts";
+
+/**
+ * Custom Anthropic-compatible Providers configured for Claude Code via
+ * `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` do not
+ * surface official Claude.ai OAuth `rate_limits` through the Agent SDK.
+ *
+ * Query the configured Provider's own origin (never official Anthropic hosts,
+ * and never following redirects) for structured read-only seat or key quota.
+ */
+const SEAT_QUOTA_PATH = "/quota-api/seats";
+const KEY_QUOTA_PATH = "/v1/me/quota";
+const REQUEST_TIMEOUT_MS = 10_000;
+const SEAT_QUOTA_TIMEOUT_MS = 5_000;
+const MAX_CUSTOM_PROVIDER_ACCOUNTS = 8;
+
+export interface ClaudeCustomProviderConfig {
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  readonly hostLabel: string;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function trimmedString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function finiteNonNegative(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function finitePositive(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function validResetAt(value: unknown): string | undefined {
+  const text = trimmedString(value);
+  return text && Number.isFinite(Date.parse(text)) ? text : undefined;
+}
+
+function roundTwoDecimals(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function isOfficialAnthropicHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/\.+$/u, "");
+  return normalized === "anthropic.com" || normalized.endsWith(".anthropic.com");
+}
+
+function parseCustomProviderBaseUrl(baseUrl: string): URL | null {
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== "https:" && url.protocol !== "http:") || !url.hostname) return null;
+  if (isOfficialAnthropicHost(url.hostname)) return null;
+  return url;
+}
+
+export function customProviderEndpoint(baseUrl: string, pathname: string): string | null {
+  const url = parseCustomProviderBaseUrl(baseUrl);
+  if (!url) return null;
+  url.username = "";
+  url.password = "";
+  url.pathname = pathname;
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}
+
+function claudeConfigDirectory(environment: NodeJS.ProcessEnv): string {
+  const home = environment.HOME || environment.USERPROFILE || os.homedir();
+  const configured = trimmedString(environment.CLAUDE_CONFIG_DIR);
+  return configured ? path.resolve(home, configured) : path.join(home, ".claude");
+}
+
+async function readUserSettingsEnv(
+  environment: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<Record<string, string>> {
+  const file = path.join(claudeConfigDirectory(environment), "settings.json");
+  try {
+    signal?.throwIfAborted();
+    if (!(await stat(file)).isFile()) return {};
+    const text = await readFile(file, {
+      encoding: "utf8",
+      ...(signal ? { signal } : {}),
+    });
+    const parsed: unknown = JSON.parse(text);
+    const env = record(record(parsed).env);
+    const result: Record<string, string> = {};
+    for (const [key, value] of Object.entries(env)) {
+      if (typeof value === "string") result[key] = value;
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Resolve a non-official Anthropic-compatible Provider from Claude Code's
+ * process environment and user `settings.json` `env` (matching Claude Code
+ * precedence where `settings.json` `env` overrides inherited process env).
+ */
+export async function readClaudeCustomProviderConfig(
+  environment: NodeJS.ProcessEnv = process.env,
+  signal?: AbortSignal,
+): Promise<ClaudeCustomProviderConfig | null> {
+  const settingsEnv = await readUserSettingsEnv(environment, signal);
+  const env: NodeJS.ProcessEnv = { ...environment, ...settingsEnv };
+  const baseUrl = trimmedString(env.ANTHROPIC_BASE_URL);
+  const apiKey = trimmedString(env.ANTHROPIC_AUTH_TOKEN) ?? trimmedString(env.ANTHROPIC_API_KEY);
+  if (!baseUrl || !apiKey) return null;
+  const parsedUrl = parseCustomProviderBaseUrl(baseUrl);
+  if (!parsedUrl) return null;
+  return {
+    baseUrl,
+    apiKey,
+    hostLabel: parsedUrl.hostname,
+  };
+}
+
+interface ProjectedWindow {
+  readonly product: string;
+  readonly periodType: AccountCreditsSnapshot["periodType"];
+  readonly scope?: { readonly id: string; readonly label: string };
+  readonly usagePercent: number;
+  readonly used?: number;
+  readonly limit?: number;
+  readonly unit?: string;
+  readonly resetsAt?: string;
+}
+
+function creditsFromWindows(windows: readonly ProjectedWindow[]): AccountCreditsSnapshot | null {
+  const [primary, ...others] = windows;
+  if (!primary) return null;
+  const genericPrimary =
+    !primary.scope && (primary.product === "5-hour window" || primary.product === "7-day window");
+  return {
+    usedPercent: primary.usagePercent,
+    periodType: primary.periodType,
+    ...(primary.scope ? { scope: primary.scope } : {}),
+    ...(!genericPrimary ? { label: primary.product } : {}),
+    ...(primary.used !== undefined ? { used: primary.used } : {}),
+    ...(primary.limit !== undefined ? { limit: primary.limit } : {}),
+    ...(primary.unit ? { unit: primary.unit } : {}),
+    ...(primary.resetsAt ? { resetsAt: primary.resetsAt } : {}),
+    ...(others.length
+      ? {
+          productUsage: others.map(
+            ({ product, periodType, scope, usagePercent, used, limit, unit, resetsAt }) => ({
+              product,
+              periodType,
+              ...(scope ? { scope } : {}),
+              usagePercent,
+              ...(used !== undefined ? { used } : {}),
+              ...(limit !== undefined ? { limit } : {}),
+              ...(unit ? { unit } : {}),
+              ...(resetsAt ? { resetsAt } : {}),
+            }),
+          ),
+        }
+      : {}),
+  };
+}
+
+function readSeatWindow(
+  value: unknown,
+  product: string,
+  periodType: AccountCreditsSnapshot["periodType"],
+  scope?: string,
+): ProjectedWindow | null {
+  const window = record(value);
+  const ratio = finiteNonNegative(window.used);
+  if (ratio === null || ratio > 1) return null;
+  const resetsAt = validResetAt(window.reset_at);
+  return {
+    product,
+    periodType,
+    ...(scope ? { scope: { id: scope, label: scope } } : {}),
+    usagePercent: Math.round(ratio * 10_000) / 100,
+    ...(resetsAt ? { resetsAt } : {}),
+  };
+}
+
+/**
+ * Project `GET /quota-api/seats` (`object: "key_seats"`) into CodexHost
+ * account snapshots. Missing or invalid windows are omitted rather than
+ * fabricated; real zero utilization is preserved.
+ */
+export function projectCustomProviderSeatQuota(
+  payload: unknown,
+  fallbackLabel?: string,
+): HarnessAccountSnapshot[] {
+  const data = record(payload);
+  if (data.object !== "key_seats" || !Array.isArray(data.seats)) return [];
+  const baseLabel = trimmedString(data.name) ?? trimmedString(fallbackLabel);
+  const multiSeat = data.seats.length > 1;
+  const accounts: HarnessAccountSnapshot[] = [];
+
+  for (const [index, entry] of data.seats.entries()) {
+    if (accounts.length >= MAX_CUSTOM_PROVIDER_ACCOUNTS) break;
+    const seat = record(entry);
+    const windows = [
+      readSeatWindow(seat.w5h, "5-hour window", "five_hour"),
+      readSeatWindow(seat.w7d, "7-day window", "seven_day"),
+      readSeatWindow(seat.opus7d, "Opus · 7-day", "seven_day", "Opus"),
+      readSeatWindow(seat.sonnet7d, "Sonnet · 7-day", "seven_day", "Sonnet"),
+      readSeatWindow(seat.fable7d, "Fable · 7-day", "seven_day", "Fable"),
+    ].filter((window): window is ProjectedWindow => window !== null);
+    const credits = creditsFromWindows(windows);
+    if (!credits) continue;
+
+    const seatNo =
+      typeof seat.no === "number" && Number.isSafeInteger(seat.no) && seat.no > 0
+        ? seat.no
+        : index + 1;
+    const label = multiSeat
+      ? baseLabel
+        ? `${baseLabel} · #${seatNo}`
+        : `#${seatNo}`
+      : (baseLabel ?? `#${seatNo}`);
+    const plan = trimmedString(seat.tier);
+    const parsed = harnessAccountSnapshotSchema.safeParse({
+      ...(label ? { label: label.slice(0, 256) } : {}),
+      ...(plan ? { plan: plan.slice(0, 128) } : {}),
+      credits,
+    });
+    if (parsed.success) accounts.push(parsed.data);
+  }
+
+  return accounts;
+}
+
+function readCappedUsdWindow(
+  value: unknown,
+  product: string,
+  periodType: AccountCreditsSnapshot["periodType"],
+): ProjectedWindow | null {
+  const window = record(value);
+  const limit = finitePositive(window.limit);
+  const used = finiteNonNegative(window.used);
+  if (limit === null || used === null) return null;
+  const resetsAt = validResetAt(window.reset_at);
+  return {
+    product,
+    periodType,
+    usagePercent: Math.min(100, Math.round((used / limit) * 10_000) / 100),
+    used: roundTwoDecimals(used),
+    limit: roundTwoDecimals(limit),
+    unit: "USD",
+    ...(resetsAt ? { resetsAt } : {}),
+  };
+}
+
+/**
+ * Project `GET /v1/me/quota` (`object: "api_key_quota"`) when a custom Provider
+ * key has no dedicated seats but enforces explicit USD window or total limits.
+ * Unlimited keys (every limit `null`) are omitted.
+ */
+export function projectCustomProviderKeyQuota(
+  payload: unknown,
+  fallbackLabel?: string,
+): HarnessAccountSnapshot | null {
+  const data = record(payload);
+  if (data.object !== "api_key_quota") return null;
+  const key = record(data.key);
+  if (key.expired === true) return null;
+  if (typeof key.status === "string" && key.status !== "active") return null;
+  const label = trimmedString(key.name) ?? trimmedString(fallbackLabel);
+
+  const windowsMap = record(data.windows);
+  const windows = [
+    readCappedUsdWindow(windowsMap["5h"], "5-hour window", "five_hour"),
+    readCappedUsdWindow(windowsMap["7d"], "7-day window", "seven_day"),
+  ].filter((window): window is ProjectedWindow => window !== null);
+  const credits = creditsFromWindows(windows);
+  if (credits) {
+    const parsed = harnessAccountSnapshotSchema.safeParse({
+      ...(label ? { label: label.slice(0, 256) } : {}),
+      credits,
+    });
+    return parsed.success ? parsed.data : null;
+  }
+
+  const usd = record(data.usd);
+  const limit = finitePositive(usd.limit);
+  if (limit === null) return null;
+  const used = finiteNonNegative(usd.used);
+  const remaining =
+    finiteNonNegative(usd.remaining) ?? (used !== null ? Math.max(0, limit - used) : null);
+  if (remaining === null) return null;
+  const parsed = harnessAccountSnapshotSchema.safeParse({
+    ...(label ? { label: label.slice(0, 256) } : {}),
+    balance: {
+      amount: roundTwoDecimals(remaining),
+      currency: "USD",
+      ...(label ? { label: label.slice(0, 128) } : {}),
+    },
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+async function fetchJson(
+  url: string,
+  apiKey: string,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<unknown | null> {
+  const response = await fetchImpl(url, {
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      Accept: "application/json",
+    },
+    redirect: "error",
+    signal,
+  });
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  return await response.json();
+}
+
+async function withTimeout<T>(
+  callerSignal: AbortSignal | undefined,
+  timeoutMs: number,
+  task: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  callerSignal?.throwIfAborted();
+  const controller = new AbortController();
+  let rejectOnAbort!: (reason?: unknown) => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    rejectOnAbort = reject;
+  });
+  const abort = (reason: unknown) => {
+    if (!controller.signal.aborted) controller.abort(reason);
+    rejectOnAbort(reason);
+  };
+  const onCallerAbort = () => abort(callerSignal?.reason ?? new Error("Aborted"));
+  callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+  const timer = setTimeout(
+    () => abort(new Error("Custom Provider quota request timed out")),
+    timeoutMs,
+  );
+  timer.unref();
+  const pending = Promise.resolve().then(() => task(controller.signal));
+  void pending.catch(() => undefined);
+  try {
+    return await Promise.race([pending, aborted]);
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener("abort", onCallerAbort);
+  }
+}
+
+/**
+ * Fetch read-only account quota from a configured non-official Claude Provider's
+ * own origin. Never sends credentials to official Anthropic endpoints or across
+ * HTTP redirects. Every failure yields an empty list.
+ */
+export async function fetchClaudeCustomProviderAccounts(
+  input: {
+    environment?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+    fetch?: typeof fetch;
+    readConfig?: (signal?: AbortSignal) => Promise<ClaudeCustomProviderConfig | null>;
+  } = {},
+): Promise<HarnessAccountSnapshot[]> {
+  try {
+    const callerSignal = input.signal;
+    callerSignal?.throwIfAborted();
+    const deadline = Date.now() + REQUEST_TIMEOUT_MS;
+    const remainingMs = () => Math.max(0, deadline - Date.now());
+    const environment = input.environment ?? process.env;
+    const config = await withTimeout(callerSignal, remainingMs(), (signal) =>
+      input.readConfig
+        ? input.readConfig(signal)
+        : readClaudeCustomProviderConfig(environment, signal),
+    );
+    if (!config || callerSignal?.aborted) return [];
+
+    const fetchImpl = input.fetch ?? fetch;
+    const seatsUrl = customProviderEndpoint(config.baseUrl, SEAT_QUOTA_PATH);
+    const seatsBudget = Math.min(SEAT_QUOTA_TIMEOUT_MS, remainingMs());
+    if (seatsUrl && seatsBudget > 0) {
+      const seatsPayload = await withTimeout(callerSignal, seatsBudget, (signal) =>
+        fetchJson(seatsUrl, config.apiKey, fetchImpl, signal),
+      ).catch(() => null);
+      if (callerSignal?.aborted) return [];
+      const seats = projectCustomProviderSeatQuota(seatsPayload, config.hostLabel);
+      if (seats.length > 0) return seats;
+    }
+
+    const quotaUrl = customProviderEndpoint(config.baseUrl, KEY_QUOTA_PATH);
+    const quotaBudget = remainingMs();
+    if (!quotaUrl || quotaBudget <= 0 || callerSignal?.aborted) return [];
+    const quotaPayload = await withTimeout(callerSignal, quotaBudget, (signal) =>
+      fetchJson(quotaUrl, config.apiKey, fetchImpl, signal),
+    ).catch(() => null);
+    if (callerSignal?.aborted) return [];
+    const account = projectCustomProviderKeyQuota(quotaPayload, config.hostLabel);
+    return account ? [account] : [];
+  } catch {
+    return [];
+  }
+}

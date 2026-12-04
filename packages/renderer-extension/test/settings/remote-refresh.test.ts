@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { RuntimeStatus } from "@codexhost/shared-contracts";
+import type { RemoteSshSetupParams, RuntimeStatus } from "@codexhost/shared-contracts";
+import type { RemoteConnectionsControl } from "../../src/remote-connections-control.js";
 import type { CodexSshConnection } from "../../src/codex-ssh-adapter.js";
 import type {
   RemoteCardAction,
@@ -11,6 +12,7 @@ import { rendererSettingsMessages } from "../../src/settings/localization.js";
 const ui = vi.hoisted(() => ({
   actions: new Map<string, (action: RemoteCardAction) => void>(),
   rows: new Map<string, RemoteConnectionRow>(),
+  confirmRestart: undefined as (() => Promise<void>) | undefined,
 }));
 vi.mock("../../src/settings/icons.js", () => ({ createRendererSettingsIcon: () => "icon" }));
 vi.mock("../../src/settings/remote-connections-card.js", async (original) => ({
@@ -25,6 +27,12 @@ vi.mock("../../src/settings/remote-connections-card.js", async (original) => ({
     ui.rows.set(row.connection.hostId, row);
     ui.actions.set(row.connection.hostId, action);
     return document.createElement("article");
+  },
+}));
+vi.mock("../../src/settings/remote-connections-dialogs.js", async (original) => ({
+  ...(await original<object>()),
+  openRemoteServiceRestart(options: { restart(): Promise<void> }) {
+    ui.confirmRestart = options.restart;
   },
 }));
 
@@ -98,7 +106,7 @@ const status = (): RuntimeStatus => ({
   updateSupported: true,
   update: { phase: "idle", targetVersion: null, error: null },
 });
-const connection = (hostId: string): CodexSshConnection => ({
+const connection = (hostId: string, autoConnect = true): CodexSshConnection => ({
   hostId,
   displayName: hostId,
   source: "codex-managed",
@@ -106,7 +114,7 @@ const connection = (hostId: string): CodexSshConnection => ({
   sshAlias: null,
   sshPort: 22,
   identity: null,
-  autoConnect: true,
+  autoConnect,
 });
 const settle = () => vi.advanceTimersByTimeAsync(0);
 function setup() {
@@ -114,21 +122,32 @@ function setup() {
   vi.stubGlobal("HTMLElement", Element);
   ui.actions.clear();
   ui.rows.clear();
+  ui.confirmRestart = undefined;
   const document = new DocumentFixture();
   const content = document.createElement();
   const controller = new AbortController();
-  const control = {
+  const calls: string[] = [];
+  const connectSignals: (AbortSignal | undefined)[] = [];
+  const control: RemoteConnectionsControl = {
     ssh: {
       list: vi.fn(async () => [connection("host")]),
       state: vi.fn<(host: string) => Promise<{ state: string; error: string | null }>>(
         async () => ({ state: "connected", error: null }),
       ),
-      connect: vi.fn(async () => {}),
+      connect: vi.fn(async (_hostId, enabled, signal) => {
+        calls.push(`connect:${enabled}`);
+        connectSignals.push(signal);
+      }),
       save: vi.fn(async () => {}),
       remove: vi.fn(async () => {}),
     },
-    runtime: vi.fn<(host: string) => Promise<RuntimeStatus>>(async () => status()),
-    setup: vi.fn(async () => ({ state: "installed" as const })),
+    runtime: vi.fn(async (_hostId: string) => status()),
+    setup: vi.fn(
+      async (_connection: CodexSshConnection, action: RemoteSshSetupParams["action"]) => {
+        calls.push(`setup:${action}`);
+        return { state: "installed" as const };
+      },
+    ),
     update: vi.fn(async () => status()),
   };
   const mount = () =>
@@ -150,7 +169,7 @@ function setup() {
       .find((element) => element.title === "刷新")
       ?.dispatchEvent(new Event("click"));
   };
-  return { control, document, controller, content, mount, visible, refresh };
+  return { control, calls, connectSignals, document, controller, content, mount, visible, refresh };
 }
 afterEach(() => {
   vi.useRealTimers();
@@ -266,6 +285,184 @@ it("polls other hosts during an operation and confirms the acted host immediatel
   expect(b.control.ssh.state).toHaveBeenCalledTimes(2);
   expect(ui.rows.get("host")?.pending).toBeNull();
   expect(b.control.setup).toHaveBeenCalledOnce();
+  dispose?.();
+});
+
+it.each([true, false])(
+  "restarts through SSH and restores the desired connection state (%s)",
+  async (autoConnect) => {
+    const b = setup();
+    b.control.ssh.list.mockResolvedValue([connection("host", autoConnect)]);
+    const dispose = b.mount();
+    await settle();
+    b.calls.length = 0;
+    b.control.ssh.connect.mockClear();
+    b.control.setup.mockClear();
+
+    ui.actions.get("host")?.("restart");
+    const confirm = ui.confirmRestart;
+    if (!confirm) throw new Error("Restart confirmation was not shown");
+    await confirm();
+
+    expect(b.calls).toEqual(["connect:false", "setup:restart", `connect:${autoConnect}`]);
+    expect(b.connectSignals).toEqual([b.controller.signal, undefined]);
+    expect(b.control.setup).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: "host" }),
+      "restart",
+    );
+    expect(b.control.update).not.toHaveBeenCalled();
+    dispose?.();
+  },
+);
+
+it("restores the connection preference from the latest row when confirmation is submitted", async () => {
+  const b = setup();
+  const dispose = b.mount();
+  await settle();
+  b.calls.length = 0;
+  b.connectSignals.length = 0;
+  b.control.ssh.connect.mockClear();
+  b.control.setup.mockClear();
+
+  ui.actions.get("host")?.("restart");
+  const confirm = ui.confirmRestart;
+  if (!confirm) throw new Error("Restart confirmation was not shown");
+
+  b.control.ssh.list.mockResolvedValue([connection("host", false)]);
+  b.refresh();
+  await settle();
+  expect(ui.rows.get("host")?.connection.autoConnect).toBe(false);
+
+  await confirm();
+
+  expect(b.calls).toEqual(["connect:false", "setup:restart", "connect:false"]);
+  expect(b.control.setup).toHaveBeenCalledWith(
+    expect.objectContaining({ hostId: "host", autoConnect: true }),
+    "restart",
+  );
+  dispose?.();
+});
+
+it("rejects a stale restart confirmation after the SSH target changes", async () => {
+  const b = setup();
+  const dispose = b.mount();
+  await settle();
+  b.calls.length = 0;
+  b.control.ssh.connect.mockClear();
+  b.control.setup.mockClear();
+
+  ui.actions.get("host")?.("restart");
+  const confirm = ui.confirmRestart;
+  if (!confirm) throw new Error("Restart confirmation was not shown");
+
+  b.control.ssh.list.mockResolvedValue([
+    { ...connection("host", false), sshHost: "user@replacement.example" },
+  ]);
+  b.refresh();
+  await settle();
+  expect(ui.rows.get("host")?.connection.sshHost).toBe("user@replacement.example");
+
+  await expect(confirm()).rejects.toThrow("SSH 连接已更改");
+  expect(b.calls).toEqual([]);
+  expect(b.control.setup).not.toHaveBeenCalled();
+  dispose?.();
+});
+
+it("waits for the auto-connect disable acknowledgement before restarting", async () => {
+  const b = setup();
+  const dispose = b.mount();
+  await settle();
+  b.calls.length = 0;
+  b.connectSignals.length = 0;
+  b.control.ssh.connect.mockClear();
+  b.control.setup.mockClear();
+  let acknowledgeDisable = () => {};
+  b.control.ssh.connect.mockImplementationOnce(async (_hostId, enabled, signal) => {
+    b.calls.push(`connect:${enabled}`);
+    b.connectSignals.push(signal);
+    await new Promise<void>((resolve) => {
+      acknowledgeDisable = resolve;
+    });
+  });
+
+  ui.actions.get("host")?.("restart");
+  const confirm = ui.confirmRestart;
+  if (!confirm) throw new Error("Restart confirmation was not shown");
+  const restart = confirm();
+  await settle();
+  expect(b.calls).toEqual(["connect:false"]);
+  expect(b.control.setup).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(3_001);
+  expect(b.control.setup).not.toHaveBeenCalled();
+
+  acknowledgeDisable();
+  await restart;
+  expect(b.calls).toEqual(["connect:false", "setup:restart", "connect:true"]);
+  expect(b.connectSignals).toEqual([b.controller.signal, undefined]);
+  dispose?.();
+});
+
+it("restores the connection state and reports an SSH restart failure", async () => {
+  const b = setup();
+  const dispose = b.mount();
+  await settle();
+  b.calls.length = 0;
+  b.control.ssh.connect.mockClear();
+  b.control.setup.mockClear();
+  b.control.runtime.mockImplementation(async (hostId: string) => {
+    if (hostId === "local") return status();
+    throw new Error("Remote runtime unavailable");
+  });
+  b.control.setup.mockImplementationOnce(async (_connection, action) => {
+    b.calls.push(`setup:${action}`);
+    throw new Error("SSH restart failed");
+  });
+
+  ui.actions.get("host")?.("restart");
+  const confirm = ui.confirmRestart;
+  if (!confirm) throw new Error("Restart confirmation was not shown");
+  await expect(confirm()).rejects.toThrow("SSH restart failed");
+  await settle();
+
+  expect(b.calls.slice(0, 3)).toEqual(["connect:false", "setup:restart", "connect:true"]);
+  expect(ui.rows.get("host")?.remote).toBeNull();
+  expect(ui.rows.get("host")?.pending).toBeNull();
+  ui.confirmRestart = undefined;
+  ui.actions.get("host")?.("restart");
+  expect(ui.confirmRestart).toBeDefined();
+  dispose?.();
+});
+
+it("restores auto-connect without the page signal after the page is aborted", async () => {
+  const b = setup();
+  const dispose = b.mount();
+  await settle();
+  b.calls.length = 0;
+  b.connectSignals.length = 0;
+  b.control.ssh.connect.mockClear();
+  b.control.setup.mockClear();
+  let finishRestart = () => {};
+  b.control.setup.mockImplementationOnce(async (_connection, action) => {
+    b.calls.push(`setup:${action}`);
+    await new Promise<void>((resolve) => {
+      finishRestart = resolve;
+    });
+    return { state: "installed" };
+  });
+
+  ui.actions.get("host")?.("restart");
+  const confirm = ui.confirmRestart;
+  if (!confirm) throw new Error("Restart confirmation was not shown");
+  const restart = confirm();
+  await settle();
+  expect(b.calls).toEqual(["connect:false", "setup:restart"]);
+
+  b.controller.abort();
+  finishRestart();
+  await restart;
+
+  expect(b.calls).toEqual(["connect:false", "setup:restart", "connect:true"]);
+  expect(b.connectSignals).toEqual([b.controller.signal, undefined]);
   dispose?.();
 });
 

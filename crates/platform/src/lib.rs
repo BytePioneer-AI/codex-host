@@ -20,17 +20,28 @@ mod desktop_screenshot;
 #[cfg(any(target_os = "windows", test))]
 mod windows_command_line;
 pub use desktop_screenshot::{
-    DesktopScreenshotError, LimitedDesktopImage, MAX_DESKTOP_SCREENSHOT_BYTES,
-    capture_primary_desktop, check_desktop_screenshot_dimensions, select_primary_desktop_index,
+    DesktopDisplay, DesktopScreenshotCommand, DesktopScreenshotError, LimitedDesktopImage,
+    MAX_DESKTOP_SCREENSHOT_BYTES, capture_desktop, capture_primary_desktop,
+    check_desktop_screenshot_dimensions, list_desktop_displays, normalize_display_name,
+    parse_desktop_display_id, parse_desktop_screenshot_args, select_desktop_index,
+    select_primary_desktop_index, serialize_desktop_displays, sort_desktop_displays,
 };
 mod independent_service;
 mod installation;
 #[cfg(target_os = "linux")]
 mod linux_installation;
+#[cfg(target_os = "linux")]
+mod linux_process_events;
+#[cfg(target_os = "linux")]
+mod linux_process_observation;
+#[cfg(target_os = "linux")]
+mod linux_process_stat;
 #[cfg(target_os = "macos")]
 mod macos_aqua_process;
 mod macos_local_signing;
 mod macos_native_harness_broker;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod unix_process_observation;
 #[cfg(target_os = "macos")]
 pub use macos_aqua_process::{
     AQUA_SPAWN_ARGUMENT, run_aqua_spawn_helper, spawn_in_desktop_session,
@@ -39,13 +50,20 @@ pub use macos_aqua_process::{
 mod macos_process_events;
 #[cfg(target_os = "macos")]
 mod macos_process_observation;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_recorded_executable;
 mod macos_shell_path;
 mod process;
 mod process_chain;
 mod process_identity;
-pub use independent_service::{IndependentServiceRegistration, register_independent_service};
+pub use independent_service::{
+    IndependentServiceRegistration, ProcessInstance, UnregisterOutcome,
+    register_independent_service,
+};
 pub use process_identity::{
-    ProcessIdentity, observe_process_identity, process_identity, process_instance,
+    ProcessIdentity, ProcessIdentityExpectation, observe_expected_process_identity,
+    observe_process_identity, process_identity, process_instance,
 };
 mod process_supervision;
 mod process_termination;
@@ -116,7 +134,8 @@ pub use process::force_stop_desktop;
 pub use process::{
     ProcessSnapshot, desktop_process_ids_for_installation,
     desktop_root_process_ids_for_installation, parent_process_id, process_executable_path,
-    process_exists, process_snapshot, terminate_process_by_id,
+    process_exists, process_snapshot, process_snapshot_with_recorded_executable,
+    terminate_process_by_id,
 };
 #[cfg(target_os = "windows")]
 pub use process::{desktop_process_ids, desktop_root_process_ids, process_started_at_micros};
@@ -148,6 +167,8 @@ pub use windows_ui::{hide_console_window, show_error_dialog};
 pub const CRATE_NAME: &str = "codexhost-platform";
 #[cfg(target_os = "windows")]
 pub const APPX_RESUME_ARGUMENT: &str = "--codexhost-resume-appx-thread";
+pub const CODEX_DESKTOP_MANAGED_ENV: &str = "CODEX_DESKTOP_MANAGED";
+pub const CODEX_SERVICE_OWNER_ENV: &str = "CODEX_SERVICE_OWNER";
 pub const CODEX_CLI_PATH_ENV: &str = "CODEX_CLI_PATH";
 pub const STOCK_CODEX_PATH_ENV: &str = "CODEXHOST_STOCK_CODEX_PATH";
 pub const PROBE_PACKAGE_NAME_ENV: &str = "CODEXHOST_PROBE_PACKAGE_NAME";

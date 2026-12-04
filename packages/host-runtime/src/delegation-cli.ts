@@ -7,6 +7,7 @@ import type { Readable, Writable } from "node:stream";
 import { delegationCliHelp, type DelegationCliCommand } from "./delegation-cli-help.js";
 import {
   parseDelegationArguments,
+  parseDelegationRoleSlug,
   parseDelegationTurnRange,
   type DelegationCliArguments,
 } from "./delegation-cli-options.js";
@@ -16,6 +17,7 @@ import { startWithDelegationWorktree } from "./delegation-worktree.js";
 import { assertDelegationTextCommand, textDelegationOutput } from "./delegation-cli-text.js";
 import { resolveRuntimeConnection, usesExternalClient } from "./delegation-runtime-connection.js";
 import { runClientCommand } from "./external-client-cli.js";
+import { runGroupCli } from "./group-cli.js";
 import { originClientName } from "./external-client-origin.js";
 import { isRemoteHostId, isRemotePeerHostId } from "./remote-peer-delegation.js";
 
@@ -38,6 +40,31 @@ import {
 const MAX_WAIT_REQUEST_MS = 240_000;
 const EVENT_FOLLOW_POLL_MS = 55_000;
 const MAX_LIMIT = 100;
+
+/** Restore one complete namespaced Host environment without choosing between identities. */
+function prefixedDelegationEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (environment.CODEXHOST_RUNTIME_TOKEN) {
+    return environment;
+  }
+  const keys = [
+    "CODEXHOST_RUNTIME_ENDPOINT",
+    "CODEXHOST_RUNTIME_TOKEN",
+    "CODEXHOST_THREAD_ID",
+    "CODEXHOST_CLI_PATH",
+  ] as const;
+  const suffix = "_CODEXHOST_RUNTIME_TOKEN";
+  const prefixes = Object.keys(environment)
+    .filter((key) => key.endsWith(suffix) && key.length > suffix.length)
+    .map((key) => key.slice(0, -suffix.length))
+    .filter((prefix) => keys.every((key) => environment[`${prefix}_${key}`]));
+  if (prefixes.length !== 1) {
+    return environment;
+  }
+  return {
+    ...environment,
+    ...Object.fromEntries(keys.map((key) => [key, environment[`${prefixes[0]}_${key}`]])),
+  };
+}
 
 function normalizeThreadId(value: string): string {
   const prefix = "codex://threads/";
@@ -211,9 +238,20 @@ function writeJson(output: Writable, value: unknown): void {
   output.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
-/** A Thread, or `client:<name>` for an external client's own event log. */
+/** A local Thread, or `client:<name>` for an external client's own event log. */
 function normalizeNotifyTarget(value: string): string {
-  return originClientName(value) !== undefined ? value : normalizeThreadId(value);
+  if (originClientName(value) !== undefined) return value;
+  if (value.startsWith("thread://")) {
+    const reference = readThreadReference(value);
+    if (isRemoteHostId(reference.hostId)) {
+      throw new DelegationControlError(
+        "UNSUPPORTED",
+        "Cross-host --notify target is not supported; notify target must be a local Thread or local client",
+      );
+    }
+    return reference.threadId;
+  }
+  return normalizeThreadId(value);
 }
 
 /** The calling Thread: Host-provided for External Harnesses, Codex-provided for native Codex. */
@@ -233,12 +271,30 @@ export async function runDelegationCli(input: {
 }): Promise<number> {
   const output = input.output ?? process.stdout;
   const diagnosticOutput = input.diagnosticOutput ?? process.stderr;
-  const environment = input.environment ?? process.env;
+  const environment = prefixedDelegationEnvironment(input.environment ?? process.env);
   try {
     const [group, command, ...rest] = input.arguments;
     const help = delegationCliHelp(input.arguments);
     if (help !== undefined) {
       output.write(help);
+      return 0;
+    }
+    if (group === "group") {
+      output.write(
+        await runGroupCli({
+          command,
+          arguments: rest,
+          stdin: input.stdin,
+          callerThreadId: callerThreadId(environment),
+          request: (path, body) =>
+            requestRuntime({
+              environment,
+              path,
+              body,
+              ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+            }),
+        }),
+      );
       return 0;
     }
     const parsed = parseDelegationArguments(group === "events" ? input.arguments.slice(1) : rest);
@@ -485,6 +541,7 @@ export async function runDelegationCli(input: {
       rejectUnknown(parsed, [
         "--host",
         "--harness",
+        "--role",
         "--task",
         "--task-file",
         "--task-name",
@@ -508,11 +565,12 @@ export async function runDelegationCli(input: {
       assertRemotePeerHostOption(hostId);
       const remote = isRemoteHostId(hostId);
       const harnessId = value(parsed, "--harness");
+      const roleSlug = parseDelegationRoleSlug(value(parsed, "--role"));
       const task = await resolveCliTextInput(parsed.options, "--task", input.stdin);
-      if (!harnessId || !task)
+      if ((!harnessId && !roleSlug) || !task)
         throw new DelegationControlError(
           "INVALID_ARGUMENT",
-          "--harness and either --task or --task-file are required",
+          "--harness or --role, and either --task or --task-file, are required",
         );
       const caller = callerThreadId(environment);
       const parentThread = value(parsed, "--parent-thread") ?? caller;
@@ -524,18 +582,14 @@ export async function runDelegationCli(input: {
           "INVALID_ARGUMENT",
           "--watch-timeout-ms requires --watch true",
         );
-      if (remote && watch === "true")
-        throw new DelegationControlError(
-          "UNSUPPORTED",
-          "Cross-host thread watch is not supported yet",
-        );
       // Validate all local options before creating a worktree or making a Runtime request.
       const model = value(parsed, "--model");
       const cwd = cwdOption(parsed, remote);
       const worktree = value(parsed, "--worktree");
       const base = value(parsed, "--base");
       const body = {
-        harnessId,
+        ...(harnessId ? { harnessId } : {}),
+        ...(roleSlug ? { roleSlug } : {}),
         task,
         ...(hostId ? { hostId } : {}),
         ...(value(parsed, "--task-name") !== undefined
@@ -556,7 +610,7 @@ export async function runDelegationCli(input: {
             }
           : {}),
       };
-      if (remote) {
+      if (remote || roleSlug) {
         writeResult(
           "delegate start",
           await requestRuntime({
@@ -564,6 +618,7 @@ export async function runDelegationCli(input: {
             path: "/v1/delegate/start",
             body: {
               ...body,
+              ...(!remote && worktree && !cwd ? { cwd: process.cwd() } : {}),
               ...(worktree !== undefined ? { worktree } : {}),
               ...(base !== undefined ? { base } : {}),
             },
@@ -598,6 +653,7 @@ export async function runDelegationCli(input: {
         "--message-file",
         "--interrupt",
         "--steer",
+        "--mailbox",
         "--watch",
         "--watch-timeout-ms",
       ]);
@@ -626,10 +682,18 @@ export async function runDelegationCli(input: {
       const interrupt = value(parsed, "--interrupt");
       if (interrupt !== undefined && interrupt !== "true" && interrupt !== "false")
         throw new DelegationControlError("INVALID_ARGUMENT", "--interrupt must be true or false");
+      const mailbox = value(parsed, "--mailbox");
+      if (mailbox !== undefined && mailbox !== "true" && mailbox !== "false")
+        throw new DelegationControlError("INVALID_ARGUMENT", "--mailbox must be true or false");
       if (steer === "true" && interrupt === "true")
         throw new DelegationControlError(
           "INVALID_ARGUMENT",
           "--steer and --interrupt are mutually exclusive",
+        );
+      if (mailbox === "true" && (steer !== undefined || interrupt !== undefined))
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "--mailbox true cannot be combined with --steer or --interrupt",
         );
       const watch = value(parsed, "--watch");
       if (watch !== undefined && watch !== "true" && watch !== "false")
@@ -639,11 +703,13 @@ export async function runDelegationCli(input: {
           "INVALID_ARGUMENT",
           "--watch-timeout-ms requires --watch true",
         );
-      if (remote && watch === "true")
+      if (remote && !isRemotePeerHostId(target.hostId) && watch === "true")
         throw new DelegationControlError(
           "UNSUPPORTED",
-          "Cross-host thread watch is not supported yet",
+          "Cross-host thread watch is only supported for paired remote-peer:<id> Hosts",
         );
+      if (remote && mailbox === "true")
+        throw new DelegationControlError("UNSUPPORTED", "Cross-host mailbox is not supported yet");
       const caller = callerThreadId(environment);
       writeResult(
         "thread send",
@@ -652,10 +718,14 @@ export async function runDelegationCli(input: {
           path: "/v1/thread/send",
           body: {
             ...target,
-            ...(remote && caller ? { callerThreadId: normalizeThreadId(caller) } : {}),
+            // A mailbox message names its sender when it is delivered later.
+            ...((remote || mailbox === "true") && caller
+              ? { callerThreadId: normalizeThreadId(caller) }
+              : {}),
             message,
             ...(interrupt === "true" ? { interrupt: true } : {}),
             ...(steer !== undefined ? { steer: steer === "true" } : {}),
+            ...(mailbox === "true" ? { mailbox: true } : {}),
             ...(watch === "true"
               ? {
                   ...(caller ? { notifyThreadId: normalizeThreadId(caller) } : {}),
@@ -841,12 +911,13 @@ export async function runDelegationCli(input: {
       const target = resolveThreadTarget(rawThread, value(parsed, "--host"), {
         allowNonPeerRemote: true,
       });
-      if (isRemoteHostId(target.hostId))
+      if (isRemoteHostId(target.hostId) && !isRemotePeerHostId(target.hostId))
         throw new DelegationControlError(
           "UNSUPPORTED",
-          "Cross-host thread watch is not supported yet",
+          "Cross-host thread watch is only supported for paired remote-peer:<id> Hosts",
         );
-      const notifyThread = value(parsed, "--notify") ?? callerThreadId(environment);
+      const caller = callerThreadId(environment);
+      const notifyThread = value(parsed, "--notify") ?? caller;
       // An external client is notified itself; the Runtime fills that in.
       const external = await usesExternalClient(environment);
       if (!notifyThread && !external)
@@ -860,11 +931,51 @@ export async function runDelegationCli(input: {
           environment,
           path: "/v1/thread/watch",
           body: {
-            threadId: target.threadId,
+            ...target,
+            ...(isRemoteHostId(target.hostId) && caller
+              ? { callerThreadId: normalizeThreadId(caller) }
+              : {}),
             ...(notifyThread ? { notifyThreadId: normalizeNotifyTarget(notifyThread) } : {}),
             timeoutMs: value(parsed, "--timeout-ms")
               ? positiveInteger(value(parsed, "--timeout-ms"), "--timeout-ms")
               : DEFAULT_WATCH_TIMEOUT_MS,
+          },
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        }),
+      );
+      return 0;
+    }
+    if (group === "thread" && command === "unwatch") {
+      rejectUnknown(parsed, ["--notify"]);
+      if (parsed.positionals.length > 1)
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "thread unwatch accepts at most one Thread identifier",
+        );
+      const notifyThread = value(parsed, "--notify");
+      // Never defaults to the caller: a successor removing its predecessor's watches names it.
+      if (!notifyThread)
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "--notify <thread> is required: the Thread whose notifications are removed",
+        );
+      const rawThread = parsed.positionals[0];
+      const target = rawThread
+        ? resolveThreadTarget(rawThread, undefined, { allowNonPeerRemote: true })
+        : undefined;
+      if (isRemoteHostId(target?.hostId))
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Cross-host thread unwatch is not supported yet",
+        );
+      writeResult(
+        "thread unwatch",
+        await requestRuntime({
+          environment,
+          path: "/v1/thread/unwatch",
+          body: {
+            notifyThreadId: normalizeNotifyTarget(notifyThread),
+            ...(target ? { threadId: target.threadId } : {}),
           },
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         }),
@@ -893,6 +1004,7 @@ export async function runDelegationCli(input: {
       rejectUnknown(parsed, [
         "--host",
         "--cwd",
+        "--cwd-prefix",
         "--parent",
         "--client",
         "--ref",
@@ -926,9 +1038,11 @@ export async function runDelegationCli(input: {
       const caller = callerThreadId(environment);
       // An external client or remote Peer has no local workspace to default to.
       const external = await usesExternalClient(environment);
+      const cwdPrefixOption = value(parsed, "--cwd-prefix");
+      const cwdPrefix = cwdPrefixOption ? path.resolve(process.cwd(), cwdPrefixOption) : undefined;
       const cwd =
         cwdOption(parsed, remote) ??
-        (remote || external || client || ref ? undefined : process.cwd());
+        (remote || external || client || ref || cwdPrefix ? undefined : process.cwd());
       writeResult(
         "thread list",
         await requestRuntime({
@@ -938,6 +1052,7 @@ export async function runDelegationCli(input: {
             ...(hostId ? { hostId } : {}),
             ...(remote && caller ? { callerThreadId: normalizeThreadId(caller) } : {}),
             ...(cwd ? { cwd } : {}),
+            ...(cwdPrefix ? { cwdPrefix } : {}),
             ...(parentThread ? { parentThreadId: normalizeThreadId(parentThread) } : {}),
             ...(client ? { client } : {}),
             ...(ref ? { ref } : {}),

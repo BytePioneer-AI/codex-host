@@ -1,0 +1,155 @@
+.shell {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--dsw-alias-bg-layer-1, var(--color-background-default, #ffffff));
+  color: var(--dsw-alias-label-primary, var(--color-text-primary, #1a1c1f));
+  font-family: var(--dsw-font-family);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.transparentShell {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  pointer-events: none;
+}
+
+.shell *,
+.shell *::before,
+.shell *::after,
+.sidebarHost *,
+.sidebarHost *::before,
+.sidebarHost *::after {
+  box-sizing: border-box;
+}
+
+.mainPane {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.rolesScroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Native Codex Desktop sidebar embedded Group Chats section — aligned to Codex's native
+   `置顶` / `项目` section heading (25px height, 50% muted label, no divider line) and 30px thread rows. */
+.sidebarHost {
+  width: 100%;
+  padding: 0 8px;
+  margin: 0;
+  border-bottom: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.sidebarHeading {
+  min-height: 25px;
+  padding: 2px 8px;
+  gap: 5px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 21px;
+  color: rgba(26, 28, 31, 0.5);
+}
+
+:global(body[data-ds-dark-theme]) .sidebarHeading {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.sidebarHeading:hover {
+  background: rgba(127, 127, 127, 0.08);
+}
+
+.sidebarChevron {
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    transform 140ms ease;
+}
+
+.sidebarHeading:is(:hover, :focus-visible, :has(:focus-visible)) .sidebarChevron,
+.sidebarChevronCollapsed {
+  opacity: 0.78;
+}
+
+.sidebarRows {
+  margin-top: 4px;
+  gap: 1px;
+}
+
+/* Match Codex Desktop's 30px native thread row geometry (13px, 10px radius, 80% dark text). */
+.sidebarRows :global([role="treeitem"]) {
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 430;
+  line-height: 18.5px;
+  --dsh-row-surface: transparent;
+}
+
+:global(body[data-ds-dark-theme]) .sidebarRows :global([role="treeitem"]) {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.sidebarRows :global([role="treeitem"]):hover {
+  background: rgba(127, 127, 127, 0.1);
+  --dsh-row-surface: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary, #1a1c1f) 6%,
+    var(--dsw-specific-sidebar-fill, #f7f7f8)
+  );
+}
+
+.sidebarRows :global([role="treeitem"][aria-selected="true"]) {
+  background: rgba(127, 127, 127, 0.16);
+  --dsh-row-surface: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary, #1a1c1f) 10%,
+    var(--dsw-specific-sidebar-fill, #f7f7f8)
+  );
+}
+
+:global(body[data-ds-dark-theme]) .sidebarRows :global([role="treeitem"]):hover {
+  --dsh-row-surface: rgb(35, 35, 36);
+}
+
+:global(body[data-ds-dark-theme]) .sidebarRows :global([role="treeitem"][aria-selected="true"]) {
+  --dsh-row-surface: rgb(44, 44, 46);
+}
+
+.portalHost {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1000;
+  --dsh-portal-inset-left: var(
+    --codexhost-surface-inset-left,
+    var(--codexhost-settings-rail-right, 0px)
+  );
+  --dsh-portal-inset-top: var(
+    --codexhost-surface-inset-top,
+    var(--codexhost-settings-rail-top, 0px)
+  );
+}
+
+.portalHost > * {
+  pointer-events: auto;
+}

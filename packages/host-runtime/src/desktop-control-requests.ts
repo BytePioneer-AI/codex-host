@@ -7,9 +7,13 @@ import {
 import type { ExternalHarnessId, JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import {
   CONSOLE_OPEN_METHOD,
+  DESKTOP_SHELL_OPEN_METHOD,
   WEB_OPEN_METHOD,
   CREDENTIAL_IMPORTS_METHOD,
   credentialImportsParamsSchema,
+  GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_STATUS_METHOD,
+  githubStarParamsSchema,
   HARNESS_DISPLAY_CAPABILITIES_METHOD,
   HARNESS_DISPLAY_GET_METHOD,
   HARNESS_DISPLAY_SET_METHOD,
@@ -52,6 +56,11 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
+import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
+import { githubStar } from "./github-star.js";
+import { isGroupMethod } from "./group-room-requests.js";
+import type { RoleCatalogService } from "./role-catalog.js";
+import type { RoleStore } from "./role-store.js";
 import { handleCredentialImports } from "./credential-imports.js";
 import type { HostExtensionManager } from "./host-extension-manager.js";
 import { handleHostExtensionRequest } from "./host-extension-requests.js";
@@ -100,9 +109,13 @@ export interface DesktopControlRequestHost {
   ): Promise<HarnessAccountInspectResult>;
   readonly releaseAnnouncement: HostReleaseAnnouncement | undefined;
   readonly productTelemetry: HostProductTelemetry | undefined;
+  roles: RoleStore;
+  roleCatalog?: RoleCatalogService;
+  handleGroupRequest(request: JsonRpcRequest): Promise<void>;
   handleUpdateRequest(request: JsonRpcRequest): Promise<void>;
   handleConsoleOpen(request: JsonRpcRequest): Promise<void>;
   handleWebOpen(request: JsonRpcRequest): Promise<void>;
+  handleDesktopShellOpen(request: JsonRpcRequest): Promise<void>;
   handleCodexAccountRequest(request: JsonRpcRequest): Promise<void>;
   inspectHarness(request: JsonRpcRequest): Promise<void>;
   openHarnessWebUi(request: JsonRpcRequest): Promise<void>;
@@ -123,7 +136,36 @@ export class DesktopControlRequests {
 
   /** Returns false when `request` is not a control request, leaving it to Thread routing. */
   async handle(request: JsonRpcRequest): Promise<boolean> {
+    if (isGroupMethod(request.method)) {
+      this.#host.dispatchReply(request, () => this.#host.handleGroupRequest(request));
+      return true;
+    }
+    if (isRoleMethod(request.method)) {
+      this.#host.dispatchReply(request, async () => {
+        await this.#host.writeJson(
+          await handleRoleRequest(request, this.#host.roles, this.#host.roleCatalog),
+        );
+      });
+      return true;
+    }
     const method = request.method;
+    if (method === GITHUB_STAR_STATUS_METHOD || method === GITHUB_STAR_ADD_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        if (
+          !githubStarParamsSchema.safeParse(request.params === undefined ? {} : request.params)
+            .success
+        ) {
+          await this.#host.writeJson(rpcError(request, -32602, "GitHub Star params must be empty"));
+          return;
+        }
+        const result =
+          this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1"
+            ? { ghAvailable: false, starred: false }
+            : await (method === GITHUB_STAR_ADD_METHOD ? githubStar.star() : githubStar.status());
+        await this.#host.writeJson(rpcEnvelope(request, { result }));
+      });
+      return true;
+    }
     if (isHostExtensionManagementMethod(method)) {
       this.#host.dispatchReply(request, async () => {
         const reply = await handleHostExtensionRequest(
@@ -295,6 +337,10 @@ export class DesktopControlRequests {
     }
     if (request.method === WEB_OPEN_METHOD) {
       this.#host.dispatchReply(request, () => this.#host.handleWebOpen(request));
+      return true;
+    }
+    if (request.method === DESKTOP_SHELL_OPEN_METHOD) {
+      this.#host.dispatchReply(request, () => this.#host.handleDesktopShellOpen(request));
       return true;
     }
     if (request.method === CONSOLE_OPEN_METHOD) {

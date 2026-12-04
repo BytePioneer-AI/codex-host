@@ -340,10 +340,7 @@ export function ModelSelect({
             ? "left"
             : "right";
       setModelSide(side);
-      const panelMaxHeight = Math.max(
-        0,
-        Math.min(availableHeight, window.innerHeight - y - MARGIN),
-      );
+      const panelMaxHeight = Math.max(0, y + placedHeight - MARGIN);
       setMenuPos({
         left: x,
         top: y,

@@ -253,7 +253,7 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
     <div className={css.shareContent}>
       <header className={css.header}>
         <div className={css.headerText}>
-          <h2 className={css.title}>{t("connectDevices.title")}</h2>
+          <h3 className={css.subTitle}>{t("connectDevices.title")}</h3>
           <p className={css.description}>{t("connectDevices.subtitle")}</p>
         </div>
         <span className={css.status} data-active={active && restart.target === null}>
@@ -471,6 +471,10 @@ export function ConnectDevicesSection({ t }: PropsLocale<"codexhostImport">): Re
 
   return (
     <div className={css.page} data-connect-devices>
+      <header className={css.pageHeader}>
+        <h2 className={css.pageTitle}>{t("remoteAccess")}</h2>
+        <p className={css.description}>{t("connectDevices.pageDescription")}</p>
+      </header>
       <div className={css.tabBar}>
         <SegmentedTabs
           label={t("connectDevices.tabsLabel")}

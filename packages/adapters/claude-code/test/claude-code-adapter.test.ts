@@ -8235,6 +8235,297 @@ describe("Claude Code HarnessAdapter", () => {
     await session.close();
   });
 
+  it("uses custom Provider quota without spawning Claude CLI and throttles composer refreshes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter, dependencies } = fixture({}, { accountCreditsSupported: true });
+      const firstCredits = {
+        usedPercent: 12,
+        periodType: "five_hour" as const,
+        resetsAt: "2026-12-02T05:20:00Z",
+        productUsage: [
+          {
+            product: "7-day window",
+            periodType: "seven_day" as const,
+            usagePercent: 13,
+            resetsAt: "2026-12-05T07:00:00Z",
+          },
+          {
+            product: "Fable · 7-day",
+            periodType: "seven_day" as const,
+            scope: { id: "Fable", label: "Fable" },
+            usagePercent: 0,
+            resetsAt: "2026-12-05T07:00:00Z",
+          },
+        ],
+      };
+      const updatedCredits = { ...firstCredits, usedPercent: 18 };
+      const responses = [
+        [
+          { label: "TEAM · #1", plan: "Max 5x", credits: firstCredits },
+          {
+            label: "TEAM · #2",
+            plan: "Max 20x",
+            credits: { usedPercent: 5, periodType: "five_hour" as const },
+          },
+        ],
+        [{ label: "TEAM · #1", plan: "Max 5x", credits: updatedCredits }],
+        [],
+        [
+          {
+            label: "TEAM · #1",
+            plan: "Max 5x",
+            credits: { usedPercent: 22, periodType: "five_hour" as const },
+          },
+        ],
+      ];
+      let calls = 0;
+      dependencies.inspectCustomProviderAccounts = vi.fn(async () => responses[calls++] ?? []);
+
+      await expect(adapter.inspectAccounts()).resolves.toEqual(responses[0]);
+      expect(dependencies.createInspector).not.toHaveBeenCalled();
+      expect(adapter.credits()).toEqual(firstCredits);
+      expect(adapter.balance()).toBeNull();
+
+      // Within the 60s cooldown window, refreshCredits reuses the cached snapshot.
+      await expect(adapter.refreshCredits()).resolves.toEqual(firstCredits);
+      expect(calls).toBe(1);
+
+      // After the cooldown expires, refreshCredits fetches updated custom Provider quota via HTTP.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(adapter.refreshCredits()).resolves.toEqual(updatedCredits);
+      expect(calls).toBe(2);
+      expect(dependencies.createInspector).not.toHaveBeenCalled();
+
+      // A failed or empty refresh clears stale credits without spawning Claude CLI, and recovers later.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(adapter.refreshCredits()).resolves.toBeNull();
+      expect(adapter.credits()).toBeNull();
+      expect(dependencies.createInspector).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(adapter.refreshCredits()).resolves.toEqual({
+        usedPercent: 22,
+        periodType: "five_hour",
+      });
+      await adapter.close();
+      expect(adapter.credits()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("exposes custom Provider prepaid balance and falls back to native SDK when custom Provider returns none", async () => {
+    const { adapter, dependencies } = fixture({}, { accountCreditsSupported: true });
+    dependencies.inspectCustomProviderAccounts = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { label: "WALLET", balance: { amount: 42.5, currency: "USD", label: "WALLET" } },
+      ])
+      .mockResolvedValueOnce([]);
+
+    await expect(adapter.refreshBalance()).resolves.toEqual({
+      amount: 42.5,
+      currency: "USD",
+      label: "WALLET",
+    });
+    expect(adapter.credits()).toBeNull();
+    expect(adapter.balance()).toEqual({ amount: 42.5, currency: "USD", label: "WALLET" });
+    expect(dependencies.createInspector).not.toHaveBeenCalled();
+
+    // When custom Provider stops returning accounts, explicit inspection falls back to native SDK.
+    await expect(adapter.inspectAccount()).resolves.toEqual({
+      credits: { usedPercent: 10, periodType: "five_hour" },
+    });
+    expect(dependencies.createInspector).toHaveBeenCalledOnce();
+    expect(adapter.balance()).toBeNull();
+    expect(adapter.credits()).toEqual({ usedPercent: 10, periodType: "five_hour" });
+    await adapter.close();
+  });
+
+  it("does not let an older concurrent custom Provider refresh overwrite a newer inspection", async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter, dependencies } = fixture({}, { accountCreditsSupported: true });
+      const olderRefresh =
+        deferred<
+          readonly { label: string; credits: { usedPercent: number; periodType: "five_hour" } }[]
+        >();
+      const newerInspection =
+        deferred<
+          readonly { label: string; credits: { usedPercent: number; periodType: "five_hour" } }[]
+        >();
+      let call = 0;
+      dependencies.inspectCustomProviderAccounts = vi.fn(() => {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve([
+            { label: "TEAM", credits: { usedPercent: 12, periodType: "five_hour" as const } },
+          ]);
+        }
+        return call === 2 ? olderRefresh.promise : newerInspection.promise;
+      });
+
+      await adapter.inspectAccounts();
+      expect(adapter.credits()).toEqual({ usedPercent: 12, periodType: "five_hour" });
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      const refreshTask = adapter.refreshCredits();
+      const inspectTask = adapter.inspectAccounts();
+
+      newerInspection.resolve([
+        { label: "TEAM", credits: { usedPercent: 22, periodType: "five_hour" } },
+      ]);
+      await inspectTask;
+      expect(adapter.credits()).toEqual({ usedPercent: 22, periodType: "five_hour" });
+
+      olderRefresh.resolve([
+        { label: "TEAM", credits: { usedPercent: 18, periodType: "five_hour" } },
+      ]);
+      await refreshTask;
+      expect(adapter.credits()).toEqual({ usedPercent: 22, periodType: "five_hour" });
+      await adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears published custom plan windows on open sessions when custom Provider quota disappears", async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter, dependencies, transports } = fixture({}, { accountCreditsSupported: true });
+      dependencies.inspectCustomProviderAccounts = vi
+        .fn()
+        .mockResolvedValueOnce([
+          {
+            label: "TEAM",
+            credits: {
+              usedPercent: 12,
+              periodType: "five_hour" as const,
+              productUsage: [
+                { product: "7-day window", periodType: "seven_day" as const, usagePercent: 13 },
+              ],
+            },
+          },
+        ])
+        .mockResolvedValueOnce([]);
+
+      const session = await openSession(adapter);
+      const planOnlySession = await openSession(adapter);
+      const iterator = session.outputs[Symbol.asyncIterator]();
+      const planOnlyIterator = planOnlySession.outputs[Symbol.asyncIterator]();
+      await session.execute(textTurn("clear-custom-plan"));
+      await nextEvent(iterator);
+      await nextEvent(iterator);
+      await nextEvent(iterator);
+      const transport = transports[0];
+      if (!transport) throw new Error("Fake Claude transport was not created");
+
+      transport.event({
+        type: "usage.result",
+        modelUsage: [{ model: "claude-opus-5-5", inputTokens: 100, outputTokens: 20 }],
+      });
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "session.usage.changed",
+        usage: { inputTokens: 100, outputTokens: 20 },
+      });
+
+      await adapter.inspectAccounts();
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "session.usage.changed",
+        usage: {
+          inputTokens: 100,
+          outputTokens: 20,
+          planFiveHourUsedPercent: 12,
+          planSevenDayUsedPercent: 13,
+        },
+      });
+      expect(await nextEvent(planOnlyIterator)).toMatchObject({
+        type: "session.usage.changed",
+        usage: { planFiveHourUsedPercent: 12, planSevenDayUsedPercent: 13 },
+      });
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(adapter.refreshCredits()).resolves.toBeNull();
+      const cleared = await nextEvent(iterator);
+      expect(cleared).toMatchObject({
+        type: "session.usage.changed",
+        usage: { inputTokens: 100, outputTokens: 20 },
+      });
+      if (cleared.type !== "session.usage.changed" || !cleared.usage) {
+        throw new Error("Expected non-null usage event");
+      }
+      expect(cleared.usage.planFiveHourUsedPercent).toBeUndefined();
+      expect(cleared.usage.planSevenDayUsedPercent).toBeUndefined();
+      // A session whose snapshot only held plan windows emits usage: null to revoke it.
+      expect(await nextEvent(planOnlyIterator)).toEqual({
+        type: "session.usage.changed",
+        usage: null,
+      });
+
+      // Subsequent usage updates do not re-emit cleared custom plan windows.
+      transport.event({
+        type: "usage.result",
+        modelUsage: [{ model: "claude-opus-5-5", inputTokens: 150, outputTokens: 30 }],
+      });
+      const subsequent = await nextEvent(iterator);
+      expect(subsequent).toMatchObject({
+        type: "session.usage.changed",
+        usage: { inputTokens: 150, outputTokens: 30 },
+      });
+      if (subsequent.type !== "session.usage.changed" || !subsequent.usage) {
+        throw new Error("Expected non-null usage event");
+      }
+      expect(subsequent.usage.planFiveHourUsedPercent).toBeUndefined();
+      expect(subsequent.usage.planSevenDayUsedPercent).toBeUndefined();
+
+      // Re-seed custom 5h + 7d windows, then switch to a native single-window push:
+      // the custom 7d window must be replaced, while later native pushes merge normally.
+      dependencies.inspectCustomProviderAccounts = vi.fn(async () => [
+        {
+          label: "TEAM",
+          credits: {
+            usedPercent: 12,
+            periodType: "five_hour" as const,
+            productUsage: [
+              { product: "7-day window", periodType: "seven_day" as const, usagePercent: 13 },
+            ],
+          },
+        },
+      ]);
+      await adapter.inspectAccounts();
+      await nextEvent(iterator);
+      await nextEvent(planOnlyIterator);
+
+      transport.planLimit({ fiveHour: { utilizationPercent: 44 } });
+      const switched = await nextEvent(iterator);
+      if (switched.type !== "session.usage.changed" || !switched.usage) {
+        throw new Error("Expected switched usage event");
+      }
+      expect(switched.usage.planFiveHourUsedPercent).toBe(44);
+      expect(switched.usage.planSevenDayUsedPercent).toBeUndefined();
+      const switchedPeer = await nextEvent(planOnlyIterator);
+      if (switchedPeer.type !== "session.usage.changed" || !switchedPeer.usage) {
+        throw new Error("Expected switched peer usage event");
+      }
+      expect(switchedPeer.usage.planFiveHourUsedPercent).toBe(44);
+      expect(switchedPeer.usage.planSevenDayUsedPercent).toBeUndefined();
+
+      transport.planLimit({ sevenDay: { utilizationPercent: 20 } });
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "session.usage.changed",
+        usage: { planFiveHourUsedPercent: 44, planSevenDayUsedPercent: 20 },
+      });
+
+      transport.finish({ status: "succeeded" });
+      await planOnlySession.close();
+      await session.close();
+      await adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("projects the five-hour window as the primary credits pill, with the seven-day window riding along", async () => {
     const { adapter, transports } = fixture();
     const session = await openSession(adapter);

@@ -6,6 +6,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import {
   PEER_DELEGATION_CHANNEL_METHOD,
+  PEER_WATCH_NUDGE_METHOD,
   clientChannelCursorSchema,
   clientChannelResponseSchema,
   clientSnapshotRequestSchema,
@@ -13,6 +14,7 @@ import {
   type ClientThreadSnapshot,
   type ClientChannelResponse,
   CLIENT_REQUEST_LIMIT_BYTES,
+  GROUP_ROOMS_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
 } from "@codexhost/shared-contracts";
 import type { JsonValue } from "@codexhost/protocol-core";
@@ -53,6 +55,8 @@ export async function startClientChannelServer(options: {
   shutdown?: { runningTasks(): number; stop(): void; isStopping?(): boolean };
   /** When provided, advertises `capabilities.peerDelegation=1` and routes internal peer delegation exclusively here. */
   peerDelegation?: (params: unknown) => Promise<{ result: JsonValue }>;
+  /** When provided, routes internal remote-peer watch nudges from A-side Web server exclusively here. */
+  peerWatchNudge?: (params: unknown) => Promise<{ result: JsonValue }> | { result: JsonValue };
   nativeSession?: (streams: RemoteAppServerSessionStreams) => RemoteAppServerSession;
   externalSession?: (streams: RemoteAppServerSessionStreams) => RemoteAppServerSession;
   desktopSession?: (
@@ -89,6 +93,7 @@ export async function startClientChannelServer(options: {
             })
           : undefined;
         const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
+        const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
         response.writeHead(200, {
           "content-type": "application/x-ndjson",
           "cache-control": "no-store",
@@ -98,11 +103,13 @@ export async function startClientChannelServer(options: {
             response.destroy();
             throw new Error("Slow client detached");
           }
-          // A legacy client still needs to advance past the hidden sequence.
-          const frame =
-            event.type === "sections-changed" && !supportsSections
-              ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
-              : event;
+          // A legacy client still needs to advance past hidden capability-gated sequences.
+          const hidden =
+            (event.type === "sections-changed" && !supportsSections) ||
+            (event.type === "groups-changed" && !supportsGroups);
+          const frame = hidden
+            ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
+            : event;
           response.write(JSON.stringify(frame) + "\n");
         }, after);
         const heartbeat = setInterval(() => response.write("\n"), 15_000);
@@ -129,6 +136,12 @@ export async function startClientChannelServer(options: {
         if (input.method === PEER_DELEGATION_CHANNEL_METHOD) {
           if (options.peerDelegation) {
             reply(200, await options.peerDelegation(input.params));
+          } else {
+            reply(200, { error: { code: -32601, message: "Client method is not available" } });
+          }
+        } else if (input.method === PEER_WATCH_NUDGE_METHOD) {
+          if (options.peerWatchNudge) {
+            reply(200, await options.peerWatchNudge(input.params));
           } else {
             reply(200, { error: { code: -32601, message: "Client method is not available" } });
           }

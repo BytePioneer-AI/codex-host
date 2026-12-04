@@ -102,6 +102,10 @@ export interface SessionInputDeps {
     /** Localized composer notice for a claimed command that does not accept attachments. */
     unsupportedNotice(token: string): string;
   };
+  /** Fallback draft writer used when no view-scoped Conversation store is bound. */
+  fallbackPersistDraft?: ((draft: DraftSnapshot) => void) | undefined;
+  /** Retain the owning Session binding while an asynchronous submit flight is unsettled. */
+  retainSession?: (() => { release(): void } | undefined) | undefined;
 }
 
 /** Guard tier from the machine phase. */
@@ -281,6 +285,8 @@ export class SessionInputShell implements SessionInput {
       readonly attachmentIds: readonly DraftAttachmentId[];
     }
   >();
+  /** Active submit-flight retain disposers released on settlement or shell disposal. */
+  private readonly flightRetainers = new Set<() => void>();
 
   private readonly unsubscribeInbox: (() => void) | undefined;
 
@@ -380,13 +386,18 @@ export class SessionInputShell implements SessionInput {
     return value;
   }
 
+  private get draftWriter(): ((draft: DraftSnapshot) => void) | undefined {
+    if (this.disposed) return undefined;
+    return this.persistDraft ?? this.deps.fallbackPersistDraft;
+  }
+
   /** Persist the latest document immediately without waiting for the debounce timer. */
   persistCurrentDraft(): void {
     const draft = this.draftSnapshot;
     this.lastPublishedDraft = draft;
     this.clearPersistTimer();
     this.pendingPersistDraft = undefined;
-    this.persistDraft?.(draft);
+    this.draftWriter?.(draft);
   }
 
   /** Flush any pending debounced draft write synchronously. */
@@ -395,11 +406,11 @@ export class SessionInputShell implements SessionInput {
     const pending = this.pendingPersistDraft;
     if (pending === undefined) return;
     this.pendingPersistDraft = undefined;
-    this.persistDraft?.(pending);
+    this.draftWriter?.(pending);
   }
 
   private scheduleDraftPersistence(draft: DraftSnapshot): void {
-    if (this.persistDraft === undefined) return;
+    if (this.draftWriter === undefined) return;
     this.pendingPersistDraft = draft;
     if (this.persistDraftTimer !== undefined) clearTimeout(this.persistDraftTimer);
     this.armUnloadFlush();
@@ -831,19 +842,29 @@ export class SessionInputShell implements SessionInput {
         this.attachmentFlights.set(flight, { controller, attachmentIds });
         this.commitSend(attachmentIds);
         this.notifySubmission(submission);
-        void this.deps.defaultSink("", attachmentIds, mode, controller.signal).then(
-          (outcome) => {
-            if (this.disposed || !this.attachmentFlights.delete(flight)) return;
-            if (outcome.kind === "success") return;
-            this.restoreAttachments(attachmentIds);
-            if (outcome.text !== undefined) this.notify("error", outcome.text);
-          },
-          (error: unknown) => {
-            if (this.disposed || !this.attachmentFlights.delete(flight)) return;
-            this.restoreAttachments(attachmentIds);
-            this.notify("error", error instanceof Error ? error.message : String(error));
-          },
-        );
+        const release = this.retainFlight();
+        let pending: Promise<SubmitOutcome>;
+        try {
+          pending = this.deps.defaultSink("", attachmentIds, mode, controller.signal);
+        } catch (error) {
+          release();
+          throw error;
+        }
+        void pending
+          .then(
+            (outcome) => {
+              if (this.disposed || !this.attachmentFlights.delete(flight)) return;
+              if (outcome.kind === "success") return;
+              this.restoreAttachments(attachmentIds);
+              if (outcome.text !== undefined) this.notify("error", outcome.text);
+            },
+            (error: unknown) => {
+              if (this.disposed || !this.attachmentFlights.delete(flight)) return;
+              this.restoreAttachments(attachmentIds);
+              this.notify("error", error instanceof Error ? error.message : String(error));
+            },
+          )
+          .finally(release);
       }
       return;
     }
@@ -1071,6 +1092,8 @@ export class SessionInputShell implements SessionInput {
     this.hoveredResponseAnnotationId = undefined;
     this.submittedAnnotationAnchors.clear();
     this.attachmentFlights.clear();
+    for (const release of [...this.flightRetainers]) release();
+    this.flightRetainers.clear();
     return [...retained];
   }
 
@@ -1188,6 +1211,29 @@ export class SessionInputShell implements SessionInput {
     this.flushDraftPersistence();
   }
 
+  private retainFlight(): () => void {
+    let ref: { release(): void } | undefined;
+    try {
+      ref = this.deps.retainSession?.();
+    } catch {
+      ref = undefined;
+    }
+    if (ref === undefined) return () => {};
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      this.flightRetainers.delete(release);
+      try {
+        ref.release();
+      } catch {
+        // Session already released.
+      }
+    };
+    this.flightRetainers.add(release);
+    return release;
+  }
+
   /**
    * Prompt serialization before the sink: expand each chip occurrence to its
    * owner's model form via the session controller's codec routing. Owner
@@ -1209,6 +1255,7 @@ export class SessionInputShell implements SessionInput {
       this.failedRestorePrefix = undefined;
       this.failedRestoreRev = undefined;
     }
+    const release = this.retainFlight();
     // Only the body is trimmed: the annotation block carries the Desktop
     // contract's own leading and trailing newlines.
     const onRequestId = responseAnnotations.some((entry) => entry.anchor !== undefined)
@@ -1224,8 +1271,18 @@ export class SessionInputShell implements SessionInput {
         attempt.signal,
         onRequestId,
       );
+    const runSend = (text: string): void => {
+      let pending: Promise<SubmitOutcome>;
+      try {
+        pending = send(text);
+      } catch (error) {
+        release();
+        throw error;
+      }
+      this.settleSink(attempt, pending, release);
+    };
     if (occurrences.length === 0) {
-      this.settleSink(attempt, send(draft));
+      runSend(draft);
       return;
     }
     const inputTriggers = this.deps.inputTriggers?.();
@@ -1241,7 +1298,10 @@ export class SessionInputShell implements SessionInput {
       }),
     ).then(
       (parts) => {
-        if (this.disposed) return;
+        if (this.disposed) {
+          release();
+          return;
+        }
         // Splice model forms over their clipboard ranges (offsets are
         // clipboard-projection; parts arrive offset-sorted since chips walk in
         // document order).
@@ -1252,12 +1312,16 @@ export class SessionInputShell implements SessionInput {
           cursor = part.offset + part.length;
         }
         out += draft.slice(cursor);
-        this.settleSink(attempt, send(out));
+        runSend(out);
       },
       (error: unknown) => {
-        if (this.dead(attempt)) return;
-        const message = error instanceof Error ? error.message : String(error);
-        this.settleDetachedFailure(attempt, message);
+        try {
+          if (this.dead(attempt)) return;
+          const message = error instanceof Error ? error.message : String(error);
+          this.settleDetachedFailure(attempt, message);
+        } finally {
+          release();
+        }
       },
     );
   }
@@ -1272,22 +1336,31 @@ export class SessionInputShell implements SessionInput {
   }
 
   /** Settle one detached default send independently of other sends. */
-  private settleSink(attempt: SubmitAttempt, pending: Promise<SubmitOutcome>): void {
-    pending.then(
-      (outcome) => {
-        if (this.dead(attempt)) return;
-        if (outcome.kind !== "success") {
-          this.settleDetachedFailure(attempt, outcome.text);
-          return;
-        }
-        this.detachedDrafts.delete(attempt.seq);
-        this.dispatchRun({ type: "sink-settled", attempt, ok: true, outcome });
-      },
-      (error: unknown) => {
-        if (this.dead(attempt)) return;
-        this.settleDetachedFailure(attempt, error instanceof Error ? error.message : String(error));
-      },
-    );
+  private settleSink(
+    attempt: SubmitAttempt,
+    pending: Promise<SubmitOutcome>,
+    release: () => void,
+  ): void {
+    pending
+      .then(
+        (outcome) => {
+          if (this.dead(attempt)) return;
+          if (outcome.kind !== "success") {
+            this.settleDetachedFailure(attempt, outcome.text);
+            return;
+          }
+          this.detachedDrafts.delete(attempt.seq);
+          this.dispatchRun({ type: "sink-settled", attempt, ok: true, outcome });
+        },
+        (error: unknown) => {
+          if (this.dead(attempt)) return;
+          this.settleDetachedFailure(
+            attempt,
+            error instanceof Error ? error.message : String(error),
+          );
+        },
+      )
+      .finally(release);
   }
 
   /** Restore one failed detached send without overwriting text entered after a restoration. */
@@ -1386,22 +1459,30 @@ export class SessionInputShell implements SessionInput {
       this.dispatchRun({ type: "adjudicated", attempt, outcome: undefined });
       return;
     }
-    this.adjudication = inputTriggers.adjudicate(draft.trim(), attempt.signal, {
-      attachments: this.attachmentIds.length,
-    });
-    this.adjudication.then(
-      (outcome: PickOutcome) => {
-        this.adjudication = undefined;
-        if (this.dead(attempt)) return;
-        this.dispatchRun({ type: "adjudicated", attempt, outcome });
-      },
-      (error: unknown) => {
-        this.adjudication = undefined;
-        if (this.dead(attempt)) return;
-        const message = error instanceof Error ? error.message : String(error);
-        this.dispatchRun({ type: "adjudication-failed", attempt, message });
-      },
-    );
+    const release = this.retainFlight();
+    try {
+      this.adjudication = inputTriggers.adjudicate(draft.trim(), attempt.signal, {
+        attachments: this.attachmentIds.length,
+      });
+    } catch (error) {
+      release();
+      throw error;
+    }
+    this.adjudication
+      .then(
+        (outcome: PickOutcome) => {
+          this.adjudication = undefined;
+          if (this.dead(attempt)) return;
+          this.dispatchRun({ type: "adjudicated", attempt, outcome });
+        },
+        (error: unknown) => {
+          this.adjudication = undefined;
+          if (this.dead(attempt)) return;
+          const message = error instanceof Error ? error.message : String(error);
+          this.dispatchRun({ type: "adjudication-failed", attempt, message });
+        },
+      )
+      .finally(release);
   }
 
   /**
@@ -1413,6 +1494,7 @@ export class SessionInputShell implements SessionInput {
    */
   private beginSubmit(attempt: SubmitAttempt, claim: CommandClaim, args: string): void {
     const attachmentIds = claim.attachments === true ? [...this.attachmentIds] : [];
+    const release = this.retainFlight();
     Promise.resolve()
       .then(async () => {
         const attachments =
@@ -1454,7 +1536,8 @@ export class SessionInputShell implements SessionInput {
             message,
           });
         },
-      );
+      )
+      .finally(release);
   }
 
   /** Late-settlement guard: superseded attempts and disposed facades drop silently. */

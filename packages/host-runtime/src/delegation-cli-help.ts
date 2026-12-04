@@ -6,6 +6,15 @@ The response includes totalTurns (before message filtering), from, to and turns.
 Text messages output starts with totalTurns/from/to, then Thread metadata and ---; each Turn has a #<turnNumber> <status> section with verbatim user and final reply text. Compact result output keeps the latest nonempty progress while running, omitted once stopped.`;
 
 const COMMAND_HELP = {
+  "group list": `usage: codexhost group list [--thread <threadId>] [--format text|json|compact]
+List Group Rooms without message bodies. With --thread, list only rooms where that Thread is a non-removed member and include its member metadata. Managed member sessions see only their own rooms.`,
+  "group read": `usage: codexhost group read <roomId> [--from <seq>] [--to <seq>] [--limit <n>] [--format text|json|compact]
+Read public messages in ascending sequence order. Ranges are inclusive. With no range or limit, reads the latest 50 messages.`,
+  "group post": `usage: codexhost group post <roomId> [--to @handle]... [--notice] (--message <text> | --message-file <path|->) [--format text|json|compact]
+Post a public message as the calling member Thread, or as a human from the local CLI. With --notice (non-agent callers only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
+  "group member rebind": `usage: codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId> [--redeliver-from <seq>] [--note <text>] [--format text|json|compact]
+Bind an existing non-removed member seat to another native Thread while preserving memberId, handle, displayName, Role, and joinedAtSeq. Requires dispatch scope (forbidden for managed member sessions). With --redeliver-from <seq>, replay public messages from <seq> and enqueue one wake for the new Thread; the previous Thread is not deleted or archived.`,
+
   "host list": `codexhost host list [--format json|compact|text]
 List paired remote Peer Hosts (remote-peer:<id>) with online status, delegation support, and known workspace paths. Peer tokens and raw URLs are never exposed.`,
   "host info": `codexhost host info [--refresh true|false] [--format json|compact|text]
@@ -18,7 +27,7 @@ Read a file explicitly linked in the latest final report, inside the Thread work
 Register a named external client for HTTP/MCP or a separate CLI identity. Normal same-user CLI calls authenticate automatically and do not need registration. Prints the client token once; it is not stored in a readable form and cannot be shown again.
 The client sets CODEXHOST_CLIENT_TOKEN (or CODEXHOST_CLIENT_TOKEN_FILE) and then uses the same delegate, thread and harness commands, or the MCP endpoint, against the external client listener (127.0.0.1:4398 unless CODEXHOST_EXTERNAL_CLIENT_PORT says otherwise).
 Names use lowercase letters, digits and hyphens; local-cli is reserved.
---scope read allows host info, project list, harness list and inspect, thread read, file, wait, list and watches, and events only. dispatch (default) also allows delegate start and thread send, answer, export, cancel and watch; a read client gets FORBIDDEN for those.`,
+--scope read allows host info, project list, harness list and inspect, thread read, file, wait, list and watches, group list and read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, and group post and member rebind; a read client gets FORBIDDEN for those.`,
   "client set": `codexhost client set <name> --scope read|dispatch
 Change a client's scope. Takes effect on its next request; the token stays the same.`,
   events: `codexhost events [--after <id>] [--limit <n>] [--follow true|false]
@@ -36,14 +45,14 @@ List Harnesses available in the active Runtime, or on a paired remote-peer:<id> 
 Read available Models, native defaults, Thinking options, and configuration capabilities.
 Use the returned Model and Thinking IDs for explicit selections.
 Copy the displayed ID into --model. Advertised tiers use ~fast for Fast or ~ultrafast for Ultrafast. In JSON, a Fast variant is listed under fastModel.id.`,
-  "delegate start": `codexhost delegate start --harness <id> (--task <text> | --task-file <path|->) [--host <hostId>] [--task-name <name>] [--cwd <path>] [--worktree <branch>] [--base <ref>] [--model <id>] [--thinking <option-id>] [--parent-thread <thread>] [--request-id <id>] [--ref <uri>]... [--watch true|false] [--watch-timeout-ms <n>] [--format json|compact|text]
+  "delegate start": `codexhost delegate start (--harness <id> | --role <slug> | --role <slug> --harness <id>) (--task <text> | --task-file <path|->) [--host <hostId>] [--task-name <name>] [--cwd <path>] [--worktree <branch>] [--base <ref>] [--model <id>] [--thinking <option-id>] [--parent-thread <thread>] [--request-id <id>] [--ref <uri>]... [--watch true|false] [--watch-timeout-ms <n>] [--format json|compact|text]
 Create an independent child Thread, submit the task, and return immediately.
---host targets a paired remote-peer:<id> Host (requires explicit --cwd on the remote Host; --worktree/--base run on the remote Host; --watch is unsupported across hosts).
+--host targets a paired remote-peer:<id> Host (requires explicit --cwd on the remote Host; --worktree/--base run on the remote Host; --watch true registers a watch on this Host notifying the local parent or external client).
 --task and --task-file are mutually exclusive. --task-file reads UTF-8 from a file, or stdin for -; maximum 262144 bytes (256 KiB) before removing one final LF or CRLF. Other whitespace and special characters are preserved; empty/whitespace-only input is rejected. Terminal stdin is rejected: use a quoted heredoc (<<'EOF') or a pipe. --task is unchanged.
 --task-name supplies a short subtask name (1-120 characters); otherwise the first task line is used.
 The child title is the subtask name only, fixed at creation; parent titles are not appended. Existing Threads are not renamed.
 Use a Model ID from harness inspect. Suffixes such as gpt-6.2-sol~fast and gpt-6.2-sol~ultrafast select advertised tiers; otherwise the suffix is literal.
-Omit --model and --thinking to use the configured delegation defaults, or the Harness native defaults when unset.
+Configuration precedence is explicit CLI flags > Role config (when using the Role's Harness) > configured delegation defaults > Harness native defaults. Passing --harness with a different Harness overrides the Role's Harness and drops the Role's Model and Thinking defaults while still injecting the Role's Markdown instructions on Turn 1 of the child Thread.
 --cwd overrides the child workspace; a relative path resolves against the caller process cwd. Otherwise use the resolved parent Thread workspace, then the Host Runtime process cwd.
 --worktree creates a new branch and workspace at <main-repository>.worktrees/<sanitized-branch>, then uses it as the child cwd. The source is --cwd, or the caller process cwd when omitted (not the parent Thread workspace).
 --base requires --worktree and defaults to that source checkout's HEAD commit, including detached HEAD. JSON and compact responses add worktree {path, branch, base}, where base is the resolved commit SHA. Existing branches/directories, merges, rebases, unmerged indexes, non-Git cwd and unresolved bases are rejected. Uncommitted source changes are not copied.
@@ -54,13 +63,14 @@ Reuse --request-id for an idempotent retry. Identical recent parent/target/task/
 --ref records where the work came from, such as an issue URL; repeat it for several. Absolute URIs only, at most 16 per Thread; credentials in a URI are removed. A child inherits its parent Thread's references.
 An external client that omits --parent-thread starts the work as itself (parent client:<name>) and must pass --cwd.
 The response confirms cwd and parent. Use its Thread reference with thread read, wait, send, cancel, or watch.`,
-  "thread send": `codexhost thread send <thread> (--message <text> | --message-file <path|->) [--host <hostId>] [--interrupt] [--steer true|false] [--watch true|false] [--watch-timeout-ms <n>] [--format json|compact|text]
+  "thread send": `codexhost thread send <thread> (--message <text> | --message-file <path|->) [--host <hostId>] [--interrupt] [--steer true|false] [--mailbox true|false] [--watch true|false] [--watch-timeout-ms <n>] [--format json|compact|text]
 Start a new Turn in a writable Thread and return after submission. Accepts thread://<id>?hostId=<encoded-host-id> or --host <remote-peer:id> for paired Peers.
 A Desktop SSH link also works from a Codex or external Harness Thread when the Runtime confirms that the caller is running on the same SSH Host. Use a local Thread ID for --watch on that Host.
 --message and --message-file are mutually exclusive. --message-file reads UTF-8 from a file, or stdin for -; maximum 262144 bytes (256 KiB) before removing one final LF or CRLF. Other whitespace and special characters are preserved; empty/whitespace-only input is rejected. Terminal stdin is rejected: use a quoted heredoc (<<'EOF') or a pipe. --message is unchanged.
-Without --interrupt or --steer true, THREAD_BUSY means the current Turn is still active. Messages are not queued.
+Without --interrupt, --steer true or --mailbox true, THREAD_BUSY means the current Turn is still active, or queued Desktop/Web follow-ups go first; the message is not kept.
+--mailbox true sends at once when the Thread is free and nothing else waits for it. Otherwise the message waits in the Thread's mailbox (kept across Host restarts, up to 6 hours; at most 50 pending messages and 256 KiB total UTF-8 text per recipient, returning MAILBOX_FULL when exceeded) and everything waiting, watch notifications included, is delivered as one Turn when the Thread is free and its queued follow-ups have run; the delivered Turn names each sender. The response has delivery=started or delivery=mailbox. With --watch true, a kept message reports watch state afterDelivery and is watched from its delivery, so a delivered Turn that ends at once is still notified. Not available with --host. thread watches lists waiting messages.
 --interrupt cancels an active Turn and confirms it stopped before sending (30 s stop timeout); an idle Thread is sent normally. Cancellation failure/timeout sends nothing. It preserves existing watches, suppressing the temporary stop notification; it never retries or queues a failed send.
---steer true and --interrupt true are mutually exclusive; asking for both is rejected before any request.
+--steer true and --interrupt true are mutually exclusive, and --mailbox true cannot be combined with either; such requests are rejected before sending. --steer true and --interrupt may start ahead of queued follow-ups.
 --steer true uses the same adjustment operation as Desktop: native steering where supported, otherwise stop and resend. An idle Thread starts a new Turn. Omitted or false keeps the busy rejection above.
 Success confirms acceptance, not execution in the current Turn or task completion. Use read/wait to observe the result.
 --watch true registers a watch only after sending succeeds, notifying the resolved caller (CODEXHOST_THREAD_ID, then CODEX_THREAD_ID; otherwise the external client itself). The response's watch field has the same shape as delegate start: watching/alreadyTerminal, or notRegistered with a reason, including a missing caller. --watch-timeout-ms requires --watch true and defaults to 1740000 (29 min).`,
@@ -85,29 +95,37 @@ Answer one pending Question request reported by thread read in pendingQuestions,
 Read pendingQuestions[].request for the original prompts and option labels. Reply interpretation, cancellation, and invalid-input behavior belong to the existing handler, just as for Desktop. Do not assume a rejected reply can be retried; read the Thread again.
 QUESTION_NOT_PENDING means the interaction ID is unknown, already answered by the user or another caller, cancelled, expired, or from a finished Turn or retired Runtime.
 The reply is submitted to the existing request handler, and the same Question closes in Desktop. The receipt means the answer was accepted, not that the delegated work succeeded: read or wait for the outcome.`,
-  "thread watch": `codexhost thread watch <thread> [--notify <thread>] [--timeout-ms <n>] [--format json|compact|text]
-Ask the Host to notify one Thread, once, when the watched Thread stops or waits for an answer. Returns immediately; no waiting or polling by the caller is needed, and the caller may end its Turn.
---notify defaults to the calling Thread when it is identified (CODEXHOST_THREAD_ID, or CODEX_THREAD_ID in native Codex); for an external client it defaults to the client, and the notification becomes an event in its log (see codexhost events). Otherwise it is required. delegate start reports the caller as its parent.
-The notification starts a new Turn in the notified Thread with the watched Thread's link and outcome: completed, failed, interrupted, needsInput, timedOut, unreadable, or notFound. It reports execution state only and asks the notified agent to read each Thread's result before continuing.
+  "thread watch": `codexhost thread watch <thread> [--host <hostId>] [--notify <thread>] [--timeout-ms <n>] [--format json|compact|text]
+Ask the Host to notify one local Thread or local external client, once, when the watched Thread stops or waits for an answer. Returns immediately; no waiting or polling by the caller is needed, and the caller may end its Turn. Accepts thread://<id>?hostId=<encoded-host-id> or --host <remote-peer:id> for paired Peers (Desktop SSH hosts are not supported).
+--notify defaults to the calling Thread when it is identified (CODEXHOST_THREAD_ID, or CODEX_THREAD_ID in native Codex); for an external client it defaults to the client, and the notification becomes an event in its log (see codexhost events). Otherwise it is required. --notify must target a local Thread or local client. delegate start reports the caller as its parent.
+The notification starts a new Turn in the notified Thread with the watched Thread's link (including ?hostId=<encoded> for remote Peers) and outcome: completed, failed, interrupted, needsInput, timedOut, unreadable, or notFound. It reports execution state only and asks the notified agent to read each Thread's result before continuing.
 Link labels use the observed title (Thread id if unavailable); a suffix after " · " is limited to 20 characters plus an ellipsis without renaming the Thread.
---timeout-ms defaults to 1740000 (29 min). timedOut means the Thread had not reached a terminal state, which also covers a Harness that stopped without reporting it; watch again to keep waiting. unreadable means reads failed for 60 s, so the state is unknown.
+--timeout-ms defaults to 1740000 (29 min). timedOut means the Thread had not reached a terminal state, which also covers a Harness that stopped without reporting it; watch again to keep waiting. unreadable means reads failed for 60 s (90 s for remote Peers), so the state is unknown.
 state=watching means registered. state=alreadyTerminal means the Thread was not running and state=alreadyNeedsInput means it already has an unanswered Question: nothing was registered, nothing will be sent, and the response already includes pendingQuestions. After answering, watch again for the next Question or the end of the Turn.
 A busy notified Thread is notified after its Turn ends (retried for up to 6 hours); notifications due together arrive as one message. THREAD_BUSY is never treated as delivered.
-A watch is one-shot with no standalone unsubscribe command; an accepted thread cancel removes all watches on the watched Thread. Watching the same pair again while it is still watched returns that watch; once it has stopped, a new watch covers the next stop and any pending notification is still delivered. Watches are stored and resume after a Host Runtime restart; a notification whose delivery was in progress when the Runtime stopped is sent again, so a restart may repeat one. A Turn that was running when the Runtime restarted is reported as interrupted, because the restart ended its Harness process.`,
+A watch is one-shot. thread unwatch removes watches without stopping the watched Thread; an accepted thread cancel removes all watches on the watched Thread. Watching the same pair again while it is still watched returns that watch; once it has stopped, a new watch covers the next stop and any pending notification is still delivered. Watches are stored and resume after a Host Runtime restart; a notification whose delivery was in progress when the Runtime stopped is sent again, so a restart may repeat one. A local Turn that was running when the Runtime restarted is reported as interrupted, because the restart ended its Harness process; remote Peer watches report the remote Thread's actual state after a local restart.`,
+  "thread unwatch": `codexhost thread unwatch --notify <thread> [<thread>] [--format json|compact|text]
+Remove the watches that would notify the --notify Thread, so it is not woken, for example when a successor takes over its work. The watched Threads keep running. With a positional Thread, only the watch on that Thread is removed.
+--notify is required and never defaults to the caller. Watching, pendingDelivery and undeliverable watches are removed.
+Mailbox messages sent to the --notify Thread are kept. A mailbox message it sent with --watch true is still delivered, even one already being sent; only the watch registered after delivery is removed (state afterDelivery).
+removed lists each removed watch with its state. inFlight lists notifications already being sent; they cannot be withdrawn.
+To hand watched work to another Thread, run thread unwatch --notify <old>, then thread watch <thread> --notify <new> for each Thread taken over and check each watch response: read and handle alreadyTerminal results, and answer alreadyNeedsInput questions (neither registers a watch).`,
   "thread watches": `codexhost thread watches [--format json|compact|text]
 List watches that have not been delivered: watching, pendingDelivery (waiting for the notified Thread), or undeliverable (with the reason). Delivered watches are removed.
 Entries include taskName when known, threadStatus when readable, and watchedForMs since registration (including downtime). Text prints one watch per line.`,
-  "thread list": `codexhost thread list [--host <hostId>] [--cwd <path>] [--parent <thread> | --client <name>] [--ref <uri>] [--limit <n>] [--cursor <cursor>] [--sort created-asc|created-desc|updated-asc|updated-desc|recency-asc|recency-desc] [--format json|compact|text]
+  "thread list": `codexhost thread list [--host <hostId>] [--cwd <path> | --cwd-prefix <dir>] [--parent <thread> | --client <name>] [--ref <uri>] [--limit <n>] [--cursor <cursor>] [--sort created-asc|created-desc|updated-asc|updated-desc|recency-asc|recency-desc] [--format json|compact|text]
 Find existing Threads by workspace, or use --parent to list a Thread's delegated children. Pass --host <remote-peer:id> to list Threads on a paired Peer Host.
+--cwd-prefix lists Threads whose workspace is the directory or below it, so every worktree under a project (on POSIX, / lists all workspaces; on Windows, a drive root such as C:\\ lists that drive). It cannot be combined with --cwd, --parent, --client, --ref or --host. All workspaces are read and filtered, so a page may hold fewer rows than --limit; continue with nextCursor until it is null.
+Workspace rows (without --parent, --client or --ref) include parentThreadId when known locally or reported on the row, and the current model and thinking. Running rows also include turnCount (Turns so far, including the running one) and turnStartedAt (when the running Turn started) when Turn details are available locally or from native Codex; other rows, local external rows missing a stored record, and shared External Threads owned by another Host omit both.
 Workspace listing defaults to the caller process cwd. Default limit 25 (maximum 100), sorted created-desc.
 --parent uses Delegation relationships. --client lists what an external client started without a parent Thread. --ref lists Threads carrying that reference, newest first, across workspaces. An external client lists all workspaces unless --cwd is given. A null nextCursor ends the list.
-Compact output keeps task links, Harness, status, title, and workspace.`,
+Compact output keeps task links, Harness, status, title, workspace, parent, model, thinking, turnCount and turnStartedAt.`,
 } as const;
 
 export type DelegationCliCommand = keyof typeof COMMAND_HELP;
 
 const COMMON_HELP = `Thread references accept a bare ID or codex://threads/<id>.
-Options accept --name <value> or --name=<value>. --task, --task-name, and --message take the next argument verbatim, even when it is empty or starts with --.
+Options accept --name <value> or --name=<value>. --task, --task-name, --message, and --note take the next argument verbatim, even when it is empty or starts with --.
 --format json is the compatible full JSON output (default); --format compact returns concise JSON using task links instead of internal IDs.
 --format text returns readable key/value lines with unescaped Thread bodies and at least the compact fields. It is not supported by client or events commands; unsupported commands return an explicit error. Errors remain JSON on stderr in every format.
 Success is written to stdout; errors {"error":{"code":"...","message":"...","details":{...}}} go to stderr with exit code 1. Exit code 0 means the command succeeded, not that the delegated task succeeded.
@@ -115,7 +133,7 @@ read/wait are non-consuming. Native Codex callers need local Runtime access; RUN
 Native Codex shell commands also need the Host-provided CODEXHOST_* environment variables. If shell_environment_policy filters them, prefer inherit = "all" with ignore_default_excludes = true and a narrow include_only containing "CODEXHOST_RUNTIME_ENDPOINT" and "CODEXHOST_RUNTIME_TOKEN" plus the variables required by the platform and invoked tools. Avoid unconstrained inherit = "all", which forwards unrelated ambient variables.`;
 
 const COMMAND_TAIL = `Thread references accept a bare ID or codex://threads/<id>.
-Options accept --name <value> or --name=<value>. --task, --task-name, and --message take the next argument verbatim, even when it is empty or starts with --.
+Options accept --name <value> or --name=<value>. --task, --task-name, --message, and --note take the next argument verbatim, even when it is empty or starts with --.
 Output formats, errors and environment requirements: codexhost delegate --help.`;
 
 export const DELEGATION_HELP = `usage:
@@ -125,16 +143,21 @@ export const DELEGATION_HELP = `usage:
   codexhost thread file <thread> --path <file>
   codexhost harness list
   codexhost harness inspect <harness>
-  codexhost delegate start --harness <id> (--task <text> | --task-file <path|->)
-  codexhost thread send <thread> (--message <text> | --message-file <path|->) [--interrupt] [--steer true|false] [--watch true]
+  codexhost delegate start (--harness <id> | --role <slug>) (--task <text> | --task-file <path|->)
+  codexhost thread send <thread> (--message <text> | --message-file <path|->) [--interrupt] [--steer true|false] [--mailbox true] [--watch true]
   codexhost thread cancel <thread>
   codexhost thread read <thread>
   codexhost thread export <thread> (rarely needed)
   codexhost thread wait <thread>
   codexhost thread answer <thread> --interaction <id> --answers-file <file>
   codexhost thread watch <thread>
+  codexhost thread unwatch --notify <thread> [<thread>]
   codexhost thread watches
   codexhost thread list
+  codexhost group list [--thread <threadId>]
+  codexhost group read <roomId>
+  codexhost group post <roomId> [--notice] (--message <text> | --message-file <path|->)
+  codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId>
   codexhost client add|list|set|remove
   codexhost events
 
@@ -153,7 +176,8 @@ function hasHelpOption(arguments_: readonly string[]): boolean {
 }
 
 export function delegationCliHelp(arguments_: readonly string[]): string | undefined {
-  const [group, command, ...rest] = arguments_;
+  const [group, command, subcommand, ...afterSubcommand] = arguments_;
+  const rest = subcommand === undefined ? [] : [subcommand, ...afterSubcommand];
   if (!group || group === "--help" || group === "-h") return DELEGATION_HELP;
   if (group === "events" && hasHelpOption([command ?? "", ...rest]))
     return `${COMMAND_HELP.events}\n\n${COMMAND_TAIL}\n`;
@@ -164,12 +188,29 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
       group === "project" ||
       group === "harness" ||
       group === "thread" ||
+      group === "group" ||
       group === "client"
     ) {
       const usages = Object.entries(COMMAND_HELP)
         .filter(([name]) => name.startsWith(`${group} `))
         .map(([, help]) => help.split("\n")[0]);
       return `${usages.join("\n")}\n\n${COMMAND_TAIL}\n`;
+    }
+  }
+  if (
+    group === "group" &&
+    command === "member" &&
+    (!subcommand || subcommand === "--help" || subcommand === "-h" || subcommand === "help")
+  ) {
+    const usages = Object.entries(COMMAND_HELP)
+      .filter(([name]) => name.startsWith("group member "))
+      .map(([, help]) => help.split("\n")[0]);
+    return `${usages.join("\n")}\n\n${COMMAND_TAIL}\n`;
+  }
+  if (subcommand && hasHelpOption(afterSubcommand)) {
+    const nestedName = `${group} ${command} ${subcommand}`;
+    if (Object.hasOwn(COMMAND_HELP, nestedName)) {
+      return `${COMMAND_HELP[nestedName as DelegationCliCommand]}\n\n${COMMAND_TAIL}\n`;
     }
   }
   if (hasHelpOption(rest)) {

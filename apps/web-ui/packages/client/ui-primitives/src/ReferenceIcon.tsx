@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { stripDelegationMentions } from "@codexhost/shared-contracts";
 import {
   ICON_MEDIUM_STROKE,
@@ -9,12 +9,37 @@ import {
 } from "./icons/index.tsx";
 import { harnessIconSources } from "./harness-icon-sources.ts";
 import { RemotePluginIcon } from "./RemotePluginIcon.tsx";
+import { RoleAvatar } from "./RoleAvatar.tsx";
+import { knownRoleAvatar, roleAvatarsVersion, subscribeRoleAvatars } from "./role-avatars.ts";
 import type { IconProps } from "./icons/props.ts";
 import {
   BrowseOutlineArtwork,
   ChatLinesOutlineArtwork,
   FolderCloseArtwork,
 } from "./icons/shared-artwork.tsx";
+
+/** Neutral ID-badge glyph for a Role this page no longer knows. */
+export function RoleBadgeGlyph({ size = 16, className }: IconProps): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <rect x="2.75" y="2.75" width="10.5" height="11" rx="2.25" />
+      <path d="M6.75 2.75h2.5" />
+      <circle cx="8" cy="7.1" r="1.6" />
+      <path d="M5.4 11.4c.5-1.15 1.45-1.75 2.6-1.75s2.1.6 2.6 1.75" />
+    </svg>
+  );
+}
 
 /** Reference domains with distinct composer and transcript glyphs. */
 export type ReferenceIconKind = "session" | "file" | "folder" | "skill";
@@ -42,10 +67,26 @@ function ReferenceIconArtwork({
   strokeWidth,
   reference,
 }: WeightedReferenceIconProps): ReactNode {
+  useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
   if (kind === "session" && reference !== undefined) {
     const { text, mentions } = stripDelegationMentions(reference);
     const mention = mentions[0];
     if (mention && mentions.length === 1 && text === `@${mention.label}`) {
+      if (mention.roleSlug !== undefined) {
+        const role = knownRoleAvatar(mention.roleSlug);
+        const glyph = <RoleBadgeGlyph size={size} className={className} />;
+        return role === undefined ? (
+          glyph
+        ) : (
+          <RoleAvatar
+            avatar={role.avatar}
+            accentColor={role.accentColor}
+            size={size}
+            className={className}
+            fallback={glyph}
+          />
+        );
+      }
       if (mention.harnessId !== undefined) {
         const icon = harnessIconSources(mention.harnessId, mention.hostId);
         return (

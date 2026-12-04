@@ -38,6 +38,8 @@ type: warning
 
 Console 是仅本机访问的诊断和管理网页，默认端口 `4399`，可由 `codexhost console` 打开。总览的“打开 Web”和“远程访问”按钮通过同一安装的 Launcher `web` 命令确保服务运行，并在默认浏览器打开登录链接，不依赖 Desktop；“远程访问”附带 `--connect-devices`，直接定位到 Web 的连接设备设置页。`codexhost web` 打开的是独立会话 Web，首次默认监听 `127.0.0.1:4400`，需要访问令牌，可用于手机连接；Host 和 Web 脱离终端运行，关闭页面不停止服务。无 Desktop 时 `codexhost` 改为打开会话 Web，不把 Console 当作聊天界面。命令和安装包路径见[独立 Web 应用](../product/standalone-web.md#安装版后台-web)。
 
+如果控制台已启动但默认浏览器打不开，错误提示会给出实际的本机地址，可复制到浏览器手动打开。
+
 `codexhost status` 只读查看后台 Host/Web 的状态、版本、Web 地址及自启状态；`codexhost stop` 依次停止原生桌面壳（`codexhost-shell`）、托管 GUI、Web、Host、远程服务、Broker 和 Console，报告被中断的任务数，会话数据保留。桌面默认启动形态由 `$CODEXHOST_DATA_DIR/launch-preferences-v1.json` 记录，也可通过 `codexhost app [--onboarding]` 或 `codexhost launch-prefs get|set` 直接拉起原生桌面壳或调整默认启动方式。自启项用 `codexhost autostart on|off|status` 管理，停止服务不关闭自启，也不撤销 Tailscale Serve。
 
 ## 打开方式
@@ -157,7 +159,7 @@ Launcher 启动的本地 Host Runtime 在 `127.0.0.1` 的随机端口开放控�
 
 ## 更新
 
-更新页面展示当前服务实例启动或从活动更新锁恢复的任务状态。重新启动后，恢复最近一次更新在过去 24 小时内结束的结果；存在 `serviceStopOutput` 时，以纯文本显示 Host 停止时报告的被中断任务数。超过 24 小时的历史任务不恢复；没有停止输出的失败结果仍保留，避免部分停止失败后重连丢失结果。恢复的结果每次读取均检查时限，不无限期缓存；当前实例启动或从活动锁接管的任务仍可保留本次结果。页面刷新可继续查看同一任务；重试切换到新任务。历史状态文件按原有保留策略清理。
+更新页面展示当前服务实例启动或从活动更新锁恢复的任务状态。重新启动后，恢复最近一次更新在过去 24 小时内结束的结果；仅在更新失败且存在 `serviceStopOutput` 时，以纯文本显示 Host 停止输出（更新成功时不展示）。超过 24 小时的历史任务不恢复；没有停止输出的失败结果仍保留，避免部分停止失败后重连丢失结果。恢复的结果每次读取均检查时限，不无限期缓存；当前实例启动或从活动锁接管的任务仍可保留本次结果。页面刷新可继续查看同一任务；重试切换到新任务。历史状态文件按原有保留策略清理。
 
 共享 Host 为 Web、Desktop 和 Console 提供同一份更新协调器。对于打包安装，共享 Host 还会按周期静默检查更新并在独立的 `staged/` 目录与 `staging-v1.lock` 中预下载安装包或预热 npm 缓存，不触碰 `active-update-v1.lock`、`request-v1.json` 和 `status-v1.json`，也不会自动停止服务。静默预下载完成后，设置入口与更新页提示「重启以更新」，点击后直接复用已校验的安装包或已验证配置摘要与 `_cacache` 内容的 npm 缓存；若暂存包缺失、损坏、npm 缓存被清理或全局 npm 配置已变化，则自动回退到在线下载。静默下载失败时不隐藏有新版本提示，自动重试达到上限后在更新页展示失败原因、重试入口及手动更新命令 / Release 链接，且不污染 `status-v1.json`。点击更新或重试前会重新读取当前活跃任务数（涵盖原生 Codex 与外部 Harness），存在运行中任务时先弹出二次确认再交接。原生 Host 监管进程接管同一份已准备请求，在受监管的 Node 子进程树外启动 Updater。Updater 校验所有者身份并确认全局更新锁已转移给自身后，通过当前安装的旧 Launcher `stop-for-update` 依次停止受管理 GUI、Web 和 Host，再安装。安装阶段其他客户端不能重新拉起服务；Updater 的恢复进程可以启动目标服务。请求使用明确的数据目录，停止和恢复都拒绝接管另一安装的运行服务。
 
@@ -200,5 +202,5 @@ codexhost 未运行时，“连接”页列出已安装的插件（读取 `manif
 ## 其他命令
 
 - `codexhost inspect --json` 输出 Codex Desktop 安装信息与 Launcher 运行状态；未找到 Codex Desktop 时在 `desktopError` 中说明，不以失败退出。
-- `codexhost app [--onboarding]` 启动独立 Tauri v2 原生桌面壳（可选强制展示首次选择界面）；无图形会话且未指定 `--onboarding` 时回退到后台 Web，写入 `$CODEXHOST_DATA_DIR/desktop-shell-ready.json`（`0600`）。桌面壳按规范化数据目录单实例：同一目录再次启动只激活已有窗口，不同数据目录可同时运行。
+- `codexhost app [--onboarding]` 启动独立 Tauri v2 原生桌面壳（可选展示启动选择页）；无图形会话且未指定 `--onboarding` 时回退到后台 Web，写入 `$CODEXHOST_DATA_DIR/desktop-shell-ready.json`（`0600`）。桌面壳按规范化数据目录单实例：同一目录再次启动只激活已有窗口并保留其当前页面（会话、加载页或选择页），带 `--onboarding` 时也仅在窗口闲置（在选择页交给官方 Codex Desktop 后没有加载页面，与官方客户端是否仍在运行无关）时显示选择页；托盘「打开启动引导页」可随时切到选择页。不同数据目录可同时运行。
 - `codexhost launch-prefs get --json` 与 `codexhost launch-prefs set --surface <native-shell|codex-desktop> [--onboarding-completed true|false]` 读取或保存桌面默认启动方式（`$CODEXHOST_DATA_DIR/launch-preferences-v1.json`，`0600`）。

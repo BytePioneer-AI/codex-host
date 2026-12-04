@@ -554,6 +554,7 @@ export class ClientSessions implements ISessions {
       cwd?: string;
       sessionId?: SessionId;
       matchProjectDefault?: boolean;
+      roleSlug?: string;
     } = {},
   ): Promise<SessionId> {
     const result = await this.manager.create(opts);

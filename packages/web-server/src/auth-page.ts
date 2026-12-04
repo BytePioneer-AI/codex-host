@@ -1,5 +1,6 @@
 /** Sign-in document and the inline scripts that turn a `#token=` link into a sign-in. */
 import type { IncomingMessage } from "node:http";
+import { isLocalConnection } from "./request-trust.ts";
 
 const COPY = {
   en: {
@@ -12,6 +13,8 @@ const COPY = {
     expired:
       "This sign-in is no longer valid. The token may have been regenerated: scan the new QR code or enter it.",
     queryToken: "That link is not valid here. Sign in with a token link or enter the token.",
+    pairingHint:
+      "A local token only works through a direct connection to the Web service on its original local port. For LAN access or an SSH forward to another port, run codexhost web pair on the host to get a remote access token.",
     unreachable: "Could not reach the server. Try again.",
   },
   zh: {
@@ -23,6 +26,8 @@ const COPY = {
     limited: "尝试次数过多，请一分钟后再试。",
     expired: "登录已失效，令牌可能已重新生成。请重新扫码或输入新令牌。",
     queryToken: "此链接在这里无效。请用令牌链接登录，或手动输入令牌。",
+    pairingHint:
+      "本机令牌仅适用于直连 Web 服务的本机监听端口。通过局域网或 SSH 转发到其他端口访问时，请在运行 Web 的主机上执行 codexhost web pair 获取远程访问令牌。",
     unreachable: "无法连接服务器，请重试。",
   },
 } as const;
@@ -33,6 +38,10 @@ function copyFor(request: IncomingMessage): (typeof COPY)[keyof typeof COPY] {
   return /^\s*zh\b/iu.test(request.headers["accept-language"] ?? "") ? COPY.zh : COPY.en;
 }
 
+export function remotePairingHint(request: IncomingMessage): string | undefined {
+  return isLocalConnection(request) ? undefined : copyFor(request).pairingHint;
+}
+
 /**
  * Runs first in the app document: another token's link switches this browser to that token. A link
  * opened in a tab already showing this page only changes the fragment, so that is watched as well.
@@ -41,8 +50,12 @@ export const SWITCH_TOKEN_SCRIPT = `<script>(()=>{const take=()=>{const u=new UR
 
 export function signInDocument(request: IncomingMessage, notice?: SignInNotice): string {
   const copy = copyFor(request);
+  const pairingHint = remotePairingHint(request);
+  const invalid = pairingHint ? `${copy.invalid} ${pairingHint}` : copy.invalid;
+  let noticeText = notice === undefined ? "" : copy[notice];
+  if (notice !== undefined && notice !== "limited" && pairingHint) noticeText += ` ${pairingHint}`;
   const messages = JSON.stringify({
-    invalid: copy.invalid,
+    invalid,
     limited: copy.limited,
     unreachable: copy.unreachable,
   });
@@ -63,7 +76,7 @@ button{margin-top:12px;width:100%;padding:12px;border:0;border-radius:12px;backg
 <body><main>
 <h1>CodexHost</h1>
 <p>${copy.prompt}</p>
-<p id="error" class="err" role="alert"${notice === undefined ? " hidden" : ""}>${notice === undefined ? "" : copy[notice]}</p>
+<p id="error" class="err" role="alert"${notice === undefined ? " hidden" : ""}>${noticeText}</p>
 <form id="form"><input id="token" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${copy.placeholder}" aria-label="${copy.placeholder}" autofocus><button type="submit">${copy.submit}</button></form>
 </main>
 <script>(()=>{

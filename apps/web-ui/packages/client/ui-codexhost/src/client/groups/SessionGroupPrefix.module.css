@@ -1,0 +1,25 @@
+.prefix {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 88px;
+  margin-inline-start: 9px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 450;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slash {
+  flex: none;
+  margin-inline-start: 3px;
+  opacity: 0.72;
+}

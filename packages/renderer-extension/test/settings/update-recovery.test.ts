@@ -110,7 +110,7 @@ describe("Updates service reconnection", () => {
         terminalPhase === "succeeded" ? messages.updateSucceeded : "Installation did not complete",
       );
       if (terminalPhase === "succeeded") {
-        const version = view.content.querySelector(".settings-update-metadata__item strong");
+        const version = view.content.querySelector(".settings-update-metadata strong");
         expect(version?.textContent).toBe("v1.2.3");
         expect(view.content.querySelector(".settings-update-metadata__value--newer")).toBeNull();
       }
@@ -261,5 +261,72 @@ describe("Updates service reconnection", () => {
     await vi.advanceTimersByTimeAsync(RENDERER_UPDATE_STATUS_WAIT_MS);
     expect(client.readUpdateStatus).not.toHaveBeenCalled();
     expect(client.startUpdate).not.toHaveBeenCalled();
+  });
+
+  it("keeps Check for updates usable when a manual check overlaps active status polling", async () => {
+    const client = makeClient();
+    const manualCheck = Promise.withResolvers<UpdateCheckResult>();
+    client.checkUpdate
+      .mockResolvedValueOnce(check(status("installing")))
+      .mockReturnValueOnce(manualCheck.promise)
+      .mockResolvedValueOnce(check());
+    client.readUpdateStatus.mockResolvedValue({ status: status("installing") });
+    const view = await mount(client);
+    const checkButton = view.content.querySelector<HTMLButtonElement>(
+      ".settings-update-card__top button",
+    );
+    if (!checkButton) throw new Error("Check for updates button is missing");
+
+    checkButton.click();
+    expect(checkButton.disabled).toBe(true);
+
+    // Advance past the status poll interval while the manual check is still in flight.
+    await vi.advanceTimersByTimeAsync(750);
+    manualCheck.resolve(check());
+    await vi.advanceTimersByTimeAsync(0);
+
+    const skeletons = [...view.content.querySelectorAll<HTMLElement>(".settings-skeleton")];
+    expect(skeletons.every((el) => el.hidden)).toBe(true);
+    expect(checkButton.disabled).toBe(false);
+
+    // Clicking Check for updates again must still trigger a new check (not wedged by pending=true).
+    checkButton.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.checkUpdate).toHaveBeenCalledTimes(3);
+  });
+
+  it("restores previously loaded version metadata when a manual update check fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const client = makeClient();
+    client.checkUpdate
+      .mockResolvedValueOnce(check())
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const view = await mount(client);
+    const checkButton = view.content.querySelector<HTMLButtonElement>(
+      ".settings-update-card__top button",
+    );
+    if (!checkButton) throw new Error("Check for updates button is missing");
+    const [currentVersion, latestVersion] = [
+      ...view.content.querySelectorAll<HTMLElement>(".settings-update-metadata strong"),
+    ];
+    const installation = view.content.querySelector<HTMLElement>(".settings-install-pill");
+    expect(currentVersion?.hidden).toBe(false);
+    expect(installation?.hidden).toBe(false);
+    expect(latestVersion?.hidden).toBe(false);
+
+    checkButton.click();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(view.panel.textContent).toContain(messages.updateServiceUnavailable);
+    expect(checkButton.disabled).toBe(false);
+    expect(
+      [...view.content.querySelectorAll<HTMLElement>(".settings-skeleton")].every(
+        (el) => el.hidden,
+      ),
+    ).toBe(true);
+    expect(currentVersion?.hidden).toBe(false);
+    expect(currentVersion?.textContent).toBe("v1.2.2");
+    expect(installation?.hidden).toBe(false);
+    expect(latestVersion?.hidden).toBe(false);
   });
 });

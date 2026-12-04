@@ -80,6 +80,12 @@ impl Page {
     fn accepts_web_events(&self) -> bool {
         matches!(self, Self::Loading(_, _) | Self::Web)
     }
+
+    /// Whether launching CodexHost again should show the launch chooser here.
+    /// Only a dormant window has no page to lose; any page it shows is kept.
+    fn relaunch_shows_chooser(&self) -> bool {
+        matches!(self, Self::Dormant)
+    }
 }
 
 struct View {
@@ -100,6 +106,7 @@ struct Shell {
     zoom_persist: Arc<Mutex<Option<u16>>>,
     notifications: Arc<Mutex<NotificationController>>,
     notifications_persist: Arc<Mutex<Option<bool>>>,
+    downloads: Arc<download::DownloadManager>,
 }
 
 fn navigation_for(app: &AppHandle, url: &Url) -> Navigation {
@@ -465,6 +472,22 @@ pub(crate) fn show_onboarding(app: &AppHandle) {
     set_visible(app, true);
 }
 
+/// A second launch that asks for the chooser (app icon, Start menu, or
+/// `codexhost app --onboarding`) brings back the window the user left. The
+/// tray's explicit chooser entry still calls [`show_onboarding`].
+fn relaunch_onboarding(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    if shell.launcher.is_stopping() {
+        return;
+    }
+    let show_chooser = shell.view.lock().unwrap().page.relaunch_shows_chooser();
+    if show_chooser {
+        show_onboarding(app);
+    } else {
+        set_visible(app, true);
+    }
+}
+
 async fn launcher_action<T: Send + 'static>(
     launcher: Arc<Launcher>,
     action: impl FnOnce(&Launcher) -> Result<T, String> + Send + 'static,
@@ -744,16 +767,18 @@ fn authorize_web_command(
     current_url: &Url,
 ) -> Result<(), String> {
     if !matches!(page, Page::Web) {
-        return Err("Notifications are only available on the active Web UI page".into());
+        return Err("Desktop shell commands are only available on the active Web UI page".into());
     }
     if !current_url.username().is_empty() || current_url.password().is_some() {
-        return Err("Notifications are not permitted for URLs with userinfo".into());
+        return Err("Desktop shell commands are not permitted for URLs with userinfo".into());
     }
     let Some(login) = last_login else {
-        return Err("Notifications require an authenticated Web origin".into());
+        return Err("Desktop shell commands require an authenticated Web origin".into());
     };
     if current_url.origin() != login.origin() {
-        return Err("Notifications are restricted to the active CodexHost Web origin".into());
+        return Err(
+            "Desktop shell commands are restricted to the active CodexHost Web origin".into(),
+        );
     }
     Ok(())
 }
@@ -762,6 +787,15 @@ fn require_live_web_window(window: &tauri::WebviewWindow, shell: &Shell) -> Resu
     let current_url = window.url().map_err(|error| error.to_string())?;
     let view = shell.view.lock().unwrap();
     authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)
+}
+
+fn require_live_web_login_url(window: &tauri::WebviewWindow, shell: &Shell) -> Result<Url, String> {
+    let current_url = window.url().map_err(|error| error.to_string())?;
+    let view = shell.view.lock().unwrap();
+    authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)?;
+    view.last_login
+        .clone()
+        .ok_or_else(|| "Downloads require an authenticated Web origin".to_owned())
 }
 
 fn persist_latest_notifications(
@@ -888,6 +922,26 @@ async fn notification_send(
 }
 
 #[tauri::command]
+async fn codex_desktop_installed(
+    window: tauri::WebviewWindow,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    require_live_web_window(&window, &shell)?;
+    launcher_action(shell.launcher.clone(), Launcher::codex_installed).await
+}
+
+/// Opens the official Codex Desktop, or brings it forward when it already
+/// runs; the Web page in this window stays as it is.
+#[tauri::command]
+async fn open_codex_desktop(
+    window: tauri::WebviewWindow,
+    shell: State<'_, Shell>,
+) -> Result<(), String> {
+    require_live_web_window(&window, &shell)?;
+    launcher_action(shell.launcher.clone(), Launcher::open_codex).await
+}
+
+#[tauri::command]
 async fn notification_open_settings(
     window: tauri::WebviewWindow,
     shell: State<'_, Shell>,
@@ -902,6 +956,53 @@ async fn notification_open_settings(
     })
     .await
     .map_err(|error| format!("Notification settings task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn download_start(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    shell: State<'_, Shell>,
+    id: String,
+    session_id: String,
+    path: String,
+    suggested_name: Option<String>,
+) -> Result<(), String> {
+    let login_url = require_live_web_login_url(&window, &shell)?;
+    download::start_workspace_download(
+        app,
+        shell.downloads.clone(),
+        login_url,
+        id,
+        session_id,
+        path,
+        suggested_name,
+    )
+}
+
+#[tauri::command]
+async fn download_cancel(
+    window: tauri::WebviewWindow,
+    shell: State<'_, Shell>,
+    id: String,
+) -> Result<bool, String> {
+    require_live_web_window(&window, &shell)?;
+    Ok(shell.downloads.cancel(&id))
+}
+
+#[tauri::command]
+async fn download_reveal(
+    window: tauri::WebviewWindow,
+    shell: State<'_, Shell>,
+    id: String,
+) -> Result<(), String> {
+    require_live_web_window(&window, &shell)?;
+    let downloads = shell.downloads.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        download::reveal_completed_download(&downloads, &id)
+    })
+    .await
+    .map_err(|error| format!("Reveal download task failed: {error}"))?
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -984,6 +1085,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             zoom_persist,
             notifications,
             notifications_persist,
+            downloads: Arc::new(download::DownloadManager::new()),
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
@@ -1006,7 +1108,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             notification_request_permission,
             notification_set_enabled,
             notification_send,
-            notification_open_settings
+            notification_open_settings,
+            download_start,
+            download_cancel,
+            download_reveal,
+            codex_desktop_installed,
+            open_codex_desktop
         ])
         .on_window_event(|window, event| {
             if window.label() != MAIN {
@@ -1179,7 +1286,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             while let Ok(activation) = activations.recv() {
                 let handle = activation_app.clone();
                 let delivered = activation_app.run_on_main_thread(move || match activation {
-                    Activation::Onboarding => show_onboarding(&handle),
+                    Activation::Onboarding => relaunch_onboarding(&handle),
                     Activation::Show => show_main(&handle, None),
                     Activation::Route(route) => show_main(&handle, Some(&route)),
                 });
@@ -1259,6 +1366,20 @@ mod tests {
         assert!(Page::Loading(Status::Reconnecting, None).accepts_web_events());
         assert!(Page::Loading(Status::Error, Some("err".into())).accepts_web_events());
         assert!(Page::Web.accepts_web_events());
+    }
+
+    #[test]
+    fn relaunch_keeps_every_page_except_a_dormant_window() {
+        assert!(Page::Dormant.relaunch_shows_chooser());
+        for page in [
+            Page::Onboarding,
+            Page::Web,
+            Page::Loading(Status::Starting, None),
+            Page::Loading(Status::Reconnecting, None),
+            Page::Loading(Status::Error, Some("err".into())),
+        ] {
+            assert!(!page.relaunch_shows_chooser());
+        }
     }
 
     #[test]

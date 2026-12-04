@@ -46,12 +46,14 @@ import type { WireEvent } from "./session-log.ts";
 import {
   applyRemoteControls,
   executeRemoteCommand,
+  isEditableThread,
   modelConfiguration,
   mergeRemoteControls,
   parseRemoteControls,
   remoteHarnessIdentity,
   remoteModelCatalog,
   selectRemoteModel,
+  selectableRemotePermissionModes,
   viewHarnessId,
   type RemoteConfigurationSetting,
   type RemoteControls,
@@ -153,10 +155,6 @@ const PROXY_NOT_FOUND_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Content-Security-Policy": "sandbox; default-src 'none'",
 } as const;
-
-function isEditableThread(entry: Entry): boolean {
-  return !entry.archived && !entry.row.parentThreadId && entry.row.canAcceptDirectInput !== false;
-}
 
 function hasContentPartType(content: unknown, type: string): boolean {
   return (
@@ -2181,9 +2179,21 @@ export class RemoteSessions {
       await entry.reading?.catch(() => undefined);
       if (entry.epoch === epoch && entry.controls) {
         const confirmed = harnessConfigurationStateSchema.safeParse(result);
-        // Retain ownership, not pre-mutation effective settings. Missing or
-        // malformed confirmations leave those settings unknown until inspected.
-        delete entry.controls.nativeModelWithoutTier;
+        // A native permission write does not change Model, Fast or Thinking.
+        // Other writes can affect multiple settings; only keep their confirmed values.
+        const preservedNativeSettings =
+          configuration.owner === "codex" && "permissionModeId" in setting
+            ? {
+                ...(configuration.effectiveModel
+                  ? { effectiveModel: configuration.effectiveModel }
+                  : {}),
+                ...(configuration.effectiveThinkingOptionId
+                  ? { effectiveThinkingOptionId: configuration.effectiveThinkingOptionId }
+                  : {}),
+              }
+            : {};
+        if (!("effectiveModel" in preservedNativeSettings) || confirmed.data?.effectiveModel)
+          delete entry.controls.nativeModelWithoutTier;
         entry.controls.configuration = {
           ...(configuration.owner === "external"
             ? {
@@ -2194,6 +2204,7 @@ export class RemoteSessions {
               }
             : { owner: "codex" as const }),
           locked: true,
+          ...preservedNativeSettings,
           ...(confirmed.success ? confirmed.data : {}),
         };
         if (entry.view) applyRemoteControls(entry, entry.view);
@@ -2294,6 +2305,7 @@ export class RemoteSessions {
     const id = remoteSessionId(entry.identity.hostId, entry.identity.threadId);
     this.clearPending(id);
     entry.view?.log.setProjection("nativeInteractionError", null);
+    entry.view?.log.setProjection("nativePermissions", null);
     const summary = this.summary(id, entry);
     if (changed && !this.closed) this.events.emit("api-session/added", summary);
     entry.view?.log.setProjection("remoteHost", summary.projections.values.remoteHost);
@@ -2577,6 +2589,7 @@ export class RemoteSessions {
             current.viewOrigin !== startOrigin;
           break;
         }
+        const hadPermissionCommand = selectableRemotePermissionModes(current) !== undefined;
         const snapshot = history.ownerSnapshot;
         const snapshotEpoch =
           snapshot?.cursor.epoch ?? this.hosts.get(current.identity.hostId)?.epoch ?? current.epoch;
@@ -2598,24 +2611,22 @@ export class RemoteSessions {
         current.viewHarnessId = viewHarnessId(current);
 
         const startInspectRevision = current.peerInspectRevision ?? 0;
-        const cachedExternal =
-          current.controls?.configuration?.owner === "external"
-            ? current.controls.configuration
-            : undefined;
+        const cachedConfiguration = current.controls?.configuration;
+        const snapshotConfiguration = snapshot?.configuration;
         const snapshotConfigChanged =
-          cachedExternal !== undefined &&
-          snapshot !== undefined &&
-          ((snapshot.configuration.effectiveModel !== undefined &&
+          cachedConfiguration !== undefined &&
+          snapshotConfiguration !== undefined &&
+          ((snapshotConfiguration.effectiveModel !== undefined &&
             !sameHarnessModelRef(
-              snapshot.configuration.effectiveModel,
-              cachedExternal.effectiveModel,
+              snapshotConfiguration.effectiveModel,
+              cachedConfiguration.effectiveModel,
             )) ||
-            (snapshot.configuration.effectiveThinkingOptionId !== undefined &&
-              snapshot.configuration.effectiveThinkingOptionId !==
-                cachedExternal.effectiveThinkingOptionId) ||
-            (snapshot.configuration.effectivePermissionModeId !== undefined &&
-              snapshot.configuration.effectivePermissionModeId !==
-                cachedExternal.effectivePermissionModeId));
+            (snapshotConfiguration.effectiveThinkingOptionId !== undefined &&
+              snapshotConfiguration.effectiveThinkingOptionId !==
+                cachedConfiguration.effectiveThinkingOptionId) ||
+            (snapshotConfiguration.effectivePermissionModeId !== undefined &&
+              snapshotConfiguration.effectivePermissionModeId !==
+                cachedConfiguration.effectivePermissionModeId));
         const needsInspect =
           !current.peerInspected ||
           current.peerInspected.view !== history ||
@@ -2657,8 +2668,13 @@ export class RemoteSessions {
           current.controls = mergeRemoteControls(
             current.controls,
             parseRemoteControls({
-              configuration,
-              nativeSettings: snapshot?.configuration.native,
+              configuration: parsedConfig.success
+                ? parsedConfig.data
+                : cachedConfiguration?.owner === "codex"
+                  ? cachedConfiguration
+                  : undefined,
+              snapshotConfiguration,
+              nativeSettings: snapshotConfiguration?.native,
               inspection,
               harness,
             }),
@@ -2672,12 +2688,13 @@ export class RemoteSessions {
             };
           }
           current.viewHarnessId = viewHarnessId(current);
-        } else if (snapshot?.configuration.native) {
+        } else if (snapshotConfiguration?.native && cachedConfiguration?.owner === "codex") {
           current.controls = mergeRemoteControls(
             current.controls,
             parseRemoteControls({
-              configuration: current.controls?.configuration,
-              nativeSettings: snapshot.configuration.native,
+              configuration: cachedConfiguration,
+              snapshotConfiguration,
+              nativeSettings: snapshotConfiguration.native,
             }),
             true,
           );
@@ -2712,6 +2729,8 @@ export class RemoteSessions {
           }
         }
         applyRemoteControls(current, history);
+        if (hadPermissionCommand !== (selectableRemotePermissionModes(current) !== undefined))
+          this.events.emit("commands/change", id);
         if (current.epoch) this.loadUsage(id, current, history, current.epoch);
         if (
           snapshot &&
@@ -2842,7 +2861,10 @@ export class RemoteSessions {
       .then((raw) => {
         if (!isCurrent() || view.thread.canAcceptDirectInput === false) return;
         const queue = remoteQueueSnapshotSchema.parse(raw);
-        project("queueState", { previewOnly: true });
+        project("queueState", {
+          previewOnly: true,
+          ...(queue.available && queue.canReorder ? { canReorder: true } : {}),
+        });
         project("inbox", {
           "next-turn": (queue.available ? queue.items : []).map((item) => ({
             id: item.id,
@@ -3184,11 +3206,13 @@ export class RemoteSessions {
       if (method === "fileReferences/list") return next();
       const draft = this.drafts.get(id);
       if (method === "commands/list") {
-        const entry = this.entries.get(draft?.canonicalId ?? id);
-        return entry?.identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX) &&
-          isEditableThread(entry)
-          ? [permissionCommand]
-          : [];
+        const threadId = draft?.canonicalId ?? id;
+        let entry = this.entries.get(threadId);
+        if (entry?.reading && !entry.controls) {
+          await entry.reading.catch(() => undefined);
+          entry = this.entries.get(threadId);
+        }
+        return entry && selectableRemotePermissionModes(entry) ? [permissionCommand] : [];
       }
       if (method === "session/openWorkspacePath") {
         throw new RpcError(
@@ -3552,7 +3576,8 @@ export class RemoteSessions {
     }
     if (
       (method === "session/prompt" && request.mode !== undefined) ||
-      method === "session/updateQueue"
+      method === "session/updateQueue" ||
+      method === "codexhost/reorderQueue"
     ) {
       const identity = remoteSessionIdentity(id);
       if (!identity) throw new RpcError("remote/identity-invalid", "Remote identity required");

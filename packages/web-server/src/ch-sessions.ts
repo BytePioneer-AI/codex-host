@@ -32,14 +32,23 @@ import {
   nativeCodexGoalResultSchema,
   nativeCodexGoalRequestSchema,
   nativeCodexGoalInvocation,
+  queueReorderItemIdsSchema,
   sameHarnessModelRef,
   threadInspectionSchema,
   threadOwnershipSchema,
   threadArchiveConfirmResultSchema,
   threadUsageInspectionSchema,
+  ROLES_GET_METHOD,
+  roleModelToSelectionKey,
+  roleSlugSchema,
+  rolesGetResultSchema,
+  threadRoleSnapshotSchema,
   type HarnessDisplayEntries,
+  type HarnessInspection,
+  type HarnessModelRef,
   type ThreadCatalogReadParams,
   type ThreadHandoffMetadata,
+  type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient, ChProjectSnapshot } from "./ch-host-client.ts";
 import { ChHarnessCatalog, type ModelSelection } from "./ch-harness-catalog.ts";
@@ -130,6 +139,24 @@ interface Draft {
   /** Host-confirmed Thread awaiting project assignment; retries reuse it instead of starting another. */
   started?: { thread: ChThread; harnessId: string };
   titleRequested?: boolean;
+  /** Agent Role the first prompt starts with; its Model choices are already in `selection`. */
+  roleSlug?: string;
+  /** True once the user explicitly selected a Role, Harness, or Model on this blank draft. */
+  explicitSelection?: boolean;
+}
+
+interface OwnerConfigurationSnapshot {
+  effectiveModel?: HarnessModelRef | undefined;
+  effectiveThinkingOptionId?: string | undefined;
+  effectivePermissionModeId?: string | undefined;
+}
+
+/** Absent and `null` both mean "no Role"; anything else must be a valid slug. */
+function requestedRoleSlug(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return value;
+  const parsed = roleSlugSchema.safeParse(value);
+  if (!parsed.success) throw new RpcError("session/role-invalid", "Choose a valid Agent Role.");
+  return parsed.data;
 }
 
 export class ChSessions {
@@ -143,6 +170,10 @@ export class ChSessions {
   private rows = new Map<string, ChThread>();
   private publishedCatalog: Map<string, string> | undefined;
   private readonly handoffs = new Map<string, ThreadHandoffMetadata | null>();
+  /** Role identities confirmed by owner inspection, for reads whose Thread object omits them. */
+  private readonly roleSnapshots = new Map<string, ThreadRoleSnapshot>();
+  /** Latest confirmed Thread configuration, so initial views project modelSelection without waiting for Harness discovery. */
+  private readonly ownerConfigurations = new Map<string, OwnerConfigurationSnapshot>();
   /** Loaded rows accumulate across partial official pages; drafts are not Host Threads. */
   private readonly threads = new WebThreadStates();
   private readonly nativeGoals: ChNativeGoals;
@@ -311,6 +342,15 @@ export class ChSessions {
       });
     this.queueOperations.set(threadId, tracked);
     return current;
+  }
+  private async acknowledgeQueueMutation(threadId: string) {
+    try {
+      await this.view(threadId);
+    } catch {
+      // A failed projection read cannot undo an acknowledged queue mutation.
+      this.realtime?.invalidate(threadId);
+    }
+    return { accepted: true };
   }
   async refreshProjects(): Promise<void> {
     await this.refreshing?.catch(() => undefined);
@@ -884,7 +924,12 @@ export class ChSessions {
       row.canAcceptDirectInput !== false,
       row.codexhostImportSource ?? null,
       this.threads.harnessId(row.id),
+      this.roleSnapshotOf(row),
     ]);
+  }
+  private roleSnapshotOf(row: ChThread): ThreadRoleSnapshot | null {
+    const parsed = threadRoleSnapshotSchema.safeParse(row.roleSnapshot);
+    return parsed.success ? parsed.data : (this.roleSnapshots.get(row.id) ?? null);
   }
   private catalogProjections(row: ChThread) {
     return {
@@ -892,6 +937,7 @@ export class ChSessions {
       threadTreeParent: this.tree.parent(row.id),
       archiveForkParent: this.archiveForkParent(row),
       codexhostImportSource: row.codexhostImportSource ?? null,
+      roleSnapshot: this.roleSnapshotOf(row),
     };
   }
   private async publishCatalogChanges(
@@ -965,6 +1011,8 @@ export class ChSessions {
       for (const id of before.keys())
         if (!this.rows.has(id)) {
           this.handoffs.delete(id);
+          this.roleSnapshots.delete(id);
+          this.ownerConfigurations.delete(id);
           this.events.emit("api-session/removed", id);
         }
   }
@@ -976,6 +1024,17 @@ export class ChSessions {
       await this.host.request("codexhost/thread/inspect", { threadId: resolved }),
     );
     this.handoffs.set(resolved, inspection.handoff ?? null);
+    this.ownerConfigurations.set(resolved, {
+      effectiveModel: inspection.effectiveModel,
+      effectiveThinkingOptionId: inspection.effectiveThinkingOptionId,
+      effectivePermissionModeId: inspection.effectivePermissionModeId,
+    });
+    if (inspection.roleSnapshot) {
+      this.roleSnapshots.set(resolved, inspection.roleSnapshot);
+      const view = this.threads.view(resolved);
+      if (view && !threadRoleSnapshotSchema.safeParse(view.thread.roleSnapshot).success)
+        view.log.setProjection("roleSnapshot", inspection.roleSnapshot);
+    }
     return {
       ...inspection,
       harnessId: inspection.owner === "codex" ? "codex" : inspection.harnessId,
@@ -1107,6 +1166,7 @@ export class ChSessions {
       "nativeDiscovery",
       !view.thread.parentThreadId && view.thread.canAcceptDirectInput !== false,
     );
+    view.log.setProjection("roleSnapshot", this.roleSnapshotOf(view.thread));
     if (view.ownerSnapshot) {
       this.handoffs.set(id, view.ownerSnapshot.handoff ?? null);
       view.log.setProjection(WEB_HANDOFF_PROJECTION, view.ownerSnapshot.handoff ?? null);
@@ -1124,6 +1184,17 @@ export class ChSessions {
           ? mode === "plan"
           : null,
       );
+      const ownerConfig = view.ownerSnapshot?.configuration ?? this.ownerConfigurations.get(id);
+      if (ownerConfig) {
+        if (view.ownerSnapshot) {
+          this.ownerConfigurations.set(id, {
+            effectiveModel: ownerConfig.effectiveModel,
+            effectiveThinkingOptionId: ownerConfig.effectiveThinkingOptionId,
+            effectivePermissionModeId: ownerConfig.effectivePermissionModeId,
+          });
+        }
+        this.projectOwnerConfiguration(view, harnessId, ownerConfig);
+      }
     }
     if (view.ownerSnapshot && this.hostOnline && !this.closed) {
       this.syncedRunningInteractions.add(id);
@@ -1187,6 +1258,23 @@ export class ChSessions {
       }
     })();
   }
+  private projectOwnerConfiguration(
+    view: ChThreadHistory,
+    harnessId: string,
+    owner: OwnerConfigurationSnapshot,
+  ): void {
+    view.log.setProjection("permissions", {
+      currentValue: owner.effectivePermissionModeId ?? "",
+    });
+    const selection = {
+      provider: harnessId,
+      model: owner.effectiveModel ? harnessModelRefKey(owner.effectiveModel) : "harness",
+      ...(owner.effectiveThinkingOptionId
+        ? { reasoningEffort: owner.effectiveThinkingOptionId }
+        : {}),
+    };
+    view.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
+  }
   private loadControls(
     view: ChThreadHistory,
     harnessId: string,
@@ -1196,59 +1284,54 @@ export class ChSessions {
     const id = view.thread.id;
     if ((this.threads.get(id)?.configurationRevision ?? 0) !== configurationRevision) return;
     if (!force && this.threads.get(id)?.controls) return;
-    // Runtime inspection/config discovery must not gate the history snapshot.
-    const loading = Promise.all([
-      view.ownerSnapshot ? Promise.resolve(view.ownerSnapshot.configuration) : this.owner(id),
-      this.catalog.inspect(harnessId, view.thread.cwd),
-    ])
-      .then(([owner, inspection]) => {
-        if (
-          this.closed ||
-          this.threads.view(id) !== view ||
-          this.threads.get(id)?.controls !== loading ||
-          (this.threads.get(id)?.configurationRevision ?? 0) !== configurationRevision
-        )
-          return;
-        const target = view.editableMessage();
-        view.log.setProjection("sentMessageEdit", {
-          seq:
-            target &&
-            inspection.status === "ready" &&
-            inspection.capabilities.history.rollbackLastTurn &&
-            !view.thread.parentThreadId &&
-            view.thread.canAcceptDirectInput !== false &&
-            editedNativeInput(target.input, "")
-              ? target.seq
-              : null,
+    const loading: Promise<void> = (async () => {
+      const isCurrent = () =>
+        !this.closed &&
+        this.threads.view(id) === view &&
+        this.threads.get(id)?.controls === loading &&
+        (this.threads.get(id)?.configurationRevision ?? 0) === configurationRevision;
+      // Decouple confirmed Thread configuration from Harness discovery so slow or
+      // failing `catalog.inspect` never delays or hides modelSelection.
+      const ownerTask = view.ownerSnapshot
+        ? Promise.resolve()
+        : this.owner(id)
+            .then((owner) => {
+              if (!isCurrent()) return;
+              view.log.setProjection(WEB_HANDOFF_PROJECTION, owner.handoff ?? null);
+              this.projectOwnerConfiguration(view, harnessId, owner);
+            })
+            .catch(() => {
+              // Preserve confirmed configuration on failure; later reads retry.
+            });
+      const inspectTask = this.catalog
+        .inspect(harnessId, view.thread.cwd)
+        .then((inspection: HarnessInspection) => {
+          if (!isCurrent()) return;
+          const target = view.editableMessage();
+          view.log.setProjection("sentMessageEdit", {
+            seq:
+              target &&
+              inspection.status === "ready" &&
+              inspection.capabilities.history.rollbackLastTurn &&
+              !view.thread.parentThreadId &&
+              view.thread.canAcceptDirectInput !== false &&
+              editedNativeInput(target.input, "")
+                ? target.seq
+                : null,
+          });
+          view.log.setProjection(
+            "nativePermissions",
+            nativePermissionView(harnessId, inspection as Inspection, true),
+          );
+        })
+        .catch(() => {
+          // Controls remain absent on failure; history stays usable and later reads retry.
         });
-        view.log.setProjection("permissions", {
-          currentValue: owner.effectivePermissionModeId ?? "",
-        });
-        view.log.setProjection(
-          "nativePermissions",
-          nativePermissionView(harnessId, inspection as Inspection, true),
-        );
-        if ("handoff" in owner) {
-          view.log.setProjection(WEB_HANDOFF_PROJECTION, owner.handoff ?? null);
-        } else if (!view.ownerSnapshot) {
-          view.log.setProjection(WEB_HANDOFF_PROJECTION, null);
-        }
-        const selection = {
-          provider: harnessId,
-          model: owner.effectiveModel ? harnessModelRefKey(owner.effectiveModel) : "harness",
-          ...(owner.effectiveThinkingOptionId
-            ? { reasoningEffort: owner.effectiveThinkingOptionId }
-            : {}),
-        };
-        view.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
-      })
-      .catch(() => {
-        // Controls remain absent on failure; history stays usable and later reads retry.
-      })
-      .finally(() => {
-        const current = this.threads.get(id);
-        if (current?.controls === loading) delete current.controls;
-      });
+      await Promise.all([ownerTask, inspectTask]);
+    })().finally(() => {
+      const current = this.threads.get(id);
+      if (current && current.controls === loading) delete current.controls;
+    });
     this.threads.ensure(id).controls = loading;
   }
   private async summary(row: ChThread, harnessId = this.threads.harnessId(row.id)) {
@@ -1278,6 +1361,7 @@ export class ChSessions {
       threadReference: { hostId: "local" },
       title: threadListTitle(row),
       codexhostImportSource: row.codexhostImportSource ?? null,
+      roleSnapshot: this.roleSnapshotOf(row),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
       sessionListMetadata: { blank: false, lastPromptAt: threadRecencyMs(row) },
     };
@@ -1340,7 +1424,7 @@ export class ChSessions {
       this.realtime?.invalidate(id);
     }
   }
-  private async draftSummary(draft: Draft, includeControls = true) {
+  private async draftSummary(draft: Draft, includeControls = true, includeClearedRole = false) {
     // Finish asynchronous reads before constructing a coherent draft snapshot.
     let controls;
     do {
@@ -1378,8 +1462,12 @@ export class ChSessions {
                   draft.selection.provider === "codex" && supportsPlan
                     ? draft.codexPlanMode === true
                     : null,
+                draftRoleSlug: draft.roleSlug ?? null,
+                draftSelectionExplicit: draft.explicitSelection === true,
               }
-            : {}),
+            : draft.roleSlug !== undefined || includeClearedRole
+              ? { draftRoleSlug: draft.roleSlug ?? null }
+              : {}),
           harnessIdentity: {
             id: draft.selection.provider,
             name,
@@ -1409,7 +1497,9 @@ export class ChSessions {
       workspaceId?: string;
       sessionId?: string;
       matchProjectDefault?: boolean;
+      roleSlug?: unknown;
     }>(args);
+    const roleSlug = configuration ? undefined : requestedRoleSlug(request.roleSlug);
     const workspace = request.workspaceId ? this.workspaces.get(request.workspaceId) : undefined;
     const cwd = request.cwd ?? workspace?.path;
     const byCwd = cwd ? this.workspaces.byPath(resolve(cwd)) : undefined;
@@ -1434,7 +1524,18 @@ export class ChSessions {
       existing.projectId === projectId
     ) {
       // Reusing a blank candidate for a new draft must match the project default; restoring keeps its own.
-      if (!configuration && request.matchProjectDefault) {
+      // A requested Role (or an explicit `null`/project-default request) must match the candidate's Role.
+      if (
+        !configuration &&
+        (typeof roleSlug === "string"
+          ? existing.roleSlug !== roleSlug
+          : (roleSlug === null || request.matchProjectDefault === true) &&
+            existing.roleSlug !== undefined)
+      )
+        throw new RpcError("session/writer-held", "Start a new draft with this Agent Role.", {
+          sessionId: id,
+        });
+      if (!configuration && request.matchProjectDefault && typeof roleSlug !== "string") {
         if (existing.projectHarnessId !== projectHarnessId)
           throw new RpcError("session/writer-held", "Start a new draft with the project default.", {
             sessionId: id,
@@ -1472,7 +1573,9 @@ export class ChSessions {
     const preferences = configuration ? undefined : this.preferences?.get().catch(() => undefined);
     const selection =
       configuration?.selection ??
-      (await this.catalog.models(false, undefined, preferences, projectHarnessId)).default;
+      (typeof roleSlug === "string"
+        ? await this.roleSelection(roleSlug, preferences)
+        : (await this.catalog.models(false, undefined, preferences, projectHarnessId)).default);
     if (!selection)
       throw new RpcError(
         "host/no-harness",
@@ -1483,6 +1586,7 @@ export class ChSessions {
       ...(cwd ? { cwd } : {}),
       ...(projectId ? { projectId } : {}),
       ...(projectHarnessId ? { projectHarnessId } : {}),
+      ...(typeof roleSlug === "string" ? { roleSlug, explicitSelection: true } : {}),
       selection,
       createdAt: Date.now(),
     };
@@ -1510,6 +1614,31 @@ export class ChSessions {
     }
     this.events.emit("api-session/added", await this.draftSummary(draft, false));
     return { sessionId: id, agentPreset: "standard" };
+  }
+  /** Draft selection from a Role: its Harness, its Model or that Harness's new-thread default. */
+  private async roleSelection(
+    slug: string,
+    preferences: Parameters<ChHarnessCatalog["models"]>[2],
+  ): Promise<ModelSelection> {
+    const { role } = rolesGetResultSchema.parse(
+      await this.host.request(ROLES_GET_METHOD, { slug }),
+    );
+    if (!role)
+      throw new RpcError("session/role-not-found", "This Agent Role no longer exists.", {
+        roleSlug: slug,
+      });
+    const fallback = (await this.catalog.models(false, undefined, preferences, role.harnessId))
+      .default;
+    if (fallback?.provider !== role.harnessId)
+      throw new RpcError(
+        "host/no-harness",
+        "The Agent Role's Harness has no available models. Re-detect it in Connections.",
+        { harnessId: role.harnessId },
+      );
+    const model = role.model ? roleModelToSelectionKey(role.model) : fallback.model;
+    const reasoningEffort =
+      role.thinkingOptionId ?? (model === fallback.model ? fallback.reasoningEffort : undefined);
+    return { provider: role.harnessId, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
   }
   /** Materialize a source-neutral draft without reading or writing global defaults. */
   async prepareDraft(
@@ -1553,6 +1682,7 @@ export class ChSessions {
       );
       const result = await this.host.request<{ thread: ChThread }>("thread/start", {
         historyMode: "paginated",
+        ...(draft.roleSlug ? { roleSlug: draft.roleSlug } : {}),
         ...(draft.projectId ? { projectId: draft.projectId } : {}),
         ...(draft.cwd
           ? { cwd: draft.cwd }
@@ -1828,6 +1958,8 @@ export class ChSessions {
     this.interactions?.clearSession(id);
     this.rows.delete(id);
     this.handoffs.delete(id);
+    this.roleSnapshots.delete(id);
+    this.ownerConfigurations.delete(id);
     this.threads.delete(id);
     this.tree.forget(id);
     const archived = this.workspaces.localArchivedSessionIds();
@@ -2244,10 +2376,13 @@ export class ChSessions {
       return this.catalog.models(request?.refresh === true, request?.harnessId);
     });
     rpc.register("session/selectModel", async (args) => {
-      const request = requestOf<ModelSelection & { sessionId: string }>(args);
+      const { roleSlug: rawRoleSlug, ...request } = requestOf<
+        ModelSelection & { sessionId: string; roleSlug?: unknown }
+      >(args);
       const model = harnessModelRefFromKey(request.model);
       const draft = this.drafts.get(request.sessionId);
       if (draft && !draft.canonicalId) {
+        const roleSlug = requestedRoleSlug(rawRoleSlug);
         if (draft.creating || draft.started)
           throw new RpcError("session/busy", "Draft creation is in progress.");
         const before = draft.selection;
@@ -2267,21 +2402,30 @@ export class ChSessions {
           delete draft.permissionModeId;
           if (permissionModeId) draft.permissionModeId = permissionModeId;
         }
+        const hadRole = draft.roleSlug !== undefined;
         draft.selection = request;
+        draft.explicitSelection = true;
+        if (typeof roleSlug === "string") draft.roleSlug = roleSlug;
+        else if (roleSlug === null || before.provider !== request.provider) delete draft.roleSlug;
         if (before.provider !== request.provider) this.events.emit("commands/change");
-        await this.preferences
-          ?.remember(request.provider, {
-            model,
-            thinkingOptionId: request.reasoningEffort,
-            permissionModeId: draft.permissionModeId,
-          })
-          .catch(() =>
-            this.events.emit(
-              "codexhost/preferences-error",
-              "New session defaults could not be saved.",
-            ),
-          );
-        this.events.emit("api-session/added", await this.draftSummary(draft, false));
+        // A Role's Model choices must not overwrite the user's per-Harness new-thread defaults.
+        if (!draft.roleSlug)
+          await this.preferences
+            ?.remember(request.provider, {
+              model,
+              thinkingOptionId: request.reasoningEffort,
+              permissionModeId: draft.permissionModeId,
+            })
+            .catch(() =>
+              this.events.emit(
+                "codexhost/preferences-error",
+                "New session defaults could not be saved.",
+              ),
+            );
+        this.events.emit(
+          "api-session/added",
+          await this.draftSummary(draft, false, hadRole && draft.roleSlug === undefined),
+        );
         for (const sink of this.controls) {
           const s = await this.draftSummary(draft);
           for (const [key, value] of Object.entries(s.projections.values))
@@ -2312,6 +2456,12 @@ export class ChSessions {
             ? { reasoningEffort: configuration.effectiveThinkingOptionId }
             : {}),
         };
+        const previousConfig = this.ownerConfigurations.get(id);
+        this.ownerConfigurations.set(id, {
+          effectiveModel: configuration.effectiveModel,
+          effectiveThinkingOptionId: configuration.effectiveThinkingOptionId,
+          effectivePermissionModeId: previousConfig?.effectivePermissionModeId,
+        });
         state.view?.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
         return configuration;
       };
@@ -2556,14 +2706,29 @@ export class ChSessions {
             itemId: request.itemId,
           });
         }
-        try {
-          await this.view(threadId, true);
-        } catch {
-          // The mutation was acknowledged. A failed projection read must not
-          // prevent a removed message from being restored to the local composer.
-          this.realtime?.invalidate(threadId);
-        }
-        return { accepted: true };
+        return this.acknowledgeQueueMutation(threadId);
+      });
+    });
+    rpc.register("codexhost/reorderQueue", async (args) => {
+      const request = requestOf<{ sessionId?: unknown; itemIds?: unknown } | null>(args);
+      const session = hostThreadIdSchema.safeParse(request?.sessionId);
+      const ids = queueReorderItemIdsSchema.safeParse(request?.itemIds);
+      if (!session.success || !ids.success)
+        throw new RpcError("session/queue-reorder-invalid", "Invalid queued message order.");
+      const threadId = this.id(session.data);
+      return this.runQueuedOperation(threadId, async () => {
+        await this.owner(threadId);
+        const view = await this.view(threadId, true);
+        if (view.thread.canAcceptDirectInput === false || !view.ownerSnapshot?.queue)
+          throw new RpcError(
+            "session/queue-reorder-unsupported",
+            "This queue cannot be reordered.",
+          );
+        await this.host.request("thread/queue/reorder", {
+          threadId,
+          queuedSubmissionIds: ids.data,
+        });
+        return this.acknowledgeQueueMutation(threadId);
       });
     });
     rpc.register("codexhost/editQueueItem", async (args) => {
@@ -3158,18 +3323,19 @@ export class ChSessions {
         if (draft.creating || draft.started || draft.selection.provider !== harnessId)
           throw new RpcError("session/busy", "Draft selection changed.");
         draft.permissionModeId = modeId;
-        await this.preferences
-          ?.remember(harnessId, {
-            model: harnessModelRefFromKey(draft.selection.model),
-            thinkingOptionId: draft.selection.reasoningEffort,
-            permissionModeId: modeId,
-          })
-          .catch(() =>
-            this.events.emit(
-              "codexhost/preferences-error",
-              "New session defaults could not be saved.",
-            ),
-          );
+        if (!draft.roleSlug)
+          await this.preferences
+            ?.remember(harnessId, {
+              model: harnessModelRefFromKey(draft.selection.model),
+              thinkingOptionId: draft.selection.reasoningEffort,
+              permissionModeId: modeId,
+            })
+            .catch(() =>
+              this.events.emit(
+                "codexhost/preferences-error",
+                "New session defaults could not be saved.",
+              ),
+            );
         for (const sink of this.controls)
           sink.push({
             type: "projection",

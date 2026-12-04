@@ -231,8 +231,65 @@ async function evaluateSource(renderer: RendererCdpClient, source: string): Prom
   }
 }
 
+const RENDERER_HEALTH_CHECK_EXPRESSION = `(() => {
+  const routing = window.__codexhostHostRoutingV1;
+  if (!routing) {
+    return {
+      binding: window.__codexhostRendererBindingProbeV1?.status() ?? null,
+      healthy: false,
+    };
+  }
+  const localRoute = routing.forHost?.("local") ?? null;
+  const connected =
+    localRoute?.manager?.kind === "main-process-rpc" ||
+    routing.forComposer?.() != null ||
+    localRoute != null ||
+    (routing.knownHostIds?.() ?? []).some((id) => routing.forHost?.(id) != null);
+  const binding = window.__codexhostRendererBindingProbeV1?.status() ?? null;
+  if (!binding || !connected) return { binding, healthy: false };
+  const steering = window.__codexhostRpcSteeringV1;
+  const steeringOk = Boolean(steering && steering.controller?.forHost === steering.forHost);
+  const nativeRpcInstalled = Boolean(window.__codexhostNativeRpcRemoteControlV1);
+  if (steeringOk && nativeRpcInstalled) return { binding, healthy: true };
+  const localManager = localRoute?.manager ?? routing.forHost?.("local")?.manager;
+  const isMainProcessRpc = localManager?.kind === "main-process-rpc";
+  const needsSteering =
+    !steeringOk &&
+    (isMainProcessRpc ||
+      (routing.knownHostIds?.() ?? []).some(
+        (id) => id !== "local" && routing.forHost?.(id)?.manager?.kind === "main-process-rpc",
+      ));
+  if (needsSteering || (steering && !steeringOk)) return { binding, healthy: false };
+  if (isMainProcessRpc && !nativeRpcInstalled) {
+    const catalog = window.__codexhostLoadedModulesV1;
+    if (catalog?.complete) {
+      const key = JSON.stringify([
+        catalog.owner,
+        catalog.urls.filter((url) => /renderer-app-server-managers|app-shared/.test(url)).sort(),
+      ]);
+      const prev = window.__codexhostNativeRpcDiscoveryV1;
+      const settled =
+        prev?.key === key &&
+        prev.owner === localManager &&
+        (prev.state !== "unavailable" || prev.attempts >= 3 || Date.now() < prev.nextRetryAt);
+      if (!settled) return { binding, healthy: false };
+    }
+  }
+  return { binding, healthy: true };
+})()`;
+
 async function readBinding(renderer: RendererCdpClient): Promise<unknown> {
   return renderer.evaluate<unknown>("window.__codexhostRendererBindingProbeV1?.status() ?? null");
+}
+
+async function readRendererHealth(
+  renderer: RendererCdpClient,
+): Promise<{ binding: unknown; healthy: boolean }> {
+  const value = await renderer.evaluate<unknown>(RENDERER_HEALTH_CHECK_EXPRESSION);
+  if (isRecord(value) && "binding" in value && typeof value.healthy === "boolean") {
+    return { binding: value.binding, healthy: value.healthy };
+  }
+  return { binding: value, healthy: false };
 }
 
 async function waitForBinding(
@@ -353,8 +410,26 @@ class InstalledRendererCdpControlSession implements RendererCdpControlSession {
     );
     if (target.id === this.currentSnapshot.target.id) {
       try {
-        const existing = await readBinding(this.renderer);
-        if (existing === null) await evaluateSource(this.renderer, this.rendererSource);
+        const health = await readRendererHealth(this.renderer);
+        if (health.healthy && health.binding !== null) {
+          let validated: ProductionRendererStatus | null = null;
+          try {
+            const status = validateBindingStatus(health.binding, this.enabledAgents);
+            if (status.adapter.reason === "ready") validated = status;
+          } catch {
+            // Fall through to full reconciliation when the Adapter is installing or invalid.
+          }
+          if (validated) {
+            this.currentSnapshot = {
+              target,
+              draftPrewarmPolicy: this.currentSnapshot.draftPrewarmPolicy,
+              binding: validated,
+            };
+            this.extensions?.ensureInstalled();
+            return this.currentSnapshot;
+          }
+        }
+        if (health.binding === null) await evaluateSource(this.renderer, this.rendererSource);
         // A Host switch can temporarily leave the Adapter installing. Reconcile
         // native owners before validating readiness; that is not a lost CDP page.
         const draftPrewarmPolicy = await this.operations.installDraftPrewarmPolicy(this.renderer);

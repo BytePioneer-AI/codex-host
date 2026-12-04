@@ -1,11 +1,17 @@
 //! Process-instance identity is independent of the executable's on-disk lifetime.
 use crate::{PlatformError, ProcessSnapshot};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub id: u32,
     pub parent_id: u32,
     pub started_at_micros: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProcessIdentityExpectation<'a> {
+    pub parent_id: Option<u32>,
+    pub executable_name: Option<&'a str>,
 }
 
 pub fn process_instance(process_id: u32, started_at_micros: u64) -> Option<ProcessIdentity> {
@@ -110,7 +116,8 @@ fn macos_identity(process_id: i32) -> Result<(ProcessIdentity, bool), String> {
 
 #[cfg(target_os = "linux")]
 pub fn process_identity(process_id: u32) -> Result<ProcessIdentity, PlatformError> {
-    let (parent_id, _, started_at_micros) = super::process::linux_stat_fields(process_id)?;
+    let (parent_id, _, started_at_micros) =
+        super::linux_process_stat::linux_stat_fields(process_id)?;
     Ok(ProcessIdentity {
         id: process_id,
         parent_id,
@@ -146,6 +153,97 @@ pub fn process_identity(_process_id: u32) -> Result<ProcessIdentity, PlatformErr
     Err(PlatformError::Unsupported(
         "process identities require Windows, macOS, or Linux",
     ))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_executable_name_matches(observed: &str, expected: &str) -> bool {
+    fn strip_exe(name: &str) -> Option<&str> {
+        let i = name.len().checked_sub(4)?;
+        (name.is_char_boundary(i) && name[i..].eq_ignore_ascii_case(".exe")).then(|| &name[..i])
+    }
+    observed.eq_ignore_ascii_case(expected)
+        || (strip_exe(expected).is_none()
+            && strip_exe(observed).is_some_and(|stem| stem.eq_ignore_ascii_case(expected)))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn observe_expected_process_identity_with(
+    process_id: u32,
+    expected: ProcessIdentityExpectation<'_>,
+    attempts: usize,
+    mut lookup_entry: impl FnMut(u32) -> Result<Option<(u32, String)>, PlatformError>,
+    mut read_started_at: impl FnMut(u32) -> Result<u64, PlatformError>,
+    mut has_exited: impl FnMut(u32) -> bool,
+    mut wait: impl FnMut(),
+) -> Result<Option<ProcessIdentity>, PlatformError> {
+    assert!(attempts > 0, "process identity attempts must be positive");
+    for attempt in 0..attempts {
+        let Some((parent_id, exe)) = lookup_entry(process_id)? else {
+            return Ok(None);
+        };
+        let started = read_started_at(process_id);
+        if has_exited(process_id) {
+            return Ok(None);
+        }
+        let code = match &started {
+            Err(PlatformError::ProcessInspection { source, .. } | PlatformError::Io(source)) => {
+                source.raw_os_error()
+            }
+            _ => None,
+        };
+        let disproved = expected.parent_id.is_some_and(|p| parent_id != p)
+            || expected
+                .executable_name
+                .filter(|n| !n.is_empty())
+                .is_some_and(|n| !exe.is_empty() && !windows_executable_name_matches(&exe, n));
+        match started {
+            Ok(started_at_micros) => {
+                return Ok(Some(ProcessIdentity {
+                    id: process_id,
+                    parent_id,
+                    started_at_micros,
+                }));
+            }
+            Err(PlatformError::NotFound(_)) => return Ok(None),
+            Err(_) if process_id != 0 && code == Some(87) => return Ok(None),
+            // Toolhelp parent PID and image name are immutable on Windows: a mismatch on
+            // ERROR_ACCESS_DENIED (5) proves PID reuse; a matching process fails closed.
+            Err(_) if code == Some(5) && disproved => return Ok(None),
+            Err(_) if matches!(code, Some(5 | 31)) && attempt + 1 < attempts => wait(),
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("positive process identity attempts always return")
+}
+
+/// On Windows, uses immutable Toolhelp metadata to prove PID reuse on `ERROR_ACCESS_DENIED`
+/// while failing closed if the inaccessible process still matches `expected`.
+pub fn observe_expected_process_identity(
+    process_id: u32,
+    expected: ProcessIdentityExpectation<'_>,
+) -> Result<Option<ProcessIdentity>, PlatformError> {
+    #[cfg(target_os = "windows")]
+    {
+        observe_expected_process_identity_with(
+            process_id,
+            expected,
+            5,
+            |pid| {
+                Ok(super::windows_process::process_entries()?
+                    .into_iter()
+                    .find(|p| p.id == pid)
+                    .map(|p| (p.parent_id, p.executable_name())))
+            },
+            super::process::process_started_at_micros,
+            super::windows_process::process_has_exited,
+            || std::thread::sleep(std::time::Duration::from_millis(20)),
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = expected;
+        observe_process_identity(process_id)
+    }
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  queueReorderItemIdsSchema,
   remoteDeliveryReplySchema,
   type RemoteSessionOperation,
 } from "@codexhost/shared-contracts";
@@ -23,6 +24,7 @@ const statusSchema = z.object({
   epoch: z.string().min(1),
   supportsDelivery: z.literal(true).optional(),
   supportsQueuedSteer: z.literal(true).optional(),
+  supportsQueueReorder: z.literal(true).optional(),
   readOnly: z.boolean().optional(),
 });
 const textParts = z.array(z.object({ type: z.literal("text"), text: z.string() })).min(1);
@@ -72,7 +74,7 @@ async function sendLegacyPrompt(
 export async function deliverRemoteInput(
   invoke: RemoteSessionCall,
   identity: Identity,
-  method: "session/prompt" | "session/updateQueue",
+  method: "session/prompt" | "session/updateQueue" | "codexhost/reorderQueue",
   request: Record<string, unknown>,
   readLegacyStatus: () => Promise<z.infer<typeof statusSchema>>,
 ): Promise<RemoteInputReceipt> {
@@ -109,6 +111,12 @@ export async function deliverRemoteInput(
       action = { kind: "enqueue", text, requestId };
       if (ordinaryIdleSend && idle) legacyPrompt = { kind: "prompt", ...target, text, requestId };
     }
+  } else if (method === "codexhost/reorderQueue") {
+    if (!status.supportsQueueReorder)
+      throw new RpcError("remote/unsupported", "This Desktop Controller cannot reorder the queue.");
+    const ids = queueReorderItemIdsSchema.safeParse(request.itemIds);
+    if (!ids.success) throw new RpcError("remote/invalid-request", "Invalid queue order.");
+    action = { kind: "reorder", itemIds: ids.data };
   } else {
     const parsed = queueUpdate.safeParse(request);
     if (!parsed.success)

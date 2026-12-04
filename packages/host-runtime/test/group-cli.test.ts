@@ -1,0 +1,525 @@
+import path from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import {
+  GROUPS_CREATE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  ROLES_SAVE_METHOD,
+  groupsCreateResultSchema,
+  groupsGetResultSchema,
+} from "@codexhost/shared-contracts";
+import { expect, it, vi } from "vitest";
+import { boundDelegationToken } from "../src/bearer-token.js";
+import { cliCredentialsPath } from "../src/cli-credentials.js";
+import { runDelegationCli } from "../src/delegation-cli.js";
+import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
+import { GROUP_CLI_POST, routeGroupCliRequest } from "../src/group-cli.js";
+import { startDelegationControlServer } from "../src/delegation-control-server.js";
+import { externalClientRouter } from "../src/external-client-routes.js";
+import {
+  externalClientDescriptorPath,
+  startExternalClientServer,
+} from "../src/external-client-server.js";
+import { ExternalClientRegistry } from "../src/external-clients.js";
+import { createFixture, startExternalThread, stopFixture } from "./app-server-host-fixture.js";
+
+async function cli(environment: NodeJS.ProcessEnv, arguments_: string[], text?: string) {
+  const output = new PassThrough();
+  const diagnosticOutput = new PassThrough();
+  const code = await runDelegationCli({
+    arguments: arguments_,
+    environment,
+    output,
+    diagnosticOutput,
+    ...(text === undefined ? {} : { stdin: Readable.from([text]) }),
+  });
+  return {
+    code,
+    output: output.read()?.toString() ?? "",
+    error: diagnosticOutput.read()?.toString() ?? "",
+  };
+}
+
+it("posts through both credential paths, supports repeated --to and stdin, and reads public sequence ranges", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const environment = {
+    HOME: fixture.mappingStoreDirectory,
+    CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
+  };
+  const token = "test-control-token";
+  const localToken = `chc_${"a".repeat(43)}`;
+  const internal = await startDelegationControlServer({ api: registry, token });
+  const local = await startExternalClientServer({
+    port: 0,
+    route: externalClientRouter({ api: registry }),
+    descriptorPath: externalClientDescriptorPath(environment),
+    clients: new ExternalClientRegistry(
+      path.join(fixture.mappingStoreDirectory, "clients.json"),
+      localToken,
+    ),
+    cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
+  });
+  try {
+    expect(local).toBeDefined();
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "alice" },
+        { kind: "harness", harnessId: "pi", handle: "bob" },
+      ],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const {
+      roomId,
+      members: [alice, bob],
+    } = groupsCreateResultSchema.parse(created.result).room;
+    const human = await cli(environment, [
+      "group",
+      "post",
+      roomId,
+      "--to",
+      "@alice",
+      "--to=@Bob",
+      "--message",
+      "Please coordinate",
+      "--format",
+      "compact",
+    ]);
+    expect(human.code, human.error).toBe(0);
+    expect(human.output.trim().split("\n")).toHaveLength(1);
+    expect(JSON.parse(human.output)).toMatchObject({
+      message: { senderType: "user", seq: 1 },
+      awakenedMemberIds: [alice!.memberId, bob!.memberId],
+    });
+    await vi.waitFor(async () => {
+      const current = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in current) throw new Error(current.error.message);
+      expect(groupsGetResultSchema.parse(current.result).room?.members[0]?.lastDeliveredSeq).toBe(
+        1,
+      );
+    });
+    const managed = {
+      ...environment,
+      CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, alice!.threadId),
+      CODEXHOST_THREAD_ID: bob!.threadId, // A bound token, not the environment claim, supplies identity.
+    };
+    const member = await cli(
+      managed,
+      ["group", "post", roomId, "--to", "@bob", "--message-file", "-"],
+      "Update\n@all (ignored for agents)\n",
+    );
+    expect(member.code, member.error).toBe(0);
+    expect(JSON.parse(member.output)).toMatchObject({
+      message: {
+        senderType: "agent",
+        senderHandle: "alice",
+        hopCount: 0,
+        sourceTurnId: expect.any(String),
+        mentionedMemberIds: [bob!.memberId],
+        content: "Update\n@all (ignored for agents)",
+      },
+      room: { humanEpoch: 1 },
+      awakenedMemberIds: [bob!.memberId],
+    });
+    const read = await cli(managed, [
+      "group",
+      "read",
+      roomId,
+      "--from",
+      "2",
+      "--to",
+      "2",
+      "--limit",
+      "1",
+      "--format",
+      "text",
+    ]);
+    expect(read).toMatchObject({
+      code: 0,
+      output: "[2] @alice (agent): Update\n@all (ignored for agents)\n",
+    });
+    const noIdentity = await cli(
+      { ...managed, CODEXHOST_RUNTIME_TOKEN: token, CODEXHOST_THREAD_ID: "" },
+      ["group", "post", roomId, "--message", "Cannot reset epoch"],
+    );
+    expect(noIdentity.code).not.toBe(0);
+    expect(noIdentity.error).toContain("FORBIDDEN");
+  } finally {
+    await local?.close();
+    await internal.close();
+    await stopFixture(fixture);
+  }
+});
+
+it("explains commands without a Host and rejects conflicting post input before connecting", async () => {
+  expect(await cli({}, ["group", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("codexhost group list"),
+  });
+  expect(await cli({}, ["group", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("codexhost group member rebind"),
+  });
+  expect(await cli({}, ["group", "list", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("--thread <threadId>"),
+  });
+  expect(await cli({}, ["group", "member", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("codexhost group member rebind"),
+  });
+  expect(await cli({}, ["group", "member", "rebind", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("--redeliver-from <seq>"),
+  });
+  expect(await cli({}, ["group", "post", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("--notice"),
+  });
+  const invalid = await cli({}, [
+    "group",
+    "post",
+    "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+    "--message",
+    "text",
+    "--message-file",
+    "-",
+  ]);
+  expect(invalid.code).not.toBe(0);
+  expect(invalid.error).toContain("mutually exclusive");
+  const noticeWithTo = await cli({}, [
+    "group",
+    "post",
+    "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+    "--notice",
+    "--to",
+    "@alice",
+    "--message",
+    "text",
+  ]);
+  expect(noticeWithTo.code).not.toBe(0);
+  expect(noticeWithTo.error).toContain("cannot be combined with --to");
+  const oversizedNotice = await cli({}, [
+    "group",
+    "post",
+    "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+    "--notice",
+    "--message",
+    "x".repeat(2001),
+  ]);
+  expect(oversizedNotice.code).not.toBe(0);
+  expect(oversizedNotice.error).toContain("2000");
+});
+
+it("supports group list, member rebind, and system notices with read/dispatch/agent scoping", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const environment = {
+    HOME: fixture.mappingStoreDirectory,
+    CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
+  };
+  const token = "test-control-token";
+  const localToken = `chc_${"a".repeat(43)}`;
+  const clients = new ExternalClientRegistry(
+    path.join(fixture.mappingStoreDirectory, "clients.json"),
+    localToken,
+  );
+  const readClient = await clients.add("observer", "read");
+  const dispatchClient = await clients.add("operator", "dispatch");
+  const internal = await startDelegationControlServer({ api: registry, token });
+  const local = await startExternalClientServer({
+    port: 0,
+    route: externalClientRouter({ api: registry }),
+    descriptorPath: externalClientDescriptorPath(environment),
+    clients,
+    cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
+  });
+  try {
+    expect(local).toBeDefined();
+    await fixture.ready;
+    const savedRole = await fixture.host.handleClientRequest(ROLES_SAVE_METHOD, {
+      slug: "reviewer",
+      name: "Reviewer",
+      description: "Checks diffs",
+      instructions: "Review carefully",
+      harnessId: "pi",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+    });
+    if ("error" in savedRole) throw new Error(savedRole.error.message);
+
+    const createdRoom1 = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      title: "Design Room",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "role", roleSlug: "reviewer", handle: "alice" },
+        { kind: "harness", harnessId: "pi", handle: "bob" },
+        { kind: "harness", harnessId: "pi", handle: "gone" },
+      ],
+    });
+    if ("error" in createdRoom1) throw new Error(createdRoom1.error.message);
+    const room1 = groupsCreateResultSchema.parse(createdRoom1.result).room;
+    const [alice, bob, gone] = room1.members;
+    const removedGone = await fixture.host.handleClientRequest(GROUPS_REMOVE_MEMBER_METHOD, {
+      roomId: room1.roomId,
+      memberId: gone!.memberId,
+    });
+    if ("error" in removedGone) throw new Error(removedGone.error.message);
+
+    const createdRoom2 = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      title: "Ops Room",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "existing", threadId: bob!.threadId, handle: "bob" },
+        { kind: "harness", harnessId: "pi", handle: "carol" },
+      ],
+    });
+    if ("error" in createdRoom2) throw new Error(createdRoom2.error.message);
+    const room2 = groupsCreateResultSchema.parse(createdRoom2.result).room;
+    const carol = room2.members[1]!;
+
+    const readEnv = { ...environment, CODEXHOST_CLIENT_TOKEN: readClient.token };
+    const dispatchEnv = { ...environment, CODEXHOST_CLIENT_TOKEN: dispatchClient.token };
+    const aliceAgentEnv = {
+      ...environment,
+      CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, alice!.threadId),
+      CODEXHOST_THREAD_ID: carol.threadId,
+    };
+
+    // Read-scope external client can list all rooms (without message bodies) and filter by --thread.
+    const allRooms = await cli(readEnv, ["group", "list"]);
+    expect(allRooms.code, allRooms.error).toBe(0);
+    expect(JSON.parse(allRooms.output)).toMatchObject({
+      rooms: expect.arrayContaining([
+        expect.objectContaining({ roomId: room1.roomId, title: "Design Room", memberCount: 2 }),
+        expect.objectContaining({ roomId: room2.roomId, title: "Ops Room", memberCount: 2 }),
+      ]),
+    });
+    expect(JSON.parse(allRooms.output).rooms[0]).not.toHaveProperty("member");
+    expect(JSON.parse(allRooms.output).rooms[0]).not.toHaveProperty("messages");
+
+    const aliceRooms = await cli(readEnv, [
+      "group",
+      "list",
+      "--thread",
+      `codex://threads/${alice!.threadId}`,
+      "--format",
+      "json",
+    ]);
+    expect(aliceRooms.code, aliceRooms.error).toBe(0);
+    expect(JSON.parse(aliceRooms.output)).toEqual({
+      rooms: [
+        expect.objectContaining({
+          roomId: room1.roomId,
+          title: "Design Room",
+          memberCount: 2,
+          member: {
+            memberId: alice!.memberId,
+            threadId: alice!.threadId,
+            handle: "alice",
+            displayName: "Reviewer",
+            status: "active",
+            harnessId: "pi",
+            roleSlug: "reviewer",
+            roleName: "Reviewer",
+          },
+        }),
+      ],
+    });
+
+    const aliceText = await cli(readEnv, [
+      "group",
+      "list",
+      "--thread",
+      alice!.threadId,
+      "--format",
+      "text",
+    ]);
+    expect(aliceText.code, aliceText.error).toBe(0);
+    expect(aliceText.output).toContain(room1.roomId);
+    expect(aliceText.output).toContain("@alice");
+    expect(aliceText.output).toContain("role=Reviewer");
+
+    // Removed membership is excluded from --thread listing.
+    const goneRooms = await cli(readEnv, ["group", "list", "--thread", gone!.threadId]);
+    expect(goneRooms.code, goneRooms.error).toBe(0);
+    expect(JSON.parse(goneRooms.output)).toEqual({ rooms: [] });
+
+    // Agent caller only sees rooms it belongs to, even when passing another member's --thread.
+    const agentOwnList = await cli(aliceAgentEnv, ["group", "list"]);
+    expect(agentOwnList.code, agentOwnList.error).toBe(0);
+    expect(JSON.parse(agentOwnList.output).rooms.map((r: { roomId: string }) => r.roomId)).toEqual([
+      room1.roomId,
+    ]);
+
+    const agentWithTeammate = await cli(aliceAgentEnv, [
+      "group",
+      "list",
+      "--thread",
+      bob!.threadId,
+    ]);
+    expect(agentWithTeammate.code, agentWithTeammate.error).toBe(0);
+    expect(
+      JSON.parse(agentWithTeammate.output).rooms.map((r: { roomId: string }) => r.roomId),
+    ).toEqual([room1.roomId]);
+
+    const agentWithOther = await cli(aliceAgentEnv, ["group", "list", "--thread", carol.threadId]);
+    expect(agentWithOther.code, agentWithOther.error).toBe(0);
+    expect(JSON.parse(agentWithOther.output)).toEqual({ rooms: [] });
+
+    // Post one message so --redeliver-from 1 is valid, then test system notice permissions & behavior.
+    const seedPost = await cli(dispatchEnv, [
+      "group",
+      "post",
+      room1.roomId,
+      "--message",
+      "Initial context",
+    ]);
+    expect(seedPost.code, seedPost.error).toBe(0);
+
+    const agentNotice = await cli(aliceAgentEnv, [
+      "group",
+      "post",
+      room1.roomId,
+      "--notice",
+      "--message",
+      "Agent cannot post notice",
+    ]);
+    expect(agentNotice.code).not.toBe(0);
+    expect(agentNotice.error).toContain("FORBIDDEN");
+
+    const readNotice = await cli(readEnv, [
+      "group",
+      "post",
+      room1.roomId,
+      "--notice",
+      "--message",
+      "Read client cannot post notice",
+    ]);
+    expect(readNotice.code).not.toBe(0);
+    expect(readNotice.error).toContain("FORBIDDEN");
+
+    const dispatchNotice = await cli(dispatchEnv, [
+      "group",
+      "post",
+      room1.roomId,
+      "--notice",
+      "--message",
+      "Seat rotated to backup thread",
+      "--format",
+      "text",
+    ]);
+    expect(dispatchNotice.code, dispatchNotice.error).toBe(0);
+    expect(dispatchNotice.output).toBe("[2] system (system): Seat rotated to backup thread\n");
+
+    // Rebind permissions: read client and agent get FORBIDDEN; dispatch client succeeds by @handle and memberId.
+    const backupThread = await startExternalThread(fixture, "codexhost/pi-native", 11);
+    const backupThread2 = await startExternalThread(fixture, "codexhost/pi-native", 12);
+
+    const readRebind = await cli(readEnv, [
+      "group",
+      "member",
+      "rebind",
+      room1.roomId,
+      "--member",
+      "@alice",
+      "--thread",
+      backupThread,
+    ]);
+    expect(readRebind.code).not.toBe(0);
+    expect(readRebind.error).toContain("FORBIDDEN");
+
+    const agentRebind = await cli(aliceAgentEnv, [
+      "group",
+      "member",
+      "rebind",
+      room1.roomId,
+      "--member",
+      "@alice",
+      "--thread",
+      backupThread,
+    ]);
+    expect(agentRebind.code).not.toBe(0);
+    expect(agentRebind.error).toContain("FORBIDDEN");
+
+    const rebindByHandle = await cli(dispatchEnv, [
+      "group",
+      "member",
+      "rebind",
+      room1.roomId,
+      "--member",
+      "@Alice",
+      "--thread",
+      `codex://threads/${backupThread}`,
+      "--redeliver-from",
+      "1",
+      "--note",
+      "Backup seat",
+      "--format",
+      "text",
+    ]);
+    expect(rebindByHandle.code, rebindByHandle.error).toBe(0);
+    expect(rebindByHandle.output).toContain(`@alice [${alice!.memberId}]`);
+    expect(rebindByHandle.output).toContain(`${alice!.threadId} -> ${backupThread}`);
+    expect(rebindByHandle.output).toContain("awakened=true");
+
+    const rebindById = await cli(dispatchEnv, [
+      "group",
+      "member",
+      "rebind",
+      room1.roomId,
+      "--member",
+      alice!.memberId,
+      "--thread",
+      backupThread2,
+      "--format",
+      "compact",
+    ]);
+    expect(rebindById.code, rebindById.error).toBe(0);
+    expect(JSON.parse(rebindById.output)).toMatchObject({
+      previousThreadId: backupThread,
+      awakened: false,
+      member: {
+        memberId: alice!.memberId,
+        handle: "alice",
+        threadId: backupThread2,
+        lastRosterVersion: 0,
+      },
+    });
+  } finally {
+    await local?.close();
+    await internal.close();
+    await stopFixture(fixture);
+  }
+});
+
+it("rejects unbound shared runtime token posting when multiple native Codex Threads are active", () => {
+  const api = {
+    listForThread: vi.fn(),
+    read: vi.fn(),
+    postFromCli: vi.fn(),
+    rebindMemberFromCli: vi.fn(),
+    activeNativeThreadIds: () => ["native-1", "native-2"],
+  };
+  expect(() =>
+    routeGroupCliRequest(
+      api,
+      GROUP_CLI_POST,
+      {
+        roomId: "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+        content: "spoofed",
+        callerThreadId: "native-1",
+      },
+      { kind: "agent" },
+    ),
+  ).toThrow(/Multiple native Codex Threads are active/u);
+  expect(api.postFromCli).not.toHaveBeenCalled();
+});

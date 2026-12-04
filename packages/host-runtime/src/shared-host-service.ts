@@ -81,9 +81,9 @@ export async function runSharedHostService(
     if (!response.ok) throw new Error("Host did not confirm shutdown; do not retry automatically");
     const { result } = (await response.json()) as { result: { runningTasks?: number } };
     process.stdout.write(
-      result.runningTasks === undefined
-        ? "Shared Host stopped\n"
-        : `Shared Host stopped; interrupted ${result.runningTasks} running task(s)\n`,
+      typeof result.runningTasks === "number" && result.runningTasks > 0
+        ? `Shared Host stopped; interrupted ${result.runningTasks} running task(s)\n`
+        : "Shared Host stopped\n",
     );
     return 0;
   }
@@ -209,6 +209,7 @@ export async function runSharedHostService(
           stockCodex: values["stock-codex"] ?? "",
           official,
           owner,
+          sharedExternalStoreOwner: host.sharedExternalStoreOwner(),
           hostExtensions: host.hostExtensions,
           store,
           prices,
@@ -249,6 +250,7 @@ export async function runSharedHostService(
               respondClient: (input) => host.respondClient(input),
             },
             peerDelegation: (params) => registry.handlePeerDelegationChannelRequest(params),
+            peerWatchNudge: (params) => registry.handlePeerWatchNudgeChannelRequest(params),
           });
           console = await startConsoleControlServer({
             environment: env,

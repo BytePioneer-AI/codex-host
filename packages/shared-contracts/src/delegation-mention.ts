@@ -8,20 +8,28 @@
  * roles. The Host must rewrite every carrier before the prompt reaches a
  * Harness, so the raw link never leaks into a model turn.
  */
+import { roleSlugSchema } from "./agent-role.js";
+
+export const ROLE_DELEGATION_MENTION_PATH_PREFIX = "subagent://codexhost-role/";
 export const DELEGATION_MENTION_PATH_PREFIX = "subagent://codexhost.";
 export const REMOTE_DELEGATION_MENTION_PATH_PREFIX = "subagent://codexhost-remote/";
 
 const HARNESS_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
 const DELEGATION_HOST_ID_PATTERN = /^(?:local|remote-peer:[a-zA-Z0-9_-]{1,64})$/u;
 const MENTION_LINK_PATTERN =
-  /\[@([^\]\n]+)\]\((<)?(?:subagent:\/\/codexhost\.([a-z0-9][a-z0-9-]*)|subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*))?)(>)?\)/gu;
+  /\[@([^\]\n]+)\]\((<)?(?:subagent:\/\/codexhost\.([a-z0-9][a-z0-9-]*)|subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*))?|subagent:\/\/codexhost-role\/([a-z0-9][a-z0-9-]{0,63}))(>)?\)/gu;
 
 export interface DelegationMention {
   /** Target Harness ID; omitted for host-only remote delegation mentions. */
   harnessId?: string;
   /** Target remote Host ID (`remote-peer:<peerId>` or `local` before peer translation); omitted for current-host mentions. */
   hostId?: string;
+  roleSlug?: string;
   label: string;
+}
+
+export function roleDelegationMentionPath(roleSlug: string): string {
+  return `${ROLE_DELEGATION_MENTION_PATH_PREFIX}${roleSlugSchema.parse(roleSlug)}`;
 }
 
 export function delegationMentionPath(harnessId: string): string {
@@ -54,15 +62,12 @@ function sanitizeLabel(label: string): string {
 
 /** Markdown carrier Desktop restores into a native agent mention chip. */
 export function formatDelegationMentionLink(mention: DelegationMention): string {
-  const path =
-    mention.hostId !== undefined
-      ? remoteDelegationMentionPath(mention.hostId, mention.harnessId)
-      : (() => {
-          if (mention.harnessId === undefined) {
-            throw new Error("Delegation mention requires harnessId or hostId");
-          }
-          return delegationMentionPath(mention.harnessId);
-        })();
+  let path: string;
+  if (mention.roleSlug !== undefined) path = roleDelegationMentionPath(mention.roleSlug);
+  else if (mention.hostId !== undefined)
+    path = remoteDelegationMentionPath(mention.hostId, mention.harnessId);
+  else if (mention.harnessId !== undefined) path = delegationMentionPath(mention.harnessId);
+  else throw new Error("Delegation mention requires harnessId, hostId, or roleSlug");
   return `[@${sanitizeLabel(mention.label)}](${path})`;
 }
 
@@ -87,10 +92,19 @@ export function stripDelegationMentions(text: string): DelegationMentionRewrite 
       localHarnessId: string | undefined,
       rawRemoteHostId: string | undefined,
       remoteHarnessId: string | undefined,
+      roleSlug: string | undefined,
       closeAngle: string | undefined,
     ) => {
       if (Boolean(openAngle) !== Boolean(closeAngle)) return fullMatch;
       const trimmed = label.trim();
+      if (roleSlug !== undefined) {
+        const key = `role:${roleSlug}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          mentions.push({ roleSlug, label: trimmed });
+        }
+        return `@${trimmed}`;
+      }
       if (rawRemoteHostId !== undefined) {
         let hostId: string;
         try {

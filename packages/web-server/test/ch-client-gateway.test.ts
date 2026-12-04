@@ -2,17 +2,20 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { createServer, request as httpRequest } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
+import type { AddressInfo, Socket } from "node:net";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { it } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
+  GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_STATUS_METHOD,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_ASSETS_PREFIX,
   HOST_EXTENSION_UPLOAD_PATH,
   PEER_DELEGATION_CHANNEL_METHOD,
+  PEER_WATCH_NUDGE_METHOD,
   THREAD_SECTION_CAPABILITY,
   clientChannelEventSchema,
 } from "@codexhost/shared-contracts";
@@ -20,8 +23,12 @@ import { FakeChChannel, startFakeChChannel } from "./support/ch-channel.ts";
 import { startFakeChDebugger } from "./support/ch-host.ts";
 import { startServer } from "./support/server.ts";
 import { defined } from "./support/defined.ts";
+import { AccessTokenStore } from "../src/access-tokens.ts";
+import { LOCAL_CREDENTIAL } from "../src/auth.ts";
 import { createChHostClient } from "../src/ch-host-client.ts";
-import { serveChClientGateway } from "../src/ch-client-gateway.ts";
+import { isLocalOwnerRequest, serveChClientGateway } from "../src/ch-client-gateway.ts";
+import { RequestTrust } from "../src/request-trust.ts";
+import { DataDir } from "../src/store.ts";
 
 it(
   "exposes the same generic App protocol through Web authentication, without leaking Host credentials",
@@ -42,15 +49,26 @@ it(
       extensions: [],
     };
     const requestHost = host.request.bind(host);
-    t.mock.method(host, "request", (method: string, params: Record<string, unknown>) =>
-      method === HOST_EXTENSIONS_RPC.list ? Promise.resolve(list) : requestHost(method, params),
-    );
+    let githubStarHostCalls = 0;
+    t.mock.method(host, "request", (method: string, params: Record<string, unknown>) => {
+      if (method === HOST_EXTENSIONS_RPC.list) return Promise.resolve(list);
+      if (method === GITHUB_STAR_STATUS_METHOD || method === GITHUB_STAR_ADD_METHOD) {
+        githubStarHostCalls += 1;
+        assert.deepEqual(params, {});
+        return Promise.resolve({ ghAvailable: true, starred: method === GITHUB_STAR_ADD_METHOD });
+      }
+      return requestHost(method, params);
+    });
     const control = await startFakeChChannel(host, directory);
     t.after(() => control.close());
     const cdp = await startFakeChDebugger(host);
     t.after(() => cdp.close());
     // A valid URL-safe token may start with a dash; use the unambiguous CLI form.
     const token = `-${randomBytes(24).toString("base64url")}`;
+    const webData = join(directory, "web-data");
+    const tokens = new AccessTokenStore(new DataDir(webData), { token });
+    t.after(() => tokens.close());
+    const remoteToken = tokens.current().secret;
     const url = await startServer(
       t,
       resolve(import.meta.dirname, ".."),
@@ -58,6 +76,10 @@ it(
       [
         "--session-source",
         "codexhost",
+        "--data",
+        webData,
+        "--trusted-proxy",
+        "127.0.0.1",
         "--ch-cdp",
         cdp.endpoint,
         "--ch-control-directory",
@@ -68,6 +90,10 @@ it(
     );
     const origin = new URL(url).origin;
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const remoteHeaders = {
+      authorization: `Bearer ${remoteToken}`,
+      "content-type": "application/json",
+    };
     assert.equal((await fetch(`${origin}/api/ch/v1/events`)).status, 401);
     const listBody = JSON.stringify({ method: HOST_EXTENSIONS_RPC.list, params: {} });
     for (const method of [HOST_EXTENSIONS_RPC.list, HOST_EXTENSIONS_RPC.snapshot]) {
@@ -99,6 +125,36 @@ it(
     });
     assert.equal(listed.status, 200);
     assert.deepEqual(await listed.json(), { result: list });
+    for (const method of [GITHUB_STAR_STATUS_METHOD, GITHUB_STAR_ADD_METHOD]) {
+      for (const forwarded of [false, true]) {
+        const reply = await fetch(`${origin}/api/ch/v1/rpc`, {
+          method: "POST",
+          headers: forwarded ? { ...headers, "x-forwarded-for": "192.0.2.1" } : headers,
+          body: JSON.stringify({ method, params: {} }),
+        });
+        assert.equal(reply.status, forwarded ? 401 : 200);
+        if (!forwarded) {
+          assert.deepEqual(await reply.json(), {
+            result: { ghAvailable: true, starred: method === GITHUB_STAR_ADD_METHOD },
+          });
+        }
+      }
+      const callsBeforeRemote = githubStarHostCalls;
+      for (const forwarded of [false, true]) {
+        // Remote access tokens over a loopback reverse proxy (even without x-forwarded-* headers)
+        // must never be treated as the local owner or invoke Host gh credentials.
+        const remoteReply = await fetch(`${origin}/api/ch/v1/rpc`, {
+          method: "POST",
+          headers: forwarded ? { ...remoteHeaders, "x-forwarded-for": "192.0.2.1" } : remoteHeaders,
+          body: JSON.stringify({ method, params: {} }),
+        });
+        assert.equal(remoteReply.status, 200);
+        assert.deepEqual(await remoteReply.json(), {
+          result: { ghAvailable: false, starred: false },
+        });
+      }
+      assert.equal(githubStarHostCalls, callsBeforeRemote);
+    }
     assert.equal(
       (
         await fetch(`${origin}/api/ch/v1/events`, {
@@ -380,6 +436,25 @@ it("preserves numeric Host errors on every native client operation", async (t) =
   });
   assert.equal(deniedPeerDelegation.status, 403);
   assert.match(await deniedPeerDelegation.text(), /\/api\/peer\/v1\/delegation/u);
+  const deniedPeerWatchNudge = await fetch(`${base}/rpc`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      method: PEER_WATCH_NUDGE_METHOD,
+      params: { hostId: "remote-peer:peer-b", threadId: "t-1" },
+    }),
+  });
+  assert.equal(deniedPeerWatchNudge.status, 403);
+  assert.match(await deniedPeerWatchNudge.text(), /internal to the Web server/u);
+  for (const method of [GITHUB_STAR_STATUS_METHOD, GITHUB_STAR_ADD_METHOD]) {
+    const star = await fetch(`${base}/rpc`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method, params: {} }),
+    });
+    assert.equal(star.status, 200);
+    assert.deepEqual(await star.json(), { result: { ghAvailable: false, starred: false } });
+  }
   const operations = {
     snapshot: { threadId: "shared" },
     rpc: { method: "turn/start", params: { threadId: "shared" } },
@@ -418,4 +493,51 @@ it("preserves numeric Host errors on every native client operation", async (t) =
     t.mock.method(host, "request", request);
     await assert.rejects(client.request("codexhost/thread/sections/create", {}), expected);
   }
+});
+
+it("denies localOwner for remote credentials and unauthenticated loopback reverse proxies", () => {
+  const makeRequest = (
+    headers: Record<string, string> = { host: "127.0.0.1:4400" },
+    socket: Partial<Socket> = { remoteAddress: "127.0.0.1", localPort: 4400 },
+  ) => ({ headers, socket }) as unknown as IncomingMessage;
+
+  const direct = makeRequest();
+  const plainTrust = new RequestTrust(undefined);
+  const loopbackProxyTrust = new RequestTrust("127.0.0.1");
+  const tailscaleTrust = new RequestTrust(undefined);
+  tailscaleTrust.trustLoopback = true;
+
+  assert.equal(
+    isLocalOwnerRequest(direct, plainTrust, true, { credential: LOCAL_CREDENTIAL, local: true }),
+    true,
+  );
+  assert.equal(
+    isLocalOwnerRequest(direct, loopbackProxyTrust, true, {
+      credential: "remote-token-id",
+      local: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isLocalOwnerRequest(direct, loopbackProxyTrust, true, {
+      credential: "remote-token-id",
+      local: true,
+    }),
+    false,
+  );
+  assert.equal(isLocalOwnerRequest(direct, plainTrust, true, undefined), false);
+
+  assert.equal(isLocalOwnerRequest(direct, plainTrust, false, undefined), true);
+  assert.equal(isLocalOwnerRequest(direct, loopbackProxyTrust, false, undefined), false);
+  assert.equal(isLocalOwnerRequest(direct, tailscaleTrust, false, undefined), false);
+
+  const relayed = makeRequest();
+  plainTrust.relaySockets.set(relayed.socket, {
+    address: "203.0.113.10",
+    origin: "https://phone.chost.dev",
+  });
+  assert.equal(
+    isLocalOwnerRequest(relayed, plainTrust, true, { credential: LOCAL_CREDENTIAL, local: true }),
+    false,
+  );
 });

@@ -96,6 +96,13 @@ interface AgentOptionControl {
   action: HTMLButtonElement | null;
 }
 
+export interface PickerRoleOption {
+  readonly slug: string;
+  readonly name: string;
+  readonly harnessId: string;
+  readonly avatar: string;
+}
+
 export interface RendererAgentPickerControl {
   root: HTMLElement;
   trigger: HTMLButtonElement;
@@ -107,6 +114,12 @@ export interface RendererAgentPickerControl {
   plugins: readonly HarnessPluginDescriptor[];
   options: Partial<Record<RendererAgent, AgentOptionControl>>;
   updateAvailability(availability: AgentAvailability): void;
+  setRoles?(
+    roles: readonly PickerRoleOption[],
+    onSelectRole: (roleSlug: string) => void,
+    onManageRoles?: () => void,
+  ): void;
+  setSpinnerActive?(active: boolean): void;
   setBoundHandoff(agent: RendererAgent | null, showSameHandoff: boolean): void;
   showSwitchFailure(): void;
   close(): void;
@@ -288,10 +301,23 @@ export function mountRendererAgentPicker(
   spinner.style.border = "2px solid currentColor";
   spinner.style.borderTopColor = "transparent";
   spinner.style.borderRadius = "50%";
-  spinner.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], {
-    duration: 800,
-    iterations: Infinity,
-  });
+  const spinnerAnimation =
+    typeof spinner.animate === "function"
+      ? spinner.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], {
+          duration: 800,
+          iterations: Infinity,
+        })
+      : undefined;
+  spinnerAnimation?.pause();
+  let spinnerActive = false;
+  const setSpinnerActive = (active: boolean): void => {
+    const display = active ? "block" : "none";
+    if (spinner.style.display !== display) spinner.style.display = display;
+    if (spinnerActive === active) return;
+    spinnerActive = active;
+    if (active) spinnerAnimation?.play();
+    else spinnerAnimation?.pause();
+  };
   const ownershipError = document.createElement("span");
   ownershipError.textContent = "!";
   ownershipError.setAttribute("aria-hidden", "true");
@@ -785,7 +811,144 @@ export function mountRendererAgentPicker(
   regroup();
   const unsubscribeGroup = groupPreference.subscribe(regroup);
 
+  const rolesSection = document.createElement("div");
+  rolesSection.setAttribute("data-codexhost-picker-roles", "");
+  rolesSection.hidden = true;
+  rolesSection.style.display = "none";
+  rolesSection.style.flexDirection = "column";
+  rolesSection.style.gap = "2px";
+  rolesSection.style.paddingBottom = "4px";
+  rolesSection.style.marginBottom = "4px";
+  rolesSection.style.borderBottom = "1px solid rgba(127, 127, 127, 0.16)";
+
+  let currentRoles: readonly PickerRoleOption[] = [];
+  let currentSelectRole: ((roleSlug: string) => void) | null = null;
+  let currentManageRoles: (() => void) | undefined;
+
+  const renderRolesSection = (): void => {
+    const visible =
+      boundHandoffAgent === null && currentRoles.length > 0 && currentSelectRole !== null;
+    rolesSection.hidden = !visible;
+    rolesSection.style.display = visible ? "flex" : "none";
+    if (!visible) {
+      rolesSection.replaceChildren();
+      return;
+    }
+    const isZh = groupMessages.locale === "zh-CN";
+    const header = document.createElement("div");
+    header.style.display = "flex";
+    header.style.alignItems = "center";
+    header.style.justifyContent = "space-between";
+    header.style.padding = "2px 8px 3px";
+    header.style.font = "600 11px/1.2 system-ui, sans-serif";
+    header.style.opacity = "0.65";
+    const title = document.createElement("span");
+    title.textContent = isZh ? "角色" : "Roles";
+    header.append(title);
+    if (currentManageRoles) {
+      const manageBtn = document.createElement("button");
+      manageBtn.type = "button";
+      manageBtn.textContent = isZh ? "管理 →" : "Manage →";
+      manageBtn.style.border = "0";
+      manageBtn.style.padding = "0 2px";
+      manageBtn.style.background = "transparent";
+      manageBtn.style.color = "#6d9fff";
+      manageBtn.style.font = "500 11px/1.2 system-ui, sans-serif";
+      manageBtn.style.cursor = "pointer";
+      manageBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        close();
+        currentManageRoles?.();
+      });
+      header.append(manageBtn);
+    }
+
+    const resolveAvatar = (
+      window as unknown as { __codexhostDesktopRoleAvatarUrlV1?: (avatar: string) => string }
+    ).__codexhostDesktopRoleAvatarUrlV1;
+
+    const nodes: HTMLElement[] = [header];
+    for (const role of currentRoles) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("role", "menuitem");
+      btn.setAttribute("data-codexhost-picker-role", role.slug);
+      btn.style.display = "flex";
+      btn.style.alignItems = "center";
+      btn.style.gap = "8px";
+      btn.style.width = "100%";
+      btn.style.height = "30px";
+      btn.style.padding = "0 8px";
+      btn.style.border = "0";
+      btn.style.borderRadius = "4px";
+      btn.style.background = "transparent";
+      btn.style.color = "inherit";
+      btn.style.font = "500 12.5px/1 system-ui, sans-serif";
+      btn.style.textAlign = "left";
+      btn.style.cursor = "pointer";
+      btn.addEventListener("pointerenter", () => {
+        btn.style.background = "rgba(127, 127, 127, 0.12)";
+      });
+      btn.addEventListener("pointerleave", () => {
+        btn.style.background = "transparent";
+      });
+
+      const avatarSrc = resolveAvatar?.(role.avatar) ?? "";
+      if (avatarSrc) {
+        const img = document.createElement("img");
+        img.src = avatarSrc;
+        img.alt = "";
+        img.width = 18;
+        img.height = 18;
+        img.style.width = "18px";
+        img.style.height = "18px";
+        img.style.borderRadius = "5px";
+        img.style.objectFit = "cover";
+        img.style.flex = "none";
+        btn.append(img);
+      } else {
+        const fallback = document.createElement("span");
+        fallback.textContent = role.name.slice(0, 1);
+        fallback.style.display = "inline-flex";
+        fallback.style.alignItems = "center";
+        fallback.style.justifyContent = "center";
+        fallback.style.width = "18px";
+        fallback.style.height = "18px";
+        fallback.style.borderRadius = "5px";
+        fallback.style.background = "rgba(127, 127, 127, 0.18)";
+        fallback.style.fontSize = "11px";
+        fallback.style.flex = "none";
+        btn.append(fallback);
+      }
+
+      const nameEl = document.createElement("span");
+      nameEl.textContent = role.name;
+      nameEl.style.flex = "1 1 auto";
+      nameEl.style.minWidth = "0";
+      nameEl.style.overflow = "hidden";
+      nameEl.style.textOverflow = "ellipsis";
+      nameEl.style.whiteSpace = "nowrap";
+      btn.append(nameEl);
+
+      const plugin = plugins.find((item) => item.id === role.harnessId);
+      const harnessTag = document.createElement("span");
+      harnessTag.textContent = rendererAgentLabel(role.harnessId as RendererAgent, plugin);
+      harnessTag.style.fontSize = "10.5px";
+      harnessTag.style.opacity = "0.55";
+      harnessTag.style.flex = "none";
+      btn.append(harnessTag);
+
+      btn.addEventListener("click", () => {
+        close();
+        currentSelectRole?.(role.slug);
+      });
+      nodes.push(btn);
+    }
+    rolesSection.replaceChildren(...nodes);
+  };
+
   menu.append(
+    rolesSection,
     boundCurrentGroup,
     handoffSeparator,
     handoffHeading,
@@ -869,11 +1032,19 @@ export function mountRendererAgentPicker(
       notInstalled = next;
       regroup();
     },
+    setRoles(roles, onSelectRole, onManageRoles) {
+      currentRoles = roles;
+      currentSelectRole = onSelectRole;
+      currentManageRoles = onManageRoles;
+      renderRolesSection();
+    },
+    setSpinnerActive,
     setBoundHandoff(agent, sameHandoff) {
       if (boundHandoffAgent === agent && showSameHandoff === sameHandoff) return;
       boundHandoffAgent = agent;
       showSameHandoff = sameHandoff;
       regroup();
+      renderRolesSection();
     },
     showSwitchFailure() {
       switchFailureNotice ??= mountRendererModelSelectionNotice(trigger);
@@ -889,6 +1060,7 @@ export function mountRendererAgentPicker(
     close,
     dispose() {
       close();
+      spinnerAnimation?.cancel();
       switchFailureNotice?.dispose();
       unsubscribeGroup();
       trigger.removeEventListener("click", onTriggerClick);
@@ -961,7 +1133,8 @@ export function renderRendererAgentPicker(
   control.trigger.style.cursor = control.trigger.disabled ? "not-allowed" : "pointer";
   control.trigger.style.opacity = control.trigger.disabled && !switching ? "0.72" : "1";
   control.iconSlot.style.display = switching || ownershipError ? "none" : "inline-flex";
-  control.spinner.style.display = switching ? "block" : "none";
+  if (control.setSpinnerActive) control.setSpinnerActive(switching);
+  else control.spinner.style.display = switching ? "block" : "none";
   control.ownershipError.style.display = ownershipError && !switching ? "block" : "none";
   if (control.trigger.disabled) control.close();
 

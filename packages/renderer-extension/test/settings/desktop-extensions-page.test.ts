@@ -1558,4 +1558,115 @@ describe("Unified Host extensions settings page", () => {
     ).toEqual([]);
     mounted.dispose();
   });
+
+  it("clears previous screenshots and closes the lightbox while loading an uncached catalog version", async () => {
+    const v1Base64 = Buffer.from("v1-shot").toString("base64");
+    const v2Base64 = Buffer.from("v2-shot").toString("base64");
+    let resolveV2Screenshot!: (value: { mimeType: "image/png"; base64: string }) => void;
+    const readHostExtensionCatalogScreenshot = vi
+      .fn<() => Promise<{ mimeType: "image/png"; base64: string }>>()
+      .mockResolvedValueOnce({ mimeType: "image/png", base64: v1Base64 })
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ mimeType: "image/png"; base64: string }>((resolve) => {
+            resolveV2Screenshot = resolve;
+          }),
+      );
+
+    const v1Entry = makeCatalogEntry({
+      id: "refresh-shot-ext",
+      version: "1.0.0",
+      featured: true,
+      featuredOrder: 1,
+      screenshots: ["https://github.com/codexhost/ext/releases/download/v1.0.0/shot-0.png"],
+    });
+    const v2Entry = makeCatalogEntry({
+      id: "refresh-shot-ext",
+      version: "2.0.0",
+      featured: true,
+      featuredOrder: 1,
+      screenshots: ["https://github.com/codexhost/ext/releases/download/v2.0.0/shot-0.png"],
+    });
+    let catalogCall = 0;
+    const listHostExtensionCatalog = vi.fn(async () => {
+      catalogCall += 1;
+      return sampleCatalog([catalogCall === 1 ? v1Entry : v2Entry]);
+    });
+
+    const mounted = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => ({
+        revision: 1,
+        configuration: { revision: 1, enabled: [] },
+        diagnostics: [],
+        extensions: [],
+      })),
+      listHostExtensionCatalog,
+      readHostExtensionCatalogScreenshot,
+    }));
+
+    await vi.waitFor(() =>
+      expect(
+        descendants(mounted.content).some((el) => el.dataset.extensionId === "refresh-shot-ext"),
+      ).toBe(true),
+    );
+
+    const card = must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "article" && el.dataset.extensionId === "refresh-shot-ext",
+      ),
+    );
+    card.dispatch("click");
+    const dialog = must(descendants(mounted.content).find((el) => el.tagName === "dialog"));
+    const screenshotsSection = must(
+      descendants(dialog).find(
+        (el) => el.className === "settings-extensions-detail-modal__screenshots",
+      ),
+    );
+    const currentThumbSrcs = () =>
+      descendants(screenshotsSection)
+        .filter((el) => el.tagName === "img")
+        .map((el) => el.src);
+
+    await vi.waitFor(() =>
+      expect(currentThumbSrcs()).toEqual([`data:image/png;base64,${v1Base64}`]),
+    );
+    expect(screenshotsSection.hidden).toBe(false);
+    must(
+      descendants(screenshotsSection).find(
+        (el) => el.className === "settings-extensions-detail-modal__thumb",
+      ),
+    ).dispatch("click");
+    const lightbox = must(
+      descendants(mounted.content).find((el) => el.className === "settings-extensions-lightbox"),
+    );
+    expect(lightbox.open).toBe(true);
+
+    // Refresh the catalog in place to v2.0.0 while the modal stays open.
+    const moreButton = must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "button" && el.dataset.action === "more-menu",
+      ),
+    );
+    const moreMenu = must(
+      descendants(mounted.content).find(
+        (el) => el.getAttribute("role") === "menu" && el.dataset.menu === "more",
+      ),
+    );
+    moreButton.dispatch("click");
+    must(descendants(moreMenu).find((el) => el.dataset.action === "refresh")).dispatch("click");
+
+    await vi.waitFor(() => expect(readHostExtensionCatalogScreenshot).toHaveBeenCalledTimes(2));
+    // While v2 screenshot RPC is still pending, stale v1 screenshots must not remain rendered.
+    expect(screenshotsSection.hidden).toBe(true);
+    expect(currentThumbSrcs()).toEqual([]);
+    expect(lightbox.open).toBe(false);
+    expect(dialog.open).toBe(true);
+
+    resolveV2Screenshot({ mimeType: "image/png", base64: v2Base64 });
+    await vi.waitFor(() =>
+      expect(currentThumbSrcs()).toEqual([`data:image/png;base64,${v2Base64}`]),
+    );
+    expect(screenshotsSection.hidden).toBe(false);
+    mounted.dispose();
+  });
 });

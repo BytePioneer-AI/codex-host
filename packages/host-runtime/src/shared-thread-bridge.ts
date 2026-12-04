@@ -254,6 +254,10 @@ export class SharedThreadBridge {
     return this.#known.has(id);
   }
 
+  rememberKnown(threadIds: Iterable<string>): void {
+    for (const id of threadIds) this.#known.add(id);
+  }
+
   watchTree(listener: (snapshot: ThreadTreeSnapshot | null) => void): () => void {
     this.#treeListener = listener;
     void this.#connect().then(

@@ -823,8 +823,11 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
       if (active) void this.#reconcileAndFinish(active);
       return;
     }
-    if (event.type === "message.updated" && event.properties.sessionID === this.#session.id) {
+    if (event.type === "message.updated") {
       const info = event.properties.info;
+      // OpenCode 1.2.x emits sessionID only on properties.info without an outer properties.sessionID.
+      const sessionID = event.properties.sessionID ?? info.sessionID;
+      if (sessionID !== this.#session.id) return;
       if (info.role === "user") {
         // Do not bind solely from a User event: another native client could
         // write to the same Session while this Turn is active. The Assistant

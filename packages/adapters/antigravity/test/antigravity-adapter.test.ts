@@ -464,6 +464,131 @@ describe("Antigravity ACP Session", () => {
       },
     });
   });
+  it("respects explicit thinking overrides, rejects cross-route display-name collisions, and rejects retired effort variants", async () => {
+    const { adapter: overrideAdapter, transports: overrideTransports } = fixture();
+    overrideAdapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "foo:high",
+          options: [
+            { value: "foo:high", name: "Foo (High)" },
+            { value: "foo:low", name: "Foo (Low)" },
+          ],
+        },
+      ];
+      transport.availableModels = [
+        { modelId: "foo-high", name: "Foo (High)" },
+        { modelId: "foo-low", name: "Foo (Low)" },
+      ];
+      overrideTransports.push(transport);
+      return transport;
+    };
+    const { session: overrideSession } = await sessionOf(
+      await overrideAdapter.open({
+        kind: "create",
+        cwd: process.cwd(),
+        model: model("foo-high"),
+        thinkingOptionId: thinking("low"),
+      }),
+    );
+    const overrideTransport = await start(overrideSession, overrideTransports);
+    expect(overrideTransport.setConfigOption.mock.calls).toEqual([["model", "foo:low"]]);
+    expect(overrideSession.initialState.effectiveModel).toEqual(model("foo:low"));
+
+    const { adapter: collisionAdapter, transports: collisionTransports } = fixture();
+    collisionAdapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "gemini-4-neon",
+          options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+        },
+        {
+          id: "thought_level",
+          name: "Thinking",
+          currentValue: "low",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+          ],
+        },
+      ];
+      transport.availableModels = [
+        { modelId: "1-3/gemini-4-neon:low", name: "Gemini 4 Neon (Low)" },
+        { modelId: "2-1/gemini-4-neon:low", name: "Gemini 4 Neon (Low)" },
+      ];
+      collisionTransports.push(transport);
+      return transport;
+    };
+    const { session: collisionSession } = await sessionOf(
+      await collisionAdapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    await start(collisionSession, collisionTransports);
+    expect(
+      await collisionSession.execute({
+        type: "model.select",
+        model: model("1-3/gemini-4-neon:low"),
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "unsupported",
+        message: "Antigravity does not offer model=1-3/gemini-4-neon:low",
+      },
+    });
+
+    const { adapter: retiredAdapter, transports: retiredTransports } = fixture();
+    retiredAdapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "foo-·-150agy",
+          options: [{ value: "foo-·-150agy", name: "Foo · 150agy" }],
+        },
+        {
+          id: "thought_level",
+          name: "Thinking",
+          currentValue: "low",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+          ],
+        },
+      ];
+      transport.availableModels = [
+        { modelId: "1-3/foo:low", name: "Foo · 150agy (Low)" },
+        { modelId: "1-3/foo:medium", name: "Foo · 150agy (Medium)" },
+      ];
+      retiredTransports.push(transport);
+      return transport;
+    };
+    const { session: retiredSession } = await sessionOf(
+      await retiredAdapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    await start(retiredSession, retiredTransports);
+    expect(
+      await retiredSession.execute({
+        type: "model.select",
+        model: model("1-3/foo:high"),
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "unsupported",
+        message: "Antigravity does not offer model=1-3/foo:high",
+      },
+    });
+  });
   it.each(["create", "resume"] as const)(
     "cancels during %s initialization without faulting or cancelling an unopened native Session",
     async (kind) => {

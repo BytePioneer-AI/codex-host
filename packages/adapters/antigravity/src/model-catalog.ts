@@ -271,12 +271,100 @@ export interface AntigravityAcpModelResolution {
   readonly bakedInThinking: boolean;
 }
 
+function collectCatalogBaseIds(
+  availableModels: readonly AntigravityAcpAvailableModel[],
+): ReadonlySet<string> {
+  const baseIds = new Set<string>();
+  for (const entry of availableModels) {
+    const split = splitAntigravityModelAndEffort(entry.modelId);
+    if (split.effort) {
+      baseIds.add(split.modelRef.id);
+    }
+  }
+  return baseIds;
+}
+
+function catalogEntryBaseId(
+  entry: AntigravityAcpAvailableModel,
+  baseIdsWithVariants: ReadonlySet<string>,
+): string {
+  if (baseIdsWithVariants.has(entry.modelId)) {
+    return entry.modelId;
+  }
+  return splitAntigravityModelAndEffort(entry.modelId).modelRef.id;
+}
+
+function collectGroupEfforts(
+  entries: readonly AntigravityAcpAvailableModel[],
+): ReadonlySet<HarnessThinkingOptionId> {
+  const efforts = new Set<HarnessThinkingOptionId>();
+  for (const entry of entries) {
+    const effort = splitAntigravityModelAndEffort(entry.modelId).effort;
+    if (effort) {
+      efforts.add(effort);
+    }
+  }
+  return efforts;
+}
+
+function hasCatalogDisplayNameConflict(
+  availableModels: readonly AntigravityAcpAvailableModel[],
+  baseIdsWithVariants: ReadonlySet<string>,
+  displayName: string,
+  expectedBaseId: string,
+  mode: "exact" | "base",
+): boolean {
+  const target = displayName.trim();
+  if (!target) return false;
+  const targetBaseName = stripEffortLabel(target);
+  const matchingBaseIds = new Set<string>();
+  const matchingExactModelIds = new Set<string>();
+  for (const entry of availableModels) {
+    const entryName = entry.name.trim();
+    const entryBaseName = stripEffortLabel(entryName);
+    const entryBaseId = catalogEntryBaseId(entry, baseIdsWithVariants);
+    if (mode === "base") {
+      if (entryBaseName === target) {
+        matchingBaseIds.add(entryBaseId);
+      }
+    } else if (entryName === target) {
+      matchingBaseIds.add(entryBaseId);
+      matchingExactModelIds.add(entry.modelId);
+    } else if (entryBaseName === target) {
+      // When matching an un-suffixed display name (e.g. `Foo`), a different route's effort
+      // variant (`Foo (High)`) sharing the same base display name makes the mapping ambiguous.
+      matchingBaseIds.add(entryBaseId);
+    }
+  }
+  if (matchingBaseIds.size > 1) return true;
+  if (matchingBaseIds.size === 1 && !matchingBaseIds.has(expectedBaseId)) return true;
+  if (mode === "exact" && targetBaseName !== target && matchingExactModelIds.size > 1) {
+    return true;
+  }
+  return false;
+}
+
 function matchModelChoiceByName(
   options: readonly AntigravityAcpConfigOption["options"][number][],
+  availableModels: readonly AntigravityAcpAvailableModel[],
+  baseIdsWithVariants: ReadonlySet<string>,
   name: string,
+  expectedBaseId: string,
+  mode: "exact" | "base",
 ): { matched?: AntigravityAcpConfigOption["options"][number]; ambiguous: boolean } {
   const target = name.trim();
   if (!target) return { ambiguous: false };
+  if (
+    hasCatalogDisplayNameConflict(
+      availableModels,
+      baseIdsWithVariants,
+      target,
+      expectedBaseId,
+      mode,
+    )
+  ) {
+    return { ambiguous: true };
+  }
   const matches = options.filter((choice) => choice.name.trim() === target);
   if (matches.length === 1 && matches[0]) return { matched: matches[0], ambiguous: false };
   return { ambiguous: matches.length > 1 };
@@ -316,26 +404,116 @@ export function resolveAntigravityAcpModelSelection(
   requestedModelId: string,
   requestedThinking?: HarnessThinkingOptionId,
 ): AntigravityAcpModelResolution | undefined {
-  if (options.some((choice) => choice.value === requestedModelId)) {
-    return { targetValue: requestedModelId, bakedInThinking: false };
-  }
-
   const split = splitAntigravityModelAndEffort(requestedModelId);
   const requestedVariants = findBakedInVariants(options, requestedModelId);
+  const baseIdsWithVariants = collectCatalogBaseIds(availableModels);
+  const requestedHasVariantEntries = availableModels.some((entry) => {
+    const entrySplit = splitAntigravityModelAndEffort(entry.modelId);
+    return Boolean(entrySplit.effort) && entrySplit.modelRef.id === requestedModelId;
+  });
+  const isRequestedBaseModel = requestedVariants.length > 0 || requestedHasVariantEntries;
   const requestedGroupEntries = availableModels.filter(
-    (entry) => splitAntigravityModelAndEffort(entry.modelId).modelRef.id === requestedModelId,
+    (entry) => catalogEntryBaseId(entry, baseIdsWithVariants) === requestedModelId,
   );
+  const splitGroupEntries =
+    !isRequestedBaseModel && split.effort
+      ? availableModels.filter(
+          (entry) => catalogEntryBaseId(entry, baseIdsWithVariants) === split.modelRef.id,
+        )
+      : [];
+  const splitOfferedEfforts = collectGroupEfforts(splitGroupEntries);
+
+  const exactOption = options.find((choice) => choice.value === requestedModelId);
+  if (exactOption) {
+    if (
+      !isRequestedBaseModel &&
+      split.effort &&
+      requestedThinking &&
+      requestedThinking !== split.effort
+    ) {
+      const siblingBaked = findBakedInOption(options, split.modelRef.id, requestedThinking);
+      if (siblingBaked) {
+        return { targetValue: siblingBaked.value, bakedInThinking: true };
+      }
+    }
+    return { targetValue: exactOption.value, bakedInThinking: false };
+  }
+
   if (
     split.effort &&
-    requestedVariants.length === 0 &&
-    requestedGroupEntries.length === 0 &&
+    !isRequestedBaseModel &&
     options.some((choice) => choice.value === split.modelRef.id)
   ) {
+    const targetEffort = requestedThinking ?? split.effort;
+    if (splitOfferedEfforts.size > 0 && !splitOfferedEfforts.has(targetEffort)) {
+      return undefined;
+    }
     return {
       targetValue: split.modelRef.id,
-      impliedThinking: split.effort,
+      ...(requestedThinking ? {} : { impliedThinking: split.effort }),
       bakedInThinking: false,
     };
+  }
+
+  // When resuming an effort-suffixed historical ID (e.g. `foo-high`) with an explicit override
+  // `requestedThinking` (`low`), resolve against the requested effort first so name matching on
+  // the historical `foo-high` entry does not shadow `foo:low` or the grouped option.
+  if (
+    !isRequestedBaseModel &&
+    split.effort &&
+    requestedThinking &&
+    requestedThinking !== split.effort
+  ) {
+    const bakedOverride = findBakedInOption(options, split.modelRef.id, requestedThinking);
+    if (bakedOverride) {
+      return { targetValue: bakedOverride.value, bakedInThinking: true };
+    }
+    if (splitGroupEntries.length > 0) {
+      const targetEntry = splitGroupEntries.find(
+        (entry) => splitAntigravityModelAndEffort(entry.modelId).effort === requestedThinking,
+      );
+      if (!targetEntry) {
+        return undefined;
+      }
+      const targetRawName = targetEntry.name.trim();
+      const targetExactMatch = matchModelChoiceByName(
+        options,
+        availableModels,
+        baseIdsWithVariants,
+        targetRawName,
+        split.modelRef.id,
+        "exact",
+      );
+      if (targetExactMatch.matched) {
+        const bakedIn =
+          stripEffortLabel(targetRawName) !== targetRawName ||
+          Boolean(splitAntigravityModelAndEffort(targetExactMatch.matched.value).effort);
+        return {
+          targetValue: targetExactMatch.matched.value,
+          bakedInThinking: bakedIn,
+        };
+      }
+      if (!targetExactMatch.ambiguous) {
+        const targetBaseName = stripEffortLabel(targetRawName);
+        if (targetBaseName !== targetRawName) {
+          const targetBaseMatch = matchModelChoiceByName(
+            options,
+            availableModels,
+            baseIdsWithVariants,
+            targetBaseName,
+            split.modelRef.id,
+            "base",
+          );
+          if (targetBaseMatch.matched) {
+            return {
+              targetValue: targetBaseMatch.matched.value,
+              bakedInThinking: false,
+            };
+          }
+        }
+      }
+      return undefined;
+    }
   }
 
   // Remote/gateway catalogs expose colon-delimited IDs in `agy models` and ACP
@@ -343,23 +521,45 @@ export function resolveAntigravityAcpModelSelection(
   // groups multi-effort models under slugified display-name values (`gemini-4-neon-·-150agy`).
   const exactAvailable = availableModels.find((entry) => entry.modelId === requestedModelId);
   if (exactAvailable) {
+    const expectedBaseId = catalogEntryBaseId(exactAvailable, baseIdsWithVariants);
     const rawName = exactAvailable.name.trim();
-    const exactNameMatch = matchModelChoiceByName(options, rawName);
+    const exactNameMatch = matchModelChoiceByName(
+      options,
+      availableModels,
+      baseIdsWithVariants,
+      rawName,
+      expectedBaseId,
+      "exact",
+    );
     if (exactNameMatch.matched) {
+      const bakedIn =
+        !isRequestedBaseModel &&
+        Boolean(split.effort) &&
+        (stripEffortLabel(rawName) !== rawName ||
+          Boolean(splitAntigravityModelAndEffort(exactNameMatch.matched.value).effort));
       return {
         targetValue: exactNameMatch.matched.value,
-        ...(split.effort ? { impliedThinking: split.effort } : {}),
-        bakedInThinking: false,
+        ...(!bakedIn && !isRequestedBaseModel && split.effort
+          ? { impliedThinking: split.effort }
+          : {}),
+        bakedInThinking: bakedIn,
       };
     }
     if (!exactNameMatch.ambiguous) {
       const baseName = stripEffortLabel(rawName);
       if (baseName !== rawName) {
-        const baseNameMatch = matchModelChoiceByName(options, baseName);
+        const baseNameMatch = matchModelChoiceByName(
+          options,
+          availableModels,
+          baseIdsWithVariants,
+          baseName,
+          expectedBaseId,
+          "base",
+        );
         if (baseNameMatch.matched) {
           return {
             targetValue: baseNameMatch.matched.value,
-            ...(split.effort ? { impliedThinking: split.effort } : {}),
+            ...(!isRequestedBaseModel && split.effort ? { impliedThinking: split.effort } : {}),
             bakedInThinking: false,
           };
         }
@@ -367,37 +567,54 @@ export function resolveAntigravityAcpModelSelection(
     }
   } else {
     const matchedRequestedGroup = requestedGroupEntries.length > 0;
-    const groupEntries = matchedRequestedGroup
-      ? requestedGroupEntries
-      : split.modelRef.id !== requestedModelId
-        ? availableModels.filter(
-            (entry) =>
-              splitAntigravityModelAndEffort(entry.modelId).modelRef.id === split.modelRef.id,
-          )
-        : [];
+    const groupEntries = matchedRequestedGroup ? requestedGroupEntries : splitGroupEntries;
+    const expectedBaseId = matchedRequestedGroup ? requestedModelId : split.modelRef.id;
     if (groupEntries.length > 0) {
       const impliedThinking = !matchedRequestedGroup ? split.effort : undefined;
+      if (impliedThinking) {
+        const targetEffort = requestedThinking ?? impliedThinking;
+        const offeredEfforts = collectGroupEfforts(groupEntries);
+        if (!offeredEfforts.has(targetEffort)) {
+          return undefined;
+        }
+      }
       const baseNames = new Set(groupEntries.map((entry) => stripEffortLabel(entry.name)));
       if (baseNames.size === 1) {
         const [baseName] = baseNames;
-        const baseNameMatch = baseName ? matchModelChoiceByName(options, baseName) : undefined;
+        const baseNameMatch = baseName
+          ? matchModelChoiceByName(
+              options,
+              availableModels,
+              baseIdsWithVariants,
+              baseName,
+              expectedBaseId,
+              "base",
+            )
+          : undefined;
         if (baseNameMatch?.matched) {
           return {
             targetValue: baseNameMatch.matched.value,
-            ...(impliedThinking ? { impliedThinking } : {}),
+            ...(impliedThinking && !requestedThinking ? { impliedThinking } : {}),
             bakedInThinking: false,
           };
         }
       }
-      if (
-        groupEntries.length === 1 &&
-        groupEntries[0] &&
-        (matchedRequestedGroup || !split.effort)
-      ) {
+      if (groupEntries.length === 1 && groupEntries[0]) {
         const sole = groupEntries[0];
         const soleSplit = splitAntigravityModelAndEffort(sole.modelId);
-        if (!requestedThinking || soleSplit.effort === requestedThinking) {
-          const soleNameMatch = matchModelChoiceByName(options, sole.name);
+        const targetEffort = requestedThinking ?? impliedThinking;
+        if (
+          (matchedRequestedGroup || !split.effort || soleSplit.effort === targetEffort) &&
+          (!requestedThinking || soleSplit.effort === requestedThinking)
+        ) {
+          const soleNameMatch = matchModelChoiceByName(
+            options,
+            availableModels,
+            baseIdsWithVariants,
+            sole.name,
+            expectedBaseId,
+            "exact",
+          );
           if (soleNameMatch.matched) {
             return {
               targetValue: soleNameMatch.matched.value,
@@ -421,7 +638,7 @@ export function resolveAntigravityAcpModelSelection(
     return undefined;
   }
 
-  if (split.effort) {
+  if (split.effort && !isRequestedBaseModel) {
     const bakedEffort = requestedThinking ?? split.effort;
     const baked = findBakedInOption(options, split.modelRef.id, bakedEffort);
     if (baked) {

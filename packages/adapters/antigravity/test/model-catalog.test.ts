@@ -302,6 +302,176 @@ describe("Antigravity model catalog", () => {
       bakedInThinking: false,
     });
   });
+  it("prefers an explicit thinking override over historical effort-suffixed name matches", () => {
+    const bakedOptions = [
+      { value: "foo:high", name: "Foo (High)" },
+      { value: "foo:low", name: "Foo (Low)" },
+    ];
+    const availableWithLegacyIds = [
+      { modelId: "foo-high", name: "Foo (High)" },
+      { modelId: "foo-low", name: "Foo (Low)" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(bakedOptions, availableWithLegacyIds, "foo-high", "low"),
+    ).toEqual({
+      targetValue: "foo:low",
+      bakedInThinking: true,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(bakedOptions, availableWithLegacyIds, "foo:high", "low"),
+    ).toEqual({
+      targetValue: "foo:low",
+      bakedInThinking: true,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "foo:high", name: "Foo (High)" }],
+        availableWithLegacyIds,
+        "foo-high",
+        "low",
+      ),
+    ).toBeUndefined();
+
+    const sluggedBakedOptions = [
+      { value: "slug-foo-high", name: "Foo · 150agy (High)" },
+      { value: "slug-foo-low", name: "Foo · 150agy (Low)" },
+    ];
+    const sluggedAvailable = [
+      { modelId: "1-3/foo:high", name: "Foo · 150agy (High)" },
+      { modelId: "1-3/foo:low", name: "Foo · 150agy (Low)" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(
+        sluggedBakedOptions,
+        sluggedAvailable,
+        "1-3/foo:high",
+        "low",
+      ),
+    ).toEqual({
+      targetValue: "slug-foo-low",
+      bakedInThinking: true,
+    });
+
+    const groupedOptions = [{ value: "foo-·-150agy", name: "Foo · 150agy" }];
+    expect(
+      resolveAntigravityAcpModelSelection(groupedOptions, sluggedAvailable, "1-3/foo:high", "low"),
+    ).toEqual({
+      targetValue: "foo-·-150agy",
+      bakedInThinking: false,
+    });
+  });
+  it("rejects display-name mappings when distinct catalog routes share a display name", () => {
+    const sharedGroupOptions = [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }];
+    const collidingGroupedRoutes = [
+      { modelId: "1-3/gemini-4-neon:low", name: "Gemini 4 Neon (Low)" },
+      { modelId: "1-3/gemini-4-neon:high", name: "Gemini 4 Neon (High)" },
+      { modelId: "2-1/gemini-4-neon:low", name: "Gemini 4 Neon (Low)" },
+      { modelId: "2-1/gemini-4-neon:high", name: "Gemini 4 Neon (High)" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(
+        sharedGroupOptions,
+        collidingGroupedRoutes,
+        "1-3/gemini-4-neon:high",
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(
+        sharedGroupOptions,
+        collidingGroupedRoutes,
+        "2-1/gemini-4-neon",
+      ),
+    ).toBeUndefined();
+
+    const sharedExactOptions = [{ value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" }];
+    const collidingPlainRoutes = [
+      { modelId: "1-3/gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      { modelId: "2-1/gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(
+        sharedExactOptions,
+        collidingPlainRoutes,
+        "1-3/gemini-4-hydrogen",
+      ),
+    ).toBeUndefined();
+
+    const mixedRoutes = [
+      { modelId: "1-3/gemini-4-neon", name: "Gemini 4 Neon" },
+      { modelId: "2-1/gemini-4-neon:high", name: "Gemini 4 Neon (High)" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(sharedGroupOptions, mixedRoutes, "1-3/gemini-4-neon"),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(
+        sharedGroupOptions,
+        mixedRoutes,
+        "2-1/gemini-4-neon:high",
+      ),
+    ).toBeUndefined();
+
+    // Direct ACP option value matches remain unambiguous even if display names collide.
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [
+          { value: "1-3/gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+          { value: "2-1/gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+        ],
+        collidingPlainRoutes,
+        "2-1/gemini-4-hydrogen",
+      ),
+    ).toEqual({
+      targetValue: "2-1/gemini-4-hydrogen",
+      bakedInThinking: false,
+    });
+  });
+  it("rejects retired effort variants instead of silently resolving the grouped model", () => {
+    const groupedOptions = [{ value: "foo-·-150agy", name: "Foo · 150agy" }];
+    const narrowedAvailable = [
+      { modelId: "1-3/foo:low", name: "Foo · 150agy (Low)" },
+      { modelId: "1-3/foo:medium", name: "Foo · 150agy (Medium)" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(groupedOptions, narrowedAvailable, "1-3/foo:high"),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(groupedOptions, narrowedAvailable, "1-3/foo-high"),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(groupedOptions, narrowedAvailable, "1-3/foo-low"),
+    ).toEqual({
+      targetValue: "foo-·-150agy",
+      impliedThinking: "low",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(groupedOptions, narrowedAvailable, "1-3/foo:high", "low"),
+    ).toEqual({
+      targetValue: "foo-·-150agy",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        groupedOptions,
+        narrowedAvailable,
+        "1-3/foo:high",
+        "xhigh",
+      ),
+    ).toBeUndefined();
+
+    // Also reject retired effort variants when ACP exposes the un-slugged base ID directly.
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "foo", name: "Foo" }],
+        [
+          { modelId: "foo:low", name: "Foo (Low)" },
+          { modelId: "foo:medium", name: "Foo (Medium)" },
+        ],
+        "foo:high",
+      ),
+    ).toBeUndefined();
+  });
   it("rejects empty model catalogs", () =>
     expect(() => parseAntigravityAcpModelCatalog([])).toThrow("no usable Models"));
 });

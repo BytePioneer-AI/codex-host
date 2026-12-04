@@ -71,18 +71,31 @@ export function createDesktopThreadUnreadWatcher(
   const loadState = cachedService(isNativeThreadReadState);
   const loadReader = cachedService(isNativeSidebarUnread);
 
-  // Keep identity observations across overlapping and replacement subscriptions.
-  const sshState = new Map<
-    string,
-    {
-      account: string;
-      connection: object | null;
-      generation: number;
-      catalogEntries: WeakMap<object, number>;
-      catalogs: WeakSet<object>;
-      buckets: WeakMap<object, number>;
+  interface SshUnreadIdentity {
+    account: string;
+    connection: object | null;
+    generation: number;
+    catalog: WeakRef<Map<unknown, unknown>> | undefined;
+    catalogEntries: WeakMap<object, number>;
+    buckets: WeakMap<object, number>;
+  }
+  // Track old data across replacement subscriptions without retaining Desktop's catalogs.
+  const sshState = new Map<string, SshUnreadIdentity>();
+  const rememberCatalog = (
+    state: SshUnreadIdentity,
+    hostId: string,
+    catalog: Map<unknown, unknown>,
+  ) => {
+    for (const item of catalog.values()) {
+      if (
+        record(item) &&
+        record(item.summary) &&
+        item.summary.hostId === hostId &&
+        !state.catalogEntries.has(item)
+      )
+        state.catalogEntries.set(item, state.generation);
     }
-  >();
+  };
   const connectionChecks = new Set<() => void>();
   let timer: ReturnType<typeof setInterval> | undefined;
   const defaultConnection = {};
@@ -96,11 +109,14 @@ export function createDesktopThreadUnreadWatcher(
         connection,
         generation: 0,
         catalogEntries: new WeakMap(),
-        catalogs: new WeakSet(),
+        catalog: undefined,
         buckets: new WeakMap(),
       };
       sshState.set(hostId, state);
     } else if (state.account !== account || state.connection !== connection) {
+      // Desktop may append entries to the same Map without notifying this subscription.
+      const previousCatalog = state.catalog?.deref();
+      if (previousCatalog) rememberCatalog(state, hostId, previousCatalog);
       state.account = account;
       state.connection = connection;
       state.generation++;
@@ -192,12 +208,18 @@ export function createDesktopThreadUnreadWatcher(
                     const key = `local:${id}`;
                     let catalogHost: unknown;
                     let catalogEntry: Record<string, unknown> | undefined;
-                    let catalog: Map<unknown, unknown> | undefined;
                     let summaryUnread: unknown;
                     const value = unread((...args) => {
                       const dependency = get(...args);
                       if (record(dependency) && dependency.byKey instanceof Map) {
-                        catalog = dependency.byKey;
+                        const catalog = dependency.byKey;
+                        if (identityState && identityState.catalog?.deref() !== catalog) {
+                          const previousCatalog = identityState.catalog?.deref();
+                          if (previousCatalog)
+                            rememberCatalog(identityState, hostId, previousCatalog);
+                          rememberCatalog(identityState, hostId, catalog);
+                          identityState.catalog = new WeakRef(catalog);
+                        }
                         const entry: unknown = catalog.get(key);
                         if (
                           record(entry) &&
@@ -213,26 +235,12 @@ export function createDesktopThreadUnreadWatcher(
                     }, key);
                     // Without exact ownership the native live selector can read another Host.
                     if (identityState) {
-                      if (!catalogEntry || !catalog || catalogHost !== hostId) return [id, null];
+                      if (!catalogEntry || catalogHost !== hostId) return [id, null];
                       const entryEpoch = identityState.catalogEntries.get(catalogEntry);
-                      if (!identityState.catalogs.has(catalog)) {
-                        identityState.catalogs.add(catalog);
-                        // Record entries a later subscription may request after a reconnect.
-                        for (const item of catalog.values()) {
-                          if (
-                            record(item) &&
-                            record(item.summary) &&
-                            item.summary.hostId === hostId &&
-                            !identityState.catalogEntries.has(item)
-                          ) {
-                            identityState.catalogEntries.set(item, identityState.generation);
-                          }
-                        }
-                      }
+                      if (entryEpoch !== undefined && entryEpoch !== generation) return [id, null];
                       if (entryEpoch === undefined)
                         identityState.catalogEntries.set(catalogEntry, identityState.generation);
                       if (marked) return [id, marked.has(id)];
-                      if (entryEpoch !== undefined && entryEpoch !== generation) return [id, null];
                       return [id, typeof summaryUnread === "boolean" ? summaryUnread : null];
                     }
                     if (catalogHost !== undefined && catalogHost !== hostId)

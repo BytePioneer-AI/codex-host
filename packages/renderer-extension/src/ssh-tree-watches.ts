@@ -8,6 +8,7 @@ interface Entry {
   client: Pick<RendererModelClient, "watchThreadTree"> | null;
   stop?: (() => void) | undefined;
   generation: number;
+  publication: number;
   snapshot: ThreadTreeSnapshot | null;
   retryAt: number;
   failures: number;
@@ -21,8 +22,12 @@ export function createSshTreeWatches(
   const entries = new Map<string, Entry>();
   let timer: ReturnType<typeof setInterval> | undefined;
   const publish = (e: Entry, value: ThreadTreeSnapshot | null) => {
+    const publication = ++e.publication;
     e.snapshot = value;
-    for (const fn of [...e.listeners]) fn(structuredClone(value));
+    for (const fn of [...e.listeners]) {
+      if (publication !== e.publication) break;
+      if (e.listeners.has(fn)) fn(structuredClone(value));
+    }
   };
   const retire = (e: Entry) => {
     e.generation++;
@@ -73,6 +78,7 @@ export function createSshTreeWatches(
           listeners: new Set(),
           client: null,
           generation: 0,
+          publication: 0,
           snapshot: null,
           retryAt: 0,
           failures: 0,
@@ -113,7 +119,10 @@ export function createSshTreeWatches(
     dispose() {
       clearInterval(timer);
       timer = undefined;
-      for (const e of entries.values()) retire(e);
+      for (const e of entries.values()) {
+        e.listeners.clear();
+        retire(e);
+      }
       entries.clear();
     },
   };

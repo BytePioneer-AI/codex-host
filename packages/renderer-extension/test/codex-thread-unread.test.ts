@@ -215,6 +215,11 @@ it("uses the requested SSH marker bucket independently of local readiness, colli
   f.change({ local: ["read"] }, "another-account");
   expect(values.at(-1)).toEqual({ read: null });
   f.change({ [remote]: [] }, "another-account");
+  expect(values.at(-1)).toEqual({ read: null });
+  f.entries.set("local:read", {
+    summary: { conversationId: "read", hostId: remote, hasUnreadTurn: false },
+  });
+  f.change({ [remote]: [] });
   expect(values.at(-1)).toEqual({ read: false });
   f.entries.delete("local:read");
   f.change({ [remote]: ["read"] }); // internal/live fallback has no evidence of SSH ownership
@@ -249,6 +254,8 @@ it("invalidates unread on a same-ID reconnect and across subscriptions after swi
   connection = {};
   await vi.advanceTimersByTimeAsync(1000);
   expect(values.at(-1)).toEqual({ read: null });
+  f.change({ [host]: ["read", "another-thread"] });
+  expect(values.at(-1)).toEqual({ read: null });
   f.entries.set("local:read", { summary: { ...summary } });
   f.change({ [host]: ["read"] });
   expect(values.at(-1)).toEqual({ read: true });
@@ -262,3 +269,41 @@ it("invalidates unread on a same-ID reconnect and across subscriptions after swi
   expect(values.at(-1)).toEqual({ read: false });
   stop();
 });
+
+it.each([false, true])(
+  "rejects older directory entries when a replacement watch requests new IDs (added in place: %s)",
+  async (addedInPlace) => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const host = "remote-ssh:fixture";
+    let connection = {};
+    const watch = createDesktopThreadUnreadWatcher(f.owner, f.imported, () => connection);
+    const initial: DesktopThreadUnreadSnapshot[] = [];
+    const values: DesktopThreadUnreadSnapshot[] = [];
+    const entry = (hasUnreadTurn: boolean) => ({
+      summary: { conversationId: "sibling", hostId: host, hasUnreadTurn },
+    });
+    if (!addedInPlace) f.entries.set("local:sibling", entry(true));
+    f.entries.set("local:read", {
+      summary: { conversationId: "read", hostId: host, hasUnreadTurn: true },
+    });
+    const stop = watch(
+      [addedInPlace ? "read" : "not-in-catalog"],
+      (value) => initial.push(value),
+      host,
+    );
+    cleanups.push(stop);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(initial.at(-1)).toEqual(addedInPlace ? { read: true } : { "not-in-catalog": null });
+    if (addedInPlace) f.entries.set("local:sibling", entry(true));
+    stop();
+
+    connection = {};
+    cleanups.push(watch(["sibling"], (value) => values.push(value), host));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(values.at(-1)).toEqual({ sibling: null });
+    f.entries.set("local:sibling", entry(false));
+    f.change({ local: [] });
+    expect(values.at(-1)).toEqual({ sibling: false });
+  },
+);

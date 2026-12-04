@@ -120,3 +120,39 @@ it("keeps a new subscriber when the old one unsubscribes during route invalidati
   stopThird();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("does not deliver an old invalidation after a nested publication or after unsubscribe", () => {
+  vi.useFakeTimers();
+  const host = "remote-ssh:nested";
+  const makeClient = (revision: number) => ({
+    watchThreadTree: (receive: (value: ThreadTreeSnapshot) => void) => {
+      receive(snapshot(revision));
+      return () => {};
+    },
+  });
+  let route = makeClient(1);
+  const service = createSshTreeWatches(() => route);
+  const third = vi.fn();
+  let stopThird: (() => void) | undefined;
+  const dropped = vi.fn();
+  let stopDropped: (() => void) | undefined;
+  const stopFirst = service.subscribe(host, (value) => {
+    if (value) return;
+    stopFirst();
+    stopDropped?.();
+    stopThird = service.subscribe(host, third);
+  });
+  stopDropped = service.subscribe(host, dropped);
+  route = makeClient(2);
+  const second = vi.fn();
+  const stopSecond = service.subscribe(host, second);
+  try {
+    expect(second.mock.calls).toEqual([[snapshot(2)]]);
+    expect(third.mock.calls).toEqual([[snapshot(2)]]);
+    expect(dropped.mock.calls).toEqual([[snapshot(1)]]);
+  } finally {
+    stopSecond();
+    stopThird?.();
+    service.dispose();
+  }
+});

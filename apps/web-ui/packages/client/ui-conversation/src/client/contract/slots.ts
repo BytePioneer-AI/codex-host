@@ -668,7 +668,8 @@ export type ConversationHeaderProps = PropsRuntime<"conversation.header"> &
     | "conversation.header.shortcuts"
     | "conversation.header.trailing"
     | "conversation.session.header"
-  >;
+  > &
+  PropsLocale<"conversation">;
 
 /** Full props of the strict Session header. */
 export type ConversationSessionHeaderSlotProps = PropsRuntime<"conversation.session.header"> &

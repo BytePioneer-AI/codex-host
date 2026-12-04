@@ -1,0 +1,328 @@
+/** Live split-pane session retention, unmount-safe retirement, and mainView synchronization. */
+import type { ISessions, SessionReference } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import {
+  closePane,
+  createInitialSplitState,
+  equalizePaneWeights,
+  focusPane,
+  openInSplit,
+  pruneInvalidPanes,
+  resizeAdjacentPanes,
+  syncMainSession,
+  type SplitDropIntent,
+  type SplitPaneId,
+  type SplitPaneState,
+} from "./state.ts";
+
+declare module "@deepseek-ai/dsh-api-session-controller/client" {
+  interface SessionReferenceSourceMap {
+    splitPane: unknown;
+  }
+}
+
+/** One rendered split pane with its retained framework SessionReference when split. */
+export interface SplitPaneView {
+  readonly id: SplitPaneId;
+  readonly sessionId: SessionId | undefined;
+  readonly weight: number;
+  readonly focused: boolean;
+  /** Explicit SessionProvider target when >= 2 panes are open; undefined in single-pane mode. */
+  readonly reference: SessionReference | undefined;
+}
+
+/** Observable snapshot consumed by `ConversationPanel`. */
+export interface SplitPaneWorkspaceSnapshot {
+  readonly panes: readonly SplitPaneView[];
+  readonly focusedPaneId: SplitPaneId;
+}
+
+/** Safe reference wrapper: defers `reference.release()` until React unmounts `<SessionProvider>`. */
+class RetainedSplitSession {
+  readonly reference: SessionReference;
+  private mounts = 0;
+  private retired = false;
+  private disposed = false;
+
+  constructor(
+    readonly sessionId: SessionId,
+    sessions: ISessions,
+    private readonly onDispose: (entry: RetainedSplitSession) => void,
+  ) {
+    this.reference = sessions.retain(sessionId, { source: "splitPane" });
+    void this.reference.ready.catch((error: unknown) => {
+      console.error("Split pane Session opening failed:", error);
+    });
+  }
+
+  mount(): () => void {
+    this.mounts += 1;
+    return () => {
+      this.mounts -= 1;
+      if (this.retired && this.mounts === 0) this.dispose();
+    };
+  }
+
+  retire(): void {
+    this.retired = true;
+    if (this.mounts === 0) this.dispose();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.retired = true;
+    this.onDispose(this);
+    this.reference.release();
+  }
+}
+
+export interface SplitPaneControllerDeps {
+  readonly sessions: ISessions;
+  readonly openMainSession: (sessionId: SessionId) => void;
+  readonly isArchived?: (sessionId: SessionId) => boolean;
+}
+
+/** Owns split-pane state, per-pane SessionReferences, and bidirectional mainView sync. */
+export class SplitPaneController {
+  private state: SplitPaneState;
+  private readonly retainedBySession = new Map<SessionId, RetainedSplitSession>();
+  private readonly retainedByReference = new Map<SessionReference, RetainedSplitSession>();
+  private readonly snapshotStore: ReturnType<
+    typeof createSnapshotStore<SplitPaneWorkspaceSnapshot>
+  >;
+  private lastMainSessionId: SessionId | undefined;
+  private maxPanes = 1;
+  private committing = false;
+  private closed = false;
+
+  constructor(private readonly deps: SplitPaneControllerDeps) {
+    const initialMain = this.readMainSessionId();
+    this.lastMainSessionId = initialMain;
+    this.state = createInitialSplitState(initialMain);
+    this.snapshotStore = createSnapshotStore<SplitPaneWorkspaceSnapshot>(this.buildSnapshot());
+  }
+
+  /** Observable split workspace snapshot for React subscribers. */
+  get snapshot(): ObservableSnapshot<SplitPaneWorkspaceSnapshot> {
+    return this.snapshotStore;
+  }
+
+  /** Current container-derived maximum pane count (updated by `ConversationPanel`). */
+  setMaxPanes(maxPanes: number): void {
+    this.maxPanes = Math.max(1, maxPanes);
+  }
+
+  /** Current maximum pane count derived from the last measured workspace width. */
+  getMaxPanes(): number {
+    return this.maxPanes;
+  }
+
+  /** Reconcile against `sessions.list` changes (external navigation, archive, removal). */
+  reconcileSessions(): void {
+    if (this.closed || this.committing) return;
+    const list = this.deps.sessions.list.getSnapshot();
+    const isArchived = this.deps.isArchived;
+
+    let next = this.state;
+    if (list.phase === "ready" && next.panes.length > 1) {
+      next = pruneInvalidPanes(next, (id) => {
+        if (isArchived?.(id) === true) return false;
+        const summary = list.byId[id];
+        if (summary === undefined) return false;
+        const binding = this.deps.sessions.binding(id);
+        return binding?.session.getSnapshot().removed !== true;
+      });
+    }
+
+    const mainId = this.readMainSessionId();
+    if (mainId !== this.lastMainSessionId) {
+      this.lastMainSessionId = mainId;
+      next = syncMainSession(next, mainId);
+    } else if (next.panes.length === 1 && next.panes[0]?.sessionId !== mainId) {
+      next = syncMainSession(next, mainId);
+    }
+
+    this.commit(next, { syncMain: false });
+  }
+
+  /** Focus a pane and align `mainView` (sidebar highlight, rightbar, shortcuts) with its session. */
+  focusPane(paneId: SplitPaneId): void {
+    if (this.closed) return;
+    const next = focusPane(this.state, paneId);
+    this.commit(next, { syncMain: true });
+  }
+
+  /** Open a session via drag-to-split or explicit split intent. */
+  openInSplit(params: {
+    readonly sessionId: SessionId;
+    readonly targetPaneId: SplitPaneId;
+    readonly intent: SplitDropIntent;
+    readonly maxPanes?: number;
+  }): void {
+    if (this.closed) return;
+    const effectiveMax = params.maxPanes ?? this.maxPanes;
+    const next = openInSplit(this.state, {
+      sessionId: params.sessionId,
+      targetPaneId: params.targetPaneId,
+      intent: params.intent,
+      maxPanes: effectiveMax,
+    });
+    this.commit(next, { syncMain: true });
+  }
+
+  /** Convenience entry (e.g., sidebar context menu) to open a session side-by-side. */
+  openSessionSideBySide(
+    sessionId: SessionId,
+    intent: "split-left" | "split-right" = "split-right",
+  ): void {
+    if (this.closed) return;
+    const targetPaneId = this.state.focusedPaneId;
+    this.openInSplit({
+      sessionId,
+      targetPaneId,
+      intent,
+      maxPanes: Math.max(2, this.maxPanes),
+    });
+  }
+
+  /** Close a split pane and promote its neighbor to focus/mainView. */
+  closePane(paneId: SplitPaneId): void {
+    if (this.closed) return;
+    const next = closePane(this.state, paneId);
+    this.commit(next, { syncMain: true });
+  }
+
+  /** Resize two adjacent panes smoothly during divider drag. */
+  resizeAdjacent(leftIndex: number, deltaPx: number, containerWidth: number): void {
+    if (this.closed) return;
+    const next = resizeAdjacentPanes(this.state, leftIndex, deltaPx, containerWidth);
+    if (next === this.state) return;
+    this.state = next;
+    this.publish();
+  }
+
+  /** Reset all split panes to equal widths. */
+  equalizeWeights(): void {
+    if (this.closed) return;
+    const next = equalizePaneWeights(this.state);
+    if (next === this.state) return;
+    this.state = next;
+    this.publish();
+  }
+
+  /** Track committed React mounts so retired references only release after unmount. */
+  mountReference = (reference: SessionReference): (() => void) => {
+    const entry = this.retainedByReference.get(reference);
+    if (entry === undefined) return () => {};
+    return entry.mount();
+  };
+
+  /** Release all retained split references on plugin teardown. */
+  dispose(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.retainedBySession.clear();
+    for (const entry of [...this.retainedByReference.values()]) {
+      entry.dispose();
+    }
+    this.retainedByReference.clear();
+  }
+
+  private readMainSessionId(): SessionId | undefined {
+    const list = this.deps.sessions.list.getSnapshot();
+    const currentFocused = this.state?.panes.find(
+      (pane) => pane.id === this.state.focusedPaneId,
+    )?.sessionId;
+    if (currentFocused !== undefined && (list.byId[currentFocused]?.retainedBy.mainView ?? 0) > 0) {
+      return currentFocused;
+    }
+    return Object.values(list.byId).find((row) => (row.retainedBy.mainView ?? 0) > 0)?.id;
+  }
+
+  private commit(next: SplitPaneState, options: { readonly syncMain: boolean }): void {
+    if (this.committing) return;
+    this.committing = true;
+    try {
+      const changed = next !== this.state;
+      const previousFocusedSession = this.state.panes.find(
+        (pane) => pane.id === this.state.focusedPaneId,
+      )?.sessionId;
+      this.state = next;
+
+      // Retain all pane sessions when >= 2 panes are open; retire unused ones safely after publish.
+      const needed = new Set<SessionId>();
+      if (this.state.panes.length > 1) {
+        for (const pane of this.state.panes) {
+          if (pane.sessionId !== undefined) needed.add(pane.sessionId);
+        }
+      }
+      for (const sessionId of needed) {
+        if (!this.retainedBySession.has(sessionId)) {
+          const entry = new RetainedSplitSession(sessionId, this.deps.sessions, (disposed) => {
+            this.retainedByReference.delete(disposed.reference);
+            if (this.retainedBySession.get(disposed.sessionId) === disposed) {
+              this.retainedBySession.delete(disposed.sessionId);
+            }
+          });
+          this.retainedBySession.set(sessionId, entry);
+          this.retainedByReference.set(entry.reference, entry);
+        }
+      }
+
+      const toRetire: RetainedSplitSession[] = [];
+      for (const [sessionId, entry] of this.retainedBySession) {
+        if (!needed.has(sessionId)) {
+          this.retainedBySession.delete(sessionId);
+          toRetire.push(entry);
+        }
+      }
+
+      if (changed || toRetire.length > 0) {
+        this.publish();
+      }
+
+      // Withdraw references from rendered snapshot FIRST, then retire so active mounts stay valid.
+      for (const entry of toRetire) {
+        entry.retire();
+      }
+
+      const focusedSession = this.state.panes.find(
+        (pane) => pane.id === this.state.focusedPaneId,
+      )?.sessionId;
+      if (
+        options.syncMain &&
+        focusedSession !== undefined &&
+        focusedSession !== this.readMainSessionId() &&
+        (focusedSession !== previousFocusedSession || this.readMainSessionId() !== focusedSession)
+      ) {
+        this.lastMainSessionId = focusedSession;
+        this.deps.openMainSession(focusedSession);
+      }
+    } finally {
+      this.committing = false;
+    }
+  }
+
+  private buildSnapshot(): SplitPaneWorkspaceSnapshot {
+    const isSplit = this.state.panes.length > 1;
+    return {
+      focusedPaneId: this.state.focusedPaneId,
+      panes: this.state.panes.map((pane) => ({
+        id: pane.id,
+        sessionId: pane.sessionId,
+        weight: pane.weight,
+        focused: pane.id === this.state.focusedPaneId,
+        reference:
+          isSplit && pane.sessionId !== undefined
+            ? this.retainedBySession.get(pane.sessionId)?.reference
+            : undefined,
+      })),
+    };
+  }
+
+  private publish(): void {
+    this.snapshotStore.set(this.buildSnapshot());
+  }
+}

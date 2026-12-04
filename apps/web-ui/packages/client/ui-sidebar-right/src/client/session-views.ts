@@ -57,8 +57,9 @@ export class SidebarSessionViews {
   mount(reference: SessionReference): () => void {
     const view = this.viewsByReference.get(reference);
     if (view === undefined) {
-      if (this.closed) return () => {};
-      throw new Error("Sidebar Session view reference is no longer owned");
+      // A rapid session switch can retire an unmounted view before React commits its layout effect;
+      // the newer snapshot is already queued to replace this tree, so treat the stale mount as a no-op.
+      return () => {};
     }
     return view.mount();
   }

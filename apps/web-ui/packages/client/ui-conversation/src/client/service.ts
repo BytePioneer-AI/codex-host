@@ -79,6 +79,11 @@ export interface IConversation {
    * @returns completion of the page pull.
    */
   loadOlder(): Promise<void>;
+  /**
+   * Open the given session in a side-by-side split pane when viewport width allows.
+   * Optional so minimal test fakes remain compatible.
+   */
+  openSessionInSplit?(sessionId: SessionId, side?: "split-left" | "split-right"): void;
 }
 
 /** Create one browser-only image draft descriptor; only its id enters input state. */
@@ -176,6 +181,8 @@ export class ConversationController extends Service implements IConversation {
   private readonly foregroundRetried = new Set<DraftAttachmentId>();
   private activeFileUploads = 0;
   private readonly maxConcurrentFileUploads: number;
+  private readonly onOpenSessionInSplit?:
+    ((sessionId: SessionId, side?: "split-left" | "split-right") => void) | undefined;
 
   /**
    * @param ctx - owning root context (the plugin apply context; the service
@@ -190,12 +197,14 @@ export class ConversationController extends Service implements IConversation {
       input: SessionInputResolver;
       blocks: ComposerBlocks;
       maxConcurrentFileUploads: number;
+      openSessionInSplit?: (sessionId: SessionId, side?: "split-left" | "split-right") => void;
     },
   ) {
     super(ctx, "conversation");
     this.input = config.input;
     this.blocks = config.blocks;
     this.maxConcurrentFileUploads = config.maxConcurrentFileUploads;
+    this.onOpenSessionInSplit = config.openSessionInSplit;
     ctx.effect(() => {
       if (typeof document === "undefined") return;
       const retry = (): void => {
@@ -695,6 +704,10 @@ export class ConversationController extends Service implements IConversation {
   /** Pull one older history page for the scoped Session. */
   async loadOlder(): Promise<void> {
     await this.scopedSession("loadOlder").loadOlder();
+  }
+
+  openSessionInSplit(sessionId: SessionId, side?: "split-left" | "split-right"): void {
+    this.onOpenSessionInSplit?.(sessionId, side);
   }
 
   /** Resolve the caller scope's session face or throw on root contexts. */

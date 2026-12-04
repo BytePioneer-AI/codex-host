@@ -578,7 +578,7 @@ it("allows unlimited agent relays at zero and trips the breaker after setting a 
   });
 });
 
-it("drops a queued relay and rejects stale replies as relay sources after new human input", async () => {
+it("keeps in-flight and queued relays alive across normal human follow-ups while starting follow-ups at hop 0", async () => {
   const { fixture, create, post, read, started, answer } = await setup();
   const {
     roomId,
@@ -587,35 +587,235 @@ it("drops a queued relay and rejects stale replies as relay sources after new hu
     { kind: "harness", harnessId: "pi", handle: "a" },
     { kind: "harness", harnessId: "pi", handle: "b" },
   ]);
-  const busy = await startPiTurn(fixture, b!.threadId);
+  const busyB = await startPiTurn(fixture, b!.threadId);
+  expect(await started(b!.threadId)).toBe(busyB);
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} first task`);
+  const aFirstTurn = await started(a!.threadId);
+  // Queue a follow-up to the same member and an unmentioned human note while Turn A is still running.
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} follow-up question`);
+  await post(roomId, "Side note without mentions");
+  await answer(
+    aFirstTurn,
+    0,
+    `${formatGroupMemberMentionLink("b", b!.memberId)} handoff from first turn`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toContain("handoff from first turn"),
+  );
+  // Post another normal human follow-up while the hop-1 relay for busy member B is queued.
+  const aFollowUpTurn = await started(a!.threadId, aFirstTurn);
+  await post(roomId, "Second side note while relay is queued");
+  await answer(busyB, 1, "private work finished");
+  const bRelayTurn = await started(b!.threadId, busyB);
+  await answer(bRelayTurn, 1, "received handoff");
+  await answer(
+    aFollowUpTurn,
+    0,
+    `${formatGroupMemberMentionLink("b", b!.memberId)} follow-up handoff`,
+  );
+  const bSecondTurn = await started(b!.threadId, bRelayTurn);
+  await answer(bSecondTurn, 1, "received follow-up");
+  await vi.waitFor(async () => {
+    const messages = await read(roomId);
+    expect(messages).toMatchObject([
+      { senderType: "user", hopCount: 0 },
+      { senderType: "user", hopCount: 0 },
+      { senderType: "user", hopCount: 0 },
+      { senderType: "agent", senderHandle: "a", hopCount: 0 },
+      { senderType: "user", hopCount: 0 },
+      { senderType: "agent", senderHandle: "b", hopCount: 1, content: "received handoff" },
+      { senderType: "agent", senderHandle: "a", hopCount: 0 },
+      { senderType: "agent", senderHandle: "b", hopCount: 1, content: "received follow-up" },
+    ]);
+  });
+});
+
+it("preserves relay eligibility for queued hop-0 human wakes started after explicit interruptions recover", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [a, b, c],
+  } = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "a" },
+      { kind: "harness", harnessId: "pi", handle: "b" },
+      { kind: "harness", harnessId: "pi", handle: "c" },
+    ],
+    { maxAgentHops: 1 },
+  );
+
+  // 1. Queued hop-0 wake survives relayPaused=true -> resume while pre-pause in-flight turn stays blocked.
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} pre-pause work`);
+  const prePauseTurn = await started(a!.threadId);
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} queued before pause`);
+  await call(GROUPS_UPDATE_METHOD, { roomId, relayPaused: true });
+  const resumed = await post(roomId, "Resume after pause");
+  expect(resumed.room.relayPaused).toBe(false);
+  await answer(
+    prePauseTurn,
+    0,
+    `${formatGroupMemberMentionLink("b", b!.memberId)} stale pre-pause handoff`,
+  );
+  const afterPauseTurn = await started(a!.threadId, prePauseTurn);
+  await answer(
+    afterPauseTurn,
+    0,
+    `${formatGroupMemberMentionLink("b", b!.memberId)} valid post-pause handoff`,
+  );
+  const bAfterPauseTurn = await started(b!.threadId);
+  await answer(bAfterPauseTurn, 1, "b handled post-pause handoff");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)).toMatchObject({
+      senderType: "agent",
+      senderHandle: "b",
+      hopCount: 1,
+      content: "b handled post-pause handoff",
+    }),
+  );
+
+  // 2. Queued hop-0 wake survives allowAgentMentions=false -> true while member is busy.
+  const busyBeforeDisable = await startPiTurn(fixture, a!.threadId, 3);
+  expect(await started(a!.threadId)).toBe(busyBeforeDisable);
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} queued before disable`);
+  await call(GROUPS_UPDATE_METHOD, { roomId, allowAgentMentions: false });
+  await call(GROUPS_UPDATE_METHOD, { roomId, allowAgentMentions: true });
+  await answer(busyBeforeDisable, 0, "private work before disable done");
+  const afterDisableTurn = await started(a!.threadId, busyBeforeDisable);
+  await answer(
+    afterDisableTurn,
+    0,
+    `${formatGroupMemberMentionLink("b", b!.memberId)} valid post-disable handoff`,
+  );
+  const bAfterDisableTurn = await started(b!.threadId, bAfterPauseTurn);
+  await answer(bAfterDisableTurn, 1, "b handled post-disable handoff");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)).toMatchObject({
+      senderType: "agent",
+      senderHandle: "b",
+      hopCount: 1,
+      content: "b handled post-disable handoff",
+    }),
+  );
+
+  // 3. Queued hop-0 wake on another busy member survives hop-limit breaker -> human resume.
+  const busyBeforeBreaker = await startPiTurn(fixture, c!.threadId, 4);
+  expect(await started(c!.threadId)).toBe(busyBeforeBreaker);
+  await post(roomId, `${formatGroupMemberMentionLink("c", c!.memberId)} queued before breaker`);
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} trip 1-hop breaker`);
+  const breakerTurnA = await started(a!.threadId);
+  await answer(breakerTurnA, 0, `${formatGroupMemberMentionLink("b", b!.memberId)} hop 1`);
+  const breakerTurnB = await started(b!.threadId);
+  await answer(breakerTurnB, 1, `${formatGroupMemberMentionLink("a", a!.memberId)} hits limit`);
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)).toMatchObject({
+      senderType: "system",
+      content: expect.stringContaining("1-hop limit"),
+    }),
+  );
+  await post(roomId, "Resume after breaker");
+  await answer(busyBeforeBreaker, 2, "private work on c done");
+  const afterBreakerTurn = await started(c!.threadId, busyBeforeBreaker);
+  await answer(
+    afterBreakerTurn,
+    2,
+    `${formatGroupMemberMentionLink("a", a!.memberId)} valid post-breaker handoff`,
+  );
+  const aAfterBreakerTurn = await started(a!.threadId, breakerTurnA);
+  await answer(aAfterBreakerTurn, 0, "a handled post-breaker handoff");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)).toMatchObject({
+      senderType: "agent",
+      senderHandle: "a",
+      hopCount: 1,
+      content: "a handled post-breaker handoff",
+    }),
+  );
+
+  // Verify member B was never woken by the stale pre-pause handoff.
+  const bSnapshot = await fixture.adapter.sessions[1]!.readSnapshot();
+  if (!bSnapshot.ok) throw new Error(bSnapshot.error.message);
+  expect(bSnapshot.value.turns).toHaveLength(3);
+  expect(bSnapshot.value.turns[0]?.input[0]?.text).toContain("valid post-pause handoff");
+  expect(bSnapshot.value.turns[1]?.input[0]?.text).toContain("valid post-disable handoff");
+  expect(bSnapshot.value.turns[2]?.input[0]?.text).toContain("hop 1");
+});
+
+it("drops queued relays and blocks pre-interruption in-flight relays on explicit pause or disabling agent mentions", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [a, b],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "a" },
+    { kind: "harness", harnessId: "pi", handle: "b" },
+  ]);
+
+  // 1. Explicit relayPaused=true drops queued hop>0 relays and invalidates pre-pause in-flight Turns even after resume.
+  const busyBeforePause = await startPiTurn(fixture, b!.threadId);
+  expect(await started(b!.threadId)).toBe(busyBeforePause);
   await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} first`);
   await answer(
     await started(a!.threadId),
     0,
-    `${formatGroupMemberMentionLink("b", "b")} queued relay`,
+    `${formatGroupMemberMentionLink("b", b!.memberId)} queued before pause`,
   );
   await vi.waitFor(async () =>
-    expect((await read(roomId)).at(-1)?.content).toBe(
-      `${formatGroupMemberMentionLink("b", "b")} queued relay`,
-    ),
+    expect((await read(roomId)).at(-1)?.content).toContain("queued before pause"),
   );
   await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} second`);
-  const old = await started(a!.threadId);
-  await post(roomId, "Pause the conversation");
-  await answer(old, 0, `${formatGroupMemberMentionLink("b", "b")} stale reply`);
-  await vi.waitFor(async () =>
-    expect((await read(roomId)).at(-1)?.content).toBe(
-      `${formatGroupMemberMentionLink("b", "b")} stale reply`,
-    ),
+  const prePauseTurn = await started(a!.threadId);
+  await call(GROUPS_UPDATE_METHOD, { roomId, relayPaused: true });
+  const resumed = await post(roomId, "Resume room after pause");
+  expect(resumed.room.relayPaused).toBe(false);
+  await answer(
+    prePauseTurn,
+    0,
+    `${formatGroupMemberMentionLink("b", b!.memberId)} stale pre-pause relay`,
   );
-  await answer(busy, 1, "private output");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toContain("stale pre-pause relay"),
+  );
+  await answer(busyBeforePause, 1, "private output 1");
+  await call(GROUPS_GET_METHOD, { roomId });
   await vi.waitFor(() => expect(fixture.host.runningThreadIds()).not.toContain(b!.threadId));
   await post(roomId, `${formatGroupMemberMentionLink("b", b!.memberId)} resume only now`);
-  await answer(await started(b!.threadId, busy), 1, "Resumed");
+  await answer(await started(b!.threadId), 1, "Resumed after pause");
+
+  // 2. Explicit allowAgentMentions=false drops queued hop>0 relays and invalidates pre-disable in-flight Turns even after re-enabling.
+  const busyBeforeDisable = await startPiTurn(fixture, b!.threadId, 3);
+  expect(await started(b!.threadId)).toBe(busyBeforeDisable);
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} third`);
+  await answer(
+    await started(a!.threadId),
+    0,
+    `${formatGroupMemberMentionLink("b", b!.memberId)} queued before disable`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toContain("queued before disable"),
+  );
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} fourth`);
+  const preDisableTurn = await started(a!.threadId);
+  await call(GROUPS_UPDATE_METHOD, { roomId, allowAgentMentions: false });
+  await call(GROUPS_UPDATE_METHOD, { roomId, allowAgentMentions: true });
+  await answer(
+    preDisableTurn,
+    0,
+    `${formatGroupMemberMentionLink("b", b!.memberId)} stale pre-disable relay`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toContain("stale pre-disable relay"),
+  );
+  await answer(busyBeforeDisable, 1, "private output 2");
+  await call(GROUPS_GET_METHOD, { roomId });
+  await vi.waitFor(() => expect(fixture.host.runningThreadIds()).not.toContain(b!.threadId));
+  await post(roomId, `${formatGroupMemberMentionLink("b", b!.memberId)} wake after re-enable`);
+  await answer(await started(b!.threadId), 1, "Woken after re-enable");
+
   const snapshot = await fixture.adapter.sessions[1]!.readSnapshot();
   if (!snapshot.ok) throw new Error(snapshot.error.message);
-  expect(snapshot.value.turns).toHaveLength(2);
+  expect(snapshot.value.turns).toHaveLength(4);
   expect(snapshot.value.turns[1]?.input[0]?.text).toContain("resume only now");
+  expect(snapshot.value.turns[3]?.input[0]?.text).toContain("wake after re-enable");
 });
 
 it("keeps an in-flight member's relay alive when the human delegates a parallel task to a different member", async () => {

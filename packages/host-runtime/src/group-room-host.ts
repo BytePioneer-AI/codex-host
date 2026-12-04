@@ -66,9 +66,9 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
 interface Wake {
   roomId: string;
   memberId: string;
-  originMemberId: string;
   epoch: number;
   hop: number;
+  relayGeneration: number;
 }
 type FinalText = () => string | undefined | Promise<string | undefined>;
 interface Flight {
@@ -82,7 +82,6 @@ interface Flight {
 const now = () => new Date().toISOString();
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 const wakeKey = (wake: Wake) => `${wake.roomId}:${wake.memberId}`;
-const memberEpochKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
 
 export class GroupRoomHost {
   readonly #locks = new Map<string, Promise<unknown>>();
@@ -90,8 +89,7 @@ export class GroupRoomHost {
   readonly #flights = new Map<string, Flight>();
   readonly #pumps = new Set<string>();
   readonly #nudged = new Set<string>();
-  readonly #brakeEpochs = new Map<string, number>();
-  readonly #memberEpochs = new Map<string, number>();
+  readonly #relayGenerations = new Map<string, number>();
   #closed = false;
 
   constructor(private readonly options: GroupRoomHostOptions) {}
@@ -100,13 +98,32 @@ export class GroupRoomHost {
     this.#closed = true;
     this.#pending.clear();
     this.#flights.clear();
-    this.#brakeEpochs.clear();
-    this.#memberEpochs.clear();
+    this.#relayGenerations.clear();
   }
 
-  #wakeValid(roomId: string, originMemberId: string, epoch: number): boolean {
-    if (epoch < (this.#brakeEpochs.get(roomId) ?? 0)) return false;
-    return epoch >= (this.#memberEpochs.get(memberEpochKey(roomId, originMemberId)) ?? 0);
+  #relayGeneration(roomId: string): number {
+    return this.#relayGenerations.get(roomId) ?? 0;
+  }
+
+  #interruptRelays(roomId: string): number {
+    const next = this.#relayGeneration(roomId) + 1;
+    this.#relayGenerations.set(roomId, next);
+    for (const [threadId, wakes] of this.#pending) {
+      for (const [key, wake] of wakes) {
+        if (wake.roomId !== roomId) continue;
+        if (wake.hop > 0) {
+          wakes.delete(key);
+        } else {
+          wakes.set(key, { ...wake, relayGeneration: next });
+        }
+      }
+      if (!wakes.size) this.#pending.delete(threadId);
+    }
+    return next;
+  }
+
+  #relayValid(roomId: string, relayGeneration: number): boolean {
+    return relayGeneration === this.#relayGeneration(roomId);
   }
 
   #lock<T>(roomId: string, work: () => Promise<T>): Promise<T> {
@@ -308,14 +325,18 @@ export class GroupRoomHost {
       if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
       validateGroupRoster(room);
       const maxAgentHops = resolveGroupMaxAgentHops(room);
-      this.#clearPending(
-        roomId,
-        (wake) =>
-          wake.hop > 0 &&
-          (room.relayPaused ||
-            !room.allowAgentMentions ||
-            (maxAgentHops > 0 && wake.hop > maxAgentHops)),
-      );
+      if (patch.relayPaused === true || patch.allowAgentMentions === false) {
+        this.#interruptRelays(roomId);
+      } else {
+        this.#clearPending(
+          roomId,
+          (wake) =>
+            wake.hop > 0 &&
+            (room.relayPaused ||
+              !room.allowAgentMentions ||
+              (maxAgentHops > 0 && wake.hop > maxAgentHops)),
+        );
+      }
       return { room: await this.#save(room) };
     });
   }
@@ -323,11 +344,7 @@ export class GroupRoomHost {
   delete({ roomId }: { roomId: string }) {
     return this.#lock(roomId, async () => {
       this.#clearPending(roomId, () => true);
-      this.#brakeEpochs.delete(roomId);
-      const prefix = `${roomId}:`;
-      for (const key of this.#memberEpochs.keys()) {
-        if (key.startsWith(prefix)) this.#memberEpochs.delete(key);
-      }
+      this.#relayGenerations.delete(roomId);
       const deleted = await this.options.store.deleteGroupRoom(roomId);
       if (deleted) this.options.changed(roomId);
       return { deleted };
@@ -447,9 +464,9 @@ export class GroupRoomHost {
         this.#enqueue(member.threadId, {
           roomId: room.roomId,
           memberId: member.memberId,
-          originMemberId: member.memberId,
           epoch: room.humanEpoch,
           hop: 0,
+          relayGeneration: this.#relayGeneration(room.roomId),
         });
       }
       return { room: saved, member, previousThreadId, awakened };
@@ -584,13 +601,16 @@ export class GroupRoomHost {
         : undefined;
     const wake = matchingFlight?.wake;
     const hop = sender ? (wake?.hop ?? 0) : 0;
-    const originMemberId = sender ? (wake?.originMemberId ?? sender.memberId) : "";
     const epoch = sender ? (wake?.epoch ?? room.humanEpoch) : room.humanEpoch + 1;
+    const currentRelayGeneration = this.#relayGeneration(room.roomId);
+    const relayGeneration = sender
+      ? (wake?.relayGeneration ?? currentRelayGeneration)
+      : currentRelayGeneration;
     const relayAllowed =
       !sender ||
       (room.allowAgentMentions &&
         !room.relayPaused &&
-        this.#wakeValid(room.roomId, originMemberId, epoch) &&
+        this.#relayValid(room.roomId, relayGeneration) &&
         (wake
           ? wake.roomId === room.roomId && wake.memberId === sender.memberId
           : !flight && Boolean(activeTurn)));
@@ -617,20 +637,10 @@ export class GroupRoomHost {
           }
         : {}),
     });
-    const wasPaused = room.relayPaused;
     if (sender) room.lastSpeakerMemberId = sender.memberId;
     else {
       room.humanEpoch = epoch;
       room.relayPaused = false;
-      const roomWideBrake =
-        wasPaused || mentionAll || (!parsed.addressed && input.targetMemberIds === undefined);
-      if (roomWideBrake) {
-        this.#brakeEpochs.set(room.roomId, epoch);
-      } else {
-        for (const targetId of new Set([...named, ...targets.map((m) => m.memberId)])) {
-          this.#memberEpochs.set(memberEpochKey(room.roomId, targetId), epoch);
-        }
-      }
     }
     if (breaker) {
       room.relayPaused = true;
@@ -643,22 +653,16 @@ export class GroupRoomHost {
     }
     const saved = await this.#save(room);
     if (breaker) {
-      this.#clearPending(room.roomId, (queued) => queued.hop > 0);
-    } else if (!sender) {
-      this.#clearPending(
-        room.roomId,
-        (queued) =>
-          queued.hop > 0 && !this.#wakeValid(room.roomId, queued.originMemberId, queued.epoch),
-      );
+      this.#interruptRelays(room.roomId);
     }
     if (!relayAllowed || breaker) targets = [];
     for (const member of targets)
       this.#enqueue(member.threadId, {
         roomId: room.roomId,
         memberId: member.memberId,
-        originMemberId: sender ? originMemberId : member.memberId,
         epoch,
         hop: sender ? hop + 1 : 0,
+        relayGeneration,
       });
     return { room: saved, message, awakenedMemberIds: targets.map((m) => m.memberId) };
   }
@@ -681,11 +685,22 @@ export class GroupRoomHost {
     const wakes = this.#pending.get(threadId) ?? new Map<string, Wake>();
     const key = wakeKey(wake);
     const old = wakes.get(key);
-    if (old && old.hop === 0 && wake.hop > 0) return;
-    if (!old || old.epoch < wake.epoch || (old.epoch === wake.epoch && wake.hop <= old.hop)) {
+    if (!old || this.#preferWake(wake, old)) {
       wakes.set(key, wake);
     }
     this.#pending.set(threadId, wakes);
+  }
+
+  #preferWake(candidate: Wake, existing: Wake): boolean {
+    if (existing.hop === 0 && candidate.hop > 0) return false;
+    if (existing.hop > 0 && candidate.hop === 0) return true;
+    if (candidate.relayGeneration !== existing.relayGeneration) {
+      return candidate.relayGeneration > existing.relayGeneration;
+    }
+    if (candidate.epoch !== existing.epoch) {
+      return candidate.epoch > existing.epoch;
+    }
+    return candidate.hop <= existing.hop;
   }
 
   threadIdle(threadId: string): void {
@@ -710,7 +725,7 @@ export class GroupRoomHost {
     if (
       !room ||
       (wake.hop > 0 &&
-        (!this.#wakeValid(room.roomId, wake.originMemberId, wake.epoch) ||
+        (!this.#relayValid(room.roomId, wake.relayGeneration) ||
           room.relayPaused ||
           !room.allowAgentMentions ||
           (maxAgentHops > 0 && wake.hop > maxAgentHops)))
@@ -758,6 +773,9 @@ export class GroupRoomHost {
       let claimed = false;
       const claimWake = () => {
         if (this.#closed || wakes.get(key) !== wake) return false;
+        if (wake.hop === 0) {
+          flight.wake.relayGeneration = this.#relayGeneration(wake.roomId);
+        }
         wakes.delete(key);
         claimed = true;
         return true;
@@ -786,8 +804,12 @@ export class GroupRoomHost {
         if (error instanceof DelegationControlError && error.code === "THREAD_BUSY") {
           if (claimed)
             await this.#lock(wake.roomId, async () => {
-              const target = await this.#eligible(threadId, wake);
-              if (target) this.#keepWake(threadId, wake);
+              const requeued =
+                wake.hop === 0
+                  ? { ...wake, relayGeneration: this.#relayGeneration(wake.roomId) }
+                  : wake;
+              const target = await this.#eligible(threadId, requeued);
+              if (target) this.#keepWake(threadId, requeued);
             });
           return;
         }

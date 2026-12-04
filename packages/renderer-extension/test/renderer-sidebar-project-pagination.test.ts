@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { installRendererSidebarProjectPagination } from "../src/renderer-sidebar-project-pagination.js";
 
 it("restores a project's full list after reopening and respects a later choice to show fewer", async () => {
@@ -12,6 +12,7 @@ it("restores a project's full list after reopening and respects a later choice t
   let host = "remote";
   let count = 1;
   let showFewer = false;
+  let pageReadyAt = 0;
   function render(folded: boolean, all = false, rows = 1) {
     count = rows;
     header.setAttribute("data-app-action-sidebar-project-collapsed", String(folded));
@@ -24,8 +25,12 @@ it("restores a project's full list after reopening and respects a later choice t
       `<div data-app-action-sidebar-thread-row data-app-action-sidebar-thread-host-id="${host}"></div>`.repeat(
         rows,
       ) + "<button>展开显示</button>";
-    list.querySelector("button")!.onclick = () =>
-      showFewer ? render(false) : render(false, true, rows + 1);
+    list.querySelector("button")!.onclick = () => {
+      if (performance.now() < pageReadyAt && !showFewer) return;
+      pageReadyAt = performance.now() + 300;
+      if (showFewer) render(false);
+      else render(false, true, rows + 1);
+    };
     sidebar.append(list);
   }
   const isAll = () =>
@@ -39,10 +44,10 @@ it("restores a project's full list after reopening and respects a later choice t
   try {
     header.click();
     header.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(isAll()).toBe("true");
-    expect(count).toBe(3);
+    await vi.waitFor(() => {
+      expect(isAll()).toBe("true");
+      expect(count).toBe(3);
+    });
 
     header.click();
     host = "another-host";

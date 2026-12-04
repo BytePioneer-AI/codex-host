@@ -7,6 +7,7 @@ const SHOW_ALL = "data-app-action-sidebar-project-show-all";
 const ROW_HOST = "data-app-action-sidebar-thread-host-id";
 const ROW = `[data-app-action-sidebar-thread-row][${ROW_HOST}]`;
 const SHOW_MORE_LABEL = /^(展开显示|show more|show all)$/iu;
+const NEXT_PAGE_DELAY_MS = 350;
 
 interface ExpandedProject {
   host: string;
@@ -57,7 +58,8 @@ export function installRendererSidebarProjectPagination(doc = document): () => v
     if (!previous || pending.has(header)) return;
 
     let requestedCount = -1;
-    const observer = new view.MutationObserver(() => {
+    let nextPage: number | undefined;
+    const restore = (): void => {
       if (!header.isConnected) return stop();
       if (header.getAttribute(FOLDED) !== "false") return;
       const list = readList();
@@ -66,7 +68,7 @@ export function installRendererSidebarProjectPagination(doc = document): () => v
       if (!current || current.host !== previous.host) return;
       if (list.getAttribute(SHOW_ALL) === "true" && current.count >= previous.count) return stop();
       // Wait for Desktop to mount the requested page before requesting another.
-      if (current.count <= requestedCount) return;
+      if (current.count <= requestedCount || nextPage !== undefined) return;
       const buttons = [...list.querySelectorAll("button")].filter(
         (button) =>
           !button.disabled &&
@@ -77,11 +79,18 @@ export function installRendererSidebarProjectPagination(doc = document): () => v
       );
       if (buttons.length !== 1) return;
       requestedCount = current.count;
+      // Let Desktop finish the pagination transition before activating the next page.
+      nextPage = view.setTimeout(() => {
+        nextPage = undefined;
+        restore();
+      }, NEXT_PAGE_DELAY_MS);
       buttons[0]?.click();
-    });
+    };
+    const observer = new view.MutationObserver(restore);
     const stop = (): void => {
       observer.disconnect();
       view.clearTimeout(timeout);
+      view.clearTimeout(nextPage);
       pending.delete(header);
     };
     const timeout = view.setTimeout(stop, 8_000);

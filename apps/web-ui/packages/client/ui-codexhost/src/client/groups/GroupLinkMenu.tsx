@@ -1,10 +1,11 @@
 /** Context menu for Markdown/file links and full-screen image lightbox in Group Chat timeline. */
-import { useCallback, useEffect, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   classifyLinkPath,
+  focusWithoutRing,
   IconCloseOutlineRegular,
   IconFolderOpenOutlineMedium,
   IconLinkOutlineMedium,
@@ -12,6 +13,7 @@ import {
   LinkIconMedium,
   Menu,
   MenuItemButton,
+  useModalLayer,
   usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -28,6 +30,7 @@ import css from "./GroupChatPage.module.css";
 export interface GroupPreviewImageState {
   readonly url: string;
   readonly name: string;
+  readonly returnFocusTarget?: HTMLElement | null;
 }
 
 export function GroupImageLightbox({
@@ -40,31 +43,59 @@ export function GroupImageLightbox({
   readonly onClose: () => void;
 }): ReactNode {
   const portalContainer = usePortalContainer();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusTargetRef = useRef<HTMLElement | null>(null);
+  returnFocusTargetRef.current = image?.returnFocusTarget ?? null;
+  const open = image !== null;
 
-  useEffect(() => {
-    if (!image) return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") onClose();
+  useModalLayer(dialogRef, open, onClose);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const explicitTarget = returnFocusTargetRef.current;
+    const dialogElement = dialogRef.current;
+    return () => {
+      if (
+        !(explicitTarget instanceof HTMLElement) ||
+        !explicitTarget.isConnected ||
+        explicitTarget.matches(":disabled")
+      ) {
+        return;
+      }
+      const doc = explicitTarget.ownerDocument;
+      const active = doc.activeElement;
+      if (
+        active === null ||
+        active === doc.body ||
+        active === doc.documentElement ||
+        (dialogElement !== null && dialogElement.contains(active))
+      ) {
+        focusWithoutRing(explicitTarget);
+      }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [image, onClose]);
+  }, [open]);
 
   if (image === null || typeof document === "undefined") return null;
 
   return createPortal(
     <div
+      ref={dialogRef}
       className={css.imageLightbox}
       role="dialog"
       aria-modal="true"
       aria-label={image.name}
+      tabIndex={-1}
       onClick={onClose}
     >
       <button
         type="button"
         className={css.imageLightboxClose}
         aria-label={closeLabel}
-        onClick={onClose}
+        data-modal-autofocus=""
+        onClick={(event) => {
+          event.stopPropagation();
+          onClose();
+        }}
       >
         <IconCloseOutlineRegular size={16} />
       </button>
@@ -143,8 +174,13 @@ export function GroupLinkMenu({
               icon={<LinkIconMedium kind="image" />}
               onSelect={() => {
                 const targetPath = linkMenu.target.kind === "file" ? linkMenu.target.path : "";
+                const returnFocusTarget = linkMenu.target.trigger;
                 onClose();
-                onPreviewImage({ url: menuImagePreviewUrl, name: fileNameOfPath(targetPath) });
+                onPreviewImage({
+                  url: menuImagePreviewUrl,
+                  name: fileNameOfPath(targetPath),
+                  ...(returnFocusTarget === undefined ? {} : { returnFocusTarget }),
+                });
               }}
             >
               {t("markdown.linkMenu.previewImage")}

@@ -487,13 +487,9 @@ test("DshWebServices lazily warms uncached local thread workspaces for workspace
     let failed: { code: string; message: string } | undefined;
     const ready = new Promise<void>((resolve, reject) => {
       const sink: StreamSink = {
+        id: "warm-workspace-changes",
         get closed() {
           return closed;
-        },
-        input: {
-          async *[Symbol.asyncIterator]() {
-            // no client input
-          },
         },
         push(value) {
           pushed.push(value);

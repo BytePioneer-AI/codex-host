@@ -326,7 +326,7 @@ export function GroupChatHeader({
             align="end"
             portal
             anchor={
-              <Tooltip label={t("header.settings")} side="bottom">
+              <Tooltip label={t("header.settings")} side="bottom" align="end">
                 <button
                   type="button"
                   className={clsx(css.headerActionBtn, css.headerIconOnlyBtn)}
@@ -503,7 +503,7 @@ export function GroupChatHeader({
                               </Button>
                             )}
                             {supportsMemberSidebarVisibility && (
-                              <Tooltip label={visibilityLabel} side="left">
+                              <Tooltip label={visibilityLabel} side="top" align="end" portal>
                                 <button
                                   type="button"
                                   className={clsx(
@@ -520,7 +520,7 @@ export function GroupChatHeader({
                                 </button>
                               </Tooltip>
                             )}
-                            <Tooltip label={t("member.remove")} side="left">
+                            <Tooltip label={t("member.remove")} side="top" align="end" portal>
                               <button
                                 type="button"
                                 className={css.settingsMemberRemoveBtn}

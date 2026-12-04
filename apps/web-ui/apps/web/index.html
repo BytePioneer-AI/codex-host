@@ -26,6 +26,150 @@
       media="(prefers-color-scheme: light)"
     />
     <title>DSH Local Build</title>
+    <script>
+      /*
+       * Legacy-browser polyfills (e.g. iOS 17.0-17.3 Safari lacks AbortSignal.any,
+       * Promise.withResolvers, Promise.try, Object.groupBy / Map.groupBy, URL.parse,
+       * RegExp.escape; crypto.randomUUID is unavailable outside secure contexts).
+       * Runs synchronously before any module script so the plugin boot cannot fail
+       * on missing standard APIs. Each polyfill is feature-detected and additive.
+       */
+      (function () {
+        "use strict";
+        var defineValue = function (target, name, impl) {
+          try {
+            if (target && target[name] === undefined) {
+              Object.defineProperty(target, name, {
+                value: impl,
+                configurable: true,
+                writable: true,
+              });
+            }
+          } catch (error) {
+            /* polyfills must never break boot */
+          }
+        };
+
+        // AbortSignal.any (Safari 17.4+)
+        if (typeof AbortSignal !== "undefined") {
+          defineValue(AbortSignal, "any", function (signals) {
+            var controller = new AbortController();
+            var list = Array.from(signals || []);
+            var onAbort = function () {
+              if (!controller.signal.aborted) controller.abort(this.reason);
+            };
+            for (var i = 0; i < list.length; i++) {
+              var signal = list[i];
+              if (signal && signal.aborted) {
+                controller.abort(signal.reason);
+                break;
+              }
+              if (signal && typeof signal.addEventListener === "function") {
+                signal.addEventListener("abort", onAbort, { once: true });
+              }
+            }
+            return controller.signal;
+          });
+        }
+
+        // Promise.withResolvers (Safari 17.4+)
+        defineValue(Promise, "withResolvers", function () {
+          var out = {};
+          out.promise = new Promise(function (resolve, reject) {
+            out.resolve = resolve;
+            out.reject = reject;
+          });
+          return out;
+        });
+
+        // Promise.try (Safari 18.2+)
+        defineValue(Promise, "try", function (callback) {
+          var args = Array.prototype.slice.call(arguments, 1);
+          return new Promise(function (resolve, reject) {
+            try {
+              resolve(callback.apply(undefined, args));
+            } catch (error) {
+              reject(error);
+            }
+          });
+        });
+
+        // Object.groupBy / Map.groupBy (Safari 17.4+)
+        var groupInto = function (callback) {
+          return function (items) {
+            var groups = new Map();
+            var index = 0;
+            for (var item of Array.from(items || [])) {
+              var key = callback(item, index++);
+              if (!groups.has(key)) groups.set(key, []);
+              groups.get(key).push(item);
+            }
+            return groups;
+          };
+        };
+        defineValue(Object, "groupBy", function (items, callback) {
+          var groups = groupInto(callback)(items);
+          var out = Object.create(null);
+          groups.forEach(function (values, key) {
+            out[key] = values;
+          });
+          return out;
+        });
+        defineValue(Map, "groupBy", function (items, callback) {
+          return groupInto(callback)(items);
+        });
+
+        // URL.parse (Safari 18.0+)
+        if (typeof URL !== "undefined") {
+          defineValue(URL, "parse", function (url, base) {
+            try {
+              return new URL(url, base === undefined ? undefined : base);
+            } catch (error) {
+              return null;
+            }
+          });
+        }
+
+        // RegExp.escape (Safari 18.4+)
+        defineValue(RegExp, "escape", function (value) {
+          return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        });
+
+        // crypto.randomUUID (secure contexts only before Safari 17.4)
+        try {
+          if (
+            typeof crypto !== "undefined" &&
+            typeof crypto.randomUUID !== "function" &&
+            typeof crypto.getRandomValues === "function"
+          ) {
+            defineValue(crypto, "randomUUID", function () {
+              var bytes = crypto.getRandomValues(new Uint8Array(16));
+              bytes[6] = (bytes[6] & 0x0f) | 0x40;
+              bytes[8] = (bytes[8] & 0x3f) | 0x80;
+              var hex = Array.prototype.map
+                .call(bytes, function (byte) {
+                  var chunk = byte.toString(16);
+                  return chunk.length < 2 ? "0" + chunk : chunk;
+                })
+                .join("");
+              return (
+                hex.slice(0, 8) +
+                "-" +
+                hex.slice(8, 12) +
+                "-" +
+                hex.slice(12, 16) +
+                "-" +
+                hex.slice(16, 20) +
+                "-" +
+                hex.slice(20)
+              );
+            });
+          }
+        } catch (error) {
+          /* polyfills must never break boot */
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

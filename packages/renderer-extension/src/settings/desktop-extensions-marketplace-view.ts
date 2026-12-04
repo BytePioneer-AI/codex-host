@@ -17,10 +17,13 @@ import {
   derivePlatformBadge,
   formatMessage,
   hasCatalogUpdate,
+  isHostExtensionCompatibleWithHost,
   parseSafeExtensionIconUrl,
+  rankHostExtensionCatalogEntries,
   selectFeaturedCatalogEntries,
   type DesktopExtensionContentLocale,
   type DesktopExtensionMutationAction,
+  type HostExtensionMarketplaceSortMode,
 } from "./desktop-extensions-shared.js";
 import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
@@ -34,6 +37,9 @@ export interface DesktopExtensionsMarketplaceViewOptions {
   readonly installedById: ReadonlyMap<string, HostExtensionListItem>;
   readonly isDefaultHome?: boolean | undefined;
   readonly selectedCategory?: DesktopExtensionCategory | null | undefined;
+  readonly sortMode?: HostExtensionMarketplaceSortMode | undefined;
+  readonly searchQuery?: string | undefined;
+  readonly applyDiversity?: boolean | undefined;
   readonly catalogIconLoader?: DesktopCatalogIconLoader | undefined;
   readonly canInstall: boolean;
   readonly pendingMutations: ReadonlyMap<string, DesktopExtensionMutationAction>;
@@ -91,6 +97,9 @@ export function renderDesktopExtensionsMarketplaceGrid(
     installedById,
     isDefaultHome = false,
     selectedCategory = null,
+    sortMode = "recommended",
+    searchQuery = "",
+    applyDiversity = false,
     catalogIconLoader,
     canInstall,
     pendingMutations,
@@ -198,7 +207,7 @@ export function renderDesktopExtensionsMarketplaceGrid(
       Boolean(entry.icon) &&
       Boolean(catalogIconLoader?.isAvailable());
 
-    const webOnly = entry.targets.includes("web") && !entry.targets.includes("desktop");
+    const webOnly = !isHostExtensionCompatibleWithHost(entry, "desktop");
     return renderDesktopExtensionCard({
       document,
       messages,
@@ -232,7 +241,7 @@ export function renderDesktopExtensionsMarketplaceGrid(
           : undefined,
       description: catalogDescription(entry, contentLocale),
       categories: entry.categories,
-      platformBadge: webOnly ? derivePlatformBadge(entry.targets, copy) : null,
+      platformBadge: webOnly ? derivePlatformBadge(["web"], copy) : null,
       incompatiblePlatformLabel: webOnly ? copy.platformWebOnlyShort : undefined,
       capabilityBadges: [],
       actionControl: actionButton,
@@ -246,15 +255,24 @@ export function renderDesktopExtensionsMarketplaceGrid(
   };
 
   const hasExplicitFeatured = visibleEntries.some((entry) => entry.featured === true);
-  const showFeaturedSection = isDefaultHome && (hasExplicitFeatured || visibleEntries.length > 3);
+  const desktopCompatibleCount = visibleEntries.filter((entry) =>
+    isHostExtensionCompatibleWithHost(entry, "desktop"),
+  ).length;
+  const showFeaturedSection = isDefaultHome && (hasExplicitFeatured || desktopCompatibleCount > 3);
 
   const featuredEntries = showFeaturedSection
     ? selectFeaturedCatalogEntries(visibleEntries, 3)
     : [];
   const featuredIds = new Set(featuredEntries.map((entry) => entry.id));
-  const communityEntries = showFeaturedSection
+  const remainingEntries = showFeaturedSection
     ? visibleEntries.filter((entry) => !featuredIds.has(entry.id))
     : visibleEntries;
+  const communityEntries = rankHostExtensionCatalogEntries(remainingEntries, {
+    host: "desktop",
+    sortMode,
+    query: searchQuery,
+    applyDiversity: applyDiversity && !searchQuery && sortMode === "recommended",
+  });
 
   const sections = createEl(document, "div", "settings-extensions-sections");
   sections.setAttribute("aria-label", messages.pageLabels["desktop-extensions"]);

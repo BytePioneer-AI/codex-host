@@ -3276,11 +3276,16 @@
   flex: none;
 }
 
+.settings-extensions__sort,
 .settings-extensions__filter,
 .settings-extensions__more {
   position: relative;
   display: inline-flex;
   align-items: center;
+}
+
+.settings-extensions__sort[hidden] {
+  display: none;
 }
 
 .settings-extensions__filter-button {
@@ -3332,6 +3337,10 @@
 
 .settings-extensions-menu--filter {
   min-width: 214px;
+}
+
+.settings-extensions-menu--sort {
+  min-width: 164px;
 }
 
 .settings-extensions-menu__heading {
@@ -4318,11 +4327,13 @@
   .settings-extensions__bar-actions {
     width: 100%;
     margin-left: 0;
+    flex-wrap: wrap;
   }
 
   .settings-extensions__search {
-    flex: 1;
+    flex: 1 1 120px;
     width: auto;
+    min-width: 110px;
   }
 }
 

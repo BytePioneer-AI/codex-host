@@ -58,6 +58,11 @@ export interface DesktopExtensionsMessages {
   readonly filterWeb: string;
   readonly filterDesktop: string;
   readonly filterBackend: string;
+  readonly sortLabel: string;
+  readonly sortRecommended: string;
+  readonly sortDownloads: string;
+  readonly sortNewest: string;
+  readonly sortUpdated: string;
   readonly platformLabel: string;
   readonly platformBoth: string;
   readonly platformDesktopOnly: string;
@@ -274,6 +279,11 @@ export const desktopExtensionsEnglish: DesktopExtensionsMessages = Object.freeze
   filterWeb: "CH Web",
   filterDesktop: "Codex Desktop",
   filterBackend: "Backend",
+  sortLabel: "Sort plugins",
+  sortRecommended: "Recommended",
+  sortDownloads: "Most installed",
+  sortNewest: "Newest",
+  sortUpdated: "Recently updated",
   platformLabel: "Supported platforms",
   platformBoth: "Codex Desktop & CH Web",
   platformDesktopOnly: "Codex Desktop Only",
@@ -521,6 +531,11 @@ export const desktopExtensionsChinese: DesktopExtensionsMessages = Object.freeze
   filterWeb: "CH Web",
   filterDesktop: "Codex Desktop",
   filterBackend: "后台",
+  sortLabel: "排序方式",
+  sortRecommended: "推荐",
+  sortDownloads: "最多安装",
+  sortNewest: "最新上架",
+  sortUpdated: "最近更新",
   platformLabel: "适用平台",
   platformBoth: "Codex Desktop · CH Web",
   platformDesktopOnly: "仅 Codex Desktop",

@@ -8,7 +8,6 @@ import {
   HOST_EXTENSION_CATALOG_MIRROR_URL,
   HOST_EXTENSION_CATALOG_URL,
   HOST_EXTENSION_ZIP_MAX_BYTES,
-  compareExtensionVersions,
   desktopExtensionHttpUrlSchema,
   desktopExtensionZipUrlSchema,
   hostExtensionCatalogSchema,
@@ -17,6 +16,7 @@ import {
   hostExtensionProvenanceSchema,
   hostExtensionResourcePathSchema,
   hostExtensionsCatalogResultSchema,
+  tryCompareExtensionVersions,
   type HostExtensionInstallSource,
   type HostExtensionProvenance,
   type HostExtensionsCatalogResult,
@@ -343,6 +343,11 @@ async function writeDiskCatalogCache(
   result: HostExtensionsCatalogResult,
 ): Promise<void> {
   if (!dataDir) return;
+  const nextMs = catalogGeneratedAtMs(result);
+  if (nextMs > 0) {
+    const existing = await readDiskCatalogCache(dataDir);
+    if (existing && catalogGeneratedAtMs(existing) > nextMs) return;
+  }
   await atomicWriteFile(catalogDiskCachePath(dataDir), JSON.stringify(result));
 }
 
@@ -394,6 +399,16 @@ function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T
 function catalogGeneratedAtMs(result: HostExtensionsCatalogResult): number {
   const parsed = Date.parse(result.generatedAt);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function meetsMinimumVersion(candidate: string, minVersion: string): boolean {
+  const cmp = tryCompareExtensionVersions(candidate, minVersion);
+  return cmp !== null ? cmp >= 0 : candidate.trim() === minVersion.trim();
+}
+
+function isNewerThanCurrentVersion(candidate: string, currentVersion: string): boolean {
+  const cmp = tryCompareExtensionVersions(candidate, currentVersion);
+  return cmp !== null ? cmp > 0 : candidate.trim() !== currentVersion.trim();
 }
 
 async function fetchCatalogFrom(
@@ -451,7 +466,7 @@ function resolveCatalogUrls(environment: NodeJS.ProcessEnv = process.env): {
 async function raceCatalog(
   forceRefresh: boolean,
   onPrimaryFresher?: (result: HostExtensionsCatalogResult) => void,
-  acceptMirror?: (result: HostExtensionsCatalogResult) => boolean,
+  acceptCandidate?: (result: HostExtensionsCatalogResult) => boolean,
 ): Promise<{ result: HostExtensionsCatalogResult; fromMirror: boolean }> {
   const { primaryUrl, mirrorUrl } = resolveCatalogUrls();
   const primaryController = new AbortController();
@@ -476,17 +491,30 @@ async function raceCatalog(
       mirrorPromise.then((result) => ({ source: "mirror" as const, result })),
     ]);
     if (first.source === "primary") {
-      mirrorController.abort();
+      if (!acceptCandidate || acceptCandidate(first.result)) {
+        mirrorController.abort();
+        return { result: first.result, fromMirror: false };
+      }
+      // Primary responded first but did not satisfy the expected freshness/version constraint:
+      // give the mirror a chance to satisfy it instead of aborting prematurely.
+      try {
+        const mirrorResult = await mirrorPromise;
+        if (acceptCandidate(mirrorResult)) {
+          return { result: mirrorResult, fromMirror: true };
+        }
+      } catch {
+        // Mirror unavailable; fall back to primary so the caller can check cache or reject.
+      }
       return { result: first.result, fromMirror: false };
     }
-    if (acceptMirror && !acceptMirror(first.result)) {
+    if (acceptCandidate && !acceptCandidate(first.result)) {
       // Mirror returned a stale catalog (older timestamp or missing expected version):
-      // wait for the authoritative primary before falling back to mirror.
+      // wait for the authoritative primary and never return the rejected stale mirror if primary fails.
       try {
         const primaryResult = await primaryPromise;
         return { result: primaryResult, fromMirror: false };
-      } catch {
-        return { result: first.result, fromMirror: true };
+      } catch (cause) {
+        throw new Error("Host extension catalog unavailable", { cause });
       }
     }
     // Mirror responded first: return immediately without blocking on primary,
@@ -568,110 +596,112 @@ function mergeLiveDownloadStats(
 function startCatalogFetch(
   forceRefresh: boolean,
   dataDir: string | undefined,
-  acceptMirror?: (result: HostExtensionsCatalogResult) => boolean,
+  acceptCandidate?: (result: HostExtensionsCatalogResult) => boolean,
 ): Promise<HostExtensionsCatalogResult> {
-  if (!acceptMirror && pending && (!forceRefresh || pending.forceRefresh)) {
+  if (!acceptCandidate && pending && (!forceRefresh || pending.forceRefresh)) {
     return pending.promise;
   }
   const generation = ++catalogGeneration;
-  const knownGeneratedAtMs = cache ? catalogGeneratedAtMs(cache.result) : 0;
-  const effectiveAcceptMirror = (candidate: HostExtensionsCatalogResult): boolean => {
-    const candidateMs = catalogGeneratedAtMs(candidate);
-    if (knownGeneratedAtMs > 0 && candidateMs > 0 && candidateMs < knownGeneratedAtMs) {
-      return false;
-    }
-    return acceptMirror ? acceptMirror(candidate) : true;
-  };
   const statsUrl = resolveHostExtensionStatsUrl();
   const statsPromise = fetchLiveDownloadStats(statsUrl, forceRefresh);
-  const commitCache = (merged: HostExtensionsCatalogResult, fromMirror: boolean) => {
-    if (generation < cacheWrittenGeneration) return;
-    const mergedMs = catalogGeneratedAtMs(merged);
-    if (
-      (fromMirror || generation === cacheWrittenGeneration) &&
-      cache &&
-      mergedMs > 0 &&
-      catalogGeneratedAtMs(cache.result) > mergedMs
-    ) {
-      return;
-    }
-    cacheWrittenGeneration = generation;
-    const now = Date.now();
-    cache = {
-      result: merged,
-      expires: now + TTL,
-      staleUntil: now + STALE_FALLBACK_MAX_AGE_MS,
-    };
-    void writeDiskCatalogCache(dataDir, merged);
-  };
-  const created = raceCatalog(
-    forceRefresh,
-    (fresherPrimary) => {
-      const knownStats =
-        statsUrl && lastKnownDownloadStats?.url === statsUrl
-          ? lastKnownDownloadStats.downloads
-          : undefined;
-      commitCache(mergeLiveDownloadStats(fresherPrimary, knownStats), false);
-    },
-    effectiveAcceptMirror,
-  )
-    .then(async ({ result: catalog, fromMirror }) => {
-      // Wait briefly for stats if already nearly ready; never block the catalog on a slow stats host.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const statsOutcome = await Promise.race([
-        statsPromise.then((downloads) => ({ settled: true as const, downloads })),
-        new Promise<{ settled: false }>((resolve) => {
-          timer = setTimeout(() => resolve({ settled: false }), STATS_INLINE_GRACE_MS);
-        }),
-      ]).finally(() => {
-        if (timer !== undefined) clearTimeout(timer);
-      });
-
-      let initialDownloads: ReadonlyMap<string, number> | undefined;
-      if (statsOutcome.settled) {
-        if (statsOutcome.downloads && statsUrl) {
-          lastKnownDownloadStats = {
-            url: statsUrl,
-            downloads: statsOutcome.downloads,
-            expires: Date.now() + TTL,
-          };
-        }
-        initialDownloads = statsOutcome.downloads;
-      } else {
-        // Use previously known stats if fresh & not forceRefresh, and backfill once stats resolves.
-        if (
-          !forceRefresh &&
-          statsUrl &&
-          lastKnownDownloadStats?.url === statsUrl &&
-          Date.now() < lastKnownDownloadStats.expires
-        ) {
-          initialDownloads = lastKnownDownloadStats.downloads;
-        }
-        void statsPromise.then((lateDownloads) => {
-          if (!lateDownloads || !statsUrl) return;
-          lastKnownDownloadStats = {
-            url: statsUrl,
-            downloads: lateDownloads,
-            expires: Date.now() + TTL,
-          };
-          if (cache && generation >= cacheWrittenGeneration) {
-            const updated = mergeLiveDownloadStats(cache.result, lateDownloads);
-            cache = { ...cache, result: updated };
-            void writeDiskCatalogCache(dataDir, updated);
-          }
-        });
+  const created = (async () => {
+    const diskBaseline = !cache && dataDir ? await readDiskCatalogCache(dataDir) : undefined;
+    const baselineGeneratedAtMs = Math.max(
+      cache ? catalogGeneratedAtMs(cache.result) : 0,
+      diskBaseline ? catalogGeneratedAtMs(diskBaseline) : 0,
+    );
+    const knownGeneratedAtMs = () =>
+      Math.max(baselineGeneratedAtMs, cache ? catalogGeneratedAtMs(cache.result) : 0);
+    const effectiveAcceptCandidate = (candidate: HostExtensionsCatalogResult): boolean => {
+      const candidateMs = catalogGeneratedAtMs(candidate);
+      const knownMs = knownGeneratedAtMs();
+      if (knownMs > 0 && candidateMs > 0 && candidateMs < knownMs) {
+        return false;
       }
-
-      const merged = mergeLiveDownloadStats(catalog, initialDownloads);
-      commitCache(merged, fromMirror);
-      return merged;
-    })
-    .finally(() => {
-      if (pending?.promise === created) pending = undefined;
+      return acceptCandidate ? acceptCandidate(candidate) : true;
+    };
+    const commitCache = (merged: HostExtensionsCatalogResult) => {
+      if (generation < cacheWrittenGeneration) return;
+      const mergedMs = catalogGeneratedAtMs(merged);
+      const knownMs = knownGeneratedAtMs();
+      if (knownMs > 0 && mergedMs > 0 && mergedMs < knownMs) {
+        return;
+      }
+      cacheWrittenGeneration = generation;
+      const now = Date.now();
+      cache = {
+        result: merged,
+        expires: now + TTL,
+        staleUntil: now + STALE_FALLBACK_MAX_AGE_MS,
+      };
+      void writeDiskCatalogCache(dataDir, merged);
+    };
+    const { result: catalog } = await raceCatalog(
+      forceRefresh,
+      (fresherPrimary) => {
+        const knownStats =
+          statsUrl && lastKnownDownloadStats?.url === statsUrl
+            ? lastKnownDownloadStats.downloads
+            : undefined;
+        commitCache(mergeLiveDownloadStats(fresherPrimary, knownStats));
+      },
+      effectiveAcceptCandidate,
+    );
+    // Wait briefly for stats if already nearly ready; never block the catalog on a slow stats host.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const statsOutcome = await Promise.race([
+      statsPromise.then((downloads) => ({ settled: true as const, downloads })),
+      new Promise<{ settled: false }>((resolve) => {
+        timer = setTimeout(() => resolve({ settled: false }), STATS_INLINE_GRACE_MS);
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
     });
+
+    let initialDownloads: ReadonlyMap<string, number> | undefined;
+    if (statsOutcome.settled) {
+      if (statsOutcome.downloads && statsUrl) {
+        lastKnownDownloadStats = {
+          url: statsUrl,
+          downloads: statsOutcome.downloads,
+          expires: Date.now() + TTL,
+        };
+      }
+      initialDownloads = statsOutcome.downloads;
+    } else {
+      // Use previously known stats if fresh & not forceRefresh, and backfill once stats resolves.
+      if (
+        !forceRefresh &&
+        statsUrl &&
+        lastKnownDownloadStats?.url === statsUrl &&
+        Date.now() < lastKnownDownloadStats.expires
+      ) {
+        initialDownloads = lastKnownDownloadStats.downloads;
+      }
+      void statsPromise.then((lateDownloads) => {
+        if (!lateDownloads || !statsUrl) return;
+        lastKnownDownloadStats = {
+          url: statsUrl,
+          downloads: lateDownloads,
+          expires: Date.now() + TTL,
+        };
+        if (cache && generation >= cacheWrittenGeneration) {
+          const updated = mergeLiveDownloadStats(cache.result, lateDownloads);
+          cache = { ...cache, result: updated };
+          void writeDiskCatalogCache(dataDir, updated);
+        }
+      });
+    }
+
+    const merged = mergeLiveDownloadStats(catalog, initialDownloads);
+    commitCache(merged);
+    return merged;
+  })().finally(() => {
+    if (pending?.promise === created) pending = undefined;
+  });
   // Prevent unhandled rejections if every waiter aborts before the shared fetch settles.
   created.catch(() => undefined);
-  if (!acceptMirror) {
+  if (!acceptCandidate) {
     pending = { forceRefresh, promise: created };
   }
   return created;
@@ -940,14 +970,14 @@ export async function prepareHostExtension({
           if (expected?.version !== undefined && item.version !== expected.version) return false;
           if (
             expected?.minVersion !== undefined &&
-            compareExtensionVersions(item.version, expected.minVersion) < 0
+            !meetsMinimumVersion(item.version, expected.minVersion)
           ) {
             return false;
           }
           if (
             expected?.minVersion === undefined &&
             currentVersion !== undefined &&
-            compareExtensionVersions(item.version, currentVersion) <= 0
+            !isNewerThanCurrentVersion(item.version, currentVersion)
           ) {
             return false;
           }
@@ -977,13 +1007,13 @@ export async function prepareHostExtension({
         if (
           entry &&
           ((expected?.minVersion !== undefined &&
-            compareExtensionVersions(entry.version, expected.minVersion) < 0) ||
+            !meetsMinimumVersion(entry.version, expected.minVersion)) ||
             (expected?.minVersion === undefined &&
               currentVersion !== undefined &&
-              compareExtensionVersions(entry.version, currentVersion) <= 0))
+              !isNewerThanCurrentVersion(entry.version, currentVersion)))
         ) {
-          // If the live fetch fell back to a stale mirror, check whether our local
-          // memory/disk cache already holds the fresher catalog entry.
+          // If the live fetch returned a stale version, check whether our local
+          // memory/disk cache already holds a fresher catalog entry.
           const cachedCandidate =
             (cache && satisfiesCatalog(cache.result) ? cache.result : undefined) ??
             (await readDiskCatalogCache(dataDir).then((disk) =>
@@ -997,7 +1027,16 @@ export async function prepareHostExtension({
         if (!entry) throw new Error("Extension is not in the catalog");
         if (
           expected?.minVersion !== undefined &&
-          compareExtensionVersions(entry.version, expected.minVersion) < 0
+          !meetsMinimumVersion(entry.version, expected.minVersion)
+        ) {
+          throw new Error(
+            "Requested extension version is not yet available from the registry; please try again",
+          );
+        }
+        if (
+          expected?.minVersion === undefined &&
+          currentVersion !== undefined &&
+          !isNewerThanCurrentVersion(entry.version, currentVersion)
         ) {
           throw new Error(
             "Requested extension version is not yet available from the registry; please try again",

@@ -5,6 +5,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
+import { HOST_EXTENSIONS_RPC } from "@codexhost/shared-contracts";
 import { PeerChHostClient } from "../src/peer-ch-host-client.ts";
 import { PeerHostClient } from "../src/peer-host-client.ts";
 
@@ -266,4 +267,55 @@ it("dispatches connection+hello, drops malformed NDJSON lines, replays to late s
   }
   assert.deepEqual(lateEvents.at(-1), { type: "connection", online: false });
   assert.deepEqual(earlyEvents.at(-1), { type: "connection", online: false });
+});
+
+it("strips new extension tracking RPC params for legacy peers without extensionUpdateTracking capability", async () => {
+  const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
+  let capabilities: { extensionUpdateTracking?: 1 } | undefined;
+  const host = new PeerChHostClient({
+    post: async <T>(_route: "rpc" | "snapshot" | "respond", body: object) => {
+      sent.push(body as { method: string; params: Record<string, unknown> });
+      return { ok: true } as T;
+    },
+    subscribe: () => () => {},
+    manifest: () => ({
+      version: "0.34.0",
+      platform: "darwin",
+      hostname: "legacy-peer",
+      epoch: randomUUID(),
+      projects: [],
+      ...(capabilities ? { capabilities } : {}),
+    }),
+  });
+
+  await host.request(HOST_EXTENSIONS_RPC.list, { includeOperations: true });
+  await host.request(HOST_EXTENSIONS_RPC.update, {
+    id: "ext-a",
+    expectedDigest: "a".repeat(64),
+    expectedVersion: "2.0.0",
+  });
+  assert.deepEqual(sent, [
+    { method: HOST_EXTENSIONS_RPC.list, params: {} },
+    {
+      method: HOST_EXTENSIONS_RPC.update,
+      params: { id: "ext-a", expectedDigest: "a".repeat(64) },
+    },
+  ]);
+
+  sent.length = 0;
+  capabilities = { extensionUpdateTracking: 1 };
+  await host.request(HOST_EXTENSIONS_RPC.list, { includeOperations: true });
+  await host.request(HOST_EXTENSIONS_RPC.update, {
+    id: "ext-a",
+    expectedDigest: "a".repeat(64),
+    expectedVersion: "2.0.0",
+  });
+  assert.deepEqual(sent, [
+    { method: HOST_EXTENSIONS_RPC.list, params: { includeOperations: true } },
+    {
+      method: HOST_EXTENSIONS_RPC.update,
+      params: { id: "ext-a", expectedDigest: "a".repeat(64), expectedVersion: "2.0.0" },
+    },
+  ]);
+  host.close();
 });

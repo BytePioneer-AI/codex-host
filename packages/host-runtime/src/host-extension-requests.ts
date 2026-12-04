@@ -82,9 +82,10 @@ async function dispatch(
   input: unknown,
 ): Promise<unknown> {
   switch (method) {
-    case RPC.list:
-      params(method, input);
-      return manager.list();
+    case RPC.list: {
+      const { includeOperations } = params(method, input);
+      return manager.list({ includeOperations: includeOperations === true });
+    }
     case RPC.snapshot:
       params(method, input);
       return manager.snapshot();

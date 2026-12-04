@@ -431,7 +431,7 @@ export function localizeHostExtensionErrorMessage(
   if (message === "Host extension catalog unavailable") {
     return copy.errorCatalogUnavailable;
   }
-  if (message === "Downloaded archive did not match the catalog SHA-256") {
+  if (message === "Extension ZIP SHA-256 mismatch") {
     return copy.errorChecksumMismatch;
   }
   return message;

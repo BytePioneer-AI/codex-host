@@ -449,11 +449,11 @@ export function WebExtensionsSection({
       document,
       onExtensionsChanged: () => {
         if (!mountedRef.current) return;
-        void refreshList();
+        void refreshList(undefined, { force: true });
       },
       onReconnect: () => {
         if (!mountedRef.current) return;
-        void refreshList();
+        void refreshList(undefined, { force: true });
       },
     });
     return () => {

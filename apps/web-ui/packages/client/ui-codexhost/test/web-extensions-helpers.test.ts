@@ -89,6 +89,7 @@ describe("Host extension operation attention helpers", () => {
     if (key === "extensions.updateFailedNotice") return `Failed: ${params?.message ?? ""}`;
     if (key === "extensions.error.downloadTimeout") return "Download timed out localized";
     if (key === "extensions.error.downloadUnavailable") return "Download unavailable localized";
+    if (key === "extensions.error.checksumMismatch") return "Checksum mismatch localized";
     return key;
   }) as unknown as Translate;
 
@@ -137,6 +138,17 @@ describe("Host extension operation attention helpers", () => {
         t,
       ),
     ).toBe("Failed: Download unavailable localized");
+    expect(
+      formatHostExtensionOperationError(
+        {
+          state: "failed",
+          startedAt: "2026-12-04T10:00:00.000Z",
+          updatedAt: "2026-12-04T10:00:10.000Z",
+          error: "Extension ZIP SHA-256 mismatch",
+        },
+        t,
+      ),
+    ).toBe("Failed: Checksum mismatch localized");
     expect(
       formatHostExtensionOperationError(
         {

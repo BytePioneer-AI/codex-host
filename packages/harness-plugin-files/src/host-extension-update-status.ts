@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   DESKTOP_EXTENSION_LIMIT,
+  HOST_EXTENSION_OPERATION_ERROR_MAX_LENGTH,
   hostExtensionIdSchema,
   hostExtensionOperationStatusSchema,
   type HostExtensionOperationStatus,
@@ -25,7 +26,7 @@ const persistedFailedOperationSchema = z.object({
   targetVersion: z.string().trim().min(1).max(128).optional(),
   startedAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
-  error: z.string().min(1).max(512),
+  error: z.string().min(1).max(HOST_EXTENSION_OPERATION_ERROR_MAX_LENGTH),
   interruptedByShutdown: z.boolean().optional(),
 });
 

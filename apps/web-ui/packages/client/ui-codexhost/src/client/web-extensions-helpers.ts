@@ -410,7 +410,7 @@ function localizeHostExtensionErrorMessage(message: string, t: Translate): strin
   if (message === "Host extension catalog unavailable") {
     return t("extensions.error.catalogUnavailable");
   }
-  if (message === "Downloaded archive did not match the catalog SHA-256") {
+  if (message === "Extension ZIP SHA-256 mismatch") {
     return t("extensions.error.checksumMismatch");
   }
   return message;

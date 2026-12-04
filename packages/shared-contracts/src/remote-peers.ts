@@ -289,6 +289,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   delegation: z.literal(1).optional(),
   /** POST /api/peer/v1/peers is available. */
   peerPairing: z.literal(1).optional(),
+  /** Host supports includeOperations on extensions/list and expectedVersion on extensions/update. */
+  extensionUpdateTracking: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;
 

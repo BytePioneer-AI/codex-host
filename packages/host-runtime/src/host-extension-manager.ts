@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { ExtensionBackendProcess } from "@codexhost/extension-backend";
@@ -29,11 +30,13 @@ import {
   type HostExtensionDiskInstallation,
 } from "@codexhost/harness-plugin-files";
 import {
-  compareExtensionVersions,
+  HOST_EXTENSION_OPERATION_ERROR_MAX_LENGTH,
   jsonObjectSchema,
   resolveDesktopExtensionSlots,
+  tryCompareExtensionVersions,
   type ExtensionActivitySnapshot,
   type ExtensionHarnessPresentation,
+  type HostExtensionInstallSource,
   type HostExtensionListItem,
   type HostExtensionOperationStatus,
   type HostExtensionsRpcParams,
@@ -75,6 +78,9 @@ type OperationRecord =
   | {
       readonly state: "updating";
       readonly targetVersion?: string | undefined;
+      readonly expectedDigest: string;
+      readonly expectedActivationId?: string | undefined;
+      readonly sourceKey: string;
       readonly startedAt: string;
       readonly promise: Promise<HostExtensionDiskInstallation & { replaced: boolean }>;
     }
@@ -86,6 +92,32 @@ type OperationRecord =
       readonly error: string;
       readonly interruptedByShutdown?: boolean | undefined;
     };
+
+function boundOperationError(message: string): string {
+  const normalized = message.trim();
+  if (!normalized) return "Extension update failed";
+  if (normalized.length <= HOST_EXTENSION_OPERATION_ERROR_MAX_LENGTH) return normalized;
+  let end = HOST_EXTENSION_OPERATION_ERROR_MAX_LENGTH - 1;
+  const code = normalized.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return `${normalized.slice(0, end).trimEnd()}…`;
+}
+
+function updateSourceKey(source: HostExtensionInstallSource | undefined): string {
+  if (!source) return "auto";
+  switch (source.type) {
+    case "catalog":
+      return `catalog:${source.id}`;
+    case "github":
+      return `github:${source.repository}:${source.ref ?? ""}:${source.tag ?? ""}:${source.asset ?? ""}:${source.subpath ?? ""}`;
+    case "zip":
+      return "base64" in source
+        ? `zip:sha256:${createHash("sha256").update(source.base64).digest("hex")}`
+        : `zip:path:${source.localZipPath}`;
+    case "localDir":
+      return `localDir:${source.localDir}`;
+  }
+}
 
 function toPublicOperationStatus(record: OperationRecord): HostExtensionOperationStatus {
   if (record.state === "updating") {
@@ -100,7 +132,7 @@ function toPublicOperationStatus(record: OperationRecord): HostExtensionOperatio
     ...(record.targetVersion ? { targetVersion: record.targetVersion } : {}),
     startedAt: record.startedAt,
     updatedAt: record.updatedAt,
-    error: record.error,
+    error: boundOperationError(record.error),
     ...(record.interruptedByShutdown ? { interruptedByShutdown: true } : {}),
   };
 }
@@ -202,10 +234,15 @@ export class HostExtensionManager {
     const staleIds: string[] = [];
     for (const [id, status] of Object.entries(persisted)) {
       const installed = byId.get(id);
+      const versionCmp =
+        installed !== undefined && status.targetVersion !== undefined
+          ? tryCompareExtensionVersions(installed.manifest.version, status.targetVersion)
+          : null;
       const alreadyUpdated =
         installed !== undefined &&
         status.targetVersion !== undefined &&
-        compareExtensionVersions(installed.manifest.version, status.targetVersion) >= 0;
+        (installed.manifest.version.trim() === status.targetVersion.trim() ||
+          (versionCmp !== null && versionCmp >= 0));
       if (!installed || alreadyUpdated) {
         staleIds.push(id);
         continue;
@@ -269,7 +306,10 @@ export class HostExtensionManager {
     }));
   }
 
-  list(): Promise<HostExtensionsRpcResult<typeof RPC.list>> {
+  list(
+    options: { readonly includeOperations?: boolean | undefined } = {},
+  ): Promise<HostExtensionsRpcResult<typeof RPC.list>> {
+    const includeOperations = options.includeOperations ?? true;
     return this.#run(async () => {
       const { extensions, configuration, diagnostics } = await discoverHostExtensions(
         this.dataDir,
@@ -283,7 +323,7 @@ export class HostExtensionManager {
           if (entry.state !== "valid") return entry;
           const instance = this.#instances.get(entry.id);
           const current = instance?.activationId === entry.activationId ? instance : undefined;
-          const operation = this.#operations.get(entry.id);
+          const operation = includeOperations ? this.#operations.get(entry.id) : undefined;
           return {
             ...entry,
             backendState: !entry.manifest.backend ? "none" : (current?.state ?? "inactive"),
@@ -460,9 +500,22 @@ export class HostExtensionManager {
     if (this.#closing) {
       return Promise.reject(new Error("Host extensions are closing"));
     }
+    const sourceKey = updateSourceKey(input.source);
     const existingOp = this.#operations.get(input.id);
     if (existingOp?.state === "updating") {
-      return existingOp.promise;
+      const isSameRequest =
+        existingOp.expectedDigest === input.expectedDigest &&
+        existingOp.expectedActivationId === input.expectedActivationId &&
+        existingOp.targetVersion === input.expectedVersion &&
+        existingOp.sourceKey === sourceKey;
+      if (isSameRequest) {
+        return existingOp.promise;
+      }
+      return Promise.reject(
+        new HostExtensionInstallConflict(
+          "Another update is already in progress for this extension",
+        ),
+      );
     }
     const startedAt = new Date().toISOString();
     const startedMs = Date.now();
@@ -519,6 +572,7 @@ export class HostExtensionManager {
             );
             this.#assertOpen();
             await this.#stop(id);
+            this.#assertOpen();
             let committed: Awaited<ReturnType<typeof staged.commit>> | undefined;
             try {
               committed = await staged.commit({
@@ -527,6 +581,7 @@ export class HostExtensionManager {
               });
               if (enabled && !(await this.#startBackend(committed)))
                 throw new Error("Updated extension backend could not start");
+              this.#assertOpen();
             } catch (error) {
               await this.#stop(id);
               let backendRestartFailed = false;
@@ -538,10 +593,10 @@ export class HostExtensionManager {
                       expectedActivationId: committed.activationId,
                     })
                   : await readHostExtension(location);
-                if (enabled && restored && !(await this.#startBackend(restored)))
+                if (!this.#closing && enabled && restored && !(await this.#startBackend(restored)))
                   backendRestartFailed = true;
               } finally {
-                if (committed || backendRestartFailed) this.#publish();
+                if (!this.#closing && (committed || backendRestartFailed)) this.#publish();
               }
               throw error;
             }
@@ -576,9 +631,11 @@ export class HostExtensionManager {
           throw error;
         }
         const updatedAt = new Date().toISOString();
-        const userError = interruptedByShutdown
-          ? "Extension update was interrupted when CodexHost closed"
-          : (safeHostExtensionErrorMessage(error) ?? "Extension update failed");
+        const userError = boundOperationError(
+          interruptedByShutdown
+            ? "Extension update was interrupted when CodexHost closed"
+            : (safeHostExtensionErrorMessage(error) ?? "Extension update failed"),
+        );
         const failedRecord: Extract<OperationRecord, { state: "failed" }> = {
           state: "failed",
           ...(expectedVersion ? { targetVersion: expectedVersion } : {}),
@@ -603,6 +660,9 @@ export class HostExtensionManager {
       opRecord = {
         state: "updating",
         ...(expectedVersion ? { targetVersion: expectedVersion } : {}),
+        expectedDigest,
+        ...(expectedActivationId !== undefined ? { expectedActivationId } : {}),
+        sourceKey,
         startedAt,
         promise,
       };

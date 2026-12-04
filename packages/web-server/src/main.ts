@@ -967,6 +967,7 @@ const server = createWebServer((request, response) => {
             officePreview: peerWorkspaceFilesAvailable,
             delegation: peerDelegationAvailable,
             peerPairing: peerPairingEnabled(),
+            extensionUpdateTracking: true,
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),
           },

@@ -1768,5 +1768,34 @@ describe("Unified Host extensions settings page", () => {
     );
     expect(installedRetryBtn.disabled).toBe(false);
     failedMount.dispose();
+
+    // 3) Checksum mismatch error uses localized Chinese message.
+    const checksumMount = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => ({
+        revision: 4,
+        configuration: { revision: 1, enabled: [] },
+        diagnostics: [],
+        extensions: [
+          {
+            ...baseTree,
+            enabled: false,
+            operation: {
+              state: "failed" as const,
+              targetVersion: "0.2.0",
+              startedAt: "2026-12-04T20:00:00.000Z",
+              updatedAt: "2026-12-04T20:00:05.000Z",
+              error: "Extension ZIP SHA-256 mismatch",
+            },
+          },
+        ],
+      })),
+      listHostExtensionCatalog: vi.fn(async () => catalog),
+      installHostExtension: vi.fn(),
+      updateHostExtension: vi.fn(),
+    }));
+    await vi.waitFor(() =>
+      expect(textOf(checksumMount.content)).toContain("安装包完整性校验未通过，请重试。"),
+    );
+    checksumMount.dispose();
   });
 });

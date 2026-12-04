@@ -1026,12 +1026,19 @@ it("waits for primary when mirror returns stale version, never downgrades freshe
   expect(downloadedUrls).toEqual([newUrl]);
   await prepared.dispose();
 
-  // 2) Subsequent forceRefresh when mirror is still stale must not downgrade the cached v0.5.1.
+  // 2) Subsequent forceRefresh when mirror is still stale must reject instead of returning stale mirror
+  // or downgrading the cached v0.5.1 (while fallbackToCache returns the fresher cache).
   primaryAvailable = false;
   primaryDelayMs = 0;
-  const afterStaleMirror = await fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
-  expect(afterStaleMirror.extensions[0]?.version).toBe("0.3.0");
-  // Cached entry must still retain the fresher generatedAt (v0.5.1).
+  await expect(fetchHostExtensionCatalog({ dataDir, forceRefresh: true })).rejects.toThrow(
+    "Host extension catalog unavailable",
+  );
+  const fallback = await fetchHostExtensionCatalog({
+    dataDir,
+    forceRefresh: true,
+    fallbackToCache: true,
+  });
+  expect(fallback.extensions[0]?.version).toBe("0.5.1");
   const cached = await fetchHostExtensionCatalog({ dataDir, forceRefresh: false });
   expect(cached.extensions[0]?.version).toBe("0.5.1");
 
@@ -1047,4 +1054,142 @@ it("waits for primary when mirror returns stale version, never downgrades freshe
       fallbackToCacheOnCatalogError: true,
     }),
   ).rejects.toThrow("Requested extension version is not yet available from the registry");
+
+  // 4) Even when expectedVersion/minVersion is omitted, never silently reinstall <= currentVersion.
+  await expect(
+    prepareHostExtension({
+      dataDir,
+      source: { type: "catalog", id: "mirror-race" },
+      expected: { id: "mirror-race" },
+      currentVersion: "0.5.1",
+      forceRefreshCatalog: true,
+      fallbackToCacheOnCatalogError: true,
+    }),
+  ).rejects.toThrow("Requested extension version is not yet available from the registry");
+
+  // 5) Non-semver target versions must not be falsely treated as satisfied when versions differ.
+  await expect(
+    prepareHostExtension({
+      dataDir,
+      source: { type: "catalog", id: "mirror-race" },
+      expected: { id: "mirror-race", minVersion: "nightly-2" },
+      currentVersion: "0.5.1",
+      forceRefreshCatalog: true,
+      fallbackToCacheOnCatalogError: true,
+    }),
+  ).rejects.toThrow("Requested extension version is not yet available from the registry");
+});
+
+it("accepts newer mirror when primary responds first with stale version and protects cold-start disk cache", async () => {
+  const zipOld = archive(manifest("primary-stale", { page, version: "0.3.0" }), {
+    [page.entry]: script,
+    [page.style]: "body { color: red; }",
+  });
+  const zipNew = archive(manifest("primary-stale", { page, version: "0.5.1" }), {
+    [page.entry]: script,
+    [page.style]: "body { color: green; }",
+  });
+  const oldUrl =
+    "https://github.com/owner/primary-stale/releases/download/v0.3.0/primary-stale.zip";
+  const newUrl =
+    "https://github.com/owner/primary-stale/releases/download/v0.5.1/primary-stale.zip";
+  const entryBase = {
+    id: "primary-stale",
+    format: "codexhost" as const,
+    targets: ["desktop", "web"] as const,
+    apis: { page: 1 },
+    name: label,
+    description: label,
+    author: "Fixture",
+    repository: "https://github.com/owner/primary-stale",
+  };
+  const staleCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-01T10:00:00.000Z",
+    extensions: [
+      {
+        ...entryBase,
+        version: "0.3.0",
+        downloadUrl: oldUrl,
+        sha256: createHash("sha256").update(zipOld).digest("hex"),
+      },
+    ],
+  };
+  const freshCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-04T12:00:00.000Z",
+    extensions: [
+      {
+        ...entryBase,
+        version: "0.5.1",
+        downloadUrl: newUrl,
+        sha256: createHash("sha256").update(zipNew).digest("hex"),
+      },
+    ],
+  };
+
+  let mode: "primary-stale-mirror-fresh" | "cold-start-stale-mirror" = "primary-stale-mirror-fresh";
+  vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "off");
+  vi.stubGlobal("fetch", async (request: string) => {
+    if (mode === "primary-stale-mirror-fresh") {
+      if (request === HOST_EXTENSION_CATALOG_URL) {
+        return Response.json(staleCatalog);
+      }
+      if (request === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+        await new Promise((resolve) => setTimeout(resolve, 35));
+        return Response.json(freshCatalog);
+      }
+    } else {
+      if (request === HOST_EXTENSION_CATALOG_URL) {
+        return new Response(null, { status: 503 });
+      }
+      if (request === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+        return Response.json(staleCatalog);
+      }
+    }
+    if (request === newUrl) return new Response(Uint8Array.from(zipNew));
+    if (request === oldUrl) return new Response(Uint8Array.from(zipOld));
+    throw new Error(`Unexpected URL ${request}`);
+  });
+
+  // 1) Primary responds first with stale 0.3.0 while mirror has 0.5.1: must not abort mirror.
+  const prepared = await prepareHostExtension({
+    dataDir,
+    source: { type: "catalog", id: "primary-stale" },
+    expected: { id: "primary-stale", minVersion: "0.5.1" },
+    currentVersion: "0.3.0",
+    forceRefreshCatalog: true,
+    fallbackToCacheOnCatalogError: true,
+  });
+  expect(prepared.manifest.version).toBe("0.5.1");
+  expect(prepared.catalogUrl).toBe(HOST_EXTENSION_CATALOG_MIRROR_URL);
+  await prepared.dispose();
+
+  // Wait briefly for fire-and-forget disk cache write to complete, then simulate cold start.
+  const diskCacheFile = path.join(dataDir, "cache", "host-extension-catalog.v2.json");
+  await vi.waitFor(async () => {
+    const raw = JSON.parse(await readFile(diskCacheFile, "utf8")) as {
+      extensions: Array<{ version: string }>;
+    };
+    expect(raw.extensions[0]?.version).toBe("0.5.1");
+  });
+
+  // 2) Cold start with empty in-memory cache: stale mirror must be rejected against disk baseline
+  // and must not downgrade the disk cache.
+  mode = "cold-start-stale-mirror";
+  vi.resetModules();
+  const coldMod = await import("../src/index.js");
+  await expect(coldMod.fetchHostExtensionCatalog({ dataDir, forceRefresh: true })).rejects.toThrow(
+    "Host extension catalog unavailable",
+  );
+  const diskFallback = await coldMod.fetchHostExtensionCatalog({
+    dataDir,
+    forceRefresh: true,
+    fallbackToCache: true,
+  });
+  expect(diskFallback.extensions[0]?.version).toBe("0.5.1");
+  const persistedAfter = JSON.parse(await readFile(diskCacheFile, "utf8")) as {
+    extensions: Array<{ version: string }>;
+  };
+  expect(persistedAfter.extensions[0]?.version).toBe("0.5.1");
 });

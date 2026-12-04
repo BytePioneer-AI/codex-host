@@ -7,8 +7,12 @@ import { PassThrough } from "node:stream";
 import { HostClientChannel } from "@codexhost/desktop-control";
 import {
   DEFAULT_HOST_EXTENSION_STATS_URL,
+  HostExtensionInstallConflict,
   installHostExtension,
+  readHostExtension,
+  readHostExtensionUpdateStatuses,
   readSeededDefaultHostExtensions,
+  saveHostExtensionUpdateStatuses,
   updateHostExtensionConfiguration,
 } from "@codexhost/harness-plugin-files";
 import { MappingStore } from "@codexhost/mapping-store";
@@ -681,7 +685,7 @@ it("downloads extensions concurrently without blocking other operations, logs ca
         extensions: [
           {
             id: "slow-ext",
-            version: "1.0.0",
+            version: "1.0.1",
             format: "codexhost",
             targets: ["desktop", "web"],
             apis: { page: 1 },
@@ -1479,4 +1483,261 @@ it("tracks Host-owned updating/failed operation states, deduplicates concurrent 
       line.includes("Host extension update succeeded (op-state-ext): 1.0.0 -> 2.0.0"),
     ),
   ).toBe(true);
+});
+
+it("gates operation field for legacy list RPC, validates concurrent update params, truncates overlong errors, preserves non-semver status, and aborts commit on shutdown", async () => {
+  const baseManifest = {
+    manifestVersion: 2,
+    id: "guard-ext",
+    name: { en: "Guard Ext", "zh-CN": "保护测试插件" },
+    description: { en: "Update guard checks", "zh-CN": "更新保护检查" },
+    version: "1.0.0",
+    page: { apiVersion: 1, entry: "page.mjs" },
+  };
+  const v1Zip = makeZip([
+    { name: "manifest.json", data: JSON.stringify(baseManifest) },
+    { name: "page.mjs", data: "export function mount() { return 'v1'; }" },
+  ]);
+  const v2Zip = makeZip([
+    { name: "manifest.json", data: JSON.stringify({ ...baseManifest, version: "2.0.0" }) },
+    { name: "page.mjs", data: "export function mount() { return 'v2'; }" },
+  ]);
+  const v2Url = "https://github.com/owner/guard-ext/releases/download/v2.0.0/guard-ext.zip";
+  const catalogPayload = {
+    schemaVersion: 2,
+    generatedAt: "2026-12-04T21:00:00.000Z",
+    extensions: [
+      {
+        id: "guard-ext",
+        format: "codexhost",
+        version: "2.0.0",
+        name: baseManifest.name,
+        description: baseManifest.description,
+        author: "codexhost",
+        repository: "https://github.com/owner/guard-ext",
+        targets: ["desktop", "web"],
+        apis: { page: 1 },
+        downloadUrl: v2Url,
+        sha256: createHash("sha256").update(v2Zip).digest("hex"),
+      },
+    ],
+  };
+
+  let zipStarted = Promise.withResolvers<void>();
+  let zipGate = Promise.withResolvers<void>();
+  vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "off");
+  vi.stubGlobal("fetch", async (input: string | URL) => {
+    const href = String(input);
+    if (href === HOST_EXTENSION_CATALOG_URL || href === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+      return Response.json(catalogPayload);
+    }
+    if (href === v2Url) {
+      zipStarted.resolve();
+      await zipGate.promise;
+      return new Response(Uint8Array.from(v2Zip));
+    }
+    throw new Error(`Unexpected fetch: ${href}`);
+  });
+
+  const installedV1 = await installHostExtension({
+    dataDir,
+    source: { type: "zip", zipBuffer: v1Zip },
+  });
+
+  // 1) Non-semver persisted failed targetVersion ("nightly") must NOT be pruned when installed is "1.0.0".
+  await saveHostExtensionUpdateStatuses(dataDir, (entries) => {
+    entries["guard-ext"] = {
+      state: "failed",
+      targetVersion: "nightly",
+      startedAt: "2026-12-04T20:00:00.000Z",
+      updatedAt: "2026-12-04T20:00:05.000Z",
+      error: "Download timed out",
+    };
+    return true;
+  });
+
+  const manager = new HostExtensionManager(dataDir, () => undefined);
+  cleanup.push(() => manager.close());
+
+  // 2) Legacy RPC list ({}) omits operation; new RPC list ({ includeOperations: true }) includes it.
+  const legacyReply = await handleHostExtensionRequest(manager, RPC.list, {});
+  expect("result" in legacyReply).toBe(true);
+  if ("result" in legacyReply) {
+    const ext = (
+      legacyReply.result as { extensions: Array<Record<string, unknown>> }
+    ).extensions.find((item) => item.id === "guard-ext");
+    expect(ext).toBeDefined();
+    expect("operation" in (ext ?? {})).toBe(false);
+  }
+  const modernReply = await handleHostExtensionRequest(manager, RPC.list, {
+    includeOperations: true,
+  });
+  expect("result" in modernReply).toBe(true);
+  if ("result" in modernReply) {
+    const ext = (
+      modernReply.result as { extensions: Array<Record<string, unknown>> }
+    ).extensions.find((item) => item.id === "guard-ext");
+    expect(ext?.operation).toMatchObject({ state: "failed", targetVersion: "nightly" });
+  }
+
+  // 3) Overlong (>512 char) InvalidHostExtensionManifest error is safely truncated, persisted, and keeps list RPC valid.
+  const hugeUnknownKeys = Object.fromEntries(
+    Array.from({ length: 40 }, (_, i) => [`unexpectedFieldName_${i}_${"x".repeat(20)}`, i]),
+  );
+  const brokenManifestZip = makeZip([
+    {
+      name: "manifest.json",
+      data: JSON.stringify({
+        manifestVersion: 2,
+        id: "guard-ext",
+        name: { en: "Guard", "zh-CN": "保护" },
+        description: { en: "Desc", "zh-CN": "描述" },
+        version: "1.5.0",
+        ...hugeUnknownKeys,
+      }),
+    },
+  ]);
+  await expect(
+    manager.update({
+      id: "guard-ext",
+      expectedDigest: installedV1.digest,
+      expectedActivationId: installedV1.activationId,
+      expectedVersion: "1.5.0",
+      source: { type: "zip", base64: brokenManifestZip.toString("base64") },
+    }),
+  ).rejects.toThrow();
+  const persistedAfterOverlong = await readHostExtensionUpdateStatuses(dataDir);
+  expect(persistedAfterOverlong["guard-ext"]?.error.length).toBeGreaterThan(0);
+  expect(persistedAfterOverlong["guard-ext"]?.error.length).toBeLessThanOrEqual(512);
+  const listAfterOverlong = await handleHostExtensionRequest(manager, RPC.list, {
+    includeOperations: true,
+  });
+  expect("result" in listAfterOverlong).toBe(true);
+
+  // 4) Concurrent updates with mismatched expectedVersion/source/digest/activationId reject with conflict.
+  const inflight = manager.update({
+    id: "guard-ext",
+    expectedDigest: installedV1.digest,
+    expectedActivationId: installedV1.activationId,
+    expectedVersion: "2.0.0",
+    source: { type: "catalog", id: "guard-ext" },
+  });
+  await zipStarted.promise;
+  await expect(
+    manager.update({
+      id: "guard-ext",
+      expectedDigest: installedV1.digest,
+      expectedActivationId: installedV1.activationId,
+      expectedVersion: "3.0.0",
+      source: { type: "catalog", id: "guard-ext" },
+    }),
+  ).rejects.toBeInstanceOf(HostExtensionInstallConflict);
+  await expect(
+    manager.update({
+      id: "guard-ext",
+      expectedDigest: "f".repeat(64),
+      expectedActivationId: installedV1.activationId,
+      expectedVersion: "2.0.0",
+      source: { type: "catalog", id: "guard-ext" },
+    }),
+  ).rejects.toBeInstanceOf(HostExtensionInstallConflict);
+  await expect(
+    manager.update({
+      id: "guard-ext",
+      expectedDigest: installedV1.digest,
+      expectedActivationId: "different-activation-id",
+      expectedVersion: "2.0.0",
+      source: { type: "catalog", id: "guard-ext" },
+    }),
+  ).rejects.toBeInstanceOf(HostExtensionInstallConflict);
+  await expect(
+    manager.update({
+      id: "guard-ext",
+      expectedDigest: installedV1.digest,
+      expectedActivationId: installedV1.activationId,
+      expectedVersion: "2.0.0",
+      source: { type: "zip", base64: v2Zip.toString("base64") },
+    }),
+  ).rejects.toBeInstanceOf(HostExtensionInstallConflict);
+  zipGate.resolve();
+  await expect(inflight).resolves.toMatchObject({ manifest: { version: "2.0.0" } });
+  await manager.close();
+
+  // 5) Shutdown while stopping old backend must abort before switching active pointer and persist interruptedByShutdown.
+  const disposingFlag = path.join(root, "backend-disposing.flag");
+  const releaseFlag = path.join(root, "backend-release.flag");
+  const slowStopWorker = `
+    import { existsSync, writeFileSync } from "node:fs";
+    export default {
+      activate() {
+        return async () => {
+          writeFileSync(${JSON.stringify(disposingFlag)}, "1");
+          const deadline = Date.now() + 3000;
+          while (!existsSync(${JSON.stringify(releaseFlag)}) && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 15));
+          }
+        };
+      },
+    };
+  `;
+  const backendV1Zip = makeZip([
+    {
+      name: "manifest.json",
+      data: JSON.stringify({
+        manifestVersion: 2,
+        id: "shutdown-race-ext",
+        name: { en: "Shutdown Race", "zh-CN": "关机竞态" },
+        description: { en: "Tests shutdown race", "zh-CN": "测试关机竞态" },
+        version: "1.0.0",
+        backend: { apiVersion: 1, entry: "worker.mjs" },
+      }),
+    },
+    { name: "worker.mjs", data: slowStopWorker },
+  ]);
+  const backendV2Zip = makeZip([
+    {
+      name: "manifest.json",
+      data: JSON.stringify({
+        manifestVersion: 2,
+        id: "shutdown-race-ext",
+        name: { en: "Shutdown Race", "zh-CN": "关机竞态" },
+        description: { en: "Tests shutdown race", "zh-CN": "测试关机竞态" },
+        version: "2.0.0",
+        backend: { apiVersion: 1, entry: "worker.mjs" },
+      }),
+    },
+    { name: "worker.mjs", data: "export default { activate() {} };" },
+  ]);
+
+  const raceManager = new HostExtensionManager(dataDir, () => undefined);
+  cleanup.push(() => raceManager.close());
+  const backendInstalled = await raceManager.install({
+    source: { type: "zip", base64: backendV1Zip.toString("base64") },
+  });
+  expect(backendInstalled.manifest.version).toBe("1.0.0");
+
+  const updateDuringClose = raceManager.update({
+    id: "shutdown-race-ext",
+    expectedDigest: backendInstalled.digest,
+    expectedActivationId: backendInstalled.activationId,
+    expectedVersion: "2.0.0",
+    source: { type: "zip", base64: backendV2Zip.toString("base64") },
+  });
+  await vi.waitFor(async () => {
+    expect(await readFile(disposingFlag, "utf8")).toBe("1");
+  });
+  const closing = raceManager.close();
+  await writeFile(releaseFlag, "go");
+  await closing;
+  await expect(updateDuringClose).rejects.toThrow();
+
+  // Active pointer on disk must remain v1.0.0, and recovery record must survive restart.
+  const onDisk = await readHostExtension({ dataDir, id: "shutdown-race-ext" });
+  expect(onDisk?.manifest.version).toBe("1.0.0");
+  const persistedRace = await readHostExtensionUpdateStatuses(dataDir);
+  expect(persistedRace["shutdown-race-ext"]).toMatchObject({
+    state: "failed",
+    targetVersion: "2.0.0",
+    interruptedByShutdown: true,
+  });
 });

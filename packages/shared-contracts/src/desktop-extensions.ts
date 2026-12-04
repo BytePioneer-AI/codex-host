@@ -328,11 +328,11 @@ const semver =
   /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?)?(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/iu;
 const order = <T extends string | bigint>(a: T, b: T) => (a < b ? -1 : a > b ? 1 : 0);
 
-/** Compare numeric versions and SemVer prereleases; unknown formats don't signal an update. */
-export function compareExtensionVersions(a: string, b: string): number {
+/** Compare numeric versions and SemVer prereleases; returns null when either version is non-semver. */
+export function tryCompareExtensionVersions(a: string, b: string): number | null {
   const left = semver.exec(a.trim());
   const right = semver.exec(b.trim());
-  if (!left || !right) return 0;
+  if (!left || !right) return null;
   for (const index of [1, 2, 3]) {
     const result = order(BigInt(left[index] ?? "0"), BigInt(right[index] ?? "0"));
     if (result) return result;
@@ -350,6 +350,11 @@ export function compareExtensionVersions(a: string, b: string): number {
     if (result) return result;
   }
   return order(BigInt(preA.length), BigInt(preB.length));
+}
+
+/** Compare numeric versions and SemVer prereleases; unknown formats don't signal an update. */
+export function compareExtensionVersions(a: string, b: string): number {
+  return tryCompareExtensionVersions(a, b) ?? 0;
 }
 
 export function resolveDesktopExtensionSlots(

@@ -13,10 +13,12 @@ import {
   hostExtensionCatalogEntrySchema,
   hostExtensionListItemSchema,
   hostExtensionManifestV2Schema,
+  hostExtensionsListResultSchema,
   hostExtensionTargets,
   hostExtensionsRpcSchemas,
   isHostExtensionManagementMethod,
   parseHostExtensionManifest,
+  tryCompareExtensionVersions,
 } from "../src/index.js";
 
 const localized = { en: "Fixture", "zh-CN": "测试" };
@@ -256,4 +258,36 @@ it("validates optional catalog featured and featuredOrder metadata", () => {
   expect(
     hostExtensionCatalogEntrySchema.safeParse({ ...baseEntry, featuredOrder: 1.5 }).success,
   ).toBe(false);
+});
+
+it("keeps list result schemas forward-compatible and distinguishes non-semver versions", () => {
+  const parsed = hostExtensionsListResultSchema.parse({
+    revision: 1,
+    configuration: { revision: 1, enabled: [] },
+    diagnostics: [],
+    futureEnvelopeField: true,
+    extensions: [
+      {
+        state: "valid",
+        id: header.id,
+        activationId: "00000000-0000-4000-8000-000000000000",
+        digest: "a".repeat(64),
+        installedAt: "2026-01-01T00:00:00.000Z",
+        enabled: false,
+        manifest: { ...header, desktop },
+        futureItemField: "ignored",
+      },
+      {
+        state: "invalid",
+        id: "broken",
+        enabled: false,
+        error: "bad manifest",
+        futureInvalidField: 123,
+      },
+    ],
+  });
+  expect(parsed.extensions).toHaveLength(2);
+  expect(tryCompareExtensionVersions("1.0.0", "2.0.0")).toBe(-1);
+  expect(tryCompareExtensionVersions("1.0.0", "nightly")).toBeNull();
+  expect(tryCompareExtensionVersions("2026.01.01", "2026.02.01")).toBeNull();
 });

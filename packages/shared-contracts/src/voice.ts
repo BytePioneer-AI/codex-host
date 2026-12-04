@@ -15,14 +15,36 @@ export type VoiceProviderMode = z.infer<typeof voiceProviderModeSchema>;
 export const voiceAudioFormatSchema = z.enum(["native", "wav"]);
 export type VoiceAudioFormat = z.infer<typeof voiceAudioFormatSchema>;
 
+const SENSITIVE_VOICE_QUERY_PARAM =
+  /^(?:api[_-]?key|key|token|access[_-]?token|auth|authorization|secret|password|passwd|pwd|sig|signature|credential)$/i;
+
+export function isLoopbackVoiceHost(hostname: string): boolean {
+  const bare = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  if (bare === "localhost" || bare.endsWith(".localhost") || bare === "::1") return true;
+  return /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(bare);
+}
+
 export function isValidVoiceBaseUrl(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
   try {
     const parsed = new URL(trimmed);
-    return (
-      (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname.length > 0
-    );
+    if (!parsed.hostname) return false;
+    if (parsed.username !== "" || parsed.password !== "" || parsed.hash !== "") return false;
+    if (parsed.protocol === "https:") {
+      // Allowed for any remote or local endpoint.
+    } else if (parsed.protocol === "http:") {
+      if (!isLoopbackVoiceHost(parsed.hostname)) return false;
+    } else {
+      return false;
+    }
+    for (const key of parsed.searchParams.keys()) {
+      if (SENSITIVE_VOICE_QUERY_PARAM.test(key)) return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -32,40 +54,39 @@ const voiceBaseUrlSchema = z
   .string()
   .max(2048)
   .refine((value) => value === "" || isValidVoiceBaseUrl(value), {
-    message: "Base URL must be empty or a valid http:// or https:// URL",
+    message:
+      "Base URL must be empty or a valid https:// URL (http:// is allowed only for localhost/127.0.0.1/[::1]) without embedded credentials",
   });
 
-export const voiceProviderConfigSnapshotSchema = z
-  .object({
-    baseUrl: voiceBaseUrlSchema,
-    model: z.string().max(256),
-    hasApiKey: z.boolean(),
-    apiKeyHint: z.string().max(64).optional(),
-  })
-  .strict();
+export const voiceProviderConfigSnapshotSchema = z.object({
+  baseUrl: voiceBaseUrlSchema,
+  model: z.string().max(256),
+  hasApiKey: z.boolean(),
+  apiKeyHint: z.string().max(64).optional(),
+  apiKey: z.never().optional(),
+});
 
 export type VoiceProviderConfigSnapshot = z.infer<typeof voiceProviderConfigSnapshotSchema>;
 
 /** Public voice configuration snapshot: never carries plaintext `apiKey`. */
-export const voiceConfigSnapshotSchema = z
-  .object({
-    mode: voiceProviderModeSchema,
-    baseUrl: voiceBaseUrlSchema,
-    model: z.string().max(256),
-    hasApiKey: z.boolean(),
-    apiKeyHint: z.string().max(64).optional(),
-    providers: z
-      .object({
-        "openai-compatible": voiceProviderConfigSnapshotSchema,
-        "deepseek-asr": voiceProviderConfigSnapshotSchema,
-        "openai-chat-audio": voiceProviderConfigSnapshotSchema,
-      })
-      .strict()
-      .optional(),
-    codexAvailable: z.boolean(),
-    available: z.boolean(),
-  })
-  .strict();
+export const voiceConfigSnapshotSchema = z.object({
+  mode: voiceProviderModeSchema,
+  baseUrl: voiceBaseUrlSchema,
+  model: z.string().max(256),
+  hasApiKey: z.boolean(),
+  apiKeyHint: z.string().max(64).optional(),
+  apiKey: z.never().optional(),
+  audioFormat: voiceAudioFormatSchema.optional(),
+  providers: z
+    .object({
+      "openai-compatible": voiceProviderConfigSnapshotSchema,
+      "deepseek-asr": voiceProviderConfigSnapshotSchema,
+      "openai-chat-audio": voiceProviderConfigSnapshotSchema,
+    })
+    .optional(),
+  codexAvailable: z.boolean(),
+  available: z.boolean(),
+});
 
 export const voiceConfigUpdateParamsSchema = z
   .object({
@@ -83,7 +104,8 @@ export const voiceConfigUpdateParamsSchema = z
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["baseUrl"],
-          message: "OpenAI-compatible mode requires a valid http:// or https:// base URL",
+          message:
+            "OpenAI-compatible mode requires a valid https:// base URL (http:// is allowed only for loopback hosts)",
         });
       }
       return;
@@ -93,7 +115,8 @@ export const voiceConfigUpdateParamsSchema = z
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["baseUrl"],
-          message: "Multimodal Chat Audio mode requires a valid http:// or https:// base URL",
+          message:
+            "Multimodal Chat Audio mode requires a valid https:// base URL (http:// is allowed only for loopback hosts)",
         });
       }
       if (!trimmedModel) {
@@ -109,18 +132,17 @@ export const voiceConfigUpdateParamsSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["baseUrl"],
-        message: "Base URL must be empty or a valid http:// or https:// URL",
+        message:
+          "Base URL must be empty or a valid https:// URL (http:// is allowed only for loopback hosts)",
       });
     }
   });
 
 export const voiceAudioMimeTypeSchema = z.string().regex(/^audio\/[a-z0-9.+-]+(?:\s*;[^\r\n]*)?$/i);
-export const voiceStatusResultSchema = z
-  .object({
-    available: z.boolean(),
-    audioFormat: voiceAudioFormatSchema.optional(),
-  })
-  .strict();
+export const voiceStatusResultSchema = z.object({
+  available: z.boolean(),
+  audioFormat: voiceAudioFormatSchema.optional(),
+});
 export const voiceTranscribeParamsSchema = z
   .object({ path: z.string().min(1), mimeType: voiceAudioMimeTypeSchema })
   .strict();

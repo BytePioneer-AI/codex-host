@@ -206,22 +206,45 @@ it("distinguishes Host connection failures, RPC errors and incompatible results 
   assert.equal(calls, cases.length + invalid.length + valid.length, "no automatic retry");
 });
 
-it("status exposes only parsed availability and handles an old/offline Host", async () => {
+it("status exposes only parsed availability by default and audioFormat only when opted in", async () => {
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
   const rpc = new RpcRegistry();
   registerVoiceStatus(rpc, {
-    request: async () => ({ available: true, audioFormat: "wav" }),
+    request: async (method: string, params: Record<string, unknown>) => {
+      calls.push({ method, params });
+      return { available: true, audioFormat: "wav" };
+    },
   } as unknown as ChHostClient);
-  assert.deepEqual(await rpc.dispatch("codexhost/voice/status", {}), {
-    ok: true,
-    value: { available: true, audioFormat: "wav" },
-  });
-  registerVoiceStatus(rpc, {
-    request: async () => ({ available: true }),
-  } as unknown as ChHostClient);
+  // Default call (v0.34.0 client shape) omits audioFormat to remain strict-schema compatible.
   assert.deepEqual(await rpc.dispatch("codexhost/voice/status", {}), {
     ok: true,
     value: { available: true },
   });
+  assert.deepEqual(calls.at(-1), { method: "codexhost/voice/status", params: {} });
+
+  // Opt-in call forwards includeAudioFormat and returns audioFormat.
+  assert.deepEqual(
+    await rpc.dispatch("codexhost/voice/status", { args: { includeAudioFormat: true } }),
+    {
+      ok: true,
+      value: { available: true, audioFormat: "wav" },
+    },
+  );
+  assert.deepEqual(calls.at(-1), {
+    method: "codexhost/voice/status",
+    params: { includeAudioFormat: true },
+  });
+
+  registerVoiceStatus(rpc, {
+    request: async () => ({ available: true }),
+  } as unknown as ChHostClient);
+  assert.deepEqual(
+    await rpc.dispatch("codexhost/voice/status", { args: { includeAudioFormat: true } }),
+    {
+      ok: true,
+      value: { available: true },
+    },
+  );
   for (const error of [
     new Error("private"),
     new RpcError("host/rejected", "private", { hostCode: -32601 }),
@@ -298,12 +321,19 @@ it("forwards voice config get/set RPCs, validates input, and hides raw Host erro
   });
   assert.deepEqual(calls.at(-1), { method: VOICE_CONFIG_GET_METHOD, params: {} });
 
-  // Invalid base URL in openai-compatible mode and missing model in openai-chat-audio are rejected before calling the Host.
-  const invalidReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
-    args: { mode: "openai-compatible", baseUrl: "ftp://invalid.example" },
-  });
-  assert.equal(invalidReply.ok, false);
-  if (!invalidReply.ok) assert.equal(invalidReply.error.code, "voice/invalid-config");
+  // Invalid base URLs (ftp, non-loopback http, embedded credentials) and missing model are rejected before calling the Host.
+  for (const badUrl of [
+    "ftp://invalid.example",
+    "http://remote.example.com/v1",
+    "https://user:pass@api.example.com/v1",
+    "https://api.example.com/v1?api_key=sk-123",
+  ]) {
+    const invalidReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
+      args: { mode: "openai-compatible", baseUrl: badUrl },
+    });
+    assert.equal(invalidReply.ok, false);
+    if (!invalidReply.ok) assert.equal(invalidReply.error.code, "voice/invalid-config");
+  }
   const missingModelReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
     args: { mode: "openai-chat-audio", baseUrl: "https://ark.cn-beijing.volces.com/api/v3" },
   });
@@ -350,7 +380,11 @@ it("forwards voice config get/set RPCs, validates input, and hides raw Host erro
     },
   });
 
-  // Strict schema rejects any Host reply attempting to include plaintext apiKey.
+  // Schema strips unknown future fields (forward-compatible) while rejecting plaintext apiKey.
+  response = { ...(response as Record<string, unknown>), futureField: "ok" };
+  const forwardReply = await rpc.dispatch(VOICE_CONFIG_GET_METHOD, {});
+  assert.equal(forwardReply.ok, true);
+
   response = { ...(response as Record<string, unknown>), apiKey: "sk-leak" };
   const leakedReply = await rpc.dispatch(VOICE_CONFIG_GET_METHOD, {});
   assert.equal(leakedReply.ok, false);

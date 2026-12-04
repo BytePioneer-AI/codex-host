@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -24,6 +23,7 @@ import { readCodexCredentialFile } from "./account/codex-credential-export.js";
 const VOICE_CONFIG_FILENAME = "voice-config.json";
 const DEFAULT_OPENAI_VOICE_MODEL = "whisper-1";
 export const DEFAULT_DEEPSEEK_ASR_URL = "https://api.deepseek.com/v1/tools/asr";
+const VOICE_RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
 const CHAT_AUDIO_PROMPT =
   "Transcribe this audio verbatim. Return only the transcribed text with no extra commentary.";
 
@@ -36,6 +36,7 @@ type CustomVoiceProviderMode = Exclude<VoiceProviderMode, "codex">;
 
 interface StoredVoiceProviderSlot {
   readonly baseUrl: string;
+  readonly rawInvalidBaseUrl?: string;
   readonly model: string;
   readonly apiKey: string;
 }
@@ -67,6 +68,32 @@ export class VoiceConfigValidationError extends Error {
   }
 }
 
+export class VoiceConfigReadError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "VoiceConfigReadError";
+  }
+}
+
+const voiceConfigWriteQueues = new Map<string, Promise<unknown>>();
+
+async function withVoiceConfigWriteLock<T>(file: string, operation: () => Promise<T>): Promise<T> {
+  const previous = voiceConfigWriteQueues.get(file) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(operation);
+  const tracked = run
+    .then(
+      () => undefined,
+      () => undefined,
+    )
+    .finally(() => {
+      if (voiceConfigWriteQueues.get(file) === tracked) {
+        voiceConfigWriteQueues.delete(file);
+      }
+    });
+  voiceConfigWriteQueues.set(file, tracked);
+  return run;
+}
+
 export function voiceConfigFilePath(environment: NodeJS.ProcessEnv): string {
   const dataDirectory = environment.CODEXHOST_DATA_DIR
     ? path.resolve(environment.CODEXHOST_DATA_DIR)
@@ -74,34 +101,40 @@ export function voiceConfigFilePath(environment: NodeJS.ProcessEnv): string {
   return path.join(dataDirectory, VOICE_CONFIG_FILENAME);
 }
 
+function normalizeVoiceEndpointUrl(
+  baseUrl: string,
+  resolvePathname: (cleanPath: string) => string,
+): string {
+  const parsed = new URL(baseUrl.trim());
+  const cleanPath = parsed.pathname.replace(/\/+$/u, "");
+  parsed.pathname = resolvePathname(cleanPath);
+  return parsed.toString();
+}
+
 export function normalizeOpenAiTranscriptionUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/u, "");
-  if (trimmed.endsWith("/audio/transcriptions")) return trimmed;
-  if (trimmed.endsWith("/v1")) return `${trimmed}/audio/transcriptions`;
-  return `${trimmed}/v1/audio/transcriptions`;
+  return normalizeVoiceEndpointUrl(baseUrl, (cleanPath) => {
+    if (cleanPath.endsWith("/audio/transcriptions")) return cleanPath;
+    if (cleanPath.endsWith("/v1")) return `${cleanPath}/audio/transcriptions`;
+    return `${cleanPath}/v1/audio/transcriptions`;
+  });
 }
 
 export function normalizeDeepSeekAsrUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/u, "");
+  const trimmed = baseUrl.trim();
   if (!trimmed) return DEFAULT_DEEPSEEK_ASR_URL;
-  if (trimmed.endsWith("/tools/asr")) return trimmed;
-  if (trimmed.endsWith("/v1")) return `${trimmed}/tools/asr`;
-  return `${trimmed}/v1/tools/asr`;
+  return normalizeVoiceEndpointUrl(trimmed, (cleanPath) => {
+    if (cleanPath.endsWith("/tools/asr")) return cleanPath;
+    if (cleanPath.endsWith("/v1")) return `${cleanPath}/tools/asr`;
+    return `${cleanPath}/v1/tools/asr`;
+  });
 }
 
 export function normalizeOpenAiChatUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/u, "");
-  if (trimmed.endsWith("/chat/completions")) return trimmed;
-  try {
-    const parsed = new URL(trimmed);
-    const cleanPath = parsed.pathname.replace(/\/+$/u, "");
-    if (cleanPath === "") {
-      return `${trimmed}/v1/chat/completions`;
-    }
-  } catch {
-    // Fall through to appending /chat/completions.
-  }
-  return `${trimmed}/chat/completions`;
+  return normalizeVoiceEndpointUrl(baseUrl, (cleanPath) => {
+    if (cleanPath.endsWith("/chat/completions")) return cleanPath;
+    if (cleanPath === "") return "/v1/chat/completions";
+    return `${cleanPath}/chat/completions`;
+  });
 }
 
 function maskVoiceApiKey(apiKey: string): string | undefined {
@@ -117,53 +150,106 @@ function parseStoredSlot(raw: unknown): StoredVoiceProviderSlot {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return EMPTY_PROVIDER_SLOT;
   const record = raw as Record<string, unknown>;
   const rawBaseUrl = typeof record.baseUrl === "string" ? record.baseUrl.trim() : "";
-  const baseUrl = isValidVoiceBaseUrl(rawBaseUrl) ? rawBaseUrl : "";
+  const invalidBaseUrl = rawBaseUrl.length > 0 && !isValidVoiceBaseUrl(rawBaseUrl);
+  const baseUrl = invalidBaseUrl ? "" : rawBaseUrl;
   const model = typeof record.model === "string" ? record.model.trim() : "";
   const apiKey = typeof record.apiKey === "string" ? record.apiKey.trim() : "";
-  return { baseUrl, model, apiKey };
+  return {
+    baseUrl,
+    ...(invalidBaseUrl ? { rawInvalidBaseUrl: rawBaseUrl } : {}),
+    model,
+    apiKey,
+  };
 }
 
-async function readStoredVoiceConfig(environment: NodeJS.ProcessEnv): Promise<StoredVoiceConfig> {
-  const file = voiceConfigFilePath(environment);
-  if (!existsSync(file)) return DEFAULT_STORED_VOICE_CONFIG;
-  try {
-    const raw = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown> | null;
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return DEFAULT_STORED_VOICE_CONFIG;
-    const modeParsed = voiceProviderModeSchema.safeParse(raw.mode);
-    const mode: VoiceProviderMode = modeParsed.success ? modeParsed.data : "codex";
+function effectiveVoiceSlotOrigin(
+  mode: CustomVoiceProviderMode,
+  slot: Pick<StoredVoiceProviderSlot, "baseUrl" | "rawInvalidBaseUrl">,
+): string | null {
+  if (slot.rawInvalidBaseUrl !== undefined) return null;
+  if (mode === "deepseek-asr" && slot.baseUrl === "") {
+    return new URL(DEFAULT_DEEPSEEK_ASR_URL).origin;
+  }
+  if (!isValidVoiceBaseUrl(slot.baseUrl)) return null;
+  return new URL(slot.baseUrl.trim()).origin;
+}
 
-    const rawProviders =
-      raw.providers && typeof raw.providers === "object" && !Array.isArray(raw.providers)
-        ? (raw.providers as Record<string, unknown>)
-        : undefined;
+function parseStoredVoiceConfigJson(rawText: string): StoredVoiceConfig {
+  const raw = JSON.parse(rawText) as Record<string, unknown> | null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new VoiceConfigReadError("Voice configuration file must contain a JSON object");
+  }
+  const modeParsed = voiceProviderModeSchema.safeParse(raw.mode);
+  const mode: VoiceProviderMode = modeParsed.success ? modeParsed.data : "codex";
 
-    if (rawProviders) {
-      return {
-        mode,
-        providers: {
-          "openai-compatible": parseStoredSlot(rawProviders["openai-compatible"]),
-          "deepseek-asr": parseStoredSlot(rawProviders["deepseek-asr"]),
-          "openai-chat-audio": parseStoredSlot(rawProviders["openai-chat-audio"]),
-        },
-      };
-    }
+  const rawProviders =
+    raw.providers && typeof raw.providers === "object" && !Array.isArray(raw.providers)
+      ? (raw.providers as Record<string, unknown>)
+      : undefined;
 
-    // Legacy v1 flat format ({ mode, baseUrl, model, apiKey }): migrate into the active slot.
-    const legacySlot = parseStoredSlot(raw);
-    const legacyTarget: CustomVoiceProviderMode = mode === "codex" ? "openai-compatible" : mode;
+  if (rawProviders) {
     return {
       mode,
       providers: {
-        "openai-compatible":
-          legacyTarget === "openai-compatible" ? legacySlot : EMPTY_PROVIDER_SLOT,
-        "deepseek-asr": legacyTarget === "deepseek-asr" ? legacySlot : EMPTY_PROVIDER_SLOT,
-        "openai-chat-audio":
-          legacyTarget === "openai-chat-audio" ? legacySlot : EMPTY_PROVIDER_SLOT,
+        "openai-compatible": parseStoredSlot(rawProviders["openai-compatible"]),
+        "deepseek-asr": parseStoredSlot(rawProviders["deepseek-asr"]),
+        "openai-chat-audio": parseStoredSlot(rawProviders["openai-chat-audio"]),
       },
     };
-  } catch {
-    return DEFAULT_STORED_VOICE_CONFIG;
   }
+
+  // Legacy v1 flat format ({ mode, baseUrl, model, apiKey }): migrate into the active slot.
+  const legacySlot = parseStoredSlot(raw);
+  const legacyTarget: CustomVoiceProviderMode = mode === "codex" ? "openai-compatible" : mode;
+  return {
+    mode,
+    providers: {
+      "openai-compatible": legacyTarget === "openai-compatible" ? legacySlot : EMPTY_PROVIDER_SLOT,
+      "deepseek-asr": legacyTarget === "deepseek-asr" ? legacySlot : EMPTY_PROVIDER_SLOT,
+      "openai-chat-audio": legacyTarget === "openai-chat-audio" ? legacySlot : EMPTY_PROVIDER_SLOT,
+    },
+  };
+}
+
+async function readStoredVoiceConfigStrict(
+  environment: NodeJS.ProcessEnv,
+): Promise<StoredVoiceConfig> {
+  const file = voiceConfigFilePath(environment);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const text = await readFile(file, "utf8");
+      return parseStoredVoiceConfigJson(text);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return DEFAULT_STORED_VOICE_CONFIG;
+      }
+      lastError = error;
+    }
+  }
+  throw new VoiceConfigReadError("Could not read voice configuration file", { cause: lastError });
+}
+
+async function readStoredVoiceConfigSafe(
+  environment: NodeJS.ProcessEnv,
+): Promise<StoredVoiceConfig | undefined> {
+  try {
+    return await readStoredVoiceConfigStrict(environment);
+  } catch {
+    return undefined;
+  }
+}
+
+function serializeStoredSlot(slot: StoredVoiceProviderSlot): {
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+} {
+  return {
+    baseUrl: slot.rawInvalidBaseUrl ?? slot.baseUrl,
+    model: slot.model,
+    apiKey: slot.apiKey,
+  };
 }
 
 async function writeStoredVoiceConfig(
@@ -174,16 +260,17 @@ async function writeStoredVoiceConfig(
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}.tmp`;
   const activeSlot = config.mode === "codex" ? EMPTY_PROVIDER_SLOT : config.providers[config.mode];
+  const serializedActive = serializeStoredSlot(activeSlot);
   const serialized = `${JSON.stringify(
     {
       mode: config.mode,
-      baseUrl: activeSlot.baseUrl,
-      model: activeSlot.model,
-      apiKey: activeSlot.apiKey,
+      baseUrl: serializedActive.baseUrl,
+      model: serializedActive.model,
+      apiKey: serializedActive.apiKey,
       providers: {
-        "openai-compatible": { ...config.providers["openai-compatible"] },
-        "deepseek-asr": { ...config.providers["deepseek-asr"] },
-        "openai-chat-audio": { ...config.providers["openai-chat-audio"] },
+        "openai-compatible": serializeStoredSlot(config.providers["openai-compatible"]),
+        "deepseek-asr": serializeStoredSlot(config.providers["deepseek-asr"]),
+        "openai-chat-audio": serializeStoredSlot(config.providers["openai-chat-audio"]),
       },
     },
     null,
@@ -216,6 +303,7 @@ function isCustomConfigAvailable(
   mode: CustomVoiceProviderMode,
   slot: StoredVoiceProviderSlot,
 ): boolean {
+  if (slot.rawInvalidBaseUrl !== undefined) return false;
   if (mode === "openai-compatible") {
     return isValidVoiceBaseUrl(slot.baseUrl);
   }
@@ -256,6 +344,7 @@ async function buildVoiceConfigSnapshot(
     model: active.model,
     hasApiKey: active.hasApiKey,
     ...(active.apiKeyHint !== undefined ? { apiKeyHint: active.apiKeyHint } : {}),
+    audioFormat: audioFormatForMode(config.mode),
     providers,
     codexAvailable,
     available,
@@ -263,7 +352,7 @@ async function buildVoiceConfigSnapshot(
 }
 
 export async function getVoiceConfig(environment: NodeJS.ProcessEnv): Promise<VoiceConfigSnapshot> {
-  const config = await readStoredVoiceConfig(environment);
+  const config = await readStoredVoiceConfigStrict(environment);
   return buildVoiceConfigSnapshot(config, environment);
 }
 
@@ -272,54 +361,79 @@ export async function setVoiceConfig(
   environment: NodeJS.ProcessEnv,
 ): Promise<VoiceConfigSnapshot> {
   const parsed = voiceConfigUpdateParamsSchema.parse(input);
-  const existing = await readStoredVoiceConfig(environment);
-  const providers: Record<CustomVoiceProviderMode, StoredVoiceProviderSlot> = {
-    "openai-compatible": existing.providers["openai-compatible"],
-    "deepseek-asr": existing.providers["deepseek-asr"],
-    "openai-chat-audio": existing.providers["openai-chat-audio"],
-  };
-
-  if (parsed.mode !== "codex") {
-    const previous = providers[parsed.mode];
-    const nextSlot: StoredVoiceProviderSlot = {
-      baseUrl: parsed.baseUrl !== undefined ? parsed.baseUrl.trim() : previous.baseUrl,
-      model:
-        parsed.mode === "deepseek-asr"
-          ? ""
-          : parsed.model !== undefined
-            ? parsed.model.trim()
-            : previous.model,
-      apiKey:
-        parsed.apiKey === undefined
-          ? previous.apiKey
-          : parsed.apiKey === null || parsed.apiKey.trim() === ""
-            ? ""
-            : parsed.apiKey.trim(),
+  const file = voiceConfigFilePath(environment);
+  return withVoiceConfigWriteLock(file, async () => {
+    const existing = await readStoredVoiceConfigStrict(environment);
+    const providers: Record<CustomVoiceProviderMode, StoredVoiceProviderSlot> = {
+      "openai-compatible": existing.providers["openai-compatible"],
+      "deepseek-asr": existing.providers["deepseek-asr"],
+      "openai-chat-audio": existing.providers["openai-chat-audio"],
     };
-    if (parsed.mode === "deepseek-asr" && !nextSlot.apiKey) {
-      throw new VoiceConfigValidationError("DeepSeek ASR requires an API key");
-    }
-    providers[parsed.mode] = nextSlot;
-  }
 
-  const next: StoredVoiceConfig = {
-    mode: parsed.mode,
-    providers,
-  };
-  await writeStoredVoiceConfig(environment, next);
-  return buildVoiceConfigSnapshot(next, environment);
+    if (parsed.mode !== "codex") {
+      const previous = providers[parsed.mode];
+      const nextBaseUrl = parsed.baseUrl !== undefined ? parsed.baseUrl.trim() : previous.baseUrl;
+      const nextRawInvalidBaseUrl =
+        parsed.baseUrl !== undefined ? undefined : previous.rawInvalidBaseUrl;
+      if (nextRawInvalidBaseUrl !== undefined) {
+        throw new VoiceConfigValidationError(
+          "Base URL must be empty or a valid https:// URL (http:// is allowed only for loopback hosts)",
+        );
+      }
+      const previousOrigin = effectiveVoiceSlotOrigin(parsed.mode, previous);
+      const nextOrigin = effectiveVoiceSlotOrigin(parsed.mode, { baseUrl: nextBaseUrl });
+      const originChanged = previousOrigin !== nextOrigin;
+      const nextSlot: StoredVoiceProviderSlot = {
+        baseUrl: nextBaseUrl,
+        model:
+          parsed.mode === "deepseek-asr"
+            ? ""
+            : parsed.model !== undefined
+              ? parsed.model.trim()
+              : previous.model,
+        apiKey:
+          parsed.apiKey === undefined
+            ? originChanged
+              ? ""
+              : previous.apiKey
+            : parsed.apiKey === null || parsed.apiKey.trim() === ""
+              ? ""
+              : parsed.apiKey.trim(),
+      };
+      if (parsed.mode === "deepseek-asr" && !nextSlot.apiKey) {
+        throw new VoiceConfigValidationError("DeepSeek ASR requires an API key");
+      }
+      providers[parsed.mode] = nextSlot;
+    }
+
+    const next: StoredVoiceConfig = {
+      mode: parsed.mode,
+      providers,
+    };
+    const snapshot = await buildVoiceConfigSnapshot(next, environment);
+    await writeStoredVoiceConfig(environment, next);
+    return snapshot;
+  });
 }
 
-export async function voiceStatus(environment: NodeJS.ProcessEnv): Promise<VoiceStatusResult> {
-  const config = await readStoredVoiceConfig(environment);
-  const audioFormat = audioFormatForMode(config.mode);
-  if (config.mode === "codex") {
-    return { available: (await readLogin(environment)) !== undefined, audioFormat };
+export async function voiceStatus(
+  environment: NodeJS.ProcessEnv,
+  options: { readonly includeAudioFormat?: boolean } = {},
+): Promise<VoiceStatusResult> {
+  const config = await readStoredVoiceConfigSafe(environment);
+  if (!config) {
+    return options.includeAudioFormat
+      ? { available: false, audioFormat: "native" }
+      : { available: false };
   }
-  return {
-    available: isCustomConfigAvailable(config.mode, config.providers[config.mode]),
-    audioFormat,
-  };
+  const available =
+    config.mode === "codex"
+      ? (await readLogin(environment)) !== undefined
+      : isCustomConfigAvailable(config.mode, config.providers[config.mode]);
+  if (options.includeAudioFormat) {
+    return { available, audioFormat: audioFormatForMode(config.mode) };
+  }
+  return { available };
 }
 
 function audioExtensionForMimeType(mimeType: string): string {
@@ -341,9 +455,63 @@ function isAliyunDashscopeHost(endpoint: string): boolean {
 
 function mapCustomHttpError(status: number): Extract<VoiceTranscribeResult, { ok: false }> {
   if (status === 401 || status === 403) return voiceFailure("credentials-unavailable");
+  if (status === 413) return voiceFailure("audio-too-large");
   if (status === 429) return voiceFailure("rate-limited");
   if ([400, 415, 422].includes(status)) return voiceFailure("audio-format");
   return voiceFailure("service-rejected");
+}
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes = VOICE_RESPONSE_MAX_BYTES,
+): Promise<string | null> {
+  const contentLengthHeader = response.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+  }
+  if (!response.body) {
+    const text = await response.text();
+    return Buffer.byteLength(text, "utf8") <= maxBytes ? text : null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
+function mediaTypeOf(response: Response): string {
+  return (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+}
+
+function parseJsonObjectText(raw: string): unknown {
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function looksLikeHtmlDocument(text: string): boolean {
+  return /^\s*(?:<!doctype\s+html\b|<html\b)/i.test(text);
 }
 
 async function transcribeWithOpenAiCompatible(
@@ -351,7 +519,9 @@ async function transcribeWithOpenAiCompatible(
   mimeType: string,
   config: StoredVoiceProviderSlot,
 ): Promise<VoiceTranscribeResult> {
-  if (!isValidVoiceBaseUrl(config.baseUrl)) return voiceFailure("credentials-unavailable");
+  if (config.rawInvalidBaseUrl !== undefined || !isValidVoiceBaseUrl(config.baseUrl)) {
+    return voiceFailure("credentials-unavailable");
+  }
   const endpoint = normalizeOpenAiTranscriptionUrl(config.baseUrl);
   const form = new FormData();
   const extension = audioExtensionForMimeType(mimeType);
@@ -376,18 +546,25 @@ async function transcribeWithOpenAiCompatible(
       await response.body?.cancel();
       return mapCustomHttpError(response.status);
     }
-    const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+    const mediaType = mediaTypeOf(response);
+    const isPlainText = mediaType === "text/plain";
+    const isJsonCandidate =
+      mediaType === "" || mediaType === "application/json" || mediaType.endsWith("+json");
+    if (!isPlainText && !isJsonCandidate) {
+      await response.body?.cancel().catch(() => {});
+      return voiceFailure("service-rejected");
+    }
+    const raw = await readBoundedResponseText(response);
+    if (raw === null) return voiceFailure("service-rejected");
     let text: unknown;
-    if (contentType.includes("text/plain")) {
-      text = await response.text();
+    if (isPlainText) {
+      text = looksLikeHtmlDocument(raw) ? undefined : raw;
     } else {
-      const raw = await response.text();
-      try {
-        const body = JSON.parse(raw) as { text?: unknown } | null;
-        text = body?.text;
-      } catch {
-        text = contentType === "" || contentType.startsWith("text/") ? raw : undefined;
-      }
+      const body = parseJsonObjectText(raw);
+      text =
+        body && typeof body === "object" && !Array.isArray(body)
+          ? (body as { text?: unknown }).text
+          : undefined;
     }
     if (typeof text !== "string") return voiceFailure("service-rejected");
     if (!text.trim()) return voiceFailure("audio-empty");
@@ -402,7 +579,9 @@ async function transcribeWithDeepSeekAsr(
   mimeType: string,
   config: StoredVoiceProviderSlot,
 ): Promise<VoiceTranscribeResult> {
-  if (!config.apiKey.trim()) return voiceFailure("credentials-unavailable");
+  if (config.rawInvalidBaseUrl !== undefined || !config.apiKey.trim()) {
+    return voiceFailure("credentials-unavailable");
+  }
   if (config.baseUrl && !isValidVoiceBaseUrl(config.baseUrl)) {
     return voiceFailure("credentials-unavailable");
   }
@@ -426,8 +605,13 @@ async function transcribeWithDeepSeekAsr(
       await response.body?.cancel();
       return mapCustomHttpError(response.status);
     }
-    const body: unknown = await response.json();
-    const text = (body as { text?: unknown } | null)?.text;
+    const raw = await readBoundedResponseText(response);
+    if (raw === null) return voiceFailure("service-rejected");
+    const body = parseJsonObjectText(raw);
+    const text =
+      body && typeof body === "object" && !Array.isArray(body)
+        ? (body as { text?: unknown }).text
+        : undefined;
     if (typeof text !== "string") return voiceFailure("service-rejected");
     if (!text.trim()) return voiceFailure("audio-empty");
     return { ok: true, text };
@@ -466,16 +650,26 @@ async function transcribeWithOpenAiChatAudio(
   mimeType: string,
   config: StoredVoiceProviderSlot,
 ): Promise<VoiceTranscribeResult> {
-  if (!isValidVoiceBaseUrl(config.baseUrl) || !config.model.trim()) {
+  if (
+    config.rawInvalidBaseUrl !== undefined ||
+    !isValidVoiceBaseUrl(config.baseUrl) ||
+    !config.model.trim()
+  ) {
     return voiceFailure("credentials-unavailable");
   }
   const endpoint = normalizeOpenAiChatUrl(config.baseUrl);
   const baseMime = mimeType.split(";")[0]?.trim().toLowerCase() || "audio/wav";
   const format = audioExtensionForMimeType(mimeType);
   const base64 = audio.toString("base64");
-  const audioPart = isAliyunDashscopeHost(endpoint)
+  const isDashscope = isAliyunDashscopeHost(endpoint);
+  const audioPart = isDashscope
     ? { type: "input_audio", input_audio: { data: `data:${baseMime};base64,${base64}` } }
     : { type: "input_audio", input_audio: { data: base64, format } };
+  const isDashscopeQwenAsr =
+    isDashscope && config.model.trim().toLowerCase().startsWith("qwen3-asr");
+  const userContent = isDashscopeQwenAsr
+    ? [audioPart]
+    : [audioPart, { type: "text", text: CHAT_AUDIO_PROMPT }];
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -495,7 +689,7 @@ async function transcribeWithOpenAiChatAudio(
         messages: [
           {
             role: "user",
-            content: [audioPart, { type: "text", text: CHAT_AUDIO_PROMPT }],
+            content: userContent,
           },
         ],
       }),
@@ -506,7 +700,9 @@ async function transcribeWithOpenAiChatAudio(
       await response.body?.cancel();
       return mapCustomHttpError(response.status);
     }
-    const body: unknown = await response.json();
+    const raw = await readBoundedResponseText(response);
+    if (raw === null) return voiceFailure("service-rejected");
+    const body = parseJsonObjectText(raw);
     const extracted = extractChatCompletionText(body);
     if (typeof extracted !== "string") return voiceFailure("service-rejected");
     const trimmed = extracted.trim();
@@ -533,7 +729,8 @@ export async function transcribeVoice(
   }
   if (!audio.length) return voiceFailure("audio-empty");
   if (audio.length > VOICE_AUDIO_MAX_BYTES) return voiceFailure("audio-too-large");
-  const config = await readStoredVoiceConfig(environment);
+  const config = await readStoredVoiceConfigSafe(environment);
+  if (!config) return voiceFailure("credentials-unavailable");
   if (config.mode === "openai-compatible") {
     return transcribeWithOpenAiCompatible(audio, mimeType, config.providers["openai-compatible"]);
   }
@@ -570,8 +767,13 @@ export async function transcribeVoice(
       if ([400, 415, 422].includes(response.status)) return voiceFailure("audio-format");
       return voiceFailure("service-rejected");
     }
-    const body: unknown = await response.json();
-    const text = (body as { text?: unknown } | null)?.text;
+    const raw = await readBoundedResponseText(response);
+    if (raw === null) return voiceFailure("service-rejected");
+    const body = parseJsonObjectText(raw);
+    const text =
+      body && typeof body === "object" && !Array.isArray(body)
+        ? (body as { text?: unknown }).text
+        : undefined;
     if (typeof text !== "string") return voiceFailure("service-rejected");
     if (!text.trim()) return voiceFailure("audio-empty");
     return { ok: true, text };

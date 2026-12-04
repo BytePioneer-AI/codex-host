@@ -118,7 +118,6 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
     setMenuOpen(false);
     if (saving || nextMode === mode) return;
     setFeedback(null);
-    loadDraftForMode(snapshot, nextMode);
     if (nextMode === "codex") {
       setSaving(true);
       void voiceApi
@@ -141,7 +140,9 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
         .finally(() => {
           setSaving(false);
         });
+      return;
     }
+    loadDraftForMode(snapshot, nextMode);
   };
 
   const currentSlot = mode === "codex" ? null : slotForMode(snapshot, mode);

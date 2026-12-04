@@ -1136,7 +1136,8 @@ export const en = {
   "voiceSettings.save": "Save",
   "voiceSettings.saving": "Saving…",
   "voiceSettings.saved": "Saved",
-  "voiceSettings.invalidBaseUrl": "Enter a valid http:// or https:// Base URL.",
+  "voiceSettings.invalidBaseUrl":
+    "Enter a valid https:// Base URL (http:// is allowed only for localhost/127.0.0.1/[::1]) without embedded credentials.",
   "voiceSettings.modelRequired": "Enter a model name.",
   "voiceSettings.apiKeyRequired": "Enter an API key.",
   "voiceSettings.saveFailed": "Could not save voice settings. Try again.",
@@ -1959,7 +1960,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "voiceSettings.save": "保存",
   "voiceSettings.saving": "保存中…",
   "voiceSettings.saved": "已保存",
-  "voiceSettings.invalidBaseUrl": "请输入有效的 http:// 或 https:// 接口地址。",
+  "voiceSettings.invalidBaseUrl":
+    "请输入有效的 https:// 接口地址（仅本机回环地址允许 http://），且不得在 URL 中包含凭据。",
   "voiceSettings.modelRequired": "请输入模型名称。",
   "voiceSettings.apiKeyRequired": "请输入 API Key。",
   "voiceSettings.saveFailed": "保存失败，请检查连接后重试。",

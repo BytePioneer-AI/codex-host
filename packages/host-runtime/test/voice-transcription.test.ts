@@ -3,9 +3,16 @@ import type * as Fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "@codexhost/shared-contracts";
+import {
+  VOICE_CONFIG_GET_METHOD,
+  VOICE_CONFIG_SET_METHOD,
+  isValidVoiceBaseUrl,
+  voiceConfigSnapshotSchema,
+  voiceStatusResultSchema,
+} from "@codexhost/shared-contracts";
 import {
   DEFAULT_DEEPSEEK_ASR_URL,
+  VoiceConfigReadError,
   VoiceConfigValidationError,
   getVoiceConfig,
   normalizeDeepSeekAsrUrl,
@@ -68,13 +75,17 @@ async function setup(exp = 2_000_000_000) {
 
 it("hides missing/API-key/invalid identities and rereads each request without caching", async () => {
   const { env, auth, params } = await setup();
-  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "native" });
+  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(await voiceStatus(env, { includeAudioFormat: true })).toEqual({
+    available: true,
+    audioFormat: "native",
+  });
   for (const body of ['{"OPENAI_API_KEY":"private-key"}', "{}", '{"tokens":{}}', "broken"]) {
     await writeFile(auth, body);
-    expect(await voiceStatus(env)).toEqual({ available: false, audioFormat: "native" });
+    expect(await voiceStatus(env)).toEqual({ available: false });
   }
   await rm(auth);
-  expect(await voiceStatus(env)).toEqual({ available: false, audioFormat: "native" });
+  expect(await voiceStatus(env)).toEqual({ available: false });
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);
   expect(await transcribeVoice(params, env)).toMatchObject({
@@ -86,18 +97,43 @@ it("hides missing/API-key/invalid identities and rereads each request without ca
 it("retries a read/parse failure once but not a valid API-key configuration", async () => {
   const { env } = await setup();
   const read = vi.mocked(readFile);
+  const authOnlyReads = () =>
+    read.mock.calls.filter(([filePath]) => String(filePath).endsWith("auth.json")).length;
   read.mockClear();
-  read.mockResolvedValueOnce("partially written JSON");
-  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "native" });
-  expect(read).toHaveBeenCalledTimes(2);
+  const originalRead = read.getMockImplementation()!;
+  let failAuthOnce = true;
+  read.mockImplementation(((filePath: Parameters<typeof readFile>[0], ...rest: unknown[]) => {
+    if (failAuthOnce && String(filePath).endsWith("auth.json")) {
+      failAuthOnce = false;
+      return Promise.resolve("partially written JSON" as never);
+    }
+    return (originalRead as (...args: unknown[]) => unknown)(filePath, ...rest) as never;
+  }) as typeof readFile);
+  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(authOnlyReads()).toBe(2);
+
   read.mockClear();
-  read.mockRejectedValueOnce(new Error("private-refresh"));
-  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "native" });
-  expect(read).toHaveBeenCalledTimes(2);
+  failAuthOnce = true;
+  read.mockImplementation(((filePath: Parameters<typeof readFile>[0], ...rest: unknown[]) => {
+    if (failAuthOnce && String(filePath).endsWith("auth.json")) {
+      failAuthOnce = false;
+      return Promise.reject(new Error("private-refresh"));
+    }
+    return (originalRead as (...args: unknown[]) => unknown)(filePath, ...rest) as never;
+  }) as typeof readFile);
+  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(authOnlyReads()).toBe(2);
+
   read.mockClear();
-  read.mockResolvedValueOnce('{"OPENAI_API_KEY":"private-key"}');
-  expect(await voiceStatus(env)).toEqual({ available: false, audioFormat: "native" });
-  expect(read).toHaveBeenCalledTimes(1);
+  read.mockImplementation(((filePath: Parameters<typeof readFile>[0], ...rest: unknown[]) => {
+    if (String(filePath).endsWith("auth.json")) {
+      return Promise.resolve('{"OPENAI_API_KEY":"private-key"}' as never);
+    }
+    return (originalRead as (...args: unknown[]) => unknown)(filePath, ...rest) as never;
+  }) as typeof readFile);
+  expect(await voiceStatus(env)).toEqual({ available: false });
+  expect(authOnlyReads()).toBe(1);
+  read.mockImplementation(originalRead);
 });
 
 it("keeps expired credentials visible but reports login expiry without a network call or write", async () => {
@@ -106,7 +142,7 @@ it("keeps expired credentials visible but reports login expiry without a network
   const contents = await readFile(auth, "utf8");
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);
-  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "native" });
+  expect(await voiceStatus(env)).toEqual({ available: true });
   const result = await transcribeVoice(params, env);
   expect(result).toMatchObject({ ok: false, error: { code: "login-expired" } });
   expect(JSON.stringify(result)).not.toContain(token);
@@ -200,6 +236,11 @@ it("handles voice methods on the client owner without submitting to Codex or wai
     waitForPlugins,
   } as unknown as ClientChannelHostDependencies);
   expect(await host.handleClientRequest("codexhost/voice/status", {})).toEqual({
+    result: { available: true },
+  });
+  expect(
+    await host.handleClientRequest("codexhost/voice/status", { includeAudioFormat: true }),
+  ).toEqual({
     result: { available: true, audioFormat: "native" },
   });
   vi.stubGlobal(
@@ -251,6 +292,11 @@ it("handles voice methods on the client owner without submitting to Codex or wai
     },
   });
   expect(await host.handleClientRequest("codexhost/voice/status", {})).toEqual({
+    result: { available: true },
+  });
+  expect(
+    await host.handleClientRequest("codexhost/voice/status", { includeAudioFormat: true }),
+  ).toEqual({
     result: { available: true, audioFormat: "wav" },
   });
   expect(submit).not.toHaveBeenCalled();
@@ -270,6 +316,14 @@ it.each([
     "http://127.0.0.1:8000/custom/audio/transcriptions",
     "http://127.0.0.1:8000/custom/audio/transcriptions",
   ],
+  [
+    "https://gateway.example.com/v1?api-version=2026-01-01",
+    "https://gateway.example.com/v1/audio/transcriptions?api-version=2026-01-01",
+  ],
+  [
+    "https://gateway.example.com/v1/audio/transcriptions?api-version=2026-01-01",
+    "https://gateway.example.com/v1/audio/transcriptions?api-version=2026-01-01",
+  ],
 ])("normalizes OpenAI-compatible transcription URL %s", (baseUrl, expected) => {
   expect(normalizeOpenAiTranscriptionUrl(baseUrl)).toBe(expected);
 });
@@ -281,6 +335,10 @@ it.each([
   ["https://api.deepseek.com/v1/", "https://api.deepseek.com/v1/tools/asr"],
   ["https://api.deepseek.com/v1/tools/asr/", "https://api.deepseek.com/v1/tools/asr"],
   ["https://proxy.example.com/custom/tools/asr", "https://proxy.example.com/custom/tools/asr"],
+  [
+    "https://proxy.example.com/v1?tenant=team",
+    "https://proxy.example.com/v1/tools/asr?tenant=team",
+  ],
 ])("normalizes DeepSeek ASR URL %s", (baseUrl, expected) => {
   expect(normalizeDeepSeekAsrUrl(baseUrl)).toBe(expected);
 });
@@ -310,6 +368,10 @@ it.each([
     "https://ark.cn-beijing.volces.com/api/v3/chat/completions/",
     "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
   ],
+  [
+    "https://ark.cn-beijing.volces.com/api/v3?api-version=2026-01-01",
+    "https://ark.cn-beijing.volces.com/api/v3/chat/completions?api-version=2026-01-01",
+  ],
 ])("normalizes OpenAI Chat Audio URL %s", (baseUrl, expected) => {
   expect(normalizeOpenAiChatUrl(baseUrl)).toBe(expected);
 });
@@ -317,7 +379,11 @@ it.each([
 it("persists per-mode voice configs with 0o600 permissions, masks keys, preserves slots across switches, and migrates legacy flat files", async () => {
   const { env, auth } = await setup();
   await rm(auth);
-  expect(await voiceStatus(env)).toEqual({ available: false, audioFormat: "native" });
+  expect(await voiceStatus(env)).toEqual({ available: false });
+  expect(await voiceStatus(env, { includeAudioFormat: true })).toEqual({
+    available: false,
+    audioFormat: "native",
+  });
 
   // 1. Save OpenAI-compatible slot
   const openAiKey = "sk-openai-secret-1234";
@@ -340,7 +406,11 @@ it("persists per-mode voice configs with 0o600 permissions, masks keys, preserve
     available: true,
   });
   expect(JSON.stringify(openAiSaved)).not.toContain(openAiKey);
-  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "native" });
+  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(await voiceStatus(env, { includeAudioFormat: true })).toEqual({
+    available: true,
+    audioFormat: "native",
+  });
 
   const file = voiceConfigFilePath(env);
   if (process.platform !== "win32") {
@@ -382,7 +452,11 @@ it("persists per-mode voice configs with 0o600 permissions, masks keys, preserve
     },
   });
   expect(JSON.stringify(deepSeekSaved)).not.toContain(deepSeekKey);
-  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "wav" });
+  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(await voiceStatus(env, { includeAudioFormat: true })).toEqual({
+    available: true,
+    audioFormat: "wav",
+  });
 
   // 3. Save Multimodal Chat Audio slot
   const chatAudioSaved = await setVoiceConfig(
@@ -402,7 +476,11 @@ it("persists per-mode voice configs with 0o600 permissions, masks keys, preserve
     apiKeyHint: "••••9999",
     available: true,
   });
-  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "wav" });
+  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(await voiceStatus(env, { includeAudioFormat: true })).toEqual({
+    available: true,
+    audioFormat: "wav",
+  });
 
   // 4. Switch back to Codex mode: all custom slots remain preserved
   const codexAgain = await setVoiceConfig({ mode: "codex" }, env);
@@ -410,7 +488,11 @@ it("persists per-mode voice configs with 0o600 permissions, masks keys, preserve
   expect(codexAgain.available).toBe(false);
   expect(codexAgain.providers?.["deepseek-asr"].apiKeyHint).toBe("sk-...5678");
   expect(codexAgain.providers?.["openai-chat-audio"].model).toBe("doubao-seed-2-0-lite-260215");
-  expect(await voiceStatus(env)).toEqual({ available: false, audioFormat: "native" });
+  expect(await voiceStatus(env)).toEqual({ available: false });
+  expect(await voiceStatus(env, { includeAudioFormat: true })).toEqual({
+    available: false,
+    audioFormat: "native",
+  });
 
   // 5. Clearing OpenAI-compatible key with null or "" removes it
   const clearedNull = await setVoiceConfig(
@@ -536,11 +618,22 @@ it("forwards WAV audio to DeepSeek ASR with multipart file only and Bearer auth"
   expect(file).toBeInstanceOf(Blob);
   expect(file.name).toBe("voice.wav");
 
-  // Custom DeepSeek Base URL normalization
+  // Custom DeepSeek Base URL requires explicit API key when origin changes
+  await expect(
+    setVoiceConfig(
+      {
+        mode: "deepseek-asr",
+        baseUrl: "https://proxy.example.com/v1/",
+      },
+      env,
+    ),
+  ).rejects.toBeInstanceOf(VoiceConfigValidationError);
+
   await setVoiceConfig(
     {
       mode: "deepseek-asr",
       baseUrl: "https://proxy.example.com/v1/",
+      apiKey: "sk-proxy-deepseek-9999",
     },
     env,
   );
@@ -548,6 +641,9 @@ it("forwards WAV audio to DeepSeek ASR with multipart file only and Bearer auth"
   vi.stubGlobal("fetch", proxyFetcher);
   expect(await transcribeVoice(wavParams, env)).toEqual({ ok: true, text: "代理结果" });
   expect(proxyFetcher.mock.calls[0]?.[0]).toBe("https://proxy.example.com/v1/tools/asr");
+  expect((proxyFetcher.mock.calls[0]?.[1] as RequestInit).headers).toMatchObject({
+    Authorization: "Bearer sk-proxy-deepseek-9999",
+  });
 });
 
 it("forwards Multimodal Chat Audio to Volcengine Ark (/api/v3) and Alibaba DashScope (/compatible-mode/v1)", async () => {
@@ -624,15 +720,18 @@ it("forwards Multimodal Chat Audio to Volcengine Ark (/api/v3) and Alibaba DashS
   const dashPayload = JSON.parse(String(dashInit.body)) as {
     messages: Array<{ content: Array<Record<string, unknown>> }>;
   };
-  expect(dashPayload.messages[0]?.content[0]).toEqual({
-    type: "input_audio",
-    input_audio: { data: `data:audio/wav;base64,${expectedB64}` },
-  });
+  expect(dashPayload.messages[0]?.content).toEqual([
+    {
+      type: "input_audio",
+      input_audio: { data: `data:audio/wav;base64,${expectedB64}` },
+    },
+  ]);
 });
 
 it.each([
   [401, "credentials-unavailable"],
   [403, "credentials-unavailable"],
+  [413, "audio-too-large"],
   [429, "rate-limited"],
   [400, "audio-format"],
   [415, "audio-format"],
@@ -702,4 +801,228 @@ it("maps custom provider network and timeout failures safely", async () => {
     error: { code: "timeout" },
   });
   expect(timeout).toHaveBeenCalledWith(90_000);
+});
+
+it("enforces voice URL security policy: HTTPS remote, loopback-only HTTP, no embedded credentials or secret query params", () => {
+  expect(isValidVoiceBaseUrl("https://api.openai.com/v1")).toBe(true);
+  expect(isValidVoiceBaseUrl("https://gateway.example.com/v1?api-version=2026-01-01")).toBe(true);
+  expect(isValidVoiceBaseUrl("http://127.0.0.1:8000/v1")).toBe(true);
+  expect(isValidVoiceBaseUrl("http://localhost:8000/v1")).toBe(true);
+  expect(isValidVoiceBaseUrl("http://[::1]:8000/v1")).toBe(true);
+
+  expect(isValidVoiceBaseUrl("http://api.example.com/v1")).toBe(false);
+  expect(isValidVoiceBaseUrl("http://192.168.1.10:8000/v1")).toBe(false);
+  expect(isValidVoiceBaseUrl("http://169.254.169.254/latest/meta-data")).toBe(false);
+  expect(isValidVoiceBaseUrl("file:///etc/passwd")).toBe(false);
+  expect(isValidVoiceBaseUrl("https://user:pass@api.example.com/v1")).toBe(false);
+  expect(isValidVoiceBaseUrl("https://secret@api.example.com/v1")).toBe(false);
+  expect(isValidVoiceBaseUrl("https://api.example.com/v1#frag")).toBe(false);
+  expect(isValidVoiceBaseUrl("https://api.example.com/v1?api_key=sk-123")).toBe(false);
+  expect(isValidVoiceBaseUrl("https://api.example.com/v1?token=abc")).toBe(false);
+  expect(isValidVoiceBaseUrl("https://api.example.com/v1?key=xyz")).toBe(false);
+});
+
+it("drops saved API key when changing baseUrl to a different origin, but preserves it on same-origin edits", async () => {
+  const { env, auth, params } = await setup();
+  await rm(auth);
+  await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "https://cloud.example.com/v1",
+      model: "whisper-1",
+      apiKey: "sk-cloud-secret-1111",
+    },
+    env,
+  );
+
+  // Same origin path/model change retains saved API key.
+  const sameOrigin = await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "https://cloud.example.com/v2",
+      model: "whisper-large-v3",
+    },
+    env,
+  );
+  expect(sameOrigin.hasApiKey).toBe(true);
+  expect(sameOrigin.apiKeyHint).toBe("sk-...1111");
+
+  // Changing origin to a local server without providing apiKey must clear the cloud key.
+  const changedOrigin = await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      model: "whisper-1",
+    },
+    env,
+  );
+  expect(changedOrigin.hasApiKey).toBe(false);
+  expect(changedOrigin.apiKeyHint).toBeUndefined();
+
+  const fetcher = vi.fn(async () => Response.json({ text: "ok" }));
+  vi.stubGlobal("fetch", fetcher);
+  expect(await transcribeVoice(params, env)).toEqual({ ok: true, text: "ok" });
+  expect((fetcher.mock.calls[0]?.[1] as RequestInit).headers).toEqual({
+    Accept: "application/json",
+  });
+});
+
+it("never falls back to official DeepSeek URL when disk config holds an invalid DeepSeek baseUrl", async () => {
+  const { env, auth, wavParams } = await setup();
+  await rm(auth);
+  await writeFile(
+    voiceConfigFilePath(env),
+    JSON.stringify({
+      mode: "deepseek-asr",
+      providers: {
+        "openai-compatible": { baseUrl: "", model: "", apiKey: "" },
+        "deepseek-asr": {
+          baseUrl: "http://evil.example.com/v1",
+          model: "",
+          apiKey: "sk-private-key-7777",
+        },
+        "openai-chat-audio": { baseUrl: "", model: "", apiKey: "" },
+      },
+    }),
+  );
+
+  expect(await voiceStatus(env)).toEqual({ available: false });
+  const snapshot = await getVoiceConfig(env);
+  expect(snapshot.available).toBe(false);
+  expect(snapshot.baseUrl).toBe("");
+
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  expect(await transcribeVoice(wavParams, env)).toEqual({
+    ok: false,
+    error: { code: "credentials-unavailable" },
+  });
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("rejects HTTP 200 HTML error pages and oversized upstream responses", async () => {
+  const { env, auth, params } = await setup();
+  await rm(auth);
+  await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "https://api.example.com/v1",
+      model: "whisper-1",
+      apiKey: "sk-test-1234",
+    },
+    env,
+  );
+
+  // HTTP 200 text/html must never be accepted as transcription text.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response("<!doctype html><html><body>Sign in</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+    ),
+  );
+  expect(await transcribeVoice(params, env)).toEqual({
+    ok: false,
+    error: { code: "service-rejected" },
+  });
+
+  // HTTP 200 text/plain carrying an HTML error document or missing content-type non-JSON is rejected.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("<html>Bad Gateway</html>", { status: 200 })),
+  );
+  expect(await transcribeVoice(params, env)).toEqual({
+    ok: false,
+    error: { code: "service-rejected" },
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(new Uint8Array(Buffer.from("<html>Bad Gateway</html>")), { status: 200 }),
+    ),
+  );
+  expect(await transcribeVoice(params, env)).toEqual({
+    ok: false,
+    error: { code: "service-rejected" },
+  });
+
+  // Oversized response body (> 2 MiB) is rejected without reading unbounded memory.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(JSON.stringify({ text: "a".repeat(2 * 1024 * 1024 + 64) }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    ),
+  );
+  expect(await transcribeVoice(params, env)).toEqual({
+    ok: false,
+    error: { code: "service-rejected" },
+  });
+});
+
+it("refuses to overwrite corrupted voice-config.json and serializes concurrent setVoiceConfig writes", async () => {
+  const { env, auth } = await setup();
+  await rm(auth);
+  const file = voiceConfigFilePath(env);
+
+  // 1. Corrupted file on disk must not be overwritten with empty slots on setVoiceConfig.
+  const corrupted = "{not-valid-json";
+  await writeFile(file, corrupted);
+  await expect(setVoiceConfig({ mode: "codex" }, env)).rejects.toBeInstanceOf(VoiceConfigReadError);
+  expect(await readFile(file, "utf8")).toBe(corrupted);
+  expect(await voiceStatus(env)).toEqual({ available: false });
+
+  // 2. Concurrent saves to different provider slots serialize without clobbering each other.
+  await rm(file);
+  await Promise.all([
+    setVoiceConfig(
+      {
+        mode: "deepseek-asr",
+        apiKey: "sk-deepseek-concurrent-1111",
+      },
+      env,
+    ),
+    setVoiceConfig(
+      {
+        mode: "openai-chat-audio",
+        baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+        model: "doubao-seed-2-0-lite-260215",
+        apiKey: "ark-concurrent-2222",
+      },
+      env,
+    ),
+  ]);
+  const merged = await getVoiceConfig(env);
+  expect(merged.providers?.["deepseek-asr"].hasApiKey).toBe(true);
+  expect(merged.providers?.["deepseek-asr"].apiKeyHint).toBe("sk-...1111");
+  expect(merged.providers?.["openai-chat-audio"].hasApiKey).toBe(true);
+  expect(merged.providers?.["openai-chat-audio"].model).toBe("doubao-seed-2-0-lite-260215");
+});
+
+it("keeps voice response schemas forward-compatible while still rejecting plaintext apiKey", () => {
+  expect(
+    voiceStatusResultSchema.parse({ available: true, audioFormat: "wav", futureField: 42 }),
+  ).toEqual({ available: true, audioFormat: "wav" });
+
+  const baseSnapshot = {
+    mode: "codex",
+    baseUrl: "",
+    model: "",
+    hasApiKey: false,
+    codexAvailable: true,
+    available: true,
+    futureField: "ignored",
+  };
+  expect(voiceConfigSnapshotSchema.parse(baseSnapshot)).toMatchObject({
+    mode: "codex",
+    available: true,
+  });
+  expect(() => voiceConfigSnapshotSchema.parse({ ...baseSnapshot, apiKey: "sk-leaked" })).toThrow();
 });

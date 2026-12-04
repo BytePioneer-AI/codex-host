@@ -281,7 +281,13 @@ export class ClientChannelHost {
       return { result: this.#titles ? await this.#titles.generate(title.data) : null };
     }
     if (method === "codexhost/voice/status")
-      return { result: jsonValueSchema.parse(await voiceStatus(this.#host.environment())) };
+      return {
+        result: jsonValueSchema.parse(
+          await voiceStatus(this.#host.environment(), {
+            includeAudioFormat: params.includeAudioFormat === true,
+          }),
+        ),
+      };
     if (method === VOICE_CONFIG_GET_METHOD)
       return { result: jsonValueSchema.parse(await getVoiceConfig(this.#host.environment())) };
     if (method === VOICE_CONFIG_SET_METHOD) {

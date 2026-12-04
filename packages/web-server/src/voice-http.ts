@@ -21,9 +21,16 @@ import { RpcError, type RpcRegistry } from "./transport.ts";
 type VoiceHost = Pick<ChHostClient, "request">;
 
 export function registerVoiceStatus(rpc: RpcRegistry, host: VoiceHost): void {
-  rpc.register("codexhost/voice/status", async () => {
+  rpc.register("codexhost/voice/status", async (args) => {
+    const includeAudioFormat = args.includeAudioFormat === true;
     try {
-      return voiceStatusResultSchema.parse(await host.request("codexhost/voice/status", {}));
+      const parsed = voiceStatusResultSchema.parse(
+        await host.request(
+          "codexhost/voice/status",
+          includeAudioFormat ? { includeAudioFormat: true } : {},
+        ),
+      );
+      return includeAudioFormat ? parsed : { available: parsed.available };
     } catch {
       return { available: false };
     }

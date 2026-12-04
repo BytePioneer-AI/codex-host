@@ -80,18 +80,30 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     private val uploads = AttachmentPicker(this) { tell(R.string.picker_error) }
-    private var pendingAudioPermissionRequest: PermissionRequest? = null
+    private val pendingAudioPermissionRequests = mutableListOf<PermissionRequest>()
     private var pendingAudioPermissionWebView: WebView? = null
+    private var audioPermissionInFlight = false
     private val audioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val request = pendingAudioPermissionRequest
+        audioPermissionInFlight = false
+        val requests = pendingAudioPermissionRequests.toList()
         val owner = pendingAudioPermissionWebView
-        pendingAudioPermissionRequest = null
+        pendingAudioPermissionRequests.clear()
         pendingAudioPermissionWebView = null
-        if (request == null) return@registerForActivityResult
-        if (granted && !isFinishing && !isDestroyed && !failed && !cover.isVisible && web === owner) {
-            runCatching { request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) }
-        } else {
-            runCatching { request.deny() }
+        if (requests.isEmpty()) return@registerForActivityResult
+        val canGrant =
+            granted &&
+            !isFinishing &&
+            !isDestroyed &&
+            !failed &&
+            !cover.isVisible &&
+            web === owner &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        for (request in requests) {
+            if (canGrant) {
+                runCatching { request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) }
+            } else {
+                runCatching { request.deny() }
+            }
         }
     }
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
@@ -426,19 +438,27 @@ internal class SessionWebActivity : NativeActivity() {
                         runCatching { request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) }
                         return@runOnUiThread
                     }
-                    clearPendingAudioPermissionRequest()
-                    pendingAudioPermissionRequest = request
+                    if (pendingAudioPermissionWebView != null && pendingAudioPermissionWebView !== view) {
+                        clearPendingAudioPermissionRequests()
+                    }
+                    if (pendingAudioPermissionRequests.none { it === request }) {
+                        pendingAudioPermissionRequests.add(request)
+                    }
                     pendingAudioPermissionWebView = view
-                    if (runCatching { audioPermission.launch(Manifest.permission.RECORD_AUDIO) }.isFailure) {
-                        clearPendingAudioPermissionRequest()
+                    if (!audioPermissionInFlight) {
+                        audioPermissionInFlight = true
+                        if (runCatching { audioPermission.launch(Manifest.permission.RECORD_AUDIO) }.isFailure) {
+                            audioPermissionInFlight = false
+                            clearPendingAudioPermissionRequests()
+                        }
                     }
                 }
             }
 
             override fun onPermissionRequestCanceled(request: PermissionRequest) {
                 runOnUiThread {
-                    if (pendingAudioPermissionRequest === request) {
-                        pendingAudioPermissionRequest = null
+                    pendingAudioPermissionRequests.removeAll { it === request }
+                    if (pendingAudioPermissionRequests.isEmpty()) {
                         pendingAudioPermissionWebView = null
                     }
                 }
@@ -626,7 +646,7 @@ internal class SessionWebActivity : NativeActivity() {
         fallbackJob?.cancel()
         fallbackJob = null
         fallbackPillBar.isVisible = false
-        clearPendingAudioPermissionRequest()
+        clearPendingAudioPermissionRequests()
         closePopup()
         web?.stopLoading()
         web?.isVisible = false
@@ -724,17 +744,23 @@ internal class SessionWebActivity : NativeActivity() {
         child.destroy()
     }
 
-    private fun clearPendingAudioPermissionRequest() {
-        val request = pendingAudioPermissionRequest ?: return
-        pendingAudioPermissionRequest = null
+    private fun clearPendingAudioPermissionRequests() {
+        if (pendingAudioPermissionRequests.isEmpty()) {
+            pendingAudioPermissionWebView = null
+            return
+        }
+        val requests = pendingAudioPermissionRequests.toList()
+        pendingAudioPermissionRequests.clear()
         pendingAudioPermissionWebView = null
-        runCatching { request.deny() }
+        for (request in requests) {
+            runCatching { request.deny() }
+        }
     }
 
     private fun closeWebView() {
         opened = false
         pageFinishedAtMillis = null
-        clearPendingAudioPermissionRequest()
+        clearPendingAudioPermissionRequests()
         closePopup()
         uploads.close()
         val browser = web ?: return

@@ -183,7 +183,9 @@ function notifyVoiceStatusChanged(): void {
 
 export const voiceApi = {
   status: async () =>
-    voiceStatusResultSchema.parse(await call<unknown>("codexhost/voice/status", {})),
+    voiceStatusResultSchema.parse(
+      await call<unknown>("codexhost/voice/status", { includeAudioFormat: true }),
+    ),
   getConfig: async () =>
     voiceConfigSnapshotSchema.parse(await call<unknown>(VOICE_CONFIG_GET_METHOD, {})),
   setConfig: async (input: VoiceConfigUpdateParams) => {

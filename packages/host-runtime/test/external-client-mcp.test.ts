@@ -6,7 +6,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DelegationControlError, type DelegationControlApi } from "../src/delegation-types.js";
+import {
+  DelegationControlError,
+  type DelegationControlApi,
+  type DelegationWatchApi,
+} from "../src/delegation-types.js";
 import { exportDelegationThread, type ThreadExportInput } from "../src/delegation-thread-export.js";
 import { ClientEventLog } from "../src/external-client-events.js";
 import { externalClientMcp } from "../src/external-client-mcp.js";
@@ -67,6 +71,22 @@ describe("external client MCP endpoint", () => {
     })),
   };
 
+  const watchApi = {
+    watch: vi.fn(async () => ({
+      threadId: "t1",
+      notifyThreadId: "client:grok-bot",
+      state: "watching" as const,
+      status: "running" as const,
+      timeoutMs: 60_000,
+    })),
+    watches: vi.fn(async () => ({ watches: [] })),
+    unwatch: vi.fn(async (input: { notifyThreadId: string; threadId?: string }) => ({
+      ...input,
+      removed: [],
+      inFlight: [],
+    })),
+  };
+
   async function connect(authorization = `Bearer ${token}`): Promise<Client> {
     if (!server) throw new Error("listener did not start");
     const client = new Client({ name: "test", version: "1" });
@@ -91,6 +111,7 @@ describe("external client MCP endpoint", () => {
     ]);
     const route = externalClientRouter({
       api: api as unknown as DelegationControlApi,
+      watchApi: watchApi as unknown as DelegationWatchApi,
       events,
       inventory: new HostInventory({
         ...process.env,
@@ -130,6 +151,7 @@ describe("external client MCP endpoint", () => {
       "thread_answer",
       "thread_cancel",
       "thread_watch",
+      "thread_unwatch",
       "thread_watches",
       "events_poll",
     ]);
@@ -385,6 +407,34 @@ describe("external client MCP endpoint", () => {
       error: { code: "THREAD_BUSY", message: "Thread already has an active Turn" },
     });
     await client.close();
+  });
+
+  it("forwards hostId on thread_unwatch so remote targets are rejected instead of unwatching locally", async () => {
+    watchApi.unwatch.mockClear();
+    const client = await connect();
+    try {
+      const remote = await client.callTool({
+        name: "thread_unwatch",
+        arguments: { thread: "thread://child?hostId=remote-peer%3Apeer1" },
+      });
+      expect(remote.isError).toBe(true);
+      expect(
+        JSON.parse((remote.content as Array<{ text: string }>)[0]?.text ?? "{}"),
+      ).toMatchObject({ error: { code: "UNSUPPORTED" } });
+      expect(watchApi.unwatch).not.toHaveBeenCalled();
+
+      const local = await client.callTool({
+        name: "thread_unwatch",
+        arguments: { thread: "codex://threads/child" },
+      });
+      expect(local.isError).toBe(false);
+      expect(watchApi.unwatch).toHaveBeenCalledExactlyOnceWith({
+        threadId: "child",
+        notifyThreadId: "client:grok-bot",
+      });
+    } finally {
+      await client.close();
+    }
   });
 
   it("rejects a connection without a valid client token", async () => {

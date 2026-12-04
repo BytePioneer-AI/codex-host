@@ -111,28 +111,24 @@ export async function loadWorkBuddyProductModels(
   }
 }
 
-function normalizedLabel(value: string): string {
-  return value.trim().toLocaleLowerCase();
-}
-
-/** Native ACP Models stay first; product-file duplicates are removed by ID and display label. */
+/** Native ACP Models stay first; product-file duplicates are removed by native ID. */
 export function mergeWorkBuddyProductModels(
   catalog: HarnessModelCatalog,
   productModels: readonly WorkBuddyProductModel[],
 ): HarnessModelCatalog {
   const refs = new Set(catalog.models.map((model) => model.ref.id));
-  const labels = new Set(catalog.models.map((model) => normalizedLabel(model.label)));
-  const models = [...catalog.models];
+  const models: HarnessModelCatalog["models"] = [];
   for (const productModel of productModels) {
     const ref = modelRef(productModel.id);
-    const labelKey = normalizedLabel(productModel.name);
-    if (refs.has(ref.id) || labels.has(labelKey)) continue;
+    if (refs.has(ref.id)) {
+      continue;
+    }
     refs.add(ref.id);
-    labels.add(labelKey);
-    const creditLabel = productModel.credits?.replace(/^x/iu, "").replace(/\s*credits$/iu, "x");
-    const annotatedLabel = creditLabel
-      ? `${productModel.name} · ${creditLabel}`
-      : productModel.name;
+    const creditLabel = productModel.credits
+      ?.trim()
+      .replace(/^x(\d+(?:\.\d+)?)(?:\s+credits)?$/iu, "$1x");
+    const rateLabel = /^0+(?:\.0+)?x$/iu.test(creditLabel ?? "") ? "Free" : creditLabel;
+    const annotatedLabel = rateLabel ? `${productModel.name} · ${rateLabel}` : productModel.name;
     models.push({
       ref,
       label:
@@ -141,5 +137,20 @@ export function mergeWorkBuddyProductModels(
           : productModel.name,
     });
   }
-  return harnessModelCatalogSchema.parse({ ...catalog, models });
+  if (models.length === 0) {
+    return catalog;
+  }
+  return harnessModelCatalogSchema.parse({
+    ...catalog,
+    thinkingOptionsScope: "activeModel",
+    models: [
+      ...catalog.models.map((model) =>
+        catalog.thinkingOptionsScope === "activeModel" ||
+        model.supportedThinkingOptionIds !== undefined
+          ? model
+          : { ...model, supportedThinkingOptionIds: [] },
+      ),
+      ...models,
+    ],
+  });
 }

@@ -23,7 +23,7 @@ const room = {
   defaultCwd: "/workspace",
   unmentionedPolicy: "none",
   allowAgentMentions: true,
-  maxAgentHops: 5,
+  maxAgentHops: 10,
   lastSeq: 1,
   rosterVersion: 1,
   humanEpoch: 1,
@@ -183,7 +183,12 @@ describe("Group Chat contracts", () => {
       "update",
       contracts.GROUPS_UPDATE_METHOD,
       contracts.groupsUpdateParamsSchema,
-      { roomId, maxAgentHops: 20, pinned: true, relayPaused: true },
+      {
+        roomId,
+        maxAgentHops: 0,
+        pinned: true,
+        relayPaused: true,
+      },
       contracts.groupsUpdateResultSchema,
       { room },
     ],
@@ -207,9 +212,9 @@ describe("Group Chat contracts", () => {
       "member/update",
       contracts.GROUPS_UPDATE_MEMBER_METHOD,
       contracts.groupsUpdateMemberParamsSchema,
-      { roomId, memberId, status: "muted", note: "" },
+      { roomId, memberId, status: "muted", note: "", showInSidebar: true },
       contracts.groupsUpdateMemberResultSchema,
-      { room, member },
+      { room, member: { ...member, showInSidebar: true } },
     ],
     [
       "member/remove",
@@ -270,6 +275,33 @@ describe("Group Chat contracts", () => {
     ).toBe(false);
   });
 
+  it("encodes 0 and >20 hop limits into v0.34.0-compatible room fields", () => {
+    const v034RoomSchema = z.object({
+      maxAgentHops: z.int().positive().max(contracts.LEGACY_MAX_GROUP_AGENT_HOPS),
+    });
+    for (const hops of [0, 1, 10, 20, 21, contracts.MAX_GROUP_AGENT_HOPS]) {
+      const encoded = contracts.encodeGroupMaxAgentHops(hops);
+      const parsed = contracts.groupRoomSchema.parse({ ...room, ...encoded });
+      expect(v034RoomSchema.safeParse(parsed).success).toBe(true);
+      expect(contracts.resolveGroupMaxAgentHops(parsed)).toBe(hops);
+      if (hops >= 1 && hops <= contracts.LEGACY_MAX_GROUP_AGENT_HOPS) {
+        expect(parsed.maxAgentHops).toBe(hops);
+        expect(parsed.relayHopLimit).toBeUndefined();
+      } else {
+        expect(parsed.maxAgentHops).toBe(contracts.LEGACY_MAX_GROUP_AGENT_HOPS);
+        expect(parsed.relayHopLimit).toBe(hops);
+      }
+    }
+    expect(
+      contracts.normalizeGroupRoomMaxAgentHops(
+        contracts.groupRoomSchema.parse({ ...room, maxAgentHops: 0 }),
+      ),
+    ).toMatchObject({
+      maxAgentHops: contracts.LEGACY_MAX_GROUP_AGENT_HOPS,
+      relayHopLimit: 0,
+    });
+  });
+
   it("rejects invalid IDs, sequences and hop limits", () => {
     expect(contracts.groupsGetParamsSchema.safeParse({ roomId: "../other" }).success).toBe(false);
     expect(
@@ -279,7 +311,7 @@ describe("Group Chat contracts", () => {
     expect(contracts.groupsReadMessagesParamsSchema.safeParse({ roomId, limit: 1.5 }).success).toBe(
       false,
     );
-    for (const maxAgentHops of [0, 21]) {
+    for (const maxAgentHops of [-1, contracts.MAX_GROUP_AGENT_HOPS + 1]) {
       expect(contracts.groupsUpdateParamsSchema.safeParse({ roomId, maxAgentHops }).success).toBe(
         false,
       );

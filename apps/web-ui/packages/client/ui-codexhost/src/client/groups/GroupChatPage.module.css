@@ -10,6 +10,80 @@
   min-height: 0;
   overflow: hidden;
   background: var(--dsw-alias-bg-base);
+  /* Match main ConversationRoot width axis so Group Chat widens/narrows identically. */
+  --dsh-chat-content-width: var(
+    --dsh-chat-user-width,
+    clamp(680px, calc(var(--dsh-conversation-column-width, 0px) * 0.64), 920px)
+  );
+  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
+  --dsh-composer-side-clearance: 16px;
+}
+
+.pageBody {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Symmetric drag handles matching ConversationRoot.module.css `.widthHandle`. */
+.widthHandle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  width: min(10px, calc((100% - var(--dsh-chat-content-width)) / 2 - 24px - 24px));
+  cursor: col-resize;
+}
+
+.widthHandle[data-side="left"] {
+  right: calc(50% + var(--dsh-chat-content-width) / 2 + 24px);
+}
+
+.widthHandle[data-side="right"] {
+  left: calc(50% + var(--dsh-chat-content-width) / 2 + 24px);
+}
+
+.widthHandle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to bottom,
+    transparent calc(var(--dsh-width-handle-pointer-y, 50%) - 36px),
+    var(--dsw-alias-scrollbar-bg-l1) calc(var(--dsh-width-handle-pointer-y, 50%) - 8px),
+    var(--dsw-alias-scrollbar-bg-l1) calc(var(--dsh-width-handle-pointer-y, 50%) + 8px),
+    transparent calc(var(--dsh-width-handle-pointer-y, 50%) + 36px)
+  );
+  opacity: 0;
+  pointer-events: none;
+}
+
+.widthHandle[data-side="left"]::after {
+  right: 4px;
+}
+
+.widthHandle[data-side="right"]::after {
+  left: 4px;
+}
+
+.widthHandle:hover::after,
+.widthHandle[data-dragging]::after {
+  opacity: 1;
+}
+
+.widthHandle[data-dragging] {
+  z-index: 8;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .widthHandle {
+    display: none;
+  }
 }
 
 /* ==================== Restrained Native Header ==================== */
@@ -425,6 +499,11 @@
   gap: 10px;
 }
 
+.settingsHopsHint {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+}
+
 .hopsInput {
   width: 64px;
   height: 28px;
@@ -435,6 +514,33 @@
   color: var(--dsw-alias-label-primary);
   font-size: 12.5px;
   text-align: center;
+}
+
+.settingsCautionNote {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 34%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+:global(body[data-ds-dark-theme]) .settingsCautionNote {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warn-primary) 12%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
+.settingsCautionIcon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--dsw-alias-state-warn-primary);
 }
 
 .settingsMembersSection {
@@ -507,6 +613,43 @@
 .settingsMemberInput:focus {
   outline: none;
   border-color: var(--dsw-alias-state-business-primary);
+}
+
+.settingsMemberVisibilityBtn {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.settingsMemberVisibilityBtn:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.settingsMemberVisibilityBtnVisible {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.settingsMemberVisibilityBtnVisible:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.settingsMemberVisibilityBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .settingsMemberRemoveBtn {
@@ -1640,6 +1783,11 @@
 /* ==================== Mobile 390x844 Safe Layout ==================== */
 
 @media (max-width: 720px) {
+  .page {
+    --dsh-chat-content-width: 100%;
+    --dsh-composer-card-max-width: 100%;
+  }
+
   .header {
     padding: calc(10px + var(--dsh-frame-top-clearance, 0px)) 12px 9px;
   }

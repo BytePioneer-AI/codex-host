@@ -1,4 +1,8 @@
 import {
+  GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_STATUS_METHOD,
+  githubStarStateSchema,
+  type GitHubStarState,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CHANGED_EVENT,
   GROUPS_CREATE_METHOD,
@@ -383,6 +387,8 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   checkUpdate(): Promise<UpdateCheckResult | null>;
   startUpdate(): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
+  getGitHubStarStatus?(): Promise<GitHubStarState>;
+  starGitHubRepository?(): Promise<GitHubStarState>;
   getMacOsSigningStatus?(): Promise<MacOsLocalSigningStatus | null>;
   setupMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
   removeMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
@@ -997,6 +1003,12 @@ export function createRendererModelClient(
         updateEmptyParamsSchema.parse({}),
       );
       return updateStatusResultSchema.parse(result);
+    },
+    async getGitHubStarStatus() {
+      return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_STATUS_METHOD, {}));
+    },
+    async starGitHubRepository() {
+      return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_ADD_METHOD, {}));
     },
     async getMacOsSigningStatus(): Promise<MacOsLocalSigningStatus | null> {
       const result = await manager.sendRequest(

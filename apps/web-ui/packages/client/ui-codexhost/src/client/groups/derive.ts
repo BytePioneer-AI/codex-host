@@ -6,7 +6,11 @@ import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/c
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
+import {
+  MAX_GROUP_AGENT_HOPS,
+  type GroupMember,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 
 export type GroupMemberRuntimeStatus = "running" | "idle" | "needs-you" | "muted";
@@ -113,18 +117,38 @@ export function roomTimestampMs(iso: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/** Whether a group member's native Thread stays visible in the sidebar (legacy records without `showInSidebar` remain visible). */
+export function isGroupMemberVisibleInSidebar(member: Pick<GroupMember, "showInSidebar">): boolean {
+  return member.showInSidebar !== false;
+}
+
+/** Whether per-member sidebar visibility toggling is supported for this room on the current host. */
+export function canToggleMemberSidebarVisibility(
+  room: Pick<GroupRoom, "remote">,
+  supportsMemberSidebarVisibility: boolean,
+): boolean {
+  return (
+    supportsMemberSidebarVisibility &&
+    (room.remote === undefined || room.remote.memberSidebarVisibility === true)
+  );
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGroupRoomItem[] {
-  return rooms.map((room) => ({
-    roomId: room.roomId,
-    title: room.title,
-    pinned: room.pinned,
-    updatedAt: roomTimestampMs(room.updatedAt),
-    memberThreadIds: room.members
-      .filter((member) => member.status !== "removed")
-      .map((member) => member.threadId as SessionId),
-    ...(room.remote !== undefined ? { remote: room.remote } : {}),
-  }));
+  return rooms.map((room) => {
+    const activeMembers = room.members.filter((member) => member.status !== "removed");
+    return {
+      roomId: room.roomId,
+      title: room.title,
+      pinned: room.pinned,
+      updatedAt: roomTimestampMs(room.updatedAt),
+      memberThreadIds: activeMembers.map((member) => member.threadId as SessionId),
+      hiddenMemberThreadIds: activeMembers
+        .filter((member) => !isGroupMemberVisibleInSidebar(member))
+        .map((member) => member.threadId as SessionId),
+      ...(room.remote !== undefined ? { remote: room.remote } : {}),
+    };
+  });
 }
 
 const HANDLE_REGEX = /^[a-z0-9][a-z0-9_-]{0,47}$/u;
@@ -171,6 +195,18 @@ export function formatGroupRelativeTime(
   const days = Math.floor(hours / 24);
   if (days < 7) return t("time.d", { n: String(days) });
   return t("time.w", { n: String(Math.floor(days / 7)) });
+}
+
+/**
+ * Parse a relay hop limit input strictly as a non-negative integer in `0..MAX_GROUP_AGENT_HOPS`.
+ * Rejects negatives, decimals, blanks, and out-of-range strings so invalid edits never coerce to `0`.
+ */
+export function parseGroupMaxAgentHopsInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/u.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed > MAX_GROUP_AGENT_HOPS) return null;
+  return parsed;
 }
 
 /** Clock time `HH:mm` for message bubbles. */

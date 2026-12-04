@@ -771,6 +771,7 @@ export function apply(ctx: ClientContext): void {
             searchSessions: searchLocalSessions,
             loadSessionSummary,
             loadMoreSessions,
+            supportsMemberSidebarVisibility: true,
           }),
         },
         GroupChatPage,

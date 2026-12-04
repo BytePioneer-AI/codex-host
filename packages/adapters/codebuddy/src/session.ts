@@ -317,7 +317,10 @@ export class CodeBuddySession implements HarnessSession {
             }
           : {}),
       });
-      this.#apply(configuration(opened.configOptions, this.profile), false);
+      this.#apply(
+        configuration(opened.configOptions, this.profile, record(opened.models).availableModels),
+        false,
+      );
       if (this.input.kind === "create" && this.input.executionPolicy === "unattended-full-access") {
         // Unlike bypassPermissions, the native fullAccess option also covers HIGH/CRITICAL actions.
         await this.#configure("mode", "fullAccess");
@@ -431,8 +434,9 @@ export class CodeBuddySession implements HarnessSession {
       this.subagents.update(update)
     )
       return;
-    if (update.sessionUpdate === "config_option_update" && this.#config)
-      this.#apply(configuration(update.configOptions, this.profile));
+    if (update.sessionUpdate === "config_option_update" && this.#config) {
+      this.#apply(configuration(update.configOptions, this.profile, this.#config.nativeModels));
+    }
     if (
       update.sessionUpdate === "usage_update" &&
       typeof update.used === "number" &&
@@ -1009,7 +1013,7 @@ export class CodeBuddySession implements HarnessSession {
       const generation = this.#generation;
       const loaded = await this.#openClient();
       const restored = await restoreConfiguration(
-        configuration(loaded.configOptions, this.profile),
+        configuration(loaded.configOptions, this.profile, record(loaded.models).availableModels),
         this.#state,
         this.profile,
         this.#configurationRequest(),

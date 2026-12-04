@@ -3,8 +3,9 @@ import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./age
 import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } from "./ids.js";
 
 export const GROUP_CONTEXT_MAX_BYTES = 16_384;
-export const DEFAULT_GROUP_MAX_AGENT_HOPS = 5;
-export const MAX_GROUP_AGENT_HOPS = 20;
+export const DEFAULT_GROUP_MAX_AGENT_HOPS = 10;
+export const LEGACY_MAX_GROUP_AGENT_HOPS = 20;
+export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
 
 export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8,512}$/u);
@@ -16,7 +17,7 @@ export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
 
 const nonnegativeInteger = z.int().nonnegative();
 const positiveInteger = z.int().positive();
-const maxAgentHopsSchema = positiveInteger.max(MAX_GROUP_AGENT_HOPS);
+const maxAgentHopsSchema = nonnegativeInteger.max(MAX_GROUP_AGENT_HOPS);
 const nonblankString = z.string().refine((value) => value.trim().length > 0);
 const timestamp = z.iso.datetime();
 const optionalMemberEdits = {
@@ -64,6 +65,7 @@ export const groupRoomSchema = z
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
+    relayHopLimit: maxAgentHopsSchema.optional(),
     lastSeq: nonnegativeInteger,
     lastSpeakerMemberId: groupMemberIdSchema.optional(),
     rosterVersion: nonnegativeInteger,
@@ -335,6 +337,39 @@ export type GroupProjectlessWorkspace = z.infer<typeof groupProjectlessWorkspace
 export type GroupRoomRemoteHost = z.infer<typeof groupRoomRemoteHostSchema>;
 export type GroupRoom = z.infer<typeof groupRoomSchema>;
 export type GroupRoomSummary = z.infer<typeof groupRoomSummarySchema>;
+
+/** Resolve a room's effective relay hop limit (`0` = unlimited, `1..200` = finite cap). */
+export function resolveGroupMaxAgentHops(
+  room: Pick<GroupRoom, "maxAgentHops" | "relayHopLimit">,
+): number {
+  return room.relayHopLimit ?? room.maxAgentHops;
+}
+
+/**
+ * Encode a relay hop limit into forward-compatible room fields: `maxAgentHops` stays in `1..20`
+ * for readers constrained to that range, while `relayHopLimit` carries `0` or `21..200`.
+ */
+export function encodeGroupMaxAgentHops(
+  hops: number,
+): Pick<GroupRoom, "maxAgentHops" | "relayHopLimit"> {
+  const validated = maxAgentHopsSchema.parse(hops);
+  if (validated >= 1 && validated <= LEGACY_MAX_GROUP_AGENT_HOPS) {
+    return { maxAgentHops: validated };
+  }
+  return {
+    maxAgentHops: LEGACY_MAX_GROUP_AGENT_HOPS,
+    relayHopLimit: validated,
+  };
+}
+
+/** Normalize a room's hop fields so `maxAgentHops` always remains within `1..20`. */
+export function normalizeGroupRoomMaxAgentHops(room: GroupRoom): GroupRoom {
+  const { relayHopLimit: _ignored, ...rest } = room;
+  return {
+    ...rest,
+    ...encodeGroupMaxAgentHops(resolveGroupMaxAgentHops(room)),
+  };
+}
 export type GroupAttachment = z.infer<typeof groupAttachmentSchema>;
 export type GroupMessage = z.infer<typeof groupMessageSchema>;
 export type GroupCreateMemberInput = z.infer<typeof groupCreateMemberInputSchema>;

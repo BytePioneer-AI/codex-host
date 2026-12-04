@@ -175,6 +175,58 @@ describe("split conversation state reducer", () => {
     expect(reset.panes[1]!.weight).toBeCloseTo(0.5, 5);
   });
 
+  it("resizes collapsed 2-of-3 visible panes accurately on 1000px without breaching 380px minimum", () => {
+    let threePanes = createInitialSplitState(S1);
+    threePanes = openInSplit(threePanes, {
+      sessionId: S2,
+      targetPaneId: "pane-1",
+      intent: "split-right",
+      maxPanes: 3,
+    });
+    threePanes = openInSplit(threePanes, {
+      sessionId: S3,
+      targetPaneId: "pane-2",
+      intent: "split-right",
+      maxPanes: 3,
+    });
+
+    const containerWidth = 1000;
+    const visibleBefore = selectVisiblePanes(threePanes.panes, "pane-3", 2);
+    const visibleIds = visibleBefore.map((pane) => pane.id);
+    expect(visibleIds).toEqual(["pane-2", "pane-3"]);
+
+    // Dragging +100px moves the 2 visible panes 1:1 from 500/500px to 600/400px while keeping pane-1 untouched.
+    const nudged = resizeAdjacentPanes(
+      threePanes,
+      1,
+      100,
+      containerWidth,
+      MIN_SPLIT_PANE_WIDTH,
+      visibleIds,
+    );
+    const visibleNudged = selectVisiblePanes(nudged.panes, "pane-3", 2);
+    expect(visibleNudged[0]!.weight * containerWidth).toBeCloseTo(600, 3);
+    expect(visibleNudged[1]!.weight * containerWidth).toBeCloseTo(400, 3);
+    expect(nudged.panes[0]!.weight).toBeCloseTo(1 / 3, 5);
+
+    // Dragging far right clamps cleanly at 620px / 380px without shrinking below MIN_SPLIT_PANE_WIDTH.
+    const clamped = resizeAdjacentPanes(
+      nudged,
+      1,
+      500,
+      containerWidth,
+      MIN_SPLIT_PANE_WIDTH,
+      visibleIds,
+    );
+    const visibleClamped = selectVisiblePanes(clamped.panes, "pane-3", 2);
+    expect(visibleClamped[0]!.weight * containerWidth).toBeCloseTo(
+      containerWidth - MIN_SPLIT_PANE_WIDTH,
+      3,
+    );
+    expect(visibleClamped[1]!.weight * containerWidth).toBeCloseTo(MIN_SPLIT_PANE_WIDTH, 3);
+    expect(clamped.panes.reduce((sum, pane) => sum + pane.weight, 0)).toBeCloseTo(1, 5);
+  });
+
   it("computes maxPanesForWidth and prunes invalid sessions", () => {
     expect(maxPanesForWidth(640)).toBe(1);
     expect(maxPanesForWidth(779)).toBe(1);

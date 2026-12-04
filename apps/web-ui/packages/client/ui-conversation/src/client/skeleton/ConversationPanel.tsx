@@ -50,7 +50,12 @@ export interface SplitPanelActions {
     readonly maxPanes: number;
   }) => void;
   readonly closePane: (paneId: SplitPaneId) => void;
-  readonly resizeAdjacent: (leftIndex: number, deltaPx: number, containerWidth: number) => void;
+  readonly resizeAdjacent: (
+    leftIndex: number,
+    deltaPx: number,
+    containerWidth: number,
+    visiblePaneIds?: readonly SplitPaneId[],
+  ) => void;
   readonly equalizeWeights: () => void;
   readonly setMaxPanes: (maxPanes: number) => void;
   readonly mountReference: (reference: SessionReference) => () => void;
@@ -635,7 +640,14 @@ export function ConversationPanel({
                 leftIndex={leftWorkspaceIndex}
                 valueNow={dividerValueNow}
                 containerRef={workspaceRef}
-                onResize={splitActions.resizeAdjacent}
+                onResize={(targetLeftIndex, deltaPx, width) => {
+                  splitActions.resizeAdjacent(
+                    targetLeftIndex,
+                    deltaPx,
+                    width,
+                    visiblePanesRef.current.map((entry) => entry.id),
+                  );
+                }}
                 onReset={splitActions.equalizeWeights}
                 onDraggingChange={setResizing}
                 ariaLabel={t("split.resizeDivider")}

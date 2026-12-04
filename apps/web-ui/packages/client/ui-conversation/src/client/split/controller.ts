@@ -232,9 +232,21 @@ export class SplitPaneController {
   }
 
   /** Resize two adjacent panes smoothly during divider drag. */
-  resizeAdjacent(leftIndex: number, deltaPx: number, containerWidth: number): void {
+  resizeAdjacent(
+    leftIndex: number,
+    deltaPx: number,
+    containerWidth: number,
+    visiblePaneIds?: readonly SplitPaneId[],
+  ): void {
     if (this.closed) return;
-    const next = resizeAdjacentPanes(this.state, leftIndex, deltaPx, containerWidth);
+    const next = resizeAdjacentPanes(
+      this.state,
+      leftIndex,
+      deltaPx,
+      containerWidth,
+      undefined,
+      visiblePaneIds,
+    );
     if (next === this.state) return;
     this.state = next;
     this.publish();

@@ -303,7 +303,10 @@ export function pruneInvalidPanes(
 
 /**
  * Resize the pair of adjacent panes at `leftIndex` and `leftIndex + 1` by `deltaPx`,
- * clamping both sides so neither pane shrinks below `minPaneWidth`.
+ * clamping both sides so neither visible pane shrinks below `minPaneWidth`.
+ * When a subset of panes is currently visible (e.g. 3 panes collapsed to 2 on a
+ * 1000px viewport), scaling uses the visible weight sum so dragging tracks 1:1
+ * in pixels and hidden pane weights stay untouched.
  */
 export function resizeAdjacentPanes(
   state: SplitPaneState,
@@ -311,6 +314,7 @@ export function resizeAdjacentPanes(
   deltaPx: number,
   containerWidth: number,
   minPaneWidth = MIN_SPLIT_PANE_WIDTH,
+  visiblePaneIds?: readonly SplitPaneId[],
 ): SplitPaneState {
   if (
     leftIndex < 0 ||
@@ -327,15 +331,28 @@ export function resizeAdjacentPanes(
   const left = normalized[leftIndex]!;
   const right = normalized[leftIndex + 1]!;
   const pairWeight = left.weight + right.weight;
-  const pairPx = pairWeight * containerWidth;
+
+  let visibleWeight = 1;
+  if (visiblePaneIds !== undefined && visiblePaneIds.length > 0) {
+    const visibleSet = new Set(visiblePaneIds);
+    if (visibleSet.has(left.id) && visibleSet.has(right.id)) {
+      const sum = normalized.reduce(
+        (acc, pane) => acc + (visibleSet.has(pane.id) ? pane.weight : 0),
+        0,
+      );
+      if (sum > 0) visibleWeight = sum;
+    }
+  }
+
+  const pairPx = (pairWeight / visibleWeight) * containerWidth;
   if (pairPx <= 0) return state;
 
   const effectiveMinPx = Math.min(minPaneWidth, pairPx / 2);
-  const minWeight = effectiveMinPx / containerWidth;
+  const minWeight = (effectiveMinPx / containerWidth) * visibleWeight;
   const maxLeftWeight = Math.max(minWeight, pairWeight - minWeight);
   const nextLeftWeight = Math.min(
     maxLeftWeight,
-    Math.max(minWeight, left.weight + deltaPx / containerWidth),
+    Math.max(minWeight, left.weight + (deltaPx / containerWidth) * visibleWeight),
   );
   const nextRightWeight = pairWeight - nextLeftWeight;
 

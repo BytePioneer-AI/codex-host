@@ -786,8 +786,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               closePane: (paneId) => {
                 splitController.closePane(paneId);
               },
-              resizeAdjacent: (leftIndex, deltaPx, containerWidth) => {
-                splitController.resizeAdjacent(leftIndex, deltaPx, containerWidth);
+              resizeAdjacent: (leftIndex, deltaPx, containerWidth, visiblePaneIds) => {
+                splitController.resizeAdjacent(leftIndex, deltaPx, containerWidth, visiblePaneIds);
               },
               equalizeWeights: () => {
                 splitController.equalizeWeights();

@@ -62,7 +62,8 @@ pub use independent_service::{
     register_independent_service,
 };
 pub use process_identity::{
-    ProcessIdentity, observe_process_identity, process_identity, process_instance,
+    ProcessIdentity, ProcessIdentityExpectation, observe_expected_process_identity,
+    observe_process_identity, process_identity, process_instance,
 };
 mod process_supervision;
 mod process_termination;

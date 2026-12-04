@@ -5,7 +5,11 @@ import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   VOICE_AUDIO_MAX_BYTES,
+  VOICE_CONFIG_GET_METHOD,
+  VOICE_CONFIG_SET_METHOD,
   voiceAudioMimeTypeSchema,
+  voiceConfigSnapshotSchema,
+  voiceConfigUpdateParamsSchema,
   voiceFailure,
   voiceTranscribeResultSchema,
   voiceStatusResultSchema,
@@ -22,6 +26,41 @@ export function registerVoiceStatus(rpc: RpcRegistry, host: VoiceHost): void {
       return voiceStatusResultSchema.parse(await host.request("codexhost/voice/status", {}));
     } catch {
       return { available: false };
+    }
+  });
+  rpc.register(VOICE_CONFIG_GET_METHOD, async () => {
+    try {
+      return voiceConfigSnapshotSchema.parse(await host.request(VOICE_CONFIG_GET_METHOD, {}));
+    } catch (error) {
+      if (hostIncompatible(error)) {
+        throw new RpcError(
+          "voice/host-incompatible",
+          "The current Host does not support voice settings.",
+        );
+      }
+      throw new RpcError("voice/unavailable", "Could not read voice settings.");
+    }
+  });
+  rpc.register(VOICE_CONFIG_SET_METHOD, async (args) => {
+    const parsed = voiceConfigUpdateParamsSchema.safeParse(args);
+    if (!parsed.success) {
+      throw new RpcError(
+        "voice/invalid-config",
+        parsed.error.issues[0]?.message ?? "Invalid voice settings.",
+      );
+    }
+    try {
+      return voiceConfigSnapshotSchema.parse(
+        await host.request(VOICE_CONFIG_SET_METHOD, parsed.data),
+      );
+    } catch (error) {
+      if (hostIncompatible(error)) {
+        throw new RpcError(
+          "voice/host-incompatible",
+          "The current Host does not support voice settings.",
+        );
+      }
+      throw new RpcError("voice/save-failed", "Could not save voice settings.");
     }
   });
 }

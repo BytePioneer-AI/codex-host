@@ -64,6 +64,7 @@ import {
   type VoiceFace,
   type VoiceInputFace,
 } from "./VoiceInput.tsx";
+import { VoiceSettingsRow } from "./VoiceSettingsRow.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
 import {
@@ -1073,6 +1074,17 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
       },
       NotificationsRow,
+    ),
+  );
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "codexhost.voice",
+        order: 21,
+        locale: NS,
+      },
+      VoiceSettingsRow,
     ),
   );
   const codexDesktopBridge = getCodexDesktopBridge();

@@ -10,6 +10,9 @@ import {
   CLIENT_CHANNEL_METHODS,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  VOICE_CONFIG_GET_METHOD,
+  VOICE_CONFIG_SET_METHOD,
+  voiceConfigUpdateParamsSchema,
   threadArchiveConfirmParamsSchema,
   clientThreadSnapshotSchema,
   threadTitleInputSchema,
@@ -29,7 +32,12 @@ import {
 import { NativeThreadTitles, type NativeTitleDiagnostic } from "./native-thread-title.js";
 
 import type { ConsoleHostReply } from "./app-server-host.js";
-import { transcribeVoice, voiceStatus } from "./voice-transcription.js";
+import {
+  getVoiceConfig,
+  setVoiceConfig,
+  transcribeVoice,
+  voiceStatus,
+} from "./voice-transcription.js";
 import type { ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { ClientCommandReceipts } from "./client-command-receipts.js";
@@ -273,6 +281,16 @@ export class ClientChannelHost {
     }
     if (method === "codexhost/voice/status")
       return { result: jsonValueSchema.parse(await voiceStatus(this.#host.environment())) };
+    if (method === VOICE_CONFIG_GET_METHOD)
+      return { result: jsonValueSchema.parse(await getVoiceConfig(this.#host.environment())) };
+    if (method === VOICE_CONFIG_SET_METHOD) {
+      const config = voiceConfigUpdateParamsSchema.safeParse(params);
+      if (!config.success)
+        return { error: { code: -32602, message: "Invalid voice configuration" } };
+      return {
+        result: jsonValueSchema.parse(await setVoiceConfig(config.data, this.#host.environment())),
+      };
+    }
     if (method === "codexhost/voice/transcribe")
       return {
         result: jsonValueSchema.parse(await transcribeVoice(params, this.#host.environment())),

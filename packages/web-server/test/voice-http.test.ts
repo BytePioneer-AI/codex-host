@@ -8,7 +8,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ChHostClient } from "../src/ch-host-client.ts";
 import { serveVoiceTranscription, registerVoiceStatus } from "../src/voice-http.ts";
 import { RpcError, RpcRegistry } from "../src/transport.ts";
-import { voiceFailure } from "@codexhost/shared-contracts";
+import {
+  VOICE_CONFIG_GET_METHOD,
+  VOICE_CONFIG_SET_METHOD,
+  voiceFailure,
+} from "@codexhost/shared-contracts";
 import { startServer } from "./support/server.ts";
 
 async function waitFor(check: () => Promise<boolean>) {
@@ -237,7 +241,12 @@ it("real voice routes retain Web authentication and same-origin gates", async (t
       { authenticated: true },
     ),
   );
-  for (const path of ["/api/voice/transcribe", "/api/codexhost/voice/status"]) {
+  for (const path of [
+    "/api/voice/transcribe",
+    "/api/codexhost/voice/status",
+    `/api/${VOICE_CONFIG_GET_METHOD}`,
+    `/api/${VOICE_CONFIG_SET_METHOD}`,
+  ]) {
     const url = new URL(path, base);
     assert.equal((await fetch(url, { method: "POST", body: "audio" })).status, 401);
     assert.equal(
@@ -253,5 +262,83 @@ it("real voice routes retain Web authentication and same-origin gates", async (t
       ).status,
       403,
     );
+  }
+});
+
+it("forwards voice config get/set RPCs, validates input, and hides raw Host errors", async () => {
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  let response: unknown = {
+    mode: "codex",
+    baseUrl: "",
+    model: "",
+    hasApiKey: false,
+    codexAvailable: true,
+    available: true,
+  };
+  let nextError: unknown;
+  const rpc = new RpcRegistry();
+  registerVoiceStatus(rpc, {
+    request: async (method: string, params: Record<string, unknown>) => {
+      calls.push({ method, params });
+      if (nextError !== undefined) throw nextError;
+      return response;
+    },
+  });
+
+  assert.deepEqual(await rpc.dispatch(VOICE_CONFIG_GET_METHOD, {}), {
+    ok: true,
+    value: response,
+  });
+  assert.deepEqual(calls.at(-1), { method: VOICE_CONFIG_GET_METHOD, params: {} });
+
+  // Invalid base URL in openai-compatible mode is rejected before calling the Host.
+  const invalidReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
+    args: { mode: "openai-compatible", baseUrl: "ftp://invalid.example" },
+  });
+  assert.equal(invalidReply.ok, false);
+  if (!invalidReply.ok) assert.equal(invalidReply.error.code, "voice/invalid-config");
+  assert.equal(calls.length, 1);
+
+  response = {
+    mode: "openai-compatible",
+    baseUrl: "https://api.siliconflow.cn/v1",
+    model: "FunAudioLLM/SenseVoiceSmall",
+    hasApiKey: true,
+    apiKeyHint: "sk-...1234",
+    codexAvailable: false,
+    available: true,
+  };
+  const savedReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
+    args: {
+      mode: "openai-compatible",
+      baseUrl: "https://api.siliconflow.cn/v1",
+      model: "FunAudioLLM/SenseVoiceSmall",
+      apiKey: "sk-secret-1234",
+    },
+  });
+  assert.deepEqual(savedReply, { ok: true, value: response });
+  assert.deepEqual(calls.at(-1), {
+    method: VOICE_CONFIG_SET_METHOD,
+    params: {
+      mode: "openai-compatible",
+      baseUrl: "https://api.siliconflow.cn/v1",
+      model: "FunAudioLLM/SenseVoiceSmall",
+      apiKey: "sk-secret-1234",
+    },
+  });
+
+  // Strict schema rejects any Host reply attempting to include plaintext apiKey.
+  response = { ...(response as Record<string, unknown>), apiKey: "sk-leak" };
+  const leakedReply = await rpc.dispatch(VOICE_CONFIG_GET_METHOD, {});
+  assert.equal(leakedReply.ok, false);
+  if (!leakedReply.ok) assert.equal(leakedReply.error.code, "voice/unavailable");
+
+  // Incompatible older Host returns voice/host-incompatible without leaking raw details.
+  nextError = new RpcError("host/rejected", "private-host-detail", { hostCode: -32601 });
+  const incompatibleReply = await rpc.dispatch(VOICE_CONFIG_GET_METHOD, {});
+  assert.equal(incompatibleReply.ok, false);
+  if (!incompatibleReply.ok) {
+    assert.equal(incompatibleReply.error.code, "voice/host-incompatible");
+    assert.ok(!incompatibleReply.error.message.includes("private-host-detail"));
   }
 });

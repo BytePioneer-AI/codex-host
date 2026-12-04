@@ -3,7 +3,15 @@ import type * as Fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { voiceStatus, transcribeVoice } from "../src/voice-transcription.js";
+import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "@codexhost/shared-contracts";
+import {
+  getVoiceConfig,
+  normalizeOpenAiTranscriptionUrl,
+  setVoiceConfig,
+  transcribeVoice,
+  voiceConfigFilePath,
+  voiceStatus,
+} from "../src/voice-transcription.js";
 import {
   ClientChannelHost,
   type ClientChannelHostDependencies,
@@ -44,7 +52,7 @@ async function setup(exp = 2_000_000_000) {
   const audio = join(dir, "voice.webm");
   await writeFile(audio, "audio");
   return {
-    env: { CODEX_HOME: dir },
+    env: { CODEX_HOME: dir, CODEXHOST_DATA_DIR: dir },
     auth,
     token,
     params: { path: audio, mimeType: "audio/webm;codecs=opus" },
@@ -194,6 +202,274 @@ it("handles voice methods on the client owner without submitting to Codex or wai
   expect(await host.handleClientRequest("codexhost/voice/transcribe", params)).toEqual({
     result: { ok: true, text: "hello" },
   });
+  expect(await host.handleClientRequest(VOICE_CONFIG_GET_METHOD, {})).toEqual({
+    result: {
+      mode: "codex",
+      baseUrl: "",
+      model: "",
+      hasApiKey: false,
+      codexAvailable: true,
+      available: true,
+    },
+  });
+  expect(
+    await host.handleClientRequest(VOICE_CONFIG_SET_METHOD, {
+      mode: "openai-compatible",
+      baseUrl: "not-a-url",
+    }),
+  ).toEqual({
+    error: { code: -32602, message: "Invalid voice configuration" },
+  });
+  expect(
+    await host.handleClientRequest(VOICE_CONFIG_SET_METHOD, {
+      mode: "openai-compatible",
+      baseUrl: "https://api.siliconflow.cn/v1",
+      model: "FunAudioLLM/SenseVoiceSmall",
+      apiKey: "sk-secret-value-9876",
+    }),
+  ).toEqual({
+    result: {
+      mode: "openai-compatible",
+      baseUrl: "https://api.siliconflow.cn/v1",
+      model: "FunAudioLLM/SenseVoiceSmall",
+      hasApiKey: true,
+      apiKeyHint: "sk-...9876",
+      codexAvailable: true,
+      available: true,
+    },
+  });
   expect(submit).not.toHaveBeenCalled();
   expect(waitForPlugins).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["https://api.siliconflow.cn/v1", "https://api.siliconflow.cn/v1/audio/transcriptions"],
+  ["https://api.siliconflow.cn/v1/", "https://api.siliconflow.cn/v1/audio/transcriptions"],
+  ["https://api.groq.com/openai/v1", "https://api.groq.com/openai/v1/audio/transcriptions"],
+  ["https://api.openai.com", "https://api.openai.com/v1/audio/transcriptions"],
+  ["https://api.openai.com///", "https://api.openai.com/v1/audio/transcriptions"],
+  [
+    "http://127.0.0.1:8000/v1/audio/transcriptions/",
+    "http://127.0.0.1:8000/v1/audio/transcriptions",
+  ],
+  [
+    "http://127.0.0.1:8000/custom/audio/transcriptions",
+    "http://127.0.0.1:8000/custom/audio/transcriptions",
+  ],
+])("normalizes OpenAI-compatible base URL %s", (baseUrl, expected) => {
+  expect(normalizeOpenAiTranscriptionUrl(baseUrl)).toBe(expected);
+});
+
+it("persists voice config with 0o600 permissions, masks API keys, preserves/clears keys, and works without Codex login", async () => {
+  const { env, auth } = await setup();
+  await rm(auth);
+  expect(await voiceStatus(env)).toEqual({ available: false });
+
+  const secret = "sk-siliconflow-super-secret-1234";
+  const saved = await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "https://api.siliconflow.cn/v1 ",
+      model: " FunAudioLLM/SenseVoiceSmall ",
+      apiKey: secret,
+    },
+    env,
+  );
+  expect(saved).toEqual({
+    mode: "openai-compatible",
+    baseUrl: "https://api.siliconflow.cn/v1",
+    model: "FunAudioLLM/SenseVoiceSmall",
+    hasApiKey: true,
+    apiKeyHint: "sk-...1234",
+    codexAvailable: false,
+    available: true,
+  });
+  expect(JSON.stringify(saved)).not.toContain(secret);
+  expect(await voiceStatus(env)).toEqual({ available: true });
+
+  const file = voiceConfigFilePath(env);
+  if (process.platform !== "win32") {
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+  }
+
+  // Omitting apiKey preserves the stored secret.
+  const kept = await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "https://api.groq.com/openai/v1",
+      model: "whisper-large-v3-turbo",
+    },
+    env,
+  );
+  expect(kept.hasApiKey).toBe(true);
+  expect(kept.apiKeyHint).toBe("sk-...1234");
+  expect(JSON.stringify(await getVoiceConfig(env))).not.toContain(secret);
+
+  // Switching back to Codex mode keeps custom fields stored while using Codex availability.
+  const codexAgain = await setVoiceConfig({ mode: "codex" }, env);
+  expect(codexAgain).toEqual({
+    mode: "codex",
+    baseUrl: "https://api.groq.com/openai/v1",
+    model: "whisper-large-v3-turbo",
+    hasApiKey: true,
+    apiKeyHint: "sk-...1234",
+    codexAvailable: false,
+    available: false,
+  });
+  expect(await voiceStatus(env)).toEqual({ available: false });
+
+  // Clearing with null or empty string removes the saved secret.
+  const clearedNull = await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      model: "",
+      apiKey: null,
+    },
+    env,
+  );
+  expect(clearedNull.hasApiKey).toBe(false);
+  expect(clearedNull.apiKeyHint).toBeUndefined();
+  expect(clearedNull.available).toBe(true);
+
+  await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      apiKey: "plain-token-abcd",
+    },
+    env,
+  );
+  expect((await getVoiceConfig(env)).apiKeyHint).toBe("••••abcd");
+
+  const clearedEmpty = await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      apiKey: "",
+    },
+    env,
+  );
+  expect(clearedEmpty.hasApiKey).toBe(false);
+  expect(clearedEmpty.apiKeyHint).toBeUndefined();
+});
+
+it("forwards audio to OpenAI-compatible services with optional Authorization, model fallback, and text/plain support", async () => {
+  const { env, auth, params } = await setup();
+  await rm(auth);
+  await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "https://api.siliconflow.cn/v1/",
+      model: "FunAudioLLM/SenseVoiceSmall",
+      apiKey: "sk-custom-key-4321",
+    },
+    env,
+  );
+  const fetcher = vi.fn(async () => Response.json({ text: "你好，自定义语音" }));
+  vi.stubGlobal("fetch", fetcher);
+
+  expect(await transcribeVoice(params, env)).toEqual({ ok: true, text: "你好，自定义语音" });
+  expect(fetcher).toHaveBeenCalledOnce();
+  const [url, options] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+  expect(url).toBe("https://api.siliconflow.cn/v1/audio/transcriptions");
+  expect(options.redirect).toBe("error");
+  expect(options.headers).toEqual({
+    Accept: "application/json",
+    Authorization: "Bearer sk-custom-key-4321",
+  });
+  const form = options.body as FormData;
+  expect(form.get("model")).toBe("FunAudioLLM/SenseVoiceSmall");
+  const file = form.get("file") as File;
+  expect(file).toBeInstanceOf(Blob);
+  expect(file.name).toBe("voice.webm");
+
+  // Local server without API key and empty model defaults to whisper-1 and omits Authorization.
+  await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "http://127.0.0.1:8000",
+      model: "",
+      apiKey: null,
+    },
+    env,
+  );
+  const localFetcher = vi.fn(
+    async () =>
+      new Response("local plain text", {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      }),
+  );
+  vi.stubGlobal("fetch", localFetcher);
+  expect(
+    await transcribeVoice({ path: params.path, mimeType: "audio/mp4;codecs=mp4a.40.2" }, env),
+  ).toEqual({
+    ok: true,
+    text: "local plain text",
+  });
+  const [localUrl, localOptions] = localFetcher.mock.calls[0] as unknown as [string, RequestInit];
+  expect(localUrl).toBe("http://127.0.0.1:8000/v1/audio/transcriptions");
+  expect(localOptions.headers).toEqual({ Accept: "application/json" });
+  const localForm = localOptions.body as FormData;
+  expect(localForm.get("model")).toBe("whisper-1");
+  expect((localForm.get("file") as File).name).toBe("voice.m4a");
+});
+
+it.each([
+  [401, "credentials-unavailable"],
+  [403, "credentials-unavailable"],
+  [429, "rate-limited"],
+  [400, "audio-format"],
+  [415, "audio-format"],
+  [422, "audio-format"],
+  [500, "service-rejected"],
+])("maps OpenAI-compatible HTTP %s to %s", async (status, code) => {
+  const { env, auth, params } = await setup();
+  await rm(auth);
+  await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "https://api.siliconflow.cn/v1",
+      model: "FunAudioLLM/SenseVoiceSmall",
+      apiKey: "sk-custom-key-4321",
+    },
+    env,
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(JSON.stringify({ error: "secret" }), { status })),
+  );
+  const result = await transcribeVoice(params, env);
+  expect(result).toEqual({ ok: false, error: { code } });
+  expect(JSON.stringify(result)).not.toContain("sk-custom-key-4321");
+});
+
+it("maps OpenAI-compatible network and timeout failures safely", async () => {
+  const { env, auth, params } = await setup();
+  await rm(auth);
+  await setVoiceConfig(
+    {
+      mode: "openai-compatible",
+      baseUrl: "https://api.siliconflow.cn/v1",
+      model: "whisper-1",
+    },
+    env,
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      throw new Error("connection refused");
+    }),
+  );
+  expect(await transcribeVoice(params, env)).toEqual({
+    ok: false,
+    error: { code: "network" },
+  });
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+  expect(await transcribeVoice(params, env)).toEqual({
+    ok: false,
+    error: { code: "timeout" },
+  });
+  expect(timeout).toHaveBeenCalledWith(90_000);
 });

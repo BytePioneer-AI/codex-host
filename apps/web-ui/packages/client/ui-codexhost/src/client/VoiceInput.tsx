@@ -176,9 +176,11 @@ export function VoiceInputButton({
       if (document.visibilityState === "visible") refresh();
     };
     refresh();
+    const unsubscribe = voiceApi.subscribeStatusChange(refresh);
     document.addEventListener("visibilitychange", visible);
     return () => {
       active = false;
+      unsubscribe();
       document.removeEventListener("visibilitychange", visible);
     };
   }, [sessionId]);

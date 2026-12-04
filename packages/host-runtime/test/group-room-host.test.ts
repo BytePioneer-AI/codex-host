@@ -26,6 +26,7 @@ import {
   groupsReadMessagesResultSchema,
   groupsRebindMemberResultSchema,
   groupsUpdateMemberResultSchema,
+  groupsUpdateResultSchema,
   harnessIdSchema,
   hostThreadIdSchema,
   rolesSaveResultSchema,
@@ -337,14 +338,15 @@ it("starts official Codex Turns natively and reads only the matching completed T
   );
 });
 
-it("stops after five agent hops and clears the breaker on the next human post", async () => {
+it("stops after ten agent hops by default and clears the breaker on the next human post", async () => {
   const { create, post, read, started, answer } = await setup();
-  const { roomId, members } = await create([
+  const { roomId, members, maxAgentHops } = await create([
     { kind: "harness", harnessId: "pi", handle: "a" },
     { kind: "harness", harnessId: "pi", handle: "b" },
   ]);
+  expect(maxAgentHops).toBe(10);
   await post(roomId, `${formatGroupMemberMentionLink("a", "a")} start`);
-  for (let hop = 0; hop <= 5; hop++) {
+  for (let hop = 0; hop <= 10; hop++) {
     const session = hop % 2;
     const turn = await started(members[session]!.threadId);
     await answer(
@@ -357,10 +359,12 @@ it("stops after five agent hops and clears the breaker on the next human post", 
   }
   await vi.waitFor(async () => {
     const messages = await read(roomId);
-    expect(messages.map(({ hopCount }) => hopCount)).toEqual([0, 0, 1, 2, 3, 4, 5, 5]);
+    expect(messages.map(({ hopCount }) => hopCount)).toEqual([
+      0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10,
+    ]);
     expect(messages.at(-1)).toMatchObject({
       senderType: "system",
-      content: expect.stringContaining("5-hop limit"),
+      content: expect.stringContaining("10-hop limit"),
     });
   });
   const resumed = await post(roomId, `${formatGroupMemberMentionLink("a", "a")} resume`);
@@ -368,14 +372,14 @@ it("stops after five agent hops and clears the breaker on the next human post", 
   await started(members[0]!.threadId);
 });
 
-it("allows unbounded agent relays when unlimitedAgentHops is enabled and restores maxAgentHops when disabled", async () => {
+it("allows unlimited agent relays at zero and trips the breaker after setting a finite limit", async () => {
   const { call, create, post, read, started, answer } = await setup();
   const { roomId, members } = await create(
     [
       { kind: "harness", harnessId: "pi", handle: "a" },
       { kind: "harness", harnessId: "pi", handle: "b" },
     ],
-    { maxAgentHops: 2, unlimitedAgentHops: true },
+    { maxAgentHops: 0 },
   );
   await post(roomId, `${formatGroupMemberMentionLink("a", "a")} kick off`);
   for (let hop = 0; hop < 4; hop++) {
@@ -396,18 +400,16 @@ it("allows unbounded agent relays when unlimitedAgentHops is enabled and restore
     expect(messages.some((m) => m.senderType === "system")).toBe(false);
   });
 
-  // Turning off unlimitedAgentHops restores the saved maxAgentHops (2) breaker.
-  const updated = (await call(GROUPS_UPDATE_METHOD, {
-    roomId,
-    unlimitedAgentHops: false,
-  })) as { room: { maxAgentHops: number; unlimitedAgentHops?: boolean } };
+  const updated = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, maxAgentHops: 2 }),
+  );
   expect(updated.room.maxAgentHops).toBe(2);
-  expect(updated.room.unlimitedAgentHops).toBeUndefined();
   await answer(hop4Turn, 0, `${formatGroupMemberMentionLink("b", "b")} stop?`);
   await vi.waitFor(async () => {
     const messages = await read(roomId);
     expect(messages.at(-1)).toMatchObject({
       senderType: "system",
+      hopCount: 4,
       content: expect.stringContaining("2-hop limit"),
     });
   });

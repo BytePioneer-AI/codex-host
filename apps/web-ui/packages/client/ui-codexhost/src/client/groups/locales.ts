@@ -60,10 +60,10 @@ export const en = {
   "settings.unmentioned.all.desc": "Wake all active members in parallel",
   "settings.allowAgentMentions": "Allow member @ relay",
   "settings.allowAgentMentions.desc": "Let agents @mention each other up to the hop limit",
-  "settings.unlimitedAgentHops": "Unlimited relay hops",
-  "settings.unlimitedAgentHops.caution":
-    "Members can relay indefinitely for unattended runs. May consume significant tokens—pause relay or stop members anytime.",
   "settings.maxAgentHops": "Relay hop limit",
+  "settings.maxAgentHops.hint": "0 = unlimited",
+  "settings.maxAgentHops.unlimitedCaution":
+    "Unlimited relay is active for unattended runs. This may consume significant tokens—pause relay or stop members anytime.",
   "settings.memberNames": "Manage members ({count})",
   "settings.pin": "Pin to top",
   "settings.unpin": "Unpin from top",
@@ -255,10 +255,10 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "settings.unmentioned.all.desc": "并行唤醒群内所有未静音的活跃成员",
   "settings.allowAgentMentions": "允许成员互相 @ 接力",
   "settings.allowAgentMentions.desc": "成员回复中 @ 其他成员时自动接力唤醒",
-  "settings.unlimitedAgentHops": "不限制接力跳数",
-  "settings.unlimitedAgentHops.caution":
-    "开启后成员可一直自主接力（适合挂机推进），可能持续消耗较多 Token，随时可暂停接力或停止成员。",
   "settings.maxAgentHops": "自动接力跳数上限",
+  "settings.maxAgentHops.hint": "0 表示不限制",
+  "settings.maxAgentHops.unlimitedCaution":
+    "当前为不限制模式（适合挂机推进），可能持续消耗较多 Token，随时可暂停接力或停止成员。",
   "settings.memberNames": "成员管理（{count}）",
   "settings.pin": "置顶群聊",
   "settings.unpin": "取消置顶",

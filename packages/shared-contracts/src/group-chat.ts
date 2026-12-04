@@ -3,7 +3,7 @@ import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./age
 import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } from "./ids.js";
 
 export const GROUP_CONTEXT_MAX_BYTES = 16_384;
-export const DEFAULT_GROUP_MAX_AGENT_HOPS = 5;
+export const DEFAULT_GROUP_MAX_AGENT_HOPS = 10;
 export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
 
@@ -16,7 +16,7 @@ export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
 
 const nonnegativeInteger = z.int().nonnegative();
 const positiveInteger = z.int().positive();
-const maxAgentHopsSchema = positiveInteger.max(MAX_GROUP_AGENT_HOPS);
+const maxAgentHopsSchema = nonnegativeInteger.max(MAX_GROUP_AGENT_HOPS);
 const nonblankString = z.string().refine((value) => value.trim().length > 0);
 const timestamp = z.iso.datetime();
 const optionalMemberEdits = {
@@ -64,7 +64,6 @@ export const groupRoomSchema = z
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
-    unlimitedAgentHops: z.boolean().optional(),
     lastSeq: nonnegativeInteger,
     lastSpeakerMemberId: groupMemberIdSchema.optional(),
     rosterVersion: nonnegativeInteger,
@@ -162,7 +161,6 @@ const roomEdits = {
   unmentionedPolicy: groupUnmentionedPolicySchema.optional(),
   allowAgentMentions: z.boolean().optional(),
   maxAgentHops: maxAgentHopsSchema.optional(),
-  unlimitedAgentHops: z.boolean().optional(),
 };
 
 export const groupsListParamsSchema = z.strictObject({});

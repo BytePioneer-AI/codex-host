@@ -22,7 +22,7 @@ const room = {
   defaultCwd: "/workspace",
   unmentionedPolicy: "none",
   allowAgentMentions: true,
-  maxAgentHops: 5,
+  maxAgentHops: 10,
   lastSeq: 1,
   rosterVersion: 1,
   humanEpoch: 1,
@@ -121,8 +121,7 @@ describe("Group Chat contracts", () => {
       contracts.groupsUpdateParamsSchema,
       {
         roomId,
-        maxAgentHops: contracts.MAX_GROUP_AGENT_HOPS,
-        unlimitedAgentHops: true,
+        maxAgentHops: 0,
         pinned: true,
         relayPaused: true,
       },
@@ -221,7 +220,7 @@ describe("Group Chat contracts", () => {
     expect(contracts.groupsReadMessagesParamsSchema.safeParse({ roomId, limit: 1.5 }).success).toBe(
       false,
     );
-    for (const maxAgentHops of [0, contracts.MAX_GROUP_AGENT_HOPS + 1]) {
+    for (const maxAgentHops of [-1, contracts.MAX_GROUP_AGENT_HOPS + 1]) {
       expect(contracts.groupsUpdateParamsSchema.safeParse({ roomId, maxAgentHops }).success).toBe(
         false,
       );

@@ -208,7 +208,6 @@ export class GroupRoomHost {
       unmentionedPolicy: input.unmentionedPolicy ?? "none",
       allowAgentMentions: input.allowAgentMentions ?? true,
       maxAgentHops: input.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS,
-      ...(input.unlimitedAgentHops ? { unlimitedAgentHops: true } : {}),
       lastSeq: 0,
       rosterVersion: 1,
       humanEpoch: 0,
@@ -278,10 +277,6 @@ export class GroupRoomHost {
       if (patch.allowAgentMentions !== undefined)
         room.allowAgentMentions = patch.allowAgentMentions;
       if (patch.maxAgentHops !== undefined) room.maxAgentHops = patch.maxAgentHops;
-      if (patch.unlimitedAgentHops !== undefined) {
-        if (patch.unlimitedAgentHops) room.unlimitedAgentHops = true;
-        else delete room.unlimitedAgentHops;
-      }
       if (patch.pinned !== undefined) room.pinned = patch.pinned;
       if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
       validateGroupRoster(room);
@@ -291,7 +286,7 @@ export class GroupRoomHost {
           wake.hop > 0 &&
           (room.relayPaused ||
             !room.allowAgentMentions ||
-            (!room.unlimitedAgentHops && wake.hop > room.maxAgentHops)),
+            (room.maxAgentHops > 0 && wake.hop > room.maxAgentHops)),
       );
       return { room: await this.#save(room) };
     });
@@ -559,11 +554,7 @@ export class GroupRoomHost {
           ? wake.roomId === room.roomId && wake.memberId === sender.memberId
           : !flight && Boolean(activeTurn)));
     const breaker = Boolean(
-      sender &&
-      relayAllowed &&
-      targets.length &&
-      !room.unlimitedAgentHops &&
-      hop >= room.maxAgentHops,
+      sender && relayAllowed && targets.length && room.maxAgentHops > 0 && hop >= room.maxAgentHops,
     );
     const message = await this.#append(room, {
       senderType,
@@ -678,7 +669,7 @@ export class GroupRoomHost {
         (!this.#wakeValid(room.roomId, wake.originMemberId, wake.epoch) ||
           room.relayPaused ||
           !room.allowAgentMentions ||
-          (!room.unlimitedAgentHops && wake.hop > room.maxAgentHops)))
+          (room.maxAgentHops > 0 && wake.hop > room.maxAgentHops)))
     )
       return null;
     const member = room.members.find(

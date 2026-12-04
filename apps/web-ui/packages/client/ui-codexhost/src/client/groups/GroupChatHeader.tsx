@@ -1,5 +1,5 @@
 /** Two-row frosted HUD Group Chat header: identity + actions on row 1, direct-jump member status pills on row 2. */
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useState, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   MAX_GROUP_AGENT_HOPS,
@@ -57,6 +57,8 @@ export function GroupChatHeader({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(room.title);
   const [hopsDraft, setHopsDraft] = useState(String(room.maxAgentHops));
+  const hopsInputId = useId();
+  const hopsHintId = `${hopsInputId}-hint`;
   const [memberNamesOpen, setMemberNamesOpen] = useState(false);
   const [memberNameDrafts, setMemberNameDrafts] = useState<Record<string, string>>({});
   const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
@@ -140,7 +142,7 @@ export function GroupChatHeader({
       setHopsDraft(String(room.maxAgentHops));
       return;
     }
-    const clamped = Math.max(1, Math.min(MAX_GROUP_AGENT_HOPS, parsed));
+    const clamped = Math.max(0, Math.min(MAX_GROUP_AGENT_HOPS, parsed));
     setHopsDraft(String(clamped));
     if (clamped !== room.maxAgentHops) {
       void groupStore
@@ -339,49 +341,44 @@ export function GroupChatHeader({
 
               {room.allowAgentMentions && (
                 <>
-                  <div className={css.settingsSwitchRow}>
-                    <span className={css.settingsLabel}>{t("settings.unlimitedAgentHops")}</span>
-                    <Switch
-                      checked={room.unlimitedAgentHops === true}
-                      label={t("settings.unlimitedAgentHops")}
-                      onChange={(next) => {
-                        void groupStore
-                          .updateRoom({ roomId: room.roomId, unlimitedAgentHops: next })
-                          .catch(() => undefined);
+                  <div className={css.settingsHopsRow}>
+                    <div>
+                      <label className={css.settingsLabel} htmlFor={hopsInputId}>
+                        {t("settings.maxAgentHops")}
+                      </label>
+                      <div className={css.settingsHopsHint} id={hopsHintId}>
+                        {t("settings.maxAgentHops.hint")}
+                      </div>
+                    </div>
+                    <input
+                      id={hopsInputId}
+                      aria-describedby={hopsHintId}
+                      type="number"
+                      min={0}
+                      max={MAX_GROUP_AGENT_HOPS}
+                      className={css.hopsInput}
+                      value={hopsDraft}
+                      onChange={(e) => setHopsDraft(e.target.value)}
+                      onCompositionStart={settingsIme.onCompositionStart}
+                      onCompositionEnd={settingsIme.onCompositionEnd}
+                      onBlur={() => {
+                        settingsIme.onBlur();
+                        commitHops();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !settingsIme.isComposing(e)) {
+                          e.preventDefault();
+                          commitHops();
+                        }
                       }}
                     />
                   </div>
-
-                  {room.unlimitedAgentHops === true ? (
+                  {room.maxAgentHops === 0 ? (
                     <div className={css.settingsCautionNote} role="note">
                       <IconWarningOutlineRegular size={13} className={css.settingsCautionIcon} />
-                      <span>{t("settings.unlimitedAgentHops.caution")}</span>
+                      <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
                     </div>
-                  ) : (
-                    <div className={css.settingsHopsRow}>
-                      <span className={css.settingsLabel}>{t("settings.maxAgentHops")}</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={MAX_GROUP_AGENT_HOPS}
-                        className={css.hopsInput}
-                        value={hopsDraft}
-                        onChange={(e) => setHopsDraft(e.target.value)}
-                        onCompositionStart={settingsIme.onCompositionStart}
-                        onCompositionEnd={settingsIme.onCompositionEnd}
-                        onBlur={() => {
-                          settingsIme.onBlur();
-                          commitHops();
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && !settingsIme.isComposing(e)) {
-                            e.preventDefault();
-                            commitHops();
-                          }
-                        }}
-                      />
-                    </div>
-                  )}
+                  ) : null}
                 </>
               )}
 

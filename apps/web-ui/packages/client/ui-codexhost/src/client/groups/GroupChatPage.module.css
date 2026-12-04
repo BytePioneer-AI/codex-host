@@ -425,6 +425,11 @@
   gap: 10px;
 }
 
+.settingsHopsHint {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+}
+
 .hopsInput {
   width: 64px;
   height: 28px;

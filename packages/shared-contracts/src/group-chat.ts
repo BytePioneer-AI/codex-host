@@ -11,7 +11,7 @@ export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8
 export const groupRoomIdSchema = z.union([z.uuidv4(), remoteGroupRoomIdSchema]);
 export const groupMemberIdSchema = z.uuidv4();
 export const groupMemberHandleSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/u);
-export const groupUnmentionedPolicySchema = z.enum(["none", "last_speaker", "all"]);
+export const groupUnmentionedPolicySchema = z.enum(["none", "last_speaker", "all", "member"]);
 export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
 
 const nonnegativeInteger = z.int().nonnegative();
@@ -62,6 +62,7 @@ export const groupRoomSchema = z
     defaultCwd: nonblankString,
     projectlessWorkspace: groupProjectlessWorkspaceSchema.optional(),
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
+    unmentionedMemberId: groupMemberIdSchema.optional(),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
     lastSeq: nonnegativeInteger,
@@ -75,7 +76,14 @@ export const groupRoomSchema = z
     members: z.array(groupMemberSchema),
     remote: groupRoomRemoteHostSchema.optional(),
   })
-  .superRefine(({ members }, context) => {
+  .superRefine(({ members, unmentionedPolicy, unmentionedMemberId }, context) => {
+    if (unmentionedPolicy === "member" && unmentionedMemberId === undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["unmentionedMemberId"],
+        message: "A default member is required for the member reply policy",
+      });
+    }
     const handles = new Set<string>();
     for (const [index, { handle, status }] of members.entries()) {
       if (status === "removed") continue;
@@ -158,7 +166,6 @@ const roomIdentity = { roomId: groupRoomIdSchema };
 const memberIdentity = { ...roomIdentity, memberId: groupMemberIdSchema };
 const roomEdits = {
   title: nonblankString.optional(),
-  unmentionedPolicy: groupUnmentionedPolicySchema.optional(),
   allowAgentMentions: z.boolean().optional(),
   maxAgentHops: maxAgentHopsSchema.optional(),
 };
@@ -177,6 +184,7 @@ export const groupsGetResultSchema = z.object({
 });
 export const groupsCreateParamsSchema = z.strictObject({
   ...roomEdits,
+  unmentionedPolicy: groupUnmentionedPolicySchema.exclude(["member"]).optional(),
   defaultCwd: nonblankString.optional(),
   members: z.array(groupCreateMemberInputSchema),
 });
@@ -184,6 +192,8 @@ export const groupsCreateResultSchema = z.object({ room: groupRoomSchema });
 export const groupsUpdateParamsSchema = z.strictObject({
   ...roomIdentity,
   ...roomEdits,
+  unmentionedPolicy: groupUnmentionedPolicySchema.optional(),
+  unmentionedMemberId: groupMemberIdSchema.nullable().optional(),
   pinned: z.boolean().optional(),
   relayPaused: z.boolean().optional(),
 });

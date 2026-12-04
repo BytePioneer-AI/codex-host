@@ -90,6 +90,29 @@ describe("Group Chat contracts", () => {
     ).toBe(true);
   });
 
+  it("requires a default member ID for a room using the member reply policy", () => {
+    const memberDefault = { ...room, unmentionedPolicy: "member" };
+    expect(contracts.groupRoomSchema.safeParse(memberDefault).success).toBe(false);
+    const pinned = { ...memberDefault, unmentionedMemberId: memberId };
+    expect(contracts.groupRoomSchema.parse(pinned)).toEqual(pinned);
+  });
+
+  it("accepts member reply policy edits but not member defaults at creation", () => {
+    const pin = { unmentionedPolicy: "member", unmentionedMemberId: memberId };
+    expect(contracts.groupsUpdateParamsSchema.parse({ roomId, ...pin })).toEqual({
+      roomId,
+      ...pin,
+    });
+    const clear = { roomId, unmentionedPolicy: "none", unmentionedMemberId: null };
+    expect(contracts.groupsUpdateParamsSchema.parse(clear)).toEqual(clear);
+    expect(
+      contracts.groupsCreateParamsSchema.safeParse({
+        members: [harnessInput],
+        unmentionedPolicy: "member",
+      }).success,
+    ).toBe(false);
+  });
+
   it.each([
     [
       "list",

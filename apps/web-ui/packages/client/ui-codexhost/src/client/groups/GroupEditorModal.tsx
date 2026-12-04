@@ -15,7 +15,7 @@ import {
   type AgentRole,
   type GroupCreateMemberInput,
   type GroupRoom,
-  type GroupUnmentionedPolicy,
+  type GroupsCreateParams,
   type RoleAccentColor,
   type RoleAvatar as RoleAvatarRef,
 } from "@codexhost/shared-contracts";
@@ -41,6 +41,8 @@ import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesP
 import { groupsApi } from "./api.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
 import css from "./GroupEditorModal.module.css";
+
+type CreateReplyPolicy = NonNullable<GroupsCreateParams["unmentionedPolicy"]>;
 
 type PickerTab = "roles" | "harnesses" | "existing";
 
@@ -81,7 +83,7 @@ export interface GroupEditorModalProps {
     | ((input: {
         title?: string;
         defaultCwd?: string;
-        unmentionedPolicy: GroupUnmentionedPolicy;
+        unmentionedPolicy: CreateReplyPolicy;
         allowAgentMentions: boolean;
         maxAgentHops: number;
         members: GroupCreateMemberInput[];
@@ -164,7 +166,7 @@ export function GroupEditorModal({
   const [selected, setSelected] = useState<DraftMember[]>([]);
   const [harnessModels, setHarnessModels] = useState<Record<string, string>>({});
   const [collabOpen, setCollabOpen] = useState(false);
-  const [unmentionedPolicy, setUnmentionedPolicy] = useState<GroupUnmentionedPolicy>("none");
+  const [unmentionedPolicy, setUnmentionedPolicy] = useState<CreateReplyPolicy>("none");
   const [allowAgentMentions, setAllowAgentMentions] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);

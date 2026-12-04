@@ -6,7 +6,7 @@ import {
   resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
-  type GroupUnmentionedPolicy,
+  type GroupsCreateParams,
 } from "@codexhost/shared-contracts";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
@@ -35,6 +35,8 @@ import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvat
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
+
+type ReplyPolicyOption = NonNullable<GroupsCreateParams["unmentionedPolicy"]> | `member:${string}`;
 
 export interface GroupChatHeaderProps {
   readonly room: GroupRoom;
@@ -87,6 +89,8 @@ export function GroupChatHeader({
   }, [room.roomId]);
 
   const members = visibleRoomMembers(room);
+  const defaultMemberId =
+    room.unmentionedPolicy === "member" ? room.unmentionedMemberId : undefined;
   const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
 
   const isUnindexedRemoteThread = (member: GroupMember): boolean => {
@@ -305,19 +309,46 @@ export function GroupChatHeader({
 
               <div className={css.settingsField}>
                 <span className={css.settingsLabel}>{t("settings.unmentioned")}</span>
-                <SelectField<GroupUnmentionedPolicy>
+                <SelectField<ReplyPolicyOption>
                   size="sm"
                   portal={false}
                   ariaLabel={t("settings.unmentioned")}
-                  value={room.unmentionedPolicy}
+                  value={
+                    room.unmentionedPolicy === "member"
+                      ? defaultMemberId === undefined
+                        ? "none"
+                        : `member:${defaultMemberId}`
+                      : room.unmentionedPolicy
+                  }
                   options={[
                     { value: "none", label: t("settings.unmentioned.none") },
                     { value: "last_speaker", label: t("settings.unmentioned.last_speaker") },
                     { value: "all", label: t("settings.unmentioned.all") },
+                    ...members
+                      .filter(
+                        (member) =>
+                          member.status === "active" || member.memberId === defaultMemberId,
+                      )
+                      .map((member) => ({
+                        value: `member:${member.memberId}` as const,
+                        label: t(
+                          member.status === "muted"
+                            ? "settings.unmentioned.memberMuted"
+                            : "settings.unmentioned.member",
+                          { name: member.displayName },
+                        ),
+                      })),
                   ]}
                   onChange={(next) => {
+                    const patch =
+                      next === "none" || next === "last_speaker" || next === "all"
+                        ? { unmentionedPolicy: next }
+                        : {
+                            unmentionedPolicy: "member" as const,
+                            unmentionedMemberId: next.slice("member:".length),
+                          };
                     void groupStore
-                      .updateRoom({ roomId: room.roomId, unmentionedPolicy: next })
+                      .updateRoom({ roomId: room.roomId, ...patch })
                       .catch(() => undefined);
                   }}
                 />

@@ -1,12 +1,7 @@
 /** Main-column Multi-Harness Group Chat panel (`GROUP_CHAT_PANEL_ID = "codexhost-group-chat"`). */
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
-import type {
-  AgentRole,
-  GroupCreateMemberInput,
-  GroupMessage,
-  GroupUnmentionedPolicy,
-} from "@codexhost/shared-contracts";
+import type { AgentRole, GroupCreateMemberInput, GroupMessage } from "@codexhost/shared-contracts";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
@@ -163,14 +158,7 @@ export function GroupChatPage({
       content: payload.content,
       ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
       ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
-      ...(payload.targetMemberIds === undefined
-        ? {}
-        : { targetMemberIds: payload.targetMemberIds }),
     });
-  };
-
-  const handleChangePolicy = async (policy: GroupUnmentionedPolicy): Promise<void> => {
-    await groupStore.updateRoom({ roomId: room.roomId, unmentionedPolicy: policy });
   };
 
   return (
@@ -252,7 +240,9 @@ export function GroupChatPage({
         replyTarget={replyTarget}
         onClearReply={() => setReplyTarget(null)}
         onSend={handleSend}
-        onChangePolicy={handleChangePolicy}
+        onChangePolicy={async (patch) => {
+          await groupStore.updateRoom({ roomId: room.roomId, ...patch });
+        }}
         t={t}
       />
 

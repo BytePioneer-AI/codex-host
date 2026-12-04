@@ -18,7 +18,7 @@ import {
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
-  type GroupUnmentionedPolicy,
+  type GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -34,7 +34,6 @@ import { formatAttachmentBytes, isGroupAttachmentsEnabled, uploadGroupAttachment
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
-  appendMentionToDraftTail,
   deriveGroupComposerReplyTarget,
   serializeMentionDraft,
   type ComposerMentionSpan,
@@ -59,7 +58,6 @@ export interface GroupComposerSendPayload {
   readonly content: string;
   readonly attachments?: readonly GroupAttachment[];
   readonly replyToSeq?: number;
-  readonly targetMemberIds?: readonly string[];
 }
 
 export interface GroupComposerProps {
@@ -67,7 +65,9 @@ export interface GroupComposerProps {
   readonly replyTarget: GroupMessage | null;
   readonly onClearReply: () => void;
   readonly onSend: (payload: GroupComposerSendPayload) => Promise<void>;
-  readonly onChangePolicy: (policy: GroupUnmentionedPolicy) => Promise<void>;
+  readonly onChangePolicy: (
+    patch: Pick<GroupsUpdateParams, "unmentionedPolicy" | "unmentionedMemberId">,
+  ) => Promise<void>;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -244,7 +244,6 @@ export function GroupComposer({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [replyMenuOpen, setReplyMenuOpen] = useState(false);
-  const [replyOverrideMemberId, setReplyOverrideMemberId] = useState<string | null>(null);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -267,7 +266,6 @@ export function GroupComposer({
     revokeAllPreviews();
     setDragging(false);
     setMentionMatch(null);
-    setReplyOverrideMemberId(null);
     setReplyMenuOpen(false);
     setError(null);
   }, [room.roomId]);
@@ -286,13 +284,8 @@ export function GroupComposer({
   const allLabel = allToken.replace(/^@/u, "");
   const content = useMemo(() => serializeMentionDraft(draft, room.members), [draft, room.members]);
   const effectiveReply = useMemo(
-    () =>
-      deriveGroupComposerReplyTarget({
-        room,
-        content,
-        overrideMemberId: replyOverrideMemberId,
-      }),
-    [room, content, replyOverrideMemberId],
+    () => deriveGroupComposerReplyTarget({ room, content }),
+    [room, content],
   );
   const lastSpeaker = activeMembers.find((member) => member.memberId === room.lastSpeakerMemberId);
 
@@ -563,15 +556,11 @@ export function GroupComposer({
         content,
         ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         ...(replyTarget ? { replyToSeq: replyTarget.seq } : {}),
-        ...(effectiveReply.targetMemberIds === undefined
-          ? {}
-          : { targetMemberIds: effectiveReply.targetMemberIds }),
       });
       setDraft({ text: "", spans: [] });
       setAttachments([]);
       revokeAllPreviews();
       setMentionMatch(null);
-      setReplyOverrideMemberId(null);
       onClearReply();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -674,40 +663,35 @@ export function GroupComposer({
           ? t("composer.replyTooltipNoLastSpeaker")
           : effectiveReply.reason === "muted_mention"
             ? t("composer.replyTooltipMutedMention")
-            : t("composer.replyTooltipNone");
-
-  const appendMentionFromReplyMenu = (label: string, target: string): void => {
-    const result = appendMentionToDraftTail(draft, label, target);
-    setDraft(result.draft);
-    setMentionMatch(null);
-    setError(null);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(result.nextCursor, result.nextCursor);
-      }
-    });
-  };
+            : effectiveReply.reason === "muted_default_member"
+              ? t("composer.replyTooltipMutedDefaultMember")
+              : t("composer.replyTooltipNone");
 
   const replyPolicies = ["none", "last_speaker", "all"] as const;
+  const pinnedMember =
+    room.unmentionedPolicy === "member" && room.unmentionedMemberId !== undefined
+      ? memberById.get(room.unmentionedMemberId)
+      : undefined;
+  const replyMenuMembers =
+    pinnedMember?.status === "muted" ? [...activeMembers, pinnedMember] : activeMembers;
   const replyMenuItems: MenuEntry[] = [
-    ...(activeMembers.length > 0
+    ...(replyMenuMembers.length > 0
       ? [
           {
             type: "label" as const,
             id: "member-label",
-            text:
-              effectiveReply.source === "explicit"
-                ? t("composer.replyMenuExplicitMemberSection")
-                : t("composer.replyMenuMemberSection"),
+            text: t("composer.replyMenuMemberSection"),
           },
-          ...activeMembers.map((member) => ({
+          ...replyMenuMembers.map((member) => ({
             id: `member:${member.memberId}`,
             label: (
               <span className={css.replyMenuRow}>
                 <MemberAvatar member={member} size={16} />
-                <span className={css.replyMenuText}>{member.displayName}</span>
+                <span className={css.replyMenuText}>
+                  {member.status === "muted"
+                    ? `${member.displayName} · ${t("member.status.muted")}`
+                    : member.displayName}
+                </span>
               </span>
             ),
           })),
@@ -724,41 +708,24 @@ export function GroupComposer({
     })),
   ];
 
-  const replyMenuSelectedIds = useMemo<string[]>(() => {
-    const selected = [`policy:${room.unmentionedPolicy}`];
-    if (effectiveReply.source === "override" && effectiveReply.members[0] !== undefined) {
-      selected.push(`member:${effectiveReply.members[0].memberId}`);
-    } else if (effectiveReply.source === "explicit" && effectiveReply.kind === "members") {
-      for (const member of effectiveReply.members) {
-        selected.push(`member:${member.memberId}`);
-      }
-    }
-    return selected;
-  }, [effectiveReply, room.unmentionedPolicy]);
+  const replyMenuSelectedId =
+    room.unmentionedPolicy === "member" && room.unmentionedMemberId !== undefined
+      ? `member:${room.unmentionedMemberId}`
+      : `policy:${room.unmentionedPolicy}`;
 
   const handleReplyMenuSelect = (id: string): void => {
     setReplyMenuOpen(false);
+    if (id === replyMenuSelectedId) return;
     if (id.startsWith("member:")) {
-      const memberId = id.slice("member:".length);
-      if (effectiveReply.source === "explicit") {
-        if (
-          effectiveReply.kind !== "all" &&
-          !effectiveReply.members.some((member) => member.memberId === memberId)
-        ) {
-          const member = memberById.get(memberId);
-          if (member !== undefined) appendMentionFromReplyMenu(member.displayName, member.memberId);
-        }
-      } else {
-        setReplyOverrideMemberId((prev) => (prev === memberId ? null : memberId));
-      }
+      void onChangePolicy({
+        unmentionedPolicy: "member",
+        unmentionedMemberId: id.slice("member:".length),
+      }).catch(() => undefined);
       return;
     }
-    if (!id.startsWith("policy:")) return;
-    const policy = replyPolicies.find((option) => option === id.slice("policy:".length));
-    if (policy === undefined) return;
-    setReplyOverrideMemberId(null);
-    if (policy !== room.unmentionedPolicy) {
-      void onChangePolicy(policy).catch(() => undefined);
+    const policy = replyPolicies.find((option) => id === `policy:${option}`);
+    if (policy !== undefined) {
+      void onChangePolicy({ unmentionedPolicy: policy }).catch(() => undefined);
     }
   };
 
@@ -1025,7 +992,7 @@ export function GroupComposer({
                 className={css.replyMenuAnchor}
                 listClassName={css.replyMenu}
                 items={replyMenuItems}
-                selectedIds={replyMenuSelectedIds}
+                selectedId={replyMenuSelectedId}
                 onSelect={handleReplyMenuSelect}
                 anchor={
                   <button

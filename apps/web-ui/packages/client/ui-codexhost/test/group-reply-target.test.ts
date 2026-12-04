@@ -5,10 +5,8 @@ import {
   type GroupMember,
 } from "@codexhost/shared-contracts";
 import {
-  appendMentionToDraftTail,
   deriveGroupComposerReplyTarget,
   serializeMentionDraft,
-  type MentionDraft,
 } from "../src/client/groups/reply-target.ts";
 
 type ReplyTargetRoom = Parameters<typeof deriveGroupComposerReplyTarget>[0]["room"];
@@ -50,6 +48,10 @@ function withPolicy(
   return { ...room, unmentionedPolicy, lastSpeakerMemberId };
 }
 
+function withPinnedMember(unmentionedMemberId?: string): ReplyTargetRoom {
+  return { ...room, unmentionedPolicy: "member", unmentionedMemberId };
+}
+
 describe("deriveGroupComposerReplyTarget", () => {
   it.each([
     ["none", room, { kind: "none", members: [] }],
@@ -74,6 +76,22 @@ describe("deriveGroupComposerReplyTarget", () => {
       withPolicy("last_speaker"),
       { kind: "none", members: [], reason: "no_last_speaker" },
     ],
+    ["active pinned member", withPinnedMember(bob.memberId), { kind: "members", members: [bob] }],
+    [
+      "muted pinned member",
+      withPinnedMember(muted.memberId),
+      { kind: "none", members: [], reason: "muted_default_member" },
+    ],
+    [
+      "removed pinned member",
+      withPinnedMember(removed.memberId),
+      { kind: "none", members: [], reason: "no_default_member" },
+    ],
+    [
+      "missing pinned member",
+      withPinnedMember(),
+      { kind: "none", members: [], reason: "no_default_member" },
+    ],
   ] as const)("resolves room default: %s", (_scenario, room, expected) => {
     expect(deriveGroupComposerReplyTarget({ room, content: "hello team" })).toEqual({
       source: "default",
@@ -96,7 +114,7 @@ describe("deriveGroupComposerReplyTarget", () => {
       const content = serializeMentionDraft(draft, room.members);
       expect(content).toBe(`${formatGroupMemberMentionLink(label, target)} hello`);
       expect(
-        deriveGroupComposerReplyTarget({ room: withPolicy("last_speaker", bob.memberId), content }),
+        deriveGroupComposerReplyTarget({ room: withPinnedMember(bob.memberId), content }),
       ).toEqual({ source: "explicit", ...expected });
     },
   );
@@ -115,6 +133,19 @@ describe("deriveGroupComposerReplyTarget", () => {
       kind: "members",
       source: "explicit",
       members: [member],
+    });
+  });
+
+  it("does not use a pinned default when the draft explicitly addresses a muted member", () => {
+    const content = serializeMentionDraft(plainDraft("@Muted Bot check"), room.members);
+    expect(content).toBe(`${formatGroupMemberMentionLink("Muted Bot", muted.memberId)} check`);
+    expect(
+      deriveGroupComposerReplyTarget({ room: withPinnedMember(bob.memberId), content }),
+    ).toEqual({
+      kind: "none",
+      source: "explicit",
+      members: [],
+      reason: "muted_mention",
     });
   });
 
@@ -170,45 +201,6 @@ describe("deriveGroupComposerReplyTarget", () => {
       room.members,
     );
     expect(content).toBe(`${aliceLink} and \`@all\` ${bobLink}`);
-    expect(deriveGroupComposerReplyTarget({ room, content })).toEqual({
-      kind: "members",
-      source: "explicit",
-      members: [alice, bob],
-    });
-  });
-
-  it("resolves single-message member override ahead of room default and ignores inactive members", () => {
-    const allRoom = withPolicy("all");
-    expect(
-      deriveGroupComposerReplyTarget({ room: allRoom, content: "ping", overrideMemberId: "bob" }),
-    ).toEqual({
-      kind: "members",
-      source: "override",
-      members: [bob],
-      targetMemberIds: ["bob"],
-    });
-    expect(
-      deriveGroupComposerReplyTarget({ room: allRoom, content: "ping", overrideMemberId: "muted" }),
-    ).toEqual({
-      kind: "all",
-      source: "default",
-      members: [alice, bob, allHands],
-    });
-  });
-
-  it("explicit @mention in content takes precedence over single-message member override", () => {
-    const content = serializeMentionDraft(plainDraft("@Alice check"), room.members);
-    expect(deriveGroupComposerReplyTarget({ room, content, overrideMemberId: "bob" })).toEqual({
-      kind: "members",
-      source: "explicit",
-      members: [alice],
-    });
-  });
-
-  it("appendMentionToDraftTail closes open fenced blocks before appending a structured mention", () => {
-    const base: MentionDraft = { text: "@Alice look:\n```ts\nconst x = 1;", spans: [] };
-    const { draft } = appendMentionToDraftTail(base, bob.displayName, bob.memberId);
-    const content = serializeMentionDraft(draft, room.members);
     expect(deriveGroupComposerReplyTarget({ room, content })).toEqual({
       kind: "members",
       source: "explicit",

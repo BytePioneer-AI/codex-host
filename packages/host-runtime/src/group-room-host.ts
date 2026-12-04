@@ -272,8 +272,27 @@ export class GroupRoomHost {
   update({ roomId, ...patch }: GroupsUpdateParams) {
     return this.#lock(roomId, async () => {
       const room = await this.#room(roomId);
+      const nextPolicy = patch.unmentionedPolicy ?? room.unmentionedPolicy;
+      if (nextPolicy === "member") {
+        const nextMemberId =
+          patch.unmentionedMemberId === null
+            ? undefined
+            : (patch.unmentionedMemberId ?? room.unmentionedMemberId);
+        if (
+          nextMemberId === undefined ||
+          !room.members.some((m) => m.memberId === nextMemberId && m.status !== "removed")
+        ) {
+          throw invalid("The member reply policy requires a non-removed room member");
+        }
+        room.unmentionedMemberId = nextMemberId;
+      } else {
+        if (patch.unmentionedMemberId != null && patch.unmentionedPolicy === undefined) {
+          throw invalid("A default member can only be set with the member reply policy");
+        }
+        delete room.unmentionedMemberId;
+      }
+      room.unmentionedPolicy = nextPolicy;
       if (patch.title !== undefined) room.title = patch.title;
-      if (patch.unmentionedPolicy !== undefined) room.unmentionedPolicy = patch.unmentionedPolicy;
       if (patch.allowAgentMentions !== undefined)
         room.allowAgentMentions = patch.allowAgentMentions;
       if (patch.maxAgentHops !== undefined) room.maxAgentHops = patch.maxAgentHops;
@@ -335,6 +354,14 @@ export class GroupRoomHost {
       );
       if (!changed) return { room, member };
       Object.assign(member, normalizedPatch);
+      if (
+        member.status === "removed" &&
+        room.unmentionedPolicy === "member" &&
+        room.unmentionedMemberId === memberId
+      ) {
+        room.unmentionedPolicy = "none";
+        delete room.unmentionedMemberId;
+      }
       room.rosterVersion++;
       validateGroupRoster(room);
       if (member.status !== "active")
@@ -534,7 +561,9 @@ export class GroupRoomHost {
           ? active
           : room.unmentionedPolicy === "last_speaker"
             ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
-            : [];
+            : room.unmentionedPolicy === "member"
+              ? active.filter((m) => m.memberId === room.unmentionedMemberId)
+              : [];
     }
     const activeTurn = sender ? this.options.activeTurn(sender.threadId) : undefined;
     const matchingFlight =

@@ -84,6 +84,7 @@ function isValidJsonValue(value: unknown): value is JsonValue {
       stack.push(current, JSON_VALIDATION_LEAVE);
       for (const key in current) {
         if (Object.hasOwn(current, key)) {
+          if (key === "__proto__") return false;
           stack.push(current[key]);
         }
       }

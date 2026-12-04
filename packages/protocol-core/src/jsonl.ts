@@ -51,8 +51,7 @@ export function parseJsonFrame(frame: Buffer<ArrayBufferLike>): JsonValue {
     throw new Error("Protocol stream contained an empty JSONL frame");
   }
   try {
-    // JSON.parse guarantees a valid non-circular JsonValue (primitives, arrays, plain objects).
-    return JSON.parse(decoder.decode(frame)) as JsonValue;
+    return jsonValueSchema.parse(JSON.parse(decoder.decode(frame)));
   } catch {
     throw new Error("Protocol stream contained invalid JSONL");
   }

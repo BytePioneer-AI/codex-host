@@ -140,14 +140,13 @@ function WidthHandle(props: {
  * @returns two active-phase width handles, or no controls outside the active phase.
  */
 export function ConversationWidthControls({ container, phase }: ConversationWidthControlsProps) {
-  const publishWidths = useCallback((container: HTMLDivElement): void => {
-    const target = container.parentElement ?? container;
-    const column = container.offsetWidth;
-    target.style.setProperty("--dsh-conversation-column-width", `${column}px`);
+  const publishWidths = useCallback((container: HTMLDivElement, column: number): void => {
+    // The axis registers these inputs without inheritance, so they belong on the body that derives from them.
+    container.style.setProperty("--dsh-conversation-column-width", `${column}px`);
     const preference = readWidthPreference();
-    if (preference === null) target.style.removeProperty("--dsh-chat-user-width");
+    if (preference === null) container.style.removeProperty("--dsh-chat-user-width");
     else
-      target.style.setProperty(
+      container.style.setProperty(
         "--dsh-chat-user-width",
         `${resolveContentWidth(column, preference)}px`,
       );
@@ -155,11 +154,18 @@ export function ConversationWidthControls({ container, phase }: ConversationWidt
 
   useLayoutEffect(() => {
     if (container === null) return;
-    const observer = new ResizeObserver(() => {
-      publishWidths(container);
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const sizes = entry.borderBoxSize;
+        if (sizes !== undefined && sizes.length > 0) {
+          for (const size of sizes) publishWidths(container, Math.round(size.inlineSize));
+        } else {
+          publishWidths(container, container.offsetWidth);
+        }
+      }
     });
-    observer.observe(container);
-    publishWidths(container);
+    observer.observe(container, { box: "border-box" });
+    publishWidths(container, container.offsetWidth);
     return () => {
       observer.disconnect();
     };
@@ -172,8 +178,7 @@ export function ConversationWidthControls({ container, phase }: ConversationWidt
   const onDrag = useCallback(
     (width: number): void => {
       if (container === null) return;
-      const target = container.parentElement ?? container;
-      target.style.setProperty(
+      container.style.setProperty(
         "--dsh-chat-user-width",
         `${resolveContentWidth(container.offsetWidth, width)}px`,
       );
@@ -188,7 +193,7 @@ export function ConversationWidthControls({ container, phase }: ConversationWidt
     [container],
   );
   const onEnd = useCallback((): void => {
-    if (container !== null) publishWidths(container);
+    if (container !== null) publishWidths(container, container.offsetWidth);
   }, [container, publishWidths]);
 
   if (container === null || phase !== "active") return null;

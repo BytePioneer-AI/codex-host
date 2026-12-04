@@ -30,6 +30,7 @@ import {
   CAPABILITY_FILTER_ORDER,
   CATEGORY_ORDER,
   CONTENT_LOCALE_STORAGE_KEY,
+  SORT_MODE_ORDER,
   blockedToggleReason,
   capabilityFilterLabel,
   catalogCapabilities,
@@ -42,6 +43,7 @@ import {
   extensionDescription,
   extensionDisplayName,
   findDesktopSlotConflictForExtension,
+  formatHostExtensionOperationError,
   formatMessage,
   hasCatalogUpdate,
   isToggleBlocked,
@@ -57,11 +59,13 @@ import {
   readContentLocalePreference,
   resolveAttentionDetail,
   resolveInstalledExtensionIconUrl,
+  sortModeLabel,
   type DesktopExtensionContentLocale,
   type DesktopExtensionContentLocalePreference,
   type DesktopExtensionFeedback,
   type DesktopExtensionMutationAction,
   type ExtensionCapabilityFilter,
+  type HostExtensionMarketplaceSortMode,
   type HostExtensionValidItem,
 } from "./desktop-extensions-shared.js";
 import { createRendererSettingsIcon } from "./icons.js";
@@ -254,6 +258,63 @@ export function createDesktopExtensionsSettingsPage(
       clearSearchButton.append(createRendererSettingsIcon("close", 12));
       searchBox.append(searchIcon, searchInput, clearSearchButton);
 
+      // Sort popover (Marketplace views only).
+      const sortWrap = createEl(document, "div", "settings-extensions__sort");
+      const sortButton = createEl(document, "button", "settings-extensions__filter-button");
+      sortButton.type = "button";
+      sortButton.dataset.action = "sort-menu";
+      sortButton.title = copy.sortLabel;
+      sortButton.setAttribute("aria-label", copy.sortLabel);
+      sortButton.setAttribute("aria-haspopup", "menu");
+      sortButton.setAttribute("aria-expanded", "false");
+      const sortLabelSpan = createEl(document, "span", "", copy.sortRecommended);
+      const sortActiveDot = createEl(document, "span", "settings-extensions__filter-dot");
+      sortActiveDot.hidden = true;
+      sortActiveDot.setAttribute("aria-hidden", "true");
+      sortButton.append(
+        createRendererSettingsIcon("arrow-up-down", 13),
+        sortLabelSpan,
+        sortActiveDot,
+        createRendererSettingsIcon("chevron-down", 11),
+      );
+
+      const sortMenu = createEl(
+        document,
+        "div",
+        "settings-extensions-menu settings-extensions-menu--sort",
+      );
+      sortMenu.dataset.menu = "sort";
+      sortMenu.setAttribute("role", "menu");
+      sortMenu.setAttribute("aria-label", copy.sortLabel);
+      sortMenu.hidden = true;
+
+      const sortOptionButtons = new Map<
+        HostExtensionMarketplaceSortMode,
+        { readonly button: HTMLButtonElement; readonly checkSlot: HTMLSpanElement }
+      >();
+      for (const mode of SORT_MODE_ORDER) {
+        const itemButton = createEl(
+          document,
+          "button",
+          "settings-extensions-menu__item settings-extensions-menu__item--radio",
+        );
+        itemButton.type = "button";
+        itemButton.setAttribute("role", "menuitemradio");
+        itemButton.dataset.sortOption = mode;
+        const labelSpan = createEl(
+          document,
+          "span",
+          "settings-extensions-menu__item-label",
+          sortModeLabel(mode, copy),
+        );
+        const checkSlot = createEl(document, "span", "settings-extensions-menu__check");
+        checkSlot.append(createRendererSettingsIcon("check", 13));
+        itemButton.append(labelSpan, checkSlot);
+        sortMenu.append(itemButton);
+        sortOptionButtons.set(mode, { button: itemButton, checkSlot });
+      }
+      sortWrap.append(sortButton, sortMenu);
+
       // Filter popover: capability/platform filters + content language switcher.
       const filterWrap = createEl(document, "div", "settings-extensions__filter");
       const filterButton = createEl(document, "button", "settings-extensions__filter-button");
@@ -430,7 +491,7 @@ export function createDesktopExtensionsSettingsPage(
       moreMenu.append(refreshMenuItem, copyDirectoryMenuItem, menuDivider, recoveryMenuItem);
       moreWrap.append(moreButton, moreMenu);
 
-      barActions.append(searchBox, filterWrap, moreWrap);
+      barActions.append(searchBox, sortWrap, filterWrap, moreWrap);
       stickyBar.append(navTabs, barActions);
 
       const banner = createEl(document, "div", "settings-extensions__banner");
@@ -462,6 +523,7 @@ export function createDesktopExtensionsSettingsPage(
       let disposed = false;
       let moreMenuOpen = false;
       let filterMenuOpen = false;
+      let sortMenuOpen = false;
       let contentLocalePreference: DesktopExtensionContentLocalePreference =
         readContentLocalePreference(ownerWindow);
       let activeView: NavView = initialHasCatalog ? "all" : "installed";
@@ -482,6 +544,7 @@ export function createDesktopExtensionsSettingsPage(
       let pollTimer: ReturnType<typeof setTimeout> | undefined;
       let activeRecoveryDialog: HTMLDialogElement | null = null;
       let selectedCapability: ExtensionCapabilityFilter = "all";
+      let selectedSort: HostExtensionMarketplaceSortMode = "recommended";
       let searchQuery = "";
       let modalFeedback: {
         readonly extensionId: string;
@@ -518,6 +581,22 @@ export function createDesktopExtensionsSettingsPage(
 
       const resolveContentLocale = (): DesktopExtensionContentLocale =>
         contentLocalePreference === "system" ? messages.locale : contentLocalePreference;
+
+      const syncSortControl = (): void => {
+        const installed = isInstalledView();
+        sortWrap.hidden = installed;
+        if (installed && sortMenuOpen) setSortMenuOpen(false);
+        const active = selectedSort !== "recommended";
+        sortLabelSpan.textContent = sortModeLabel(selectedSort, copy);
+        sortButton.dataset.sortMode = selectedSort;
+        sortButton.dataset.active = active ? "true" : "false";
+        sortActiveDot.hidden = !active;
+        for (const [mode, entry] of sortOptionButtons) {
+          const selected = mode === selectedSort;
+          entry.button.setAttribute("aria-checked", String(selected));
+          entry.checkSlot.hidden = !selected;
+        }
+      };
 
       const syncFilterControl = (): void => {
         const effective = resolveContentLocale();
@@ -572,6 +651,26 @@ export function createDesktopExtensionsSettingsPage(
 
       const buildDetailModalState = () => {
         const { canInstall, canUninstall } = clientCapabilities();
+        const combinedPending = new Map(pendingMutations);
+        for (const item of listing?.extensions ?? []) {
+          if (
+            item.state === "valid" &&
+            item.operation?.state === "updating" &&
+            !combinedPending.has(item.id)
+          ) {
+            combinedPending.set(item.id, "update");
+          }
+        }
+        const openItem = detailModal.extensionId
+          ? listing?.extensions.find((item) => item.id === detailModal.extensionId)
+          : undefined;
+        const hostFailureFeedback =
+          openItem?.state === "valid" && openItem.operation?.state === "failed"
+            ? {
+                tone: "danger" as const,
+                text: formatHostExtensionOperationError(openItem.operation, copy),
+              }
+            : null;
         return {
           extensions: listing?.extensions ?? [],
           catalogExtensions: catalog?.extensions ?? [],
@@ -582,12 +681,12 @@ export function createDesktopExtensionsSettingsPage(
           unavailable,
           canInstall,
           canUninstall,
-          pendingMutations: new Map(pendingMutations),
+          pendingMutations: combinedPending,
           globalBusy: recovering,
           feedback:
             modalFeedback !== null && modalFeedback.extensionId === detailModal.extensionId
               ? modalFeedback.feedback
-              : null,
+              : hostFailureFeedback,
         };
       };
 
@@ -761,6 +860,7 @@ export function createDesktopExtensionsSettingsPage(
         recoveryMenuItem.disabled = hasPendingMutations() || !canRecover;
 
         syncNavTabs();
+        syncSortControl();
         syncFilterControl();
       };
 
@@ -848,15 +948,31 @@ export function createDesktopExtensionsSettingsPage(
         body.replaceChildren(...prefixNodes, empty);
       };
 
+      const setSortMenuOpen = (open: boolean): void => {
+        if (open) {
+          if (filterMenuOpen) setFilterMenuOpen(false);
+          if (moreMenuOpen) setMoreMenuOpen(false);
+        }
+        sortMenuOpen = open;
+        sortMenu.hidden = !open;
+        sortButton.setAttribute("aria-expanded", String(open));
+      };
+
       const setFilterMenuOpen = (open: boolean): void => {
-        if (open && moreMenuOpen) setMoreMenuOpen(false);
+        if (open) {
+          if (sortMenuOpen) setSortMenuOpen(false);
+          if (moreMenuOpen) setMoreMenuOpen(false);
+        }
         filterMenuOpen = open;
         filterMenu.hidden = !open;
         filterButton.setAttribute("aria-expanded", String(open));
       };
 
       const setMoreMenuOpen = (open: boolean): void => {
-        if (open && filterMenuOpen) setFilterMenuOpen(false);
+        if (open) {
+          if (sortMenuOpen) setSortMenuOpen(false);
+          if (filterMenuOpen) setFilterMenuOpen(false);
+        }
         moreMenuOpen = open;
         moreMenu.hidden = !open;
         moreButton.setAttribute("aria-expanded", String(open));
@@ -865,6 +981,7 @@ export function createDesktopExtensionsSettingsPage(
       const closeHeaderMenus = (): void => {
         if (moreMenuOpen) setMoreMenuOpen(false);
         if (filterMenuOpen) setFilterMenuOpen(false);
+        if (sortMenuOpen) setSortMenuOpen(false);
       };
 
       const openDetailModal = (extensionId: string): void => {
@@ -890,7 +1007,10 @@ export function createDesktopExtensionsSettingsPage(
         const errorId = preferenceId(`host-ext-error-${item.id}`);
         const blocked = isToggleBlocked(item);
         const statusState = itemStatusState(item);
-        const extAction = pendingMutations.get(item.id) ?? null;
+        const hostOperation = item.state === "valid" ? item.operation : undefined;
+        const isHostUpdating = hostOperation?.state === "updating";
+        const isHostUpdateFailed = hostOperation?.state === "failed";
+        const extAction = pendingMutations.get(item.id) ?? (isHostUpdating ? "update" : null);
         const isExtBusy = extAction !== null;
         const controlsDisabled = isExtBusy || recovering;
 
@@ -955,7 +1075,14 @@ export function createDesktopExtensionsSettingsPage(
           if (!updating) {
             button.append(createRendererSettingsIcon("arrow-up", 11));
           }
-          button.append(createEl(document, "span", "", updating ? copy.updating : copy.update));
+          button.append(
+            createEl(
+              document,
+              "span",
+              "",
+              updating ? copy.updating : isHostUpdateFailed ? copy.retryUpdate : copy.update,
+            ),
+          );
           button.addEventListener("click", (event) => {
             event.stopPropagation?.();
             if (!button.disabled) void installFromCatalog(catalogEntry, true);
@@ -1217,7 +1344,10 @@ export function createDesktopExtensionsSettingsPage(
         }
 
         const isDefaultHome =
-          activeView === "all" && normalizedQuery === "" && selectedCapability === "all";
+          activeView === "all" &&
+          normalizedQuery === "" &&
+          selectedCapability === "all" &&
+          selectedSort === "recommended";
         const { canInstall } = clientCapabilities();
         const marketView = renderDesktopExtensionsMarketplaceGrid({
           document,
@@ -1228,6 +1358,10 @@ export function createDesktopExtensionsSettingsPage(
           installedById,
           isDefaultHome,
           selectedCategory: category,
+          sortMode: selectedSort,
+          searchQuery: normalizedQuery,
+          applyDiversity:
+            activeView === "all" && normalizedQuery === "" && selectedSort === "recommended",
           catalogIconLoader,
           canInstall,
           pendingMutations,
@@ -1515,6 +1649,7 @@ export function createDesktopExtensionsSettingsPage(
               id: entry.id,
               expectedDigest: installedItem.digest,
               expectedActivationId: installedItem.activationId,
+              expectedVersion: entry.version,
               source: { type: "catalog", id: entry.id },
             });
           } else if (install) {
@@ -1531,6 +1666,10 @@ export function createDesktopExtensionsSettingsPage(
           setFeedback(buildInstallFeedback(result, isUpdate, fallbackName), modalTargetId);
         } catch (error) {
           if (disposed || context.signal.aborted) return;
+          if (isUpdate) {
+            await refreshInstalledAfterMutation();
+            if (disposed || context.signal.aborted) return;
+          }
           const modalTargetId = detailModal.extensionId === entry.id ? entry.id : null;
           setFeedback(
             {
@@ -1936,13 +2075,20 @@ export function createDesktopExtensionsSettingsPage(
         if (filterMenuOpen && !(event?.target && isWithinElement(event.target, filterWrap))) {
           setFilterMenuOpen(false);
         }
+        if (sortMenuOpen && !(event?.target && isWithinElement(event.target, sortWrap))) {
+          setSortMenuOpen(false);
+        }
       };
 
       const onDocumentKeyDown = (event?: Event): void => {
-        if (!moreMenuOpen && !filterMenuOpen) return;
+        if (!moreMenuOpen && !filterMenuOpen && !sortMenuOpen) return;
         const key = (event as KeyboardEvent | undefined)?.key;
         if (key !== "Escape") return;
         event?.preventDefault?.();
+        if (sortMenuOpen) {
+          setSortMenuOpen(false);
+          sortButton.focus?.();
+        }
         if (filterMenuOpen) {
           setFilterMenuOpen(false);
           filterButton.focus?.();
@@ -1952,6 +2098,20 @@ export function createDesktopExtensionsSettingsPage(
           moreButton.focus?.();
         }
       };
+
+      sortButton.addEventListener("click", (event) => {
+        event.stopPropagation?.();
+        setSortMenuOpen(!sortMenuOpen);
+      });
+
+      for (const [mode, { button }] of sortOptionButtons) {
+        button.addEventListener("click", () => {
+          setSortMenuOpen(false);
+          if (selectedSort === mode) return;
+          selectedSort = mode;
+          render();
+        });
+      }
 
       filterButton.addEventListener("click", (event) => {
         event.stopPropagation?.();

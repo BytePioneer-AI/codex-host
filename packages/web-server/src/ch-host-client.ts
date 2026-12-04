@@ -80,6 +80,8 @@ export interface ChProjectSnapshot {
 }
 
 const exec = promisify(execFile);
+// Legacy --ch-cdp Desktop RPC allowlist. Voice config/transcription methods MUST stay out of
+// this set so Desktop RPC never forwards plaintext voice API keys to the official Codex app-server.
 const METHODS = new Set([
   THREAD_ARCHIVE_CONFIRM_METHOD,
   "codexhost/thread/tree/read",

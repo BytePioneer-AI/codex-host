@@ -251,6 +251,7 @@ export class PeerThreadSource {
           if (!online) {
             this.listedForEpoch = undefined;
             this.inFlightListEpoch = undefined;
+            for (const view of this.histories.values()) view.invalidateRefresh();
           }
           options.onConnection(online);
         },

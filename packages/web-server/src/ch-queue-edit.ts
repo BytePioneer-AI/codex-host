@@ -5,7 +5,7 @@ import type { ChHostClient } from "./ch-host-client.ts";
 import type { ChFileInputs } from "./ch-file-inputs.ts";
 import { editableQueuedInput } from "./native-user-input.ts";
 import { RpcError } from "./transport.ts";
-import type { WebFiles, WebFileRef } from "./web-files.ts";
+import { WEB_FILE_ATTACHMENT_PREFIX, type WebFiles, type WebFileRef } from "./web-files.ts";
 import { WEB_IMAGE_LIMITS, type WebImages } from "./web-images.ts";
 
 export interface RestoredQueuedAttachment {
@@ -134,6 +134,26 @@ export function canEditQueuedInput(
   return true;
 }
 
+/** Queue rows reach every client. A Web upload stays named by its receipt, not its stored host path. */
+function withoutWebFilePaths(content: unknown[]): unknown[] {
+  return content.map((part) => {
+    const attachment = (part as { type?: unknown; attachment?: unknown } | null)?.attachment;
+    if (
+      (part as { type?: unknown } | null)?.type !== "file" ||
+      typeof attachment !== "object" ||
+      attachment === null ||
+      !("nativePath" in attachment) ||
+      !String((attachment as { attachmentId?: unknown }).attachmentId).startsWith(
+        WEB_FILE_ATTACHMENT_PREFIX,
+      )
+    )
+      return part;
+    const hidden: Record<string, unknown> = { ...attachment };
+    delete hidden.nativePath;
+    return { ...(part as object), attachment: hidden };
+  });
+}
+
 /** Cache projected queue rows and editability per item id + input revision across fast refreshes. */
 export class ChQueueProjectionCache {
   private readonly entries = new Map<string, CachedQueueEntry>();
@@ -175,7 +195,7 @@ export class ChQueueProjectionCache {
         cached.readOnly !== options.readOnly
       ) {
         const content = options.projectInput
-          ? options.projectInput(item.input)
+          ? withoutWebFilePaths(options.projectInput(item.input))
           : (item.presentationInput ?? item.input);
         const canEdit =
           !options.readOnly &&

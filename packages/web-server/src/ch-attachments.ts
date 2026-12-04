@@ -265,7 +265,9 @@ export class ChAttachments {
       if (part.type === "text") return part;
       if (part.type === "nativeFile") {
         const owned = this.files?.reference(part.path);
-        if (owned) return { type: "file", attachment: owned };
+        // Keep the path already written into native history. The card opens it
+        // through the existing session preview; this does not accept a new path.
+        if (owned) return { type: "file", attachment: { ...owned, nativePath: part.path } };
         return {
           type: "file",
           attachment: {

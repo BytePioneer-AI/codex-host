@@ -58,6 +58,11 @@ export interface DesktopExtensionsMessages {
   readonly filterWeb: string;
   readonly filterDesktop: string;
   readonly filterBackend: string;
+  readonly sortLabel: string;
+  readonly sortRecommended: string;
+  readonly sortDownloads: string;
+  readonly sortNewest: string;
+  readonly sortUpdated: string;
   readonly platformLabel: string;
   readonly platformBoth: string;
   readonly platformDesktopOnly: string;
@@ -92,7 +97,15 @@ export interface DesktopExtensionsMessages {
   readonly installing: string;
   readonly update: string;
   readonly updating: string;
+  readonly retryUpdate: string;
   readonly updateToVersion: string;
+  readonly updateFailedNotice: string;
+  readonly updateInterruptedNotice: string;
+  readonly errorDownloadTimeout: string;
+  readonly errorDownloadUnavailable: string;
+  readonly errorVersionNotReady: string;
+  readonly errorCatalogUnavailable: string;
+  readonly errorChecksumMismatch: string;
   readonly installedBadge: string;
   readonly installedDisabledBadge: string;
   readonly uninstall: string;
@@ -274,6 +287,11 @@ export const desktopExtensionsEnglish: DesktopExtensionsMessages = Object.freeze
   filterWeb: "CH Web",
   filterDesktop: "Codex Desktop",
   filterBackend: "Backend",
+  sortLabel: "Sort plugins",
+  sortRecommended: "Recommended",
+  sortDownloads: "Most installed",
+  sortNewest: "Newest",
+  sortUpdated: "Recently updated",
   platformLabel: "Supported platforms",
   platformBoth: "Codex Desktop & CH Web",
   platformDesktopOnly: "Codex Desktop Only",
@@ -316,7 +334,19 @@ export const desktopExtensionsEnglish: DesktopExtensionsMessages = Object.freeze
   installing: "Installing…",
   update: "Update",
   updating: "Updating…",
+  retryUpdate: "Retry update",
   updateToVersion: "Update to v{version}",
+  updateFailedNotice: "Last update failed: {message}",
+  updateInterruptedNotice:
+    "Previous update was interrupted when the app closed. Click Retry update to try again.",
+  errorDownloadTimeout: "Download timed out. Check your network and try again.",
+  errorDownloadUnavailable:
+    "The download server is temporarily unavailable. Please try again later.",
+  errorVersionNotReady:
+    "The new version is still syncing to the registry. Please try again shortly.",
+  errorCatalogUnavailable:
+    "The plugin catalog is temporarily unavailable. Check your network and try again.",
+  errorChecksumMismatch: "The downloaded package failed integrity verification. Please try again.",
   installedBadge: "Installed",
   installedDisabledBadge: "Installed · Off",
   uninstall: "Uninstall",
@@ -521,6 +551,11 @@ export const desktopExtensionsChinese: DesktopExtensionsMessages = Object.freeze
   filterWeb: "CH Web",
   filterDesktop: "Codex Desktop",
   filterBackend: "后台",
+  sortLabel: "排序方式",
+  sortRecommended: "推荐",
+  sortDownloads: "最多安装",
+  sortNewest: "最新上架",
+  sortUpdated: "最近更新",
   platformLabel: "适用平台",
   platformBoth: "Codex Desktop · CH Web",
   platformDesktopOnly: "仅 Codex Desktop",
@@ -562,7 +597,15 @@ export const desktopExtensionsChinese: DesktopExtensionsMessages = Object.freeze
   installing: "安装中…",
   update: "更新",
   updating: "更新中…",
+  retryUpdate: "重试更新",
   updateToVersion: "更新到 v{version}",
+  updateFailedNotice: "上次更新失败：{message}",
+  updateInterruptedNotice: "上次更新因应用退出而中断，请点击「重试更新」再次尝试。",
+  errorDownloadTimeout: "下载超时，请检查网络后重试。",
+  errorDownloadUnavailable: "下载服务暂时不可用，请稍后重试。",
+  errorVersionNotReady: "新版本尚未同步完成，请稍后重试。",
+  errorCatalogUnavailable: "插件目录暂时不可用，请检查网络后重试。",
+  errorChecksumMismatch: "安装包完整性校验未通过，请重试。",
   installedBadge: "已安装",
   installedDisabledBadge: "已安装 · 未启用",
   uninstall: "卸载",

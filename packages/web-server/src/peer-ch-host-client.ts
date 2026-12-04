@@ -1,5 +1,6 @@
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import {
+  HOST_EXTENSIONS_RPC,
   clientThreadPinsSchema,
   clientThreadSnapshotSchema,
   type ClientChannelResponse,
@@ -68,7 +69,17 @@ export class PeerChHostClient implements ChHostClient {
 
   async request<T = unknown>(method: string, params: Record<string, unknown>): Promise<T> {
     this.ensureOpen();
-    return this.transport.post<T>("rpc", { method, params });
+    let outgoingParams = params;
+    if (this.transport.manifest()?.capabilities?.extensionUpdateTracking !== 1) {
+      if (method === HOST_EXTENSIONS_RPC.update && "expectedVersion" in params) {
+        const { expectedVersion: _omitted, ...legacyParams } = params;
+        outgoingParams = legacyParams;
+      } else if (method === HOST_EXTENSIONS_RPC.list && "includeOperations" in params) {
+        const { includeOperations: _omitted, ...legacyParams } = params;
+        outgoingParams = legacyParams;
+      }
+    }
+    return this.transport.post<T>("rpc", { method, params: outgoingParams });
   }
 
   async projects(threadIds: string[]): Promise<ChProjectSnapshot> {

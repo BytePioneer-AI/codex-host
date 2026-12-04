@@ -53,7 +53,9 @@ import {
 import { resolveSubmitMode } from "../input/submission-policy.ts";
 import { attachmentErrorText, imageSizeText } from "../image-labels.ts";
 import { ContextMeter } from "./ContextMeter.tsx";
+import rootCss from "./ConversationRoot.module.css";
 import { observeControlRow, type ControlRowLayout } from "./control-row-layout.ts";
+import { shouldAutoFocusSplitPane, useSplitPaneContext } from "../split/context.ts";
 import css from "./InputBar.module.css";
 
 export type InputBarProps = ComposerBarProps;
@@ -67,6 +69,7 @@ export const InputBar = memo(function InputBar({
   inputActions,
   keyboard,
   pendingDraft,
+  registerFileIntake,
   addFiles,
   removeAttachment,
   resolveDraftAttachments,
@@ -307,8 +310,14 @@ export const InputBar = memo(function InputBar({
   // Phones and tablets require explicit composer focus. Desktop-mode iPads
   // share the Mac platform identifier, so touch support also identifies them.
   // Automatic desktop focus restores and reveals the draft selection without
-  // scrolling the conversation.
+  // scrolling the conversation, and only runs for the focused pane in split mode
+  // so sibling panes never steal keyboard input on mount or background load.
+  const split = useSplitPaneContext();
+  const splitFocusedRef = useRef(shouldAutoFocusSplitPane(split));
+  splitFocusedRef.current = shouldAutoFocusSplitPane(split);
+
   useEffect(() => {
+    if (!splitFocusedRef.current) return;
     if (pendingCreation) {
       if (editor !== null && shouldAutoFocusTextInput()) {
         focusDraftEditor(editor, revealSelection);
@@ -515,6 +524,23 @@ export const InputBar = memo(function InputBar({
   };
 
   useEffect(() => {
+    const card = cardRef.current;
+    if (card === null) return;
+    const occurrence =
+      card.closest("[data-conversation-content]")?.classList.contains(rootCss.embeddedBody) === true
+        ? "embedded"
+        : "main";
+    return registerFileIntake({
+      card,
+      occurrence,
+      accepts: () => gate.current.canAcceptDrop,
+      add: (files, directories) => {
+        gate.current.intakeFiles(files, directories);
+      },
+    });
+  }, [registerFileIntake]);
+
+  useEffect(() => {
     if (keyboard === undefined) return;
     return installDraftFilePicker(keyboard, gate, fileInputRef);
   }, [keyboard]);
@@ -526,6 +552,7 @@ export const InputBar = memo(function InputBar({
         arbitrate: () => "pass",
         space: () => false,
         dismissPopup: () => {},
+        recallHistory: () => false,
         canSubmit: () => false,
         submit: () => {},
         intakeFiles: () => {

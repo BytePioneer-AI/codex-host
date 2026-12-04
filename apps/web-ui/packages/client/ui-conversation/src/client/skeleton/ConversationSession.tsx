@@ -8,16 +8,22 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
-  knownRoleAvatar,
+  Button,
+  harnessIconSources,
+  IconCloseOutlineRegular,
+  IconDataOutlineRegular,
+  RemotePluginIcon,
   RoleAvatar,
   roleAvatarsVersion,
+  sessionRoleAvatar,
   subscribeRoleAvatars,
-  type RoleAvatarProps,
+  Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   ConversationSessionHeaderSlotProps,
   ConversationSessionSlotProps,
 } from "../contract/slots.ts";
+import { useSplitPaneContext } from "../split/context.ts";
 import { resolveActiveView } from "../view-selection.ts";
 import { DefaultConversationViews } from "./DefaultConversationViews.tsx";
 import css from "./ConversationRoot.module.css";
@@ -28,31 +34,14 @@ export type ConversationSessionProps = ConversationSessionSlotProps;
 /** Full props composed from the strict session header contract. */
 export type ConversationSessionHeaderProps = ConversationSessionHeaderSlotProps;
 
-interface BreadcrumbRole {
-  readonly slug: string;
-  readonly name: string;
-  readonly avatar: RoleAvatarProps["avatar"];
-  readonly accentColor: RoleAvatarProps["accentColor"];
-}
-
 interface Breadcrumb {
   readonly id: SessionId;
   readonly displayTitle: string;
   readonly subagent: boolean;
-  readonly roleSnapshot?: BreadcrumbRole | undefined;
-  readonly harnessName?: string | undefined;
-}
-
-function readRoleSnapshot(summary: SessionSummary): BreadcrumbRole | undefined {
-  const values = summary.projectionValues as
-    { readonly roleSnapshot?: BreadcrumbRole | null } | undefined;
-  return values?.roleSnapshot ?? undefined;
-}
-
-function readHarnessName(summary: SessionSummary): string | undefined {
-  const values = summary.projectionValues as
-    { readonly harnessIdentity?: { readonly name?: string } | null } | undefined;
-  return values?.harnessIdentity?.name;
+  readonly roleSnapshot?: NonNullable<SessionSummary["projectionValues"]>["roleSnapshot"];
+  readonly harness?: { readonly id: string; readonly name: string } | null | undefined;
+  readonly hostId?: string | undefined;
+  readonly hostOnline?: boolean | undefined;
 }
 
 function deriveAncestry(list: SessionListState, id: SessionId): readonly Breadcrumb[] {
@@ -68,8 +57,10 @@ function deriveAncestry(list: SessionListState, id: SessionId): readonly Breadcr
       id: summary.id,
       displayTitle: summary.displayTitle,
       subagent: summary.origin === "subagent",
-      roleSnapshot: readRoleSnapshot(summary),
-      harnessName: readHarnessName(summary),
+      roleSnapshot: summary.projectionValues?.roleSnapshot,
+      harness: summary.projectionValues?.harnessIdentity,
+      hostId: summary.projectionValues?.remoteHost?.hostId,
+      hostOnline: summary.projectionValues?.remoteHost?.state !== "disconnected",
     });
     if (summary.origin !== "subagent") break;
     cursor = summary.parentId;
@@ -86,7 +77,10 @@ function equalBreadcrumbs(left: readonly Breadcrumb[], right: readonly Breadcrum
         other !== undefined &&
         item.id === other.id &&
         item.displayTitle === other.displayTitle &&
-        item.harnessName === other.harnessName &&
+        item.hostId === other.hostId &&
+        item.hostOnline === other.hostOnline &&
+        item.harness?.name === other.harness?.name &&
+        item.harness?.id === other.harness?.id &&
         item.roleSnapshot?.slug === other.roleSnapshot?.slug &&
         item.roleSnapshot?.avatar === other.roleSnapshot?.avatar &&
         item.roleSnapshot?.accentColor === other.roleSnapshot?.accentColor &&
@@ -118,6 +112,7 @@ export function ConversationSessionHeader({
   const selectedId = useStore((s) => s.view);
   const active = resolveActiveView(tabs, selectedId);
   const ancestry = useSessions((s) => deriveAncestry(s, sessionId), equalBreadcrumbs);
+  const split = useSplitPaneContext();
   useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
   const showTabs = !hideChrome && tabs.length > 1;
   return (
@@ -146,20 +141,34 @@ export function ConversationSessionHeader({
                     // rather than a disabled button: on darwin desktop a button
                     // would subtract itself from the header's drag row (ui-web
                     // base.css) and leave the title inert for dragging too.
-                    const liveRole =
-                      summary.roleSnapshot === undefined
-                        ? undefined
-                        : (knownRoleAvatar(summary.roleSnapshot.slug) ?? summary.roleSnapshot);
+                    const liveRole = sessionRoleAvatar(summary.id, summary.roleSnapshot);
+                    const harness = summary.harness;
+                    const icon = harness
+                      ? harnessIconSources(harness.id, summary.hostId)
+                      : undefined;
+                    const fallback =
+                      harness && icon ? (
+                        <RemotePluginIcon
+                          id={harness.id}
+                          src={icon.src}
+                          presentationUrl={icon.presentationUrl}
+                          size={16}
+                          fallback={<IconDataOutlineRegular size={16} />}
+                        />
+                      ) : undefined;
                     const roleTooltip =
                       liveRole === undefined
                         ? undefined
-                        : summary.harnessName
-                          ? `${liveRole.name} · ${summary.harnessName}`
+                        : harness?.name
+                          ? `${liveRole.name} · ${harness.name}`
                           : liveRole.name;
                     const roleBadge =
                       liveRole === undefined ? null : (
                         <RoleAvatar
                           avatar={liveRole.avatar}
+                          hostId={summary.hostId}
+                          hostOnline={summary.hostOnline}
+                          fallback={fallback}
                           accentColor={liveRole.accentColor}
                           size={24}
                           title={roleTooltip}
@@ -239,7 +248,23 @@ export function ConversationSessionHeader({
         {hideChrome && <div className={css.titleCenter}>{titleNavigation}</div>}
         <div className={css.headerCorner} data-conversation-header-corner="">
           <span className={css.phoneTrailingAction}>{trailingAction}</span>
-          {renderSlot("conversation.session.header.corner", {})}
+          {split.isSplit && split.onClosePane !== undefined && (
+            <Tooltip label={t("split.closePane")} side="bottom" delayMs={400}>
+              <Button
+                size="sm"
+                className={css.splitCloseButton}
+                aria-label={t("split.closePane")}
+                data-split-pane-close=""
+                onClick={(event) => {
+                  event.stopPropagation();
+                  split.onClosePane?.();
+                }}
+              >
+                <IconCloseOutlineRegular className={css.splitCloseIcon} />
+              </Button>
+            </Tooltip>
+          )}
+          {(!split.isSplit || split.isLast) && renderSlot("conversation.session.header.corner", {})}
         </div>
       </div>
       {showTabs && (

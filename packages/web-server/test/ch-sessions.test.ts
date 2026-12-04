@@ -2163,7 +2163,6 @@ it("shares native project changes and keeps removed projects' sessions in the We
     rpc,
     "test-epoch",
     "0.26.0",
-    [root],
   )) as { workspaceId: string };
   assert.equal(workspaces.get(peer.workspaceId)?.projectId, "created");
   assert.equal(workspaces.get(peer.workspaceId)?.title, "Remote project");

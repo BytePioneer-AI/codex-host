@@ -1,0 +1,250 @@
+.workspace {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-base);
+}
+
+:global(body[data-codexhost-wallpaper]) .workspace {
+  background: transparent;
+}
+
+.workspace[data-resizing="true"] {
+  cursor: col-resize;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.singlePane {
+  position: relative;
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Quiet top hairline accent indicating the focused pane in split mode. */
+.pane[data-split-pane="true"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 2px;
+  z-index: 12;
+  pointer-events: none;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
+
+.pane[data-split-pane="true"][data-split-focused="true"]::before {
+  background: var(--dsw-alias-state-business-primary);
+}
+
+.paneSlot {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+/* Vertical 1px hairline divider with an 8px interactive resize handle. */
+.divider {
+  position: relative;
+  flex: none;
+  width: 1px;
+  height: 100%;
+  z-index: 15;
+  background: var(--dsw-alias-border-l2);
+}
+
+.dividerHandle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 9px;
+  cursor: col-resize;
+  z-index: 16;
+  touch-action: none;
+}
+
+.dividerHandle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 2px;
+  transform: translateX(-0.5px);
+  background: var(--dsw-alias-state-business-primary);
+  opacity: 0;
+  transition: opacity 120ms ease;
+  pointer-events: none;
+}
+
+.dividerHandle:hover::after,
+.dividerHandle:focus-visible::after,
+.dividerHandle[data-dragging="true"]::after {
+  opacity: 0.9;
+}
+
+.dividerHandle:focus-visible {
+  outline: none;
+}
+
+/* Translucent rounded glass preview anchored to the exact target split geometry. */
+.dropPreview {
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  z-index: 28;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  border-radius: 14px;
+  border: 1.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 9%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 74%, transparent)
+  );
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.55),
+    0 10px 28px -10px rgb(15 17 21 / 0.16);
+  animation: splitDropReveal 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@supports (backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px)) {
+  .dropPreview {
+    -webkit-backdrop-filter: blur(12px) saturate(140%);
+    backdrop-filter: blur(12px) saturate(140%);
+  }
+}
+
+:global(body[data-ds-dark-theme]) .dropPreview {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 54%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 14%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 78%, transparent)
+  );
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.1),
+    0 14px 32px -10px rgb(0 0 0 / 0.48);
+}
+
+.dropPreviewLeft {
+  left: 10px;
+  width: calc(50% - 14px);
+}
+
+.dropPreviewRight {
+  right: 10px;
+  width: calc(50% - 14px);
+}
+
+.dropPreviewReplace {
+  left: 10px;
+  right: 10px;
+}
+
+.dropCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: min(320px, 100%);
+  padding: 14px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 92%, transparent);
+  box-shadow: 0 6px 20px -6px rgb(15 17 21 / 0.14);
+  text-align: center;
+}
+
+:global(body[data-ds-dark-theme]) .dropCard {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 94%, transparent);
+  box-shadow: 0 8px 24px -6px rgb(0 0 0 / 0.45);
+}
+
+.dropHeader {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.dropGlyph {
+  flex: none;
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.dropSessionChip {
+  max-width: 100%;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dropCaption {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 400;
+}
+
+@keyframes splitDropReveal {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pane[data-split-pane="true"]::before,
+  .dividerHandle::after {
+    transition: none;
+  }
+
+  .dropPreview {
+    animation: none;
+  }
+}

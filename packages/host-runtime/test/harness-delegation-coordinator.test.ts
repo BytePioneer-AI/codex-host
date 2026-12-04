@@ -4,8 +4,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 
 import type { HarnessAdapter } from "@codexhost/harness-adapter";
-import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
-import type { FakeHarnessSession } from "@codexhost/harness-adapter/testing";
+import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import { HarnessPreferencesStore } from "@codexhost/harness-plugin-files";
 import { MappingStore } from "@codexhost/mapping-store";
 import {
@@ -1950,6 +1949,159 @@ describe("HarnessDelegationCoordinator", () => {
       expect(value.runtime.get(thread.id)).toBeUndefined();
     } finally {
       await value.close();
+    }
+  });
+
+  it("reads an unloaded external Thread via ephemeral restore without pinning it or bumping updatedAt", async () => {
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-delegation-ephemeral-"));
+    let now = new Date("2026-01-15T12:00:00.000Z");
+    const store = new MappingStore({ directory, now: () => now });
+    await store.initialize();
+    const repository = new ExternalThreadRepository(store);
+    const adapters = new Map<ExternalHarnessId, HarnessAdapter>([["pi", adapter]]);
+    const runtime = new ExternalThreadRuntime({
+      adapters,
+      environment: {},
+      repository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+    });
+    const coordinator = new HarnessDelegationCoordinator({
+      adapters,
+      environment: {},
+      externalRuntime: runtime,
+      repository,
+      registerExternalThread: (input) => runtime.register(input),
+      startExternalTurn: async (thread, text, turnId) => {
+        thread.running = true;
+        thread.activeTurnId = hostTurnIdSchema.parse(turnId);
+        const result = await thread.session.execute({
+          type: "turn.start",
+          turnId: hostTurnIdSchema.parse(turnId),
+          input: [{ type: "text", text }],
+        });
+        if (!result.ok) throw new Error(result.error.message);
+      },
+      steerExternalTurn: async () => {
+        throw new Error("unused");
+      },
+      notifyThreadStarted: async () => undefined,
+      notifyTreeChanged: () => undefined,
+      inspectOfficial: vi.fn(),
+      readOfficial: vi.fn(),
+      sendOfficial: vi.fn(),
+      cancelOfficial: vi.fn(),
+      startOfficial: vi.fn(),
+      listOfficial: vi.fn(async () => ({ threads: [], nextCursor: null })),
+      officialThreadMetadata: async () => ({}),
+      activeOfficialParents: () => [],
+      externalThreadBusy: (thread) => thread.running,
+      externalQueueWaiting: () => false,
+      pendingQuestions: () => [],
+    });
+
+    try {
+      const started = await coordinator.start({
+        harnessId: "pi",
+        task: "historical task",
+        cwd: "/synthetic",
+        parentThreadId: "parent",
+      });
+      const thread = runtime.get(started.threadId);
+      const session = adapter.sessions[0];
+      if (!thread || !session) throw new Error("delegated Thread was not created");
+      session.appendText("historical reply");
+      session.succeedTurn();
+      thread.running = false;
+      thread.activeTurnId = null;
+      const snapshot = await session.readSnapshot();
+      if (!snapshot.ok) throw new Error(snapshot.error.message);
+      await session.close();
+      runtime.remove(thread.id);
+      const before = await store.getThread(hostThreadIdSchema.parse(started.threadId));
+      if (!before) throw new Error("stored Thread missing");
+      // The completed historical Turn was not yet reconciled into MappingStore.
+      expect(before.turnMappings).toHaveLength(0);
+
+      // Advance the clock and ensure adapter has no stateless readSnapshot(), while resume reports
+      // a distinct effective model so #restoredTransport triggers MappingStore.setTransportModelId
+      // and alignSnapshot reconciles the missing historical Turn mapping.
+      now = new Date("2026-08-01T00:00:00.000Z");
+      expect(adapter.readSnapshot).toBeUndefined();
+      const closeSpies: Array<ReturnType<typeof vi.spyOn>> = [];
+      const secondaryModel = adapter.catalog.models[1]?.ref;
+      if (!secondaryModel) throw new Error("missing secondary fake model");
+      const realOpen = adapter.open.bind(adapter);
+      vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+        if (input.kind === "resume") {
+          const resumed = new FakeHarnessSession(
+            adapter.harnessId,
+            adapter.catalog,
+            undefined,
+            input.nativeRef,
+            snapshot.value,
+          );
+          resumed.setStateForSnapshot({
+            ...resumed.state,
+            effectiveModel: secondaryModel,
+          });
+          closeSpies.push(vi.spyOn(resumed, "close"));
+          return { ok: true, value: resumed };
+        }
+        return realOpen(input);
+      });
+
+      const readResult = await coordinator.read({
+        threadId: started.threadId,
+        view: "messages",
+      });
+      expect(readResult).toMatchObject({
+        threadId: started.threadId,
+        harnessId: "pi",
+        status: "completed",
+        totalTurns: 1,
+      });
+      expect(JSON.stringify(readResult)).toContain("historical reply");
+      expect(closeSpies).toHaveLength(1);
+      expect(closeSpies[0]).toHaveBeenCalledTimes(1);
+      expect(runtime.get(started.threadId)).toBeUndefined();
+      expect(runtime.values()).toEqual([]);
+      expect(runtime.idleRelease.list()).toEqual([]);
+
+      const after = await store.getThread(hostThreadIdSchema.parse(started.threadId));
+      expect(after?.turnMappings).toHaveLength(1);
+      expect(after?.updatedAt).toBe(before.updatedAt);
+      expect(after?.transportModelId).not.toBe(before.transportModelId);
+
+      // Stateless adapter.readSnapshot cold reads must also preserve updatedAt when repairing missing turns.
+      now = new Date("2026-09-01T00:00:00.000Z");
+      const firstTurn = snapshot.value.turns[0]!;
+      adapter.readSnapshot = vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          ...snapshot.value,
+          turns: [
+            firstTurn,
+            {
+              ...firstTurn,
+              nativeTurnRef: { ...firstTurn.nativeTurnRef, nativeTurnKey: "missing-historical-2" },
+            },
+          ],
+        },
+      }));
+      const statelessRead = await coordinator.read({
+        threadId: started.threadId,
+        view: "messages",
+      });
+      expect(statelessRead.totalTurns).toBe(2);
+      const afterStateless = await store.getThread(hostThreadIdSchema.parse(started.threadId));
+      expect(afterStateless?.turnMappings).toHaveLength(2);
+      expect(afterStateless?.updatedAt).toBe(before.updatedAt);
+    } finally {
+      runtime.clear();
+      await repository.close();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 });

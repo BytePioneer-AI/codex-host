@@ -477,13 +477,37 @@
   flex: none;
   align-items: center;
   gap: 10px;
-  width: 240px;
+  width: min(240px, 100%);
+  max-width: 100%;
   min-height: 64px;
+  margin: 0;
   padding: 8px 12px;
   border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12));
   border-radius: var(--dsw-radius-xl);
   background: var(--dsw-specific-input-major, transparent);
   box-sizing: border-box;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+button.fileCard {
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  button.fileCard:hover {
+    background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+  }
+}
+
+button.fileCard:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary-new-colorprimary-new-color, currentColor);
+  outline-offset: 2px;
+}
+
+button.fileCard:active {
+  opacity: 0.72;
 }
 
 .fileIcon {

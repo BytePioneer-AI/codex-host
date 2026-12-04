@@ -342,7 +342,6 @@ it("confirms Host Runtime peerDelegation capability before advertising or servin
     rpc,
     events.epoch,
     "0.26.1",
-    [],
     { delegation: chHost.realtime?.peerDelegationSupported?.() === true },
   );
   assert.equal((manifest as { capabilities?: { delegation?: number } }).capabilities, undefined);
@@ -1020,7 +1019,7 @@ it("runs end-to-end dual-node loopback delegation (host list, start+worktree+ide
       return;
     }
     if (url.pathname.startsWith("/api/peer/v1/")) {
-      void peerEndpoint(req.method ?? "GET", url, {}, wsB, rpcB, eventsB.epoch, "0.26.1", [repoB], {
+      void peerEndpoint(req.method ?? "GET", url, {}, wsB, rpcB, eventsB.epoch, "0.26.1", {
         delegation: chHostB.realtime?.peerDelegationSupported?.() === true,
       }).then((value) => {
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
@@ -1427,7 +1426,7 @@ it("translates thread:// links across mutually paired A <-> B delegation start/s
         return;
       }
       if (url.pathname.startsWith("/api/peer/v1/")) {
-        void peerEndpoint(req.method ?? "GET", url, {}, ws, rpcWs, events.epoch, "0.26.1", [repo], {
+        void peerEndpoint(req.method ?? "GET", url, {}, ws, rpcWs, events.epoch, "0.26.1", {
           delegation: true,
           nodeId: manager.selfNodeId(),
           peerNodes: manager.peerNodes(),

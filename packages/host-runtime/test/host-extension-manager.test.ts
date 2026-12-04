@@ -1283,3 +1283,200 @@ it("serves catalog screenshots by registered id and index, caches hits, and reje
   });
   expect(rejectedExtraUrl).toMatchObject({ error: { code: -32602 } });
 });
+
+it("tracks Host-owned updating/failed operation states, deduplicates concurrent updates, and persists shutdown interruptions across restart", async () => {
+  const v1Manifest = {
+    manifestVersion: 2,
+    id: "op-state-ext",
+    name: { en: "Op State Ext", "zh-CN": "状态测试插件" },
+    description: { en: "Tracks update state", "zh-CN": "跟踪更新状态" },
+    version: "1.0.0",
+    page: { apiVersion: 1, entry: "page.mjs" },
+  };
+  const v2Manifest = { ...v1Manifest, version: "2.0.0" };
+  const makeArchive = (manifestObj: object, body: string) =>
+    makeZip([
+      { name: "manifest.json", data: JSON.stringify(manifestObj) },
+      { name: "page.mjs", data: body },
+    ]);
+  const v1Zip = makeArchive(v1Manifest, "export function mount() { return 'v1'; }");
+  const v2Zip = makeArchive(v2Manifest, "export function mount() { return 'v2'; }");
+  const v2Url = "https://github.com/owner/op-state-ext/releases/download/v2.0.0/op-state-ext.zip";
+  const catalogPayload = {
+    schemaVersion: 2,
+    generatedAt: "2026-12-04T20:00:00.000Z",
+    extensions: [
+      {
+        id: "op-state-ext",
+        format: "codexhost",
+        version: "2.0.0",
+        name: v2Manifest.name,
+        description: v2Manifest.description,
+        author: "codexhost",
+        repository: "https://github.com/owner/op-state-ext",
+        targets: ["desktop", "web"],
+        apis: { page: 1 },
+        downloadUrl: v2Url,
+        sha256: createHash("sha256").update(v2Zip).digest("hex"),
+      },
+    ],
+  };
+
+  let downloadMode: "fail" | "block-until-abort" | "succeed" = "fail";
+  let zipGate = Promise.withResolvers<void>();
+  let zipDownloads = 0;
+  let zipStarted = Promise.withResolvers<void>();
+
+  vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "off");
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    const href = String(input);
+    if (href === HOST_EXTENSION_CATALOG_URL || href === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+      return Response.json(catalogPayload);
+    }
+    if (href === v2Url) {
+      zipDownloads += 1;
+      zipStarted.resolve();
+      if (downloadMode === "fail") {
+        return new Response(null, { status: 404 });
+      }
+      if (downloadMode === "block-until-abort") {
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = () => reject(init?.signal?.reason ?? new Error("aborted"));
+          if (init?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          init?.signal?.addEventListener("abort", onAbort, { once: true });
+          void zipGate.promise.then(() => {
+            init?.signal?.removeEventListener("abort", onAbort);
+            resolve();
+          });
+        });
+      } else {
+        await zipGate.promise;
+      }
+      return new Response(Uint8Array.from(v2Zip));
+    }
+    throw new Error(`Unexpected fetch: ${href}`);
+  });
+
+  const installedV1 = await installHostExtension({
+    dataDir,
+    source: { type: "zip", zipBuffer: v1Zip },
+  });
+  const changes: number[] = [];
+  const diagnostics: string[] = [];
+  const manager = new HostExtensionManager(
+    dataDir,
+    (rev) => changes.push(rev),
+    (msg) => diagnostics.push(msg),
+  );
+  cleanup.push(() => manager.close());
+
+  // 1) Failed update records Host-owned failure state visible in list() and emits diagnostics.
+  await expect(
+    manager.update({
+      id: "op-state-ext",
+      expectedDigest: installedV1.digest,
+      expectedActivationId: installedV1.activationId,
+      expectedVersion: "2.0.0",
+      source: { type: "catalog", id: "op-state-ext" },
+    }),
+  ).rejects.toThrow("HTTP 404");
+
+  const afterFail = await manager.list();
+  const failedItem = afterFail.extensions.find((item) => item.id === "op-state-ext");
+  expect(failedItem).toMatchObject({
+    state: "valid",
+    operation: {
+      state: "failed",
+      targetVersion: "2.0.0",
+      error: "Download returned HTTP 404",
+    },
+  });
+  expect(
+    diagnostics.some((line) => line.includes("Host extension update failed (op-state-ext")),
+  ).toBe(true);
+  expect(manager.activeOperationCount()).toBe(0);
+
+  // 2) Shutdown mid-download aborts cleanly and persists interruptedByShutdown for the next Host.
+  downloadMode = "block-until-abort";
+  zipGate = Promise.withResolvers<void>();
+  zipStarted = Promise.withResolvers<void>();
+  const interruptedPromise = manager.update({
+    id: "op-state-ext",
+    expectedDigest: installedV1.digest,
+    expectedActivationId: installedV1.activationId,
+    expectedVersion: "2.0.0",
+    source: { type: "catalog", id: "op-state-ext" },
+  });
+  await zipStarted.promise;
+  expect(manager.activeOperationCount()).toBe(1);
+  const duringUpdate = await manager.list();
+  expect(duringUpdate.extensions.find((item) => item.id === "op-state-ext")).toMatchObject({
+    state: "valid",
+    operation: { state: "updating", targetVersion: "2.0.0" },
+  });
+
+  await manager.close();
+  await expect(interruptedPromise).rejects.toThrow();
+
+  // New Host instance hydrates the persisted shutdown-interruption status on startup.
+  const restarted = new HostExtensionManager(
+    dataDir,
+    (rev) => changes.push(rev),
+    (msg) => diagnostics.push(msg),
+  );
+  cleanup.push(() => restarted.close());
+  const afterRestart = await restarted.list();
+  expect(afterRestart.extensions.find((item) => item.id === "op-state-ext")).toMatchObject({
+    state: "valid",
+    manifest: expect.objectContaining({ version: "1.0.0" }),
+    operation: {
+      state: "failed",
+      targetVersion: "2.0.0",
+      interruptedByShutdown: true,
+    },
+  });
+
+  // 3) Concurrent update clicks on the same extension deduplicate to 1 download and clear failure on success.
+  downloadMode = "succeed";
+  zipGate = Promise.withResolvers<void>();
+  zipStarted = Promise.withResolvers<void>();
+  const downloadsBeforeRetry = zipDownloads;
+  const retryA = restarted.update({
+    id: "op-state-ext",
+    expectedDigest: installedV1.digest,
+    expectedActivationId: installedV1.activationId,
+    expectedVersion: "2.0.0",
+    source: { type: "catalog", id: "op-state-ext" },
+  });
+  await zipStarted.promise;
+  const retryB = restarted.update({
+    id: "op-state-ext",
+    expectedDigest: installedV1.digest,
+    expectedActivationId: installedV1.activationId,
+    expectedVersion: "2.0.0",
+    source: { type: "catalog", id: "op-state-ext" },
+  });
+  zipGate.resolve();
+  const [resA, resB] = await Promise.all([retryA, retryB]);
+  expect(resA.manifest.version).toBe("2.0.0");
+  expect(resB.activationId).toBe(resA.activationId);
+  expect(zipDownloads - downloadsBeforeRetry).toBe(1);
+
+  const afterSuccess = await restarted.list();
+  const updatedItem = afterSuccess.extensions.find((item) => item.id === "op-state-ext");
+  expect(updatedItem).toMatchObject({
+    state: "valid",
+    manifest: expect.objectContaining({ version: "2.0.0" }),
+  });
+  expect(updatedItem && updatedItem.state === "valid" ? updatedItem.operation : undefined).toBe(
+    undefined,
+  );
+  expect(
+    diagnostics.some((line) =>
+      line.includes("Host extension update succeeded (op-state-ext): 1.0.0 -> 2.0.0"),
+    ),
+  ).toBe(true);
+});

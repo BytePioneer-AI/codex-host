@@ -13,6 +13,7 @@ import {
   type HostExtensionCatalogEntry,
   type HostExtensionInstallSource,
   type HostExtensionListItem,
+  type HostExtensionOperationStatus,
   type HostExtensionTarget,
   type HostExtensionsListResult,
 } from "@codexhost/shared-contracts";
@@ -405,10 +406,47 @@ export function itemStatusState(item: HostExtensionListItem): DesktopExtensionSt
   if (item.state !== "valid") {
     return item.state === "incompatible" ? "incompatible" : "invalid";
   }
-  if (item.backendState === "failed") return "failed";
+  if (item.backendState === "failed" || item.operation?.state === "failed") return "failed";
   if (item.desktopConflictWith) return "conflict";
   if (item.enabled && item.backendState === "starting") return "waiting";
   return item.enabled ? "running" : "disabled";
+}
+
+export function localizeHostExtensionErrorMessage(
+  message: string,
+  copy: DesktopExtensionsMessages,
+): string {
+  if (message === "Download timed out") {
+    return copy.errorDownloadTimeout;
+  }
+  if (/^Download returned HTTP \d+$/u.test(message) || message === "Download aborted") {
+    return copy.errorDownloadUnavailable;
+  }
+  if (
+    message ===
+    "Requested extension version is not yet available from the registry; please try again"
+  ) {
+    return copy.errorVersionNotReady;
+  }
+  if (message === "Host extension catalog unavailable") {
+    return copy.errorCatalogUnavailable;
+  }
+  if (message === "Downloaded archive did not match the catalog SHA-256") {
+    return copy.errorChecksumMismatch;
+  }
+  return message;
+}
+
+export function formatHostExtensionOperationError(
+  operation: Extract<HostExtensionOperationStatus, { state: "failed" }>,
+  copy: DesktopExtensionsMessages,
+): string {
+  if (operation.interruptedByShutdown) {
+    return copy.updateInterruptedNotice;
+  }
+  return formatMessage(copy.updateFailedNotice, {
+    message: localizeHostExtensionErrorMessage(operation.error, copy),
+  });
 }
 
 export function needsAttention(state: DesktopExtensionStatus["state"]): boolean {
@@ -618,6 +656,12 @@ export function resolveAttentionDetail(
     return {
       tone: "danger",
       text: item.backendError || copy.backendFailedNotice,
+    };
+  }
+  if (item.operation?.state === "failed") {
+    return {
+      tone: "danger",
+      text: formatHostExtensionOperationError(item.operation, copy),
     };
   }
   if (item.desktopConflictWith) {

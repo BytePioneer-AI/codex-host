@@ -207,6 +207,22 @@ const rasterDataUrlSchema = (maxBytes: number) =>
     .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/u);
 const desktopConflict = { desktopConflictWith: hostExtensionIdSchema.optional() };
 const backendState = z.enum(["none", "inactive", "starting", "running", "failed"]);
+export const hostExtensionOperationStatusSchema = z.discriminatedUnion("state", [
+  z.object({
+    state: z.literal("updating"),
+    targetVersion: z.string().trim().min(1).max(128).optional(),
+    startedAt: z.iso.datetime(),
+  }),
+  z.object({
+    state: z.literal("failed"),
+    targetVersion: z.string().trim().min(1).max(128).optional(),
+    startedAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+    error: z.string().min(1).max(512),
+    interruptedByShutdown: z.boolean().optional(),
+  }),
+]);
+export type HostExtensionOperationStatus = z.infer<typeof hostExtensionOperationStatusSchema>;
 export const hostExtensionListItemSchema = z.discriminatedUnion("state", [
   hostExtensionInstallationSchema.extend({
     state: z.literal("valid"),
@@ -219,6 +235,7 @@ export const hostExtensionListItemSchema = z.discriminatedUnion("state", [
       .optional(),
     backendState: backendState.optional(),
     backendError: z.string().optional(),
+    operation: hostExtensionOperationStatusSchema.optional(),
   }),
   z.strictObject({
     state: z.enum(["invalid", "incompatible"]),
@@ -269,6 +286,13 @@ export const HOST_EXTENSIONS_RPC = {
 export const HOST_EXTENSION_MANAGEMENT_METHODS = Object.freeze(Object.values(HOST_EXTENSIONS_RPC));
 export type HostExtensionManagementMethod = (typeof HOST_EXTENSION_MANAGEMENT_METHODS)[number];
 const methods: ReadonlySet<string> = new Set(HOST_EXTENSION_MANAGEMENT_METHODS);
+export const HOST_EXTENSION_MUTATION_TIMEOUT_MS = 150_000;
+export function hostExtensionRequestTimeoutMs(method: string): number | undefined {
+  return method === HOST_EXTENSIONS_RPC.install || method === HOST_EXTENSIONS_RPC.update
+    ? HOST_EXTENSION_MUTATION_TIMEOUT_MS
+    : undefined;
+}
+
 export function isHostExtensionManagementMethod(
   method: string,
 ): method is HostExtensionManagementMethod {
@@ -338,6 +362,7 @@ export const hostExtensionsRpcSchemas = {
       ...id,
       expectedDigest: active.digest,
       expectedActivationId: active.activationId.optional(),
+      expectedVersion: z.string().trim().min(1).max(128).optional(),
       source: hostExtensionInstallSourceSchema.optional(),
     }),
     result: installationResult,

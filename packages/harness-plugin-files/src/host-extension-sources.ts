@@ -8,6 +8,7 @@ import {
   HOST_EXTENSION_CATALOG_MIRROR_URL,
   HOST_EXTENSION_CATALOG_URL,
   HOST_EXTENSION_ZIP_MAX_BYTES,
+  compareExtensionVersions,
   desktopExtensionHttpUrlSchema,
   desktopExtensionZipUrlSchema,
   hostExtensionCatalogSchema,
@@ -422,22 +423,49 @@ async function fetchCatalogFrom(
   };
 }
 
+function resolveCatalogUrls(environment: NodeJS.ProcessEnv = process.env): {
+  primaryUrl: string;
+  mirrorUrl: string | undefined;
+} {
+  const configuredPrimary = environment.CODEXHOST_DESKTOP_EXTENSIONS_CATALOG_URL?.trim();
+  if (configuredPrimary) {
+    const parsedPrimary = desktopExtensionHttpUrlSchema.safeParse(configuredPrimary);
+    if (parsedPrimary.success && httpsDownload(new URL(parsedPrimary.data))) {
+      const configuredMirror = environment.CODEXHOST_DESKTOP_EXTENSIONS_CATALOG_MIRROR_URL?.trim();
+      const parsedMirror = configuredMirror
+        ? desktopExtensionHttpUrlSchema.safeParse(configuredMirror)
+        : undefined;
+      const mirrorUrl =
+        parsedMirror?.success && httpsDownload(new URL(parsedMirror.data))
+          ? parsedMirror.data
+          : undefined;
+      return { primaryUrl: parsedPrimary.data, mirrorUrl };
+    }
+  }
+  return {
+    primaryUrl: HOST_EXTENSION_CATALOG_URL,
+    mirrorUrl: HOST_EXTENSION_CATALOG_MIRROR_URL,
+  };
+}
+
 async function raceCatalog(
   forceRefresh: boolean,
   onPrimaryFresher?: (result: HostExtensionsCatalogResult) => void,
-): Promise<HostExtensionsCatalogResult> {
+  acceptMirror?: (result: HostExtensionsCatalogResult) => boolean,
+): Promise<{ result: HostExtensionsCatalogResult; fromMirror: boolean }> {
+  const { primaryUrl, mirrorUrl } = resolveCatalogUrls();
   const primaryController = new AbortController();
+  const primaryPromise = fetchCatalogFrom(primaryUrl, primaryController.signal, forceRefresh);
+  if (!mirrorUrl) {
+    try {
+      return { result: await primaryPromise, fromMirror: false };
+    } catch (cause) {
+      primaryController.abort();
+      throw new Error("Host extension catalog unavailable", { cause });
+    }
+  }
   const mirrorController = new AbortController();
-  const primaryPromise = fetchCatalogFrom(
-    HOST_EXTENSION_CATALOG_URL,
-    primaryController.signal,
-    forceRefresh,
-  );
-  const mirrorPromise = fetchCatalogFrom(
-    HOST_EXTENSION_CATALOG_MIRROR_URL,
-    mirrorController.signal,
-    forceRefresh,
-  );
+  const mirrorPromise = fetchCatalogFrom(mirrorUrl, mirrorController.signal, forceRefresh);
   // Prevent unhandled rejection when one branch wins before the other settles.
   primaryPromise.catch(() => undefined);
   mirrorPromise.catch(() => undefined);
@@ -449,7 +477,17 @@ async function raceCatalog(
     ]);
     if (first.source === "primary") {
       mirrorController.abort();
-      return first.result;
+      return { result: first.result, fromMirror: false };
+    }
+    if (acceptMirror && !acceptMirror(first.result)) {
+      // Mirror returned a stale catalog (older timestamp or missing expected version):
+      // wait for the authoritative primary before falling back to mirror.
+      try {
+        const primaryResult = await primaryPromise;
+        return { result: primaryResult, fromMirror: false };
+      } catch {
+        return { result: first.result, fromMirror: true };
+      }
     }
     // Mirror responded first: return immediately without blocking on primary,
     // and let primary finish in the background to refresh cache if newer.
@@ -465,7 +503,7 @@ async function raceCatalog(
     } else {
       primaryController.abort();
     }
-    return first.result;
+    return { result: first.result, fromMirror: true };
   } catch (cause) {
     primaryController.abort();
     mirrorController.abort();
@@ -530,33 +568,54 @@ function mergeLiveDownloadStats(
 function startCatalogFetch(
   forceRefresh: boolean,
   dataDir: string | undefined,
+  acceptMirror?: (result: HostExtensionsCatalogResult) => boolean,
 ): Promise<HostExtensionsCatalogResult> {
-  if (pending && (!forceRefresh || pending.forceRefresh)) {
+  if (!acceptMirror && pending && (!forceRefresh || pending.forceRefresh)) {
     return pending.promise;
   }
   const generation = ++catalogGeneration;
+  const knownGeneratedAtMs = cache ? catalogGeneratedAtMs(cache.result) : 0;
+  const effectiveAcceptMirror = (candidate: HostExtensionsCatalogResult): boolean => {
+    const candidateMs = catalogGeneratedAtMs(candidate);
+    if (knownGeneratedAtMs > 0 && candidateMs > 0 && candidateMs < knownGeneratedAtMs) {
+      return false;
+    }
+    return acceptMirror ? acceptMirror(candidate) : true;
+  };
   const statsUrl = resolveHostExtensionStatsUrl();
   const statsPromise = fetchLiveDownloadStats(statsUrl, forceRefresh);
-  const commitCache = (merged: HostExtensionsCatalogResult) => {
-    if (generation >= cacheWrittenGeneration) {
-      cacheWrittenGeneration = generation;
-      const now = Date.now();
-      cache = {
-        result: merged,
-        expires: now + TTL,
-        staleUntil: now + STALE_FALLBACK_MAX_AGE_MS,
-      };
-      void writeDiskCatalogCache(dataDir, merged);
+  const commitCache = (merged: HostExtensionsCatalogResult, fromMirror: boolean) => {
+    if (generation < cacheWrittenGeneration) return;
+    const mergedMs = catalogGeneratedAtMs(merged);
+    if (
+      (fromMirror || generation === cacheWrittenGeneration) &&
+      cache &&
+      mergedMs > 0 &&
+      catalogGeneratedAtMs(cache.result) > mergedMs
+    ) {
+      return;
     }
+    cacheWrittenGeneration = generation;
+    const now = Date.now();
+    cache = {
+      result: merged,
+      expires: now + TTL,
+      staleUntil: now + STALE_FALLBACK_MAX_AGE_MS,
+    };
+    void writeDiskCatalogCache(dataDir, merged);
   };
-  const created = raceCatalog(forceRefresh, (fresherPrimary) => {
-    const knownStats =
-      statsUrl && lastKnownDownloadStats?.url === statsUrl
-        ? lastKnownDownloadStats.downloads
-        : undefined;
-    commitCache(mergeLiveDownloadStats(fresherPrimary, knownStats));
-  })
-    .then(async (catalog) => {
+  const created = raceCatalog(
+    forceRefresh,
+    (fresherPrimary) => {
+      const knownStats =
+        statsUrl && lastKnownDownloadStats?.url === statsUrl
+          ? lastKnownDownloadStats.downloads
+          : undefined;
+      commitCache(mergeLiveDownloadStats(fresherPrimary, knownStats), false);
+    },
+    effectiveAcceptMirror,
+  )
+    .then(async ({ result: catalog, fromMirror }) => {
       // Wait briefly for stats if already nearly ready; never block the catalog on a slow stats host.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const statsOutcome = await Promise.race([
@@ -604,7 +663,7 @@ function startCatalogFetch(
       }
 
       const merged = mergeLiveDownloadStats(catalog, initialDownloads);
-      commitCache(merged);
+      commitCache(merged, fromMirror);
       return merged;
     })
     .finally(() => {
@@ -612,7 +671,9 @@ function startCatalogFetch(
     });
   // Prevent unhandled rejections if every waiter aborts before the shared fetch settles.
   created.catch(() => undefined);
-  pending = { forceRefresh, promise: created };
+  if (!acceptMirror) {
+    pending = { forceRefresh, promise: created };
+  }
   return created;
 }
 
@@ -621,12 +682,14 @@ export async function fetchHostExtensionCatalog({
   forceRefresh = false,
   fallbackToCache = false,
   staleWhileRevalidate = false,
+  acceptMirror,
   signal,
 }: {
   dataDir?: string | undefined;
   forceRefresh?: boolean | undefined;
   fallbackToCache?: boolean | undefined;
   staleWhileRevalidate?: boolean | undefined;
+  acceptMirror?: ((result: HostExtensionsCatalogResult) => boolean) | undefined;
   signal?: AbortSignal | undefined;
 } = {}): Promise<HostExtensionsCatalogResult> {
   if (!forceRefresh && cache && Date.now() < cache.expires)
@@ -655,7 +718,7 @@ export async function fetchHostExtensionCatalog({
     }
   }
 
-  const request = startCatalogFetch(forceRefresh, dataDir);
+  const request = startCatalogFetch(forceRefresh, dataDir, acceptMirror);
   try {
     const result = await raceWithSignal(request, signal);
     return structuredClone(result);
@@ -769,7 +832,16 @@ export interface HostExtensionPrepareOptions {
     | { type: "pinnedUrl"; url: string; provenance: HostExtensionProvenance };
   /** Required for localZipPath. Set by the Host, never from RPC params. */
   localZipRoot?: string | undefined;
-  expected?: { id: string; version?: string | undefined; sha256?: string | undefined } | undefined;
+  expected?:
+    | {
+        id: string;
+        version?: string | undefined;
+        minVersion?: string | undefined;
+        sha256?: string | undefined;
+      }
+    | undefined;
+  /** Currently installed version during updates, used to detect stale catalog mirrors. */
+  currentVersion?: string | undefined;
   forceRefreshCatalog?: boolean | undefined;
   fallbackToCacheOnCatalogError?: boolean | undefined;
   signal?: AbortSignal | undefined;
@@ -779,6 +851,7 @@ export async function prepareHostExtension({
   dataDir,
   source: input,
   expected,
+  currentVersion,
   localZipRoot,
   forceRefreshCatalog,
   fallbackToCacheOnCatalogError,
@@ -789,6 +862,7 @@ export async function prepareHostExtension({
   let zip: Buffer;
   let subpath: string | undefined;
   let source: HostExtensionProvenance;
+  let catalogUrl: string | undefined;
   if (input.type === "zip" && "zipBuffer" in input) {
     if (input.zipBuffer.length > HOST_EXTENSION_ZIP_MAX_BYTES)
       throw new Error("Extension ZIP exceeds 64 MiB");
@@ -860,17 +934,75 @@ export async function prepareHostExtension({
       }
       case "catalog": {
         source = checked;
+        const satisfiesCatalog = (candidate: HostExtensionsCatalogResult): boolean => {
+          const item = candidate.extensions.find(({ id }) => id === checked.id);
+          if (!item) return false;
+          if (expected?.version !== undefined && item.version !== expected.version) return false;
+          if (
+            expected?.minVersion !== undefined &&
+            compareExtensionVersions(item.version, expected.minVersion) < 0
+          ) {
+            return false;
+          }
+          if (
+            expected?.minVersion === undefined &&
+            currentVersion !== undefined &&
+            compareExtensionVersions(item.version, currentVersion) <= 0
+          ) {
+            return false;
+          }
+          return true;
+        };
+        const acceptMirror =
+          forceRefreshCatalog || expected?.minVersion !== undefined || currentVersion !== undefined
+            ? satisfiesCatalog
+            : undefined;
         let catalog = await fetchHostExtensionCatalog({
+          dataDir,
           forceRefresh: forceRefreshCatalog,
           fallbackToCache: fallbackToCacheOnCatalogError,
+          acceptMirror,
           signal,
         });
         let entry = catalog.extensions.find(({ id }) => id === checked.id);
         if (!entry && catalog.cached && !forceRefreshCatalog) {
-          catalog = await fetchHostExtensionCatalog({ forceRefresh: true, signal });
+          catalog = await fetchHostExtensionCatalog({
+            dataDir,
+            forceRefresh: true,
+            acceptMirror,
+            signal,
+          });
           entry = catalog.extensions.find(({ id }) => id === checked.id);
         }
+        if (
+          entry &&
+          ((expected?.minVersion !== undefined &&
+            compareExtensionVersions(entry.version, expected.minVersion) < 0) ||
+            (expected?.minVersion === undefined &&
+              currentVersion !== undefined &&
+              compareExtensionVersions(entry.version, currentVersion) <= 0))
+        ) {
+          // If the live fetch fell back to a stale mirror, check whether our local
+          // memory/disk cache already holds the fresher catalog entry.
+          const cachedCandidate =
+            (cache && satisfiesCatalog(cache.result) ? cache.result : undefined) ??
+            (await readDiskCatalogCache(dataDir).then((disk) =>
+              disk && satisfiesCatalog(disk) ? disk : undefined,
+            ));
+          if (cachedCandidate) {
+            catalog = cachedCandidate;
+            entry = cachedCandidate.extensions.find(({ id }) => id === checked.id);
+          }
+        }
         if (!entry) throw new Error("Extension is not in the catalog");
+        if (
+          expected?.minVersion !== undefined &&
+          compareExtensionVersions(entry.version, expected.minVersion) < 0
+        ) {
+          throw new Error(
+            "Requested extension version is not yet available from the registry; please try again",
+          );
+        }
         if (
           expected &&
           (expected.id !== entry.id ||
@@ -878,6 +1010,7 @@ export async function prepareHostExtension({
             (expected.sha256 !== undefined && expected.sha256 !== entry.sha256))
         )
           throw new Error("Requested package does not match the catalog entry");
+        catalogUrl = catalog.catalogUrl;
         expected = entry;
         zip = await downloadExtensionBytes(
           entry.downloadUrl,
@@ -899,13 +1032,14 @@ export async function prepareHostExtension({
     throw new ExtensionDownloadError("Download aborted", { cause: signal.reason });
   if (expected?.sha256 && sha256(zip) !== expected.sha256)
     throw new Error("Extension ZIP SHA-256 mismatch");
-  return stageHostExtension({
+  const staged = await stageHostExtension({
     dataDir,
     expected,
     source,
     files: await readExtensionZip(zip, subpath, DESKTOP_EXTENSION_ASSET_MAX_BYTES),
     signal,
   });
+  return catalogUrl ? { ...staged, catalogUrl } : staged;
 }
 
 export const DEFAULT_HOST_EXTENSION_STATS_URL = "https://ext-stats.chost.dev";

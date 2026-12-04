@@ -29,6 +29,8 @@ const SAFE_EXACT_MESSAGES = new Set([
   "Extension is not installed",
   "Host extensions are closing",
   "Extension staging aborted",
+  "Requested extension version is not yet available from the registry; please try again",
+  "Extension update was interrupted when CodexHost closed",
   "Too many extension package files",
   "Too many extension package entries",
   "Extension index exceeds size limit",
@@ -48,7 +50,7 @@ const SAFE_MESSAGE_PREFIXES = [
 
 const SAFE_EXTENSION_LIMIT_PATTERN = /^At most \d+ Host extensions are supported$/u;
 
-function safeHostExtensionErrorMessage(error: unknown): string | undefined {
+export function safeHostExtensionErrorMessage(error: unknown): string | undefined {
   if (!(error instanceof Error)) return undefined;
   if (error instanceof ExtensionDownloadError || error instanceof InvalidHostExtensionManifest)
     return error.message;
@@ -145,8 +147,12 @@ export async function handleHostExtensionRequest(
     if (
       error instanceof HostExtensionInstallConflict ||
       error instanceof HostExtensionSettingsRevisionConflict
-    )
+    ) {
+      if (method === RPC.update || method === RPC.install) {
+        manager.diagnoseOperationError(method, error);
+      }
       return { error: { code: -32009, message: error.message } };
+    }
     if (method !== RPC.backendInvoke) manager.diagnoseOperationError(method, error);
     return {
       error: {

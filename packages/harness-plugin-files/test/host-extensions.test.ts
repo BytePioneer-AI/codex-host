@@ -940,3 +940,111 @@ it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and ove
     fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: privateRedirectUrl }),
   ).rejects.toThrow("Unsafe download URL");
 });
+
+it("waits for primary when mirror returns stale version, never downgrades fresher cache, and falls back to disk cache with dataDir", async () => {
+  const zipOld = archive(manifest("mirror-race", { page, version: "0.3.0" }), {
+    [page.entry]: script,
+    [page.style]: "body { color: red; }",
+  });
+  const zipNew = archive(manifest("mirror-race", { page, version: "0.5.1" }), {
+    [page.entry]: script,
+    [page.style]: "body { color: green; }",
+  });
+  const oldUrl = "https://github.com/owner/mirror-race/releases/download/v0.3.0/mirror-race.zip";
+  const newUrl = "https://github.com/owner/mirror-race/releases/download/v0.5.1/mirror-race.zip";
+  const entryBase = {
+    id: "mirror-race",
+    format: "codexhost" as const,
+    targets: ["desktop", "web"] as const,
+    apis: { page: 1 },
+    name: label,
+    description: label,
+    author: "Fixture",
+    repository: "https://github.com/owner/mirror-race",
+  };
+  const staleCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-01T10:00:00.000Z",
+    extensions: [
+      {
+        ...entryBase,
+        version: "0.3.0",
+        downloadUrl: oldUrl,
+        sha256: createHash("sha256").update(zipOld).digest("hex"),
+      },
+    ],
+  };
+  const freshCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-04T12:00:00.000Z",
+    extensions: [
+      {
+        ...entryBase,
+        version: "0.5.1",
+        downloadUrl: newUrl,
+        sha256: createHash("sha256").update(zipNew).digest("hex"),
+      },
+    ],
+  };
+
+  let primaryAvailable = true;
+  let primaryDelayMs = 40;
+  let downloadedUrls: string[] = [];
+  vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "off");
+  vi.stubGlobal("fetch", async (request: string) => {
+    if (request === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+      // Mirror responds immediately with stale v0.3.0 catalog.
+      return Response.json(staleCatalog);
+    }
+    if (request === HOST_EXTENSION_CATALOG_URL) {
+      if (primaryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, primaryDelayMs));
+      if (!primaryAvailable) return new Response(null, { status: 503 });
+      return Response.json(freshCatalog);
+    }
+    if (request === newUrl) {
+      downloadedUrls.push(request);
+      return new Response(Uint8Array.from(zipNew));
+    }
+    if (request === oldUrl) {
+      downloadedUrls.push(request);
+      return new Response(Uint8Array.from(zipOld));
+    }
+    throw new Error(`Unexpected URL ${request}`);
+  });
+
+  // 1) Stale mirror wins latency race, but prepareHostExtension waits for primary to get v0.5.1.
+  const prepared = await prepareHostExtension({
+    dataDir,
+    source: { type: "catalog", id: "mirror-race" },
+    expected: { id: "mirror-race", minVersion: "0.5.1" },
+    currentVersion: "0.3.0",
+    forceRefreshCatalog: true,
+    fallbackToCacheOnCatalogError: true,
+  });
+  expect(prepared.manifest.version).toBe("0.5.1");
+  expect(prepared.catalogUrl).toBe(HOST_EXTENSION_CATALOG_URL);
+  expect(downloadedUrls).toEqual([newUrl]);
+  await prepared.dispose();
+
+  // 2) Subsequent forceRefresh when mirror is still stale must not downgrade the cached v0.5.1.
+  primaryAvailable = false;
+  primaryDelayMs = 0;
+  const afterStaleMirror = await fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
+  expect(afterStaleMirror.extensions[0]?.version).toBe("0.3.0");
+  // Cached entry must still retain the fresher generatedAt (v0.5.1).
+  const cached = await fetchHostExtensionCatalog({ dataDir, forceRefresh: false });
+  expect(cached.extensions[0]?.version).toBe("0.5.1");
+
+  // 3) If primary fails and neither live nor cache has the requested higher version, reject clearly
+  // instead of silently installing the stale mirror version.
+  await expect(
+    prepareHostExtension({
+      dataDir,
+      source: { type: "catalog", id: "mirror-race" },
+      expected: { id: "mirror-race", minVersion: "0.9.0" },
+      currentVersion: "0.5.1",
+      forceRefreshCatalog: true,
+      fallbackToCacheOnCatalogError: true,
+    }),
+  ).rejects.toThrow("Requested extension version is not yet available from the registry");
+});

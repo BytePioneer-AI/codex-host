@@ -44,6 +44,7 @@ import {
   catalogCapabilities,
   categoryLabelForLocale,
   findDesktopSlotConflictForExtension,
+  formatHostExtensionOperationError,
   formatManagementError,
   hasHostCatalogUpdate,
   hostDescription,
@@ -531,6 +532,9 @@ export function WebExtensionsSection({
           void refreshList(undefined, { force: true });
         } else {
           options?.onFailure?.();
+          if (action === "update") {
+            void refreshList(undefined, { force: true });
+          }
         }
         publishFeedback({ tone: "danger", text: t("extensions.actionFailed", { message }) });
         return false;
@@ -835,10 +839,11 @@ export function WebExtensionsSection({
       item.id,
       "update",
       async () => {
-        await hostExtensionsApi.update({
+        return hostExtensionsApi.update({
           id: item.id,
           expectedDigest: item.digest,
           expectedActivationId: item.activationId,
+          expectedVersion: entry.version,
           source: {
             type: "catalog",
             id: entry.id,
@@ -846,9 +851,12 @@ export function WebExtensionsSection({
         });
       },
       {
-        successText: t("extensions.updatedSuccess", {
-          name,
-          version: entry.version.replace(/^v/u, ""),
+        resolveFeedback: (_refreshed, installed) => ({
+          tone: "success",
+          text: t("extensions.updatedSuccess", {
+            name,
+            version: installed.manifest.version.replace(/^v/u, ""),
+          }),
         }),
       },
     );
@@ -989,7 +997,10 @@ export function WebExtensionsSection({
     const installed = installedById.get(entry.id);
     const validInstalled = installed?.state === "valid" ? installed : undefined;
     const updateAvailable = hasHostCatalogUpdate(installed, entry);
-    const entryAction = pendingById.get(entry.id) ?? null;
+    const hostOperation = validInstalled?.operation;
+    const isHostUpdating = hostOperation?.state === "updating";
+    const isHostUpdateFailed = hostOperation?.state === "failed";
+    const entryAction = pendingById.get(entry.id) ?? (isHostUpdating ? "update" : null);
     const isEntryBusy = entryAction !== null;
     const isInstalling = entryAction === "install";
     const isUpdating = entryAction === "update";
@@ -1026,7 +1037,15 @@ export function WebExtensionsSection({
           onClick={() => handleUpdate(validInstalled, entry)}
         >
           {!isUpdating && <UpdateArrowIcon />}
-          <span>{t(isUpdating ? "extensions.updating" : "extensions.update")}</span>
+          <span>
+            {t(
+              isUpdating
+                ? "extensions.updating"
+                : isHostUpdateFailed
+                  ? "extensions.retryUpdate"
+                  : "extensions.update",
+            )}
+          </span>
         </button>
       ) : installState === "installed-disabled" ? (
         <button
@@ -1062,9 +1081,17 @@ export function WebExtensionsSection({
         </button>
       );
 
-    const marketStatusDot =
-      installState === "update" && installed && !installed.enabled
+    const marketStatusDot = isHostUpdateFailed
+      ? { tone: "danger" as const, label: t("extensions.state.error") }
+      : installState === "update" && installed && !installed.enabled
         ? { tone: "neutral" as const, label: t("extensions.installedDisabledBadge") }
+        : undefined;
+    const marketAttention =
+      isHostUpdateFailed && hostOperation?.state === "failed"
+        ? {
+            tone: "danger" as const,
+            text: formatHostExtensionOperationError(hostOperation, t),
+          }
         : undefined;
 
     return (
@@ -1099,6 +1126,7 @@ export function WebExtensionsSection({
         incompatiblePlatformLabel={
           desktopOnly ? t("extensions.platform.desktopOnlyShort") : undefined
         }
+        attention={marketAttention}
         busy={isEntryBusy}
         contentLocale={contentLocale}
         t={t}
@@ -1116,7 +1144,10 @@ export function WebExtensionsSection({
     const validItem = item.state === "valid" ? item : undefined;
     const displayName = hostDisplayName(item, contentLocale, catalogEntry);
     const description = hostDescription(item, contentLocale, catalogEntry);
-    const itemAction = pendingById.get(item.id) ?? null;
+    const hostOperation = validItem?.operation;
+    const isHostUpdating = hostOperation?.state === "updating";
+    const isHostUpdateFailed = hostOperation?.state === "failed";
+    const itemAction = pendingById.get(item.id) ?? (isHostUpdating ? "update" : null);
     const isItemBusy = itemAction !== null;
     const isUpdating = itemAction === "update";
     const controlsDisabled = isItemBusy || recovering;
@@ -1129,9 +1160,11 @@ export function WebExtensionsSection({
         ? { tone: "danger" as const, label: t("extensions.state.error") }
         : item.backendState === "failed"
           ? { tone: "danger" as const, label: t("extensions.backend.failed") }
-          : item.desktopConflictWith
-            ? { tone: "warning" as const, label: t("extensions.state.conflict") }
-            : undefined;
+          : isHostUpdateFailed
+            ? { tone: "danger" as const, label: t("extensions.state.error") }
+            : item.desktopConflictWith
+              ? { tone: "warning" as const, label: t("extensions.state.conflict") }
+              : undefined;
 
     const attention =
       item.state !== "valid"
@@ -1144,14 +1177,19 @@ export function WebExtensionsSection({
               tone: "danger" as const,
               text: item.backendError || t("extensions.backendFailedNotice"),
             }
-          : item.desktopConflictWith
+          : hostOperation?.state === "failed"
             ? {
-                tone: "warning" as const,
-                text: t("extensions.desktopConflictNotice", {
-                  other: item.desktopConflictWith,
-                }),
+                tone: "danger" as const,
+                text: formatHostExtensionOperationError(hostOperation, t),
               }
-            : undefined;
+            : item.desktopConflictWith
+              ? {
+                  tone: "warning" as const,
+                  text: t("extensions.desktopConflictNotice", {
+                    other: item.desktopConflictWith,
+                  }),
+                }
+              : undefined;
 
     const canOpenPage = Boolean(validItem && validItem.enabled && validItem.manifest.page);
     const stateBadge =
@@ -1199,7 +1237,15 @@ export function WebExtensionsSection({
                     onClick={() => handleUpdate(validItem, catalogEntry)}
                   >
                     {!isUpdating && <UpdateArrowIcon />}
-                    <span>{t(isUpdating ? "extensions.updating" : "extensions.update")}</span>
+                    <span>
+                      {t(
+                        isUpdating
+                          ? "extensions.updating"
+                          : isHostUpdateFailed
+                            ? "extensions.retryUpdate"
+                            : "extensions.update",
+                      )}
+                    </span>
                   </button>
                 ),
               }
@@ -1767,12 +1813,26 @@ export function WebExtensionsSection({
       <WebExtensionDetailModal
         open={detailTarget !== null}
         target={detailTarget}
-        pendingAction={selectedRef ? (pendingById.get(selectedRef.id) ?? null) : null}
+        pendingAction={
+          selectedRef
+            ? (pendingById.get(selectedRef.id) ??
+              (detailTarget?.item?.state === "valid" &&
+              detailTarget.item.operation?.state === "updating"
+                ? "update"
+                : null))
+            : null
+        }
         globalBusy={recovering}
         feedback={
           modalFeedback && selectedRef && modalFeedback.extensionId === selectedRef.id
             ? modalFeedback
-            : null
+            : detailTarget?.item?.state === "valid" &&
+                detailTarget.item.operation?.state === "failed"
+              ? {
+                  tone: "danger",
+                  text: formatHostExtensionOperationError(detailTarget.item.operation, t),
+                }
+              : null
         }
         locale={contentLocale}
         t={t}

@@ -245,6 +245,7 @@ export type HostExtensionCommitExpectation = {
 export interface PreparedHostExtension {
   readonly manifest: HostExtensionInstallation["manifest"];
   readonly digest: string;
+  readonly catalogUrl?: string | undefined;
   /** null means a fresh install. The Host stops the old runtime before committing. */
   commit(
     expectation: HostExtensionCommitExpectation,

@@ -15,6 +15,7 @@ import {
   type HostExtensionInstallation,
   type HostExtensionListItem,
   type HostExtensionManifestV2,
+  type HostExtensionOperationStatus,
   type HostExtensionTarget,
   type HostExtensionsListResult,
   type JsonObject,
@@ -386,8 +387,45 @@ export function hasHostCatalogUpdate(
 
 export function needsAttention(item: HostExtensionListItem): boolean {
   return (
-    item.state !== "valid" || item.backendState === "failed" || Boolean(item.desktopConflictWith)
+    item.state !== "valid" ||
+    item.backendState === "failed" ||
+    item.operation?.state === "failed" ||
+    Boolean(item.desktopConflictWith)
   );
+}
+
+function localizeHostExtensionErrorMessage(message: string, t: Translate): string {
+  if (message === "Download timed out") {
+    return t("extensions.error.downloadTimeout");
+  }
+  if (/^Download returned HTTP \d+$/u.test(message) || message === "Download aborted") {
+    return t("extensions.error.downloadUnavailable");
+  }
+  if (
+    message ===
+    "Requested extension version is not yet available from the registry; please try again"
+  ) {
+    return t("extensions.error.versionNotReady");
+  }
+  if (message === "Host extension catalog unavailable") {
+    return t("extensions.error.catalogUnavailable");
+  }
+  if (message === "Downloaded archive did not match the catalog SHA-256") {
+    return t("extensions.error.checksumMismatch");
+  }
+  return message;
+}
+
+export function formatHostExtensionOperationError(
+  operation: Extract<HostExtensionOperationStatus, { state: "failed" }>,
+  t: Translate,
+): string {
+  if (operation.interruptedByShutdown) {
+    return t("extensions.updateInterruptedNotice");
+  }
+  return t("extensions.updateFailedNotice", {
+    message: localizeHostExtensionErrorMessage(operation.error, t),
+  });
 }
 
 export function findDesktopSlotConflictForExtension(
@@ -632,9 +670,12 @@ export function formatManagementError(error: unknown, t: Translate): string {
     return t("extensions.error.stale");
   }
   if (error instanceof HostExtensionRpcError) {
-    return error.message;
+    return localizeHostExtensionErrorMessage(error.message, t);
   }
-  return error instanceof Error ? error.message : String(error);
+  return localizeHostExtensionErrorMessage(
+    error instanceof Error ? error.message : String(error),
+    t,
+  );
 }
 
 export function fieldDefaultValue(field: DesktopExtensionSettingField): JsonValue {

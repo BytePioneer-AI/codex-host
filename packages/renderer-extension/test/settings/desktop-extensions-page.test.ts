@@ -873,6 +873,7 @@ describe("Unified Host extensions settings page", () => {
       id: tree.id,
       expectedDigest: tree.digest,
       expectedActivationId: tree.activationId,
+      expectedVersion: "0.2.0",
       source: { type: "catalog", id: tree.id },
     });
     const updating = must(updateButton());
@@ -1668,5 +1669,104 @@ describe("Unified Host extensions settings page", () => {
     );
     expect(screenshotsSection.hidden).toBe(false);
     mounted.dispose();
+  });
+
+  it("projects Host-owned updating and shutdown-interrupted failure states across remounts", async () => {
+    const baseTree = sampleList().extensions[0];
+    if (!baseTree || baseTree.state !== "valid") throw new Error("Expected valid fixture");
+    const catalog = sampleCatalog([
+      {
+        id: baseTree.id,
+        format: "codexhost",
+        version: "0.2.0",
+        name: baseTree.manifest.name,
+        description: baseTree.manifest.description,
+        author: "codexhost",
+        repository: "https://github.com/owner/tree",
+        targets: ["desktop", "web"],
+        apis: { page: 1 },
+        downloadUrl: "https://github.com/owner/tree/releases/download/v0.2.0/tree.zip",
+        sha256: "b".repeat(64),
+      },
+    ]);
+
+    // 1) Remount while Host reports updating: button immediately shows 更新中… and is disabled.
+    const updatingMount = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => ({
+        revision: 2,
+        configuration: { revision: 1, enabled: [] },
+        diagnostics: [],
+        extensions: [
+          {
+            ...baseTree,
+            enabled: false,
+            operation: {
+              state: "updating" as const,
+              targetVersion: "0.2.0",
+              startedAt: "2026-12-04T20:00:00.000Z",
+            },
+          },
+        ],
+      })),
+      listHostExtensionCatalog: vi.fn(async () => catalog),
+      updateHostExtension: vi.fn(),
+    }));
+    await vi.waitFor(() => expect(textOf(updatingMount.content)).toContain("更新中…"));
+    const updatingBtn = must(
+      descendants(updatingMount.content).find(
+        (el) => el.tagName === "button" && el.dataset.action === "update",
+      ),
+    );
+    expect(updatingBtn.disabled).toBe(true);
+    expect(updatingBtn.getAttribute("aria-busy")).toBe("true");
+    updatingMount.dispose();
+
+    // 2) Remount while Host reports shutdown-interrupted failure: shows notice and 重试更新 button.
+    const failedMount = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => ({
+        revision: 3,
+        configuration: { revision: 1, enabled: [] },
+        diagnostics: [],
+        extensions: [
+          {
+            ...baseTree,
+            enabled: false,
+            operation: {
+              state: "failed" as const,
+              targetVersion: "0.2.0",
+              startedAt: "2026-12-04T20:00:00.000Z",
+              updatedAt: "2026-12-04T20:00:05.000Z",
+              error: "Extension update was interrupted when CodexHost closed",
+              interruptedByShutdown: true,
+            },
+          },
+        ],
+      })),
+      listHostExtensionCatalog: vi.fn(async () => catalog),
+      installHostExtension: vi.fn(),
+      updateHostExtension: vi.fn(),
+    }));
+    await vi.waitFor(() => expect(textOf(failedMount.content)).toContain("重试更新"));
+    expect(textOf(failedMount.content)).toContain("上次更新因应用退出而中断");
+    const retryBtn = must(
+      descendants(failedMount.content).find(
+        (el) => el.tagName === "button" && el.dataset.action === "update",
+      ),
+    );
+    expect(retryBtn.disabled).toBe(false);
+    // Switch to Installed tab and confirm the interrupted notice + retry button also appear there.
+    must(
+      descendants(failedMount.content).find(
+        (el) => el.tagName === "button" && el.dataset.tab === "installed",
+      ),
+    ).dispatch("click");
+    expect(textOf(failedMount.content)).toContain("上次更新因应用退出而中断");
+    const installedRetryBtn = must(
+      descendants(failedMount.content).find(
+        (el) => el.tagName === "button" && el.dataset.action === "update",
+      ),
+    );
+    expect(installedRetryBtn.disabled).toBe(false);
+    failedMount.dispose();
   });
 });

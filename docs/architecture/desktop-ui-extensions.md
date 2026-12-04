@@ -200,7 +200,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 | RPC 方法 | 用途 |
 | --- | --- |
 | `list` / `snapshot` | 返回含修订号与诊断的管理列表（默认省略大图截图以减小轮询载荷；详情弹窗按需经 `asset` 懒加载）/ 仅供已启用扩展使用的运行态快照 |
-| `catalog` | 并发竞速拉取市场索引 `catalog.v2.json`（GitHub Raw 与 jsDelivr 镜像，支持磁盘持久化 SWR 缓存与后台下载量合并；可选 `featured` / `featuredOrder` 精选字段与 `changelog` 最近版本变更记录） |
+| `catalog` | 并发竞速拉取市场索引 `catalog.v2.json`（GitHub Raw 与 jsDelivr 镜像，支持磁盘持久化 SWR 缓存与后台 `/stats.json` 实时总量/`downloads7d` 7 天滚动下载量合并；可选 `featured` / `featuredOrder` 精选字段与 `changelog` 最近版本变更记录） |
 | `catalogIcon` | 按目录扩展 ID 拉取并磁盘缓存远程光栅图标（仅允许 HTTPS 与 PNG/JPEG/WEBP 魔数校验，防止 SSRF 与外链直连超时） |
 | `catalogScreenshot` | 按目录扩展 `(id, index)` 拉取并磁盘缓存远程预览图（仅允许 HTTPS、图片 Content-Type 白名单、512 KiB 上限与 PNG/JPEG/WEBP 魔数校验，防止 SSRF 与客户端直连外链破图） |
 | `install` / `update` / `uninstall` | 支持 `catalog`、`github`、`zip`（base64；拒绝 `localZipPath`）与 `localDir`；代次原子替换 |
@@ -218,7 +218,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
   - `GET` / `HEAD /api/extensions/catalog-screenshot?id=<id>&index=<index>`：向 Host 请求已校验并缓存的市场预览图字节，返回相同安全与缓存响应头；
   - `GET` / `HEAD /api/extensions/assets/:id/:activationId/:digest/*`：向 Host 请求资产并返回 `Cache-Control: private, max-age=31536000, immutable`、`X-Content-Type-Options: nosniff`、`Cross-Origin-Resource-Policy: same-origin`；对缺失、代次不匹配及 `backend.entry` 统一返回 `404`。
 - **Console 转发（`packages/console-server`）**：`/api/extensions/*` 写操作转发至共享 Host RPC，共享 Host 未运行时返回 `503`；只读列表与市场查询在离线时支持直接读取磁盘/拉取目录。
-- **双端统一 UI**：Desktop「设置 → 插件」和 Web「插件」工作区内的插件中心提供一致的导航与布局。顶部标题右侧保留「制作插件」与「导入插件」，下方单行吸顶导航按「全部 / 已安装 (N) / 分类」排列，右侧收纳搜索、能力与内容语言「筛选」浮层及「更多（刷新/复制目录/紧急恢复）」菜单。默认市场首页展示 3 列「精选推荐」卡片（优先目录显式 `featured: true` 按 `featuredOrder` 排序，未标记时按官方、下载量、图标、跨平台、Star 与 ID 稳定兜底前 3）与 2 列无框「社区扩展」列表，卡片区分未安装、已安装（已启用）、已安装未启用与可更新状态；「已安装」页采用 2 列无框列表并保留启停开关、未启用标签、更新按钮、打开页面入口与异常提示。市场图标与未安装扩展的界面预览图在 Web 分别走 `/api/extensions/catalog-icon` 与 `/api/extensions/catalog-screenshot` 代理，在 Desktop 分别走 `codexhost/extensions/catalogIcon` 与 `codexhost/extensions/catalogScreenshot` RPC 内存缓存，已安装扩展优先复用本地 `iconDataUrl` 与包内 `asset` 截图。卡片仅在跨端不适用时提示「仅桌面端 / 仅 Web 端」，完整平台与能力徽章、截图画廊及 `settingsSchema` 设置表单在插件详情弹窗中展示。Desktop 侧栏也支持旧版 `api.settings.registerPage` 自定义页；同一扩展声明了 `page` 时优先展示独立页面。
+- **双端统一 UI**：Desktop「设置 → 插件」和 Web「插件」工作区内的插件中心提供一致的导航与布局。顶部标题右侧保留「制作插件」与「导入插件」，下方单行吸顶导航按「全部 / 已安装 (N) / 分类」排列，右侧收纳搜索、排序切换器（「推荐 / 最多安装 / 最新上架 / 最近更新」）、能力与内容语言「筛选」浮层及「更多（刷新/复制目录/紧急恢复）」菜单。市场列表与「精选推荐」复用 `packages/shared-contracts` 共享排序与相关性引擎：始终将当前宿主机兼容的扩展排在不兼容扩展之前（含对称过滤仅注入单端的外观主题）；默认「推荐」综合 `downloads7d`（缺失时平滑降级为按上架天数衰减的安装速度）、历史下载、Star、带图标与截图的新品冷启动加权、有上限的近期更新加权及元数据完整度，并在默认全部视图启用前 6 位作者与互斥槽位多样性配额；搜索时按名称/ID、作者/分类、简介、详情分层相关性加权排序。默认市场首页展示 3 列「精选推荐」卡片（优先保留全部当前宿主机兼容的显式 `featured: true` 扩展并按 `featuredOrder` 与推荐分排序；无显式标记时按官方优先与推荐分兜底前 3）与 2 列无框「社区扩展」列表，卡片区分未安装、已安装（已启用）、已安装未启用与可更新状态；「已安装」页采用 2 列无框列表并保留启停开关、未启用标签、更新按钮、打开页面入口与异常提示。市场图标与未安装扩展的界面预览图在 Web 分别走 `/api/extensions/catalog-icon` 与 `/api/extensions/catalog-screenshot` 代理，在 Desktop 分别走 `codexhost/extensions/catalogIcon` 与 `codexhost/extensions/catalogScreenshot` RPC 内存缓存，已安装扩展优先复用本地 `iconDataUrl` 与包内 `asset` 截图。卡片仅在跨端不适用（目标平台不包含当前宿主机）时提示「仅桌面端 / 仅 Web 端」，完整平台与能力徽章、截图画廊及 `settingsSchema` 设置表单在插件详情弹窗中展示。Desktop 侧栏也支持旧版 `api.settings.registerPage` 自定义页；同一扩展声明了 `page` 时优先展示独立页面。
 
 ## 作者与打包指南
 

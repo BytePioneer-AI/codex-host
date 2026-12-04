@@ -77,6 +77,7 @@ export const hostExtensionCatalogEntrySchema = z
       backend: z.int().positive().optional(),
     }),
     downloadUrl: downloadUrl.refine((url) => url.startsWith("https://"), "Expected HTTPS"),
+    downloads7d: z.number().int().min(0).optional(),
     featured: z.boolean().optional(),
     featuredOrder: z.int().nonnegative().optional(),
     changelog: z.array(hostExtensionChangelogEntrySchema).max(20).optional(),

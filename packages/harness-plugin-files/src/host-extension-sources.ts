@@ -133,8 +133,11 @@ let cache: { result: HostExtensionsCatalogResult; expires: number; staleUntil: n
 let pending: { forceRefresh: boolean; promise: Promise<HostExtensionsCatalogResult> } | undefined;
 let catalogGeneration = 0;
 let cacheWrittenGeneration = 0;
-let lastKnownDownloadStats:
-  { url: string; downloads: ReadonlyMap<string, number>; expires: number } | undefined;
+interface LiveDownloadStats {
+  readonly downloads: ReadonlyMap<string, number>;
+  readonly downloads7d?: ReadonlyMap<string, number> | undefined;
+}
+let lastKnownDownloadStats: { url: string; stats: LiveDownloadStats; expires: number } | undefined;
 
 export type CatalogIconMimeType = "image/png" | "image/jpeg" | "image/webp";
 export interface CachedCatalogIcon {
@@ -539,10 +542,21 @@ async function raceCatalog(
   }
 }
 
+function parseDownloadCountMap(raw: unknown): ReadonlyMap<string, number> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const counts = new Map<string, number>();
+  for (const [id, count] of Object.entries(raw)) {
+    if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) {
+      counts.set(id, count);
+    }
+  }
+  return counts;
+}
+
 async function fetchLiveDownloadStats(
   statsUrl: string | undefined,
   forceRefresh: boolean,
-): Promise<ReadonlyMap<string, number> | undefined> {
+): Promise<LiveDownloadStats | undefined> {
   try {
     const parsed = desktopExtensionHttpUrlSchema.safeParse(statsUrl);
     if (!parsed.success) return undefined;
@@ -564,16 +578,11 @@ async function fetchLiveDownloadStats(
     );
     const payload: unknown = JSON.parse(utf8.decode(bytes));
     if (!payload || typeof payload !== "object" || !("downloads" in payload)) return undefined;
-    const rawDownloads = payload.downloads;
-    if (!rawDownloads || typeof rawDownloads !== "object" || Array.isArray(rawDownloads))
-      return undefined;
-    const downloads = new Map<string, number>();
-    for (const [id, count] of Object.entries(rawDownloads)) {
-      if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) {
-        downloads.set(id, count);
-      }
-    }
-    return downloads;
+    const downloads = parseDownloadCountMap(payload.downloads);
+    if (!downloads) return undefined;
+    const downloads7d =
+      "downloads7d" in payload ? parseDownloadCountMap(payload.downloads7d) : undefined;
+    return downloads7d ? { downloads, downloads7d } : { downloads };
   } catch {
     return undefined;
   }
@@ -581,14 +590,23 @@ async function fetchLiveDownloadStats(
 
 function mergeLiveDownloadStats(
   catalog: HostExtensionsCatalogResult,
-  liveDownloads: ReadonlyMap<string, number> | undefined,
+  liveStats: LiveDownloadStats | undefined,
 ): HostExtensionsCatalogResult {
-  if (!liveDownloads || liveDownloads.size === 0) return catalog;
+  const hasLiveDownloads7d = (liveStats?.downloads7d?.size ?? 0) > 0;
+  if (!liveStats || (liveStats.downloads.size === 0 && !hasLiveDownloads7d)) return catalog;
   return {
     ...catalog,
     extensions: catalog.extensions.map((entry) => {
-      const live = liveDownloads.get(entry.id);
-      return live === undefined ? entry : { ...entry, downloads: live };
+      const liveDownloads = liveStats.downloads.get(entry.id);
+      const liveDownloads7d = hasLiveDownloads7d
+        ? (liveStats.downloads7d!.get(entry.id) ?? 0)
+        : undefined;
+      if (liveDownloads === undefined && liveDownloads7d === undefined) return entry;
+      return {
+        ...entry,
+        ...(liveDownloads !== undefined ? { downloads: liveDownloads } : {}),
+        ...(liveDownloads7d !== undefined ? { downloads7d: liveDownloads7d } : {}),
+      };
     }),
   };
 }
@@ -641,7 +659,7 @@ function startCatalogFetch(
       (fresherPrimary) => {
         const knownStats =
           statsUrl && lastKnownDownloadStats?.url === statsUrl
-            ? lastKnownDownloadStats.downloads
+            ? lastKnownDownloadStats.stats
             : undefined;
         commitCache(mergeLiveDownloadStats(fresherPrimary, knownStats));
       },
@@ -650,7 +668,7 @@ function startCatalogFetch(
     // Wait briefly for stats if already nearly ready; never block the catalog on a slow stats host.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const statsOutcome = await Promise.race([
-      statsPromise.then((downloads) => ({ settled: true as const, downloads })),
+      statsPromise.then((stats) => ({ settled: true as const, stats })),
       new Promise<{ settled: false }>((resolve) => {
         timer = setTimeout(() => resolve({ settled: false }), STATS_INLINE_GRACE_MS);
       }),
@@ -658,16 +676,16 @@ function startCatalogFetch(
       if (timer !== undefined) clearTimeout(timer);
     });
 
-    let initialDownloads: ReadonlyMap<string, number> | undefined;
+    let initialStats: LiveDownloadStats | undefined;
     if (statsOutcome.settled) {
-      if (statsOutcome.downloads && statsUrl) {
+      if (statsOutcome.stats && statsUrl) {
         lastKnownDownloadStats = {
           url: statsUrl,
-          downloads: statsOutcome.downloads,
+          stats: statsOutcome.stats,
           expires: Date.now() + TTL,
         };
       }
-      initialDownloads = statsOutcome.downloads;
+      initialStats = statsOutcome.stats;
     } else {
       // Use previously known stats if fresh & not forceRefresh, and backfill once stats resolves.
       if (
@@ -676,24 +694,24 @@ function startCatalogFetch(
         lastKnownDownloadStats?.url === statsUrl &&
         Date.now() < lastKnownDownloadStats.expires
       ) {
-        initialDownloads = lastKnownDownloadStats.downloads;
+        initialStats = lastKnownDownloadStats.stats;
       }
-      void statsPromise.then((lateDownloads) => {
-        if (!lateDownloads || !statsUrl) return;
+      void statsPromise.then((lateStats) => {
+        if (!lateStats || !statsUrl) return;
         lastKnownDownloadStats = {
           url: statsUrl,
-          downloads: lateDownloads,
+          stats: lateStats,
           expires: Date.now() + TTL,
         };
         if (cache && generation >= cacheWrittenGeneration) {
-          const updated = mergeLiveDownloadStats(cache.result, lateDownloads);
+          const updated = mergeLiveDownloadStats(cache.result, lateStats);
           cache = { ...cache, result: updated };
           void writeDiskCatalogCache(dataDir, updated);
         }
       });
     }
 
-    const merged = mergeLiveDownloadStats(catalog, initialDownloads);
+    const merged = mergeLiveDownloadStats(catalog, initialStats);
     commitCache(merged);
     return merged;
   })().finally(() => {

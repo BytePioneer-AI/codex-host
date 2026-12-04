@@ -69,13 +69,31 @@ function isRawBodyInit(body: BodyInit | object): body is BodyInit {
   );
 }
 
+function peerChRpcTimeoutMs(
+  path: PeerFetchPath,
+  body: BodyInit | object | undefined,
+): number | undefined {
+  if (path !== "/api/ch/v1/rpc" || !body || typeof body !== "object" || isRawBodyInit(body)) {
+    return undefined;
+  }
+  const method = "method" in body && typeof body.method === "string" ? body.method : undefined;
+  if (!method) return undefined;
+  const params = "params" in body ? body.params : undefined;
+  return (
+    c.harnessInstallationRequestTimeoutMs(method, params) ?? c.hostExtensionRequestTimeoutMs(method)
+  );
+}
+
 export async function peerFetch(
   record: PeerRecord,
   path: PeerFetchPath,
   init: PeerFetchInit = {},
 ): Promise<Response> {
   if (!record.enabled) throw new RpcError("remote/offline", "Remote peer is disabled");
-  const requestTimeoutMs = init.timeoutMs ?? (path.startsWith("/api/ch/v1/") ? 60_000 : 8_000);
+  const requestTimeoutMs =
+    init.timeoutMs ??
+    peerChRpcTimeoutMs(path, init.body) ??
+    (path.startsWith("/api/ch/v1/") ? 60_000 : 8_000);
   const handshake = new AbortController();
   const timer = init.stream ? setTimeout(() => handshake.abort(), init.timeoutMs ?? 8_000) : null;
   const headers = new Headers(init.headers);

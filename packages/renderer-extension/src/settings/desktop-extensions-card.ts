@@ -40,7 +40,8 @@ export interface DesktopExtensionCardOptions {
   readonly downloads?: number | undefined;
   readonly trustTier?: DesktopExtensionTrustTier | undefined;
   readonly statusState?: DesktopExtensionStatus["state"] | undefined;
-  readonly statusDotOverride?: { readonly tone: "neutral"; readonly label: string } | undefined;
+  readonly statusDotOverride?:
+    { readonly tone: "neutral" | "danger"; readonly label: string } | undefined;
   readonly stateBadge?: { readonly tone: "neutral"; readonly label: string } | undefined;
   readonly update?:
     | {

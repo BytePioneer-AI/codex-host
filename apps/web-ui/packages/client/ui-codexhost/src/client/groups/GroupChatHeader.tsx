@@ -1,12 +1,20 @@
 /** Two-row frosted HUD Group Chat header: identity + actions on row 1, direct-jump member status pills on row 2. */
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import {
   MAX_GROUP_AGENT_HOPS,
+  resolveGroupMaxAgentHops,
   resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
-  type GroupUnmentionedPolicy,
 } from "@codexhost/shared-contracts";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
@@ -22,6 +30,7 @@ import {
   IconPlusOutlineRegular,
   IconSettingsOutlineRegular,
   IconTrashOutlineRegular,
+  IconWarningOutlineRegular,
   Menu,
   MenuItemButton,
   Modal,
@@ -30,9 +39,23 @@ import {
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
-import { deriveMemberRuntimeStatus, visibleRoomMembers } from "./derive.ts";
+import {
+  canToggleMemberSidebarVisibility,
+  deriveMemberRuntimeStatus,
+  isGroupMemberVisibleInSidebar,
+  parseGroupMaxAgentHopsInput,
+  visibleRoomMembers,
+} from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import {
+  applyPendingReplyPolicy,
+  createLatestPolicyQueue,
+  resolveReplyPolicySelectionId,
+  type LatestPolicyQueue,
+  type PendingReplyPolicy,
+  type ReplyPolicySelectionId,
+} from "./reply-target.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -42,7 +65,37 @@ export interface GroupChatHeaderProps {
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly groupStore: GroupStore;
   readonly onOpenAddMember: () => void;
+  readonly supportsMemberSidebarVisibility?: boolean | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
+}
+
+function EyeIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M1.5 8c1.1-3.05 3.68-4.75 6.5-4.75S13.4 4.95 14.5 8c-1.1 3.05-3.68 4.75-6.5 4.75S2.6 11.05 1.5 8Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="8" r="2.1" fill="currentColor" />
+    </svg>
+  );
+}
+
+function EyeOffIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.2 2.2L13.8 13.8M6.53 6.53a2.1 2.1 0 0 0 2.94 2.94M4.3 4.35C2.96 5.28 1.98 6.62 1.5 8c1.1 3.05 3.68 4.75 6.5 4.75 1.15 0 2.23-.28 3.2-.78M7.34 3.3c.22-.03.44-.05.66-.05 2.82 0 5.4 1.7 6.5 4.75-.38 1.05-1 2-1.82 2.75"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
 }
 
 export function GroupChatHeader({
@@ -51,14 +104,24 @@ export function GroupChatHeader({
   sessionStatuses,
   groupStore,
   onOpenAddMember,
+  supportsMemberSidebarVisibility = false,
   t,
 }: GroupChatHeaderProps): ReactNode {
+  const effectiveMaxAgentHops = resolveGroupMaxAgentHops(room);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(room.title);
-  const [hopsDraft, setHopsDraft] = useState(String(room.maxAgentHops));
+  const [hopsDraft, setHopsDraft] = useState(String(effectiveMaxAgentHops));
+  const [hopsError, setHopsError] = useState<string | null>(null);
+  const activeRoomIdRef = useRef(room.roomId);
+  activeRoomIdRef.current = room.roomId;
+  const hopsInputId = useId();
+  const hopsHintId = `${hopsInputId}-hint`;
   const [memberNamesOpen, setMemberNamesOpen] = useState(false);
   const [memberNameDrafts, setMemberNameDrafts] = useState<Record<string, string>>({});
   const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
+  const [togglingVisibilityIds, setTogglingVisibilityIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [memberNameError, setMemberNameError] = useState<string | null>(null);
   const [openMemberMenuId, setOpenMemberMenuId] = useState<string | null>(null);
   const [editingMember, setEditingMember] = useState<GroupMember | null>(null);
@@ -70,6 +133,17 @@ export function GroupChatHeader({
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [jumpHint, setJumpHint] = useState<string | null>(null);
+  const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
+  policyQueueRef.current ??= createLatestPolicyQueue({
+    onPendingChange: (next) => setPendingPolicy(next),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setJumpHint(translateRef.current("composer.policyUpdateFailed", { message: msg }));
+    },
+  });
   const settingsIme = useImeGuard(
     `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
   );
@@ -77,16 +151,33 @@ export function GroupChatHeader({
 
   useEffect(() => {
     setNameDraft(room.title);
-    setHopsDraft(String(room.maxAgentHops));
-  }, [room.title, room.maxAgentHops]);
+    setHopsDraft(String(effectiveMaxAgentHops));
+    setHopsError(null);
+  }, [room.title, effectiveMaxAgentHops]);
 
   useEffect(() => {
     setMemberNamesOpen(false);
     setMemberNameDrafts({});
+    setTogglingVisibilityIds(new Set());
     setMemberNameError(null);
+    policyQueueRef.current?.reset();
+    setHopsError(null);
   }, [room.roomId]);
 
+  useEffect(() => () => policyQueueRef.current?.reset(), []);
+
   const members = visibleRoomMembers(room);
+  const displayRoom = useMemo(
+    () => applyPendingReplyPolicy(room, pendingPolicy),
+    [room, pendingPolicy],
+  );
+  const savedPolicyId = resolveReplyPolicySelectionId(room);
+  const selectedPolicyId = pendingPolicy?.id ?? savedPolicyId;
+  const defaultMemberId = displayRoom.unmentionedMemberId;
+  const memberSidebarVisibilitySupported = canToggleMemberSidebarVisibility(
+    room,
+    supportsMemberSidebarVisibility,
+  );
   const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
 
   const isUnindexedRemoteThread = (member: GroupMember): boolean => {
@@ -107,7 +198,14 @@ export function GroupChatHeader({
 
   const saveInlineMemberName = async (member: GroupMember): Promise<void> => {
     const draft = (memberNameDrafts[member.memberId] ?? member.displayName).trim();
-    if (!draft || draft === member.displayName || savingMemberId !== null) return;
+    if (
+      !draft ||
+      draft === member.displayName ||
+      savingMemberId !== null ||
+      togglingVisibilityIds.has(member.memberId)
+    ) {
+      return;
+    }
     setSavingMemberId(member.memberId);
     setMemberNameError(null);
     try {
@@ -127,6 +225,34 @@ export function GroupChatHeader({
     }
   };
 
+  const toggleMemberSidebarVisibility = async (member: GroupMember): Promise<void> => {
+    if (
+      !memberSidebarVisibilitySupported ||
+      savingMemberId === member.memberId ||
+      togglingVisibilityIds.has(member.memberId)
+    ) {
+      return;
+    }
+    setTogglingVisibilityIds((prev) => new Set(prev).add(member.memberId));
+    setMemberNameError(null);
+    try {
+      await groupStore.updateMember({
+        roomId: room.roomId,
+        memberId: member.memberId,
+        showInSidebar: !isGroupMemberVisibleInSidebar(member),
+      });
+    } catch (err: unknown) {
+      setMemberNameError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTogglingVisibilityIds((prev) => {
+        if (!prev.has(member.memberId)) return prev;
+        const next = new Set(prev);
+        next.delete(member.memberId);
+        return next;
+      });
+    }
+  };
+
   const saveRoomName = (): void => {
     const trimmed = nameDraft.trim();
     if (!trimmed || trimmed === room.title) return;
@@ -134,17 +260,24 @@ export function GroupChatHeader({
   };
 
   const commitHops = (): void => {
-    const parsed = Number.parseInt(hopsDraft, 10);
-    if (!Number.isFinite(parsed)) {
-      setHopsDraft(String(room.maxAgentHops));
+    const parsed = parseGroupMaxAgentHopsInput(hopsDraft);
+    if (parsed === null) {
+      setHopsDraft(String(effectiveMaxAgentHops));
+      setHopsError(null);
       return;
     }
-    const clamped = Math.max(1, Math.min(MAX_GROUP_AGENT_HOPS, parsed));
-    setHopsDraft(String(clamped));
-    if (clamped !== room.maxAgentHops) {
+    setHopsDraft(String(parsed));
+    setHopsError(null);
+    if (parsed !== effectiveMaxAgentHops) {
+      const targetRoomId = room.roomId;
+      const previousHops = effectiveMaxAgentHops;
       void groupStore
-        .updateRoom({ roomId: room.roomId, maxAgentHops: clamped })
-        .catch(() => undefined);
+        .updateRoom({ roomId: targetRoomId, maxAgentHops: parsed })
+        .catch((err: unknown) => {
+          if (activeRoomIdRef.current !== targetRoomId) return;
+          setHopsDraft(String(previousHops));
+          setHopsError(err instanceof Error ? err.message : String(err));
+        });
     }
   };
 
@@ -254,11 +387,12 @@ export function GroupChatHeader({
               setSettingsOpen(false);
               setMemberNamesOpen(false);
               setMemberNameError(null);
+              setHopsError(null);
             }}
             align="end"
             portal
             anchor={
-              <Tooltip label={t("header.settings")} side="bottom">
+              <Tooltip label={t("header.settings")} side="bottom" align="end">
                 <button
                   type="button"
                   className={clsx(css.headerActionBtn, css.headerIconOnlyBtn)}
@@ -305,20 +439,34 @@ export function GroupChatHeader({
 
               <div className={css.settingsField}>
                 <span className={css.settingsLabel}>{t("settings.unmentioned")}</span>
-                <SelectField<GroupUnmentionedPolicy>
+                <SelectField<ReplyPolicySelectionId>
                   size="sm"
                   portal={false}
                   ariaLabel={t("settings.unmentioned")}
-                  value={room.unmentionedPolicy}
+                  value={selectedPolicyId}
                   options={[
-                    { value: "none", label: t("settings.unmentioned.none") },
-                    { value: "last_speaker", label: t("settings.unmentioned.last_speaker") },
-                    { value: "all", label: t("settings.unmentioned.all") },
+                    { value: "policy:none", label: t("settings.unmentioned.none") },
+                    { value: "policy:last_speaker", label: t("settings.unmentioned.last_speaker") },
+                    { value: "policy:all", label: t("settings.unmentioned.all") },
+                    ...members
+                      .filter(
+                        (member) =>
+                          member.status === "active" || member.memberId === defaultMemberId,
+                      )
+                      .map((member) => ({
+                        value: `member:${member.memberId}` as const,
+                        label: t(
+                          member.status === "muted"
+                            ? "settings.unmentioned.memberMuted"
+                            : "settings.unmentioned.member",
+                          { name: member.displayName },
+                        ),
+                      })),
                   ]}
                   onChange={(next) => {
-                    void groupStore
-                      .updateRoom({ roomId: room.roomId, unmentionedPolicy: next })
-                      .catch(() => undefined);
+                    policyQueueRef.current?.select(next, savedPolicyId, async (patch) => {
+                      await groupStore.updateRoom({ roomId: room.roomId, ...patch });
+                    });
                   }}
                 />
               </div>
@@ -336,29 +484,56 @@ export function GroupChatHeader({
                 />
               </div>
 
-              <div className={css.settingsHopsRow}>
-                <span className={css.settingsLabel}>{t("settings.maxAgentHops")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={MAX_GROUP_AGENT_HOPS}
-                  className={css.hopsInput}
-                  value={hopsDraft}
-                  onChange={(e) => setHopsDraft(e.target.value)}
-                  onCompositionStart={settingsIme.onCompositionStart}
-                  onCompositionEnd={settingsIme.onCompositionEnd}
-                  onBlur={() => {
-                    settingsIme.onBlur();
-                    commitHops();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !settingsIme.isComposing(e)) {
-                      e.preventDefault();
-                      commitHops();
-                    }
-                  }}
-                />
-              </div>
+              {room.allowAgentMentions && (
+                <>
+                  <div className={css.settingsHopsRow}>
+                    <div>
+                      <label className={css.settingsLabel} htmlFor={hopsInputId}>
+                        {t("settings.maxAgentHops")}
+                      </label>
+                      <div className={css.settingsHopsHint} id={hopsHintId}>
+                        {t("settings.maxAgentHops.hint")}
+                      </div>
+                    </div>
+                    <input
+                      id={hopsInputId}
+                      aria-describedby={hopsHintId}
+                      type="number"
+                      min={0}
+                      max={MAX_GROUP_AGENT_HOPS}
+                      className={css.hopsInput}
+                      value={hopsDraft}
+                      onChange={(e) => {
+                        setHopsDraft(e.target.value);
+                        setHopsError(null);
+                      }}
+                      onCompositionStart={settingsIme.onCompositionStart}
+                      onCompositionEnd={settingsIme.onCompositionEnd}
+                      onBlur={() => {
+                        settingsIme.onBlur();
+                        commitHops();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !settingsIme.isComposing(e)) {
+                          e.preventDefault();
+                          commitHops();
+                        }
+                      }}
+                    />
+                  </div>
+                  {hopsError !== null && (
+                    <div className={css.settingsMemberError} role="alert">
+                      {hopsError}
+                    </div>
+                  )}
+                  {effectiveMaxAgentHops === 0 ? (
+                    <div className={css.settingsCautionNote} role="note">
+                      <IconWarningOutlineRegular size={13} className={css.settingsCautionIcon} />
+                      <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
+                    </div>
+                  ) : null}
+                </>
+              )}
 
               {members.length > 0 && (
                 <div className={css.settingsMembersSection}>
@@ -388,7 +563,15 @@ export function GroupChatHeader({
                         const draft = memberNameDrafts[member.memberId] ?? member.displayName;
                         const trimmed = draft.trim();
                         const dirty = trimmed.length > 0 && trimmed !== member.displayName;
-                        const busy = savingMemberId === member.memberId;
+                        const rowBusy =
+                          savingMemberId === member.memberId ||
+                          togglingVisibilityIds.has(member.memberId);
+                        const visibleInSidebar = isGroupMemberVisibleInSidebar(member);
+                        const visibilityLabel = t(
+                          visibleInSidebar
+                            ? "member.sidebarVisibleTooltip"
+                            : "member.sidebarHiddenTooltip",
+                        );
                         return (
                           <div key={member.memberId} className={css.settingsMemberRow}>
                             <MemberAvatar member={member} size={18} />
@@ -398,7 +581,7 @@ export function GroupChatHeader({
                               aria-label={t("member.displayNameLabel")}
                               placeholder={t("member.displayNamePlaceholder")}
                               value={draft}
-                              disabled={busy}
+                              disabled={rowBusy}
                               onChange={(e) => {
                                 setMemberNameDrafts((prev) => ({
                                   ...prev,
@@ -420,18 +603,36 @@ export function GroupChatHeader({
                               <Button
                                 variant="outline"
                                 size="sm"
-                                disabled={busy}
+                                disabled={rowBusy}
                                 onClick={() => void saveInlineMemberName(member)}
                               >
                                 {t("save")}
                               </Button>
                             )}
-                            <Tooltip label={t("member.remove")} side="left">
+                            {memberSidebarVisibilitySupported && (
+                              <Tooltip label={visibilityLabel} side="top" align="end" portal>
+                                <button
+                                  type="button"
+                                  className={clsx(
+                                    css.settingsMemberVisibilityBtn,
+                                    visibleInSidebar && css.settingsMemberVisibilityBtnVisible,
+                                  )}
+                                  aria-label={visibilityLabel}
+                                  aria-pressed={visibleInSidebar}
+                                  data-member-sidebar-toggle={member.memberId}
+                                  disabled={rowBusy}
+                                  onClick={() => void toggleMemberSidebarVisibility(member)}
+                                >
+                                  {visibleInSidebar ? <EyeIcon /> : <EyeOffIcon />}
+                                </button>
+                              </Tooltip>
+                            )}
+                            <Tooltip label={t("member.remove")} side="top" align="end" portal>
                               <button
                                 type="button"
                                 className={css.settingsMemberRemoveBtn}
                                 aria-label={t("member.remove")}
-                                disabled={busy}
+                                disabled={rowBusy}
                                 onClick={() => {
                                   setSettingsOpen(false);
                                   setMemberNamesOpen(false);

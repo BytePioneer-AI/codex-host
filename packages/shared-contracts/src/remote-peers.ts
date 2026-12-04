@@ -291,6 +291,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   peerPairing: z.literal(1).optional(),
   /** Host supports includeOperations on extensions/list and expectedVersion on extensions/update. */
   extensionUpdateTracking: z.literal(1).optional(),
+  /** Peer supports per-member `showInSidebar` in `codexhost/groups/member/update`. */
+  groupMemberSidebarVisibility: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;
 

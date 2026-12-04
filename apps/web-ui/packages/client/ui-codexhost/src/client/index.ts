@@ -64,6 +64,7 @@ import {
   type VoiceFace,
   type VoiceInputFace,
 } from "./VoiceInput.tsx";
+import { VoiceSettingsRow } from "./VoiceSettingsRow.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
 import {
@@ -762,6 +763,9 @@ export function apply(ctx: ClientContext): void {
           locale: GROUPS_NS,
           inject: (): GroupChatPageFace => ({
             groupStore,
+            sessions: scope.sessions,
+            panelInfo: scope.layout.panelInfo,
+            groupPanelId: GROUP_CHAT_PANEL_ID,
             sessionsList: scope.sessions.list,
             sessionStatus: scope.uiSession.sessionStatus,
             workspacesList: scope.workspaces.list,
@@ -771,6 +775,7 @@ export function apply(ctx: ClientContext): void {
             searchSessions: searchLocalSessions,
             loadSessionSummary,
             loadMoreSessions,
+            supportsMemberSidebarVisibility: true,
           }),
         },
         GroupChatPage,
@@ -1073,6 +1078,17 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
       },
       NotificationsRow,
+    ),
+  );
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "codexhost.voice",
+        order: 21,
+        locale: NS,
+      },
+      VoiceSettingsRow,
     ),
   );
   const codexDesktopBridge = getCodexDesktopBridge();

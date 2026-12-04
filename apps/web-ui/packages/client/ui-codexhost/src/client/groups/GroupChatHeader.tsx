@@ -1,8 +1,9 @@
 /** Two-row frosted HUD Group Chat header: identity + actions on row 1, direct-jump member status pills on row 2. */
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   MAX_GROUP_AGENT_HOPS,
+  resolveGroupMaxAgentHops,
   resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
@@ -22,6 +23,7 @@ import {
   IconPlusOutlineRegular,
   IconSettingsOutlineRegular,
   IconTrashOutlineRegular,
+  IconWarningOutlineRegular,
   Menu,
   MenuItemButton,
   Modal,
@@ -30,7 +32,11 @@ import {
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
-import { deriveMemberRuntimeStatus, visibleRoomMembers } from "./derive.ts";
+import {
+  deriveMemberRuntimeStatus,
+  parseGroupMaxAgentHopsInput,
+  visibleRoomMembers,
+} from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
@@ -53,9 +59,15 @@ export function GroupChatHeader({
   onOpenAddMember,
   t,
 }: GroupChatHeaderProps): ReactNode {
+  const effectiveMaxAgentHops = resolveGroupMaxAgentHops(room);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(room.title);
-  const [hopsDraft, setHopsDraft] = useState(String(room.maxAgentHops));
+  const [hopsDraft, setHopsDraft] = useState(String(effectiveMaxAgentHops));
+  const [hopsError, setHopsError] = useState<string | null>(null);
+  const activeRoomIdRef = useRef(room.roomId);
+  activeRoomIdRef.current = room.roomId;
+  const hopsInputId = useId();
+  const hopsHintId = `${hopsInputId}-hint`;
   const [memberNamesOpen, setMemberNamesOpen] = useState(false);
   const [memberNameDrafts, setMemberNameDrafts] = useState<Record<string, string>>({});
   const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
@@ -77,13 +89,15 @@ export function GroupChatHeader({
 
   useEffect(() => {
     setNameDraft(room.title);
-    setHopsDraft(String(room.maxAgentHops));
-  }, [room.title, room.maxAgentHops]);
+    setHopsDraft(String(effectiveMaxAgentHops));
+    setHopsError(null);
+  }, [room.title, effectiveMaxAgentHops]);
 
   useEffect(() => {
     setMemberNamesOpen(false);
     setMemberNameDrafts({});
     setMemberNameError(null);
+    setHopsError(null);
   }, [room.roomId]);
 
   const members = visibleRoomMembers(room);
@@ -134,17 +148,24 @@ export function GroupChatHeader({
   };
 
   const commitHops = (): void => {
-    const parsed = Number.parseInt(hopsDraft, 10);
-    if (!Number.isFinite(parsed)) {
-      setHopsDraft(String(room.maxAgentHops));
+    const parsed = parseGroupMaxAgentHopsInput(hopsDraft);
+    if (parsed === null) {
+      setHopsDraft(String(effectiveMaxAgentHops));
+      setHopsError(null);
       return;
     }
-    const clamped = Math.max(1, Math.min(MAX_GROUP_AGENT_HOPS, parsed));
-    setHopsDraft(String(clamped));
-    if (clamped !== room.maxAgentHops) {
+    setHopsDraft(String(parsed));
+    setHopsError(null);
+    if (parsed !== effectiveMaxAgentHops) {
+      const targetRoomId = room.roomId;
+      const previousHops = effectiveMaxAgentHops;
       void groupStore
-        .updateRoom({ roomId: room.roomId, maxAgentHops: clamped })
-        .catch(() => undefined);
+        .updateRoom({ roomId: targetRoomId, maxAgentHops: parsed })
+        .catch((err: unknown) => {
+          if (activeRoomIdRef.current !== targetRoomId) return;
+          setHopsDraft(String(previousHops));
+          setHopsError(err instanceof Error ? err.message : String(err));
+        });
     }
   };
 
@@ -254,6 +275,7 @@ export function GroupChatHeader({
               setSettingsOpen(false);
               setMemberNamesOpen(false);
               setMemberNameError(null);
+              setHopsError(null);
             }}
             align="end"
             portal
@@ -336,29 +358,56 @@ export function GroupChatHeader({
                 />
               </div>
 
-              <div className={css.settingsHopsRow}>
-                <span className={css.settingsLabel}>{t("settings.maxAgentHops")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={MAX_GROUP_AGENT_HOPS}
-                  className={css.hopsInput}
-                  value={hopsDraft}
-                  onChange={(e) => setHopsDraft(e.target.value)}
-                  onCompositionStart={settingsIme.onCompositionStart}
-                  onCompositionEnd={settingsIme.onCompositionEnd}
-                  onBlur={() => {
-                    settingsIme.onBlur();
-                    commitHops();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !settingsIme.isComposing(e)) {
-                      e.preventDefault();
-                      commitHops();
-                    }
-                  }}
-                />
-              </div>
+              {room.allowAgentMentions && (
+                <>
+                  <div className={css.settingsHopsRow}>
+                    <div>
+                      <label className={css.settingsLabel} htmlFor={hopsInputId}>
+                        {t("settings.maxAgentHops")}
+                      </label>
+                      <div className={css.settingsHopsHint} id={hopsHintId}>
+                        {t("settings.maxAgentHops.hint")}
+                      </div>
+                    </div>
+                    <input
+                      id={hopsInputId}
+                      aria-describedby={hopsHintId}
+                      type="number"
+                      min={0}
+                      max={MAX_GROUP_AGENT_HOPS}
+                      className={css.hopsInput}
+                      value={hopsDraft}
+                      onChange={(e) => {
+                        setHopsDraft(e.target.value);
+                        setHopsError(null);
+                      }}
+                      onCompositionStart={settingsIme.onCompositionStart}
+                      onCompositionEnd={settingsIme.onCompositionEnd}
+                      onBlur={() => {
+                        settingsIme.onBlur();
+                        commitHops();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !settingsIme.isComposing(e)) {
+                          e.preventDefault();
+                          commitHops();
+                        }
+                      }}
+                    />
+                  </div>
+                  {hopsError !== null && (
+                    <div className={css.settingsMemberError} role="alert">
+                      {hopsError}
+                    </div>
+                  )}
+                  {effectiveMaxAgentHops === 0 ? (
+                    <div className={css.settingsCautionNote} role="note">
+                      <IconWarningOutlineRegular size={13} className={css.settingsCautionIcon} />
+                      <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
+                    </div>
+                  ) : null}
+                </>
+              )}
 
               {members.length > 0 && (
                 <div className={css.settingsMembersSection}>

@@ -3,6 +3,8 @@ import type { MappingStore } from "@codexhost/mapping-store";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
   GROUP_NOTICE_MAX_LENGTH,
+  encodeGroupMaxAgentHops,
+  resolveGroupMaxAgentHops,
   type GroupCliListEntry,
   type GroupCliListMember,
   type GroupCliListResult,
@@ -207,7 +209,7 @@ export class GroupRoomHost {
       defaultCwd: input.defaultCwd ?? "projectless",
       unmentionedPolicy: input.unmentionedPolicy ?? "none",
       allowAgentMentions: input.allowAgentMentions ?? true,
-      maxAgentHops: input.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS,
+      ...encodeGroupMaxAgentHops(input.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS),
       lastSeq: 0,
       rosterVersion: 1,
       humanEpoch: 0,
@@ -276,15 +278,23 @@ export class GroupRoomHost {
       if (patch.unmentionedPolicy !== undefined) room.unmentionedPolicy = patch.unmentionedPolicy;
       if (patch.allowAgentMentions !== undefined)
         room.allowAgentMentions = patch.allowAgentMentions;
-      if (patch.maxAgentHops !== undefined) room.maxAgentHops = patch.maxAgentHops;
+      if (patch.maxAgentHops !== undefined) {
+        const encoded = encodeGroupMaxAgentHops(patch.maxAgentHops);
+        room.maxAgentHops = encoded.maxAgentHops;
+        if (encoded.relayHopLimit === undefined) delete room.relayHopLimit;
+        else room.relayHopLimit = encoded.relayHopLimit;
+      }
       if (patch.pinned !== undefined) room.pinned = patch.pinned;
       if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
       validateGroupRoster(room);
+      const maxAgentHops = resolveGroupMaxAgentHops(room);
       this.#clearPending(
         roomId,
         (wake) =>
           wake.hop > 0 &&
-          (room.relayPaused || !room.allowAgentMentions || wake.hop > room.maxAgentHops),
+          (room.relayPaused ||
+            !room.allowAgentMentions ||
+            (maxAgentHops > 0 && wake.hop > maxAgentHops)),
       );
       return { room: await this.#save(room) };
     });
@@ -551,7 +561,10 @@ export class GroupRoomHost {
         (wake
           ? wake.roomId === room.roomId && wake.memberId === sender.memberId
           : !flight && Boolean(activeTurn)));
-    const breaker = Boolean(sender && relayAllowed && targets.length && hop >= room.maxAgentHops);
+    const maxAgentHops = resolveGroupMaxAgentHops(room);
+    const breaker = Boolean(
+      sender && relayAllowed && targets.length && maxAgentHops > 0 && hop >= maxAgentHops,
+    );
     const message = await this.#append(room, {
       senderType,
       content,
@@ -589,7 +602,7 @@ export class GroupRoomHost {
       room.relayPaused = true;
       await this.#append(room, {
         senderType: "system",
-        content: `Automatic relay reached the ${room.maxAgentHops}-hop limit. Waiting for human input.`,
+        content: `Automatic relay reached the ${maxAgentHops}-hop limit. Waiting for human input.`,
         mentionedMemberIds: [],
         hopCount: hop,
       });
@@ -659,13 +672,14 @@ export class GroupRoomHost {
 
   async #eligible(threadId: string, wake: Wake) {
     const room = await this.options.store.getGroupRoom(wake.roomId);
+    const maxAgentHops = room ? resolveGroupMaxAgentHops(room) : 0;
     if (
       !room ||
       (wake.hop > 0 &&
         (!this.#wakeValid(room.roomId, wake.originMemberId, wake.epoch) ||
           room.relayPaused ||
           !room.allowAgentMentions ||
-          wake.hop > room.maxAgentHops))
+          (maxAgentHops > 0 && wake.hop > maxAgentHops)))
     )
       return null;
     const member = room.members.find(

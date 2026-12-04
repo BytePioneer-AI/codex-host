@@ -158,7 +158,6 @@ async function startRealPeerServer(options: MockPeerHarnessOptions) {
           peerRpc,
           epoch,
           "1.2.3",
-          [options.workspaceDir],
           { attachments: options.attachmentsEnabled },
         );
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));

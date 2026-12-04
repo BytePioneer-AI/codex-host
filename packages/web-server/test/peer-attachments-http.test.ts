@@ -75,7 +75,6 @@ it("advertises attachments capability in manifest only when enabled", async (t) 
       rpc,
       "epoch-1",
       "1.0.0",
-      [root],
     ),
   );
   assert.equal(defaultManifest.capabilities, undefined);
@@ -89,7 +88,6 @@ it("advertises attachments capability in manifest only when enabled", async (t) 
       rpc,
       "epoch-1",
       "1.0.0",
-      [root],
       { attachments: false },
     ),
   );
@@ -104,7 +102,6 @@ it("advertises attachments capability in manifest only when enabled", async (t) 
       rpc,
       "epoch-1",
       "1.0.0",
-      [root],
       { attachments: true },
     ),
   );

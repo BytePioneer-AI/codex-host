@@ -30,7 +30,7 @@ import { requestNativeGoal } from "./codex-runtime/native-goal.js";
 import { sendNativeQueuedMessage } from "./native-queued-steering.js";
 import { submitNativeQueuedInput } from "./native-queued-input.js";
 import { NativeClientItems } from "./native-client-items.js";
-import { NativeAsyncQuestions } from "./native-async-questions.js";
+import { NativeAsyncQuestions, RECENT_NATIVE_TURN_LIMIT } from "./native-async-questions.js";
 import {
   nativeElicitationApproval,
   nativeElicitationApprovalResponse,
@@ -1134,10 +1134,10 @@ export class NativeClientChannel {
         throw new Error("Native Codex did not return the requested Thread");
       if (typeof thread.modelProvider !== "string" || thread.modelProvider.length === 0)
         throw new Error("Native Codex Thread has no modelProvider");
-      const applyHistory = this.#asyncQuestions.captureHistory(threadId);
+      const applyHistory = this.#asyncQuestions.captureRecentHistory(threadId);
       const turnsReply = await this.#request("thread/turns/list", {
         threadId,
-        limit: 5,
+        limit: RECENT_NATIVE_TURN_LIMIT,
         sortDirection: "desc",
         itemsView: "full",
       });
@@ -1146,7 +1146,9 @@ export class NativeClientChannel {
         throw new ClientChannelRequestError(turnsReply.error.code, turnsReply.error.message);
       const turnsResult = resultObject(turnsReply) ?? {};
       const data = Array.isArray(turnsResult.data) ? turnsResult.data : [];
-      applyHistory(data);
+      const history = applyHistory(data);
+      if (history === "pruned")
+        this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
       const turnsPage = {
         data,
         nextCursor: typeof turnsResult.nextCursor === "string" ? turnsResult.nextCursor : null,

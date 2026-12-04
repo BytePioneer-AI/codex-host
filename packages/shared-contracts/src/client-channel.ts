@@ -38,6 +38,7 @@ import {
 } from "./telemetry.js";
 
 import { NATIVE_CODEX_GOAL_METHOD } from "./native-codex-goal.js";
+import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "./voice.js";
 import { GITHUB_STAR_ADD_METHOD, GITHUB_STAR_STATUS_METHOD } from "./github-star.js";
 
 /** Authenticated local owner channel. Notifications invalidate state; they are
@@ -118,6 +119,8 @@ export const CLIENT_CHANNEL_METHODS = [
   GROUPS_INSPECT_CWD_METHOD,
   "codexhost/voice/status",
   "codexhost/voice/transcribe",
+  VOICE_CONFIG_GET_METHOD,
+  VOICE_CONFIG_SET_METHOD,
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",

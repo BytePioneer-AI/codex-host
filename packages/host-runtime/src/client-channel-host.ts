@@ -523,45 +523,19 @@ export class ClientChannelHost {
       throw new ClientChannelRequestError(location.error.code, location.error.message);
     if (location.kind === "official") {
       if (!this.#native) throw new Error("Thread is not owned by this local Host");
-      const [handoff, roleSnapshot, snapshot] = await Promise.all([
-        this.#host.readThreadHandoff?.(threadId).then((value) => value ?? undefined),
-        this.#host.readThreadRoleSnapshot?.(threadId).then((value) => value ?? undefined),
-        this.#native.snapshot(threadId, {}),
-      ]);
-      const queue = snapshot.thread.nativeSendError
-        ? { result: { data: [] } }
-        : await this.#native.request("thread/queue/list", { threadId });
-      if ("error" in queue)
-        throw new ClientChannelRequestError(queue.error.code, queue.error.message);
-      const items =
-        isRecord(queue.result) && Array.isArray(queue.result.data)
-          ? queue.result.data.map((item) =>
-              isRecord(item)
-                ? { ...item, clientUserMessageId: item.clientUserMessageId ?? item.id }
-                : item,
-            )
-          : [];
-      for (const turn of snapshot.turnsPage.data) {
-        const clientId = this.#clientReceipts.clientIdForTurn(threadId, turn.id);
-        const user = turn.items.find((item) => item.type === "userMessage");
-        if (clientId && user && typeof user.clientId !== "string") user.clientId = clientId;
-      }
-      const latestStatus = snapshot.turnsPage.data[0]?.status;
-      const pausedReason =
-        items.length > 0 &&
-        !snapshot.activeTurnId &&
-        (latestStatus === "interrupted" || latestStatus === "failed")
-          ? latestStatus
-          : null;
-      return compactClientSnapshot(
-        clientThreadSnapshotSchema.parse({
-          ...snapshot,
-          thread: roleSnapshot ? { ...snapshot.thread, roleSnapshot } : snapshot.thread,
-          queue: { items, pausedReason },
-          ...(handoff ? { handoff } : {}),
-        }),
-        options,
-      );
+      const handoff = this.#host.readThreadHandoff?.(threadId).then((value) => value ?? undefined);
+      const roleSnapshot = this.#host
+        .readThreadRoleSnapshot?.(threadId)
+        .then((value) => value ?? undefined);
+      // Absorb early rejections if `snapshot()` throws before awaiting these in `Promise.all`.
+      handoff?.catch(() => {});
+      roleSnapshot?.catch(() => {});
+      return this.#native.snapshot(threadId, options, {
+        includeQueue: true,
+        handoff,
+        roleSnapshot,
+        clientIdForTurn: (turnId) => this.#clientReceipts.clientIdForTurn(threadId, turnId),
+      });
     }
     let thread = this.#host.loadedThread(threadId);
     if (!thread && this.#host.readColdExternalThread) {

@@ -14,6 +14,10 @@ export interface WebThreadState {
   view?: ChThreadHistory;
   /** The in-flight read that produces `view`. */
   reading?: Promise<ChThreadHistory>;
+  /** True while `reading` is a background SWR reconciliation for an already-loaded view. */
+  swrReading?: boolean;
+  /** True once `session/follow` has warmed this live `view`. */
+  followedOnce?: boolean;
   /** The in-flight model/permission control load for `view`. */
   controls?: Promise<void>;
   /** Confirmed configuration writes supersede reads started at an older revision. */
@@ -138,6 +142,7 @@ export class WebThreadStates {
     const state = this.ensure(id);
     delete state.view;
     delete state.historyReadAt;
+    delete state.followedOnce;
     delete state.controls;
     delete state.usage;
     delete state.usageReadAt;
@@ -152,7 +157,7 @@ export class WebThreadStates {
       if (!view) continue;
       if (
         view.log.hasFollowers ||
-        state.reading ||
+        (state.reading && !state.swrReading) ||
         (this.paging.get(view) ?? 0) > 0 ||
         running(id)
       ) {
@@ -176,6 +181,8 @@ export class WebThreadStates {
       const { view } = state;
       delete state.view;
       delete state.reading;
+      delete state.swrReading;
+      delete state.followedOnce;
       delete state.controls;
       delete state.usage;
       delete state.usageReadAt;

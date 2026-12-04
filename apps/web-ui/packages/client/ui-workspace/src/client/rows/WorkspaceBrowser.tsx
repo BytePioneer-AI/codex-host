@@ -2386,14 +2386,17 @@ function WorkspaceBrowserContent({
   const sessionOrderByAccount = useStore((s) => s.sessionOrderByAccount);
   // Archived sessions are not openable: the row stays visible under the
   // filter but a click explains instead of navigating.
-  const guardedOpen = (sessionId: SessionId): void => {
-    if (archivedSessionIds.includes(sessionId)) {
-      notifyArchivedNotOpenable();
-      return;
-    }
-    threadView.selectSidebarRow(sessionId);
-    open(sessionId);
-  };
+  const guardedOpen = useCallback(
+    (sessionId: SessionId): void => {
+      if (archivedSessionIds.includes(sessionId)) {
+        notifyArchivedNotOpenable();
+        return;
+      }
+      threadView.selectSidebarRow(sessionId);
+      open(sessionId);
+    },
+    [archivedSessionIds, notifyArchivedNotOpenable, open, threadView],
+  );
   const leaveArchivedOnly = (): void => {
     actions.setArchivedFilter("default");
   };

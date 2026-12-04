@@ -205,14 +205,11 @@ export function ConversationContent(props: ConversationContentProps) {
     !switchingWorkspace && sessionId !== undefined && session?.openState === "error";
   const sessionUnsupported = sessionLoadFailed && session?.openError?.code === "remote/unsupported";
   const preparingSession =
-    switchingWorkspace ||
-    (!sessionLoadFailed &&
-      (sessionId === undefined || session?.openState !== "open") &&
-      !workspaceRequired);
+    switchingWorkspace || (!sessionLoadFailed && sessionId === undefined && !workspaceRequired);
   const inert =
     switchingWorkspace ||
     sessionId === undefined ||
-    session?.openState !== "open" ||
+    sessionLoadFailed ||
     (hero && workspaceRequired);
   // A raised block is the same inert posture with the blocker's own reason:
   // one disabled textarea, never a second tree. The no-workspace state wins

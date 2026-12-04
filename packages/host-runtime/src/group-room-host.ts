@@ -103,6 +103,7 @@ export class GroupRoomHost {
   readonly #nudged = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
   readonly #compactedRoomThreads = new Map<string, number>();
+  readonly #unresolvedCompactions = new Map<string, Set<string>>();
   readonly #roomMemberThreads = new Map<string, Set<string>>();
   readonly #memberRoomsByThread = new Map<string, Set<string>>();
   #compactionIndexLoaded = false;
@@ -118,10 +119,12 @@ export class GroupRoomHost {
     this.#flights.clear();
     this.#relayGenerations.clear();
     this.#compactedRoomThreads.clear();
+    this.#unresolvedCompactions.clear();
     this.#roomMemberThreads.clear();
     this.#memberRoomsByThread.clear();
     this.#compactionIndexLoaded = false;
     this.#compactionIndexPromise = null;
+    this.#pendingCompactionSync = Promise.resolve();
   }
 
   #syncRoomMembershipIndex(room: GroupRoom): void {
@@ -176,6 +179,35 @@ export class GroupRoomHost {
     for (const key of this.#compactedRoomThreads.keys()) {
       if (key.startsWith(prefix)) this.#compactedRoomThreads.delete(key);
     }
+    this.#excludeUnresolvedCompaction(roomId);
+  }
+
+  #excludeUnresolvedCompaction(roomId: string, threadId?: string): void {
+    if (threadId !== undefined) {
+      this.#unresolvedCompactions.get(threadId)?.add(roomId);
+      return;
+    }
+    for (const marked of this.#unresolvedCompactions.values()) {
+      marked.add(roomId);
+    }
+  }
+
+  #flushUnresolvedCompactions(): void {
+    if (this.#closed || this.#unresolvedCompactions.size === 0) return;
+    const pending = [...this.#unresolvedCompactions.entries()];
+    this.#unresolvedCompactions.clear();
+    for (const [threadId, marked] of pending) {
+      const loadedRooms = this.#memberRoomsByThread.get(threadId);
+      if (!loadedRooms || loadedRooms.size === 0) continue;
+      this.#markCompactedForRooms(threadId, loadedRooms, marked);
+    }
+  }
+
+  #consumeUnresolvedCompactionForRoom(roomId: string, threadId: string): void {
+    const marked = this.#unresolvedCompactions.get(threadId);
+    if (!marked || marked.has(roomId)) return;
+    this.#markCompactedForRooms(threadId, [roomId]);
+    marked.add(roomId);
   }
 
   #ensureCompactionIndex(): Promise<void> {
@@ -187,6 +219,7 @@ export class GroupRoomHost {
           if (this.#closed) return;
           for (const room of rooms) this.#syncRoomMembershipIndex(room);
           this.#compactionIndexLoaded = true;
+          this.#flushUnresolvedCompactions();
         })
         .catch((error) => {
           this.options.diagnose(error);
@@ -219,12 +252,16 @@ export class GroupRoomHost {
       for (const roomId of knownRooms) marked.add(roomId);
       this.#markCompactedForRooms(threadId, marked);
     }
-    const sync = this.#ensureCompactionIndex().then(() => {
-      if (this.#closed) return;
-      const loadedRooms = this.#memberRoomsByThread.get(threadId);
-      if (!loadedRooms || loadedRooms.size === 0) return;
-      this.#markCompactedForRooms(threadId, loadedRooms, marked);
-    });
+    const existing = this.#unresolvedCompactions.get(threadId);
+    if (existing) {
+      for (const roomId of [...existing]) {
+        if (!marked.has(roomId)) existing.delete(roomId);
+      }
+      for (const roomId of marked) existing.add(roomId);
+    } else {
+      this.#unresolvedCompactions.set(threadId, marked);
+    }
+    const sync = this.#ensureCompactionIndex();
     this.#pendingCompactionSync = this.#pendingCompactionSync.then(() => sync);
   }
 
@@ -282,6 +319,7 @@ export class GroupRoomHost {
     const rooms = await this.options.store.listGroupRooms();
     for (const room of rooms) this.#syncRoomMembershipIndex(room);
     this.#compactionIndexLoaded = true;
+    this.#flushUnresolvedCompactions();
     return { rooms };
   }
 
@@ -627,7 +665,9 @@ export class GroupRoomHost {
         member.threadId = (await start()).threadId;
         validateGroupRoster(room);
       }
-      return { room: await this.#save(room), member };
+      const saved = await this.#save(room);
+      this.#excludeUnresolvedCompaction(roomId, member.threadId);
+      return { room: saved, member };
     });
   }
 
@@ -658,6 +698,7 @@ export class GroupRoomHost {
       const saved = await this.#save(room);
       if (member.status === "removed") {
         this.#compactedRoomThreads.delete(roomThreadKey(roomId, member.threadId));
+        this.#excludeUnresolvedCompaction(roomId, member.threadId);
       }
       if (member.status !== "active")
         this.#clearPending(roomId, (wake) => wake.memberId === memberId);
@@ -726,6 +767,8 @@ export class GroupRoomHost {
       const saved = await this.#save(room);
       this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, previousThreadId));
       this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, member.threadId));
+      this.#excludeUnresolvedCompaction(room.roomId, previousThreadId);
+      this.#excludeUnresolvedCompaction(room.roomId, member.threadId);
       this.#clearPending(
         input.roomId,
         (wake, wakeThreadId) =>
@@ -1040,6 +1083,12 @@ export class GroupRoomHost {
         }
         const { room, member } = target;
         await this.#pendingCompactionSync;
+        if (!this.#compactionIndexLoaded && this.#unresolvedCompactions.size > 0) {
+          await this.#ensureCompactionIndex();
+        }
+        if (!this.#compactionIndexLoaded) {
+          this.#consumeUnresolvedCompactionForRoom(wake.roomId, threadId);
+        }
         const { messages } = await this.options.store.readGroupMessages(wake.roomId, {
           fromSeq: member.lastDeliveredSeq + 1,
         });

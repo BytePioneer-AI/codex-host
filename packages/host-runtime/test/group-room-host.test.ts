@@ -44,6 +44,7 @@ import {
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import { GroupRoomHost } from "../src/group-room-host.js";
 import {
   createFixture,
   messageParams,
@@ -1981,4 +1982,110 @@ it("reconciles memoryVersion via memorySha256 if a crash occurs between memory f
     '<memory version="2">\nCrash-orphaned v2 content\n</memory>',
   );
   expect(snap.value.turns[2]?.input[0]?.text).toContain('<memory version="3" cleared="true"/>');
+});
+
+it("retains unresolved compaction events when listGroupRooms fails and retries on subsequent wakes", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const roomA = await create([{ kind: "harness", harnessId: "pi", handle: "a" }], {
+    title: "Cold Room A",
+  });
+  const memberA = roomA.members[0]!;
+  const roomB = await create([{ kind: "existing", threadId: memberA.threadId, handle: "a" }], {
+    title: "Cold Room B",
+  });
+  const memberB = roomB.members[0]!;
+
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId: roomA.roomId,
+    content: "Cold Memory A",
+    expectedVersion: 0,
+  });
+  await call(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId: roomB.roomId,
+    content: "Cold Memory B",
+    expectedVersion: 0,
+  });
+
+  // Deliver initial turns in both rooms so both members advance lastRosterVersion and lastMemoryVersion=1.
+  await post(roomA.roomId, `${formatGroupMemberMentionLink("a", memberA.memberId)} init A`);
+  const tA1 = await started(memberA.threadId);
+  await answer(tA1, 0, "ack A1");
+  await vi.waitFor(async () => expect((await read(roomA.roomId)).at(-1)?.content).toBe("ack A1"));
+
+  await post(roomB.roomId, `${formatGroupMemberMentionLink("a", memberB.memberId)} init B`);
+  const tB1 = await started(memberB.threadId, tA1);
+  await answer(tB1, 0, "ack B1");
+  await vi.waitFor(async () => expect((await read(roomB.roomId)).at(-1)?.content).toBe("ack B1"));
+
+  // Spin up a fresh GroupRoomHost over the same persisted store to simulate a cold restart
+  // where the member compaction index has not been loaded yet.
+  const deliveredContexts: string[] = [];
+  const diagnosed: unknown[] = [];
+  let turnSeq = 0;
+  const coldHost = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `cold-turn-${++turnSeq}`;
+      deliveredContexts.push(context);
+      queueMicrotask(() => {
+        coldHost.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: () => undefined,
+    changed: () => undefined,
+    diagnose: (error) => {
+      diagnosed.push(error);
+    },
+  });
+
+  try {
+    const listSpy = vi
+      .spyOn(fixture.mappingStore, "listGroupRooms")
+      .mockRejectedValueOnce(new Error("Transient store outage 1"))
+      .mockRejectedValueOnce(new Error("Transient store outage 2"));
+
+    // Compaction arrives before any room index is loaded and initial listGroupRooms fails.
+    coldHost.threadCompacted(memberA.threadId);
+    await vi.waitFor(() => expect(diagnosed).toHaveLength(1));
+
+    // First wake (Room A) retries listGroupRooms (2nd failure) yet still recovers Room A in place.
+    await coldHost.post({
+      roomId: roomA.roomId,
+      content: `${formatGroupMemberMentionLink("a", memberA.memberId)} wake A after outage`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(1));
+    expect(listSpy).toHaveBeenCalledTimes(2);
+    expect(diagnosed).toHaveLength(2);
+    expect(deliveredContexts[0]).toContain("Public group chat:");
+    expect(deliveredContexts[0]).toContain('<memory version="1">\nCold Memory A\n</memory>');
+
+    // Second wake (Room B) retries listGroupRooms (now succeeds), loads the index, and delivers Room B's recovery.
+    await coldHost.post({
+      roomId: roomB.roomId,
+      content: `${formatGroupMemberMentionLink("a", memberB.memberId)} wake B after recovery`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(2));
+    expect(listSpy).toHaveBeenCalledTimes(3);
+    expect(deliveredContexts[1]).toContain("Public group chat:");
+    expect(deliveredContexts[1]).toContain('<memory version="1">\nCold Memory B\n</memory>');
+
+    // Subsequent wake in Room A must NOT re-inject rules or memory again (already consumed).
+    await coldHost.post({
+      roomId: roomA.roomId,
+      content: `${formatGroupMemberMentionLink("a", memberA.memberId)} steady state A`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(3));
+    expect(listSpy).toHaveBeenCalledTimes(3);
+    expect(deliveredContexts[2]).not.toContain("Public group chat:");
+    expect(deliveredContexts[2]).not.toContain("<memory");
+  } finally {
+    coldHost.close();
+  }
 });

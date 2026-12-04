@@ -326,7 +326,7 @@ import {
 } from "./delegation-thread-list-details.js";
 import { rememberNativeListSeconds } from "./delegation-thread-list-merge.js";
 import { QuestionInteractions } from "./question-interactions.js";
-import type { NativeAsyncQuestions } from "./native-async-questions.js";
+import { type NativeAsyncQuestions, RECENT_NATIVE_TURN_LIMIT } from "./native-async-questions.js";
 import { officialCodexModelSelection, officialCodexModelRef } from "./official-codex-model-ref.js";
 import { resolveOfficialDelegationModel } from "./official-delegation-model.js";
 import {
@@ -4479,9 +4479,18 @@ export class AppServerHost {
   }
 
   async #readOfficialDelegationThread(input: ThreadReadInput): Promise<DelegationThreadSnapshot> {
-    const applyHistory = this.#asyncQuestions.captureHistory(input.threadId);
+    const applyHistory = this.#asyncQuestions.captureRecentHistory(input.threadId);
     const source = await this.#readFullOfficialDelegationThread(input.threadId);
-    applyHistory(source.turns.slice(-5));
+    // Full thread/read can lag live history. Only Turns found before the window
+    // are known to be older than it in this response.
+    const olderTurns = new Set(
+      source.turns
+        .slice(0, -RECENT_NATIVE_TURN_LIMIT)
+        .flatMap(({ id }) => (typeof id === "string" ? [id] : [])),
+    );
+    const history = applyHistory(source.turns.slice(-RECENT_NATIVE_TURN_LIMIT), olderTurns);
+    if (history === "pruned")
+      this.clientEvents.changed(input.threadId, "codexhost/thread/questions/updated");
     const snapshot = projectDelegationThreadSnapshot({
       ...source,
       view: input.view,

@@ -11,10 +11,19 @@ type Question = Extract<
 type Pending = { threadId: string; turnId?: string; request: JsonObject; question: Question };
 type QuestionState = {
   source?: Pending;
+  // An empty set marks a question explicitly reopened by a revert.
   answeredIn?: Set<string | undefined>;
   dismissed?: Set<string>;
 };
-type ThreadQuestions = { revision: number; questions: Map<string, QuestionState> };
+type ThreadQuestions = {
+  revision: number;
+  historyRead: number;
+  appliedHistoryRead: number;
+  activeTurnId?: string;
+  questions: Map<string, QuestionState>;
+};
+export const RECENT_NATIVE_TURN_LIMIT = 5;
+type HistoryUpdate = "applied" | "pruned" | "superseded" | "invalidated";
 const object = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const keyOf = (threadId: string, questionId: string) => JSON.stringify([threadId, questionId]);
@@ -29,7 +38,10 @@ export class NativeAsyncQuestions {
 
   #thread(threadId: string): ThreadQuestions {
     let thread = this.#threads.get(threadId);
-    if (!thread) this.#threads.set(threadId, (thread = { revision: 0, questions: new Map() }));
+    if (!thread) {
+      thread = { revision: 0, historyRead: 0, appliedHistoryRead: 0, questions: new Map() };
+      this.#threads.set(threadId, thread);
+    }
     return thread;
   }
 
@@ -41,7 +53,7 @@ export class NativeAsyncQuestions {
   }
 
   #settle(state: QuestionState, turnId?: string): boolean {
-    const changed = !state.answeredIn;
+    const changed = !state.answeredIn?.size;
     const answers = (state.answeredIn ??= new Set());
     if (turnId !== undefined) answers.delete(undefined);
     if (turnId !== undefined || !answers.size) answers.add(turnId);
@@ -94,7 +106,7 @@ export class NativeAsyncQuestions {
       const id = JSON.stringify(["request_user_input_async", itemId, index]);
       const state = this.#question(threadId, id);
       const sourceTurnId = turnId ?? state.source?.turnId;
-      if (state.answeredIn && state.source?.turnId !== undefined) return;
+      if (state.answeredIn?.size && state.source?.turnId !== undefined) return;
       const options = (value.options ?? []) as string[];
       const question: Question = options.length
         ? {
@@ -106,7 +118,7 @@ export class NativeAsyncQuestions {
             options: options.map((label) => ({ value: label, label })),
           }
         : { id, prompt: value.title, type: "text" };
-      if (!state.source && !state.answeredIn) changed = true;
+      if (!state.source && !state.answeredIn?.size) changed = true;
       state.source = {
         threadId,
         ...(sourceTurnId !== undefined ? { turnId: sourceTurnId } : {}),
@@ -136,6 +148,13 @@ export class NativeAsyncQuestions {
       const thread = this.#threads.get(threadId);
       if (thread) thread.revision++;
     }
+    if (object(params.turn) && typeof params.turn.id === "string") {
+      if (method === "turn/started") this.#thread(threadId).activeTurnId = params.turn.id;
+      if (method === "turn/completed") {
+        const thread = this.#threads.get(threadId);
+        if (thread?.activeTurnId === params.turn.id) delete thread.activeTurnId;
+      }
+    }
     if ((method === "item/started" || method === "item/completed") && object(params.item)) {
       return this.#observeItem(
         params.threadId,
@@ -156,7 +175,6 @@ export class NativeAsyncQuestions {
         thread.questions.delete(id);
         changed = true;
       } else if (state.answeredIn?.delete(turnId) && !state.answeredIn.size) {
-        delete state.answeredIn;
         if (state.source?.turnId === undefined) thread.questions.delete(id);
         changed = true;
       }
@@ -164,18 +182,52 @@ export class NativeAsyncQuestions {
     return changed;
   }
 
-  /** Capture before reading history. Never replay a page across a revert, close or reset. */
-  captureHistory(threadId: string): (turns: JsonValue[]) => boolean {
+  /** Capture before reading the newest Turns. Only a full window can prove a question aged out. */
+  captureRecentHistory(
+    threadId: string,
+  ): (turns: JsonValue[], olderTurns?: ReadonlySet<string>) => HistoryUpdate {
     const thread = this.#thread(threadId);
-    const { revision } = thread;
-    return (turns) => {
-      if (this.#threads.get(threadId) !== thread || thread.revision !== revision) return false;
-      for (const turn of turns)
-        if (object(turn) && Array.isArray(turn.items))
-          for (const item of turn.items)
-            if (object(item))
-              this.#observeItem(threadId, item, typeof turn.id === "string" ? turn.id : undefined);
-      return true;
+    const { revision, activeTurnId } = thread;
+    const read = ++thread.historyRead;
+    const candidates: { id: string; source: Pending; turnId: string }[] = [];
+    for (const [id, { source, answeredIn }] of thread.questions) {
+      if (source?.turnId !== undefined && !answeredIn)
+        candidates.push({ id, source, turnId: source.turnId });
+    }
+    return (turns, olderTurns) => {
+      if (this.#threads.get(threadId) !== thread || thread.revision !== revision)
+        return "invalidated";
+      if (read <= thread.appliedHistoryRead) return "superseded";
+      thread.appliedHistoryRead = read;
+      const turnIds = new Set<string>();
+      for (const turn of turns) {
+        if (!object(turn) || !Array.isArray(turn.items)) continue;
+        const turnId = typeof turn.id === "string" ? turn.id : undefined;
+        if (turnId) turnIds.add(turnId);
+        for (const item of turn.items) if (object(item)) this.#observeItem(threadId, item, turnId);
+      }
+      let pruned = false;
+      if (turnIds.size === RECENT_NATIVE_TURN_LIMIT && turns.length === RECENT_NATIVE_TURN_LIMIT) {
+        for (const { id, source, turnId } of candidates) {
+          const state = thread.questions.get(id);
+          // A live item can arrive during the read, or belong to an active Turn not yet in history.
+          if (
+            state?.source === source &&
+            !state.answeredIn &&
+            turnId !== activeTurnId &&
+            turnId !== thread.activeTurnId &&
+            !turnIds.has(turnId) &&
+            (olderTurns === undefined || olderTurns.has(turnId)) &&
+            !this.#unconfirmed.has(keyOf(threadId, id))
+          ) {
+            // If a revert brings this Turn back, its Web Skip still applies.
+            if (state.dismissed?.size) delete state.source;
+            else thread.questions.delete(id);
+            pruned = true;
+          }
+        }
+      }
+      return pruned ? "pruned" : "applied";
     };
   }
 
@@ -184,7 +236,7 @@ export class NativeAsyncQuestions {
     const thread = this.#threads.get(threadId);
     if (!thread) return pending;
     for (const [id, { source, answeredIn }] of thread.questions) {
-      if (source && !answeredIn && !this.#unconfirmed.has(keyOf(threadId, id)))
+      if (source && !answeredIn?.size && !this.#unconfirmed.has(keyOf(threadId, id)))
         pending.push({ ...source, requestId: publicId(prefix, source) });
     }
     return pending;
@@ -209,7 +261,7 @@ export class NativeAsyncQuestions {
   find(requestId: string, prefix: string): (Pending & { claimed: boolean }) | undefined {
     for (const [threadId, thread] of this.#threads) {
       for (const [id, { source, answeredIn }] of thread.questions) {
-        if (source && !answeredIn && publicId(prefix, source) === requestId)
+        if (source && !answeredIn?.size && publicId(prefix, source) === requestId)
           return { ...source, claimed: this.#unconfirmed.has(keyOf(threadId, id)) };
       }
     }
@@ -257,22 +309,30 @@ export class NativeAsyncQuestions {
 
     // Desktop may have answered since the card was rendered. Read before claiming;
     // concurrent Web responders then compete in one synchronous claim below.
-    const applyHistory = this.captureHistory(threadId);
+    const applyHistory = this.captureRecentHistory(threadId);
     const page = await request("thread/turns/list", {
       threadId,
-      limit: 5,
+      limit: RECENT_NATIVE_TURN_LIMIT,
       sortDirection: "desc",
       itemsView: "full",
     });
     if ("error" in page) throw new ClientChannelRequestError(page.error.code, page.error.message);
     if (!object(page.result) || !Array.isArray(page.result.data))
       throw new Error("Codex returned an invalid Turn page");
-    if (!applyHistory(page.result.data))
+    const history = applyHistory(page.result.data);
+    if (history === "superseded") return false;
+    if (history === "invalidated")
       throw new ClientChannelRequestError(
         -32078,
         "Thread history changed; refresh before answering",
       );
-    if (state.answeredIn || state.dismissed?.has(requestId) || this.#unconfirmed.has(key))
+    if (
+      !state.source ||
+      this.#threads.get(threadId)?.questions.get(pending.question.id) !== state ||
+      state.answeredIn?.size ||
+      state.dismissed?.has(requestId) ||
+      this.#unconfirmed.has(key)
+    )
       return false;
     this.#unconfirmed.add(key);
     const active = page.result.data.find(

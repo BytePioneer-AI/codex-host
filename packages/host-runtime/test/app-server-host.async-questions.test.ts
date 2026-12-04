@@ -64,7 +64,10 @@ async function fixture(status = "inProgress", externalOnly = false) {
   const page = (request: JsonObject) => {
     expect(request.method).toBe("thread/turns/list");
     expect(request.params).toMatchObject({ threadId, limit: 5, sortDirection: "desc" });
-    respond(request, { data: [...turns].reverse(), nextCursor: null });
+    respond(request, {
+      data: turns.slice(-5).reverse(),
+      nextCursor: turns.length > 5 ? "older-turns" : null,
+    });
   };
   const read = async (wait = false) => {
     const reading = wait
@@ -279,6 +282,28 @@ describe("Native asynchronous questions through delegation", () => {
         status: "running",
         timedOut: false,
         pendingQuestions: t.pending,
+      });
+    } finally {
+      await stopFixture(t.f);
+    }
+  });
+
+  it("keeps previous-Turn questions until the delegation read window advances past them", async () => {
+    const t = await fixture("completed");
+    try {
+      t.turns.push(
+        ...Array.from({ length: 4 }, (_, index) => ({
+          id: `later-turn-${index + 1}`,
+          status: "completed",
+          items: [],
+        })),
+      );
+      expect((await t.read()).pendingQuestions).toEqual(t.pending);
+
+      t.turns.push({ id: "later-turn-5", status: "inProgress", items: [] });
+      expect((await t.read()).pendingQuestions).toEqual([]);
+      await expect(t.api.answer(answer(t.first))).rejects.toMatchObject({
+        code: "QUESTION_NOT_PENDING",
       });
     } finally {
       await stopFixture(t.f);

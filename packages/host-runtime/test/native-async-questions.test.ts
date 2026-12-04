@@ -65,10 +65,10 @@ function fixture(status = "inProgress", owner?: NativeAsyncQuestions) {
     respond,
     ...(owner ? { asyncQuestions: owner } : {}),
   });
-  const observe = (item: JsonObject, target = threadId) =>
+  const observe = (item: JsonObject, target = threadId, turnId = "turn-1") =>
     channel.observeMessage({
       method: "item/completed",
-      params: { threadId: target, turnId: "turn-1", item },
+      params: { threadId: target, turnId, item },
     });
   const answer = { answers: { [questionId()]: { answers: ["My own direction"] } } };
   return { channel, request, respond, turns, observe, answer, events, owner };
@@ -78,6 +78,90 @@ function sharedFixture() {
   const owner = new NativeAsyncQuestions();
   return { ...fixture("inProgress", owner), owner };
 }
+
+const recentTurns = (newest = 6) =>
+  Array.from({ length: 5 }, (_, index) => ({
+    id: `turn-${newest - index}`,
+    status: "completed",
+    items: [],
+  }));
+
+it("expires only questions outside the latest five Turns", async () => {
+  const { channel, owner, turns, events } = sharedFixture();
+  const newerItem = { ...question, id: "newer-question" };
+  turns.unshift({ id: "turn-2", status: "completed", items: [newerItem] });
+  const before = await channel.snapshot(threadId, {});
+  const newerCard = defined(before.interactions[0]);
+  expect(before.interactions).toHaveLength(2);
+
+  const changes = vi.fn();
+  const unsubscribe = events.subscribe(changes, events.cursor);
+  turns.splice(0, turns.length, ...recentTurns());
+  expect((await channel.snapshot(threadId, {})).interactions).toEqual([newerCard]);
+  expect(owner.pending(threadId, "delegate:").map(({ turnId }) => turnId)).toEqual(["turn-2"]);
+  expect(changes).toHaveBeenCalledWith(
+    expect.objectContaining({ threadId, method: "codexhost/thread/questions/updated" }),
+  );
+  unsubscribe();
+});
+
+it("preserves live questions outside an older history snapshot", async () => {
+  const { channel, observe, request, turns } = sharedFixture();
+  const activeTurn = { id: "turn-7", status: "inProgress" };
+  channel.observeMessage({ method: "turn/started", params: { threadId, turn: activeTurn } });
+  observe(question, threadId, activeTurn.id);
+
+  const original = defined(request.getMockImplementation());
+  const started = Promise.withResolvers<void>();
+  const page = Promise.withResolvers<NativeClientReply>();
+  request.mockImplementation((method, params) => {
+    if (method !== "thread/turns/list") return original(method, params);
+    started.resolve();
+    return page.promise;
+  });
+  const reading = channel.snapshot(threadId, {});
+  await started.promise;
+  channel.observeMessage({ method: "turn/completed", params: { threadId, turn: activeTurn } });
+  observe({ ...question, id: "next-question" }, threadId, "turn-8");
+  page.resolve({ result: { data: recentTurns(), nextCursor: "older-turns" } });
+  expect((await reading).interactions).toHaveLength(2);
+
+  request.mockImplementation(original);
+  turns.splice(0, turns.length, ...recentTurns(8));
+  expect((await channel.snapshot(threadId, {})).interactions).toHaveLength(2);
+});
+
+it("does not restore an aged-out question from an overlapping older snapshot", async () => {
+  const { channel, request, turns } = sharedFixture();
+  const before = await channel.snapshot(threadId, {});
+  expect(before.interactions).toHaveLength(1);
+  const original = defined(request.getMockImplementation());
+  const started = Promise.withResolvers<void>();
+  const page = Promise.withResolvers<NativeClientReply>();
+  const oldTurns = structuredClone(turns);
+  request.mockImplementation(async (method, params) => {
+    if (method !== "thread/turns/list") return original(method, params);
+    request.mockImplementation(original);
+    started.resolve();
+    return page.promise;
+  });
+  const olderSnapshot = channel.snapshot(threadId, {});
+  await started.promise;
+  turns.splice(0, turns.length, ...recentTurns());
+  expect((await channel.snapshot(threadId, {})).interactions).toEqual([]);
+  page.resolve({ result: { data: oldTurns, nextCursor: null } });
+  expect((await olderSnapshot).interactions).toEqual([]);
+});
+
+it("does not dispatch an answer when the refresh finds the question has aged out", async () => {
+  const { channel, request, turns, answer } = fixture();
+  const pending = defined((await channel.snapshot(threadId, {})).interactions[0]);
+  turns.splice(0, turns.length, ...recentTurns());
+  await expect(channel.respond(pending.requestId, threadId, answer)).resolves.toBe(false);
+  expect(request.mock.calls.some(([name]) => name === "turn/start" || name === "turn/steer")).toBe(
+    false,
+  );
+});
 
 it("claims one native answer across Web and delegation credentials", async () => {
   const { channel, owner, request, answer } = sharedFixture();
@@ -94,7 +178,7 @@ it("claims one native answer across Web and delegation credentials", async () =>
 });
 
 it("retains an unknown reply claim across Web and delegation credentials", async () => {
-  const { channel, owner, request, answer } = sharedFixture();
+  const { channel, owner, request, turns, answer } = sharedFixture();
   const web = defined((await channel.snapshot(threadId, {})).interactions[0]);
   const delegate = defined(owner.pending(threadId, "delegate:")[0]);
   const original = defined(request.getMockImplementation());
@@ -105,6 +189,9 @@ it("retains an unknown reply claim across Web and delegation credentials", async
   await expect(channel.respond(web.requestId, threadId, answer)).rejects.toThrow(
     "lost native acknowledgement",
   );
+  turns.splice(0, turns.length, ...recentTurns());
+  await channel.snapshot(threadId, {});
+  expect(owner.find(delegate.requestId, "delegate:")).toMatchObject({ claimed: true });
   await expect(
     owner.respond(delegate.requestId, threadId, answer, "delegate:", request),
   ).rejects.toThrow("unknown");
@@ -113,18 +200,31 @@ it("retains an unknown reply claim across Web and delegation credentials", async
 });
 
 it("keeps Web Skip local while the shared native question remains answerable by delegation", async () => {
-  const { channel, owner, request, answer } = sharedFixture();
+  const { channel, owner, request, turns, answer } = sharedFixture();
   const web = defined((await channel.snapshot(threadId, {})).interactions[0]);
   request.mockClear();
   await channel.respond(web.requestId, threadId, { answers: { [questionId()]: { answers: [] } } });
   expect(request).not.toHaveBeenCalled();
   expect(channel.interactions(threadId)).toEqual([]);
+  const original = defined(turns[0]);
+  original.status = "completed";
+  turns.unshift({ id: "turn-5", status: "inProgress", items: [] }, ...recentTurns(4).slice(0, 3));
+  expect((await channel.snapshot(threadId, {})).interactions).toEqual([]);
+  const beforeExpiry = structuredClone(turns);
+  turns.splice(0, turns.length, ...recentTurns());
+  await channel.snapshot(threadId, {});
+  expect(owner.pending(threadId, "delegate:")).toEqual([]);
+  turns.splice(0, turns.length, ...beforeExpiry);
+  expect((await channel.snapshot(threadId, {})).interactions).toEqual([]);
   expect(await channel.respond(web.requestId, threadId, answer)).toBe(false);
   const delegate = defined(owner.pending(threadId, "delegate:")[0]);
   await expect(
     owner.respond(delegate.requestId, threadId, answer, "delegate:", request),
   ).resolves.toBe(true);
-  expect(request.mock.calls.filter(([method]) => method === "turn/steer")).toHaveLength(1);
+  expect(request).toHaveBeenCalledWith(
+    "turn/steer",
+    expect.objectContaining({ expectedTurnId: "turn-5" }),
+  );
 });
 
 it("does not clear the shared native owner when one borrowing client resets", async () => {

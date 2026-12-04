@@ -282,6 +282,30 @@ function matchModelChoiceByName(
   return { ambiguous: matches.length > 1 };
 }
 
+function findBakedInVariants(
+  options: readonly AntigravityAcpConfigOption["options"][number][],
+  baseId: string,
+): readonly AntigravityAcpConfigOption["options"][number][] {
+  return options.filter((choice) => {
+    const separator = choice.value[baseId.length];
+    return (
+      choice.value.startsWith(baseId) &&
+      (separator === "-" || separator === ":") &&
+      /^(?:low|medium|high|xhigh)$/u.test(choice.value.slice(baseId.length + 1))
+    );
+  });
+}
+
+function findBakedInOption(
+  options: readonly AntigravityAcpConfigOption["options"][number][],
+  baseId: string,
+  effort: HarnessThinkingOptionId,
+): AntigravityAcpConfigOption["options"][number] | undefined {
+  return options.find(
+    (choice) => choice.value === `${baseId}-${effort}` || choice.value === `${baseId}:${effort}`,
+  );
+}
+
 /**
  * Resolves a Host Model ID (base, effort-suffixed with `-` or `:`, or ACP-grouped)
  * against the session's ACP `configOptions[id="model"].options`.
@@ -297,7 +321,16 @@ export function resolveAntigravityAcpModelSelection(
   }
 
   const split = splitAntigravityModelAndEffort(requestedModelId);
-  if (split.effort && options.some((choice) => choice.value === split.modelRef.id)) {
+  const requestedVariants = findBakedInVariants(options, requestedModelId);
+  const requestedGroupEntries = availableModels.filter(
+    (entry) => splitAntigravityModelAndEffort(entry.modelId).modelRef.id === requestedModelId,
+  );
+  if (
+    split.effort &&
+    requestedVariants.length === 0 &&
+    requestedGroupEntries.length === 0 &&
+    options.some((choice) => choice.value === split.modelRef.id)
+  ) {
     return {
       targetValue: split.modelRef.id,
       impliedThinking: split.effort,
@@ -333,10 +366,17 @@ export function resolveAntigravityAcpModelSelection(
       }
     }
   } else {
-    const groupEntries = availableModels.filter(
-      (entry) => splitAntigravityModelAndEffort(entry.modelId).modelRef.id === split.modelRef.id,
-    );
+    const matchedRequestedGroup = requestedGroupEntries.length > 0;
+    const groupEntries = matchedRequestedGroup
+      ? requestedGroupEntries
+      : split.modelRef.id !== requestedModelId
+        ? availableModels.filter(
+            (entry) =>
+              splitAntigravityModelAndEffort(entry.modelId).modelRef.id === split.modelRef.id,
+          )
+        : [];
     if (groupEntries.length > 0) {
+      const impliedThinking = !matchedRequestedGroup ? split.effort : undefined;
       const baseNames = new Set(groupEntries.map((entry) => stripEffortLabel(entry.name)));
       if (baseNames.size === 1) {
         const [baseName] = baseNames;
@@ -344,12 +384,16 @@ export function resolveAntigravityAcpModelSelection(
         if (baseNameMatch?.matched) {
           return {
             targetValue: baseNameMatch.matched.value,
-            ...(split.effort ? { impliedThinking: split.effort } : {}),
+            ...(impliedThinking ? { impliedThinking } : {}),
             bakedInThinking: false,
           };
         }
       }
-      if (groupEntries.length === 1 && groupEntries[0] && !split.effort) {
+      if (
+        groupEntries.length === 1 &&
+        groupEntries[0] &&
+        (matchedRequestedGroup || !split.effort)
+      ) {
         const sole = groupEntries[0];
         const soleSplit = splitAntigravityModelAndEffort(sole.modelId);
         if (!requestedThinking || soleSplit.effort === requestedThinking) {
@@ -365,28 +409,23 @@ export function resolveAntigravityAcpModelSelection(
     }
   }
 
-  const bakedBaseId = split.modelRef.id;
-  const bakedEffort = requestedThinking ?? split.effort;
-  if (bakedEffort) {
-    const baked = options.find(
-      (choice) =>
-        choice.value === `${bakedBaseId}-${bakedEffort}` ||
-        choice.value === `${bakedBaseId}:${bakedEffort}`,
-    );
+  if (requestedVariants.length > 0) {
+    if (requestedThinking) {
+      const baked = findBakedInOption(requestedVariants, requestedModelId, requestedThinking);
+      if (baked) {
+        return { targetValue: baked.value, bakedInThinking: true };
+      }
+    } else if (requestedVariants.length === 1 && requestedVariants[0]) {
+      return { targetValue: requestedVariants[0].value, bakedInThinking: true };
+    }
+    return undefined;
+  }
+
+  if (split.effort) {
+    const bakedEffort = requestedThinking ?? split.effort;
+    const baked = findBakedInOption(options, split.modelRef.id, bakedEffort);
     if (baked) {
       return { targetValue: baked.value, bakedInThinking: true };
-    }
-  } else {
-    const variants = options.filter((choice) => {
-      const separator = choice.value[bakedBaseId.length];
-      return (
-        choice.value.startsWith(bakedBaseId) &&
-        (separator === "-" || separator === ":") &&
-        /^(?:low|medium|high|xhigh)$/u.test(choice.value.slice(bakedBaseId.length + 1))
-      );
-    });
-    if (variants.length === 1 && variants[0]) {
-      return { targetValue: variants[0].value, bakedInThinking: true };
     }
   }
 

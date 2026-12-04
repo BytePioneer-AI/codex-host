@@ -259,6 +259,49 @@ describe("Antigravity model catalog", () => {
       resolveAntigravityAcpModelSelection(groupedOptions, available, "1-3/missing:high"),
     ).toBeUndefined();
   });
+  it("preserves base model IDs ending in effort words when resolving ACP options", () => {
+    const bakedOptions = [
+      { value: "1-3/baked", name: "Baked" },
+      { value: "1-3/baked:low", name: "Baked (Low)" },
+      { value: "1-3/baked:high", name: "Baked (High)" },
+      { value: "1-3/baked:xhigh", name: "Baked (XHigh)" },
+      { value: "1-3/baked-high:low", name: "Baked High (Low)" },
+      { value: "1-3/baked-high:medium", name: "Baked High (Medium)" },
+      { value: "1-3/only-high:medium", name: "Only High (Medium)" },
+    ];
+    expect(resolveAntigravityAcpModelSelection(bakedOptions, [], "1-3/baked-high", "low")).toEqual({
+      targetValue: "1-3/baked-high:low",
+      bakedInThinking: true,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(bakedOptions, [], "1-3/baked-high", "xhigh"),
+    ).toBeUndefined();
+    expect(resolveAntigravityAcpModelSelection(bakedOptions, [], "1-3/baked-high")).toBeUndefined();
+    expect(resolveAntigravityAcpModelSelection(bakedOptions, [], "1-3/only-high")).toEqual({
+      targetValue: "1-3/only-high:medium",
+      bakedInThinking: true,
+    });
+
+    const groupedOptions = [
+      { value: "1-3/grouped", name: "Grouped" },
+      { value: "grouped-high-·-150agy", name: "Grouped High · 150agy" },
+    ];
+    const groupedAvailable = [
+      { modelId: "1-3/grouped-high:low", name: "Grouped High · 150agy (Low)" },
+      { modelId: "1-3/grouped-high:medium", name: "Grouped High · 150agy (Medium)" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(
+        groupedOptions,
+        groupedAvailable,
+        "1-3/grouped-high",
+        "low",
+      ),
+    ).toEqual({
+      targetValue: "grouped-high-·-150agy",
+      bakedInThinking: false,
+    });
+  });
   it("rejects empty model catalogs", () =>
     expect(() => parseAntigravityAcpModelCatalog([])).toThrow("no usable Models"));
 });

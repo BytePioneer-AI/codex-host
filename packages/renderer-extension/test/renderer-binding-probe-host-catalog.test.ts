@@ -3084,6 +3084,27 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       await vi.waitFor(() => expect(remoteClient.inspectThread).toHaveBeenCalledOnce());
       expect(currentHostId).toHaveBeenCalledWith(testState.composer);
       expect(currentHostId).toHaveBeenCalledWith(undefined);
+
+      // When a mounted composer's live host drops to null, scan() and renderMounted()
+      // both pass null (never stale mounted.hostId) to canOpenHandoff without looping.
+      activeHost = null as unknown as string;
+      canOpenHandoff.mockImplementation(
+        (_composer: Element, hostId?: string | null) => hostId != null,
+      );
+      canOpenHandoff.mockClear();
+      triggerMutationScan();
+      expect(canOpenHandoff).toHaveBeenCalledWith(testState.composer, null);
+      expect(canOpenHandoff.mock.calls.every(([, hostId]) => hostId === null)).toBe(true);
+      canOpenHandoff.mockClear();
+      triggerMutationScan();
+      expect(canOpenHandoff).toHaveBeenCalledTimes(1);
+      expect(canOpenHandoff).toHaveBeenCalledWith(testState.composer, null);
+
+      // Raw "durable" hostId is preserved for handoff availability checks instead of normalizing to null.
+      activeHost = "durable";
+      canOpenHandoff.mockClear();
+      triggerMutationScan();
+      expect(canOpenHandoff).toHaveBeenCalledWith(testState.composer, "durable");
     } finally {
       probe.dispose();
     }

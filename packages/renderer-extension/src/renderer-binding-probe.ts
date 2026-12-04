@@ -916,16 +916,18 @@ export function installRendererBindingProbe(
   let openAdapterHandoff: OpenAdapterHandoff | null = null;
   let modelControl: RendererModelClient | null = null;
   let scanComposerHostIds: Map<Element, string | null> | null = null;
-  const activeModelHostId = (composer?: Element): string | null => {
+  const rawModelHostId = (composer?: Element): string | null => {
     if (!modelControl) return null;
     if (composer && scanComposerHostIds) {
       if (scanComposerHostIds.has(composer)) return scanComposerHostIds.get(composer) ?? null;
       const hostId = modelControl.currentHostId ? modelControl.currentHostId(composer) : "local";
-      const normalized = hostId === "durable" ? null : hostId;
-      scanComposerHostIds.set(composer, normalized);
-      return normalized;
+      scanComposerHostIds.set(composer, hostId);
+      return hostId;
     }
-    const hostId = modelControl.currentHostId ? modelControl.currentHostId(composer) : "local";
+    return modelControl.currentHostId ? modelControl.currentHostId(composer) : "local";
+  };
+  const activeModelHostId = (composer?: Element): string | null => {
+    const hostId = rawModelHostId(composer);
     return hostId === "durable" ? null : hostId;
   };
   const controllerTarget = (target: readonly unknown[] | null, hostId: string | null) =>
@@ -1345,7 +1347,10 @@ export function installRendererBindingProbe(
     const refreshing =
       catalogRequest?.refreshing &&
       controller.isCurrentModelRequest(mounted.composer, catalogRequest.generation);
-    const handoffAvailable = composerHandoffAvailable(mounted.composer, hostId);
+    const handoffAvailable = composerHandoffAvailable(
+      mounted.composer,
+      rawModelHostId(mounted.composer),
+    );
     mounted.handoffAvailable = handoffAvailable;
     const externalSubmissionReady = renderComposerAgentControl(
       mounted.control,
@@ -3441,11 +3446,7 @@ export function installRendererBindingProbe(
         }
         mountedHosts.add(mounted.hostId);
       }
-      if (
-        allResolved &&
-        (mountedHosts.size > 1 ||
-          (mountedHosts.size === 1 && mountedHosts.has(activeAvailabilityHostId)))
-      ) {
+      if (allResolved && mountedHosts.size === 1 && mountedHosts.has(activeAvailabilityHostId)) {
         return;
       }
     }
@@ -3847,8 +3848,7 @@ export function installRendererBindingProbe(
         reconcileComposerNativeControls(mounted.control, hideCodexControls, hideCodexControls);
         showCodexUsageGateStatus(mounted, mounted.codexUsageGate.refresh());
         if (
-          composerHandoffAvailable(composer, activeModelHostId(composer)) !==
-          mounted.handoffAvailable
+          composerHandoffAvailable(composer, rawModelHostId(composer)) !== mounted.handoffAvailable
         ) {
           renderMounted(mounted);
         }
@@ -4084,7 +4084,8 @@ export function installRendererBindingProbe(
         void loadExternalCatalog(mounted);
       } else if (
         (state.agent === "codex" && !threadIdFromComposerModelTarget(mounted.modelTarget)) ||
-        composerHandoffAvailable(mounted.composer, mounted.hostId) !== mounted.handoffAvailable
+        composerHandoffAvailable(mounted.composer, rawModelHostId(mounted.composer)) !==
+          mounted.handoffAvailable
       ) {
         renderMounted(mounted);
       }

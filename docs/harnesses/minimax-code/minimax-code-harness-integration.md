@@ -1,0 +1,25 @@
+# MiniMax Code Harness 用户插件
+
+MiniMax Code 作为独立 Harness 接入 Codexhost。插件启动官方 `mcode acp`，每个打开的 Session 使用一个 ACP v1 子进程。当前仅接受原生 CLI 和握手都报告 `0.7.1` 的安装。验证使用 Windows 官方安装和隔离的 loopback Provider。[能力与验证记录](../../../packages/adapters/minimax-code/CAPABILITIES.md)
+
+## 构建与安装
+
+在仓库中运行 `node packages/adapters/minimax-code/scripts/build-user-plugin.mjs <输出目录>`。输出是包含 `manifest.json` 和 `plugin.mjs` 的独立 ESM 插件。把输出复制为本地用户插件根目录下的 `minimax-code`，再启用它。插件安装路径、启用配置和信任边界见 [Harness 插件系统](../../architecture/harness-plugin-runtime.md)。
+
+单独安装 MiniMax Code `0.7.1`，用 `mcode --version` 核对版本，并在 MiniMax Code 中配置 Provider。使用 MiniMax 账号时，按官方说明运行 `mcode login`。插件通过原生 CLI 检查版本并枚举 Provider。连接页可指定启动路径，也可设置 `CODEXHOST_MINIMAX_CODE_COMMAND`。在 Windows 上，官方 `mcode.cmd` 和标准 npm `mcode.cmd` 会解析为直接启动 Node 与 CLI 入口。CLI 安装、账号登录和版本更新由官方工具管理。[MiniMax Code 官方说明](https://github.com/MiniMax-AI/MiniMax-Code)
+
+## Session 与 Turn 身份
+
+实时 Turn 的原生身份来自当前 ACP 进程观察到的 `agent_message_chunk.messageId`、`agent_thought_chunk.messageId` 或 `ask_user` 完成更新中的原生 `request_id`。插件按 `(session_id, msg_id)` 精确查询只读 SQLite journal。提问结合 Session 与原生请求 ID 核对请求表和 journal 中的 `ask_user` 工具结果。所有已观察 ID 必须指向同一原生 `turn_id`，并由原生 ingress 确认相应终态。成功但无法唯一关联的 Prompt 报协议错误。原生失败和取消保留各自的结果，缺少关联证据时省略 Turn ref。
+
+历史快照从已验证的 Session 目录和 journal 读取，使用相同的原生 `turn_id`。journal 能保留已从 `messages.jsonl` 压缩移除的 Turn。插件检查规范数据根、workspace、目录、manifest 和 SQLite schema。数据根沿用 `MINIMAX_DATA_DIR`、`MAVIS_DATA_DIR` 或 `~/.minimax`。恢复前验证已知 Turn refs 及顺序，再调用原生 `session/load`，抑制历史回放通知。
+
+## 能力边界
+
+Model、Thinking 和权限模式来自原生广告与设置回执。权限模式仅作用于当前子进程。连接页只列出 CLI 返回的可用 Provider 和 Model，Session 使用 ACP 广告。MiniMax Code `0.7.1` 的 ACP 可以广告 M4 等 Model 的空变体和 Thinking 变体。原生拒绝空变体并返回 `Invalid model reasoning` 时，插件仅在有唯一的已广告非空变体时尝试该变体。
+
+插件支持文本与思考、ACP 工具输出、命令结果、ACP diff 和标准 `session/request_permission`。隔离实机验证了原生 `ask` 规则触发的 shell 审批及 Allow once 响应。快照从 journal 读取原生 shell 的输出和退出码，并保留有可验证统一 diff 的原生 `edit` patch。其他实时 ACP diff 不一定有对应的历史 patch。
+
+原生 `ask_user` 的 ACP 表单可作为 Question 显示，并将用户答案返回给 MiniMax Code。`0.7.1` 可能在提问 Turn 完成前把答复留在原生队列。插件在发送答复前，通过当前 ACP 进程观察到的原生请求 ID 确认提问 Turn 的 ingress 已完成。等待最多 5 秒，期间继续接收 ACP 更新。超时会返回 `unavailable`，表单仍可重新提交或取消。原生接受答复后以独立 Turn 继续。该 Turn 的 Ref 通过快照可见，冷读和恢复使用同一个 Ref。
+
+当前未提供无人值守执行、Fork、回滚、会话导入、自主 Turn、Subagent 或用量统计。委派未验证。插件构建与本地启用独立于 Codexhost 发行包。

@@ -1,0 +1,348 @@
+import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
+
+const sessionId = `mvs_${"1".repeat(32)}`;
+const wire = "m:fixture:local:v:thinking";
+const send = (message) =>
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+const update = (update) => send({ method: "session/update", params: { sessionId, update } });
+const text = (messageId, text) =>
+  update({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } });
+const result = (id, result) => send({ id, result });
+let mode = "default";
+let model = wire;
+const configOptions = () => [
+  {
+    id: "model",
+    type: "select",
+    currentValue: model,
+    options: [
+      { value: wire, name: "Fixture" },
+      { value: "m:minimax:MiniMax-M4:v:", name: "MiniMax M4" },
+      { value: "m:minimax:MiniMax-M4:v:thinking", name: "MiniMax M4 Thinking" },
+      { value: "m:minimax:MiniMax-M3:v:", name: "MiniMax M3" },
+      { value: "m:minimax:MiniMax-M3:v:thinking", name: "MiniMax M3 Thinking" },
+    ],
+  },
+  {
+    id: "permissionMode",
+    type: "select",
+    currentValue: mode,
+    options: [
+      { value: "default", name: "Ask" },
+      { value: "auto", name: "Auto" },
+    ],
+  },
+];
+
+if (process.argv.includes("--version")) {
+  console.log("0.7.1");
+} else if (process.argv.includes("provider")) {
+  console.log(
+    JSON.stringify({
+      providers: [{ providerId: "fixture", active: true, models: [{ modelId: "local" }] }],
+    }),
+  );
+} else {
+  let prompt;
+  let questionInput;
+  let selected;
+  const questionToolId = "reused-model-tool-id";
+  function journal(key, messageId, input, toolCalls, status = "completed") {
+    const db = new DatabaseSync(
+      join(process.env.MINIMAX_DATA_DIR, "v2", "sqlite", "runtime-state.sqlite"),
+    );
+    try {
+      const row = db.prepare(
+        "INSERT INTO local_runtime_message_rows (session_id,msg_id,role,turn_id,data_json) VALUES (?,?,?,?,?)",
+      );
+      for (const [id, role, body] of [
+        [`user-${key}`, "user", input],
+        [messageId, "assistant", toolCalls ? "" : "answer"],
+      ]) {
+        row.run(
+          sessionId,
+          id,
+          role,
+          key,
+          JSON.stringify({
+            msg_id: id,
+            role,
+            turn_id: key,
+            msg_content: body,
+            ...(role === "assistant" && toolCalls ? { tool_calls: toolCalls } : {}),
+          }),
+        );
+      }
+      db.prepare(
+        "INSERT INTO local_runtime_turn_ingress VALUES (?, ?, ?, unixepoch() * 1000, NULL, NULL)",
+      ).run(sessionId, key, status);
+    } finally {
+      db.close();
+    }
+  }
+  function questionOutput(content) {
+    const request = { question: "a", "question again": "b", "question conflict": "c" };
+    return {
+      content: [{ type: "text", text: content }],
+      details: {
+        request_id: `ask_${request[questionInput].repeat(24)}`,
+        schema_version: 2,
+        waiting_for_user: true,
+      },
+      terminate: true,
+    };
+  }
+  function questionTools(output) {
+    return [
+      {
+        tool_name: "ask_user",
+        tool_call_id: questionToolId,
+        tool_call_result_data: JSON.stringify(output),
+      },
+    ];
+  }
+  function questionUpdate(rawOutput) {
+    update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: questionToolId,
+      status: "completed",
+      rawOutput,
+    });
+  }
+  function openQuestion(input) {
+    const rawOutput = questionOutput("waiting for answer");
+    const key = `answered-${input}`;
+    const db = new DatabaseSync(
+      join(process.env.MINIMAX_DATA_DIR, "v2", "sqlite", "runtime-state.sqlite"),
+    );
+    try {
+      db.prepare("INSERT INTO questionnaire_requests VALUES (?, ?, NULL, 'pending')").run(
+        rawOutput.details.request_id,
+        sessionId,
+      );
+    } finally {
+      db.close();
+    }
+    journal(
+      key,
+      `${key}-output`,
+      input,
+      questionTools(rawOutput),
+      input === "question" ? "running" : "completed",
+    );
+    return rawOutput;
+  }
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { id, method, params, result: response } = JSON.parse(line);
+    if (id === "question") {
+      const rawOutput = questionOutput(JSON.stringify(response));
+      const key = `answered-${questionInput}`;
+      const messageId = `${key}-output`;
+      const db = new DatabaseSync(
+        join(process.env.MINIMAX_DATA_DIR, "v2", "sqlite", "runtime-state.sqlite"),
+      );
+      try {
+        const ingress = db
+          .prepare(
+            "SELECT status FROM local_runtime_turn_ingress WHERE session_id = ? AND turn_id = ?",
+          )
+          .get(sessionId, key);
+        if (ingress?.status !== "completed") {
+          send({
+            id: prompt,
+            error: { code: -32603, message: "An earlier queued message has priority" },
+          });
+          continue;
+        }
+        db.prepare(
+          "UPDATE questionnaire_requests SET status = 'answered' WHERE session_id = ? AND request_id = ?",
+        ).run(sessionId, rawOutput.details.request_id);
+        const row = db
+          .prepare(
+            "SELECT data_json FROM local_runtime_message_rows WHERE session_id = ? AND msg_id = ?",
+          )
+          .get(sessionId, messageId);
+        const data = { ...JSON.parse(row.data_json), tool_calls: questionTools(rawOutput) };
+        db.prepare(
+          "UPDATE local_runtime_message_rows SET data_json = ? WHERE session_id = ? AND msg_id = ?",
+        ).run(JSON.stringify(data), sessionId, messageId);
+      } finally {
+        db.close();
+      }
+      questionUpdate(rawOutput);
+      if (questionInput === "question again") text(messageId, "matching assistant update");
+      if (questionInput === "question conflict") {
+        journal("another-turn", "another-output", "other input");
+        text("another-output", "different assistant update");
+      }
+      result(prompt, { stopReason: "end_turn" });
+      continue;
+    }
+    if (id === "approval") {
+      selected = response.outcome.optionId;
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "edit",
+        status: "completed",
+        content: [{ type: "diff", path: "fixture.txt", oldText: "before\n", newText: "after\n" }],
+      });
+      journal("owned", "own-output", "approve", [
+        {
+          tool_name: "edit",
+          tool_call_id: "edit",
+          tool_call_status: 2,
+          tool_call_args: JSON.stringify({
+            file_path: "fixture.txt",
+            old_string: "before",
+            new_string: "after",
+          }),
+          tool_call_result_data: JSON.stringify({
+            details: {
+              diff: "-7 before\n+7 after",
+              patch: "--- fixture.txt\n+++ fixture.txt\n@@ -7,1 +7,1 @@\n-before\n+after\n",
+              firstChangedLine: 7,
+            },
+          }),
+        },
+        {
+          tool_name: "bash",
+          tool_call_id: "bash",
+          tool_call_status: 2,
+          tool_call_args: JSON.stringify({ command: "echo fixture" }),
+          tool_call_result_data: JSON.stringify({
+            details: { processOutput: { stdout: "fixture\n", stderr: "", exitCode: 0 } },
+          }),
+        },
+      ]);
+      text("own-output", selected);
+      result(prompt, { stopReason: "end_turn" });
+      continue;
+    }
+    switch (method) {
+      case "initialize":
+        result(id, {
+          protocolVersion: 1,
+          agentInfo: { name: "minimax-code", version: "0.7.1" },
+          agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
+        });
+        break;
+      case "session/new":
+        result(id, { sessionId, configOptions: configOptions() });
+        break;
+      case "session/load":
+        text("own-output", "unexpected replay");
+        result(id, { configOptions: configOptions() });
+        break;
+      case "session/close":
+        result(id, {});
+        break;
+      case "session/set_config_option":
+        if (params.configId === "model" && params.value === "m:minimax:MiniMax-M4:v:") {
+          send({
+            id,
+            error: {
+              code: -32603,
+              message: "Internal error",
+              data: { details: "Invalid model reasoning" },
+            },
+          });
+          break;
+        }
+        if (params.configId === "model") model = params.value;
+        else mode = params.value;
+        result(id, { configOptions: configOptions() });
+        break;
+      case "session/prompt": {
+        prompt = id;
+        const input = params.prompt[0].text;
+        if (input === "cancel") break;
+        if (input === "fail") {
+          send({ id, error: { code: -32603, message: "sensitive native error" } });
+          break;
+        }
+        if (input.startsWith("question")) {
+          questionInput = input;
+          update({
+            sessionUpdate: "tool_call",
+            toolCallId: questionToolId,
+            name: "ask_user",
+            title: "ask_user",
+            kind: "other",
+          });
+          const rawOutput = openQuestion(input);
+          if (input !== "question") questionUpdate(rawOutput);
+          send({
+            method: "elicitation/create",
+            id: "question",
+            params: {
+              mode: "form",
+              sessionId,
+              message: "Fixture question",
+              requestedSchema: {
+                type: "object",
+                required: ["choice"],
+                properties: {
+                  choice: {
+                    type: "string",
+                    title: "Choose",
+                    oneOf: [
+                      { const: "a", title: "A" },
+                      { const: "b", title: "B" },
+                    ],
+                  },
+                  extras: {
+                    type: "array",
+                    title: "Extras",
+                    items: { anyOf: [{ const: "a", title: "A" }] },
+                  },
+                  extras__other: { type: "string", title: "Extras — Other" },
+                  text: { type: "string", title: "Text" },
+                },
+              },
+            },
+          });
+          if (input === "question") questionUpdate(rawOutput);
+          break;
+        }
+        journal(`other-${input}`, `other-output-${input}`, input);
+        if (input === "unattributed") {
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        if (input === "ambiguous") {
+          journal("ambiguous", "ambiguous-output", input);
+          text("ambiguous-output", "answer");
+          text("other-output-ambiguous", "other answer");
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        update({
+          sessionUpdate: "tool_call",
+          toolCallId: "edit",
+          name: "edit",
+          title: "Edit fixture",
+          kind: "edit",
+          status: "pending",
+        });
+        send({
+          method: "session/request_permission",
+          id: "approval",
+          params: {
+            sessionId,
+            toolCall: { toolCallId: "edit", title: "Edit fixture" },
+            options: [
+              { optionId: "once", name: "Allow once", kind: "allow_once" },
+              { optionId: "reject", name: "Deny", kind: "reject_once" },
+            ],
+          },
+        });
+        break;
+      }
+      case "session/cancel":
+        result(prompt, { stopReason: "cancelled" });
+        break;
+    }
+  }
+}

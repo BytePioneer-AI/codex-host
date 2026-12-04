@@ -1,0 +1,363 @@
+import { chmod, copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { hostTurnIdSchema } from "@codexhost/shared-contracts";
+import type { HarnessOutput, HarnessResult } from "@codexhost/harness-adapter";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { createHarnessAdapter } from "../src/plugin.js";
+
+const nativeSessionId = `mvs_${"1".repeat(32)}`;
+const turnId = hostTurnIdSchema.parse("00000000-1111-4222-8333-444444444444");
+const fixture = fileURLToPath(new URL("./fixtures/mcode-acp.mjs", import.meta.url));
+let root: string;
+let cwd: string;
+let data: string;
+let adapter: Awaited<ReturnType<typeof createHarnessAdapter>>;
+
+const value = <T>(result: HarnessResult<T>): T => {
+  if (!result.ok) throw new Error(JSON.stringify(result.error));
+  return result.value;
+};
+
+beforeEach(async () => {
+  root = realpathSync(await mkdtemp(join(tmpdir(), "minimax-code-adapter-test-")));
+  cwd = join(root, "project");
+  data = join(root, "data");
+  const install = join(root, "cli");
+  const windows = process.platform === "win32";
+  const launcher = join(install, windows ? "mcode.cmd" : "mcode");
+  const relative = `2026/01/01/12-00-00-000-session_${Buffer.from(nativeSessionId).toString("base64url")}`;
+  const history = join(data, "v2", "sessions", relative);
+  const messages = join(history, "messages.jsonl");
+  const sqlite = join(data, "v2", "sqlite");
+  await Promise.all([
+    mkdir(cwd),
+    mkdir(install),
+    mkdir(history, { recursive: true }),
+    mkdir(sqlite, { recursive: true }),
+  ]);
+  if (windows) {
+    const pkg = join(install, "releases", "0.7.1", "node_modules", "@minimax-ai", "code");
+    await mkdir(pkg, { recursive: true });
+    await Promise.all([
+      writeFile(launcher, "@exit /b 99"),
+      writeFile(join(install, "current"), "0.7.1"),
+      writeFile(
+        join(install, "install.json"),
+        JSON.stringify({
+          schemaVersion: 2,
+          product: "minimax-code",
+          packageName: "@minimax-ai/code",
+          layoutVersion: 2,
+          nodeExecutable: process.execPath,
+        }),
+      ),
+      writeFile(
+        join(pkg, "package.json"),
+        JSON.stringify({ name: "@minimax-ai/code", type: "module", bin: { mcode: "./cli.js" } }),
+      ),
+      copyFile(fixture, join(pkg, "cli.js")),
+    ]);
+  } else {
+    await writeFile(launcher, `#!/bin/sh\nexec \"${process.execPath}\" \"${fixture}\" \"$@\"\n`);
+    await chmod(launcher, 0o755);
+  }
+  // Empty ledger retains no Turn rows, as after compaction. The journal is authoritative.
+  await Promise.all([
+    writeFile(messages, ""),
+    writeFile(
+      join(history, "manifest.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        layout: "v2-final-dated-session",
+        sessionId: nativeSessionId,
+        paths: { sessionDir: history, messages },
+      }),
+    ),
+  ]);
+  const db = new DatabaseSync(join(sqlite, "runtime-state.sqlite"));
+  db.exec(`PRAGMA journal_mode = WAL;
+    CREATE TABLE local_runtime_sessions (session_id TEXT PRIMARY KEY, workspace_dir TEXT, history_relative_dir TEXT);
+    CREATE TABLE local_runtime_message_rows (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, msg_id TEXT NOT NULL, role TEXT, turn_id TEXT, data_json TEXT NOT NULL, UNIQUE(session_id,msg_id));
+    CREATE TABLE local_runtime_turn_ingress (session_id TEXT, turn_id TEXT PRIMARY KEY, status TEXT, accepted_at_ms INTEGER, completed_at_ms INTEGER, accepted_sequence INTEGER);
+    CREATE TABLE questionnaire_requests (request_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, msg_id TEXT, status TEXT NOT NULL);`);
+  db.prepare("INSERT INTO local_runtime_sessions VALUES (?, ?, ?)").run(
+    nativeSessionId,
+    cwd,
+    relative,
+  );
+  db.close();
+  adapter = await createHarnessAdapter({
+    environment: { ...process.env, MINIMAX_DATA_DIR: data },
+    platform: process.platform,
+    managedRemoteHost: false,
+    launchCommand: launcher,
+  });
+});
+
+afterEach(async () => {
+  await adapter?.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+async function nextMatching(
+  iterator: AsyncIterator<HarnessOutput>,
+  predicate: (output: HarnessOutput) => boolean,
+): Promise<HarnessOutput> {
+  for (;;) {
+    const step = await iterator.next();
+    if (step.done) throw new Error("Output stream ended before the expected event");
+    if (predicate(step.value)) return step.value;
+  }
+}
+
+const start = (text: string) =>
+  ({ type: "turn.start", turnId, input: [{ type: "text", text }] }) as const;
+
+function completed(outputs: AsyncIterator<HarnessOutput>) {
+  const items: HarnessOutput[] = [];
+  return nextMatching(outputs, (output) => {
+    items.push(output);
+    return output.kind === "event" && output.event.type === "turn.completed";
+  }).then((output) => {
+    if (output.kind !== "event" || output.event.type !== "turn.completed")
+      throw new Error("Expected Turn completion");
+    return { ...output.event, items };
+  });
+}
+
+test("uses exact journal identity across a competing writer, Approval, compacted read and native resume", async () => {
+  const inspection = await adapter.inspect({ cwd });
+  expect(inspection).toMatchObject({
+    status: "ready",
+    catalog: { models: [{ ref: { id: "fixture/local" } }] },
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  const auto = session.initialState.effectivePermissionModeId;
+  expect(auto).toBe("default");
+  value(await session.execute(start("approve")));
+  const approval = await nextMatching(outputs, (output) => output.kind === "interaction");
+  if (approval.kind !== "interaction" || approval.interaction.type !== "approval")
+    throw new Error("Expected Approval");
+  expect(approval.interaction.actions).toEqual([
+    { id: "once", label: "Allow once", effect: "allowOnce" },
+    { id: "reject", label: "Deny", effect: "deny" },
+  ]);
+  value(
+    await session.execute({
+      type: "interaction.respond",
+      interactionId: approval.interaction.interactionId,
+      response: { type: "approval", actionId: "once" },
+    }),
+  );
+  const first = await completed(outputs);
+  expect(first.outcome.status).toBe("succeeded");
+  expect(first.nativeTurnRef?.nativeTurnKey).toBe("owned");
+  expect(first.items).toContainEqual(
+    expect.objectContaining({
+      event: expect.objectContaining({
+        type: "item.completed",
+        snapshot: expect.objectContaining({
+          item: expect.objectContaining({ type: "agentMessage", text: "once" }),
+        }),
+      }),
+    }),
+  );
+  expect(first.items).toContainEqual(
+    expect.objectContaining({
+      event: expect.objectContaining({
+        type: "item.completed",
+        snapshot: expect.objectContaining({
+          item: expect.objectContaining({
+            type: "fileChange",
+            changes: [
+              expect.objectContaining({
+                path: "fixture.txt",
+                unifiedDiff: expect.stringContaining("+after"),
+              }),
+            ],
+          }),
+        }),
+      }),
+    }),
+  );
+  const { nativeRef } = session.initialState;
+  if (!nativeRef || !first.nativeTurnRef) throw new Error("Expected durable refs");
+  await session.close();
+  const sqlite = join(data, "v2", "sqlite");
+  expect(await readdir(sqlite)).toEqual(["runtime-state.sqlite"]);
+  const snapshot = value(await adapter.readSnapshot!({ nativeRef, cwd }));
+  expect(await readdir(sqlite)).toEqual(["runtime-state.sqlite"]);
+  expect(snapshot.turns.map(({ nativeTurnRef }) => nativeTurnRef.nativeTurnKey)).toEqual([
+    "other-approve",
+    "owned",
+  ]);
+  const owned = snapshot.turns[1];
+  expect(owned?.nativeTurnRef).toEqual(first.nativeTurnRef);
+  expect(owned?.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        item: expect.objectContaining({
+          type: "fileChange",
+          changes: [
+            {
+              path: "fixture.txt",
+              kind: "update",
+              unifiedDiff: "--- fixture.txt\n+++ fixture.txt\n@@ -7,1 +7,1 @@\n-before\n+after\n",
+            },
+          ],
+        }),
+        outcome: { status: "succeeded" },
+      }),
+      expect.objectContaining({
+        item: expect.objectContaining({
+          type: "commandExecution",
+          command: "echo fixture",
+          output: "fixture\n",
+          exitCode: 0,
+        }),
+        outcome: { status: "succeeded" },
+      }),
+    ]),
+  );
+  const resumed = value(
+    await adapter.open({ kind: "resume", cwd, nativeRef, knownTurnRefs: [first.nativeTurnRef] }),
+  );
+  expect(value(await resumed.readSnapshot()).turns[1]).toEqual(owned);
+  const resumedOutputs = resumed.outputs[Symbol.asyncIterator]();
+  value(await resumed.execute(start("fail")));
+  const failed = await completed(resumedOutputs);
+  expect(failed.outcome.status).toBe("failed");
+  expect(failed.items).not.toContainEqual(
+    expect.objectContaining({ event: expect.objectContaining({ type: "item.started" }) }),
+  );
+});
+
+test.each([
+  ["MiniMax-M4", "MiniMax M4 Thinking"],
+  ["MiniMax-M3", "MiniMax M3"],
+])("uses the variant confirmed by native Model selection for %s", async (modelId, label) => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const model = { id: `minimax/${modelId}` };
+  expect(session.modelCatalog?.()?.models.filter(({ ref }) => ref.id === model.id)).toHaveLength(1);
+  value(await session.execute({ type: "model.select", model }));
+  expect(session.initialState).toMatchObject({
+    effectiveModel: model,
+    resolvedModelLabel: label,
+  });
+});
+
+test("correlates validated native questions without text and with reused model tool IDs", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("question")));
+  const question = await nextMatching(outputs, (output) => output.kind === "interaction");
+  if (question.kind !== "interaction" || question.interaction.type !== "question")
+    throw new Error("Expected Question");
+  const { interactionId } = question.interaction;
+  const respond = (answers: Record<string, string[]>, id = interactionId) =>
+    session.execute({
+      type: "interaction.respond",
+      interactionId: id,
+      response: { type: "question", answers },
+    });
+  expect(await respond({ choice: ["invalid"] })).toMatchObject({
+    ok: false,
+    error: { code: "invalidRequest" },
+  });
+  const answered = respond({ choice: ["b"], extras: ["a", "custom"], text: ["fixture"] });
+  expect(await respond({ choice: ["a"] })).toMatchObject({
+    ok: false,
+    error: { code: "sessionBusy" },
+  });
+  await nextMatching(
+    outputs,
+    (output) =>
+      output.kind === "event" &&
+      output.event.type === "item.updated" &&
+      output.event.update.type === "output.replace",
+  );
+  const db = new DatabaseSync(join(data, "v2", "sqlite", "runtime-state.sqlite"));
+  try {
+    db.prepare(
+      "UPDATE local_runtime_turn_ingress SET status = 'completed' WHERE session_id = ? AND turn_id = ?",
+    ).run(nativeSessionId, "answered-question");
+  } finally {
+    db.close();
+  }
+  value(await answered);
+  expect(await respond({ choice: ["b"] })).toMatchObject({
+    ok: false,
+    error: { code: "invalidState" },
+  });
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(result.nativeTurnRef?.nativeTurnKey).toBe("answered-question");
+  expect(result.items).toContainEqual(
+    expect.objectContaining({
+      event: { type: "interaction.closed", turnId, interactionId, reason: "responded" },
+    }),
+  );
+  const answer = JSON.stringify({
+    action: "accept",
+    content: { choice: "b", extras: ["a"], extras__other: "custom", text: "fixture" },
+  });
+  const questionTool = expect.objectContaining({
+    type: "toolExecution",
+    toolName: "ask_user",
+    output: { content: [{ type: "text", text: answer }] },
+  });
+  expect(result.items).toContainEqual(
+    expect.objectContaining({
+      event: expect.objectContaining({
+        type: "item.completed",
+        snapshot: expect.objectContaining({ item: questionTool }),
+      }),
+    }),
+  );
+  const respondToNext = async (input: string) => {
+    value(await session.execute(start(input)));
+    const next = await nextMatching(outputs, (output) => output.kind === "interaction");
+    if (next.kind !== "interaction" || next.interaction.type !== "question")
+      throw new Error("Expected Question");
+    value(await respond({ choice: ["a"] }, next.interaction.interactionId));
+    return completed(outputs);
+  };
+  const next = await respondToNext("question again");
+  expect(next.outcome.status).toBe("succeeded");
+  expect(next.nativeTurnRef?.nativeTurnKey).toBe("answered-question again");
+  const { nativeRef } = session.initialState;
+  if (!nativeRef) throw new Error("Expected durable Session ref");
+  await expect(session.readSnapshot()).resolves.toMatchObject({
+    ok: true,
+    value: {
+      turns: [
+        { nativeTurnRef: result.nativeTurnRef, items: [{ item: questionTool }] },
+        { nativeTurnRef: next.nativeTurnRef },
+      ],
+    },
+  });
+  const conflict = await respondToNext("question conflict");
+  expect(conflict.outcome).toMatchObject({ status: "failed", error: { code: "protocolError" } });
+  expect(conflict.nativeTurnRef).toBeUndefined();
+});
+
+test.each([
+  ["unattributed", "failed", "protocolError"],
+  ["ambiguous", "failed", "protocolError"],
+  ["fail", "failed", "nativeFailure"],
+  ["cancel", "cancelled", undefined],
+])("preserves %s outcome without claiming a native ref", async (input, status, code) => {
+  const session = value(await adapter.open({ kind: "create", cwd, prewarm: true }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start(input)));
+  if (input === "cancel") value(await session.execute({ type: "turn.cancel", turnId }));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe(status);
+  if (result.outcome.status === "failed") expect(result.outcome.error.code).toBe(code);
+  expect(result.nativeTurnRef).toBeUndefined();
+});

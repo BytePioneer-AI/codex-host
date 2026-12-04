@@ -31,6 +31,7 @@ const classes = {
   "cursor-cli": "CursorAdapter",
   devin: "DevinAdapter",
   hermes: "HermesAdapter",
+  "minimax-code": "MiniMaxCodeAdapter",
   qoder: "QoderAdapter",
   "qoder-cn": "QoderAdapter",
   zcode: "ZcodeAdapter",

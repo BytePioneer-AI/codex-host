@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 1,
+  "adapterApiVersion": 1,
+  "id": "minimax-code",
+  "name": "MiniMax Code",
+  "version": "0.0.0",
+  "entry": "./dist/plugin.js",
+  "launchCommand": true,
+  "links": {
+    "documentation": "https://github.com/MiniMax-AI/MiniMax-Code",
+    "installation": "https://github.com/MiniMax-AI/MiniMax-Code#installation"
+  },
+  "installation": {
+    "commands": [],
+    "before": { "en": "Install MiniMax Code 0.7.1 using the official instructions." },
+    "after": {
+      "en": "Configure your Provider in MiniMax Code. Run mcode login when your Provider requires it, then check the connection again."
+    }
+  }
+}

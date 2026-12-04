@@ -245,6 +245,7 @@ export type HostExtensionCommitExpectation = {
 export interface PreparedHostExtension {
   readonly manifest: HostExtensionInstallation["manifest"];
   readonly digest: string;
+  readonly catalogUrl?: string | undefined;
   /** null means a fresh install. The Host stops the old runtime before committing. */
   commit(
     expectation: HostExtensionCommitExpectation,
@@ -339,8 +340,14 @@ export async function stageHostExtension({
           });
           const destination = path.join(parent, active.generation);
           assertLocked();
+          if (signal?.aborted) {
+            throw new Error("Extension staging aborted", { cause: signal.reason });
+          }
           await renameWithWindowsRetry(staging, destination);
           try {
+            if (signal?.aborted) {
+              throw new Error("Extension staging aborted", { cause: signal.reason });
+            }
             await writePrivateExtensionFile(parent, ACTIVE, JSON.stringify(active), assertLocked);
           } catch (error) {
             await discard(destination);

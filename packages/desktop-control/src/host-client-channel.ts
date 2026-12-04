@@ -6,6 +6,7 @@ import {
   clientChannelEventSchema,
   clientThreadSnapshotSchema,
   harnessInstallationRequestTimeoutMs,
+  hostExtensionRequestTimeoutMs,
   GROUP_ROOMS_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
   jsonRpcErrorSchema,
@@ -241,7 +242,10 @@ export class HostClientChannel {
     return this.post(
       "/v1/rpc",
       { method, params },
-      timeoutMs ?? harnessInstallationRequestTimeoutMs(method, params) ?? 120_000,
+      timeoutMs ??
+        harnessInstallationRequestTimeoutMs(method, params) ??
+        hostExtensionRequestTimeoutMs(method) ??
+        120_000,
     );
   }
   get peerDelegationSupported(): boolean {

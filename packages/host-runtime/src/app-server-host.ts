@@ -74,6 +74,8 @@ import {
   restoreHarnessCommandMentions,
   LOADED_SESSIONS_METHOD,
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
+  GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_STATUS_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
 } from "@codexhost/shared-contracts";
 import { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
@@ -1964,6 +1966,7 @@ export class AppServerHost {
     if (!this.#options.hostExtensions) void this.hostExtensions?.close();
     this.#skills?.dispose();
     this.#options.sharedThreads?.close();
+    this.#externalRuntime.close();
     this.#externalRuntime.idleRelease.disable();
     this.#pluginLoadAbort.abort();
     this.#externalSteering.close();
@@ -2188,6 +2191,7 @@ export class AppServerHost {
       if (!this.#options.hostExtensions) await this.hostExtensions?.close();
       // Stop replacement waiters before waiting for their tracked Host operations.
       this.#externalSteering.close();
+      this.#externalRuntime.close();
       await this.#desktopRequests.drain();
       this.#externalRuntime.idleRelease.stop();
       await this.#externalRuntime.idleRelease.drain();
@@ -2654,8 +2658,9 @@ export class AppServerHost {
     this.#desktopInputEnded = true;
     clearTimeout(this.#sectionReconcileTimer);
     this.#externalRuntime.idleRelease.disable();
-    // Cancel loading before draining requests that may be waiting for it.
+    // Cancel loading and ephemeral cold-read waits before draining requests that may wait on them.
     this.#pluginLoadAbort.abort();
+    this.#externalRuntime.close();
     await this.#desktopRequests.drain();
     this.#externalSteering.close();
     if (this.#drainActiveWorkOnInputEnd) await this.#waitForActiveWorkToDrain();
@@ -2967,6 +2972,8 @@ export class AppServerHost {
         // Settings requests from Web clients; the shared service owns these handlers too.
         request.method.startsWith("codexhost/account/") ||
         request.method.startsWith("codexhost/update/") ||
+        request.method === GITHUB_STAR_STATUS_METHOD ||
+        request.method === GITHUB_STAR_ADD_METHOD ||
         request.method === RELEASE_ANNOUNCEMENT_GET_METHOD ||
         request.method === RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD ||
         isModelPriceOverridesMethod(request.method) ||
@@ -7642,8 +7649,11 @@ export class AppServerHost {
   }
 
   /** Refresh history before Desktop acts on native Turn boundaries. */
-  #refreshExternalThread(thread: ExternalThread): Promise<ExternalThreadRpcError | null> {
-    return this.#externalRuntime.refresh(thread);
+  #refreshExternalThread(
+    thread: ExternalThread,
+    options?: { preserveUpdatedAt?: boolean },
+  ): Promise<ExternalThreadRpcError | null> {
+    return this.#externalRuntime.refresh(thread, options);
   }
 
   #markExternalHistoryRead(thread: ExternalThread, turns: JsonObject[]): void {
@@ -7992,7 +8002,7 @@ export class AppServerHost {
       return;
     }
     if (includeTurns && !thread.running && !thread.admittingTurnId && !historyFresh) {
-      const refreshed = await this.#refreshExternalThread(thread);
+      const refreshed = await this.#refreshExternalThread(thread, { preserveUpdatedAt: true });
       if (refreshed) {
         await this.#writer.json(rpcError(request, refreshed.code, refreshed.message));
         return;
@@ -8087,7 +8097,7 @@ export class AppServerHost {
         !thread.historyHydrated &&
         (headPage || (isRecord(params.cursor) && params.cursor.type === "item")));
     if (!thread.running && !thread.admittingTurnId && !historyFresh && requiresRefresh) {
-      const refreshed = await this.#refreshExternalThread(thread);
+      const refreshed = await this.#refreshExternalThread(thread, { preserveUpdatedAt: true });
       if (refreshed) {
         await this.#writer.json(rpcError(request, refreshed.code, refreshed.message));
         return;

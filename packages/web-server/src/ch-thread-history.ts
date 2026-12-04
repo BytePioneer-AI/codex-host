@@ -37,6 +37,7 @@ export class ChThreadHistory extends ChThreadView {
   private lastHeadReadAt = 0;
   private prefetched = false;
   private refreshing: Promise<void> | undefined;
+  private refreshGeneration = 0;
   private loadingOlder: Promise<void> | undefined;
   private readonly seenCursors = new Set<string>();
   private readonly pagination: { cursor: string | null };
@@ -149,9 +150,16 @@ export class ChThreadHistory extends ChThreadView {
     return result;
   }
 
+  /** Invalidate any in-flight refresh so reconnects/resets issue a fresh snapshot. */
+  invalidateRefresh(): void {
+    this.refreshGeneration += 1;
+    this.refreshing = undefined;
+  }
+
   /** After a Host `reset`, the next read uses full snapshot semantics. */
   forgetKnownTurns(): void {
     for (const turn of this.thread.turns) delete turn.fingerprint;
+    this.invalidateRefresh();
   }
 
   /** Ask the Host to replace completed Turns this window already holds with
@@ -192,14 +200,19 @@ export class ChThreadHistory extends ChThreadView {
    * a metadata probe avoids rereading unchanged idle history, even after cache TTL.
    */
   refresh(force = false): Promise<void> {
-    this.refreshing ??= (async () => {
+    if (this.refreshing) return this.refreshing;
+    const generation = this.refreshGeneration;
+    const isStale = () => generation !== this.refreshGeneration;
+    const run: Promise<void> = (async () => {
       const snapshot = this.host.realtime ? await this.snapshot(this.host.realtime) : undefined;
+      if (isStale()) return;
       const { thread: rawThread } = snapshot
         ? { thread: snapshot.thread }
         : await this.host.request<{ thread: ChThread }>("thread/read", {
             threadId: this.hostThreadId,
             includeTurns: false,
           });
+      if (isStale()) return;
       const thread = this.viewThread(rawThread);
       this.ensureCurrent();
       this.ownerSnapshot = snapshot;
@@ -242,6 +255,7 @@ export class ChThreadHistory extends ChThreadView {
         return;
       }
       const recent = snapshot ? snapshot.turnsPage : await this.page(null);
+      if (isStale()) return;
       this.rememberPageCursors(recent.data, null);
       const descending = [...recent.data];
       const newestKnown = this.thread.turns.at(-1)?.id;
@@ -259,6 +273,7 @@ export class ChThreadHistory extends ChThreadView {
           throw new RpcError("host/history-invalid", "CH history cursor did not advance.");
         seen.add(cursor);
         const more = await this.page(cursor);
+        if (isStale()) return;
         this.rememberPageCursors(more.data, cursor);
         descending.push(...more.data);
         cursor = more.nextCursor;
@@ -312,9 +327,10 @@ export class ChThreadHistory extends ChThreadView {
       this.commands.update(snapshot?.command, this.thread.turns);
       this.lastHeadReadAt = Date.now();
     })().finally(() => {
-      this.refreshing = undefined;
+      if (this.refreshing === run) this.refreshing = undefined;
     });
-    return this.refreshing;
+    this.refreshing = run;
+    return run;
   }
 
   /** Warm one page once per loaded window, not once per browser subscriber. */

@@ -21,7 +21,6 @@ import {
   IconEditOutlineRegular,
   fileExtension,
   FileTypeIcon,
-  fileSizeText,
   JsonBlock,
   projectUserText,
   StateDot,
@@ -44,20 +43,69 @@ import { MessageIconActions } from "./MessageIconActions.tsx";
 import { clampMultiClickSelection } from "./response-selection.ts";
 import { useTurnMessageTime } from "./turn-message-time.ts";
 import { SentMessageEditor } from "./SentMessageEditor.tsx";
+import { fileNativePath, sentFileOpenPath, sentFileSizeLabel } from "./sent-file-open.ts";
 import { useUserBubbleCollapse } from "./use-user-bubble-collapse.ts";
 import css from "./MessageItem.module.css";
 
 type UserImage = Extract<UserMessageNode["content"][number], { type: "image" }>;
 type UserFile = Extract<UserMessageNode["content"][number], { type: "file" }>;
-/** Native files are history references, not uploaded objects with a known byte size. */
-function nativeFilePath(file: UserFile["attachment"]): string | undefined {
-  return "nativePath" in file && typeof file.nativePath === "string" ? file.nativePath : undefined;
-}
 
 type PresentedAttachment = (
   | { readonly type: "image"; readonly image: MessageImageSource }
   | { readonly type: "file"; readonly file: UserFile["attachment"] }
 ) & { readonly upload?: PendingSubmissionAttachment["upload"] };
+
+function subscribeToNothing(): () => void {
+  return () => undefined;
+}
+
+function SentFileCard({
+  file,
+  upload,
+  onOpenFile,
+  t,
+}: {
+  file: UserFile["attachment"];
+  upload: PendingSubmissionAttachment["upload"];
+  onOpenFile: ((path: string) => void) | undefined;
+  t: ChatViewSlotProps["t"];
+}) {
+  const uploadState = useSyncExternalStore(upload?.subscribe ?? subscribeToNothing, () =>
+    upload === undefined ? undefined : upload.getSnapshot(),
+  );
+  const path = sentFileOpenPath(file, uploadState);
+  const meta = [fileExtension(file.name).toUpperCase().slice(0, 8), sentFileSizeLabel(file)]
+    .filter(Boolean)
+    .join(" ");
+  const body = (
+    <>
+      <FileTypeIcon path={file.name} className={css.fileIcon} />
+      <span className={css.fileContent}>
+        <span className={css.fileName}>{file.name}</span>
+        {meta !== "" && <span className={css.fileMeta}>{meta}</span>}
+      </span>
+    </>
+  );
+  const title = path ?? fileNativePath(file) ?? file.name;
+  if (path === undefined || onOpenFile === undefined) {
+    return (
+      <span className={css.fileCard} title={title}>
+        {body}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={css.fileCard}
+      title={title}
+      aria-label={t("chat.openFile", { path: file.name })}
+      onClick={() => onOpenFile(path)}
+    >
+      {body}
+    </button>
+  );
+}
 
 function AttachmentUploadProgress({
   upload,
@@ -237,6 +285,7 @@ function UserStyleBubble({
   links,
   sessionId,
   editor,
+  onOpenFile,
   t,
 }: {
   content: readonly unknown[];
@@ -259,6 +308,8 @@ function UserStyleBubble({
   /** Local submission-echo attachments replacing the content-derived attachment sequence. */
   previewAttachments?: readonly PresentedAttachment[];
   references?: Pick<ChatNodeOwnerProps, "openFile" | "openSkill">;
+  /** Opens one sent file through the session's existing preview. */
+  onOpenFile?: ((path: string) => void) | undefined;
   t: ChatViewSlotProps["t"];
 }): ReactNode {
   const { text, attachments: contentAttachments, rest } = contentParts(content);
@@ -300,25 +351,12 @@ function UserStyleBubble({
                     compact: compactImages,
                   })
                 ) : (
-                  <span
-                    className={css.fileCard}
-                    title={nativeFilePath(attachment.file) ?? attachment.file.name}
-                  >
-                    <FileTypeIcon path={attachment.file.name} className={css.fileIcon} />
-                    <span className={css.fileContent}>
-                      <span className={css.fileName}>{attachment.file.name}</span>
-                      <span className={css.fileMeta}>
-                        {[
-                          fileExtension(attachment.file.name).toUpperCase().slice(0, 8),
-                          nativeFilePath(attachment.file) === undefined
-                            ? fileSizeText(attachment.file.bytes)
-                            : undefined,
-                        ]
-                          .filter(Boolean)
-                          .join(" ")}
-                      </span>
-                    </span>
-                  </span>
+                  <SentFileCard
+                    file={attachment.file}
+                    upload={attachment.upload}
+                    onOpenFile={onOpenFile}
+                    t={t}
+                  />
                 )}
                 {attachment.upload && <AttachmentUploadProgress upload={attachment.upload} t={t} />}
               </div>
@@ -437,10 +475,12 @@ function UserStyleBubble({
 export function PendingSteeringBubble({
   content,
   renderMessageImages,
+  onOpenFile,
   t,
 }: {
   content: readonly unknown[];
   renderMessageImages: ChatNodeOwnerProps["renderMessageImages"];
+  onOpenFile?: ((path: string) => void) | undefined;
   t: ChatViewSlotProps["t"];
 }): ReactNode {
   const responseAnnotations = useMemo(() => {
@@ -458,6 +498,7 @@ export function PendingSteeringBubble({
       content={content}
       responseAnnotations={responseAnnotations}
       renderMessageImages={renderMessageImages}
+      onOpenFile={onOpenFile}
       pending
       t={t}
       actions={(text) => (
@@ -478,10 +519,12 @@ export function PendingSteeringBubble({
 export function PendingSubmissionBubble({
   submission,
   renderMessageImages,
+  onOpenFile,
   t,
 }: {
   submission: PendingSubmission;
   renderMessageImages: ChatNodeOwnerProps["renderMessageImages"];
+  onOpenFile?: ((path: string) => void) | undefined;
   t: ChatViewSlotProps["t"];
 }): ReactNode {
   const content = useMemo(
@@ -522,6 +565,7 @@ export function PendingSubmissionBubble({
       responseAnnotations={responseAnnotations}
       previewAttachments={previewAttachments}
       renderMessageImages={renderMessageImages}
+      onOpenFile={onOpenFile}
       pending={submission.placement === "steering"}
       echo
       t={t}
@@ -570,6 +614,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
       references={{ openFile, openSkill }}
       links={links}
       sessionId={sessionId}
+      onOpenFile={openFile}
       renderMessageImages={renderMessageImages}
       responseAnnotations={data.responseAnnotations}
       {...(data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels })}
@@ -609,10 +654,12 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
 export function SentMessageRecovery({
   editing,
   renderMessageImages,
+  onOpenFile,
   t,
 }: {
   editing: SentMessageEditing;
   renderMessageImages: ChatNodeOwnerProps["renderMessageImages"];
+  onOpenFile?: ((path: string) => void) | undefined;
   t: ChatViewSlotProps["t"];
 }) {
   return (
@@ -620,6 +667,7 @@ export function SentMessageRecovery({
       content={editing.draft?.content ?? []}
       responseAnnotations={editing.draft?.responseAnnotations}
       renderMessageImages={renderMessageImages}
+      onOpenFile={onOpenFile}
       editor={<SentMessageEditor editing={editing} t={t} />}
       t={t}
     />

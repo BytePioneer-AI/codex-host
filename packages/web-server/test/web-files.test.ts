@@ -231,13 +231,28 @@ it("combines files/images into native path context, checks receipts before image
   const { input: prepared } = await input.prepare("draft", content);
   assert.ok(prepared[0]?.text.includes("table.csv:"));
   assert.equal(prepared[0]?.text.includes(PNG), false);
+  const [saved] = await files.resolve("draft", [upload.receiptId]);
+  assert.ok(saved);
+  assert.equal(upload.nativePath, saved.path);
+  assert.deepEqual(files.reference(saved.path), upload.file);
   const projected = new ChAttachments(images, new WebFiles(data)).project(
     "canonical",
     prepared,
-  ) as Array<{ type: string; text?: string; attachment?: { attachmentId: string; bytes: number } }>;
+  ) as Array<{
+    type: string;
+    text?: string;
+    attachment?: { attachmentId: string; bytes: number; nativePath?: string };
+  }>;
   assert.equal(projected[0]?.type, "file");
   assert.equal(projected[0]?.attachment?.attachmentId, upload.file.attachmentId);
   assert.equal(projected[0]?.attachment?.bytes, bytes.length);
+  assert.equal(projected[0]?.attachment?.nativePath, saved.path);
+  const reopened = new ChAttachments(images, new WebFiles(data)).project(
+    "canonical",
+    prepared,
+  ) as typeof projected;
+  assert.equal(reopened[0]?.attachment?.nativePath, saved.path);
+  assert.equal(reopened[0]?.attachment?.bytes, bytes.length);
   assert.equal(projected[1]?.type, "image");
   assert.equal(projected[2]?.text, "Review both");
   const literal = nativeImageInput("/old/desktop.png", "Keep the whole literal example")[0]?.text;

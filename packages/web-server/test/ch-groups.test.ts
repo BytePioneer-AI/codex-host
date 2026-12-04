@@ -94,7 +94,9 @@ it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events o
     [GROUPS_LIST_METHOD]: { rooms: [ROOM] },
     [GROUPS_GET_METHOD]: { room: ROOM, messages: [MESSAGE], hasMore: false },
     [GROUPS_CREATE_METHOD]: { room: ROOM },
-    [GROUPS_UPDATE_METHOD]: { room: { ...ROOM, title: "Updated Room", pinned: true } },
+    [GROUPS_UPDATE_METHOD]: {
+      room: { ...ROOM, title: "Updated Room", pinned: true, maxAgentHops: 20, relayHopLimit: 0 },
+    },
     [GROUPS_DELETE_METHOD]: { deleted: true },
     [GROUPS_ADD_MEMBER_METHOD]: { room: ROOM, member: MEMBER },
     [GROUPS_UPDATE_MEMBER_METHOD]: { room: ROOM, member: { ...MEMBER, status: "muted" } },
@@ -137,7 +139,13 @@ it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events o
     },
     {
       method: GROUPS_UPDATE_METHOD,
-      args: { roomId: ROOM_ID, title: "Updated Room", pinned: true, relayPaused: false },
+      args: {
+        roomId: ROOM_ID,
+        title: "Updated Room",
+        pinned: true,
+        relayPaused: false,
+        maxAgentHops: 0,
+      },
       writes: true,
     },
     { method: GROUPS_DELETE_METHOD, args: { roomId: ROOM_ID }, writes: true },
@@ -213,7 +221,7 @@ it("rejects invalid Group Chat RPC params with groups/invalid before calling Hos
     { method: GROUPS_LIST_METHOD, args: { extra: true } },
     { method: GROUPS_GET_METHOD, args: { roomId: "not-a-uuid" } },
     { method: GROUPS_CREATE_METHOD, args: { defaultCwd: "   ", members: [] } },
-    { method: GROUPS_UPDATE_METHOD, args: { roomId: ROOM_ID, maxAgentHops: 25 } },
+    { method: GROUPS_UPDATE_METHOD, args: { roomId: ROOM_ID, maxAgentHops: 201 } },
     { method: GROUPS_DELETE_METHOD, args: {} },
     {
       method: GROUPS_ADD_MEMBER_METHOD,
@@ -398,12 +406,24 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
       return peerOnline;
     },
     filePreview: true,
+    memberSidebarVisibility: true,
     host: {
       request: async <T>(method: string, params: Record<string, unknown>) => {
         remoteCalls.push({ method, params });
         if (method === GROUPS_LIST_METHOD) return { rooms: [remoteRoom] } as T;
         if (method === GROUPS_GET_METHOD) {
           return { room: remoteRoom, messages: [remoteMessage], hasMore: false } as T;
+        }
+        if (method === GROUPS_UPDATE_MEMBER_METHOD) {
+          const updatedMember: GroupMember = {
+            ...MEMBER,
+            threadId: REMOTE_THREAD_ID,
+            showInSidebar: Boolean(params.showInSidebar),
+          };
+          return {
+            room: { ...remoteRoom, members: [updatedMember] },
+            member: updatedMember,
+          } as T;
         }
         if (method === GROUPS_POST_MESSAGE_METHOD) {
           return {
@@ -464,6 +484,7 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     state: "connected",
     color: "blue",
     filePreview: true,
+    memberSidebarVisibility: true,
   });
   assert.equal(listed[1]?.roomId, ROOM_ID);
   assert.equal(listed[1]?.remote, undefined);
@@ -481,6 +502,20 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     method: GROUPS_GET_METHOD,
     params: { roomId: REMOTE_ROOM_ID, limit: 20 },
   });
+
+  const updateMemberResult = await rpc.dispatch(GROUPS_UPDATE_MEMBER_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, memberId: MEMBER_ID, showInSidebar: true },
+  });
+  assert.ok(updateMemberResult.ok);
+  assert.deepEqual(remoteCalls.at(-1), {
+    method: GROUPS_UPDATE_MEMBER_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, memberId: MEMBER_ID, showInSidebar: true },
+  });
+  assert.equal((updateMemberResult.value as { member: GroupMember }).member.showInSidebar, true);
+  assert.equal(
+    (updateMemberResult.value as { room: GroupRoom }).room.members[0]?.showInSidebar,
+    true,
+  );
 
   const postResult = await rpc.dispatch(GROUPS_POST_MESSAGE_METHOD, {
     args: { roomId: PROJECTED_ROOM_ID, content: "hello remote" },
@@ -505,6 +540,149 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   if (!offlineResult.ok) {
     assert.equal(offlineResult.error.code, "remote/offline");
   }
+
+  groups.close();
+});
+
+it("keeps pinned default member rooms compatible with v0.34.0 remote listing and surfaces update failures", async () => {
+  const REMOTE_HOST_ID = "remote-peer:peer-pinned";
+  const REMOTE_ROOM_ID = "55555555-5555-4555-8555-555555555555";
+  const PROJECTED_ROOM_ID = remoteGroupRoomId(REMOTE_HOST_ID, REMOTE_ROOM_ID);
+  const pinnedRemoteRoom: GroupRoom = {
+    ...ROOM,
+    roomId: REMOTE_ROOM_ID,
+    unmentionedPolicy: "none",
+    unmentionedMemberId: MEMBER_ID,
+  };
+  const emitted: Array<{ event: string; args: unknown[] }> = [];
+  let rejectUpdates = false;
+  const peer = {
+    hostId: REMOTE_HOST_ID,
+    displayName: "pinned-peer",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string) => {
+        if (method === GROUPS_LIST_METHOD) return { rooms: [pinnedRemoteRoom] } as T;
+        if (method === GROUPS_UPDATE_METHOD) {
+          if (rejectUpdates) throw new Error("Invalid Group Room request");
+          return { room: pinnedRemoteRoom } as T;
+        }
+        throw new Error(`unexpected remote method ${method}`);
+      },
+    },
+  };
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    { request: async <T>() => ({ rooms: [] }) as T },
+    { emit: (event: string, ...args: unknown[]) => void emitted.push({ event, args }) },
+    {
+      peers: () => [peer],
+      peer: (hostId) => (hostId === REMOTE_HOST_ID ? peer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  assert.ok(listResult.ok);
+  const [listedRoom] = (listResult.value as { rooms: GroupRoom[] }).rooms;
+  assert.equal(listedRoom?.unmentionedPolicy, "none");
+  assert.equal(listedRoom?.unmentionedMemberId, MEMBER_ID);
+
+  rejectUpdates = true;
+  const failedUpdate = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, unmentionedPolicy: "none", unmentionedMemberId: MEMBER_ID },
+  });
+  assert.equal(failedUpdate.ok, false);
+  assert.equal(emitted.length, 0);
+
+  groups.close();
+});
+
+it("blocks showInSidebar updates to legacy v0.34.0 remote peers without capability while allowing other member edits", async () => {
+  const REMOTE_HOST_ID = "remote-peer:peer-v34";
+  const REMOTE_ROOM_ID = "55555555-5555-4555-8555-555555555555";
+  const REMOTE_THREAD_ID = "66666666-6666-4666-8666-666666666666";
+  const PROJECTED_ROOM_ID = remoteGroupRoomId(REMOTE_HOST_ID, REMOTE_ROOM_ID);
+
+  const remoteRoom: GroupRoom = {
+    ...ROOM,
+    roomId: REMOTE_ROOM_ID,
+    members: [{ ...MEMBER, threadId: REMOTE_THREAD_ID }],
+  };
+  const remoteCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const legacyPeer = {
+    hostId: REMOTE_HOST_ID,
+    displayName: "legacy-v34",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        remoteCalls.push({ method, params });
+        if (method === GROUPS_LIST_METHOD) return { rooms: [remoteRoom] } as T;
+        if (method === GROUPS_UPDATE_MEMBER_METHOD) {
+          assert.equal(
+            Object.hasOwn(params, "showInSidebar"),
+            false,
+            "legacy v0.34.0 peer must never receive showInSidebar",
+          );
+          const updatedMember: GroupMember = {
+            ...MEMBER,
+            threadId: REMOTE_THREAD_ID,
+            displayName: String(params.displayName ?? MEMBER.displayName),
+          };
+          return {
+            room: { ...remoteRoom, members: [updatedMember] },
+            member: updatedMember,
+          } as T;
+        }
+        throw new Error(`unexpected remote method ${method}`);
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string) => {
+        if (method === GROUPS_LIST_METHOD) return { rooms: [] } as T;
+        throw new Error(`unexpected local method ${method}`);
+      },
+    },
+    { emit: () => {} },
+    {
+      peers: () => [legacyPeer],
+      peer: (hostId) => (hostId === REMOTE_HOST_ID ? legacyPeer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  assert.ok(listResult.ok);
+  const listed = (listResult.value as { rooms: GroupRoom[] }).rooms;
+  assert.equal(listed[0]?.remote?.memberSidebarVisibility, undefined);
+
+  const blocked = await rpc.dispatch(GROUPS_UPDATE_MEMBER_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, memberId: MEMBER_ID, showInSidebar: false },
+  });
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) {
+    assert.equal(blocked.error.code, "groups/unsupported");
+  }
+  assert.equal(
+    remoteCalls.some((call) => call.method === GROUPS_UPDATE_MEMBER_METHOD),
+    false,
+  );
+
+  const renameAllowed = await rpc.dispatch(GROUPS_UPDATE_MEMBER_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, memberId: MEMBER_ID, displayName: "Renamed" },
+  });
+  assert.ok(renameAllowed.ok);
+  assert.deepEqual(remoteCalls.at(-1), {
+    method: GROUPS_UPDATE_MEMBER_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, memberId: MEMBER_ID, displayName: "Renamed" },
+  });
+  assert.equal((renameAllowed.value as { member: GroupMember }).member.displayName, "Renamed");
 
   groups.close();
 });

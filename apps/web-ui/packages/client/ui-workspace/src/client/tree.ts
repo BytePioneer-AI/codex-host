@@ -18,7 +18,7 @@ import {
   type ThreadReference,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 
-import { buildThreadTree, type ThreadTreeInfo } from "./thread-tree.ts";
+import { buildThreadTree, pruneThreadTree, type ThreadTreeInfo } from "./thread-tree.ts";
 
 /** Only the shared external catalog advertises this capability; absence is unsupported. */
 declare module "@deepseek-ai/dsh-session-projection/types" {
@@ -146,6 +146,12 @@ export interface TreeView {
    * Membership is unchanged.
    */
   excludePinned?: boolean;
+  /**
+   * Omit non-pinned hidden group member sessions from Workspace groups while
+   * keeping Recents unfiltered so `recentSidebarWindow` can derive group order
+   * and activity from all members.
+   */
+  hiddenSessionIds?: ReadonlySet<string>;
 }
 
 interface Group {
@@ -261,6 +267,38 @@ export function pinCurrentBlank(
 ): SessionId[] {
   if (currentBlank === undefined) return [...order];
   return [currentBlank, ...order.filter((id) => id !== currentBlank)];
+}
+
+/** Apply a visible drop to the complete account without removing hidden members. */
+export function sessionDragOrder(
+  order: readonly SessionId[],
+  rows: readonly SessionNode[],
+  drag: { readonly sessionId: SessionNode["id"]; readonly pinned: boolean },
+  over: { readonly id: SessionNode["id"]; readonly half: "before" | "after" },
+  partitionByPinned = true,
+): SessionId[] | undefined {
+  const source = rows.find((row) => row.id === drag.sessionId);
+  const target = rows.find((row) => row.id === over.id);
+  if (
+    source === undefined ||
+    target === undefined ||
+    source.blank ||
+    (partitionByPinned && (source.pinned !== drag.pinned || target.pinned !== drag.pinned)) ||
+    source.id === target.id ||
+    !order.includes(source.id)
+  )
+    return;
+  const section = partitionByPinned ? rows.filter((row) => row.pinned === drag.pinned) : rows;
+  const sourceIndex = section.findIndex((row) => row.id === source.id);
+  const withoutSource = section.filter((row) => row.id !== source.id);
+  const insertAt =
+    withoutSource.findIndex((row) => row.id === target.id) + (over.half === "after" ? 1 : 0);
+  if (insertAt === sourceIndex) return;
+  const next = order.filter((id) => id !== source.id);
+  const targetIndex = next.indexOf(target.id);
+  if (targetIndex === -1) return;
+  next.splice(targetIndex + (over.half === "after" ? 1 : 0), 0, source.id);
+  return pinCurrentBlank(next, rows.find((row) => row.blank)?.id);
 }
 
 /**
@@ -503,6 +541,7 @@ export function deriveThreadForest(
   list: SessionListState,
   rowState: SessionRowState,
   statuses: SessionStatuses,
+  hiddenSessionIds?: ReadonlySet<string>,
 ): SessionNode[] {
   const archived = new Set(rowState.archivedSessionIds);
   const pinned = new Set(rowState.pinnedSessionIds);
@@ -514,11 +553,14 @@ export function deriveThreadForest(
     const summary = list.byId[id];
     return summary === undefined ? [] : [sessionNode(summary, list, statuses, pinned, archived)];
   });
-  return buildThreadTree(rows, (row) => {
+  const forest = buildThreadTree(rows, (row) => {
     if (rowState.sectionedSessionIds?.has(row.id)) return null;
     const summary = list.byId[row.id];
     return summary === undefined ? null : threadTreeParentOf(summary, list);
   });
+  return hiddenSessionIds && hiddenSessionIds.size > 0
+    ? pruneThreadTree(forest, (node) => !node.pinned && hiddenSessionIds.has(node.id))
+    : forest;
 }
 
 /**
@@ -552,12 +594,22 @@ export function deriveGroups(
   const roots =
     precomputedRoots ??
     new Map(deriveThreadForest(list, rowState, statuses).map((node) => [node.id, node]));
+  const workspaceRoots =
+    view.hiddenSessionIds && view.hiddenSessionIds.size > 0
+      ? new Map(
+          pruneThreadTree(
+            [...roots.values()],
+            (node) => !node.pinned && view.hiddenSessionIds!.has(node.id),
+          ).map((node) => [node.id, node]),
+        )
+      : roots;
   const groups: GroupNode[] = [];
   for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter)) {
     const expanded = expandedGroups.has(g.key);
     const isRecent = g.key === UNGROUPED_KEY;
+    const groupRoots = isRecent ? roots : workspaceRoots;
     const members = g.sessions.flatMap((session) => {
-      const root = roots.get(session.id);
+      const root = groupRoots.get(session.id);
       return root === undefined ||
         (view.excludePinned &&
           ((!isRecent && root.pinned) || rowState.sectionedSessionIds?.has(root.id)))
@@ -657,14 +709,22 @@ export function deriveFlat(
   rowState: SessionRowState,
   statuses: SessionStatuses,
   precomputedRoots?: ReadonlyMap<SessionId, SessionNode>,
-  options?: { readonly floatPinned?: boolean },
+  options?: {
+    readonly floatPinned?: boolean;
+    readonly hiddenSessionIds?: ReadonlySet<string>;
+  },
 ): SessionNode[] {
   if (sessionIds.length === 0) return [];
   const archived = new Set(rowState.archivedSessionIds);
   const pinned = new Set(rowState.pinnedSessionIds);
   const roots =
     precomputedRoots ??
-    new Map(deriveThreadForest(list, rowState, statuses).map((node) => [node.id, node]));
+    new Map(
+      deriveThreadForest(list, rowState, statuses, options?.hiddenSessionIds).map((node) => [
+        node.id,
+        node,
+      ]),
+    );
   const members = sessionIds.flatMap((id) => {
     const node = roots.get(id);
     return node === undefined ? [] : [node];

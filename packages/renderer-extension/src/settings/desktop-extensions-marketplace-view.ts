@@ -15,6 +15,7 @@ import {
   contentLocaleMessages,
   createEl,
   derivePlatformBadge,
+  formatHostExtensionOperationError,
   formatMessage,
   hasCatalogUpdate,
   parseSafeExtensionIconUrl,
@@ -116,7 +117,10 @@ export function renderDesktopExtensionsMarketplaceGrid(
           ? "installed"
           : "installed-disabled"
       : "available";
-    const entryAction = pendingMutations.get(entry.id) ?? null;
+    const hostOperation = installed?.state === "valid" ? installed.operation : undefined;
+    const isHostUpdating = hostOperation?.state === "updating";
+    const isHostUpdateFailed = hostOperation?.state === "failed";
+    const entryAction = pendingMutations.get(entry.id) ?? (isHostUpdating ? "update" : null);
     const isBusyCard = entryAction !== null;
     const controlsDisabled = isBusyCard || globalBusy;
 
@@ -142,7 +146,12 @@ export function renderDesktopExtensionsMarketplaceGrid(
         actionButton.append(createRendererSettingsIcon("arrow-up", 11));
       }
       actionButton.append(
-        createEl(document, "span", "", updatingThis ? copy.updating : copy.update),
+        createEl(
+          document,
+          "span",
+          "",
+          updatingThis ? copy.updating : isHostUpdateFailed ? copy.retryUpdate : copy.update,
+        ),
       );
       actionButton.setAttribute("aria-busy", String(updatingThis));
       actionButton.disabled = controlsDisabled || !canInstall;
@@ -217,9 +226,17 @@ export function renderDesktopExtensionsMarketplaceGrid(
           : entry.version,
       downloads: entry.downloads,
       trustTier: entry.trustTier,
-      statusDotOverride:
-        installState === "update" && installed && !installed.enabled
+      statusDotOverride: isHostUpdateFailed
+        ? { tone: "danger", label: copy.states.failed }
+        : installState === "update" && installed && !installed.enabled
           ? { tone: "neutral", label: copy.installedDisabledBadge }
+          : undefined,
+      attention:
+        hostOperation?.state === "failed"
+          ? {
+              tone: "danger",
+              text: formatHostExtensionOperationError(hostOperation, copy),
+            }
           : undefined,
       update:
         updateAvailable && installed?.state === "valid"

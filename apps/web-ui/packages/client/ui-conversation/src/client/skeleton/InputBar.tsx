@@ -55,6 +55,7 @@ import { attachmentErrorText, imageSizeText } from "../image-labels.ts";
 import { ContextMeter } from "./ContextMeter.tsx";
 import rootCss from "./ConversationRoot.module.css";
 import { observeControlRow, type ControlRowLayout } from "./control-row-layout.ts";
+import { shouldAutoFocusSplitPane, useSplitPaneContext } from "../split/context.ts";
 import css from "./InputBar.module.css";
 
 export type InputBarProps = ComposerBarProps;
@@ -309,8 +310,14 @@ export const InputBar = memo(function InputBar({
   // Phones and tablets require explicit composer focus. Desktop-mode iPads
   // share the Mac platform identifier, so touch support also identifies them.
   // Automatic desktop focus restores and reveals the draft selection without
-  // scrolling the conversation.
+  // scrolling the conversation, and only runs for the focused pane in split mode
+  // so sibling panes never steal keyboard input on mount or background load.
+  const split = useSplitPaneContext();
+  const splitFocusedRef = useRef(shouldAutoFocusSplitPane(split));
+  splitFocusedRef.current = shouldAutoFocusSplitPane(split);
+
   useEffect(() => {
+    if (!splitFocusedRef.current) return;
     if (pendingCreation) {
       if (editor !== null && shouldAutoFocusTextInput()) {
         focusDraftEditor(editor, revealSelection);

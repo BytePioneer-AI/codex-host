@@ -16,6 +16,8 @@ import css from "./SidebarRight.module.css";
 export interface RightbarRootInjected {
   readonly hooks: { readonly views: HostObservable<readonly SidebarSessionViewSnapshot[]> };
   readonly mountView: (reference: SessionReference) => () => void;
+  /** True while `reference` has not been disposed, guarding stale concurrent renders. */
+  readonly isViewAlive?: (reference: SessionReference) => boolean;
   /** Change the current Session's panel visibility without closing its tabs or resources. */
   readonly setExpandedFromSwipe: (sessionId: SessionId, expanded: boolean) => void;
 }
@@ -30,6 +32,7 @@ function SessionView({
   SessionProvider,
   renderSlot,
   mountView,
+  isViewAlive,
   width,
   viewportWidth,
   bindSwipeNavigation,
@@ -40,6 +43,7 @@ function SessionView({
   | "SessionProvider"
   | "renderSlot"
   | "mountView"
+  | "isViewAlive"
   | "width"
   | "viewportWidth"
   | "bindSwipeNavigation"
@@ -52,6 +56,9 @@ function SessionView({
     (expanded: boolean) => setExpandedFromSwipe(view.sessionId, expanded),
     [setExpandedFromSwipe, view.sessionId],
   );
+  if (isViewAlive !== undefined && !isViewAlive(view.reference)) {
+    return null;
+  }
   return (
     <div className={css.session} hidden={!active} data-sidebar-right-session={view.sessionId}>
       <SessionProvider session={view.reference}>

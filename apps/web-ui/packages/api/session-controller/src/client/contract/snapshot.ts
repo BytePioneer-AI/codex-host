@@ -40,6 +40,8 @@ export type PendingSubmissionAttachment = (
         readonly status: "uploading" | "ready" | "error";
         readonly loaded?: number;
         readonly total?: number;
+        /** Stored path once an ordinary-file upload is ready. */
+        readonly nativePath?: string;
       }
     | undefined
   >;

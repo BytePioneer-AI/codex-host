@@ -165,10 +165,16 @@ export function VoiceInputButton({
       const request = ++revision;
       void voiceApi.status().then(
         (status) => {
-          if (active && request === revision) setAvailable(status.available);
+          if (active && request === revision) {
+            voice.setAudioFormat(status.audioFormat ?? "native");
+            setAvailable(status.available);
+          }
         },
         () => {
-          if (active && request === revision) setAvailable(false);
+          if (active && request === revision) {
+            voice.setAudioFormat("native");
+            setAvailable(false);
+          }
         },
       );
     };

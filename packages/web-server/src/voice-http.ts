@@ -54,6 +54,13 @@ export function registerVoiceStatus(rpc: RpcRegistry, host: VoiceHost): void {
         await host.request(VOICE_CONFIG_SET_METHOD, parsed.data),
       );
     } catch (error) {
+      if (
+        error instanceof RpcError &&
+        error.code === "host/rejected" &&
+        (error.details as { hostCode?: unknown }).hostCode === -32062
+      ) {
+        throw new RpcError("voice/invalid-config", error.message);
+      }
       if (hostIncompatible(error)) {
         throw new RpcError(
           "voice/host-incompatible",

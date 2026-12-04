@@ -209,6 +209,13 @@ it("distinguishes Host connection failures, RPC errors and incompatible results 
 it("status exposes only parsed availability and handles an old/offline Host", async () => {
   const rpc = new RpcRegistry();
   registerVoiceStatus(rpc, {
+    request: async () => ({ available: true, audioFormat: "wav" }),
+  } as unknown as ChHostClient);
+  assert.deepEqual(await rpc.dispatch("codexhost/voice/status", {}), {
+    ok: true,
+    value: { available: true, audioFormat: "wav" },
+  });
+  registerVoiceStatus(rpc, {
     request: async () => ({ available: true }),
   } as unknown as ChHostClient);
   assert.deepEqual(await rpc.dispatch("codexhost/voice/status", {}), {
@@ -291,13 +298,29 @@ it("forwards voice config get/set RPCs, validates input, and hides raw Host erro
   });
   assert.deepEqual(calls.at(-1), { method: VOICE_CONFIG_GET_METHOD, params: {} });
 
-  // Invalid base URL in openai-compatible mode is rejected before calling the Host.
+  // Invalid base URL in openai-compatible mode and missing model in openai-chat-audio are rejected before calling the Host.
   const invalidReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
     args: { mode: "openai-compatible", baseUrl: "ftp://invalid.example" },
   });
   assert.equal(invalidReply.ok, false);
   if (!invalidReply.ok) assert.equal(invalidReply.error.code, "voice/invalid-config");
+  const missingModelReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
+    args: { mode: "openai-chat-audio", baseUrl: "https://ark.cn-beijing.volces.com/api/v3" },
+  });
+  assert.equal(missingModelReply.ok, false);
+  if (!missingModelReply.ok) assert.equal(missingModelReply.error.code, "voice/invalid-config");
   assert.equal(calls.length, 1);
+
+  // Semantic Host validation failure (-32062, e.g. DeepSeek ASR missing API key) maps to voice/invalid-config.
+  nextError = new RpcError("host/rejected", "DeepSeek ASR requires an API key", {
+    hostCode: -32062,
+  });
+  const missingKeyReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
+    args: { mode: "deepseek-asr" },
+  });
+  assert.equal(missingKeyReply.ok, false);
+  if (!missingKeyReply.ok) assert.equal(missingKeyReply.error.code, "voice/invalid-config");
+  nextError = undefined;
 
   response = {
     mode: "openai-compatible",

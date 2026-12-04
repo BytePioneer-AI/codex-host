@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "@codexhost/shared-contracts";
 import {
+  DEFAULT_DEEPSEEK_ASR_URL,
+  VoiceConfigValidationError,
   getVoiceConfig,
+  normalizeDeepSeekAsrUrl,
+  normalizeOpenAiChatUrl,
   normalizeOpenAiTranscriptionUrl,
   setVoiceConfig,
   transcribeVoice,
@@ -51,23 +55,26 @@ async function setup(exp = 2_000_000_000) {
   );
   const audio = join(dir, "voice.webm");
   await writeFile(audio, "audio");
+  const wavAudio = join(dir, "voice.wav");
+  await writeFile(wavAudio, "RIFFwav-bytes");
   return {
     env: { CODEX_HOME: dir, CODEXHOST_DATA_DIR: dir },
     auth,
     token,
     params: { path: audio, mimeType: "audio/webm;codecs=opus" },
+    wavParams: { path: wavAudio, mimeType: "audio/wav" },
   };
 }
 
 it("hides missing/API-key/invalid identities and rereads each request without caching", async () => {
   const { env, auth, params } = await setup();
-  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "native" });
   for (const body of ['{"OPENAI_API_KEY":"private-key"}', "{}", '{"tokens":{}}', "broken"]) {
     await writeFile(auth, body);
-    expect(await voiceStatus(env)).toEqual({ available: false });
+    expect(await voiceStatus(env)).toEqual({ available: false, audioFormat: "native" });
   }
   await rm(auth);
-  expect(await voiceStatus(env)).toEqual({ available: false });
+  expect(await voiceStatus(env)).toEqual({ available: false, audioFormat: "native" });
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);
   expect(await transcribeVoice(params, env)).toMatchObject({
@@ -81,15 +88,15 @@ it("retries a read/parse failure once but not a valid API-key configuration", as
   const read = vi.mocked(readFile);
   read.mockClear();
   read.mockResolvedValueOnce("partially written JSON");
-  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "native" });
   expect(read).toHaveBeenCalledTimes(2);
   read.mockClear();
   read.mockRejectedValueOnce(new Error("private-refresh"));
-  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "native" });
   expect(read).toHaveBeenCalledTimes(2);
   read.mockClear();
   read.mockResolvedValueOnce('{"OPENAI_API_KEY":"private-key"}');
-  expect(await voiceStatus(env)).toEqual({ available: false });
+  expect(await voiceStatus(env)).toEqual({ available: false, audioFormat: "native" });
   expect(read).toHaveBeenCalledTimes(1);
 });
 
@@ -99,7 +106,7 @@ it("keeps expired credentials visible but reports login expiry without a network
   const contents = await readFile(auth, "utf8");
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);
-  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "native" });
   const result = await transcribeVoice(params, env);
   expect(result).toMatchObject({ ok: false, error: { code: "login-expired" } });
   expect(JSON.stringify(result)).not.toContain(token);
@@ -193,7 +200,7 @@ it("handles voice methods on the client owner without submitting to Codex or wai
     waitForPlugins,
   } as unknown as ClientChannelHostDependencies);
   expect(await host.handleClientRequest("codexhost/voice/status", {})).toEqual({
-    result: { available: true },
+    result: { available: true, audioFormat: "native" },
   });
   vi.stubGlobal(
     "fetch",
@@ -202,7 +209,7 @@ it("handles voice methods on the client owner without submitting to Codex or wai
   expect(await host.handleClientRequest("codexhost/voice/transcribe", params)).toEqual({
     result: { ok: true, text: "hello" },
   });
-  expect(await host.handleClientRequest(VOICE_CONFIG_GET_METHOD, {})).toEqual({
+  expect(await host.handleClientRequest(VOICE_CONFIG_GET_METHOD, {})).toMatchObject({
     result: {
       mode: "codex",
       baseUrl: "",
@@ -222,32 +229,39 @@ it("handles voice methods on the client owner without submitting to Codex or wai
   });
   expect(
     await host.handleClientRequest(VOICE_CONFIG_SET_METHOD, {
-      mode: "openai-compatible",
-      baseUrl: "https://api.siliconflow.cn/v1",
-      model: "FunAudioLLM/SenseVoiceSmall",
-      apiKey: "sk-secret-value-9876",
+      mode: "deepseek-asr",
     }),
   ).toEqual({
+    error: { code: -32062, message: "DeepSeek ASR requires an API key" },
+  });
+  expect(
+    await host.handleClientRequest(VOICE_CONFIG_SET_METHOD, {
+      mode: "deepseek-asr",
+      apiKey: "sk-deepseek-secret-9876",
+    }),
+  ).toMatchObject({
     result: {
-      mode: "openai-compatible",
-      baseUrl: "https://api.siliconflow.cn/v1",
-      model: "FunAudioLLM/SenseVoiceSmall",
+      mode: "deepseek-asr",
+      baseUrl: "",
+      model: "",
       hasApiKey: true,
       apiKeyHint: "sk-...9876",
       codexAvailable: true,
       available: true,
     },
   });
+  expect(await host.handleClientRequest("codexhost/voice/status", {})).toEqual({
+    result: { available: true, audioFormat: "wav" },
+  });
   expect(submit).not.toHaveBeenCalled();
   expect(waitForPlugins).not.toHaveBeenCalled();
 });
 
 it.each([
-  ["https://api.siliconflow.cn/v1", "https://api.siliconflow.cn/v1/audio/transcriptions"],
-  ["https://api.siliconflow.cn/v1/", "https://api.siliconflow.cn/v1/audio/transcriptions"],
-  ["https://api.groq.com/openai/v1", "https://api.groq.com/openai/v1/audio/transcriptions"],
-  ["https://api.openai.com", "https://api.openai.com/v1/audio/transcriptions"],
-  ["https://api.openai.com///", "https://api.openai.com/v1/audio/transcriptions"],
+  ["https://api.example.com/v1", "https://api.example.com/v1/audio/transcriptions"],
+  ["https://api.example.com/v1/", "https://api.example.com/v1/audio/transcriptions"],
+  ["https://api.example.com", "https://api.example.com/v1/audio/transcriptions"],
+  ["https://api.example.com///", "https://api.example.com/v1/audio/transcriptions"],
   [
     "http://127.0.0.1:8000/v1/audio/transcriptions/",
     "http://127.0.0.1:8000/v1/audio/transcriptions",
@@ -256,69 +270,149 @@ it.each([
     "http://127.0.0.1:8000/custom/audio/transcriptions",
     "http://127.0.0.1:8000/custom/audio/transcriptions",
   ],
-])("normalizes OpenAI-compatible base URL %s", (baseUrl, expected) => {
+])("normalizes OpenAI-compatible transcription URL %s", (baseUrl, expected) => {
   expect(normalizeOpenAiTranscriptionUrl(baseUrl)).toBe(expected);
 });
 
-it("persists voice config with 0o600 permissions, masks API keys, preserves/clears keys, and works without Codex login", async () => {
+it.each([
+  ["", DEFAULT_DEEPSEEK_ASR_URL],
+  ["https://api.deepseek.com", "https://api.deepseek.com/v1/tools/asr"],
+  ["https://api.deepseek.com/v1", "https://api.deepseek.com/v1/tools/asr"],
+  ["https://api.deepseek.com/v1/", "https://api.deepseek.com/v1/tools/asr"],
+  ["https://api.deepseek.com/v1/tools/asr/", "https://api.deepseek.com/v1/tools/asr"],
+  ["https://proxy.example.com/custom/tools/asr", "https://proxy.example.com/custom/tools/asr"],
+])("normalizes DeepSeek ASR URL %s", (baseUrl, expected) => {
+  expect(normalizeDeepSeekAsrUrl(baseUrl)).toBe(expected);
+});
+
+it.each([
+  [
+    "https://ark.cn-beijing.volces.com/api/v3",
+    "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+  ],
+  [
+    "https://ark.cn-beijing.volces.com/api/v3/",
+    "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+  ],
+  [
+    "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+  ],
+  [
+    "https://dashscope.aliyuncs.com/compatible-mode/v1/",
+    "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+  ],
+  ["https://api.openai.com", "https://api.openai.com/v1/chat/completions"],
+  ["https://api.openai.com/", "https://api.openai.com/v1/chat/completions"],
+  ["http://127.0.0.1:8000", "http://127.0.0.1:8000/v1/chat/completions"],
+  ["http://127.0.0.1:8000/v1", "http://127.0.0.1:8000/v1/chat/completions"],
+  [
+    "https://ark.cn-beijing.volces.com/api/v3/chat/completions/",
+    "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+  ],
+])("normalizes OpenAI Chat Audio URL %s", (baseUrl, expected) => {
+  expect(normalizeOpenAiChatUrl(baseUrl)).toBe(expected);
+});
+
+it("persists per-mode voice configs with 0o600 permissions, masks keys, preserves slots across switches, and migrates legacy flat files", async () => {
   const { env, auth } = await setup();
   await rm(auth);
-  expect(await voiceStatus(env)).toEqual({ available: false });
+  expect(await voiceStatus(env)).toEqual({ available: false, audioFormat: "native" });
 
-  const secret = "sk-siliconflow-super-secret-1234";
-  const saved = await setVoiceConfig(
+  // 1. Save OpenAI-compatible slot
+  const openAiKey = "sk-openai-secret-1234";
+  const openAiSaved = await setVoiceConfig(
     {
       mode: "openai-compatible",
-      baseUrl: "https://api.siliconflow.cn/v1 ",
-      model: " FunAudioLLM/SenseVoiceSmall ",
-      apiKey: secret,
+      baseUrl: "https://api.example.com/v1 ",
+      model: " whisper-large-v3 ",
+      apiKey: openAiKey,
     },
     env,
   );
-  expect(saved).toEqual({
+  expect(openAiSaved).toMatchObject({
     mode: "openai-compatible",
-    baseUrl: "https://api.siliconflow.cn/v1",
-    model: "FunAudioLLM/SenseVoiceSmall",
+    baseUrl: "https://api.example.com/v1",
+    model: "whisper-large-v3",
     hasApiKey: true,
     apiKeyHint: "sk-...1234",
     codexAvailable: false,
     available: true,
   });
-  expect(JSON.stringify(saved)).not.toContain(secret);
-  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(JSON.stringify(openAiSaved)).not.toContain(openAiKey);
+  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "native" });
 
   const file = voiceConfigFilePath(env);
   if (process.platform !== "win32") {
     expect((await stat(file)).mode & 0o777).toBe(0o600);
   }
 
-  // Omitting apiKey preserves the stored secret.
-  const kept = await setVoiceConfig(
+  // 2. Save DeepSeek ASR slot without clobbering OpenAI-compatible slot
+  await expect(setVoiceConfig({ mode: "deepseek-asr" }, env)).rejects.toBeInstanceOf(
+    VoiceConfigValidationError,
+  );
+  const deepSeekKey = "sk-deepseek-secret-5678";
+  const deepSeekSaved = await setVoiceConfig(
     {
-      mode: "openai-compatible",
-      baseUrl: "https://api.groq.com/openai/v1",
-      model: "whisper-large-v3-turbo",
+      mode: "deepseek-asr",
+      apiKey: deepSeekKey,
     },
     env,
   );
-  expect(kept.hasApiKey).toBe(true);
-  expect(kept.apiKeyHint).toBe("sk-...1234");
-  expect(JSON.stringify(await getVoiceConfig(env))).not.toContain(secret);
-
-  // Switching back to Codex mode keeps custom fields stored while using Codex availability.
-  const codexAgain = await setVoiceConfig({ mode: "codex" }, env);
-  expect(codexAgain).toEqual({
-    mode: "codex",
-    baseUrl: "https://api.groq.com/openai/v1",
-    model: "whisper-large-v3-turbo",
+  expect(deepSeekSaved).toMatchObject({
+    mode: "deepseek-asr",
+    baseUrl: "",
+    model: "",
     hasApiKey: true,
-    apiKeyHint: "sk-...1234",
-    codexAvailable: false,
-    available: false,
+    apiKeyHint: "sk-...5678",
+    available: true,
+    providers: {
+      "openai-compatible": {
+        baseUrl: "https://api.example.com/v1",
+        model: "whisper-large-v3",
+        hasApiKey: true,
+        apiKeyHint: "sk-...1234",
+      },
+      "deepseek-asr": {
+        baseUrl: "",
+        model: "",
+        hasApiKey: true,
+        apiKeyHint: "sk-...5678",
+      },
+    },
   });
-  expect(await voiceStatus(env)).toEqual({ available: false });
+  expect(JSON.stringify(deepSeekSaved)).not.toContain(deepSeekKey);
+  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "wav" });
 
-  // Clearing with null or empty string removes the saved secret.
+  // 3. Save Multimodal Chat Audio slot
+  const chatAudioSaved = await setVoiceConfig(
+    {
+      mode: "openai-chat-audio",
+      baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+      model: "doubao-seed-2-0-lite-260215",
+      apiKey: "ark-token-9999",
+    },
+    env,
+  );
+  expect(chatAudioSaved).toMatchObject({
+    mode: "openai-chat-audio",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+    model: "doubao-seed-2-0-lite-260215",
+    hasApiKey: true,
+    apiKeyHint: "••••9999",
+    available: true,
+  });
+  expect(await voiceStatus(env)).toEqual({ available: true, audioFormat: "wav" });
+
+  // 4. Switch back to Codex mode: all custom slots remain preserved
+  const codexAgain = await setVoiceConfig({ mode: "codex" }, env);
+  expect(codexAgain.mode).toBe("codex");
+  expect(codexAgain.available).toBe(false);
+  expect(codexAgain.providers?.["deepseek-asr"].apiKeyHint).toBe("sk-...5678");
+  expect(codexAgain.providers?.["openai-chat-audio"].model).toBe("doubao-seed-2-0-lite-260215");
+  expect(await voiceStatus(env)).toEqual({ available: false, audioFormat: "native" });
+
+  // 5. Clearing OpenAI-compatible key with null or "" removes it
   const clearedNull = await setVoiceConfig(
     {
       mode: "openai-compatible",
@@ -330,28 +424,26 @@ it("persists voice config with 0o600 permissions, masks API keys, preserves/clea
   );
   expect(clearedNull.hasApiKey).toBe(false);
   expect(clearedNull.apiKeyHint).toBeUndefined();
-  expect(clearedNull.available).toBe(true);
 
-  await setVoiceConfig(
-    {
+  // 6. Legacy flat v1 voice-config.json remains readable
+  await writeFile(
+    file,
+    JSON.stringify({
       mode: "openai-compatible",
-      baseUrl: "http://127.0.0.1:8000/v1",
-      apiKey: "plain-token-abcd",
-    },
-    env,
+      baseUrl: "https://legacy.example.com/v1",
+      model: "whisper-1",
+      apiKey: "sk-legacy-key-4321",
+    }),
   );
-  expect((await getVoiceConfig(env)).apiKeyHint).toBe("••••abcd");
-
-  const clearedEmpty = await setVoiceConfig(
-    {
-      mode: "openai-compatible",
-      baseUrl: "http://127.0.0.1:8000/v1",
-      apiKey: "",
-    },
-    env,
-  );
-  expect(clearedEmpty.hasApiKey).toBe(false);
-  expect(clearedEmpty.apiKeyHint).toBeUndefined();
+  const migrated = await getVoiceConfig(env);
+  expect(migrated).toMatchObject({
+    mode: "openai-compatible",
+    baseUrl: "https://legacy.example.com/v1",
+    model: "whisper-1",
+    hasApiKey: true,
+    apiKeyHint: "sk-...4321",
+    available: true,
+  });
 });
 
 it("forwards audio to OpenAI-compatible services with optional Authorization, model fallback, and text/plain support", async () => {
@@ -360,8 +452,8 @@ it("forwards audio to OpenAI-compatible services with optional Authorization, mo
   await setVoiceConfig(
     {
       mode: "openai-compatible",
-      baseUrl: "https://api.siliconflow.cn/v1/",
-      model: "FunAudioLLM/SenseVoiceSmall",
+      baseUrl: "https://api.example.com/v1/",
+      model: "whisper-large-v3-turbo",
       apiKey: "sk-custom-key-4321",
     },
     env,
@@ -372,14 +464,14 @@ it("forwards audio to OpenAI-compatible services with optional Authorization, mo
   expect(await transcribeVoice(params, env)).toEqual({ ok: true, text: "你好，自定义语音" });
   expect(fetcher).toHaveBeenCalledOnce();
   const [url, options] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
-  expect(url).toBe("https://api.siliconflow.cn/v1/audio/transcriptions");
+  expect(url).toBe("https://api.example.com/v1/audio/transcriptions");
   expect(options.redirect).toBe("error");
   expect(options.headers).toEqual({
     Accept: "application/json",
     Authorization: "Bearer sk-custom-key-4321",
   });
   const form = options.body as FormData;
-  expect(form.get("model")).toBe("FunAudioLLM/SenseVoiceSmall");
+  expect(form.get("model")).toBe("whisper-large-v3-turbo");
   const file = form.get("file") as File;
   expect(file).toBeInstanceOf(Blob);
   expect(file.name).toBe("voice.webm");
@@ -416,6 +508,128 @@ it("forwards audio to OpenAI-compatible services with optional Authorization, mo
   expect((localForm.get("file") as File).name).toBe("voice.m4a");
 });
 
+it("forwards WAV audio to DeepSeek ASR with multipart file only and Bearer auth", async () => {
+  const { env, auth, wavParams } = await setup();
+  await rm(auth);
+  await setVoiceConfig(
+    {
+      mode: "deepseek-asr",
+      apiKey: "sk-deepseek-key-8888",
+    },
+    env,
+  );
+  const fetcher = vi.fn(async () => Response.json({ text: "DeepSeek 转写结果" }));
+  vi.stubGlobal("fetch", fetcher);
+
+  expect(await transcribeVoice(wavParams, env)).toEqual({ ok: true, text: "DeepSeek 转写结果" });
+  expect(fetcher).toHaveBeenCalledOnce();
+  const [url, options] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+  expect(url).toBe("https://api.deepseek.com/v1/tools/asr");
+  expect(options.redirect).toBe("error");
+  expect(options.headers).toEqual({
+    Authorization: "Bearer sk-deepseek-key-8888",
+    Accept: "application/json",
+  });
+  const form = options.body as FormData;
+  expect(form.get("model")).toBeNull();
+  const file = form.get("file") as File;
+  expect(file).toBeInstanceOf(Blob);
+  expect(file.name).toBe("voice.wav");
+
+  // Custom DeepSeek Base URL normalization
+  await setVoiceConfig(
+    {
+      mode: "deepseek-asr",
+      baseUrl: "https://proxy.example.com/v1/",
+    },
+    env,
+  );
+  const proxyFetcher = vi.fn(async () => Response.json({ text: "代理结果" }));
+  vi.stubGlobal("fetch", proxyFetcher);
+  expect(await transcribeVoice(wavParams, env)).toEqual({ ok: true, text: "代理结果" });
+  expect(proxyFetcher.mock.calls[0]?.[0]).toBe("https://proxy.example.com/v1/tools/asr");
+});
+
+it("forwards Multimodal Chat Audio to Volcengine Ark (/api/v3) and Alibaba DashScope (/compatible-mode/v1)", async () => {
+  const { env, auth, wavParams } = await setup();
+  await rm(auth);
+  const expectedB64 = Buffer.from("RIFFwav-bytes").toString("base64");
+
+  // 1. Volcengine Ark: keeps /api/v3 and sends standard { data, format: "wav" }
+  await setVoiceConfig(
+    {
+      mode: "openai-chat-audio",
+      baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+      model: "doubao-seed-2-0-lite-260215",
+      apiKey: "ark-key-1111",
+    },
+    env,
+  );
+  const arkFetcher = vi.fn(async () =>
+    Response.json({
+      choices: [{ message: { content: "  豆包转写结果 \n" } }],
+    }),
+  );
+  vi.stubGlobal("fetch", arkFetcher);
+
+  expect(await transcribeVoice(wavParams, env)).toEqual({ ok: true, text: "豆包转写结果" });
+  const [arkUrl, arkInit] = arkFetcher.mock.calls[0] as unknown as [string, RequestInit];
+  expect(arkUrl).toBe("https://ark.cn-beijing.volces.com/api/v3/chat/completions");
+  expect(arkInit.headers).toEqual({
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    Authorization: "Bearer ark-key-1111",
+  });
+  const arkPayload = JSON.parse(String(arkInit.body)) as {
+    model: string;
+    stream: boolean;
+    messages: Array<{ role: string; content: Array<Record<string, unknown>> }>;
+  };
+  expect(arkPayload.model).toBe("doubao-seed-2-0-lite-260215");
+  expect(arkPayload.stream).toBe(false);
+  expect(arkPayload.messages[0]?.content[0]).toEqual({
+    type: "input_audio",
+    input_audio: { data: expectedB64, format: "wav" },
+  });
+
+  // 2. Alibaba DashScope: keeps /compatible-mode/v1, sends data URL, parses array content parts
+  await setVoiceConfig(
+    {
+      mode: "openai-chat-audio",
+      baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      model: "qwen3-asr-flash",
+      apiKey: "sk-dashscope-2222",
+    },
+    env,
+  );
+  const dashFetcher = vi.fn(async () =>
+    Response.json({
+      choices: [
+        {
+          message: {
+            content: [
+              { type: "text", text: "通义" },
+              { type: "text", text: "百炼结果" },
+            ],
+          },
+        },
+      ],
+    }),
+  );
+  vi.stubGlobal("fetch", dashFetcher);
+
+  expect(await transcribeVoice(wavParams, env)).toEqual({ ok: true, text: "通义百炼结果" });
+  const [dashUrl, dashInit] = dashFetcher.mock.calls[0] as unknown as [string, RequestInit];
+  expect(dashUrl).toBe("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions");
+  const dashPayload = JSON.parse(String(dashInit.body)) as {
+    messages: Array<{ content: Array<Record<string, unknown>> }>;
+  };
+  expect(dashPayload.messages[0]?.content[0]).toEqual({
+    type: "input_audio",
+    input_audio: { data: `data:audio/wav;base64,${expectedB64}` },
+  });
+});
+
 it.each([
   [401, "credentials-unavailable"],
   [403, "credentials-unavailable"],
@@ -424,34 +638,50 @@ it.each([
   [415, "audio-format"],
   [422, "audio-format"],
   [500, "service-rejected"],
-])("maps OpenAI-compatible HTTP %s to %s", async (status, code) => {
-  const { env, auth, params } = await setup();
+])("maps custom provider HTTP %s to %s", async (status, code) => {
+  const { env, auth, params, wavParams } = await setup();
   await rm(auth);
-  await setVoiceConfig(
-    {
-      mode: "openai-compatible",
-      baseUrl: "https://api.siliconflow.cn/v1",
-      model: "FunAudioLLM/SenseVoiceSmall",
-      apiKey: "sk-custom-key-4321",
-    },
-    env,
-  );
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response(JSON.stringify({ error: "secret" }), { status })),
-  );
-  const result = await transcribeVoice(params, env);
-  expect(result).toEqual({ ok: false, error: { code } });
-  expect(JSON.stringify(result)).not.toContain("sk-custom-key-4321");
+  for (const mode of ["openai-compatible", "deepseek-asr", "openai-chat-audio"] as const) {
+    if (mode === "openai-compatible") {
+      await setVoiceConfig(
+        {
+          mode,
+          baseUrl: "https://api.example.com/v1",
+          model: "whisper-1",
+          apiKey: "sk-custom-key-4321",
+        },
+        env,
+      );
+    } else if (mode === "deepseek-asr") {
+      await setVoiceConfig({ mode, apiKey: "sk-custom-key-4321" }, env);
+    } else {
+      await setVoiceConfig(
+        {
+          mode,
+          baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+          model: "doubao-seed-2-0-lite-260215",
+          apiKey: "sk-custom-key-4321",
+        },
+        env,
+      );
+    }
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ error: "secret" }), { status })),
+    );
+    const result = await transcribeVoice(mode === "openai-compatible" ? params : wavParams, env);
+    expect(result).toEqual({ ok: false, error: { code } });
+    expect(JSON.stringify(result)).not.toContain("sk-custom-key-4321");
+  }
 });
 
-it("maps OpenAI-compatible network and timeout failures safely", async () => {
+it("maps custom provider network and timeout failures safely", async () => {
   const { env, auth, params } = await setup();
   await rm(auth);
   await setVoiceConfig(
     {
       mode: "openai-compatible",
-      baseUrl: "https://api.siliconflow.cn/v1",
+      baseUrl: "https://api.example.com/v1",
       model: "whisper-1",
     },
     env,

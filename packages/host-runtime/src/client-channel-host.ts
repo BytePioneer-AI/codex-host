@@ -33,6 +33,7 @@ import { NativeThreadTitles, type NativeTitleDiagnostic } from "./native-thread-
 
 import type { ConsoleHostReply } from "./app-server-host.js";
 import {
+  VoiceConfigValidationError,
   getVoiceConfig,
   setVoiceConfig,
   transcribeVoice,
@@ -287,9 +288,18 @@ export class ClientChannelHost {
       const config = voiceConfigUpdateParamsSchema.safeParse(params);
       if (!config.success)
         return { error: { code: -32602, message: "Invalid voice configuration" } };
-      return {
-        result: jsonValueSchema.parse(await setVoiceConfig(config.data, this.#host.environment())),
-      };
+      try {
+        return {
+          result: jsonValueSchema.parse(
+            await setVoiceConfig(config.data, this.#host.environment()),
+          ),
+        };
+      } catch (error) {
+        if (error instanceof VoiceConfigValidationError) {
+          return { error: { code: -32062, message: error.message } };
+        }
+        throw error;
+      }
     }
     if (method === "codexhost/voice/transcribe")
       return {

@@ -4,8 +4,16 @@ export const VOICE_AUDIO_MAX_BYTES = 10 * 1024 * 1024;
 export const VOICE_CONFIG_GET_METHOD = "codexhost/voice/config/get";
 export const VOICE_CONFIG_SET_METHOD = "codexhost/voice/config/set";
 
-export const voiceProviderModeSchema = z.enum(["codex", "openai-compatible"]);
+export const voiceProviderModeSchema = z.enum([
+  "codex",
+  "openai-compatible",
+  "deepseek-asr",
+  "openai-chat-audio",
+]);
 export type VoiceProviderMode = z.infer<typeof voiceProviderModeSchema>;
+
+export const voiceAudioFormatSchema = z.enum(["native", "wav"]);
+export type VoiceAudioFormat = z.infer<typeof voiceAudioFormatSchema>;
 
 export function isValidVoiceBaseUrl(value: string): boolean {
   const trimmed = value.trim();
@@ -27,6 +35,17 @@ const voiceBaseUrlSchema = z
     message: "Base URL must be empty or a valid http:// or https:// URL",
   });
 
+export const voiceProviderConfigSnapshotSchema = z
+  .object({
+    baseUrl: voiceBaseUrlSchema,
+    model: z.string().max(256),
+    hasApiKey: z.boolean(),
+    apiKeyHint: z.string().max(64).optional(),
+  })
+  .strict();
+
+export type VoiceProviderConfigSnapshot = z.infer<typeof voiceProviderConfigSnapshotSchema>;
+
 /** Public voice configuration snapshot: never carries plaintext `apiKey`. */
 export const voiceConfigSnapshotSchema = z
   .object({
@@ -35,6 +54,14 @@ export const voiceConfigSnapshotSchema = z
     model: z.string().max(256),
     hasApiKey: z.boolean(),
     apiKeyHint: z.string().max(64).optional(),
+    providers: z
+      .object({
+        "openai-compatible": voiceProviderConfigSnapshotSchema,
+        "deepseek-asr": voiceProviderConfigSnapshotSchema,
+        "openai-chat-audio": voiceProviderConfigSnapshotSchema,
+      })
+      .strict()
+      .optional(),
     codexAvailable: z.boolean(),
     available: z.boolean(),
   })
@@ -50,6 +77,7 @@ export const voiceConfigUpdateParamsSchema = z
   .strict()
   .superRefine((value, ctx) => {
     const trimmedBaseUrl = value.baseUrl?.trim() ?? "";
+    const trimmedModel = value.model?.trim() ?? "";
     if (value.mode === "openai-compatible") {
       if (!isValidVoiceBaseUrl(trimmedBaseUrl)) {
         ctx.addIssue({
@@ -58,7 +86,26 @@ export const voiceConfigUpdateParamsSchema = z
           message: "OpenAI-compatible mode requires a valid http:// or https:// base URL",
         });
       }
-    } else if (trimmedBaseUrl !== "" && !isValidVoiceBaseUrl(trimmedBaseUrl)) {
+      return;
+    }
+    if (value.mode === "openai-chat-audio") {
+      if (!isValidVoiceBaseUrl(trimmedBaseUrl)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["baseUrl"],
+          message: "Multimodal Chat Audio mode requires a valid http:// or https:// base URL",
+        });
+      }
+      if (!trimmedModel) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["model"],
+          message: "Multimodal Chat Audio mode requires a model name",
+        });
+      }
+      return;
+    }
+    if (trimmedBaseUrl !== "" && !isValidVoiceBaseUrl(trimmedBaseUrl)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["baseUrl"],
@@ -68,7 +115,12 @@ export const voiceConfigUpdateParamsSchema = z
   });
 
 export const voiceAudioMimeTypeSchema = z.string().regex(/^audio\/[a-z0-9.+-]+(?:\s*;[^\r\n]*)?$/i);
-export const voiceStatusResultSchema = z.object({ available: z.boolean() }).strict();
+export const voiceStatusResultSchema = z
+  .object({
+    available: z.boolean(),
+    audioFormat: voiceAudioFormatSchema.optional(),
+  })
+  .strict();
 export const voiceTranscribeParamsSchema = z
   .object({ path: z.string().min(1), mimeType: voiceAudioMimeTypeSchema })
   .strict();

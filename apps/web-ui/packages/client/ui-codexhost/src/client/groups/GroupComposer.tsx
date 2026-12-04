@@ -34,6 +34,7 @@ import { formatAttachmentBytes, isGroupAttachmentsEnabled, uploadGroupAttachment
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
+  appendMentionToDraftTail,
   resolveGroupReplyTarget,
   serializeMentionDraft,
   type ComposerMentionSpan,
@@ -391,6 +392,24 @@ export function GroupComposer({
     requestAnimationFrame(() => {
       el.focus();
       el.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
+
+  const appendMentionFromReplyMenu = (label: string, target: string): void => {
+    if (sending) return;
+    let nextCursor = 0;
+    setDraft((prev) => {
+      const appended = appendMentionToDraftTail(prev, label, target);
+      nextCursor = appended.nextCursor;
+      return appended.draft;
+    });
+    setMentionMatch(null);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
     });
   };
 
@@ -792,7 +811,7 @@ export function GroupComposer({
     if (id === "target:all") {
       if (explicitMentions.hasExplicit) {
         if (!explicitMentions.mentionAll) {
-          insertMention(allLabel, GROUP_MEMBER_MENTION_ALL_TARGET);
+          appendMentionFromReplyMenu(allLabel, GROUP_MEMBER_MENTION_ALL_TARGET);
         }
       } else {
         setReplyOverride({ kind: "all" });
@@ -807,7 +826,7 @@ export function GroupComposer({
           !explicitMentions.activeMembers.some((member) => member.memberId === memberId)
         ) {
           const member = memberById.get(memberId);
-          if (member !== undefined) insertMention(member.displayName, member.memberId);
+          if (member !== undefined) appendMentionFromReplyMenu(member.displayName, member.memberId);
         }
       } else {
         setReplyOverride({ kind: "member", memberId });

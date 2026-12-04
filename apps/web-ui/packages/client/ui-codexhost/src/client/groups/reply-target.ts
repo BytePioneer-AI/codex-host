@@ -102,34 +102,114 @@ function isAsciiWordChar(char: string | undefined): boolean {
   return char !== undefined && /[A-Za-z0-9_/-]/u.test(char);
 }
 
-/** Mask Markdown fenced code blocks (including quote-nested fences) and CommonMark inline code spans. */
-function maskCode(content: string): string {
-  let fence: { run: string; quotes: number } | undefined;
-  const prose = content.split(/\r?\n/u).map((line) => {
+interface OpenFenceState {
+  readonly run: string;
+  readonly quotes: number;
+}
+
+interface CodeBlockScan {
+  readonly proseLines: string[];
+  readonly openFence: OpenFenceState | undefined;
+  readonly inIndentedCode: boolean;
+  readonly endsOnIndentedBlank: boolean;
+}
+
+function isIndentedCodeLine(line: string): boolean {
+  return /^(?: {4}| {0,3}\t)/u.test(line);
+}
+
+/**
+ * Scan Markdown block-level code contexts: fenced code blocks (including quote-nested fences)
+ * and CommonMark indented code blocks (4+ spaces or tab at start / after blank line, never
+ * interrupting a paragraph).
+ *
+ * Note: Host `group-mention-parser.ts` currently masks fenced and inline code only because it
+ * ignores plain hand-typed human `@` tokens; masking indented code blocks here ensures plain
+ * `@all`/`@name` inside indented code never emits `mentionAll: true` or `targetMemberIds`.
+ */
+function scanCodeBlocks(content: string): CodeBlockScan {
+  let fence: OpenFenceState | undefined;
+  let inParagraph = false;
+  let inIndentedCode = false;
+  let endsOnIndentedBlank = false;
+  let prevQuotes = 0;
+
+  const lines = content.split(/\r?\n/u);
+  const proseLines: string[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
     let body = line;
     let quotes = 0;
     while (/^ {0,3}>[ \t]?/u.test(body)) {
       body = body.replace(/^ {0,3}>[ \t]?/u, "");
       quotes++;
     }
-    if (fence && quotes < fence.quotes && body.trim()) fence = undefined;
-    const marker = /^ *(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/u.exec(body);
-    const run = marker?.[1];
-    const rest = marker?.[2] ?? "";
+    const blank = body.trim().length === 0;
+    endsOnIndentedBlank = false;
+
+    if (fence && quotes < fence.quotes && !blank) {
+      fence = undefined;
+    }
     if (fence) {
+      const closingMarker = /^ *(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/u.exec(body);
+      const run = closingMarker?.[1];
+      const rest = closingMarker?.[2] ?? "";
       if (run && run[0] === fence.run[0] && run.length >= fence.run.length && !rest.trim()) {
         fence = undefined;
+        inParagraph = false;
       }
-      return "";
+      inIndentedCode = false;
+      prevQuotes = quotes;
+      proseLines.push("");
+      continue;
     }
+
+    if (blank) {
+      if (!inParagraph && isIndentedCodeLine(body)) {
+        endsOnIndentedBlank = true;
+      }
+      inParagraph = false;
+      prevQuotes = quotes;
+      proseLines.push("");
+      continue;
+    }
+
+    if (quotes !== prevQuotes && isIndentedCodeLine(body)) {
+      inParagraph = false;
+    }
+
+    if (!inParagraph && isIndentedCodeLine(body)) {
+      inIndentedCode = true;
+      prevQuotes = quotes;
+      proseLines.push("");
+      continue;
+    }
+
+    inIndentedCode = false;
+    const openMarker = /^ *(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/u.exec(body);
+    const run = openMarker?.[1];
+    const rest = openMarker?.[2] ?? "";
     if (run && (run[0] === "~" || !rest.includes("`"))) {
       fence = { run, quotes };
-      return "";
+      inParagraph = false;
+      prevQuotes = quotes;
+      proseLines.push("");
+      continue;
     }
-    return body;
-  });
 
-  return prose
+    inParagraph = true;
+    prevQuotes = quotes;
+    proseLines.push(body);
+  }
+
+  return { proseLines, openFence: fence, inIndentedCode, endsOnIndentedBlank };
+}
+
+/** Mask Markdown fenced code blocks, CommonMark indented code blocks, and inline code spans. */
+function maskCode(content: string): string {
+  const { proseLines } = scanCodeBlocks(content);
+  return proseLines
     .join("\n")
     .split(/\n\s*\n/u)
     .map((paragraph) => {
@@ -157,6 +237,59 @@ function maskCode(content: string): string {
       return output + paragraph.slice(cursor);
     })
     .join("\n\n");
+}
+
+/**
+ * Safely append a structured `@label` mention to the tail of a draft without modifying
+ * existing text or spans. If the draft ends inside an unclosed fenced code block or an
+ * indented code block, closes/isolates the block first so the appended mention stays in prose.
+ */
+export function appendMentionToDraftTail(
+  draft: MentionDraft,
+  label: string,
+  target: string,
+): { readonly draft: MentionDraft; readonly nextCursor: number } {
+  const cleanLabel = label.trim().replace(/^@+/u, "");
+  const token = `@${cleanLabel}`;
+  const baseText = draft.text;
+
+  let separator = "";
+  if (baseText.length > 0) {
+    const scan = scanCodeBlocks(baseText);
+    if (scan.openFence !== undefined) {
+      const lineBreak = baseText.endsWith("\n") ? "" : "\n";
+      const quotePrefix = "> ".repeat(scan.openFence.quotes);
+      const afterClose = scan.openFence.quotes > 0 ? "\n\n" : "\n";
+      separator = `${lineBreak}${quotePrefix}${scan.openFence.run}${afterClose}`;
+    } else if (scan.inIndentedCode || scan.endsOnIndentedBlank) {
+      if (/\r?\n[ \t]*\r?\n$/u.test(baseText) && !scan.endsOnIndentedBlank) {
+        separator = "";
+      } else if (baseText.endsWith("\n")) {
+        separator = "\n";
+      } else {
+        separator = "\n\n";
+      }
+    } else if (!/\s$/u.test(baseText)) {
+      separator = " ";
+    }
+  }
+
+  const tokenStart = baseText.length + separator.length;
+  const nextText = `${baseText}${separator}${token} `;
+  const nextSpans: ComposerMentionSpan[] = [
+    ...draft.spans,
+    {
+      start: tokenStart,
+      end: tokenStart + token.length,
+      token,
+      label: cleanLabel,
+      target,
+    },
+  ];
+  return {
+    draft: { text: nextText, spans: nextSpans },
+    nextCursor: nextText.length,
+  };
 }
 
 /** Serialize a composer draft into the outgoing message string with `group-member://` links. */
@@ -374,7 +507,7 @@ export function resolveGroupReplyTarget(input: {
         defaultTarget,
         explicit,
         activeOverride,
-        sendRouting: explicit.hasPlainTextMention ? { targetMemberIds: [] } : {},
+        sendRouting: explicit.hasPlainTextMention ? { mentionAll: true } : {},
       };
     }
 
@@ -437,7 +570,7 @@ export function resolveGroupReplyTarget(input: {
         defaultTarget,
         explicit,
         activeOverride,
-        sendRouting: { targetMemberIds: [] },
+        sendRouting: { mentionAll: true },
       };
     }
     return {

@@ -5,6 +5,7 @@ import {
   type GroupUnmentionedPolicy,
 } from "@codexhost/shared-contracts";
 import {
+  appendMentionToDraftTail,
   resolveGroupReplyTarget,
   type MentionDraft,
   type ReplyTargetRoomSlice,
@@ -18,8 +19,10 @@ function makeMember(id: string, overrides: Partial<GroupMember> = {}): GroupMemb
     displayName: overrides.displayName ?? id,
     harnessId: "codex",
     status: "active",
-    addedAt: "2026-01-01T00:00:00.000Z",
+    joinedAtSeq: 0,
     lastDeliveredSeq: 0,
+    lastRosterVersion: 1,
+    createdAt: "2026-01-01T00:00:00.000Z",
     ...overrides,
   };
 }
@@ -262,11 +265,20 @@ describe("resolveGroupReplyTarget", () => {
     expect(byAllHandsCollision.effective.kind).toBe("members");
     expect(byAllHandsCollision.effective.members.map((m) => m.memberId)).toEqual(["all-hands"]);
 
-    // Mentions inside inline code, fenced code blocks, or email addresses stay inert.
+    // Mentions inside inline code, fenced code blocks, indented code blocks, or email addresses stay inert.
     const inert = resolveGroupReplyTarget({
       room: makeRoom(members, "none"),
       draft: {
-        text: "Email foo@alice.com and `@bob-dev`\n```ts\n@all @所有人 @Alice\n```",
+        text: [
+          "Email foo@alice.com and `@bob-dev`",
+          "```ts",
+          "@all @所有人 @Alice",
+          "```",
+          "",
+          "    @all",
+          "    @Alice",
+          "\t@bob-dev",
+        ].join("\n"),
         spans: [],
       },
       override: null,
@@ -278,6 +290,60 @@ describe("resolveGroupReplyTarget", () => {
       members: [],
     });
     expect(inert.sendRouting).toEqual({});
+
+    // Indented continuation line inside a paragraph (no preceding blank line) is prose, not a code block.
+    const paragraphContinuation = resolveGroupReplyTarget({
+      room: makeRoom(members, "none"),
+      draft: {
+        text: "请核对：\n    @Alice 帮忙确认",
+        spans: [],
+      },
+      override: null,
+    });
+    expect(paragraphContinuation.effective).toEqual({
+      kind: "members",
+      source: "explicit",
+      members: [alice],
+    });
+    expect(paragraphContinuation.sendRouting).toEqual({ targetMemberIds: [alice.memberId] });
+  });
+
+  it("preserves mentionAll: true routing when 0 active members exist for @all or all-override", () => {
+    const allMutedRoom = makeRoom([muted, removed], "none");
+
+    const handTypedAll = resolveGroupReplyTarget({
+      room: allMutedRoom,
+      draft: { text: "@all please sync", spans: [] },
+      override: null,
+    });
+    expect(handTypedAll.effective).toEqual({
+      kind: "none",
+      source: "explicit",
+      members: [],
+      reason: "no_active_members",
+    });
+    expect(handTypedAll.sendRouting).toEqual({ mentionAll: true });
+
+    const allOverride = resolveGroupReplyTarget({
+      room: allMutedRoom,
+      draft: emptyDraft,
+      override: { kind: "all" },
+    });
+    expect(allOverride.effective).toEqual({
+      kind: "none",
+      source: "override",
+      members: [],
+      reason: "no_active_members",
+    });
+    expect(allOverride.sendRouting).toEqual({ mentionAll: true });
+
+    // Explicit Record-only override still suppresses waking with an empty array.
+    const noneOverride = resolveGroupReplyTarget({
+      room: allMutedRoom,
+      draft: emptyDraft,
+      override: { kind: "none" },
+    });
+    expect(noneOverride.sendRouting).toEqual({ targetMemberIds: [] });
   });
 
   it("handles structured mentions targeting only a muted member without falling back to room default", () => {
@@ -299,5 +365,67 @@ describe("resolveGroupReplyTarget", () => {
       reason: "muted_mention",
     });
     expect(resolved.sendRouting).toEqual({});
+  });
+});
+
+describe("appendMentionToDraftTail", () => {
+  const alice = makeMember("alice", { handle: "alice", displayName: "Alice" });
+  const bob = makeMember("bob", { handle: "bob-dev", displayName: "架构师 Bob" });
+  const room = makeRoom([alice, bob], "none");
+
+  it("appends to the tail without disturbing existing spans regardless of cursor position", () => {
+    const initial: MentionDraft = {
+      text: "@Alice 请检查",
+      spans: [{ start: 0, end: 6, token: "@Alice", label: "Alice", target: alice.memberId }],
+    };
+    const { draft, nextCursor } = appendMentionToDraftTail(initial, bob.displayName, bob.memberId);
+    expect(draft.text).toBe("@Alice 请检查 @架构师 Bob ");
+    expect(nextCursor).toBe(draft.text.length);
+    expect(draft.spans).toEqual([
+      initial.spans[0],
+      {
+        start: 11,
+        end: 19,
+        token: "@架构师 Bob",
+        label: "架构师 Bob",
+        target: bob.memberId,
+      },
+    ]);
+    const resolved = resolveGroupReplyTarget({ room, draft, override: null });
+    expect(resolved.effective).toEqual({
+      kind: "members",
+      source: "explicit",
+      members: [alice, bob],
+    });
+  });
+
+  it("closes an unclosed fenced code block before appending so the new mention stays active", () => {
+    const initial: MentionDraft = {
+      text: "@Alice 看下这段：\n```ts\nconst x = 1;",
+      spans: [{ start: 0, end: 6, token: "@Alice", label: "Alice", target: alice.memberId }],
+    };
+    const { draft } = appendMentionToDraftTail(initial, bob.displayName, bob.memberId);
+    expect(draft.text).toBe("@Alice 看下这段：\n```ts\nconst x = 1;\n```\n@架构师 Bob ");
+    const resolved = resolveGroupReplyTarget({ room, draft, override: null });
+    expect(resolved.effective).toEqual({
+      kind: "members",
+      source: "explicit",
+      members: [alice, bob],
+    });
+  });
+
+  it("breaks out of an indented code block before appending so the new mention stays in prose", () => {
+    const initial: MentionDraft = {
+      text: "@Alice 示例：\n\n    const x = 1;",
+      spans: [{ start: 0, end: 6, token: "@Alice", label: "Alice", target: alice.memberId }],
+    };
+    const { draft } = appendMentionToDraftTail(initial, "所有人", GROUP_MEMBER_MENTION_ALL_TARGET);
+    expect(draft.text).toBe("@Alice 示例：\n\n    const x = 1;\n\n@所有人 ");
+    const resolved = resolveGroupReplyTarget({ room, draft, override: null });
+    expect(resolved.effective).toEqual({
+      kind: "all",
+      source: "explicit",
+      members: [alice, bob],
+    });
   });
 });

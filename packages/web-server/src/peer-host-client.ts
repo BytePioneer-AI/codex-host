@@ -72,7 +72,7 @@ function isRawBodyInit(body: BodyInit | object): body is BodyInit {
 }
 
 function peerChRpcTimeoutMs(
-  path: PeerFetchPath,
+  path: PeerFetchPath | PeerRoleAvatarPath,
   body: BodyInit | object | undefined,
 ): number | undefined {
   if (path !== "/api/ch/v1/rpc" || !body || typeof body !== "object" || isRawBodyInit(body)) {

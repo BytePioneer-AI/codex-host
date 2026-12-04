@@ -14,7 +14,6 @@ import {
 import clsx from "clsx";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
-  formatGroupMemberMentionLink,
   type GroupAttachment,
   type GroupMember,
   type GroupMessage,
@@ -28,12 +27,19 @@ import {
   IconCloseOutlineRegular,
   IconWarningOutlineRegular,
   Menu,
-  MenuItemButton,
   Tooltip,
+  type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { formatAttachmentBytes, isGroupAttachmentsEnabled, uploadGroupAttachment } from "./api.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import {
+  resolveGroupReplyTarget,
+  serializeMentionDraft,
+  type ComposerMentionSpan,
+  type GroupReplyOverride,
+  type MentionDraft,
+} from "./reply-target.ts";
 import css from "./GroupChatPage.module.css";
 
 const MAX_ATTACHMENTS = 12;
@@ -70,19 +76,6 @@ interface MentionMatch {
   readonly start: number;
   readonly end: number;
   readonly query: string;
-}
-
-interface ComposerMentionSpan {
-  readonly start: number;
-  readonly end: number;
-  readonly token: string;
-  readonly label: string;
-  readonly target: string;
-}
-
-interface MentionDraft {
-  readonly text: string;
-  readonly spans: readonly ComposerMentionSpan[];
 }
 
 function reconcileMentionSpans(
@@ -154,20 +147,6 @@ function insertMentionInDraft(
     draft: { text: nextText, spans: nextSpans },
     nextCursor: replaceStart + inserted.length,
   };
-}
-
-function serializeMentionDraft(draft: MentionDraft): string {
-  const sorted = [...draft.spans].sort((a, b) => a.start - b.start);
-  let output = "";
-  let cursor = 0;
-  for (const span of sorted) {
-    if (span.start < cursor || draft.text.slice(span.start, span.end) !== span.token) continue;
-    output += draft.text.slice(cursor, span.start);
-    output += formatGroupMemberMentionLink(span.label, span.target);
-    cursor = span.end;
-  }
-  output += draft.text.slice(cursor);
-  return output.trim();
 }
 
 /** Match active `@name` query at cursor (supports CJK prose without spaces, letters, digits, hyphens). */
@@ -265,7 +244,8 @@ export function GroupComposer({
   const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [policyMenuOpen, setPolicyMenuOpen] = useState(false);
+  const [replyMenuOpen, setReplyMenuOpen] = useState(false);
+  const [replyOverride, setReplyOverride] = useState<GroupReplyOverride | null>(null);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -288,6 +268,8 @@ export function GroupComposer({
     revokeAllPreviews();
     setDragging(false);
     setMentionMatch(null);
+    setReplyOverride(null);
+    setReplyMenuOpen(false);
     setError(null);
   }, [room.roomId]);
 
@@ -303,6 +285,16 @@ export function GroupComposer({
   );
   const allToken = t("composer.all");
   const allLabel = allToken.replace(/^@/u, "");
+  const replyState = useMemo(
+    () =>
+      resolveGroupReplyTarget({
+        room,
+        draft,
+        override: replyOverride,
+        extraAllLabels: [allLabel],
+      }),
+    [room, draft, replyOverride, allLabel],
+  );
 
   // Auto-prepend `@displayName ` mention span when user clicks Reply on an agent message.
   useEffect(() => {
@@ -571,11 +563,13 @@ export function GroupComposer({
         content: serializeMentionDraft(draft),
         ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         ...(replyTarget ? { replyToSeq: replyTarget.seq } : {}),
+        ...replyState.sendRouting,
       });
       setDraft({ text: "", spans: [] });
       setAttachments([]);
       revokeAllPreviews();
       setMentionMatch(null);
+      setReplyOverride(null);
       onClearReply();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -652,6 +646,181 @@ export function GroupComposer({
           : undefined) ??
         replyTarget.senderName ??
         t("timeline.you"));
+
+  const {
+    effective: effectiveReply,
+    defaultTarget,
+    explicit: explicitMentions,
+    activeOverride,
+  } = replyState;
+  const defaultSummaryLabel =
+    defaultTarget.kind === "all"
+      ? t("composer.replyAll")
+      : defaultTarget.kind === "members"
+        ? defaultTarget.members[0]!.displayName
+        : defaultTarget.reason === "no_last_speaker"
+          ? t("composer.replyNoRecentSpeaker")
+          : t("composer.replyNone");
+  const replyTriggerLabel =
+    effectiveReply.kind === "all"
+      ? t("composer.replyAll")
+      : effectiveReply.kind === "members"
+        ? effectiveReply.members.length === 1
+          ? effectiveReply.members[0]!.displayName
+          : t("composer.replyMultiple", {
+              name: effectiveReply.members[0]!.displayName,
+              count: String(effectiveReply.members.length),
+              others: String(effectiveReply.members.length - 1),
+            })
+        : t("composer.replyNone");
+  const replyTriggerTooltip =
+    effectiveReply.kind === "all"
+      ? t("composer.replyTooltipAll", { count: String(effectiveReply.members.length) })
+      : effectiveReply.kind === "members"
+        ? t("composer.replyTooltipMembers", {
+            names: effectiveReply.members
+              .map((member) => member.displayName)
+              .join(t("timeline.nameSeparator")),
+          })
+        : effectiveReply.reason === "no_last_speaker"
+          ? t("composer.replyTooltipNoLastSpeaker")
+          : effectiveReply.reason === "muted_mention"
+            ? t("composer.replyTooltipMutedMention")
+            : t("composer.replyTooltipNone");
+
+  const replyMenuItems = useMemo<MenuEntry[]>(() => {
+    const entries: MenuEntry[] = [];
+    if (explicitMentions.hasExplicit) {
+      entries.push({
+        type: "label",
+        id: "hint:explicit",
+        text: t("composer.replyMenuExplicitHint"),
+      });
+    }
+    entries.push({
+      id: "target:default",
+      label: t("composer.replyMenuDefault", { summary: defaultSummaryLabel }),
+      disabled: explicitMentions.hasExplicit,
+    });
+    entries.push({
+      id: "target:none",
+      label: t("composer.replyMenuNone"),
+      disabled: explicitMentions.hasExplicit,
+    });
+    if (activeMembers.length > 0) {
+      entries.push({
+        id: "target:all",
+        label: (
+          <span className={css.replyMenuRow}>
+            <span className={css.replyMenuAllBadge} aria-hidden="true">
+              <AtSignIcon size={10} />
+            </span>
+            <span className={css.replyMenuText}>
+              {t("composer.replyMenuAll", { count: String(activeMembers.length) })}
+            </span>
+          </span>
+        ),
+        disabled: explicitMentions.mentionAll,
+      });
+      entries.push({ type: "separator", id: "sep:members" });
+      for (const member of activeMembers) {
+        entries.push({
+          id: `target:member:${member.memberId}`,
+          label: (
+            <span className={css.replyMenuRow}>
+              <MemberAvatar member={member} size={16} />
+              <span className={css.replyMenuText}>{member.displayName}</span>
+            </span>
+          ),
+          disabled: explicitMentions.mentionAll,
+        });
+      }
+    }
+    entries.push({ type: "separator", id: "sep:policy" });
+    entries.push({
+      type: "label",
+      id: "label:policy",
+      text: t("composer.replyMenuRoomDefaultHeading"),
+    });
+    for (const policy of ["none", "last_speaker", "all"] as const) {
+      entries.push({
+        id: `policy:${policy}`,
+        label: t(`settings.unmentioned.${policy}`),
+      });
+    }
+    return entries;
+  }, [
+    activeMembers,
+    defaultSummaryLabel,
+    explicitMentions.hasExplicit,
+    explicitMentions.mentionAll,
+    t,
+  ]);
+
+  const replyMenuSelectedIds = useMemo<string[]>(() => {
+    const selected = [`policy:${room.unmentionedPolicy}`];
+    if (explicitMentions.hasExplicit) {
+      if (explicitMentions.mentionAll) {
+        selected.push("target:all");
+      } else {
+        for (const member of explicitMentions.activeMembers) {
+          selected.push(`target:member:${member.memberId}`);
+        }
+      }
+    } else if (activeOverride === null) {
+      selected.push("target:default");
+    } else if (activeOverride.kind === "none") {
+      selected.push("target:none");
+    } else if (activeOverride.kind === "all") {
+      selected.push("target:all");
+    } else {
+      selected.push(`target:member:${activeOverride.memberId}`);
+    }
+    return selected;
+  }, [activeOverride, explicitMentions, room.unmentionedPolicy]);
+
+  const handleReplyMenuSelect = (id: string): void => {
+    setReplyMenuOpen(false);
+    if (id === "target:default") {
+      setReplyOverride(null);
+      return;
+    }
+    if (id === "target:none") {
+      setReplyOverride({ kind: "none" });
+      return;
+    }
+    if (id === "target:all") {
+      if (explicitMentions.hasExplicit) {
+        if (!explicitMentions.mentionAll) {
+          insertMention(allLabel, GROUP_MEMBER_MENTION_ALL_TARGET);
+        }
+      } else {
+        setReplyOverride({ kind: "all" });
+      }
+      return;
+    }
+    if (id.startsWith("target:member:")) {
+      const memberId = id.slice("target:member:".length);
+      if (explicitMentions.hasExplicit) {
+        if (
+          !explicitMentions.mentionAll &&
+          !explicitMentions.activeMembers.some((member) => member.memberId === memberId)
+        ) {
+          const member = memberById.get(memberId);
+          if (member !== undefined) insertMention(member.displayName, member.memberId);
+        }
+      } else {
+        setReplyOverride({ kind: "member", memberId });
+      }
+      return;
+    }
+    if (id.startsWith("policy:")) {
+      const policy = id.slice("policy:".length) as GroupUnmentionedPolicy;
+      if (policy !== room.unmentionedPolicy) {
+        void onChangePolicy(policy).catch(() => undefined);
+      }
+    }
+  };
 
   return (
     <div className={css.composerDock}>
@@ -907,40 +1076,49 @@ export function GroupComposer({
               )}
 
               <Menu
-                open={policyMenuOpen}
-                onClose={() => setPolicyMenuOpen(false)}
+                open={replyMenuOpen}
+                onClose={() => setReplyMenuOpen(false)}
                 align="start"
+                side="top"
                 dense
                 portal
+                className={css.replyMenuAnchor}
+                listClassName={css.replyMenu}
+                items={replyMenuItems}
+                selectedIds={replyMenuSelectedIds}
+                onSelect={handleReplyMenuSelect}
                 anchor={
                   <button
                     type="button"
-                    className={css.policyTrigger}
-                    aria-expanded={policyMenuOpen}
-                    onClick={() => setPolicyMenuOpen((v) => !v)}
+                    className={clsx(
+                      css.replyTrigger,
+                      effectiveReply.kind === "members" && css.replyTriggerTargeted,
+                      effectiveReply.kind === "all" && css.replyTriggerAll,
+                    )}
+                    title={replyTriggerTooltip}
+                    aria-label={`${t("composer.replyPrefix")} ${replyTriggerLabel}`}
+                    aria-expanded={replyMenuOpen}
+                    onClick={() => setReplyMenuOpen((v) => !v)}
                   >
-                    <span>{t("composer.unmentionedPrefix")}</span>
-                    <span className={css.policyTriggerValue}>
-                      {t(`settings.unmentioned.${room.unmentionedPolicy}`)}
-                    </span>
-                    <IconChevronDownOutlineRegular size={11} />
+                    {effectiveReply.kind === "members" &&
+                      effectiveReply.members[0] !== undefined && (
+                        <MemberAvatar
+                          member={effectiveReply.members[0]}
+                          size={16}
+                          className={css.replyTriggerAvatar}
+                        />
+                      )}
+                    {effectiveReply.kind === "all" && (
+                      <span className={css.replyTriggerAllBadge} aria-hidden="true">
+                        <AtSignIcon size={10} />
+                      </span>
+                    )}
+                    <span className={css.replyTriggerPrefix}>{t("composer.replyPrefix")}</span>
+                    <span className={css.replyTriggerValue}>{replyTriggerLabel}</span>
+                    <IconChevronDownOutlineRegular size={11} className={css.replyTriggerChevron} />
                   </button>
                 }
-              >
-                {(["none", "last_speaker", "all"] as const).map((policy) => (
-                  <MenuItemButton
-                    key={policy}
-                    onSelect={() => {
-                      setPolicyMenuOpen(false);
-                      if (policy !== room.unmentionedPolicy) {
-                        void onChangePolicy(policy).catch(() => undefined);
-                      }
-                    }}
-                  >
-                    {t(`settings.unmentioned.${policy}`)}
-                  </MenuItemButton>
-                ))}
-              </Menu>
+              />
             </div>
 
             <button

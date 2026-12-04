@@ -884,6 +884,7 @@ export function GroupEditorModal({
                         accentColor={role.accentColor}
                         harnessId={role.harnessId}
                         size={30}
+                        className={css.softAvatarRing}
                         fallback={<RoleBadgeGlyph size={17} />}
                       />
                       <div className={css.pickerCopy}>
@@ -940,7 +941,9 @@ export function GroupEditorModal({
                         }
                       }}
                     >
-                      <RoleBezelAvatar harnessId={group.id} size={30} />
+                      <span className={css.harnessTile} aria-hidden="true">
+                        <RoleHarnessIcon harnessId={group.id} size={18} />
+                      </span>
                       <div className={css.pickerCopy}>
                         <div className={css.pickerNameLine}>
                           <span className={css.pickerName}>{group.name}</span>
@@ -1002,6 +1005,7 @@ export function GroupEditorModal({
                           accentColor={thread.roleSnapshot?.accentColor}
                           harnessId={thread.harnessId}
                           size={28}
+                          className={css.softAvatarRing}
                         />
                         <div className={css.pickerCopy}>
                           <div className={css.pickerNameLine}>
@@ -1117,31 +1121,80 @@ export function GroupEditorModal({
                   : "";
                 const hasModelSelect = (harnessGroup?.models.length ?? 0) > 0;
                 const hasThinkingSelect = thinkingEfforts.length > 0;
+                const hasHarnessSelectors =
+                  item.kind === "harness" && (hasModelSelect || hasThinkingSelect);
+                const showWorktree = item.kind !== "existing" && isGitRepo;
+                const isCompactCard = !hasHarnessSelectors && !showWorktree;
 
                 return (
                   <div
                     key={item.key}
-                    className={css.selectedCard}
+                    className={clsx(css.selectedCard, isCompactCard && css.selectedCardCompact)}
                     style={{ ["--member-accent" as string]: accent } as CSSProperties}
                   >
-                    <div className={css.selectedHead}>
-                      <RoleBezelAvatar
-                        avatar={item.roleAvatar}
-                        accentColor={item.roleAccent}
-                        harnessId={item.harnessId}
-                        size={24}
-                      />
-                      <input
-                        type="text"
-                        className={css.selectedNameInput}
-                        aria-label={t("member.displayNameLabel")}
-                        placeholder={t("member.displayNamePlaceholder")}
-                        value={item.displayName}
-                        onChange={(e) => updateDraft(item.key, { displayName: e.target.value })}
-                        onCompositionStart={ime.onCompositionStart}
-                        onCompositionEnd={ime.onCompositionEnd}
-                        onBlur={ime.onBlur}
-                      />
+                    <div
+                      className={clsx(css.selectedHead, isCompactCard && css.selectedHeadCompact)}
+                    >
+                      {item.kind === "harness" ? (
+                        <span className={css.selectedHarnessTile} aria-hidden="true">
+                          <RoleHarnessIcon harnessId={item.harnessId ?? "codex"} size={16} />
+                        </span>
+                      ) : (
+                        <RoleBezelAvatar
+                          avatar={item.roleAvatar}
+                          accentColor={item.roleAccent}
+                          harnessId={item.harnessId}
+                          size={isCompactCard ? 28 : 26}
+                          className={css.softAvatarRing}
+                        />
+                      )}
+
+                      {isCompactCard ? (
+                        <div className={css.compactCopy}>
+                          <input
+                            type="text"
+                            className={clsx(css.selectedNameInput, css.selectedNameInputCompact)}
+                            aria-label={t("member.displayNameLabel")}
+                            placeholder={t("member.displayNamePlaceholder")}
+                            value={item.displayName}
+                            onChange={(e) => updateDraft(item.key, { displayName: e.target.value })}
+                            onCompositionStart={ime.onCompositionStart}
+                            onCompositionEnd={ime.onCompositionEnd}
+                            onBlur={ime.onBlur}
+                          />
+                          <div className={css.compactMetaLine}>
+                            <RoleHarnessIcon
+                              harnessId={item.harnessId ?? "codex"}
+                              size={11}
+                              className={css.metaHarnessIcon}
+                            />
+                            <span className={css.metaText}>{item.harnessLabel}</span>
+                            {item.kind === "role" && item.roleModelLabel && (
+                              <span className={css.metaSubtleTag} title={item.roleModelLabel}>
+                                {item.roleModelLabel}
+                              </span>
+                            )}
+                            {item.kind === "existing" && item.workspaceLabel && (
+                              <span className={css.metaSubtleTag} title={item.workspaceLabel}>
+                                {item.workspaceLabel}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <input
+                          type="text"
+                          className={css.selectedNameInput}
+                          aria-label={t("member.displayNameLabel")}
+                          placeholder={t("member.displayNamePlaceholder")}
+                          value={item.displayName}
+                          onChange={(e) => updateDraft(item.key, { displayName: e.target.value })}
+                          onCompositionStart={ime.onCompositionStart}
+                          onCompositionEnd={ime.onCompositionEnd}
+                          onBlur={ime.onBlur}
+                        />
+                      )}
+
                       <button
                         type="button"
                         className={css.removeBtn}
@@ -1154,7 +1207,7 @@ export function GroupEditorModal({
                       </button>
                     </div>
 
-                    {item.kind === "harness" && (hasModelSelect || hasThinkingSelect) && (
+                    {hasHarnessSelectors && (
                       <div
                         className={clsx(
                           css.harnessConfigGrid,
@@ -1200,14 +1253,14 @@ export function GroupEditorModal({
                       </div>
                     )}
 
-                    {(item.kind !== "harness" || isGitRepo) && (
+                    {!isCompactCard && (item.kind !== "harness" || showWorktree) && (
                       <div className={css.selectedMetaRow}>
                         <div className={css.selectedMetaCaption}>
                           {item.kind === "role" && (
                             <>
                               <RoleHarnessIcon
                                 harnessId={item.harnessId ?? "codex"}
-                                size={12}
+                                size={11}
                                 className={css.metaHarnessIcon}
                               />
                               <span className={css.metaText}>{item.harnessLabel}</span>
@@ -1222,7 +1275,7 @@ export function GroupEditorModal({
                             <>
                               <RoleHarnessIcon
                                 harnessId={item.harnessId ?? "codex"}
-                                size={12}
+                                size={11}
                                 className={css.metaHarnessIcon}
                               />
                               <span className={css.metaText}>{item.harnessLabel}</span>
@@ -1234,7 +1287,7 @@ export function GroupEditorModal({
                             </>
                           )}
                         </div>
-                        {item.kind !== "existing" && isGitRepo && (
+                        {showWorktree && (
                           <div className={css.worktreeControl}>
                             <span className={css.worktreeLabel}>{t("editor.worktree")}</span>
                             <Switch

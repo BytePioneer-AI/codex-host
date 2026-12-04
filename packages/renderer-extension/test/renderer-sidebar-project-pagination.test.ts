@@ -14,6 +14,7 @@ it("restores a project's full list after reopening and respects a later choice t
   let count = 1;
   let showFewer = false;
   let pageReadyAt = 0;
+  let pageClicks = 0;
   function render(folded: boolean, all = false, rows = 1) {
     count = rows;
     header.setAttribute("data-app-action-sidebar-project-collapsed", String(folded));
@@ -31,6 +32,7 @@ it("restores a project's full list after reopening and respects a later choice t
     const button = document.createElement("button");
     button.textContent = "展开显示";
     button.onclick = () => {
+      pageClicks++;
       if (performance.now() < pageReadyAt && !showFewer) return;
       pageReadyAt = performance.now() + 300;
       if (showFewer) render(false);
@@ -81,7 +83,19 @@ it("restores a project's full list after reopening and respects a later choice t
     header.click();
     await Promise.resolve();
     expect(isAll()).toBe("false");
+
+    vi.useFakeTimers();
+    showFewer = false;
+    pageClicks = 0;
+    pageReadyAt = performance.now() + 5_000;
+    render(false, true, 3);
+    header.click();
+    header.click();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pageClicks).toBe(2);
+    expect(count).toBe(1);
   } finally {
     stop();
+    vi.useRealTimers();
   }
 });

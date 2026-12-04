@@ -472,10 +472,14 @@ describe("Antigravity model catalog", () => {
       ),
     ).toBeUndefined();
 
-    // Base-ID requests with an explicit unsupported effort must also be rejected consistently.
+    // Base-ID requests targeting a non-baked grouped or exact option must still resolve even when
+    // `requestedThinking` is stale so cold resume can degrade `thought_level` via `#resolveThinkingChoice`.
     expect(
       resolveAntigravityAcpModelSelection(groupedOptions, narrowedAvailable, "1-3/foo", "xhigh"),
-    ).toBeUndefined();
+    ).toEqual({
+      targetValue: "foo-·-150agy",
+      bakedInThinking: false,
+    });
     expect(
       resolveAntigravityAcpModelSelection(
         [{ value: "foo", name: "Foo" }],
@@ -486,7 +490,10 @@ describe("Antigravity model catalog", () => {
         "foo",
         "xhigh",
       ),
-    ).toBeUndefined();
+    ).toEqual({
+      targetValue: "foo",
+      bakedInThinking: false,
+    });
     // Models without effort variants keep allowing explicit thinking values as before.
     expect(
       resolveAntigravityAcpModelSelection(
@@ -497,6 +504,30 @@ describe("Antigravity model catalog", () => {
       ),
     ).toEqual({
       targetValue: "plain-slug",
+      bakedInThinking: false,
+    });
+    // Standalone native / single-variant models whose ID ends in an effort word (no sibling variants
+    // or base option) must not be rejected when opened with a different or stale `requestedThinking`.
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "native-high", name: "Native High" }],
+        [{ modelId: "native-high", name: "Native High" }],
+        "native-high",
+        "low",
+      ),
+    ).toEqual({
+      targetValue: "native-high",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" }],
+        [{ modelId: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" }],
+        "gpt-oss-120b-medium",
+        "xhigh",
+      ),
+    ).toEqual({
+      targetValue: "gpt-oss-120b-medium",
       bakedInThinking: false,
     });
   });
@@ -635,7 +666,9 @@ describe("Antigravity model catalog", () => {
     });
 
     // Base IDs ending in an effort word (e.g. `1-3/foo-high`) must not count the word inside the
-    // base entry itself as an offered effort when only `:low` and `:medium` variants exist.
+    // base entry itself as an offered effort when only `:low` and `:medium` variants exist:
+    // baked-in variant selection and suffixed `1-3/foo-high:high` reject `high`, while a base-ID
+    // request targeting the non-baked option still resolves for cold-resume thinking degradation.
     const effortWordBaseAvailable = [
       { modelId: "1-3/foo-high", name: "Foo High" },
       { modelId: "1-3/foo-high:low", name: "Foo High (Low)" },
@@ -643,12 +676,33 @@ describe("Antigravity model catalog", () => {
     ];
     expect(
       resolveAntigravityAcpModelSelection(
-        [{ value: "1-3/foo-high", name: "Foo High" }],
+        [
+          { value: "slug-foo-high-low", name: "Foo High (Low)" },
+          { value: "slug-foo-high-medium", name: "Foo High (Medium)" },
+        ],
         effortWordBaseAvailable,
         "1-3/foo-high",
         "high",
       ),
     ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "1-3/foo-high", name: "Foo High" }],
+        effortWordBaseAvailable,
+        "1-3/foo-high:high",
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(
+        [{ value: "1-3/foo-high", name: "Foo High" }],
+        effortWordBaseAvailable,
+        "1-3/foo-high",
+        "high",
+      ),
+    ).toEqual({
+      targetValue: "1-3/foo-high",
+      bakedInThinking: false,
+    });
     expect(
       resolveAntigravityAcpModelSelection(
         [{ value: "1-3/foo-high", name: "Foo High" }],

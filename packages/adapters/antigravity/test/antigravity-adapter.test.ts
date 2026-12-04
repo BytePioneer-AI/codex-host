@@ -595,37 +595,73 @@ describe("Antigravity ACP Session", () => {
       }),
     ).toEqual({ ok: true, value: { completed: true } });
 
-    const { session: rejectedBaseSession, outputs: rejectedBaseOutputs } = await sessionOf(
+    // Cold resume with a base Model ID and a stale/retired `thinkingOptionId` under non-empty
+    // `availableModels` must still select the grouped model and degrade via `#resolveThinkingChoice`.
+    const { session: coldResumeBaseSession } = await sessionOf(
       await retiredAdapter.open({
-        kind: "create",
+        kind: "resume",
+        nativeRef: ref(),
         cwd: process.cwd(),
         model: model("1-3/foo"),
         thinkingOptionId: thinking("xhigh"),
       }),
     );
-    expect(
-      await rejectedBaseSession.execute({
-        type: "turn.start",
-        turnId: turnId("rejected-base-effort"),
-        input: [{ type: "text", text: "hi" }],
-      }),
-    ).toEqual({ ok: true, value: { turnId: "rejected-base-effort" } });
-    await completed(rejectedBaseOutputs, "rejected-base-effort");
-    expect(
-      events(rejectedBaseOutputs).find(
-        (event) => event.type === "turn.completed" && event.turnId === "rejected-base-effort",
-      ),
-    ).toMatchObject({
-      type: "turn.completed",
-      turnId: "rejected-base-effort",
-      outcome: {
-        status: "failed",
-        error: {
-          code: "unsupported",
-          message: "Antigravity does not offer model=1-3/foo",
+    const coldResumeTransport = await start(coldResumeBaseSession, retiredTransports);
+    expect(coldResumeTransport.setConfigOption.mock.calls).toEqual([["model", "foo-·-150agy"]]);
+    expect(coldResumeBaseSession.initialState.effectiveModel).toEqual(model("foo-·-150agy"));
+    expect(coldResumeBaseSession.initialState.effectiveThinkingOptionId).toEqual(thinking("low"));
+
+    // Standalone single-variant models (e.g. `native-high` / `gpt-oss-120b-medium`) present in
+    // `availableModels` must still open cleanly when paired with a stale or different `thinkingOptionId`.
+    const { adapter: singleVariantAdapter, transports: singleVariantTransports } = fixture();
+    singleVariantAdapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "native-high",
+          options: [
+            { value: "native-high", name: "Native High" },
+            { value: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+          ],
         },
-      },
-    });
+      ];
+      transport.availableModels = [
+        { modelId: "native-high", name: "Native High" },
+        { modelId: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+      ];
+      singleVariantTransports.push(transport);
+      return transport;
+    };
+    const { session: nativeHighSession } = await sessionOf(
+      await singleVariantAdapter.open({
+        kind: "resume",
+        nativeRef: ref(),
+        cwd: process.cwd(),
+        model: model("native-high"),
+        thinkingOptionId: thinking("low"),
+      }),
+    );
+    const nativeHighTransport = await start(nativeHighSession, singleVariantTransports);
+    expect(nativeHighTransport.setConfigOption.mock.calls).toEqual([["model", "native-high"]]);
+    expect(nativeHighSession.initialState.effectiveModel).toEqual(model("native-high"));
+
+    const { session: singleVariantSession } = await sessionOf(
+      await singleVariantAdapter.open({
+        kind: "resume",
+        nativeRef: ref(),
+        cwd: process.cwd(),
+        model: model("gpt-oss-120b-medium"),
+        thinkingOptionId: thinking("xhigh"),
+      }),
+    );
+    const singleVariantTransport = await start(singleVariantSession, singleVariantTransports);
+    expect(singleVariantTransport.setConfigOption.mock.calls).toEqual([
+      ["model", "gpt-oss-120b-medium"],
+    ]);
+    expect(singleVariantSession.initialState.effectiveModel).toEqual(model("gpt-oss-120b-medium"));
 
     // When an effort-suffixed model switch confirms a model whose post-switch `thought_level`
     // options do not include the requested implied effort, report `unsupported` instead of

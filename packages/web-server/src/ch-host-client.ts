@@ -34,8 +34,6 @@ import {
   ROLES_SAVE_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_HANDOFF_METHOD,
-  VOICE_CONFIG_GET_METHOD,
-  VOICE_CONFIG_SET_METHOD,
   clientThreadPinsSchema,
   type ClientThreadSnapshot,
   type ClientWorkspaceSnapshot,
@@ -82,6 +80,8 @@ export interface ChProjectSnapshot {
 }
 
 const exec = promisify(execFile);
+// Legacy --ch-cdp Desktop RPC allowlist. Voice config/transcription methods MUST stay out of
+// this set so Desktop RPC never forwards plaintext voice API keys to the official Codex app-server.
 const METHODS = new Set([
   THREAD_ARCHIVE_CONFIRM_METHOD,
   "codexhost/thread/tree/read",
@@ -97,10 +97,6 @@ const METHODS = new Set([
   "codexhost/harness/display-settings/capabilities",
   "codexhost/harness/preferences/get",
   "codexhost/harness/preferences/patch",
-  "codexhost/voice/status",
-  "codexhost/voice/transcribe",
-  VOICE_CONFIG_GET_METHOD,
-  VOICE_CONFIG_SET_METHOD,
   "thread/list",
   "thread/read",
   "thread/turns/list",

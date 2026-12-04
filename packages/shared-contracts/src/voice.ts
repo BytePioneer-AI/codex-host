@@ -16,7 +16,7 @@ export const voiceAudioFormatSchema = z.enum(["native", "wav"]);
 export type VoiceAudioFormat = z.infer<typeof voiceAudioFormatSchema>;
 
 const SENSITIVE_VOICE_QUERY_PARAM =
-  /^(?:api[_-]?key|key|token|access[_-]?token|auth|authorization|secret|password|passwd|pwd|sig|signature|credential)$/i;
+  /(?:^|[_-])(?:key|token|secret|password|passwd|pwd|auth|authorization|credential|signature|sig)(?:$|[_-])|(?:api|access|auth|client|app|private|bearer)[_-]?(?:key|token|secret)/i;
 
 export function isLoopbackVoiceHost(hostname: string): boolean {
   const bare = hostname

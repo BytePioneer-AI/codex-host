@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ChHostClient } from "../src/ch-host-client.ts";
+import { createChHostClient, type ChHostClient } from "../src/ch-host-client.ts";
 import { serveVoiceTranscription, registerVoiceStatus } from "../src/voice-http.ts";
 import { RpcError, RpcRegistry } from "../src/transport.ts";
 import {
@@ -206,7 +206,7 @@ it("distinguishes Host connection failures, RPC errors and incompatible results 
   assert.equal(calls, cases.length + invalid.length + valid.length, "no automatic retry");
 });
 
-it("status exposes only parsed availability by default and audioFormat only when opted in", async () => {
+it("status hides wav-only modes from legacy callers and exposes audioFormat only when opted in", async () => {
   const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
   const rpc = new RpcRegistry();
   registerVoiceStatus(rpc, {
@@ -215,10 +215,10 @@ it("status exposes only parsed availability by default and audioFormat only when
       return { available: true, audioFormat: "wav" };
     },
   } as unknown as ChHostClient);
-  // Default call (v0.34.0 client shape) omits audioFormat to remain strict-schema compatible.
+  // Default call (v0.34.0 client shape) omits audioFormat and reports unavailable for wav-only modes.
   assert.deepEqual(await rpc.dispatch("codexhost/voice/status", {}), {
     ok: true,
-    value: { available: true },
+    value: { available: false },
   });
   assert.deepEqual(calls.at(-1), { method: "codexhost/voice/status", params: {} });
 
@@ -233,6 +233,15 @@ it("status exposes only parsed availability by default and audioFormat only when
   assert.deepEqual(calls.at(-1), {
     method: "codexhost/voice/status",
     params: { includeAudioFormat: true },
+  });
+
+  // Native mode stays available for legacy callers without leaking audioFormat.
+  registerVoiceStatus(rpc, {
+    request: async () => ({ available: true, audioFormat: "native" }),
+  } as unknown as ChHostClient);
+  assert.deepEqual(await rpc.dispatch("codexhost/voice/status", {}), {
+    ok: true,
+    value: { available: true },
   });
 
   registerVoiceStatus(rpc, {
@@ -321,12 +330,14 @@ it("forwards voice config get/set RPCs, validates input, and hides raw Host erro
   });
   assert.deepEqual(calls.at(-1), { method: VOICE_CONFIG_GET_METHOD, params: {} });
 
-  // Invalid base URLs (ftp, non-loopback http, embedded credentials) and missing model are rejected before calling the Host.
+  // Invalid base URLs (ftp, non-loopback http, embedded credentials, credential query params) and missing model are rejected before calling the Host.
   for (const badUrl of [
     "ftp://invalid.example",
     "http://remote.example.com/v1",
     "https://user:pass@api.example.com/v1",
     "https://api.example.com/v1?api_key=sk-123",
+    "https://api.example.com/v1?x-api-key=sk-123",
+    "https://api.example.com/v1?client_secret=sec-1",
   ]) {
     const invalidReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
       args: { mode: "openai-compatible", baseUrl: badUrl },
@@ -398,4 +409,25 @@ it("forwards voice config get/set RPCs, validates input, and hides raw Host erro
     assert.equal(incompatibleReply.error.code, "voice/host-incompatible");
     assert.ok(!incompatibleReply.error.message.includes("private-host-detail"));
   }
+});
+
+it("legacy --ch-cdp Desktop client rejects voice config RPCs before forwarding API keys to Desktop RPC", async () => {
+  const cdpHost = await createChHostClient({ cdp: "http://127.0.0.1:1" });
+  const rpc = new RpcRegistry();
+  registerVoiceStatus(rpc, cdpHost);
+
+  const getReply = await rpc.dispatch(VOICE_CONFIG_GET_METHOD, {});
+  assert.equal(getReply.ok, false);
+  if (!getReply.ok) assert.equal(getReply.error.code, "voice/host-incompatible");
+
+  const setReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
+    args: {
+      mode: "openai-compatible",
+      baseUrl: "https://api.example.com/v1",
+      apiKey: "sk-never-forward-to-codex",
+    },
+  });
+  assert.equal(setReply.ok, false);
+  if (!setReply.ok) assert.equal(setReply.error.code, "voice/host-incompatible");
+  cdpHost.close();
 });

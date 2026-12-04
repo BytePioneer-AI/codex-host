@@ -30,7 +30,8 @@ export function registerVoiceStatus(rpc: RpcRegistry, host: VoiceHost): void {
           includeAudioFormat ? { includeAudioFormat: true } : {},
         ),
       );
-      return includeAudioFormat ? parsed : { available: parsed.available };
+      if (includeAudioFormat) return parsed;
+      return { available: parsed.audioFormat === "wav" ? false : parsed.available };
     } catch {
       return { available: false };
     }

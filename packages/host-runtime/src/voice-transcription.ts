@@ -426,14 +426,16 @@ export async function voiceStatus(
       ? { available: false, audioFormat: "native" }
       : { available: false };
   }
+  const audioFormat = audioFormatForMode(config.mode);
   const available =
     config.mode === "codex"
       ? (await readLogin(environment)) !== undefined
       : isCustomConfigAvailable(config.mode, config.providers[config.mode]);
   if (options.includeAudioFormat) {
-    return { available, audioFormat: audioFormatForMode(config.mode) };
+    return { available, audioFormat };
   }
-  return { available };
+  // Legacy clients (v0.34.0) do not request audioFormat and cannot export 16kHz WAV.
+  return { available: audioFormat === "wav" ? false : available };
 }
 
 function audioExtensionForMimeType(mimeType: string): string {
@@ -511,7 +513,18 @@ function parseJsonObjectText(raw: string): unknown {
 }
 
 function looksLikeHtmlDocument(text: string): boolean {
-  return /^\s*(?:<!doctype\s+html\b|<html\b)/i.test(text);
+  let index = 0;
+  while (index < text.length) {
+    while (index < text.length && /\s/u.test(text[index]!)) index += 1;
+    if (text.startsWith("<!--", index)) {
+      const end = text.indexOf("-->", index + 4);
+      if (end === -1) return true;
+      index = end + 3;
+      continue;
+    }
+    break;
+  }
+  return /^(?:<!doctype\s+html\b|<html\b|<head\b|<body\b)/i.test(text.slice(index, index + 32));
 }
 
 async function transcribeWithOpenAiCompatible(

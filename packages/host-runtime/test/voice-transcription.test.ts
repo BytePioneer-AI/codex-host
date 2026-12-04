@@ -292,7 +292,7 @@ it("handles voice methods on the client owner without submitting to Codex or wai
     },
   });
   expect(await host.handleClientRequest("codexhost/voice/status", {})).toEqual({
-    result: { available: true },
+    result: { available: false },
   });
   expect(
     await host.handleClientRequest("codexhost/voice/status", { includeAudioFormat: true }),
@@ -452,7 +452,7 @@ it("persists per-mode voice configs with 0o600 permissions, masks keys, preserve
     },
   });
   expect(JSON.stringify(deepSeekSaved)).not.toContain(deepSeekKey);
-  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(await voiceStatus(env)).toEqual({ available: false });
   expect(await voiceStatus(env, { includeAudioFormat: true })).toEqual({
     available: true,
     audioFormat: "wav",
@@ -476,7 +476,7 @@ it("persists per-mode voice configs with 0o600 permissions, masks keys, preserve
     apiKeyHint: "••••9999",
     available: true,
   });
-  expect(await voiceStatus(env)).toEqual({ available: true });
+  expect(await voiceStatus(env)).toEqual({ available: false });
   expect(await voiceStatus(env, { includeAudioFormat: true })).toEqual({
     available: true,
     audioFormat: "wav",
@@ -805,7 +805,10 @@ it("maps custom provider network and timeout failures safely", async () => {
 
 it("enforces voice URL security policy: HTTPS remote, loopback-only HTTP, no embedded credentials or secret query params", () => {
   expect(isValidVoiceBaseUrl("https://api.openai.com/v1")).toBe(true);
-  expect(isValidVoiceBaseUrl("https://gateway.example.com/v1?api-version=2026-01-01")).toBe(true);
+  expect(
+    isValidVoiceBaseUrl("https://gateway.example.com/v1?api-version=2026-01-01&tenant=a"),
+  ).toBe(true);
+  expect(isValidVoiceBaseUrl("https://gateway.example.com/v1?author=team")).toBe(true);
   expect(isValidVoiceBaseUrl("http://127.0.0.1:8000/v1")).toBe(true);
   expect(isValidVoiceBaseUrl("http://localhost:8000/v1")).toBe(true);
   expect(isValidVoiceBaseUrl("http://[::1]:8000/v1")).toBe(true);
@@ -817,9 +820,20 @@ it("enforces voice URL security policy: HTTPS remote, loopback-only HTTP, no emb
   expect(isValidVoiceBaseUrl("https://user:pass@api.example.com/v1")).toBe(false);
   expect(isValidVoiceBaseUrl("https://secret@api.example.com/v1")).toBe(false);
   expect(isValidVoiceBaseUrl("https://api.example.com/v1#frag")).toBe(false);
-  expect(isValidVoiceBaseUrl("https://api.example.com/v1?api_key=sk-123")).toBe(false);
-  expect(isValidVoiceBaseUrl("https://api.example.com/v1?token=abc")).toBe(false);
-  expect(isValidVoiceBaseUrl("https://api.example.com/v1?key=xyz")).toBe(false);
+  for (const param of [
+    "api_key=sk-123",
+    "x-api-key=sk-123",
+    "client_secret=sec-1",
+    "clientSecret=sec-1",
+    "accessKey=ak-1",
+    "auth_token=tok-1",
+    "signing_key=sk-1",
+    "token=abc",
+    "key=xyz",
+    "password=pw",
+  ]) {
+    expect(isValidVoiceBaseUrl(`https://api.example.com/v1?${param}`)).toBe(false);
+  }
 });
 
 it("drops saved API key when changing baseUrl to a different origin, but preserves it on same-origin edits", async () => {
@@ -929,15 +943,23 @@ it("rejects HTTP 200 HTML error pages and oversized upstream responses", async (
     error: { code: "service-rejected" },
   });
 
-  // HTTP 200 text/plain carrying an HTML error document or missing content-type non-JSON is rejected.
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response("<html>Bad Gateway</html>", { status: 200 })),
-  );
-  expect(await transcribeVoice(params, env)).toEqual({
-    ok: false,
-    error: { code: "service-rejected" },
-  });
+  // HTTP 200 text/plain carrying an HTML error document (even after comments) or missing content-type non-JSON is rejected.
+  for (const htmlBody of [
+    "<html>Bad Gateway</html>",
+    "<!-- proxy error -->\n  <html><body>Sign in</body></html>",
+    "  <!-- banner --><!-- second -->\n<!DOCTYPE html><html></html>",
+    "<!-- edge --><head><title>502</title></head>",
+    "<body>Access denied</body>",
+  ]) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(htmlBody, { status: 200 })),
+    );
+    expect(await transcribeVoice(params, env)).toEqual({
+      ok: false,
+      error: { code: "service-rejected" },
+    });
+  }
   vi.stubGlobal(
     "fetch",
     vi.fn(

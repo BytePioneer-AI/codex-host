@@ -326,7 +326,7 @@ export function GroupComposer({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(168, Math.max(26, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(168, Math.max(36, el.scrollHeight))}px`;
   }, [text]);
 
   const mentionCandidates = useMemo(() => {

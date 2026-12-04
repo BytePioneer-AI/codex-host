@@ -663,7 +663,7 @@ export function GroupTimeline({
                       <div className={css.agentAvatarCol}>
                         <MemberAvatar member={member} size={28} />
                       </div>
-                      <div className={clsx(css.agentCard, css.streamingCard)}>
+                      <div className={css.agentCard}>
                         <div className={css.streamingHeader}>
                           <div className={css.streamingHeaderLeft}>
                             <span className={css.agentName}>{member.displayName}</span>

@@ -257,14 +257,28 @@ fn registration_survives_exit_and_overlapping_scans() {
             );
 
             let scan = LinuxRegistrationScan::begin().unwrap();
+            let mirror = directory.join(format!(
+                "v1-svc-{pid}-{}-0123456789abcdef0123456789abcdef-0.json",
+                live.started_at_micros
+            ));
             fs::write(&path, &data).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::write(&mirror, &data).unwrap();
+            fs::set_permissions(&mirror, fs::Permissions::from_mode(0o600)).unwrap();
             assert!(
                 scan.finish(|_, _, _| panic!("unwitnessed stale legacy registration"))
                     .unwrap()
                     .is_empty()
             );
-            assert!(!path.exists());
+            // Unique v2 mirrors are removed immediately once stale; fixed legacy
+            // files publish their exit witness immediately and are collected once
+            // boot birth grace elapses (covered deterministically in registry tests).
+            assert!(!mirror.exists());
+            assert!(
+                directory
+                    .join(format!(".v1-exit.{pid}-{}", live.started_at_micros))
+                    .is_file()
+            );
         }
         _ => run_linux_registry_test(TEST, ROLE, Some("scan")),
     }

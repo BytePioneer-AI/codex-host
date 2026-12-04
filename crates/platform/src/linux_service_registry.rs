@@ -22,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 const MAX_RECORD_BYTES: u64 = 64 * 1024;
 const TMP_FILE_GC_GRACE: Duration = Duration::from_secs(60);
 const LOCKLESS_GC_GRACE: Duration = Duration::from_secs(30);
+const LEGACY_FIXED_NAME_BIRTH_GRACE_MICROS: u64 = 30 * 1_000_000;
 pub(crate) const V1_EXIT_GRACE_MS: u64 = 30_000;
 const V1_EXIT_WITNESS_RETENTION_MS: u64 = 24 * 60 * 60 * 1_000;
 const V1_EXIT_PREFIX: &str = ".v1-exit.";
@@ -126,6 +127,37 @@ fn open_lock(dir: &File) -> io::Result<File> {
         return Err(ErrorKind::PermissionDenied.into());
     }
     Ok(lock)
+}
+
+// Register on the stable authoritative directory inode. Reopening "." gives the
+// lock its own open file description, so returning a handle releases the flock.
+fn registration_lock(directory: &File) -> io::Result<File> {
+    let lock = File::from(openat(
+        directory,
+        ".",
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )?);
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn parse_legacy_fixed_name(name: &OsStr) -> Option<(u32, u64)> {
+    let text = name.to_str()?;
+    let stem = text.strip_suffix(".json")?;
+    let (pid_str, start_str) = stem.split_once('-')?;
+    let pid: u32 = pid_str.parse().ok()?;
+    let start: u64 = start_str.parse().ok()?;
+    (text == format!("{pid}-{start}.json")).then_some((pid, start))
+}
+
+fn now_boot_micros() -> io::Result<u64> {
+    let ts = nix::time::clock_gettime(nix::time::ClockId::CLOCK_BOOTTIME)?;
+    let secs = u64::try_from(ts.tv_sec()).map_err(|_| io::Error::other("negative boot clock"))?;
+    let nsecs = u64::try_from(ts.tv_nsec()).map_err(|_| io::Error::other("negative boot nsec"))?;
+    secs.checked_mul(1_000_000)
+        .and_then(|us| us.checked_add(nsecs / 1_000))
+        .ok_or_else(|| io::Error::other("boot clock overflow"))
 }
 
 fn is_inaccessible(error: &io::Error) -> bool {
@@ -565,12 +597,19 @@ impl PendingRegistryGc {
     }
 
     pub(crate) fn run(self) -> CleanupResult {
-        self.run_with_clock(now_unix_ms, || {}, || {})
+        self.run_with_clocks(now_unix_ms, now_boot_micros, || {}, || {})
     }
 
     #[cfg(test)]
     fn run_at(self, now: u64) -> CleanupResult {
-        self.run_with_clock(|| now, || {}, || {})
+        let base_wall = now_unix_ms();
+        let boot_offset = now.saturating_sub(base_wall).saturating_mul(1_000);
+        self.run_with_clocks(
+            || now,
+            || now_boot_micros().map(|boot| boot.saturating_add(boot_offset)),
+            || {},
+            || {},
+        )
     }
 
     #[cfg(test)]
@@ -579,12 +618,40 @@ impl PendingRegistryGc {
         now: u64,
         before_publish: impl FnMut(),
     ) -> CleanupResult {
-        self.run_with_clock(|| now, || {}, before_publish)
+        let base_wall = now_unix_ms();
+        let boot_offset = now.saturating_sub(base_wall).saturating_mul(1_000);
+        self.run_with_clocks(
+            || now,
+            || now_boot_micros().map(|boot| boot.saturating_add(boot_offset)),
+            || {},
+            before_publish,
+        )
     }
 
+    #[cfg(test)]
+    fn run_at_with_boot_clock(
+        self,
+        now: u64,
+        boot_micros: u64,
+        before_publish: impl FnMut(),
+    ) -> CleanupResult {
+        self.run_with_clocks(|| now, || Ok(boot_micros), || {}, before_publish)
+    }
+
+    #[cfg(test)]
     fn run_with_clock(
+        self,
+        clock: impl FnMut() -> u64,
+        before_confirm_stale: impl FnMut(),
+        before_publish: impl FnMut(),
+    ) -> CleanupResult {
+        self.run_with_clocks(clock, now_boot_micros, before_confirm_stale, before_publish)
+    }
+
+    fn run_with_clocks(
         mut self,
         mut clock: impl FnMut() -> u64,
+        mut boot_clock: impl FnMut() -> io::Result<u64>,
         before_confirm_stale: impl FnMut(),
         before_publish: impl FnMut(),
     ) -> CleanupResult {
@@ -603,6 +670,7 @@ impl PendingRegistryGc {
                         .clean_at(
                             &mut result,
                             &mut clock,
+                            &mut boot_clock,
                             before_confirm_stale,
                             before_publish,
                         )
@@ -654,6 +722,7 @@ impl PendingRegistryGc {
         &mut self,
         result: &mut CleanupResult,
         clock: &mut impl FnMut() -> u64,
+        boot_clock: &mut impl FnMut() -> io::Result<u64>,
         before_confirm_stale: impl FnMut(),
         before_publish: impl FnMut(),
     ) -> io::Result<()> {
@@ -694,18 +763,21 @@ impl PendingRegistryGc {
             &protected,
             &collected_v2,
             clock,
+            boot_clock,
             before_confirm_stale,
             before_publish,
         )?;
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn clean_legacy_at(
         &mut self,
         result: &mut CleanupResult,
         protected: &HashSet<(u32, u64)>,
         collected_v2: &HashSet<(u32, u64)>,
         clock: &mut impl FnMut() -> u64,
+        boot_clock: &mut impl FnMut() -> io::Result<u64>,
         mut before_confirm_stale: impl FnMut(),
         mut before_publish: impl FnMut(),
     ) -> io::Result<()> {
@@ -745,7 +817,16 @@ impl PendingRegistryGc {
                 remaining_json.insert(key);
                 continue;
             }
+            let fixed_name_target = parse_legacy_fixed_name(&name);
             before_confirm_stale();
+            // Sample CLOCK_BOOTTIME before inspecting /proc so any process born
+            // after the grace cutoff cannot match this legacy fixed filename.
+            let fixed_birth_passed = fixed_name_target.is_none_or(|(_, name_start)| {
+                name_start
+                    .max(record.started_at_micros)
+                    .checked_add(LEGACY_FIXED_NAME_BIRTH_GRACE_MICROS)
+                    .is_some_and(|cutoff| boot_clock().is_ok_and(|boot_now| boot_now >= cutoff))
+            });
             let captured = ProcessInstance::capture(record.pid);
             if let Ok(Some((live, stat, _))) = &captured
                 && live.start_time == record.started_at_micros
@@ -771,8 +852,25 @@ impl PendingRegistryGc {
             let observed_at = clock();
             // An old registration can have the same PID/start as a live
             // successor. Only a confirmed exit may seal that successor.
-            let same_birth_alive = captured
-                .is_ok_and(|current| current.is_some_and(|(p, _, _)| p.start_time == pair.1));
+            let same_birth_alive = captured.as_ref().is_ok_and(|current| {
+                current
+                    .as_ref()
+                    .is_some_and(|(p, _, _)| p.start_time == pair.1)
+            });
+            let fixed_owner_alive = fixed_name_target.is_some_and(|(name_pid, name_start)| {
+                same_birth_alive
+                    || if name_pid == record.pid {
+                        captured.as_ref().is_ok_and(|current| {
+                            current
+                                .as_ref()
+                                .is_some_and(|(p, _, _)| p.start_time == name_start)
+                        })
+                    } else {
+                        !ProcessInstance::capture(name_pid).is_ok_and(|current| {
+                            current.is_none_or(|(p, _, _)| p.start_time != name_start)
+                        })
+                    }
+            });
             if !collected_v2.contains(&pair)
                 && (key.2 == 1 || !same_birth_alive)
                 && let Err(error) =
@@ -782,6 +880,10 @@ impl PendingRegistryGc {
                     path: Some(name),
                     error,
                 });
+                remaining_json.insert(key);
+                continue;
+            }
+            if !fixed_birth_passed || fixed_owner_alive {
                 remaining_json.insert(key);
                 continue;
             }
@@ -997,14 +1099,18 @@ fn discard_staged_file(dir: &File, name: &str) {
     let _ = unlinkat(dir, name, UnlinkatFlags::NoRemoveDir);
 }
 
-fn publish_record(dir: &File, name: &str, record: &ServiceRecord) -> io::Result<()> {
+fn replace_record(dir: &File, name: &str, record: &ServiceRecord) -> io::Result<()> {
     publish_with_install(dir, &record.encode()?, |tmp, pin| {
         confirm_install(dir, name, pin, renameat(dir, tmp, dir, name))
     })
     .map(drop)
 }
 
-fn publish_mirror(dir: &File, name: &str, bytes: &[u8]) -> io::Result<File> {
+fn publish_record(dir: &File, name: &str, record: &ServiceRecord) -> io::Result<()> {
+    publish_new(dir, name, &record.encode()?).map(drop)
+}
+
+fn publish_new(dir: &File, name: &str, bytes: &[u8]) -> io::Result<File> {
     publish_with_install(dir, bytes, |tmp, pin| {
         install_if_absent(dir, tmp, name, pin)
     })
@@ -1062,15 +1168,72 @@ enum WriterStatus {
     Finished(UnregisterOutcome),
 }
 
+// The registration lock excludes an in-flight mirror-first publication. An
+// orphan mirror without its matching primary is recoverable on retry.
+fn remove_orphan_mirrors(directory: &File, legacy: &File, prefix: &str) -> io::Result<()> {
+    for entry in record_names(legacy)? {
+        let Some(primary) = entry.to_str().and_then(|name| name.strip_prefix("v1-")) else {
+            continue;
+        };
+        let Some((random, sequence)) = primary
+            .strip_prefix(prefix)
+            .and_then(|name| name.strip_suffix(".json"))
+            .and_then(|nonce| nonce.split_once('-'))
+        else {
+            continue;
+        };
+        if random.len() != 32
+            || !random.bytes().all(|b| b.is_ascii_hexdigit())
+            || sequence.parse::<u64>().is_err()
+            || entry_metadata(directory, OsStr::new(primary))?.is_some()
+        {
+            continue;
+        }
+        if entry_metadata(legacy, &entry)?.is_some_and(|meta| private_regular(&meta)) {
+            match unlinkat(legacy, &*entry, UnlinkatFlags::NoRemoveDir) {
+                Ok(()) | Err(nix::errno::Errno::ENOENT) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
 impl LinuxRegistrationHandle {
     pub(super) fn register(
         root: ProcessSnapshot,
         legacy_path: &Path,
     ) -> Result<Self, PlatformError> {
+        Self::register_with_after_mirror_hook(root, legacy_path, || {})
+    }
+
+    fn register_with_after_mirror_hook(
+        root: ProcessSnapshot,
+        legacy_path: &Path,
+        after_mirror: impl FnOnce(),
+    ) -> Result<Self, PlatformError> {
         let directory = open_directory(&legacy_path.with_file_name("service-registry"), true)?;
         let lock = open_lock(&directory)?;
         if local_locks(&lock)? {
             lock.lock_shared()?;
+        }
+        let _directory_guard;
+        let _process_guard;
+        if local_locks(&directory)? {
+            _directory_guard = registration_lock(&directory)?;
+        } else {
+            // The public API registers only the calling process. Within one PID
+            // namespace, concurrent publishers for this PID can only be threads
+            // of this process. Orphan recovery is scoped to its PID/birth pair.
+            if root.id != std::process::id() {
+                return Err(io::Error::new(
+                    ErrorKind::Unsupported,
+                    "lockless filesystems support self-registration only",
+                )
+                .into());
+            }
+            static SELF_REGISTRATION: Mutex<()> = Mutex::new(());
+            _process_guard = SELF_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
         }
         let Some((supervisor, stat, pin)) = ProcessInstance::capture(root.id)? else {
             return Err(PlatformError::NotFound(
@@ -1083,6 +1246,38 @@ impl LinuxRegistrationHandle {
             ));
         }
         let prefix = format!("svc-{}-{}-", root.id, supervisor.start_time);
+        // A legacy reader can remove the mirror while its v2 writer still owns children.
+        for entry in record_names(&directory)? {
+            let Some(id) = entry
+                .to_str()
+                .and_then(|name| name.strip_suffix(".json"))
+                .filter(|id| id.starts_with(&prefix) && valid_id(id))
+            else {
+                continue;
+            };
+            let parsed = read_record_bytes(&directory, &entry, MAX_RECORD_BYTES, false)?
+                .and_then(|(bytes, _)| ServiceRecord::parse(&bytes, id));
+            match parsed {
+                Some(ParsedRecord::Known(existing)) if existing.supervisor == supervisor => {
+                    return Err(io::Error::from(ErrorKind::AlreadyExists).into());
+                }
+                Some(ParsedRecord::Known(_)) => {}
+                _ if entry_metadata(&directory, &entry)?.is_none() => {}
+                _ => {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "cannot identify existing service registration",
+                    )
+                    .into());
+                }
+            }
+        }
+        let legacy_directory = open_directory(legacy_path, true)?;
+        let fixed_name = format!("{}-{}.json", root.id, root.started_at_micros);
+        if entry_metadata(&legacy_directory, OsStr::new(&fixed_name))?.is_some() {
+            return Err(io::Error::from(ErrorKind::AlreadyExists).into());
+        }
+        remove_orphan_mirrors(&directory, &legacy_directory, &prefix)?;
         let id = format!("{prefix}{}", nonce()?);
         let record = ServiceRecord {
             schema_version: SUPPORTED_SCHEMA_MAX,
@@ -1098,8 +1293,7 @@ impl LinuxRegistrationHandle {
             leader_verified: true,
         };
         let name = format!("{id}.json");
-        let legacy_name = format!("{}-{}.json", root.id, root.started_at_micros);
-        let legacy_directory = open_directory(legacy_path, true)?;
+        let legacy_name = format!("v1-{id}.json");
         let bytes = serde_json::to_vec(&Record {
             pid: root.id,
             started_at_micros: root.started_at_micros,
@@ -1107,19 +1301,9 @@ impl LinuxRegistrationHandle {
             stat_inode: None,
         })
         .map_err(io::Error::other)?;
-        let legacy_file = publish_mirror(&legacy_directory, &legacy_name, &bytes)?;
-        let authoritative = (|| -> io::Result<()> {
-            // A legacy reader can remove the mirror while its v2 writer still owns children.
-            for entry in record_names(&directory)? {
-                if entry.as_encoded_bytes().starts_with(prefix.as_bytes())
-                    && matches!(parse_authoritative(&directory, &entry)?, Some((ParsedRecord::Known(existing), _)) if existing.supervisor == supervisor)
-                {
-                    return Err(ErrorKind::AlreadyExists.into());
-                }
-            }
-            publish_record(&directory, &name, &record)
-        })();
-        if let Err(error) = authoritative {
+        let legacy_file = publish_new(&legacy_directory, &legacy_name, &bytes)?;
+        after_mirror();
+        if let Err(error) = publish_record(&directory, &name, &record) {
             if let Err(cleanup) = remove_mirror(&legacy_directory, &legacy_name, &legacy_file) {
                 return Err(io::Error::other(format!(
                     "authoritative registration failed: {error}; mirror rollback failed: {cleanup}"
@@ -1180,7 +1364,7 @@ impl LinuxRegistrationHandle {
             PlatformError::Invalid("service registry generation exhausted".into())
         })?;
         mutate(&mut next);
-        publish_record(&self.directory, &name, &next)?;
+        replace_record(&self.directory, &name, &next)?;
         writer.record = next;
         Ok(())
     }

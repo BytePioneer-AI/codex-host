@@ -1434,7 +1434,20 @@ mod tests {
                         .any(|p| p.id == worker as u32)
                 );
             }
-            assert!(!record.exists());
+            assert!(
+                path.join(format!(
+                    ".v1-exit.{}-{}",
+                    leader.id, leader.started_at_micros
+                ))
+                .is_file()
+            );
+            // Fixed legacy records may still be within birth grace; ensure the
+            // file is absent so cleanup_escaped exercises the ledger-only path.
+            match fs::remove_file(&record) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("unexpected error removing stale legacy record: {error}"),
+            }
             assert!(
                 session
                     .cleanup_escaped(Duration::from_secs(1))

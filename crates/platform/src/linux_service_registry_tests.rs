@@ -205,6 +205,9 @@ fn duplicate_registration_preserves_the_winner_and_older_records() {
     assert!(!mirror.exists());
     assert_eq!(winner.unregister().unwrap(), UnregisterOutcome::Removed);
 
+    let mirror = fixture
+        .legacy()
+        .join(format!("{}-{}.json", root.id, root.started_at_micros));
     let legacy = File::options()
         .write(true)
         .create_new(true)
@@ -285,10 +288,31 @@ fn failed_mirror_removal_retries_only_the_owned_file() {
             fs::remove_file(&mirror).unwrap();
             fixture.register()
         });
+        // Keep checking inode ownership if an external writer reuses the retired path.
+        let replacement = successor.as_ref().map(|_| {
+            let file = File::options()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&mirror)
+                .unwrap();
+            (&file).write_all(b"external replacement").unwrap();
+            file
+        });
         assert_eq!(handle.unregister().unwrap(), UnregisterOutcome::Removed);
         drop(handle);
         assert_eq!(mirror.exists(), replace);
+        if let Some(file) = replacement {
+            assert_eq!(
+                fs::metadata(&mirror).unwrap().ino(),
+                file.metadata().unwrap().ino()
+            );
+            assert_eq!(fs::read(&mirror).unwrap(), b"external replacement");
+        }
         if let Some(successor) = successor {
+            let successor_mirror = fixture.legacy().join(&successor.legacy_name);
+            assert!(successor_mirror.exists());
+            assert_ne!(mirror, successor_mirror);
             assert_eq!(record(&successor).state, RecordState::Prepared);
             assert_eq!(read_legacy(&fixture.legacy()).unwrap().witnesses.len(), 1);
         }
@@ -1409,6 +1433,24 @@ fn unwitnessed_stale_json_does_not_clamp_later_official_witness_deadline() {
 #[test]
 #[ignore = "requires an authorized writable NFS mount in one PID namespace"]
 fn real_nfs_mount_preserves_atomic_handoff_and_cross_scan_protection() {
+    check_real_mount(
+        "real_nfs_mount_preserves_atomic_handoff_and_cross_scan_protection",
+        "CODEXHOST_NFS_TEST_DIR",
+        nix::sys::statfs::NFS_SUPER_MAGIC,
+    );
+}
+
+#[test]
+#[ignore = "requires an authorized writable FUSE mount in one PID namespace"]
+fn real_fuse_mount_preserves_atomic_handoff_and_cross_scan_protection() {
+    check_real_mount(
+        "real_fuse_mount_preserves_atomic_handoff_and_cross_scan_protection",
+        "CODEXHOST_FUSE_TEST_DIR",
+        nix::sys::statfs::FUSE_SUPER_MAGIC,
+    );
+}
+
+fn check_real_mount(name: &str, mount_env: &str, filesystem: nix::sys::statfs::FsType) {
     use crate::linux_process_observation::tree_snapshots;
     use crate::process::ObservedProcessTree;
     use nix::sys::{
@@ -1417,26 +1459,26 @@ fn real_nfs_mount_preserves_atomic_handoff_and_cross_scan_protection() {
     };
     use nix::unistd::Pid;
     use std::io::{BufRead, BufReader};
-    const TEST: &str = "independent_service::linux_service_registry::tests::real_nfs_mount_preserves_atomic_handoff_and_cross_scan_protection";
+    let test = format!("independent_service::linux_service_registry::tests::{name}");
     const ROLE: &str = "CODEXHOST_TEST_NFS_ROLE";
     let command = |role: &str| {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
-            .args(["--exact", TEST, "--ignored", "--nocapture"])
+            .args(["--exact", test.as_str(), "--ignored", "--nocapture"])
             .env(ROLE, role);
         command
     };
     let role = std::env::var(ROLE);
     if !matches!(role.as_deref(), Ok("supervisor" | "observer")) {
         let nfs = PathBuf::from(
-            std::env::var_os("CODEXHOST_NFS_TEST_DIR")
-                .expect("set CODEXHOST_NFS_TEST_DIR to an authorized NFS mount"),
+            std::env::var_os(mount_env)
+                .expect("set the test directory to an authorized writable mount"),
         );
         let home = Fixture(nix::unistd::mkdtemp(&nfs.join("codexhost-nfs-XXXXXX")).unwrap());
         let dir = open_directory(&home.0, false).unwrap();
         assert_eq!(
             nix::sys::statfs::fstatfs(&dir).unwrap().filesystem_type(),
-            nix::sys::statfs::NFS_SUPER_MAGIC
+            filesystem
         );
         let output = command("observer").env("HOME", &home.0).output().unwrap();
         assert!(
@@ -1450,11 +1492,21 @@ fn real_nfs_mount_preserves_atomic_handoff_and_cross_scan_protection() {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     let legacy = home.join(".codexhost/independent-processes");
     if role.as_deref() == Ok("supervisor") {
-        let handle = LinuxRegistrationHandle::register(
-            crate::process_snapshot(std::process::id()).unwrap(),
-            &legacy,
-        )
-        .unwrap();
+        let start = Barrier::new(2);
+        let register = || {
+            start.wait();
+            crate::register_independent_service()
+        };
+        let (first, second) = std::thread::scope(|scope| {
+            let other = scope.spawn(register);
+            (register(), other.join().unwrap())
+        });
+        let (handle, error) = match (first, second) {
+            (Ok(handle), Err(error)) | (Err(error), Ok(handle)) => (handle, error),
+            _ => panic!("expected one successful self-registration and one duplicate"),
+        };
+        assert!(matches!(error, PlatformError::Io(e) if e.kind() == ErrorKind::AlreadyExists));
+        let handle = handle.handle;
         println!("phase prepared");
         let mut lines = std::io::stdin().lock().lines();
         assert_eq!(lines.next().unwrap().unwrap(), "commit");
@@ -1477,7 +1529,7 @@ fn real_nfs_mount_preserves_atomic_handoff_and_cross_scan_protection() {
     let dir = open_directory(&home, false).unwrap();
     assert_eq!(
         nix::sys::statfs::fstatfs(&dir).unwrap().filesystem_type(),
-        nix::sys::statfs::NFS_SUPER_MAGIC
+        filesystem
     );
     assert!(!local_locks(&dir).unwrap());
     nix::sys::prctl::set_child_subreaper(true).unwrap();
@@ -1799,4 +1851,485 @@ fn v1_history_corrupt_exit_preserves_its_marker_and_collects_other_history() {
             .is_empty()
     );
     assert!(!fixture.legacy().join(marker(bad)).exists());
+}
+
+#[test]
+fn parse_legacy_fixed_name_matches_canonical_v1_filenames_only() {
+    assert_eq!(
+        parse_legacy_fixed_name(OsStr::new("42-10000.json")),
+        Some((42, 10000))
+    );
+    assert_eq!(
+        parse_legacy_fixed_name(OsStr::new("1-0.json")),
+        Some((1, 0))
+    );
+    for non_fixed in [
+        "v1-svc-42-10000-0123456789abcdef0123456789abcdef-0.json",
+        "42-10000-99.json",
+        "042-10000.json",
+        "42-+10000.json",
+        "old.json",
+        "42-10000.tmp",
+    ] {
+        assert_eq!(
+            parse_legacy_fixed_name(OsStr::new(non_fixed)),
+            None,
+            "{non_fixed}"
+        );
+    }
+}
+
+#[test]
+fn delayed_gc_preserves_same_path_legacy_fixed_successor_and_collects_after_exit() {
+    for lockless in [false, true] {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.legacy()).unwrap();
+        let mut supervisor = ChildGuard(
+            Command::new("/bin/sleep")
+                .arg("120")
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let root = crate::process_snapshot(supervisor.0.id()).unwrap();
+        let live_inode = ProcessInstance::capture(root.id)
+            .unwrap()
+            .unwrap()
+            .0
+            .stat_inode;
+        let fixed_name = format!("{}-{}.json", root.id, root.started_at_micros);
+        let fixed = fixture.legacy().join(&fixed_name);
+        let stale = Record {
+            pid: root.id,
+            started_at_micros: root.started_at_micros,
+            executable: root.executable.clone(),
+            stat_inode: Some(live_inode ^ 1),
+        };
+        let old_file = File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&fixed)
+            .unwrap();
+        serde_json::to_writer(&old_file, &stale).unwrap();
+        let now = now_unix_ms();
+        old_file
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(now - 60_000))
+            .unwrap();
+        drop(old_file);
+
+        let (_, delayed_gc) = fixture.sample_at(now, lockless);
+        let mut successor_inode = None;
+        let successor_bytes = serde_json::to_vec(&Record {
+            pid: root.id,
+            started_at_micros: root.started_at_micros,
+            executable: root.executable.clone(),
+            stat_inode: None,
+        })
+        .unwrap();
+        let past_birth = root
+            .started_at_micros
+            .saturating_add(LEGACY_FIXED_NAME_BIRTH_GRACE_MICROS)
+            .saturating_add(1_000_000);
+        let result = delayed_gc.run_at_with_boot_clock(now, past_birth, || {
+            // Uncoordinated removal followed by a live v1 successor at the same fixed path.
+            fs::remove_file(&fixed).unwrap();
+            let file = File::options()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&fixed)
+                .unwrap();
+            (&file).write_all(&successor_bytes).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(now - 60_000))
+                .unwrap();
+            successor_inode = Some(file.metadata().unwrap().ino());
+        });
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert!(
+            fixed.exists(),
+            "delayed GC unlinked same-path fixed successor"
+        );
+        assert_eq!(
+            fs::metadata(&fixed).unwrap().ino(),
+            successor_inode.unwrap()
+        );
+        assert_eq!(fs::read(&fixed).unwrap(), successor_bytes);
+        let (evidence, track_gc) = fixture.sample_at(now, lockless);
+        assert_eq!(evidence.registrations.len(), 1);
+        assert!(evidence.registrations[0].is_legacy_v1);
+        assert_eq!(
+            evidence.registrations[0].legacy_key(),
+            (root.id, root.started_at_micros, 2)
+        );
+        assert!(
+            track_gc
+                .run_at_with_boot_clock(now, past_birth, || {})
+                .errors
+                .is_empty()
+        );
+        assert!(fixed.exists());
+
+        supervisor.0.kill().unwrap();
+        supervisor.0.wait().unwrap();
+        let before_birth = root
+            .started_at_micros
+            .saturating_add(LEGACY_FIXED_NAME_BIRTH_GRACE_MICROS)
+            .saturating_sub(1);
+        let exit_time = now + 1_000;
+        let (_, early_gc) = fixture.sample_at(exit_time, lockless);
+        let early = early_gc.run_at_with_boot_clock(exit_time, before_birth, || {});
+        assert!(early.errors.is_empty(), "{:?}", early.errors);
+        assert!(
+            fixed.exists(),
+            "fixed legacy file must wait for boot birth grace"
+        );
+        let gen2_witness = fixture
+            .legacy()
+            .join(format!(".v1-exit.{}-{}.2", root.id, root.started_at_micros));
+        assert!(gen2_witness.exists());
+
+        let collect_time = exit_time + 31_000;
+        let collect_boot = root
+            .started_at_micros
+            .saturating_add(LEGACY_FIXED_NAME_BIRTH_GRACE_MICROS);
+        let (_, final_gc) = fixture.sample_at(collect_time, lockless);
+        let final_result = final_gc.run_at_with_boot_clock(collect_time, collect_boot, || {});
+        assert!(final_result.errors.is_empty(), "{:?}", final_result.errors);
+        assert!(
+            !fixed.exists(),
+            "expired fixed legacy file was not collected"
+        );
+    }
+}
+
+#[test]
+fn delayed_gc_preserves_unique_v2_mirror_successor() {
+    for unregister in [false, true] {
+        let fixture = Fixture::new();
+        let supervisor = ChildGuard(
+            Command::new("/bin/sleep")
+                .arg("120")
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let root = crate::process_snapshot(supervisor.0.id()).unwrap();
+        let register =
+            || LinuxRegistrationHandle::register(root.clone(), &fixture.legacy()).unwrap();
+        let first = register();
+        let old = fixture.legacy().join(&first.legacy_name);
+        assert_eq!(first.unregister().unwrap(), UnregisterOutcome::Removed);
+        let old_inode = ProcessInstance::capture(root.id)
+            .unwrap()
+            .unwrap()
+            .0
+            .stat_inode
+            ^ 1;
+        let stale = Record {
+            pid: root.id,
+            started_at_micros: root.started_at_micros,
+            executable: root.executable.clone(),
+            stat_inode: Some(old_inode),
+        };
+        let file = File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&old)
+            .unwrap();
+        serde_json::to_writer(&file, &stale).unwrap();
+        let now = now_unix_ms();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(now - 60_000))
+            .unwrap();
+        drop(file);
+
+        let (_, delayed_gc) = fixture.sample_at(now, true);
+        let mut successor = None;
+        let mut mirror_info = None;
+        let result = delayed_gc.run_at_with_legacy_publish_hook(now, || {
+            let (_, other) = fixture.sample_at(now, true);
+            let other_result = other.run_at(now);
+            assert!(
+                other_result.errors.is_empty() && !old.exists(),
+                "{:?}",
+                other_result.errors
+            );
+            let next = register();
+            let mirror = fixture.legacy().join(&next.legacy_name);
+            let primary = fixture.authoritative().join(format!("{}.json", next.id()));
+            let inode = fs::metadata(&mirror).unwrap().ino();
+            if unregister {
+                assert_eq!(next.unregister().unwrap(), UnregisterOutcome::Removed);
+            }
+            mirror_info = Some((mirror, primary, inode, next.id().to_owned()));
+            successor = Some(next);
+        });
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let (mirror, primary, inode, id) = mirror_info.unwrap();
+        let evidence = fixture.scan().collect_evidence().unwrap().0;
+        if unregister {
+            assert!(!mirror.exists() && !primary.exists());
+            assert!(evidence.registrations.is_empty());
+        } else {
+            assert!(mirror.exists(), "delayed GC unlinked the successor mirror");
+            assert_eq!(fs::metadata(&mirror).unwrap().ino(), inode);
+            assert!(primary.exists());
+            assert_eq!(evidence.registrations.len(), 1);
+            assert_eq!(evidence.registrations[0].service_instance_id, id);
+        }
+        assert!(!old.exists());
+        drop(successor);
+    }
+}
+
+#[test]
+fn fixed_name_mismatched_pid_preserves_live_name_owner() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.legacy()).unwrap();
+    let mut dead = worker();
+    let dead_snapshot = crate::process_snapshot(dead.0.id()).unwrap();
+    dead.0.kill().unwrap();
+    dead.0.wait().unwrap();
+    let mut live = ChildGuard(
+        Command::new("/bin/sleep")
+            .arg("120")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let live_snapshot = crate::process_snapshot(live.0.id()).unwrap();
+    let fixed = fixture.legacy().join(format!(
+        "{}-{}.json",
+        live_snapshot.id, live_snapshot.started_at_micros
+    ));
+    let file = File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&fixed)
+        .unwrap();
+    serde_json::to_writer(
+        &file,
+        &Record {
+            pid: dead_snapshot.id,
+            started_at_micros: dead_snapshot.started_at_micros,
+            executable: dead_snapshot.executable,
+            stat_inode: None,
+        },
+    )
+    .unwrap();
+    let now = now_unix_ms();
+    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(now - 60_000))
+        .unwrap();
+    drop(file);
+    let past_birth = live_snapshot
+        .started_at_micros
+        .max(dead_snapshot.started_at_micros)
+        .saturating_add(LEGACY_FIXED_NAME_BIRTH_GRACE_MICROS)
+        .saturating_add(1_000_000);
+
+    let (_, gc) = fixture.sample_at(now, false);
+    assert!(
+        gc.run_at_with_boot_clock(now, past_birth, || {})
+            .errors
+            .is_empty()
+    );
+    assert!(
+        fixed.exists(),
+        "must not unlink fixed file owned by a live PID/start"
+    );
+
+    live.0.kill().unwrap();
+    live.0.wait().unwrap();
+    let (_, gc) = fixture.sample_at(now, false);
+    assert!(
+        gc.run_at_with_boot_clock(now, past_birth, || {})
+            .errors
+            .is_empty()
+    );
+    assert!(
+        !fixed.exists(),
+        "fixed file must be collected after name owner exits"
+    );
+}
+
+#[test]
+fn registration_lock_serializes_alias_writers_and_recovers_orphan_mirrors() {
+    const TEST: &str = "independent_service::linux_service_registry::tests::registration_lock_serializes_alias_writers_and_recovers_orphan_mirrors";
+    const ROLE: &str = "CODEXHOST_TEST_REG_LOCK_ROLE";
+    let wait_file = |path: &Path| {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !path.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    if std::env::var(ROLE).as_deref() == Ok("register") {
+        let root = PathBuf::from(std::env::var_os("CODEXHOST_TEST_REG_ROOT").unwrap());
+        let marker = PathBuf::from(std::env::var_os("CODEXHOST_TEST_REG_MARKER").unwrap());
+        let pid: u32 = std::env::var("CODEXHOST_TEST_REG_PID")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let pause = std::env::var_os("CODEXHOST_TEST_REG_PAUSE").map(PathBuf::from);
+        let legacy = root.join("independent-processes");
+        fs::write(marker.with_extension("started"), []).unwrap();
+        let write_result = |value: &str| {
+            let pending = marker.with_extension("pending");
+            fs::write(&pending, value).unwrap();
+            fs::rename(pending, &marker).unwrap();
+        };
+        match LinuxRegistrationHandle::register_with_after_mirror_hook(
+            crate::process_snapshot(pid).unwrap(),
+            &legacy,
+            || {
+                if let Some(pause) = &pause {
+                    fs::write(pause, []).unwrap();
+                    wait_file(&pause.with_extension("release"));
+                }
+            },
+        ) {
+            Ok(handle) => {
+                write_result(handle.id());
+                wait_file(&marker.with_extension("release"));
+                assert_eq!(handle.unregister().unwrap(), UnregisterOutcome::Removed);
+            }
+            Err(PlatformError::Io(e)) if e.kind() == ErrorKind::AlreadyExists => {
+                write_result("duplicate");
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+        return;
+    }
+    let json_paths = |dir: &Path| -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension() == Some(OsStr::new("json")))
+            .collect()
+    };
+    let helper = |root: &Path, pid: u32, marker: &Path| {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", TEST, "--nocapture"])
+            .env(ROLE, "register")
+            .env("CODEXHOST_TEST_REG_ROOT", root)
+            .env("CODEXHOST_TEST_REG_PID", pid.to_string())
+            .env("CODEXHOST_TEST_REG_MARKER", marker);
+        cmd
+    };
+
+    // 1. Two processes racing via a symlink alias serialize on the directory inode flock.
+    let fixture = Fixture::new();
+    let supervisor = ChildGuard(
+        Command::new("/bin/sleep")
+            .arg("120")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let alias_dir = Fixture::new();
+    let alias = alias_dir.0.join("alias");
+    std::os::unix::fs::symlink(&fixture.0, &alias).unwrap();
+    let a = fixture.0.join("a");
+    let b = fixture.0.join("b");
+    let pause = fixture.0.join("after-mirror");
+    let mut first = ChildGuard(
+        helper(&fixture.0, supervisor.0.id(), &a)
+            .env("CODEXHOST_TEST_REG_PAUSE", &pause)
+            .spawn()
+            .unwrap(),
+    );
+    wait_file(&pause);
+    assert_eq!(json_paths(&fixture.legacy()).len(), 1);
+    assert!(json_paths(&fixture.authoritative()).is_empty());
+    let mut second = ChildGuard(helper(&alias, supervisor.0.id(), &b).spawn().unwrap());
+    wait_file(&b.with_extension("started"));
+    let lock = File::open(fixture.authoritative()).unwrap();
+    assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
+    let inode = format!(":{}", lock.metadata().unwrap().ino());
+    let waiter = second.0.id().to_string();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        let locks = fs::read_to_string("/proc/locks").unwrap();
+        if locks.lines().any(|line| {
+            line.contains("-> FLOCK")
+                && line.split_whitespace().any(|word| word == waiter)
+                && line.split_whitespace().any(|word| word.ends_with(&inode))
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "alias writer did not queue on the held flock: {locks}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    fs::write(pause.with_extension("release"), []).unwrap();
+    wait_file(&a);
+    wait_file(&b);
+    let id = fs::read_to_string(&a).unwrap();
+    let other = fs::read_to_string(&b).unwrap();
+    let mirrors = json_paths(&fixture.legacy());
+    let primary = json_paths(&fixture.authoritative());
+    assert_eq!(
+        (other.as_str(), mirrors.len(), primary.len()),
+        ("duplicate", 1, 1),
+        "first={id}, second={other}"
+    );
+    assert_eq!(primary[0].file_stem().unwrap(), id.as_str());
+    let evidence = fixture.scan().collect_evidence().unwrap().0;
+    assert_eq!(evidence.registrations.len(), 1);
+    assert_eq!(evidence.registrations[0].service_instance_id, id);
+    fs::write(a.with_extension("release"), []).unwrap();
+    assert!(first.0.wait().unwrap().success() && second.0.wait().unwrap().success());
+
+    // 2. An interrupted publisher leaves an orphan mirror that a retry cleans up.
+    let retry_fixture = Fixture::new();
+    let orphan_pause = retry_fixture.0.join("mirror-durable");
+    let mut interrupted = ChildGuard(
+        helper(
+            &retry_fixture.0,
+            supervisor.0.id(),
+            &retry_fixture.0.join("done"),
+        )
+        .env("CODEXHOST_TEST_REG_PAUSE", &orphan_pause)
+        .spawn()
+        .unwrap(),
+    );
+    wait_file(&orphan_pause);
+    let orphan = json_paths(&retry_fixture.legacy());
+    assert_eq!(orphan.len(), 1);
+    assert!(json_paths(&retry_fixture.authoritative()).is_empty());
+    interrupted.0.kill().unwrap();
+    interrupted.0.wait().unwrap();
+    let root = crate::process_snapshot(supervisor.0.id()).unwrap();
+    let winner = LinuxRegistrationHandle::register(root.clone(), &retry_fixture.legacy()).unwrap();
+    assert_eq!(
+        json_paths(&retry_fixture.legacy()),
+        [retry_fixture.legacy().join(&winner.legacy_name)]
+    );
+    assert_eq!(
+        json_paths(&retry_fixture.authoritative()),
+        [retry_fixture
+            .authoritative()
+            .join(format!("{}.json", winner.id()))]
+    );
+    assert!(!orphan[0].exists());
+    assert!(
+        matches!(LinuxRegistrationHandle::register(root, &retry_fixture.legacy()),
+        Err(PlatformError::Io(e)) if e.kind() == ErrorKind::AlreadyExists)
+    );
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import * as contracts from "../src/index.js";
 
 const roomId = "746485d4-46a0-4ec6-b15f-c2fa5dec3030";
@@ -209,6 +210,33 @@ describe("Group Chat contracts", () => {
     expect(
       contracts.groupsCreateParamsSchema.safeParse({ defaultCwd: "   ", members: [] }).success,
     ).toBe(false);
+  });
+
+  it("encodes 0 and >20 hop limits into v0.34.0-compatible room fields", () => {
+    const v034RoomSchema = z.object({
+      maxAgentHops: z.int().positive().max(contracts.LEGACY_MAX_GROUP_AGENT_HOPS),
+    });
+    for (const hops of [0, 1, 10, 20, 21, contracts.MAX_GROUP_AGENT_HOPS]) {
+      const encoded = contracts.encodeGroupMaxAgentHops(hops);
+      const parsed = contracts.groupRoomSchema.parse({ ...room, ...encoded });
+      expect(v034RoomSchema.safeParse(parsed).success).toBe(true);
+      expect(contracts.resolveGroupMaxAgentHops(parsed)).toBe(hops);
+      if (hops >= 1 && hops <= contracts.LEGACY_MAX_GROUP_AGENT_HOPS) {
+        expect(parsed.maxAgentHops).toBe(hops);
+        expect(parsed.relayHopLimit).toBeUndefined();
+      } else {
+        expect(parsed.maxAgentHops).toBe(contracts.LEGACY_MAX_GROUP_AGENT_HOPS);
+        expect(parsed.relayHopLimit).toBe(hops);
+      }
+    }
+    expect(
+      contracts.normalizeGroupRoomMaxAgentHops(
+        contracts.groupRoomSchema.parse({ ...room, maxAgentHops: 0 }),
+      ),
+    ).toMatchObject({
+      maxAgentHops: contracts.LEGACY_MAX_GROUP_AGENT_HOPS,
+      relayHopLimit: 0,
+    });
   });
 
   it("rejects invalid IDs, sequences and hop limits", () => {

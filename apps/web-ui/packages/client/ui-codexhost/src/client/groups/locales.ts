@@ -63,7 +63,7 @@ export const en = {
   "settings.maxAgentHops": "Relay hop limit",
   "settings.maxAgentHops.hint": "0 = unlimited",
   "settings.maxAgentHops.unlimitedCaution":
-    "Unlimited relay is active for unattended runs. This may consume significant tokens—pause relay or stop members anytime.",
+    "Unlimited relay is active for unattended runs. This may consume significant tokens—turn off member @ relay in group settings or stop running members anytime.",
   "settings.memberNames": "Manage members ({count})",
   "settings.pin": "Pin to top",
   "settings.unpin": "Unpin from top",
@@ -258,7 +258,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "settings.maxAgentHops": "自动接力跳数上限",
   "settings.maxAgentHops.hint": "0 表示不限制",
   "settings.maxAgentHops.unlimitedCaution":
-    "当前为不限制模式（适合挂机推进），可能持续消耗较多 Token，随时可暂停接力或停止成员。",
+    "当前为不限制模式（适合挂机推进），可能持续消耗较多 Token，随时可在群设置关闭互相 @ 接力或停止运行中的成员。",
   "settings.memberNames": "成员管理（{count}）",
   "settings.pin": "置顶群聊",
   "settings.unpin": "取消置顶",

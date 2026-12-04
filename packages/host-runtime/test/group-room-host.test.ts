@@ -15,6 +15,7 @@ import {
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_METHOD,
+  LEGACY_MAX_GROUP_AGENT_HOPS,
   ROLES_SAVE_METHOD,
   clientWorkspaceSnapshotSchema,
   formatGroupMemberMentionLink,
@@ -29,6 +30,7 @@ import {
   groupsUpdateResultSchema,
   harnessIdSchema,
   hostThreadIdSchema,
+  resolveGroupMaxAgentHops,
   rolesSaveResultSchema,
   type ClientChannelEvent,
   type JsonObject,
@@ -374,13 +376,17 @@ it("stops after ten agent hops by default and clears the breaker on the next hum
 
 it("allows unlimited agent relays at zero and trips the breaker after setting a finite limit", async () => {
   const { call, create, post, read, started, answer } = await setup();
-  const { roomId, members } = await create(
+  const created = await create(
     [
       { kind: "harness", harnessId: "pi", handle: "a" },
       { kind: "harness", harnessId: "pi", handle: "b" },
     ],
     { maxAgentHops: 0 },
   );
+  const { roomId, members } = created;
+  expect(created.maxAgentHops).toBe(LEGACY_MAX_GROUP_AGENT_HOPS);
+  expect(created.relayHopLimit).toBe(0);
+  expect(resolveGroupMaxAgentHops(created)).toBe(0);
   await post(roomId, `${formatGroupMemberMentionLink("a", "a")} kick off`);
   for (let hop = 0; hop < 4; hop++) {
     const session = hop % 2;
@@ -400,10 +406,19 @@ it("allows unlimited agent relays at zero and trips the breaker after setting a 
     expect(messages.some((m) => m.senderType === "system")).toBe(false);
   });
 
+  const raised = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, maxAgentHops: 50 }),
+  );
+  expect(raised.room.maxAgentHops).toBe(LEGACY_MAX_GROUP_AGENT_HOPS);
+  expect(raised.room.relayHopLimit).toBe(50);
+  expect(resolveGroupMaxAgentHops(raised.room)).toBe(50);
+
   const updated = groupsUpdateResultSchema.parse(
     await call(GROUPS_UPDATE_METHOD, { roomId, maxAgentHops: 2 }),
   );
   expect(updated.room.maxAgentHops).toBe(2);
+  expect(updated.room.relayHopLimit).toBeUndefined();
+  expect(resolveGroupMaxAgentHops(updated.room)).toBe(2);
   await answer(hop4Turn, 0, `${formatGroupMemberMentionLink("b", "b")} stop?`);
   await vi.waitFor(async () => {
     const messages = await read(roomId);

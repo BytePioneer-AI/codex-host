@@ -95,7 +95,7 @@ it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events o
     [GROUPS_GET_METHOD]: { room: ROOM, messages: [MESSAGE], hasMore: false },
     [GROUPS_CREATE_METHOD]: { room: ROOM },
     [GROUPS_UPDATE_METHOD]: {
-      room: { ...ROOM, title: "Updated Room", pinned: true, maxAgentHops: 0 },
+      room: { ...ROOM, title: "Updated Room", pinned: true, maxAgentHops: 20, relayHopLimit: 0 },
     },
     [GROUPS_DELETE_METHOD]: { deleted: true },
     [GROUPS_ADD_MEMBER_METHOD]: { room: ROOM, member: MEMBER },

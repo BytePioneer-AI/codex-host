@@ -103,34 +103,40 @@ export interface SidebarThreadStateRepair {
  * dependencies. No Thread state, titles, ordering or archive filters are written.
  */
 export function repairSidebarThreadState(owner: unknown): SidebarThreadStateRepair | null {
-  if (!record(owner)) return null;
+  if (!record(owner) || owner.memoizedState == null) return null;
   const key = identity(owner);
   if (!key) return null;
   const candidates: Subscription[] = [];
   try {
-    for (const hook of hooks(owner)) {
+    let hook: unknown = owner.memoizedState;
+    let count = 0;
+    while (record(hook) && count < 4096) {
+      count += 1;
       const candidate = subscription(hook);
-      if (!candidate) continue;
-      const { atom, store, subscriber, instance } = candidate;
-      if (
-        instance.value !== null ||
-        store.get(atom) !== null ||
-        subscriber.getSnapshot() !== null ||
-        instance.getSnapshot() !== null
-      )
-        continue;
-      const value = atom.read((dependency) => store.get(dependency));
-      if (
-        record(value) &&
-        record(value.summary) &&
-        value.summary.modelProvider === "codexhost" &&
-        value.summary.conversationId === key.threadId &&
-        value.summary.hostId === key.hostId &&
-        Array.isArray(value.requests) &&
-        typeof value.resumeState === "string"
-      )
-        candidates.push(candidate);
+      if (candidate) {
+        const { atom, store, subscriber, instance } = candidate;
+        if (
+          instance.value === null &&
+          store.get(atom) === null &&
+          subscriber.getSnapshot() === null &&
+          instance.getSnapshot() === null
+        ) {
+          const value = atom.read((dependency) => store.get(dependency));
+          if (
+            record(value) &&
+            record(value.summary) &&
+            value.summary.modelProvider === "codexhost" &&
+            value.summary.conversationId === key.threadId &&
+            value.summary.hostId === key.hostId &&
+            Array.isArray(value.requests) &&
+            typeof value.resumeState === "string"
+          )
+            candidates.push(candidate);
+        }
+      }
+      hook = hook.next;
     }
+    if (hook != null) return null;
   } catch {
     return null;
   }
@@ -208,16 +214,35 @@ function sidebarOwners(root: ParentNode): Set<RecordValue> {
     const first =
       key && committedReactAncestors(Object.getOwnPropertyDescriptor(element, key)?.value)[0];
     if (!first) continue;
-    const stack = [first];
+    const stack: RecordValue[] = [first];
     const seen = new Set<RecordValue>();
     while (stack.length && seen.size < 200_000) {
       const fiber = stack.pop();
       if (!fiber) break;
       if (seen.has(fiber)) return new Set();
       seen.add(fiber);
-      if (identity(fiber)) owners.add(fiber);
-      if (fiber !== first && record(fiber.sibling)) stack.push(fiber.sibling);
-      if (record(fiber.child)) stack.push(fiber.child);
+      const type = fiber.type;
+      let descend = true;
+      if (typeof type === "string") {
+        // Host DOM elements cannot hold React hooks; once a rendered row host or
+        // SVG subtree is reached, its descendants cannot contain another row owner.
+        if (type === "svg") {
+          descend = false;
+        } else {
+          const props = fiber.memoizedProps;
+          if (typeof props === "object" && props !== null && ROW in (props as RecordValue)) {
+            descend = false;
+          }
+        }
+      } else if (identity(fiber)) {
+        owners.add(fiber);
+      }
+      const sibling = fiber !== first ? fiber.sibling : null;
+      if (typeof sibling === "object" && sibling !== null) stack.push(sibling as RecordValue);
+      if (descend) {
+        const child = fiber.child;
+        if (typeof child === "object" && child !== null) stack.push(child as RecordValue);
+      }
     }
     if (stack.length) return new Set();
   }

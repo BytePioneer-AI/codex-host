@@ -718,7 +718,7 @@ export function installCurrentRendererAdapter(): {
     permissionModeId?: HarnessPermissionModeId,
     composer?: Element,
   ): boolean;
-  canOpenHandoff(composer: Element): boolean;
+  canOpenHandoff(composer: Element, hostId?: string | null): boolean;
   openHandoff(composer: Element, targetHarnessId?: string, anchor?: HTMLElement): boolean;
   dispose(): void;
 } {
@@ -1035,7 +1035,8 @@ export function installCurrentRendererAdapter(): {
     status: liveStatus,
     modelControl,
     applyAgent,
-    canOpenHandoff: (composer: Element) => handoffControl.canOpenForComposer(composer),
+    canOpenHandoff: (composer: Element, hostId?: string | null) =>
+      handoffControl.canOpenForComposer(composer, hostId),
     openHandoff: (composer: Element, targetHarnessId?: string, anchor?: HTMLElement) =>
       handoffControl.openForComposer(composer, {
         ...(targetHarnessId === undefined ? {} : { targetHarnessId }),

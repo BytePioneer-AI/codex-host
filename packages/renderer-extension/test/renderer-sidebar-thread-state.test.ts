@@ -161,6 +161,94 @@ describe("sidebar Thread state cache repair", () => {
     control.dispose();
   });
 
+  it("prunes rendered row host and svg subtrees while repairing React.memo-wrapped render-null rows", () => {
+    const broken = fixture();
+    const healthy = fixture();
+    healthy.instance.value = { summary: { conversationId: "healthy" } };
+
+    let visitedPrunedRowChild = false;
+    let visitedPrunedSvgChild = false;
+    const prunedRowDescendant = {
+      type: "span",
+      get memoizedProps() {
+        visitedPrunedRowChild = true;
+        return {};
+      },
+      child: null,
+      sibling: null,
+    };
+    const renderedRowHost = {
+      type: "div",
+      memoizedProps: {
+        "data-app-action-sidebar-thread-row": "",
+        "data-app-action-sidebar-thread-id": "local:healthy",
+        "data-app-action-sidebar-thread-host-id": "local",
+      },
+      child: prunedRowDescendant,
+      sibling: null,
+    };
+    const healthyOwner = {
+      type: function HealthyRow() {},
+      memoizedProps: healthy.owner.memoizedProps,
+      memoizedState: healthy.hook,
+      child: renderedRowHost,
+      sibling: null,
+    };
+    const healthyMemo = {
+      type: { $$typeof: Symbol.for("react.memo") },
+      memoizedProps: healthy.owner.memoizedProps,
+      memoizedState: null,
+      child: healthyOwner,
+      sibling: null as unknown,
+    };
+    const brokenOwner = {
+      type: function BrokenRow() {},
+      memoizedProps: broken.owner.memoizedProps,
+      memoizedState: broken.hook,
+      child: null,
+      sibling: null,
+    };
+    const brokenMemo = {
+      type: { $$typeof: Symbol.for("react.memo") },
+      memoizedProps: broken.owner.memoizedProps,
+      memoizedState: null,
+      child: brokenOwner,
+      sibling: null as unknown,
+    };
+    const svgPath = {
+      type: "path",
+      get memoizedProps() {
+        visitedPrunedSvgChild = true;
+        return {};
+      },
+      child: null,
+      sibling: null,
+    };
+    const headerSvg = {
+      type: "svg",
+      memoizedProps: {},
+      child: svgPath,
+      sibling: healthyMemo,
+    };
+    healthyMemo.sibling = brokenMemo;
+
+    const sidebar = { type: "div", child: headerSvg, return: null as unknown, memoizedProps: {} };
+    const root = { child: sidebar, stateNode: { current: null as unknown } };
+    sidebar.return = root;
+    root.stateNode.current = root;
+    const element = { __reactFiber$test: sidebar };
+    const dom = { querySelectorAll: () => [element] } as unknown as ParentNode;
+    const control = createRendererSidebarThreadState(dom);
+    try {
+      control.refresh();
+      expect(broken.instance.value).toMatchObject({ summary: { conversationId: "thread" } });
+      expect(visitedPrunedRowChild).toBe(false);
+      expect(visitedPrunedSvgChild).toBe(false);
+    } finally {
+      control.dispose();
+    }
+  });
+
   it("restores patched getters when subscribing to the new selector fails", () => {
     const f = fixture();
     const getSnapshot = f.instance.getSnapshot;

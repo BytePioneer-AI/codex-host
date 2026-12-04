@@ -367,7 +367,7 @@ export interface RendererBindingProbeApi {
     applyAgent?: ApplyAdapterAgent,
     modelControl?: RendererModelClient | null,
     openHandoff?: OpenAdapterHandoff,
-    canOpenHandoff?: (composer: Element) => boolean,
+    canOpenHandoff?: (composer: Element, hostId?: string | null) => boolean,
   ): void;
   dispose(): void;
 }
@@ -912,11 +912,19 @@ export function installRendererBindingProbe(
   let refreshTargetsOnNextScan = false;
   let adapterDispose: (() => void) | null = null;
   let applyAdapterAgent: ApplyAdapterAgent | null = null;
-  let canOpenAdapterHandoff: ((composer: Element) => boolean) | null = null;
+  let canOpenAdapterHandoff: ((composer: Element, hostId?: string | null) => boolean) | null = null;
   let openAdapterHandoff: OpenAdapterHandoff | null = null;
   let modelControl: RendererModelClient | null = null;
+  let scanComposerHostIds: Map<Element, string | null> | null = null;
   const activeModelHostId = (composer?: Element): string | null => {
     if (!modelControl) return null;
+    if (composer && scanComposerHostIds) {
+      if (scanComposerHostIds.has(composer)) return scanComposerHostIds.get(composer) ?? null;
+      const hostId = modelControl.currentHostId ? modelControl.currentHostId(composer) : "local";
+      const normalized = hostId === "durable" ? null : hostId;
+      scanComposerHostIds.set(composer, normalized);
+      return normalized;
+    }
     const hostId = modelControl.currentHostId ? modelControl.currentHostId(composer) : "local";
     return hostId === "durable" ? null : hostId;
   };
@@ -1316,8 +1324,8 @@ export function installRendererBindingProbe(
       }
     }
   }
-  const composerHandoffAvailable = (composer: Element): boolean =>
-    Boolean(openAdapterHandoff && canOpenAdapterHandoff?.(composer));
+  const composerHandoffAvailable = (composer: Element, hostId?: string | null): boolean =>
+    Boolean(openAdapterHandoff && canOpenAdapterHandoff?.(composer, hostId));
   const renderMounted = (mounted: MountedComposer): void => {
     if (!isMountedComposer(mounted.composer)) return;
     restorePendingDraftPreference(mounted);
@@ -1337,7 +1345,7 @@ export function installRendererBindingProbe(
     const refreshing =
       catalogRequest?.refreshing &&
       controller.isCurrentModelRequest(mounted.composer, catalogRequest.generation);
-    const handoffAvailable = composerHandoffAvailable(mounted.composer);
+    const handoffAvailable = composerHandoffAvailable(mounted.composer, hostId);
     mounted.handoffAvailable = handoffAvailable;
     const externalSubmissionReady = renderComposerAgentControl(
       mounted.control,
@@ -3307,7 +3315,7 @@ export function installRendererBindingProbe(
     return promise;
   }
 
-  const reloadMountedOwnershipForHost = (): void => {
+  const reloadMountedOwnershipForHost = (): boolean => {
     let changed = false;
     for (const mounted of mountedByComposer.values()) {
       const hostId = activeModelHostId(mounted.composer);
@@ -3360,17 +3368,20 @@ export function installRendererBindingProbe(
       void loadThreadOwnership(mounted);
     }
     if (changed) sidebarAgentIcons.refresh();
+    return changed;
   };
 
-  function reconcileHarnessAvailabilityHost(retryDraftUsage = false): void {
+  function reconcileHarnessAvailabilityHost(retryDraftUsage = false, steadyScan = false): void {
     // Settings lists observed Hosts even when multiple Composers make the
     // active route ambiguous. Requests still resolve each Host independently.
-    for (const hostId of modelControl?.knownHostIds?.() ?? []) {
-      if (isListedConnectionHost(hostId)) hostHarnessAvailabilityState(hostId);
+    if (!steadyScan) {
+      for (const hostId of modelControl?.knownHostIds?.() ?? []) {
+        if (isListedConnectionHost(hostId)) hostHarnessAvailabilityState(hostId);
+      }
     }
     // Hidden/native Composers can belong to a different Host. Never rebind
     // every Thread to the globally selected Host when navigating between them.
-    reloadMountedOwnershipForHost();
+    const hostChanged = reloadMountedOwnershipForHost();
     // Draft quota follows the concrete client, including connections without notifications.
     // It uses the same eligibility as refreshDraftUsage: a Composer that one refuses would
     // otherwise reload Accounts and rerender on every scan.
@@ -3414,6 +3425,30 @@ export function installRendererBindingProbe(
     }
     // A reconnect can replace the client without changing the Composer's Host ID.
     if (connectionsChanged) sidebarAgentIcons.refresh();
+    if (
+      steadyScan &&
+      adapterStatus.state === "ready" &&
+      !hostChanged &&
+      !connectionsChanged &&
+      mountedByComposer.size > 0
+    ) {
+      let allResolved = true;
+      const mountedHosts = new Set<string>();
+      for (const mounted of mountedByComposer.values()) {
+        if (mounted.hostId === null) {
+          allResolved = false;
+          break;
+        }
+        mountedHosts.add(mounted.hostId);
+      }
+      if (
+        allResolved &&
+        (mountedHosts.size > 1 ||
+          (mountedHosts.size === 1 && mountedHosts.has(activeAvailabilityHostId)))
+      ) {
+        return;
+      }
+    }
     const hostId = activeModelHostId();
     if (
       !hostId ||
@@ -3431,8 +3466,8 @@ export function installRendererBindingProbe(
     void refreshHarnessAvailabilityForHost(hostId);
   }
 
-  const refreshHarnessAvailability = async (refresh = false): Promise<void> => {
-    reconcileHarnessAvailabilityHost();
+  const refreshHarnessAvailability = async (refresh = false, reconcile = true): Promise<void> => {
+    if (reconcile) reconcileHarnessAvailabilityHost();
     const hostIds = new Set(["local", activeAvailabilityHostId]);
     for (const mounted of mountedByComposer.values()) {
       if (mounted.hostId && mounted.hostId !== "durable") hostIds.add(mounted.hostId);
@@ -3444,6 +3479,9 @@ export function installRendererBindingProbe(
 
   connectionDiagnostics = {
     snapshot(): RendererConnectionSnapshot {
+      for (const hostId of modelControl?.knownHostIds?.() ?? []) {
+        if (isListedConnectionHost(hostId)) hostHarnessAvailabilityState(hostId);
+      }
       const hostIds = [
         "local",
         ...[...harnessAvailabilityByHost.keys()]
@@ -3725,115 +3763,130 @@ export function installRendererBindingProbe(
     const refreshTargets = refreshTargetsOnNextScan;
     refreshTargetsOnNextScan = false;
     if (disposed) return;
-    settingsLifecycle.refresh();
-    desktopSurfaces?.refresh();
-    const transferredComposers = new Set<Element>();
-    for (const [target, replacement] of pendingReplacements) {
-      const sourceState = controller.get(replacement.source.composer);
-      const replacementTarget = findComposerModelTarget(target);
-      const replacementHostId = activeModelHostId(target);
-      if (
-        hasNativeComposerRequest(target) ||
-        orbitComposerKind(target) !== "codex" ||
-        !shouldTransferComposerState(
-          replacement.sourceModelTarget,
-          replacementTarget,
-          sourceState.phase,
-          controller.isSubmissionPending(replacement.source.composer),
-        ) ||
-        !controller.transfer(
-          replacement.source.composer,
-          target,
-          controllerTarget(replacementTarget, replacementHostId),
-        )
-      ) {
-        pendingReplacements.delete(target);
-      } else {
-        transferredComposers.add(replacement.source.composer);
-      }
-    }
-    for (const [composer, mounted] of mountedByComposer) {
-      const kind = orbitComposerKind(composer);
-      if (
-        !composer.isConnected ||
-        hasNativeComposerRequest(composer) ||
-        kind === "orbit" ||
-        !composer.matches(CODEX_COMPOSER_SELECTOR) ||
-        !mounted.control.root.isConnected
-      ) {
-        mounted.usageRequestGeneration += 1;
-        usageRefreshAttempts.delete(composer);
-        const timer = usageRefreshTimers.get(composer);
-        if (timer !== undefined) {
-          window.clearTimeout(timer);
-          usageRefreshTimers.delete(composer);
+    scanComposerHostIds = new Map();
+    let mountedSetChanged = false;
+    try {
+      settingsLifecycle.refresh();
+      desktopSurfaces?.refresh();
+      const transferredComposers = new Set<Element>();
+      for (const [target, replacement] of pendingReplacements) {
+        const sourceState = controller.get(replacement.source.composer);
+        const replacementTarget = findComposerModelTarget(target);
+        const replacementHostId = activeModelHostId(target);
+        if (
+          hasNativeComposerRequest(target) ||
+          orbitComposerKind(target) !== "codex" ||
+          !shouldTransferComposerState(
+            replacement.sourceModelTarget,
+            replacementTarget,
+            sourceState.phase,
+            controller.isSubmissionPending(replacement.source.composer),
+          ) ||
+          !controller.transfer(
+            replacement.source.composer,
+            target,
+            controllerTarget(replacementTarget, replacementHostId),
+          )
+        ) {
+          pendingReplacements.delete(target);
+        } else {
+          transferredComposers.add(replacement.source.composer);
         }
-        mounted.codexUsageGate.dispose();
-        mounted.codexUsageBanner.dispose();
-        mounted.nativeInferenceRoute.dispose();
-        nativeDraftWorkspaces.delete(composer);
-        disposeComposerAgentControl(mounted.control);
+      }
+      for (const [composer, mounted] of mountedByComposer) {
+        const kind = orbitComposerKind(composer);
+        if (
+          !composer.isConnected ||
+          hasNativeComposerRequest(composer) ||
+          kind === "orbit" ||
+          !composer.matches(CODEX_COMPOSER_SELECTOR) ||
+          !mounted.control.root.isConnected
+        ) {
+          mounted.usageRequestGeneration += 1;
+          usageRefreshAttempts.delete(composer);
+          const timer = usageRefreshTimers.get(composer);
+          if (timer !== undefined) {
+            window.clearTimeout(timer);
+            usageRefreshTimers.delete(composer);
+          }
+          mounted.codexUsageGate.dispose();
+          mounted.codexUsageBanner.dispose();
+          mounted.nativeInferenceRoute.dispose();
+          nativeDraftWorkspaces.delete(composer);
+          disposeComposerAgentControl(mounted.control);
+          ownershipRecovery.delete(mounted);
+          modelRecovery.delete(mounted);
+          mountedByComposer.delete(composer);
+          mountedSetChanged = true;
+          controller.detach(composer, transferredComposers.has(composer));
+          continue;
+        }
+        // Unknown roots retain state, but cannot derive targets or retry requests.
+        if (kind === "unknown") continue;
+        if (refreshTargets) refreshMountedConversationTarget(mounted);
+        const ownershipGeneration = ownershipRecovery.get(mounted);
+        const modelGeneration = modelRecovery.get(mounted);
         ownershipRecovery.delete(mounted);
         modelRecovery.delete(mounted);
-        mountedByComposer.delete(composer);
-        controller.detach(composer, transferredComposers.has(composer));
-        continue;
+        const recoverOwnership =
+          ownershipGeneration !== undefined &&
+          controller.isCurrentOwnershipRequest(composer, ownershipGeneration);
+        const recoverModel =
+          modelGeneration !== undefined &&
+          controller.isCurrentModelRequest(composer, modelGeneration);
+        if (
+          recoverOwnership ||
+          (recoverModel && threadIdFromComposerModelTarget(mounted.modelTarget))
+        ) {
+          void loadThreadOwnership(mounted);
+        } else if (recoverModel) {
+          void loadExternalCatalog(mounted);
+        }
+        const state = controller.get(composer);
+        const hideCodexControls = controller.isSwitching(composer) || state.agent !== "codex";
+        reconcileComposerNativeControls(mounted.control, hideCodexControls, hideCodexControls);
+        showCodexUsageGateStatus(mounted, mounted.codexUsageGate.refresh());
+        if (
+          composerHandoffAvailable(composer, activeModelHostId(composer)) !==
+          mounted.handoffAvailable
+        ) {
+          renderMounted(mounted);
+        }
       }
-      // Unknown roots retain state, but cannot derive targets or retry requests.
-      if (kind === "unknown") continue;
-      if (refreshTargets) refreshMountedConversationTarget(mounted);
-      const ownershipGeneration = ownershipRecovery.get(mounted);
-      const modelGeneration = modelRecovery.get(mounted);
-      ownershipRecovery.delete(mounted);
-      modelRecovery.delete(mounted);
-      const recoverOwnership =
-        ownershipGeneration !== undefined &&
-        controller.isCurrentOwnershipRequest(composer, ownershipGeneration);
-      const recoverModel =
-        modelGeneration !== undefined &&
-        controller.isCurrentModelRequest(composer, modelGeneration);
+      for (const editor of document.querySelectorAll(EDITOR_SELECTOR)) {
+        const composer = composerForEditor(editor);
+        if (composer && !mountedByComposer.has(composer)) {
+          mount(composer);
+          if (mountedByComposer.has(composer)) mountedSetChanged = true;
+        }
+      }
+      const localState = hostHarnessAvailabilityState("local");
       if (
-        recoverOwnership ||
-        (recoverModel && threadIdFromComposerModelTarget(mounted.modelTarget))
+        localState.directoryClient !== modelClientForHost("local") ||
+        (!localState.plugins && !localState.directoryError) ||
+        Object.values(localState.availability).includes("checking")
       ) {
-        void loadThreadOwnership(mounted);
-      } else if (recoverModel) {
-        void loadExternalCatalog(mounted);
+        void refreshHarnessAvailabilityForHost("local");
       }
-      const state = controller.get(composer);
-      const hideCodexControls = controller.isSwitching(composer) || state.agent !== "codex";
-      reconcileComposerNativeControls(mounted.control, hideCodexControls, hideCodexControls);
-      showCodexUsageGateStatus(mounted, mounted.codexUsageGate.refresh());
-      if (composerHandoffAvailable(composer) !== mounted.handoffAvailable) {
-        renderMounted(mounted);
+      const steadyScan =
+        !mountedSetChanged && adapterStatus.state === "ready" && mountedByComposer.size > 0;
+      reconcileHarnessAvailabilityHost(false, steadyScan);
+      if (
+        [...mountedByComposer.values()].some(
+          (mounted) =>
+            (mounted.hostId !== null &&
+              !hostHarnessAvailabilityState(mounted.hostId).plugins &&
+              !hostHarnessAvailabilityState(mounted.hostId).directoryError) ||
+            Object.values(composerAvailability(mounted)).includes("checking"),
+        )
+      ) {
+        void refreshHarnessAvailability(false, false);
       }
+      pendingReplacements.clear();
+      questions.refreshContext();
+    } finally {
+      scanComposerHostIds = null;
     }
-    for (const editor of document.querySelectorAll(EDITOR_SELECTOR)) {
-      const composer = composerForEditor(editor);
-      if (composer) mount(composer);
-    }
-    const localState = hostHarnessAvailabilityState("local");
-    if (
-      localState.directoryClient !== modelClientForHost("local") ||
-      (!localState.plugins && !localState.directoryError) ||
-      Object.values(localState.availability).includes("checking")
-    ) {
-      void refreshHarnessAvailabilityForHost("local");
-    }
-    reconcileHarnessAvailabilityHost();
-    if (
-      [...mountedByComposer.values()].some(
-        (mounted) =>
-          (mounted.hostId !== null &&
-            !hostHarnessAvailabilityState(mounted.hostId).plugins &&
-            !hostHarnessAvailabilityState(mounted.hostId).directoryError) ||
-          Object.values(composerAvailability(mounted)).includes("checking"),
-      )
-    ) {
-      void refreshHarnessAvailability();
-    }
-    pendingReplacements.clear();
-    questions.refreshContext();
   };
 
   const scheduleScan = (refreshTargets = false): void => {
@@ -4031,7 +4084,7 @@ export function installRendererBindingProbe(
         void loadExternalCatalog(mounted);
       } else if (
         (state.agent === "codex" && !threadIdFromComposerModelTarget(mounted.modelTarget)) ||
-        composerHandoffAvailable(mounted.composer) !== mounted.handoffAvailable
+        composerHandoffAvailable(mounted.composer, mounted.hostId) !== mounted.handoffAvailable
       ) {
         renderMounted(mounted);
       }

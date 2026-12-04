@@ -65,16 +65,25 @@ describe("assertEntriesActive", () => {
               _error: new RangeError(),
             },
           },
+          {
+            options: { name: "@deepseek-ai/dsh-client-ui-null-proto-error" },
+            fiber: {
+              state: FIBER_STATE.FAILED,
+              inject: {},
+              _error: Object.create(null) as unknown,
+            },
+          },
         ],
       },
     } as unknown as Context;
 
     expect(() => assertEntriesActive(fakeCtx, { importError: () => undefined })).toThrowError(
       [
-        "web boot: 3 entries did not activate",
+        "web boot: 4 entries did not activate",
         "@deepseek-ai/dsh-client-ui-workspace: failed",
         "@deepseek-ai/dsh-client-ui-string-error: failed: plain failure reason",
         "@deepseek-ai/dsh-client-ui-empty-error: failed: RangeError",
+        "@deepseek-ai/dsh-client-ui-null-proto-error: failed",
       ].join("\n"),
     );
   });

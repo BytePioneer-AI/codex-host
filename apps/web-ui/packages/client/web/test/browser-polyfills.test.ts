@@ -1,3 +1,5 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { installBrowserPolyfills } from "../src/browser-polyfills.ts";
 
@@ -41,7 +43,13 @@ class TrackedAbortController {
   }
 }
 
-function createLegacyTarget(options?: { DOMException?: unknown; setTimeout?: typeof setTimeout }) {
+function createLegacyTarget(options?: {
+  DOMException?: unknown;
+  setTimeout?: typeof setTimeout;
+  WeakRef?: unknown;
+  WeakMap?: unknown;
+  FinalizationRegistry?: unknown;
+}) {
   class LegacyAbortSignal extends TrackedAbortSignal {}
   class LegacyPromise<T> extends Promise<T> {}
   Object.defineProperty(LegacyPromise, "withResolvers", {
@@ -63,6 +71,12 @@ function createLegacyTarget(options?: { DOMException?: unknown; setTimeout?: typ
     Error,
     Promise: LegacyPromise,
     Array: LegacyArray,
+    WeakRef: options && "WeakRef" in options ? options.WeakRef : WeakRef,
+    WeakMap: options && "WeakMap" in options ? options.WeakMap : WeakMap,
+    FinalizationRegistry:
+      options && "FinalizationRegistry" in options
+        ? options.FinalizationRegistry
+        : FinalizationRegistry,
     setTimeout: options?.setTimeout ?? setTimeout,
   };
 
@@ -155,6 +169,100 @@ describe("installBrowserPolyfills", () => {
       // Subsequent aborts on other inputs do not change the combined reason.
       secondary.abort(new Error("late-abort"));
       expect(combined.reason).toBe(reason);
+    });
+
+    it("releases listeners on long-lived signals when an unaborted combined signal is garbage-collected", async () => {
+      setFlagsFromString("--expose_gc");
+      const gc = runInNewContext("gc") as () => void;
+
+      const target = createLegacyTarget();
+      installBrowserPolyfills(target as unknown as typeof globalThis);
+
+      const lifetime = new target.AbortController();
+      const createTransientCombined = (): void => {
+        const request = new target.AbortController();
+        const combined = target.AbortSignal.any!([
+          lifetime.signal as unknown as AbortSignal,
+          request.signal as unknown as AbortSignal,
+        ]);
+        expect(combined.aborted).toBe(false);
+      };
+
+      for (let i = 0; i < 20; i++) {
+        createTransientCombined();
+      }
+      expect(lifetime.signal.listenerCount()).toBe(20);
+
+      for (let attempt = 0; attempt < 20 && lifetime.signal.listenerCount() > 0; attempt++) {
+        gc();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      expect(lifetime.signal.listenerCount()).toBe(0);
+    });
+
+    it("keeps an active combined signal functional across GC and unregisters finalizer on abort", async () => {
+      setFlagsFromString("--expose_gc");
+      const gc = runInNewContext("gc") as () => void;
+
+      const registeredTokens: unknown[] = [];
+      const unregisteredTokens: unknown[] = [];
+      class SpyFinalizationRegistry<T> extends FinalizationRegistry<T> {
+        override register(targetObj: WeakKey, heldValue: T, unregisterToken?: WeakKey): void {
+          registeredTokens.push(unregisterToken);
+          super.register(targetObj, heldValue, unregisterToken);
+        }
+
+        override unregister(unregisterToken: WeakKey): boolean {
+          unregisteredTokens.push(unregisterToken);
+          return super.unregister(unregisterToken);
+        }
+      }
+
+      const target = createLegacyTarget({ FinalizationRegistry: SpyFinalizationRegistry });
+      installBrowserPolyfills(target as unknown as typeof globalThis);
+
+      const lifetime = new target.AbortController();
+      const request = new target.AbortController();
+      const combined = target.AbortSignal.any!([
+        lifetime.signal as unknown as AbortSignal,
+        request.signal as unknown as AbortSignal,
+      ]);
+
+      gc();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const reason = new Error("still-wired");
+      request.abort(reason);
+
+      expect(combined.aborted).toBe(true);
+      expect(combined.reason).toBe(reason);
+      expect(lifetime.signal.listenerCount()).toBe(0);
+      expect(registeredTokens).toHaveLength(1);
+      expect(unregisteredTokens).toEqual(registeredTokens);
+    });
+
+    it("still propagates aborts and cleans up listeners when WeakRef / FinalizationRegistry are unavailable", () => {
+      const target = createLegacyTarget({
+        WeakRef: undefined,
+        FinalizationRegistry: undefined,
+      });
+      installBrowserPolyfills(target as unknown as typeof globalThis);
+
+      const lifetime = new target.AbortController();
+      const request = new target.AbortController();
+      const combined = target.AbortSignal.any!([
+        lifetime.signal as unknown as AbortSignal,
+        request.signal as unknown as AbortSignal,
+      ]);
+
+      const reason = new Error("fallback-abort");
+      request.abort(reason);
+
+      expect(combined.aborted).toBe(true);
+      expect(combined.reason).toBe(reason);
+      expect(lifetime.signal.listenerCount()).toBe(0);
+      expect(request.signal.listenerCount()).toBe(0);
     });
   });
 

@@ -166,8 +166,13 @@ function formatFiberErrorMessage(error: unknown): string | undefined {
       return message.trim();
     }
   }
-  const text = String(error).trim();
-  return text.length > 0 ? text : undefined;
+  try {
+    const text = String(error).trim();
+    return text.length > 0 ? text : undefined;
+  } catch {
+    // Non-stringifiable thrown values (e.g. Object.create(null)) fall back to bare "failed".
+    return undefined;
+  }
 }
 
 /**

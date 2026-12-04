@@ -24,6 +24,89 @@ function createTimeoutError(target: GlobalTarget): Error {
   return error;
 }
 
+type WeakRegistration = readonly [WeakRef<AbortSignal>, () => void];
+
+interface WeakCleanupState {
+  registrations: WeakRegistration[];
+}
+
+function cleanupWeakState(state: WeakCleanupState): void {
+  const entries = state.registrations;
+  if (entries.length === 0) return;
+  state.registrations = [];
+  for (const [signalRef, listener] of entries) {
+    signalRef.deref()?.removeEventListener("abort", listener);
+  }
+}
+
+// Keep listener construction in its own top-level scope so JS engines cannot
+// retain `controller`, `outputSignal`, or `uniqueSignals` via a shared outer closure context.
+function createWeakAbortListener(
+  signalRef: WeakRef<AbortSignal>,
+  outputRef: WeakRef<AbortSignal>,
+  state: WeakCleanupState,
+  controllerBySignal: WeakMap<AbortSignal, AbortController>,
+  finalizer: FinalizationRegistry<WeakCleanupState>,
+): () => void {
+  return () => {
+    const sourceSignal = signalRef.deref();
+    cleanupWeakState(state);
+    finalizer.unregister(state);
+    const liveOutput = outputRef.deref();
+    if (liveOutput === undefined) return;
+    const liveController = controllerBySignal.get(liveOutput);
+    controllerBySignal.delete(liveOutput);
+    liveController?.abort(sourceSignal?.reason);
+  };
+}
+
+function registerWeakAbortListeners(
+  uniqueSignals: readonly AbortSignal[],
+  outputSignal: AbortSignal,
+  controllerBySignal: WeakMap<AbortSignal, AbortController>,
+  finalizer: FinalizationRegistry<WeakCleanupState>,
+  WeakRefCtor: WeakRefConstructor,
+): void {
+  const outputRef = new WeakRefCtor(outputSignal);
+  const state: WeakCleanupState = { registrations: [] };
+  finalizer.register(outputSignal, state, state);
+
+  for (const signal of uniqueSignals) {
+    const signalRef = new WeakRefCtor(signal);
+    const onAbort = createWeakAbortListener(
+      signalRef,
+      outputRef,
+      state,
+      controllerBySignal,
+      finalizer,
+    );
+    state.registrations.push([signalRef, onAbort]);
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+}
+
+function registerStrongAbortListeners(
+  uniqueSignals: readonly AbortSignal[],
+  controller: AbortController,
+): void {
+  const registrations: Array<readonly [AbortSignal, () => void]> = [];
+  const cleanup = (): void => {
+    for (const [entrySignal, listener] of registrations) {
+      entrySignal.removeEventListener("abort", listener);
+    }
+    registrations.length = 0;
+  };
+
+  for (const signal of uniqueSignals) {
+    const onAbort = (): void => {
+      cleanup();
+      controller.abort(signal.reason);
+    };
+    registrations.push([signal, onAbort]);
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+}
+
 function installAbortSignalAny(target: GlobalTarget): void {
   const AbortSignalCtor = target.AbortSignal;
   const AbortControllerCtor = target.AbortController;
@@ -34,6 +117,23 @@ function installAbortSignalAny(target: GlobalTarget): void {
   ) {
     return;
   }
+
+  const WeakRefCtor = target.WeakRef;
+  const WeakMapCtor = target.WeakMap;
+  const FinalizationRegistryCtor = target.FinalizationRegistry;
+  const supportsWeakCleanup =
+    typeof WeakRefCtor === "function" &&
+    typeof WeakMapCtor === "function" &&
+    typeof FinalizationRegistryCtor === "function";
+
+  // Keep each combined controller alive only while its output signal is reachable,
+  // so long-lived input signals never retain short-lived combined signals or listeners.
+  const controllerBySignal = supportsWeakCleanup
+    ? new WeakMapCtor<AbortSignal, AbortController>()
+    : undefined;
+  const finalizer = supportsWeakCleanup
+    ? new FinalizationRegistryCtor<WeakCleanupState>(cleanupWeakState)
+    : undefined;
 
   const anyImpl = (signals: Iterable<AbortSignal>): AbortSignal => {
     const uniqueSignals: AbortSignal[] = [];
@@ -56,24 +156,21 @@ function installAbortSignalAny(target: GlobalTarget): void {
       return controller.signal;
     }
 
-    const registrations: Array<readonly [AbortSignal, () => void]> = [];
-    const cleanup = (): void => {
-      for (const [entrySignal, listener] of registrations) {
-        entrySignal.removeEventListener("abort", listener);
-      }
-      registrations.length = 0;
-    };
-
-    for (const signal of uniqueSignals) {
-      const onAbort = (): void => {
-        cleanup();
-        controller.abort(signal.reason);
-      };
-      registrations.push([signal, onAbort]);
-      signal.addEventListener("abort", onAbort, { once: true });
+    const outputSignal = controller.signal;
+    if (supportsWeakCleanup && controllerBySignal !== undefined && finalizer !== undefined) {
+      controllerBySignal.set(outputSignal, controller);
+      registerWeakAbortListeners(
+        uniqueSignals,
+        outputSignal,
+        controllerBySignal,
+        finalizer,
+        WeakRefCtor,
+      );
+      return outputSignal;
     }
 
-    return controller.signal;
+    registerStrongAbortListeners(uniqueSignals, controller);
+    return outputSignal;
   };
 
   Object.defineProperty(AbortSignalCtor, "any", {

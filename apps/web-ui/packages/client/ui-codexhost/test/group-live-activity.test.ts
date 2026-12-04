@@ -486,7 +486,7 @@ describe("GroupLiveObserver", () => {
     return { sessions, sources, retained, retainCalls, releaseCalls };
   }
 
-  it("holds a streaming grace window after turn/end until persisted GroupMessage arrives or grace expires", () => {
+  it("holds a finished reply above working members until its persisted GroupMessage arrives", () => {
     vi.useFakeTimers();
     try {
       const fake = createFakeSessions();
@@ -496,48 +496,110 @@ describe("GroupLiveObserver", () => {
         now: () => 10_000,
       });
       const alice = makeMember("m-alice", "thread-alice", "Alice");
-
-      observer.sync({
-        active: true,
-        roomId: "room-1",
-        targets: [{ member: alice, status: "running" }],
-        messages: [],
+      const otherTargets = ["bob", "carol"].map((name) => ({
+        member: makeMember(`m-${name}`, `thread-${name}`),
+        status: "running" as const,
+      }));
+      const input = { active: true, roomId: "room-1", messages: [] };
+      observer.sync({ ...input, targets: [{ member: alice, status: "running" }, ...otherTargets] });
+      expect(fake.retainCalls).toContainEqual({
+        threadId: "thread-alice",
+        source: "groupLivePreview",
       });
-      expect(fake.retainCalls).toEqual([{ threadId: "thread-alice", source: "groupLivePreview" }]);
 
       const source = fake.sources.get("thread-alice")!;
       source.append(durable("turn/start", { turn: 1 }, 10_000));
       source.append(liveChunk({ type: "text-delta", index: 0, text: "检查完毕，可以发版。" }));
 
-      expect(observer.getSnapshot().entries).toHaveLength(1);
+      const memberOrder = () => observer.getSnapshot().entries.map((e) => e.member.memberId);
+      expect(memberOrder()).toEqual(["m-alice", "m-bob", "m-carol"]);
       expect(observer.getSnapshot().entries[0]?.activity).toMatchObject({
         phase: "streaming",
         streamingText: "检查完毕，可以发版。",
       });
 
-      // Turn closes before GroupMessage arrives -> stays in grace window without flicker.
+      // Turn closes before GroupMessage arrives -> stays at the top during grace.
       source.append(durable("turn/end", { turn: 1, reason: "completed" }, 12_000));
-      observer.sync({
-        active: true,
-        roomId: "room-1",
-        targets: [],
-        messages: [],
-      });
-      expect(observer.getSnapshot().entries).toHaveLength(1);
+      observer.sync({ ...input, targets: otherTargets });
+      expect(memberOrder()).toEqual(["m-alice", "m-bob", "m-carol"]);
       expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(true);
-      expect(observer.getSnapshot().entries[0]?.activity.streamingText).toBe(
-        "检查完毕，可以发版。",
-      );
+      expect(observer.getSnapshot().entries[0]?.activity).toMatchObject({
+        streamingText: "检查完毕，可以发版。",
+      });
 
       // Persisted GroupMessage arrives -> immediately removes grace entry and releases retain.
       observer.sync({
-        active: true,
-        roomId: "room-1",
-        targets: [],
+        ...input,
+        targets: otherTargets,
         messages: [makeAgentMessage("m-alice", 2, "检查完毕，可以发版。")],
       });
-      expect(observer.getSnapshot().entries).toHaveLength(0);
-      expect(fake.retained.size).toBe(0);
+      expect(memberOrder()).toEqual(["m-bob", "m-carol"]);
+      expect(fake.retained.has("thread-alice")).toBe(false);
+      observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps parallel replies in streaming order above status pills through the grace handoff", () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeSessions();
+      const observer = new GroupLiveObserver(fake.sessions, { throttleMs: 0 });
+      const targets = ["m1", "m2", "m3"].map((id) => ({
+        member: makeMember(id, `thread-${id}`),
+        status: "running" as const,
+      }));
+      const input = { active: true, roomId: "room-1", targets, messages: [] };
+      observer.sync(input);
+      for (const source of fake.sources.values()) {
+        source.append(durable("turn/start", { turn: 1 }));
+      }
+
+      fake.sources
+        .get("thread-m1")!
+        .append(liveChunk({ type: "reasoning-delta", index: 0, text: "Still thinking" }));
+      const thirdSource = fake.sources.get("thread-m3")!;
+      thirdSource.append(liveChunk({ type: "text-delta", index: 0, text: "Third replies first" }));
+      vi.advanceTimersByTime(1);
+      fake.sources
+        .get("thread-m2")!
+        .append(liveChunk({ type: "text-delta", index: 0, text: "Second replies next" }));
+      thirdSource.append(liveChunk({ type: "text-delta", index: 0, text: "." }));
+      observer.sync(input);
+
+      const liveOrder = () =>
+        observer
+          .getSnapshot()
+          .entries.map(({ member, activity, inGracePeriod }) => [
+            member.memberId,
+            activity.phase,
+            inGracePeriod,
+          ]);
+      expect(liveOrder()).toEqual([
+        ["m3", "streaming", false],
+        ["m2", "streaming", false],
+        ["m1", "thinking", false],
+      ]);
+
+      thirdSource.append(durable("turn/end", { turn: 1, reason: "completed" }));
+      const remainingTargets = targets.filter(({ member }) => member.memberId !== "m3");
+      observer.sync({ ...input, targets: remainingTargets });
+      expect(liveOrder()).toEqual([
+        ["m3", "streaming", true],
+        ["m2", "streaming", false],
+        ["m1", "thinking", false],
+      ]);
+
+      observer.sync({
+        ...input,
+        targets: remainingTargets,
+        messages: [makeAgentMessage("m3", 2, "Third replies first.")],
+      });
+      expect(liveOrder()).toEqual([
+        ["m2", "streaming", false],
+        ["m1", "thinking", false],
+      ]);
       observer.dispose();
     } finally {
       vi.useRealTimers();

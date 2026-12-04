@@ -58,6 +58,9 @@ interface TrackedMemberSlot {
   readonly memberId: string;
   readonly threadId: string;
   member: GroupMember;
+  rosterIndex: number;
+  firstStreamedAtMs: number | null;
+  graceEnteredAtMs: number | null;
   activeTarget: boolean;
   pendingKind?: GroupPendingInteractionKind | undefined;
   readonly firstObservedAtMs: number;
@@ -70,6 +73,29 @@ interface TrackedMemberSlot {
   graceTimer: ReturnType<typeof setTimeout> | null;
   inGracePeriod: boolean;
   suppressGrace: boolean;
+}
+
+function hasStreamingReply(activity: GroupMemberLiveActivity): boolean {
+  return activity.phase === "streaming" && Boolean(activity.streamingText);
+}
+
+function compareLiveSlots(a: TrackedMemberSlot, b: TrackedMemberSlot): number {
+  // Finished replies sit next to persisted messages, then active replies, then status pills.
+  if (a.inGracePeriod !== b.inGracePeriod) return a.inGracePeriod ? -1 : 1;
+  if (a.graceEnteredAtMs !== null && b.graceEnteredAtMs !== null) {
+    const graceOrder = a.graceEnteredAtMs - b.graceEnteredAtMs;
+    if (graceOrder !== 0) return graceOrder;
+  } else if (!a.inGracePeriod) {
+    const aStreaming = hasStreamingReply(a.activity);
+    const bStreaming = hasStreamingReply(b.activity);
+    if (aStreaming !== bStreaming) return aStreaming ? -1 : 1;
+    if (!aStreaming) return a.rosterIndex - b.rosterIndex;
+  }
+
+  if (a.firstStreamedAtMs !== b.firstStreamedAtMs) {
+    return (a.firstStreamedAtMs ?? Infinity) - (b.firstStreamedAtMs ?? Infinity);
+  }
+  return a.rosterIndex - b.rosterIndex;
 }
 
 function latestAgentSeqMap(messages: readonly GroupMessage[]): Map<string, number> {
@@ -171,35 +197,42 @@ export class GroupLiveObserver {
     }
 
     const latestSeqByMember = latestAgentSeqMap(input.messages);
-    const targetByMemberId = new Map<string, GroupLiveObserverTarget>();
-    for (const target of input.targets) {
-      targetByMemberId.set(target.member.memberId, target);
-    }
+    const targetByMemberId = new Map(
+      input.targets.map((target, rosterIndex) => [target.member.memberId, { target, rosterIndex }]),
+    );
 
     let changed = false;
 
     // 1. Reconcile existing slots: update active targets, clear resolved grace periods, or retire.
     for (const [memberId, slot] of [...this.slots]) {
-      const target = targetByMemberId.get(memberId);
+      const match = targetByMemberId.get(memberId);
       const currentSeq = latestSeqByMember.get(memberId) ?? 0;
 
       // If member's threadId was rebound, recreate the slot cleanly.
-      if (target !== undefined && target.member.threadId !== slot.threadId) {
+      if (match !== undefined && match.target.member.threadId !== slot.threadId) {
         this.removeSlot(memberId);
         changed = true;
         continue;
       }
 
-      if (target !== undefined) {
+      if (match !== undefined) {
+        const { target, rosterIndex } = match;
         slot.member = target.member;
+        if (slot.rosterIndex !== rosterIndex) {
+          slot.rosterIndex = rosterIndex;
+          changed = true;
+        }
         slot.activeTarget = true;
         const pendingChanged = slot.pendingKind !== target.pendingKind;
         slot.pendingKind = target.pendingKind;
 
         // If a persisted message arrived while in grace period, reset baseline and exit grace.
-        if (slot.inGracePeriod && currentSeq > slot.baselineSeq) {
+        const graceResolved = slot.inGracePeriod && currentSeq > slot.baselineSeq;
+        if (graceResolved) {
           this.clearGraceTimer(slot);
           slot.inGracePeriod = false;
+          slot.graceEnteredAtMs = null;
+          slot.firstStreamedAtMs = null;
           slot.suppressGrace = false;
           slot.baselineSeq = currentSeq;
           slot.hasSeenOpenTurn = false;
@@ -211,7 +244,7 @@ export class GroupLiveObserver {
           this.tryAttachRetain(slot);
         }
 
-        if (pendingChanged || slot.ref === null) {
+        if (graceResolved || pendingChanged || slot.ref === null) {
           if (this.recomputeSlot(slot)) changed = true;
         }
       } else {
@@ -240,14 +273,16 @@ export class GroupLiveObserver {
     }
 
     // 2. Add newly active targets.
-    for (const target of input.targets) {
-      const memberId = target.member.memberId;
+    for (const [memberId, { target, rosterIndex }] of targetByMemberId) {
       if (this.slots.has(memberId)) continue;
       const startedAtMs = this.now();
       const slot: TrackedMemberSlot = {
         memberId,
         threadId: target.member.threadId,
         member: target.member,
+        rosterIndex,
+        firstStreamedAtMs: null,
+        graceEnteredAtMs: null,
         activeTarget: true,
         pendingKind: target.pendingKind,
         firstObservedAtMs: startedAtMs,
@@ -264,30 +299,6 @@ export class GroupLiveObserver {
       this.slots.set(memberId, slot);
       this.tryAttachRetain(slot);
       this.recomputeSlot(slot);
-      changed = true;
-    }
-
-    // 3. Reorder slots to match roster/target order while keeping grace-period slots at the end.
-    const desiredOrder: string[] = [];
-    for (const target of input.targets) {
-      if (this.slots.has(target.member.memberId)) desiredOrder.push(target.member.memberId);
-    }
-    for (const memberId of this.slots.keys()) {
-      if (!desiredOrder.includes(memberId)) desiredOrder.push(memberId);
-    }
-    const prevOrder = this.snapshot.entries.map((entry) => entry.member.memberId);
-    const orderChanged =
-      desiredOrder.length !== prevOrder.length ||
-      desiredOrder.some((id, index) => prevOrder[index] !== id);
-
-    if (orderChanged) {
-      const reordered = new Map<string, TrackedMemberSlot>();
-      for (const id of desiredOrder) {
-        const slot = this.slots.get(id);
-        if (slot !== undefined) reordered.set(id, slot);
-      }
-      this.slots.clear();
-      for (const [id, slot] of reordered) this.slots.set(id, slot);
       changed = true;
     }
 
@@ -399,8 +410,12 @@ export class GroupLiveObserver {
       if (slot.inGracePeriod) {
         this.clearGraceTimer(slot);
         slot.inGracePeriod = false;
+        slot.graceEnteredAtMs = null;
       }
       slot.activity = derived;
+      if (slot.firstStreamedAtMs === null && hasStreamingReply(derived)) {
+        slot.firstStreamedAtMs = this.now();
+      }
       return !isSameLiveActivity(prevActivity, derived) || prevGrace !== slot.inGracePeriod;
     }
 
@@ -448,6 +463,7 @@ export class GroupLiveObserver {
 
   private enterGracePeriod(slot: TrackedMemberSlot): void {
     slot.inGracePeriod = true;
+    slot.graceEnteredAtMs = this.now();
     if (slot.lastOpenActivity !== null) {
       slot.activity = { ...slot.lastOpenActivity, turnClosed: true };
     }
@@ -531,14 +547,9 @@ export class GroupLiveObserver {
       this.throttleTimer = null;
     }
     this.pendingThrottledFlush = false;
-    const entries: GroupLiveMemberEntry[] = [];
-    for (const slot of this.slots.values()) {
-      entries.push({
-        member: slot.member,
-        activity: slot.activity,
-        inGracePeriod: slot.inGracePeriod,
-      });
-    }
+    const entries = [...this.slots.values()]
+      .sort(compareLiveSlots)
+      .map(({ member, activity, inGracePeriod }) => ({ member, activity, inGracePeriod }));
     this.snapshot = {
       roomId: this.roomId,
       entries,

@@ -173,6 +173,13 @@ describe("mapping-store package", () => {
 
     summary.title = "Changed by caller";
     await expect(store.getThread(threadId)).resolves.toMatchObject({ title: "External Thread" });
+
+    const [readonlyBefore] = await store.listThreadSummaries({ readonly: true });
+    expect(readonlyBefore).toEqual(expected);
+    expect(Object.isFrozen(readonlyBefore)).toBe(true);
+    await store.setTitle(threadId, "Updated title");
+    const [readonlyAfter] = await store.listThreadSummaries({ readonly: true });
+    expect(readonlyAfter?.title).toBe("Updated title");
     await store.close();
   });
 

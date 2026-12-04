@@ -1,5 +1,28 @@
 import {
+  GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_STATUS_METHOD,
+  githubStarStateSchema,
+  type GitHubStarState,
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CHANGED_EVENT,
+  GROUPS_CREATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_METHOD,
   HOST_EXTENSIONS_RPC,
+  ROLES_CATALOG_METHOD,
+  ROLES_DELETE_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_LIKE_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_SAVE_METHOD,
+  roleSlugSchema,
   hostExtensionsRpcSchemas,
   type HostExtensionsRpcParams,
   type HostExtensionsRpcResult,
@@ -36,6 +59,10 @@ import {
   type HarnessDisplaySet,
   type HarnessDisplaySettings,
   CONSOLE_OPEN_METHOD,
+  DESKTOP_SHELL_OPEN_METHOD,
+  desktopShellOpenParamsSchema,
+  desktopShellOpenResultSchema,
+  type DesktopShellOpenResult,
   WEB_OPEN_METHOD,
   webOpenParamsSchema,
   webOpenResultSchema,
@@ -91,6 +118,7 @@ import {
   harnessWebUiOpenResultSchema,
   harnessModelSelectionStateSchema,
   hostThreadIdSchema,
+  type HostThreadId,
   threadInspectionParamsSchema,
   threadInspectionSchema,
   threadCommandExecuteParamsSchema,
@@ -359,6 +387,8 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   checkUpdate(): Promise<UpdateCheckResult | null>;
   startUpdate(): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
+  getGitHubStarStatus?(): Promise<GitHubStarState>;
+  starGitHubRepository?(): Promise<GitHubStarState>;
   getMacOsSigningStatus?(): Promise<MacOsLocalSigningStatus | null>;
   setupMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
   removeMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
@@ -368,6 +398,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   acknowledgeReleaseAnnouncement?(input: ReleaseAnnouncementAcknowledgeParams): Promise<void>;
   openConsole?(): Promise<ConsoleOpenResult>;
   openWeb?(): Promise<WebOpenResult>;
+  openDesktopShell?(): Promise<DesktopShellOpenResult>;
   inspectCodexAccountUsage?(input: CodexAccountUsageParams): Promise<CodexAccountUsageResult>;
   listHarnessAccountSources?(): Promise<HarnessAccountSourceListResult>;
   inspectHarnessAccount?(input: HarnessAccountInspectParams): Promise<HarnessAccountInspectResult>;
@@ -379,6 +410,17 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
+  /** Send a strictly allowlisted Group Chat, Role, thread/list, or model/list JSON-RPC request. */
+  sendDesktopSurfaceRequest?<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
+  /** Start a new Thread bound to a saved Role (official Codex or external Harness). */
+  startRoleThread?(input: {
+    readonly roleSlug: string;
+    readonly cwd?: string | undefined;
+  }): Promise<{ readonly threadId: HostThreadId }>;
+  subscribeGroupsChanged?(listener: (params: { roomId?: string }) => void): () => void;
 }
 
 export function createThreadUsageSubscriptionRelay(): {
@@ -962,6 +1004,12 @@ export function createRendererModelClient(
       );
       return updateStatusResultSchema.parse(result);
     },
+    async getGitHubStarStatus() {
+      return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_STATUS_METHOD, {}));
+    },
+    async starGitHubRepository() {
+      return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_ADD_METHOD, {}));
+    },
     async getMacOsSigningStatus(): Promise<MacOsLocalSigningStatus | null> {
       const result = await manager.sendRequest(
         MACOS_SIGNING_STATUS_METHOD,
@@ -999,6 +1047,13 @@ export function createRendererModelClient(
     async openWeb(): Promise<WebOpenResult> {
       const result = await manager.sendRequest(WEB_OPEN_METHOD, webOpenParamsSchema.parse({}));
       return webOpenResultSchema.parse(result);
+    },
+    async openDesktopShell(): Promise<DesktopShellOpenResult> {
+      const result = await manager.sendRequest(
+        DESKTOP_SHELL_OPEN_METHOD,
+        desktopShellOpenParamsSchema.parse({}),
+      );
+      return desktopShellOpenResultSchema.parse(result);
     },
     async openConsole(): Promise<ConsoleOpenResult> {
       const result = await manager.sendRequest(
@@ -1071,8 +1126,64 @@ export function createRendererModelClient(
         if (state.success) listener(state.data);
       });
     },
+    async sendDesktopSurfaceRequest<T = unknown>(
+      method: string,
+      params: Record<string, unknown> = {},
+    ): Promise<T> {
+      if (!ALLOWED_DESKTOP_SURFACE_METHODS.has(method)) {
+        throw new Error(`Unsupported Desktop surface method: ${method}`);
+      }
+      return (await manager.sendRequest(method, params)) as T;
+    },
+    async startRoleThread(input: {
+      readonly roleSlug: string;
+      readonly cwd?: string | undefined;
+    }): Promise<{ readonly threadId: HostThreadId }> {
+      const roleSlug = roleSlugSchema.parse(input.roleSlug);
+      const cwd =
+        typeof input.cwd === "string" && input.cwd.trim().length > 0 ? input.cwd.trim() : undefined;
+      const result = await manager.sendRequest("thread/start", {
+        roleSlug,
+        ...(cwd !== undefined ? { cwd } : {}),
+      });
+      const thread = isRecord(result) && isRecord(result.thread) ? result.thread : null;
+      const threadId = hostThreadIdSchema.parse(thread?.id);
+      return { threadId };
+    },
+    subscribeGroupsChanged(listener: (params: { roomId?: string }) => void): () => void {
+      const notifications = notificationTarget(source);
+      if (!notifications?.addNotificationCallback) return () => {};
+      return notifications.addNotificationCallback(GROUPS_CHANGED_EVENT, (notification) => {
+        if (!isRecord(notification) || notification.method !== GROUPS_CHANGED_EVENT) return;
+        const params = isRecord(notification.params) ? notification.params : {};
+        const roomId = typeof params.roomId === "string" ? params.roomId : undefined;
+        listener(roomId !== undefined ? { roomId } : {});
+      });
+    },
   });
 }
+
+const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
+  GROUPS_LIST_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_UPDATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_SAVE_METHOD,
+  ROLES_DELETE_METHOD,
+  ROLES_CATALOG_METHOD,
+  ROLES_LIKE_METHOD,
+  "thread/list",
+  "model/list",
+]);
 
 function isInvalidParams(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === -32602;

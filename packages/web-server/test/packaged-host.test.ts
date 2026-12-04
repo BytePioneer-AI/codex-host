@@ -14,6 +14,7 @@ it("publishes complete, deduplicated Host payloads that survive replacement of W
     await mkdir(join(distribution, directory), { recursive: true });
   const files = {
     "app/host-runtime.mjs": "export const version = 1;",
+    "app/desktop-mcp-client.mjs": "export const client = 1;",
     "native/codexhost": "launcher",
     "adapters/enabled.json": '{"version":1,"enabled":["fixture"]}',
     "adapters/fixture/plugin.mjs": "export const version = 1;",

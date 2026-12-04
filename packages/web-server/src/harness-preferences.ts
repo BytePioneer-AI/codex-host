@@ -161,6 +161,7 @@ export class WebHarnessPreferences {
       return {
         idleRelease: external.values.idleRelease ?? DEFAULT_IDLE_RELEASE_SETTINGS,
         idleReleaseAvailable: true,
+        showGroupChatsInSidebar: external.values.showGroupChatsInSidebar ?? true,
         revision: external.revision,
       };
     });

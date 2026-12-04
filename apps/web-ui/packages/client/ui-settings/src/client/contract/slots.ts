@@ -49,10 +49,10 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
      * position), `label` (registrant-localized display text — the registrant
      * re-registers with fresh text on locale change, so the shell never
      * subscribes locale state; the ledger bump doubles as the shell's
-     * re-render trigger). Sections render inside the panel content column.
-     * (`settings.general.item`, declared by ui-settings-general's General
-     * entry, is typed in the locale package — the common dependency of every
-     * item registrant; the shell neither declares nor renders it.)
+     * re-render trigger), plus optional `group`, `icon`, and `badge` metadata
+     * for structured navigation rails. Sections render inside the panel content
+     * column. (`settings.general.item`, declared by ui-settings-general's shell
+     * entry, is typed in this package so every item registrant can contribute.)
      */
     "settings.section": { kind: "list"; scope: "root"; owner: SettingsSectionOwnerProps };
     /**

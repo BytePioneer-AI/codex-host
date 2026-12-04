@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { AntigravityAcpEvent } from "./acp-types.js";
 import { readProtoFields, type ProtoField } from "./native-protobuf.js";
-import { nativeStepCreatedAtMs } from "./native-request-timing.js";
+import { MAX_METADATA_BYTES, nativeStepCreatedAtMs } from "./native-request-timing.js";
 import { nativeConversationDbPath } from "./native-turn-boundaries.js";
 import { isTimestampInPromptWindows, type AntigravityPromptWindow } from "./prompt-windows.js";
 
@@ -272,6 +272,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
     stepIndex: number;
     run: string;
     events: NativeReplayEvent[];
+    timestamps: (number | undefined)[];
     calls: ToolCalls;
     createdAtMs?: number;
   }
@@ -290,6 +291,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
   }
 
   const events: NativeReplayEvent[] = [];
+  const eventTimestamps: (number | undefined)[] = [];
   const interleavedPromptSteps = new Map<number, number>();
   let userToolCalls: ToolCalls = new Map();
   let toolCalls: ToolCalls = userToolCalls;
@@ -306,6 +308,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
   let routingToUser = false;
   let finalPlanner = false;
   let currentStepIndex = -1;
+  let currentStepTimestampMs: number | undefined;
   let lastUserStepIndex = -1;
 
   const isUserOwner = (owner: OwnerKind): boolean =>
@@ -322,6 +325,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
   const endWake = () => {
     if (wake && !wake.settled) {
       events.length = wake.eventIndex;
+      eventTimestamps.length = wake.eventIndex;
       interleavedPromptSteps.delete(wake.stepIndex);
     }
     if (userInsertIndex !== undefined && userInsertIndex >= events.length) {
@@ -334,11 +338,13 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
   const pushUserEvent = (event: NativeReplayEvent) => {
     if (userInsertIndex !== undefined) {
       events.splice(userInsertIndex, 0, event);
+      eventTimestamps.splice(userInsertIndex, 0, currentStepTimestampMs);
       if (wake && userInsertIndex <= wake.eventIndex) wake.eventIndex++;
       userInsertIndex++;
       recordInterleavedStep(currentStepIndex);
     } else {
       events.push(event);
+      eventTimestamps.push(currentStepTimestampMs);
       if (turnCount > 0) lastUserStepIndex = Math.max(lastUserStepIndex, currentStepIndex);
     }
   };
@@ -347,6 +353,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
       pushUserEvent(event);
     } else {
       events.push(event);
+      eventTimestamps.push(currentStepTimestampMs);
       if (!wake && userInsertIndex === undefined && turnCount > 0) {
         lastUserStepIndex = Math.max(lastUserStepIndex, currentStepIndex);
       }
@@ -368,7 +375,9 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
   for (const row of db
     .prepare(
       `SELECT idx, step_type, status, step_payload${
-        hasMetadata ? `, CASE WHEN step_type = ${SYSTEM_MESSAGE} THEN metadata END AS metadata` : ""
+        hasMetadata
+          ? `, CASE WHEN step_type = ${SYSTEM_MESSAGE} OR length(metadata) <= ${MAX_METADATA_BYTES} THEN metadata END AS metadata`
+          : ""
       } FROM steps
        WHERE step_type IN (${USER_INPUT}, ${PLANNER_RESPONSE}, ${ERROR_MESSAGE}, ${CHECKPOINT}, ${SYSTEM_MESSAGE}, ${GENERIC_TOOL})
        ORDER BY idx`,
@@ -376,6 +385,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
     .iterate()) {
     const idx = Number(row.idx);
     currentStepIndex = idx;
+    currentStepTimestampMs = nativeStepCreatedAtMs(row.metadata);
     const nativeTurnIndex = row.step_type === USER_INPUT ? turnCount++ : undefined;
     if (nativeTurnIndex !== undefined) {
       endWake();
@@ -473,6 +483,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
             stepIndex: idx,
             run: stepRun,
             events: [],
+            timestamps: [],
             calls: new Map(),
             ...(createdAtMs !== undefined ? { createdAtMs } : {}),
           };
@@ -498,6 +509,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
       if (pendingWake) {
         lastOwner = "candidate";
         pendingWake.events.push(event);
+        pendingWake.timestamps.push(currentStepTimestampMs);
       } else {
         lastOwner = wake ? "wake" : "foreground";
         pushEvent(event, false);
@@ -517,8 +529,10 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
           field.number === 3 && field.wire === 2 ? [textField(message(field.value), 1)] : [],
         );
         const text = items.join("") || textField(body, 2) || textField(body, 1);
-        if (text && nativeTurnIndex !== undefined)
+        if (text && nativeTurnIndex !== undefined) {
           events.push({ type: "user.text", text, nativeTurnIndex });
+          eventTimestamps.push(currentStepTimestampMs);
+        }
         break;
       }
       case PLANNER_RESPONSE: {
@@ -553,7 +567,13 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
           break;
         }
         if (candidate && candidate.run === stepRun) {
-          const { stepIndex, events: earlierTools, calls: earlierCalls, createdAtMs } = candidate;
+          const {
+            stepIndex,
+            events: earlierTools,
+            timestamps: earlierTimestamps,
+            calls: earlierCalls,
+            createdAtMs,
+          } = candidate;
           const promotedCandidate = candidate;
           endWake();
           routingToUser = false;
@@ -584,10 +604,14 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
             stepIndex,
             ...(createdAtMs !== undefined ? { createdAtMs } : {}),
           });
+          eventTimestamps.push(createdAtMs);
           if (turnCount > 0 && lastUserStepIndex >= stepIndex) {
             recordInterleavedStep(lastUserStepIndex);
           }
-          for (const event of earlierTools) events.push(event);
+          for (const [toolIndex, event] of earlierTools.entries()) {
+            events.push(event);
+            eventTimestamps.push(earlierTimestamps[toolIndex]);
+          }
           toolCalls = earlierCalls;
         }
         if (stepRun) {
@@ -700,8 +724,10 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
             name,
             args: argsValue(textField(call, 3)),
           };
-          if (pendingWake) pendingWake.events.push(callEvent);
-          else pushEvent(callEvent, resolvedUser);
+          if (pendingWake) {
+            pendingWake.events.push(callEvent);
+            pendingWake.timestamps.push(currentStepTimestampMs);
+          } else pushEvent(callEvent, resolvedUser);
         }
         calls.set(toolCallId, "settled");
         const knownPlanCall = planCalls.get(toolCallId);
@@ -737,8 +763,10 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
           status,
           ...(output ? { rawOutput: output } : {}),
         };
-        if (pendingWake) pendingWake.events.push(updateEvent);
-        else pushEvent(updateEvent, resolvedUser);
+        if (pendingWake) {
+          pendingWake.events.push(updateEvent);
+          pendingWake.timestamps.push(currentStepTimestampMs);
+        } else pushEvent(updateEvent, resolvedUser);
         break;
       }
     }
@@ -746,5 +774,5 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
   endWake();
   const wakeWatermark =
     events.findLast((event) => event.type === "history.autonomous")?.stepIndex ?? -1;
-  return { events, turnCount, wakeWatermark, interleavedPromptSteps };
+  return { events, eventTimestamps, turnCount, wakeWatermark, interleavedPromptSteps };
 }

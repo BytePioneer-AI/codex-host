@@ -14,15 +14,17 @@ import {
   releaseAnnouncementGetResultSchema,
   remotePeerCreateDirResultSchema,
   remotePeerListDirsResultSchema,
-  remotePeerListResultSchema,
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
-  remotePeerSummarySchema,
   remotePeerTestResultSchema,
   remotePeerWorkspaceMutationResultSchema,
   updateCheckResultSchema,
+  VOICE_CONFIG_GET_METHOD,
+  VOICE_CONFIG_SET_METHOD,
+  voiceConfigSnapshotSchema,
   voiceStatusResultSchema,
   voiceTranscribeResultSchema,
+  type VoiceConfigUpdateParams,
   harnessSessionImportSourcesResultSchema,
   harnessSessionListResultSchema,
   webAccessStateSchema,
@@ -38,7 +40,6 @@ import {
   type RemotePeerDeleteWorkspaceParams,
   type RemotePeerPairingReport,
   type RemotePeerRenameWorkspaceParams,
-  type RemotePeerSummary,
   type RemotePeerSyncMeshParams,
   type RemotePeerTestParams,
   type RemotePeerUpdateParams,
@@ -52,9 +53,23 @@ import {
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { DesktopScreenshotProgress } from "./desktop-screenshot.ts";
 import {
+  parseRemotePeerListResultWithSsh,
+  parseRemotePeerSummaryWithSsh,
+  parseSshInstallResult,
+  parseSshListConfigHostsResult,
+  parseSshTestResult,
+  REMOTE_PEER_SSH_METHODS,
+  type RemotePeerSshConnectParams,
+  type RemotePeerSshRespondAuthParams,
+  type RemotePeerSummaryWithSsh,
+} from "./ssh-peer-contracts.ts";
+import {
+  DESKTOP_SCREENSHOT_DISPLAYS_PATH,
   DESKTOP_SCREENSHOT_PATH,
   DESKTOP_SCREENSHOT_TIME_HEADER,
   isDesktopScreenshotError,
+  parseDesktopScreenshotDisplaysResponse,
+  type DesktopScreenshotDisplay,
 } from "@codexhost/shared-contracts/desktop-screenshot";
 
 export type ImportSource = HarnessSessionImportSourcesResult["harnesses"][number];
@@ -154,9 +169,38 @@ export async function acknowledgeReleaseAnnouncement(version: string) {
     throw new Error(reply.error.message ?? "Release announcement acknowledge failed");
 }
 
+const voiceStatusListeners = new Set<() => void>();
+
+function notifyVoiceStatusChanged(): void {
+  for (const listener of [...voiceStatusListeners]) {
+    try {
+      listener();
+    } catch {
+      // Ignore individual subscriber errors.
+    }
+  }
+}
+
 export const voiceApi = {
   status: async () =>
-    voiceStatusResultSchema.parse(await call<unknown>("codexhost/voice/status", {})),
+    voiceStatusResultSchema.parse(
+      await call<unknown>("codexhost/voice/status", { includeAudioFormat: true }),
+    ),
+  getConfig: async () =>
+    voiceConfigSnapshotSchema.parse(await call<unknown>(VOICE_CONFIG_GET_METHOD, {})),
+  setConfig: async (input: VoiceConfigUpdateParams) => {
+    const saved = voiceConfigSnapshotSchema.parse(
+      await call<unknown>(VOICE_CONFIG_SET_METHOD, input as Record<string, unknown>),
+    );
+    notifyVoiceStatusChanged();
+    return saved;
+  },
+  subscribeStatusChange: (listener: () => void): (() => void) => {
+    voiceStatusListeners.add(listener);
+    return () => {
+      voiceStatusListeners.delete(listener);
+    };
+  },
   transcribe: async (audio: Blob, signal: AbortSignal) => {
     const response = await fetch("api/voice/transcribe", {
       method: "POST",
@@ -193,13 +237,29 @@ const delay = (ms: number, signal: AbortSignal): Promise<void> =>
   });
 
 export const desktopScreenshotApi = {
+  listDisplays: async (signal: AbortSignal): Promise<readonly DesktopScreenshotDisplay[]> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await listDisplaysOnce(signal);
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          error.message === "busy" &&
+          attempt < SCREENSHOT_BUSY_RETRIES
+        ))
+          throw error;
+        await delay(SCREENSHOT_BUSY_DELAY_MS, signal);
+      }
+    }
+  },
   capture: async (
     signal: AbortSignal,
     onProgress?: (progress: DesktopScreenshotProgress) => void,
+    displayId?: string,
   ) => {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await captureOnce(signal, onProgress);
+        return await captureOnce(signal, onProgress, displayId);
       } catch (error) {
         if (!(
           error instanceof Error &&
@@ -213,6 +273,39 @@ export const desktopScreenshotApi = {
   },
 };
 
+async function listDisplaysOnce(signal: AbortSignal): Promise<readonly DesktopScreenshotDisplay[]> {
+  const link = new AbortController();
+  const forward = (): void => link.abort();
+  signal.addEventListener("abort", forward, { once: true });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    link.abort();
+  }, SCREENSHOT_HEADERS_TIMEOUT_MS);
+  try {
+    const response = await fetch(DESKTOP_SCREENSHOT_DISPLAYS_PATH.slice(1), {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: link.signal,
+    });
+    if (!response.ok) {
+      const failure = (await response.json().catch(() => undefined)) as
+        { error?: unknown } | undefined;
+      throw new Error(isDesktopScreenshotError(failure?.error) ? failure.error : "unavailable");
+    }
+    const parsed = parseDesktopScreenshotDisplaysResponse(await response.json().catch(() => null));
+    if (parsed === undefined) throw new Error("capture-failed");
+    return parsed.displays;
+  } catch (error) {
+    if (timedOut && !signal.aborted) throw new Error("timeout");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", forward);
+  }
+}
+
 /**
  * One capture request with a progress watchdog: a phone link that stalls
  * surfaces as `timeout` instead of an endless spinner.
@@ -220,6 +313,7 @@ export const desktopScreenshotApi = {
 async function captureOnce(
   signal: AbortSignal,
   onProgress?: (progress: DesktopScreenshotProgress) => void,
+  displayId?: string,
 ) {
   const link = new AbortController();
   const forward = (): void => link.abort();
@@ -239,6 +333,12 @@ async function captureOnce(
       method: "POST",
       credentials: "same-origin",
       cache: "no-store",
+      ...(displayId === undefined
+        ? {}
+        : {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ displayId }),
+          }),
       signal: link.signal,
     });
     watch(SCREENSHOT_STALL_TIMEOUT_MS);
@@ -414,12 +514,15 @@ export const handoffApi = {
     }),
 };
 
-/** Takes a pending queued entry off the Shared Host and restores its text and Web-owned attachments. */
+/** Mutates admitted queue entries by their stable host IDs. */
 export const queueMessageEditApi = {
   takeForEdit: (sessionId: string, itemId: string, revision: string) =>
     call<RestoredQueuedMessage>("codexhost/editQueueItem", {
       request: { sessionId, itemId, revision },
     }),
+  reorder: async (sessionId: string, itemIds: readonly string[]) => {
+    await call("codexhost/reorderQueue", { request: { sessionId, itemIds } });
+  },
 };
 
 export const skillLibraryApi = {
@@ -439,16 +542,16 @@ export const harnessCommandApi = {
     }),
 };
 
-function parseRemotePeerResult(value: unknown): { peer: RemotePeerSummary } {
+function parseRemotePeerResult(value: unknown): { peer: RemotePeerSummaryWithSsh } {
   const candidate =
     value !== null && typeof value === "object" && "peer" in value
       ? (value as { peer: unknown }).peer
       : value;
-  return { peer: remotePeerSummarySchema.parse(candidate) };
+  return { peer: parseRemotePeerSummaryWithSsh(candidate) };
 }
 
 function parseRemotePeerAddResult(value: unknown): {
-  peer: RemotePeerSummary;
+  peer: RemotePeerSummaryWithSsh;
   pairing?: RemotePeerPairingReport;
 } {
   const { peer } = parseRemotePeerResult(value);
@@ -463,7 +566,7 @@ function parseRemotePeerAddResult(value: unknown): {
 
 export const remotePeersApi = {
   list: async () =>
-    remotePeerListResultSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.list, {})),
+    parseRemotePeerListResultWithSsh(await call<unknown>(REMOTE_PEERS_METHODS.list, {})),
   add: async (input: RemotePeerAddParams) =>
     parseRemotePeerAddResult(await call<unknown>(REMOTE_PEERS_METHODS.add, input)),
   update: async (input: RemotePeerUpdateParams) =>
@@ -478,6 +581,32 @@ export const remotePeersApi = {
     remotePeerTestResultSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.test, input)),
   syncMesh: async (input: RemotePeerSyncMeshParams) =>
     remotePeerPairingReportSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.syncMesh, input)),
+  listSshConfigHosts: async () =>
+    parseSshListConfigHostsResult(await call<unknown>(REMOTE_PEER_SSH_METHODS.listConfigHosts, {})),
+  testSsh: async (input: RemotePeerSshConnectParams) =>
+    parseSshTestResult(
+      await call<unknown>(
+        REMOTE_PEER_SSH_METHODS.test,
+        input as unknown as Record<string, unknown>,
+      ),
+    ),
+  addSsh: async (input: RemotePeerSshConnectParams) =>
+    parseRemotePeerResult(
+      await call<unknown>(REMOTE_PEER_SSH_METHODS.add, input as unknown as Record<string, unknown>),
+    ),
+  installSsh: async (input: RemotePeerSshConnectParams) =>
+    parseSshInstallResult(
+      await call<unknown>(
+        REMOTE_PEER_SSH_METHODS.install,
+        input as unknown as Record<string, unknown>,
+      ),
+    ),
+  respondSshAuth: async (input: RemotePeerSshRespondAuthParams) => {
+    await call<unknown>(
+      REMOTE_PEER_SSH_METHODS.respondAuth,
+      input as unknown as Record<string, unknown>,
+    );
+  },
   listDirs: async (peerId: string, path?: string) =>
     remotePeerListDirsResultSchema.parse(
       await call<unknown>(

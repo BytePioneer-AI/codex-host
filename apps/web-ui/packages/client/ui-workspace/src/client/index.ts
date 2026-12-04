@@ -15,6 +15,7 @@
  * its relative time and its trailing status line. Export discipline:
  * packages/client/AGENTS.md.
  */
+import { writeClipboard } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {} from "@deepseek-ai/dsh-client-product-analytics/client";
 import type { Context } from "@deepseek-ai/cordis";
 import type { RemoteHostFacts } from "@deepseek-ai/dsh-api-remotes/client";
@@ -43,6 +44,7 @@ import {
   type ArchiveChildrenRequest,
   type ArchiveSessionInjected,
   type CopySessionLinkInjected,
+  type CopyWorkingDirectoryInjected,
   type DeleteSessionDialogInjected,
   type DeleteSessionInjected,
   type DeleteSessionRequest,
@@ -96,6 +98,7 @@ import {
   MarkSessionUnreadMenuItem,
 } from "./session-actions/MarkSessionUnread.tsx";
 import { CopySessionLinkMenuItem } from "./session-actions/CopySessionLink.tsx";
+import { CopyWorkingDirectoryMenuItem } from "./session-actions/CopyWorkingDirectory.tsx";
 import {
   threadReferenceOf,
   threadReferenceUri,
@@ -132,6 +135,9 @@ export type {
   UseMenuOpenState,
   WorkspaceBrowserInjected,
   SessionRowScheduleOwnerProps,
+  SidebarGroupRoomItem,
+  SidebarGroupRowOwnerProps,
+  SidebarGroupSectionOwnerProps,
   WorkspaceBrowserProps,
   WorkspacePickerInjected,
   WorkspacePickerProps,
@@ -175,6 +181,7 @@ export const inject = [
   "locale",
   "remote",
   "remote.directoryPicker",
+  "remote.session",
   "layout",
   "shortcuts",
   "configForms",
@@ -219,6 +226,7 @@ export function apply(ctx: Context): void {
     sessions,
     viewInstance.actions,
     notify,
+    ctx.remote.session,
   );
   const workspacePreferences = registerWorkspacePreferences(ctx);
   registerRecentNavigation(ctx, uiWorkspace, workspacePreferences);
@@ -523,19 +531,23 @@ export function apply(ctx: Context): void {
         });
     },
   });
+  const copyWorkingDirectory = (cwd: string): void => {
+    if (cwd.trim() === "") return;
+    void writeClipboard(cwd).then((copied) => {
+      notify({ kind: copied ? "workingDirectoryCopied" : "workingDirectoryCopyFailed" });
+    });
+  };
+  const copyWorkingDirectoryInjected = (): CopyWorkingDirectoryInjected => ({
+    copyWorkingDirectory,
+  });
   const copySessionLinkInjected = (): CopySessionLinkInjected => ({
     copySessionLink: (sessionId) => {
       const session = sessions.list.getSnapshot().byId[sessionId];
       const reference = session === undefined ? undefined : threadReferenceOf(session);
       if (reference === undefined) return;
-      void (async () => {
-        try {
-          await navigator.clipboard.writeText(threadReferenceUri(reference));
-          notify({ kind: "sessionLinkCopied" });
-        } catch {
-          notify({ kind: "sessionLinkCopyFailed" });
-        }
-      })();
+      void writeClipboard(threadReferenceUri(reference)).then((copied) => {
+        notify({ kind: copied ? "sessionLinkCopied" : "sessionLinkCopyFailed" });
+      });
     },
   });
   const renameInjected = (): RenameSessionInjected => ({ requestSessionRename });
@@ -561,6 +573,7 @@ export function apply(ctx: Context): void {
       uiWorkspace.startSession(workspaceId);
     },
     open: openSession,
+    copyWorkingDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);
     },
@@ -618,6 +631,7 @@ export function apply(ctx: Context): void {
       shortcuts: ctx.shortcuts.catalog,
       nativeThreads: nativeThreadIds,
       movingSectionSessions: sectionMoveCoordinator.movingSessionIds,
+      groupRooms: uiWorkspace.groupRooms,
     },
   });
   const pickerInjected = (): WorkspacePickerInjected => ({
@@ -643,7 +657,10 @@ export function apply(ctx: Context): void {
             },
           },
           "sidebar.workspaces.session.row.action": { kind: "list", scope: "root" },
+          "sidebar.workspaces.groups.section": { kind: "single", scope: "root" },
+          "sidebar.workspaces.groups.row": { kind: "single", scope: "root" },
           "sidebar.session.row.identity": { kind: "list", scope: "root" },
+          "sidebar.session.row.titlePrefix": { kind: "list", scope: "root" },
           "sidebar.session.row.leading": { kind: "list", scope: "root" },
           "sidebar.session.row.hover": { kind: "list", scope: "root" },
         },
@@ -757,6 +774,16 @@ export function apply(ctx: Context): void {
         inject: copySessionLinkInjected,
       },
       CopySessionLinkMenuItem,
+    );
+    yield ctx.slots.register(
+      {
+        name: "sidebar.workspaces.session.menu.item",
+        id: "copy-working-directory",
+        order: 360,
+        locale: NS,
+        inject: copyWorkingDirectoryInjected,
+      },
+      CopyWorkingDirectoryMenuItem,
     );
     yield ctx.slots.register(
       {

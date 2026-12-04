@@ -81,6 +81,7 @@ import {
   hostItemIdSchema,
   nativeCheckpointRefSchema,
   nativeSessionRefSchema,
+  sameHarnessModelRef,
   type HarnessId,
   type AccountCreditsSnapshot,
   type HarnessAccountSnapshot,
@@ -115,6 +116,7 @@ import {
 } from "./omp-session-file.js";
 import { OmpSessionImport } from "./session-import.js";
 import { rollbackOmpLastTurn } from "./omp-last-turn-rollback.js";
+import { readOmpSpeedSelection, writeOmpSpeedSelection } from "./omp-speed-selection.js";
 import {
   OmpRpcFaultError,
   OmpRpcSession,
@@ -137,6 +139,7 @@ import {
   resolveOmpModelRef,
   normalizeOmpThinkingOptions,
   sameOmpModel,
+  supportsOmpChatGptFast,
   type OmpNativeModel,
   type OmpNativeModelRef,
 } from "./omp-model-catalog.js";
@@ -176,6 +179,8 @@ export interface OmpTurnTransport {
   fork(entryId: string): Promise<OmpSessionState>;
   verifySessionCwd(expectedCwd: string): Promise<void>;
   selectModel(model: OmpNativeModelRef): Promise<OmpSessionState>;
+  readonly speedAvailable: boolean;
+  selectSpeed(tier: NonNullable<OmpNativeModelRef["serviceTier"]> | null): Promise<OmpSessionState>;
   selectThinkingOption(thinkingOptionId: HarnessThinkingOptionId): Promise<OmpSessionState>;
   compact(
     customInstructions: string | undefined,
@@ -231,6 +236,7 @@ interface ActiveInteraction {
 
 interface ActiveTurn {
   command: TurnStartCommand;
+  admission?: Promise<void>;
   agentItem: HostAgentMessageItem | null;
   agentMessageId: string | null;
   compactionItem: HostContextCompactionItem | null;
@@ -313,7 +319,7 @@ function invalidState(message: string): HarnessError {
   return { code: "invalidState", message, retryable: false };
 }
 
-function nativeModelFromState(state: OmpSessionState): OmpNativeModelRef | null {
+function nativeModelForHistory(state: OmpSessionState): OmpNativeModelRef | null {
   if (state.provider === null && state.modelId === null) return null;
   if (state.provider === null || state.modelId === null) {
     throw new OmpRpcFaultError("protocolError", "Omp state contains a partial Model identity");
@@ -321,11 +327,20 @@ function nativeModelFromState(state: OmpSessionState): OmpNativeModelRef | null 
   return { provider: state.provider, id: state.modelId };
 }
 
+function nativeModelFromState(state: OmpSessionState): OmpNativeModelRef | null {
+  const model = nativeModelForHistory(state);
+  if (model?.provider === "openai-codex" && state.serviceTier) {
+    model.serviceTier = state.serviceTier;
+  }
+  return model;
+}
+
 function harnessStateFromOmp(
   state: OmpSessionState,
   thinkingLevels: readonly HarnessThinkingOptionId[] | null,
   index: ReturnType<typeof createOmpModelIndex>,
   permissionModeId: HarnessPermissionModeId,
+  speedScope: string | null,
 ): HarnessSessionState {
   const model = nativeModelFromState(state);
   const effectiveModel = model ? index.ref(model) : undefined;
@@ -342,12 +357,18 @@ function harnessStateFromOmp(
     );
   }
   return {
-    nativeRef: nativeSessionRefSchema.parse({
-      harnessId: ompHarnessId,
-      nativeSessionId: state.sessionId,
-      ...(state.sessionFile ? { locator: { sessionFile: state.sessionFile } } : {}),
-      formatVersion: 1,
-    }) as NativeSessionRef,
+    ...(speedScope !== null
+      ? {
+          nativeRef: nativeSessionRefSchema.parse({
+            harnessId: ompHarnessId,
+            nativeSessionId: state.sessionId,
+            ...(state.sessionFile
+              ? { locator: { sessionFile: state.sessionFile, speedScope } }
+              : {}),
+            formatVersion: 1,
+          }) as NativeSessionRef,
+        }
+      : {}),
     ...(effectiveModel ? { effectiveModel } : {}),
     ...(state.thinkingLevel ? { effectiveThinkingOptionId: state.thinkingLevel } : {}),
     ...(availableThinkingOptions ? { availableThinkingOptions } : {}),
@@ -383,8 +404,118 @@ async function reconcileThinkingLevel(
   };
 }
 
-function nativeModelForHistory(state: OmpSessionState): OmpNativeModelRef | null {
-  return nativeModelFromState(state);
+function validateOmpModel(ref: HarnessModelRef): HarnessModelRef {
+  const parsed = harnessModelRefSchema.parse(ref);
+  if (parsed.serviceTier !== undefined && parsed.serviceTier !== "priority") {
+    throw new Error("Unsupported Omp service tier");
+  }
+  return parsed;
+}
+
+async function selectBaseModel(
+  transport: OmpTurnTransport,
+  model: OmpNativeModelRef,
+): Promise<void> {
+  if (!sameOmpModel(nativeModelForHistory(transport.state), model)) {
+    await transport.selectModel({ provider: model.provider, id: model.id });
+    if (!sameOmpModel(nativeModelForHistory(transport.state), model)) {
+      throw new Error("Omp did not activate the requested Model");
+    }
+  }
+}
+
+async function selectOmpSpeed(transport: OmpTurnTransport, fast: boolean): Promise<void> {
+  const tier = fast ? "priority" : null;
+  const state = await transport.selectSpeed(tier);
+  if ((state.serviceTier === "priority") !== fast) {
+    throw new Error("Omp did not activate the requested speed");
+  }
+}
+
+/** Optional on cold open: an old preference must never make native history unreadable. */
+async function restoreOmpSpeed(
+  transport: OmpTurnTransport,
+  fastModelId: string,
+): Promise<string | null> {
+  if (
+    !transport.speedAvailable ||
+    transport.state.provider !== "openai-codex" ||
+    transport.state.modelId !== fastModelId
+  )
+    return null;
+  try {
+    await selectOmpSpeed(transport, true);
+    return fastModelId;
+  } catch (error) {
+    if (error instanceof OmpRpcFaultError) throw error;
+    if (transport.state.serviceTier === "priority") await selectOmpSpeed(transport, false);
+    return null;
+  }
+}
+
+/** Changing the base model releases the transport's scoped request overlay. */
+async function applyOmpModel(
+  transport: OmpTurnTransport,
+  requested: OmpNativeModelRef,
+  ownedFastModelId: string | null,
+  commit: (fastModelId: string | null) => Promise<void>,
+): Promise<void> {
+  const oldModel = nativeModelForHistory(transport.state);
+  const { serviceTier, thinkingLevel, fastScope } = transport.state;
+  const fast = requested.serviceTier === "priority";
+  if (fast && !transport.speedAvailable) {
+    throw new OmpAdapterFaultError({
+      code: "unsupported",
+      message: "Omp speed selection is unavailable",
+      retryable: false,
+    });
+  }
+  const changingModel = !sameOmpModel(oldModel, requested);
+  let attemptedSpeed = false;
+  try {
+    let selection = changingModel ? null : ownedFastModelId;
+    await selectBaseModel(transport, requested);
+    if ((transport.state.serviceTier === "priority") !== fast) {
+      attemptedSpeed = true;
+      await selectOmpSpeed(transport, fast);
+      selection = fast ? requested.id : null;
+    }
+    await commit(selection);
+  } catch (error) {
+    if (error instanceof OmpRpcFaultError) throw error;
+    const switched = !sameOmpModel(nativeModelForHistory(transport.state), oldModel);
+    if (
+      !changingModel &&
+      (switched ||
+        fastScope !== transport.state.fastScope ||
+        (serviceTier === transport.state.serviceTier &&
+          thinkingLevel === transport.state.thinkingLevel))
+    ) {
+      // A denied speed-only edit must not undo an independent native route change.
+      throw error;
+    }
+    try {
+      if (switched && oldModel) await selectBaseModel(transport, oldModel);
+      if (ownedFastModelId && (switched || attemptedSpeed)) await selectOmpSpeed(transport, true);
+      else if (attemptedSpeed && !switched) await selectOmpSpeed(transport, false);
+      if (thinkingLevel && thinkingLevel !== transport.state.thinkingLevel) {
+        await transport.selectThinkingOption(thinkingLevel);
+      }
+      if (
+        !sameOmpModel(nativeModelForHistory(transport.state), oldModel) ||
+        serviceTier !== transport.state.serviceTier ||
+        thinkingLevel !== transport.state.thinkingLevel
+      ) {
+        throw new Error("previous configuration was not restored");
+      }
+    } catch (rollbackError) {
+      throw new OmpRpcFaultError(
+        "protocolError",
+        `Omp Model selection failed (${errorMessage(error)}) and could not be rolled back: ${errorMessage(rollbackError)}`,
+      );
+    }
+    throw error;
+  }
 }
 
 function sessionFileFromRef(ref: NativeSessionRef): string {
@@ -698,8 +829,12 @@ class OmpHarnessSession implements HarnessSession {
   readonly #createTransport: OmpAdapterDependencies["createTransport"];
   readonly #cwd: string;
   readonly #onClosed: () => void;
-  readonly #requestedModel: HarnessModelRef | undefined;
-  readonly #requestedThinkingOptionId: HarnessThinkingOptionId | undefined;
+  #requestedModel: HarnessModelRef | undefined;
+  #requestedThinkingOptionId: HarnessThinkingOptionId | undefined;
+  #fastModelId: string | null;
+  readonly #speedScope: string;
+  #hasNativeRef: boolean;
+  #mayHaveTurns: boolean;
   readonly #toolOutputLimit: number;
   readonly #accountCredits: OmpAccountCredits;
   #modelIndex: ReturnType<typeof createOmpModelIndex>;
@@ -709,6 +844,7 @@ class OmpHarnessSession implements HarnessSession {
   #active: ActiveTurn | null = null;
   #closePromise: Promise<void> | null = null;
   #configuring = false;
+  #modelStateWrites = Promise.resolve();
   #phase: SessionPhase = "open";
   #starting: Promise<OmpTurnTransport> | null = null;
   #state: HarnessSessionState = {};
@@ -734,6 +870,8 @@ class OmpHarnessSession implements HarnessSession {
       permissionMode: OmpPermissionMode;
       permissionModeId: HarnessPermissionModeId;
       startedTransport?: OmpTurnTransport;
+      fastModelId?: string | null;
+      speedScope?: string;
       startedModels?: readonly OmpNativeModel[];
       startedThinkingLevels?: HarnessThinkingOptionId[] | null;
       initialUsage?: HostUsage | null;
@@ -746,6 +884,10 @@ class OmpHarnessSession implements HarnessSession {
     this.#closeTimeoutMs = options.closeTimeoutMs;
     this.#requestedModel = options.model;
     this.#requestedThinkingOptionId = options.thinkingOptionId;
+    this.#fastModelId = options.fastModelId ?? null;
+    this.#speedScope = options.speedScope ?? randomUUID();
+    this.#hasNativeRef = !!options.startedTransport;
+    this.#mayHaveTurns = this.#hasNativeRef;
     this.#toolOutputLimit = options.toolOutputLimit;
     this.#accountCredits = options.accountCredits;
     this.#accountKey = options.initialAccountKey ?? null;
@@ -776,6 +918,7 @@ class OmpHarnessSession implements HarnessSession {
           options.startedThinkingLevels ?? null,
           this.#modelIndex,
           this.#permissionModeId,
+          this.#speedScope,
         )
       : { effectivePermissionModeId: this.#permissionModeId };
     this.initialUsage = options.initialUsage ?? null;
@@ -1024,12 +1167,8 @@ class OmpHarnessSession implements HarnessSession {
 
     this.#acceptingTurn = true;
     try {
-      // A still-null transport means this call is about to perform the Native
-      // Session's first-ever spawn (plain `create`, no resume/fork). Such a
-      // Session provably has no prior Turns yet, so there is nothing to read:
-      // Omp allocates the future Session file path before it exists on disk,
-      // and racing that with a history read here is what produces ENOENT.
-      const isInitialSpawn = this.#transport === null;
+      // OMP does not create a journal for configuration or local commands alone.
+      const noHistory = !this.#mayHaveTurns;
       let transport: OmpTurnTransport;
       try {
         transport = await this.#ensureTransport();
@@ -1041,7 +1180,7 @@ class OmpHarnessSession implements HarnessSession {
       }
 
       let beforeHistory: HostThreadSnapshot;
-      if (isInitialSpawn) {
+      if (noHistory) {
         beforeHistory = { turns: [] };
       } else {
         try {
@@ -1094,7 +1233,9 @@ class OmpHarnessSession implements HarnessSession {
       void transport
         .runTurn(text, (event) => this.#handleTurnEvent(active, event))
         .then(async (result) => {
+          if (active.admission) await active.admission;
           if (!result.agentInvoked) {
+            await this.#observeTurnState(transport, "unconfirmed");
             this.#completeTurn(
               active,
               result.error !== undefined
@@ -1109,7 +1250,9 @@ class OmpHarnessSession implements HarnessSession {
             return;
           }
           try {
+            this.#mayHaveTurns = true;
             const identity = await this.#completedTurnIdentity(active, transport);
+            await this.#observeTurnState(transport, "persisted");
             this.#completeTurn(
               active,
               result.cancelled
@@ -1123,6 +1266,7 @@ class OmpHarnessSession implements HarnessSession {
               identity.nativeTurnRef,
             );
           } catch (error) {
+            if (this.#phase === "open") await this.#observeTurnState(transport, "unconfirmed");
             this.#completeTurn(active, {
               status: "failed",
               error: normalizedError(error, "protocolError"),
@@ -1130,13 +1274,17 @@ class OmpHarnessSession implements HarnessSession {
           }
         })
         .catch(async (error: unknown) => {
+          if (active.admission) await active.admission;
           let identity:
             { nativeTurnRef: NativeTurnRef; checkpoint: NativeCheckpointRef } | undefined;
           try {
             identity = await this.#completedTurnIdentity(active, transport);
+            this.#mayHaveTurns = true;
           } catch {
             // A failed native Turn may not have persisted a stable User Entry.
           }
+          if (this.#phase === "open")
+            await this.#observeTurnState(transport, identity ? "persisted" : "unconfirmed");
           this.#completeTurn(
             active,
             {
@@ -1163,7 +1311,7 @@ class OmpHarnessSession implements HarnessSession {
   }
 
   async #selectModel(command: ModelSelectCommand): Promise<HarnessResult<ModelSelectCompleted>> {
-    if (this.#acceptingTurn || this.#configuring) {
+    if (this.#acceptingTurn || this.#configuring || this.#starting) {
       return {
         ok: false,
         error: {
@@ -1173,55 +1321,104 @@ class OmpHarnessSession implements HarnessSession {
         },
       };
     }
-    const transport = this.#transport;
-    if (!transport) {
-      return {
-        ok: false,
-        error: invalidState("Omp Model selection requires a started Native Session"),
-      };
-    }
-    const previousModel = this.#state.effectiveModel;
     this.#configuring = true;
     try {
-      let requested: OmpNativeModelRef;
+      return await this.#withModelState(() => this.#applyModelSelection(command));
+    } finally {
+      this.#configuring = false;
+    }
+  }
+
+  // Turn admission/settlement and the composer both publish the model and persist its preference.
+  #withModelState<T>(update: () => Promise<T>): Promise<T> {
+    const result = this.#modelStateWrites.then(update);
+    this.#modelStateWrites = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  async #applyModelSelection(
+    command: ModelSelectCommand,
+  ): Promise<HarnessResult<ModelSelectCompleted>> {
+    try {
+      let model: HarnessModelRef;
       try {
-        const index = createOmpModelIndex(await transport.getAvailableModels());
-        requested = resolveOmpModelRef(harnessModelRefSchema.parse(command.model), index);
-        this.#modelIndex = index;
+        model = validateOmpModel(command.model);
       } catch (error) {
         return { ok: false, error: normalizedError(error, "invalidRequest") };
       }
-      let state: OmpSessionState;
-      let thinkingLevels: HarnessThinkingOptionId[] | null;
+      const transport = this.#transport;
+      if (!transport) {
+        await this.#ensureTransport(model, true);
+        this.#requestedModel = model;
+        return { ok: true, value: { completed: true } };
+      }
+      let requested: OmpNativeModelRef;
       try {
-        state = await transport.selectModel(requested);
-        thinkingLevels = await transport.getAvailableThinkingLevels();
-        const reconciled = await reconcileThinkingLevel(transport, state, thinkingLevels);
-        state = reconciled.state;
-        thinkingLevels = reconciled.thinkingLevels;
-        this.#publishTransportState(state, thinkingLevels);
+        this.#modelIndex = createOmpModelIndex(await transport.getAvailableModels());
+        requested = resolveOmpModelRef(model, this.#modelIndex);
       } catch (error) {
-        if (error instanceof OmpRpcFaultError) this.#fault(error);
-        return { ok: false, error: normalizedError(error, "nativeFailure") };
+        return { ok: false, error: normalizedError(error, "invalidRequest") };
       }
-      const actual = nativeModelFromState(state);
-      if (previousModel?.id !== this.#state.effectiveModel?.id) {
-        this.#invalidateUsage();
-        void this.#refreshUsage();
-      }
-      if (!sameOmpModel(actual, requested)) {
+      const previousModel = nativeModelFromState(transport.state);
+      const changingModel = !sameOmpModel(previousModel, requested);
+      if (
+        this.#active &&
+        changingModel &&
+        (requested.serviceTier === "priority" ||
+          previousModel?.serviceTier === "priority" ||
+          this.#fastModelId !== null)
+      ) {
         return {
           ok: false,
           error: {
-            code: "nativeFailure",
-            message: "Omp did not activate the requested Model",
-            retryable: false,
+            code: "sessionBusy",
+            message: "Omp cannot switch models and Fast mode together during an active Turn",
+            retryable: true,
           },
         };
       }
+      await applyOmpModel(transport, requested, this.#fastModelId, async (selection) => {
+        const current = transport.state;
+        const reconciled = changingModel
+          ? await reconcileThinkingLevel(
+              transport,
+              current,
+              await transport.getAvailableThinkingLevels(),
+            )
+          : { state: current, thinkingLevels: current.availableThinkingLevels };
+        const state = this.#projectState(reconciled.state, reconciled.thinkingLevels);
+        this.#confirmModel(model, state);
+        if (this.#hasNativeRef && selection !== this.#fastModelId) {
+          await writeOmpSpeedSelection(reconciled.state, this.#speedScope, selection);
+        }
+        this.#fastModelId = selection;
+        this.#requestedModel = model;
+        this.#publishState(state);
+      });
+      if (changingModel) {
+        this.#invalidateUsage();
+        void this.#refreshUsage();
+      }
       return { ok: true, value: { completed: true } };
-    } finally {
-      this.#configuring = false;
+    } catch (error) {
+      if (error instanceof OmpRpcFaultError) {
+        this.#fault(error);
+        void this.#transport?.close().catch(() => undefined);
+      }
+      return { ok: false, error: normalizedError(error, "nativeFailure") };
+    }
+  }
+
+  #confirmModel(requested: HarnessModelRef, state: HarnessSessionState): void {
+    if (!sameHarnessModelRef(state.effectiveModel, requested)) {
+      throw new OmpAdapterFaultError({
+        code: "nativeFailure",
+        message: "Omp did not activate the requested Model and speed",
+        retryable: false,
+      });
     }
   }
 
@@ -1292,6 +1489,7 @@ class OmpHarnessSession implements HarnessSession {
       }
       try {
         this.#publishTransportState(state, thinkingLevels);
+        this.#requestedThinkingOptionId = thinkingOptionId;
       } catch (error) {
         if (error instanceof OmpRpcFaultError) this.#fault(error);
         return { ok: false, error: normalizedError(error, "protocolError") };
@@ -1327,7 +1525,16 @@ class OmpHarnessSession implements HarnessSession {
       return { ok: true, value: { completed: true } };
     }
     const transport = this.#transport;
-    if (!transport) {
+    if (!transport || !this.#mayHaveTurns) {
+      if (transport) {
+        this.#configuring = true;
+        try {
+          await transport.close();
+          this.#transport = null;
+        } finally {
+          this.#configuring = false;
+        }
+      }
       this.#permissionMode = permissionMode;
       this.#permissionModeId = permissionModeId;
       this.#state = { ...this.#state, effectivePermissionModeId: permissionModeId };
@@ -1363,6 +1570,7 @@ class OmpHarnessSession implements HarnessSession {
           throw new Error("Omp Permission Mode restart changed the Native Session identity");
         }
         const thinkingLevels = await replacement.getAvailableThinkingLevels();
+        await this.#restoreAfterRestart(replacement);
         this.#transport = replacement;
         this.#permissionMode = permissionMode;
         this.#permissionModeId = permissionModeId;
@@ -1378,6 +1586,7 @@ class OmpHarnessSession implements HarnessSession {
             throw new Error("Omp Permission Mode recovery changed the Native Session identity");
           }
           const thinkingLevels = await recovery.getAvailableThinkingLevels();
+          await this.#restoreAfterRestart(recovery);
           this.#transport = recovery;
           this.#publishTransportState(recovery.state, thinkingLevels);
         } catch (recoveryError) {
@@ -1703,7 +1912,10 @@ class OmpHarnessSession implements HarnessSession {
     }
   }
 
-  async #ensureTransport(): Promise<OmpTurnTransport> {
+  async #ensureTransport(
+    requestedModel = this.#requestedModel,
+    configure = false,
+  ): Promise<OmpTurnTransport> {
     if (this.#transport) return this.#transport;
     if (this.#starting) return this.#starting;
     const transport = this.#createTransport({
@@ -1719,54 +1931,62 @@ class OmpHarnessSession implements HarnessSession {
       .start()
       .then(async () => {
         if (this.#phase !== "open") throw new Error("Omp Session closed during startup");
-        let state = transport.state;
         const models = await transport.getAvailableModels();
         this.#modelIndex = createOmpModelIndex(models);
-        let thinkingLevels = await transport.getAvailableThinkingLevels();
-        if (this.#requestedModel) {
-          const requested = resolveOmpModelRef(this.#requestedModel, this.#modelIndex);
-          const current = nativeModelFromState(state);
-          if (!sameOmpModel(current, requested)) state = await transport.selectModel(requested);
-          thinkingLevels = await transport.getAvailableThinkingLevels();
-          if (!sameOmpModel(nativeModelFromState(state), requested)) {
-            this.#publishTransportState(state, thinkingLevels);
-            throw new Error("Omp did not activate the requested create Model");
+        let requested: OmpNativeModelRef | undefined;
+        if (requestedModel) {
+          try {
+            requested = resolveOmpModelRef(requestedModel, this.#modelIndex);
+          } catch (error) {
+            throw new OmpAdapterFaultError(normalizedError(error, "invalidRequest"));
           }
         }
-        if (this.#requestedThinkingOptionId) {
-          if (!thinkingLevels) {
-            const current = nativeModelFromState(state);
-            const thinkingAlreadyOff =
-              this.#requestedThinkingOptionId === "off" &&
-              (state.thinkingLevel === "off" ||
-                (current !== null &&
-                  models.some(
-                    (model) => sameOmpModel(model, current) && model.reasoning === false,
-                  )));
-            // A non-reasoning Model has no native Thinking selector. The
-            // catalog's Off option is already satisfied; do not send a setter.
-            if (!thinkingAlreadyOff) {
-              throw new OmpAdapterFaultError({
-                code: "unsupported",
-                message: "Installed Omp does not support Thinking selection",
-                retryable: false,
-              });
+        const finishStartup = async (selection: string | null) => {
+          let state = transport.state;
+          let thinkingLevels = await transport.getAvailableThinkingLevels();
+          const requestedThinking = this.#requestedThinkingOptionId;
+          const changedDraftModel = configure && requestedModel?.id !== this.#requestedModel?.id;
+          if (
+            requestedThinking &&
+            (!changedDraftModel || thinkingLevels?.includes(requestedThinking))
+          ) {
+            if (thinkingLevels) {
+              state = await transport.selectThinkingOption(requestedThinking);
+              thinkingLevels = await transport.getAvailableThinkingLevels();
+            } else {
+              const current = nativeModelFromState(state);
+              const thinkingAlreadyOff =
+                requestedThinking === "off" &&
+                (state.thinkingLevel === "off" ||
+                  (current !== null &&
+                    models.some(
+                      (model) => sameOmpModel(model, current) && model.reasoning === false,
+                    )));
+              if (!thinkingAlreadyOff) {
+                throw new OmpAdapterFaultError({
+                  code: "unsupported",
+                  message: "Installed Omp does not support Thinking selection",
+                  retryable: false,
+                });
+              }
             }
-          } else {
-            state = await transport.selectThinkingOption(this.#requestedThinkingOptionId);
-            thinkingLevels = await transport.getAvailableThinkingLevels();
           }
-        }
-        const reconciled = await reconcileThinkingLevel(transport, state, thinkingLevels);
-        state = reconciled.state;
-        thinkingLevels = reconciled.thinkingLevels;
-        this.#transport = transport;
-        this.#publishTransportState(state, thinkingLevels);
+          const reconciled = await reconcileThinkingLevel(transport, state, thinkingLevels);
+          const projected = this.#projectState(reconciled.state, reconciled.thinkingLevels);
+          if (requestedModel) this.#confirmModel(requestedModel, projected);
+          if (this.#phase !== "open") throw new Error("Omp Session closed during configuration");
+          this.#fastModelId = selection;
+          if (configure) this.#requestedThinkingOptionId = projected.effectiveThinkingOptionId;
+          this.#transport = transport;
+          this.#publishState(projected);
+        };
+        if (requested) await applyOmpModel(transport, requested, null, finishStartup);
+        else await finishStartup(null);
         return transport;
       })
       .catch(async (error: unknown) => {
         await transport.close().catch(() => undefined);
-        if (this.#phase === "open") this.#fault(error);
+        if (this.#phase === "open" && !configure) this.#fault(error);
         throw error;
       })
       .finally(() => {
@@ -1776,17 +1996,95 @@ class OmpHarnessSession implements HarnessSession {
     return starting;
   }
 
+  async #restoreAfterRestart(transport: OmpTurnTransport): Promise<void> {
+    if (!this.#fastModelId) return;
+    this.#fastModelId = await restoreOmpSpeed(transport, this.#fastModelId);
+    if (!this.#fastModelId) {
+      await writeOmpSpeedSelection(transport.state, this.#speedScope, null).catch(() => undefined);
+    }
+  }
+
+  #observeTurnState(
+    transport: OmpTurnTransport,
+    journal: "unconfirmed" | "admitted" | "persisted",
+  ): Promise<void> {
+    return this.#withModelState(() => this.#synchronizeTurnState(transport, journal));
+  }
+
+  async #synchronizeTurnState(
+    transport: OmpTurnTransport,
+    journal: "unconfirmed" | "admitted" | "persisted",
+  ): Promise<void> {
+    const state = transport.state;
+    const publishIdentity = journal !== "unconfirmed" && !this.#hasNativeRef;
+    const selection = this.#fastModelId;
+    const relinquish =
+      selection !== null &&
+      (state.provider !== "openai-codex" ||
+        state.modelId !== selection ||
+        state.serviceTier !== "priority");
+    if ((publishIdentity && selection && !relinquish) || (this.#hasNativeRef && relinquish)) {
+      await writeOmpSpeedSelection(state, this.#speedScope, relinquish ? null : selection).catch(
+        () => undefined,
+      );
+    }
+    if (relinquish) {
+      this.#fastModelId = null;
+      this.#requestedModel = undefined;
+    }
+    if (journal === "admitted" && this.#phase !== "open") return;
+    if (publishIdentity) this.#hasNativeRef = true;
+    if (journal === "admitted") {
+      const { nativeRef } = this.#projectState(state, null);
+      if (nativeRef) this.#publishState({ ...this.#state, nativeRef });
+      return;
+    }
+    const model = nativeModelFromState(state);
+    if (
+      publishIdentity ||
+      !sameHarnessModelRef(
+        this.#state.effectiveModel,
+        model ? this.#modelIndex.ref(model) : undefined,
+      ) ||
+      this.#state.effectiveThinkingOptionId !== (state.thinkingLevel ?? undefined)
+    ) {
+      try {
+        const actual = await reconcileThinkingLevel(
+          transport,
+          state,
+          state.availableThinkingLevels,
+        );
+        this.#publishTransportState(actual.state, actual.thinkingLevels);
+      } catch (error) {
+        this.#fault(error);
+        void transport.close().catch(() => undefined);
+      }
+    }
+  }
+
+  #projectState(
+    state: OmpSessionState,
+    levels: readonly HarnessThinkingOptionId[] | null,
+  ): HarnessSessionState {
+    return harnessStateFromOmp(
+      state,
+      levels,
+      this.#modelIndex,
+      this.#permissionModeId,
+      this.#hasNativeRef ? this.#speedScope : null,
+    );
+  }
+
+  #publishState(state: HarnessSessionState): void {
+    this.#state = state;
+    this.#event({ type: "session.state.changed", state });
+  }
+
   #publishTransportState(
     state: OmpSessionState,
     thinkingLevels: readonly HarnessThinkingOptionId[] | null,
   ): void {
-    this.#state = harnessStateFromOmp(
-      state,
-      thinkingLevels,
-      this.#modelIndex,
-      this.#permissionModeId,
-    );
-    this.#event({ type: "session.state.changed", state: this.#state });
+    this.#publishState(this.#projectState(state, thinkingLevels));
   }
 
   #invalidateUsage(): void {
@@ -1832,6 +2130,14 @@ class OmpHarnessSession implements HarnessSession {
   #handleTurnEvent(active: ActiveTurn, event: OmpTurnEvent): void {
     if (this.#active !== active || this.#phase === "closed" || this.#phase === "faulted") return;
     switch (event.type) {
+      case "agent.started":
+        this.#mayHaveTurns = true;
+        if (!this.#hasNativeRef && !active.admission && this.#transport?.state.sessionFile) {
+          active.admission = this.#observeTurnState(this.#transport, "admitted").catch(
+            (error: unknown) => this.#fault(error),
+          );
+        }
+        return;
       case "text.delta":
         this.#activateAgentMessage(active, event.messageId);
         this.#appendText(active, event.delta);
@@ -2487,7 +2793,7 @@ export class OmpAdapter implements HarnessAdapter {
           { entries, leafId: typeof leafId === "string" ? leafId : null },
           {
             sessionId: input.parent.nativeSessionId,
-            model: nativeModelFromState(transport.state),
+            model: nativeModelForHistory(transport.state),
           },
         );
         return { ok: true, value: snapshot };
@@ -2685,6 +2991,7 @@ export class OmpAdapter implements HarnessAdapter {
         nativeModelFromState(transport.state),
         thinkingLevels,
         transport.state.thinkingLevel,
+        transport.speedAvailable,
       );
       await transport.close();
       return {
@@ -2737,6 +3044,14 @@ export class OmpAdapter implements HarnessAdapter {
         },
       };
     }
+    const modelHint = "model" in input ? input.model : undefined;
+    if (modelHint && input.kind === "create") {
+      try {
+        validateOmpModel(modelHint);
+      } catch (error) {
+        return { ok: false, error: normalizedError(error, "invalidRequest") };
+      }
+    }
     const environment = input.environment
       ? { ...this.#environment, ...input.environment }
       : this.#environment;
@@ -2752,15 +3067,6 @@ export class OmpAdapter implements HarnessAdapter {
         permissionMode = decodeOmpPermissionModeId(permissionModeId);
       } catch (error) {
         return { ok: false, error: normalizedError(error, "invalidRequest") };
-      }
-      if (input.model) {
-        const parsed = harnessModelRefSchema.safeParse(input.model);
-        if (!parsed.success || parsed.data.serviceTier) {
-          return {
-            ok: false,
-            error: { code: "invalidRequest", message: "Invalid Omp Model Ref", retryable: false },
-          };
-        }
       }
       const thinkingOptionId = input.thinkingOptionId
         ? harnessThinkingOptionIdSchema.safeParse(input.thinkingOptionId)
@@ -2818,17 +3124,21 @@ export class OmpAdapter implements HarnessAdapter {
           });
         }
       }
-      transport = this.#createTransport({
+      const callbacks = {
         cwd: input.cwd,
         environment,
+        onFault: (error: OmpRpcFaultError) => session?.handleTransportFault(error),
+        onSubagentEvent: (event: OmpTurnEvent) => session?.handleTransportEvent(event),
+        onAssistantStart: (message: unknown) => session?.handleAssistantStart(message),
+        onAssistantSummary: (messages: readonly unknown[]) =>
+          session?.handleAssistantSummary(messages),
+        onUsage: (observation: OmpUsageObservation) => session?.handleTransportUsage(observation),
+      };
+      transport = this.#createTransport({
+        ...callbacks,
         ...(input.kind === "resume"
           ? { sessionFile: sourceSessionFile }
           : { forkSessionFile: sourceSessionFile }),
-        onFault: (error) => session?.handleTransportFault(error),
-        onSubagentEvent: (event) => session?.handleTransportEvent(event),
-        onAssistantStart: (message) => session?.handleAssistantStart(message),
-        onAssistantSummary: (messages) => session?.handleAssistantSummary(messages),
-        onUsage: (observation) => session?.handleTransportUsage(observation),
       });
       await transport.start();
 
@@ -2892,6 +3202,38 @@ export class OmpAdapter implements HarnessAdapter {
           });
         }
       }
+      const startedModels = await transport.getAvailableModels();
+      const current = nativeModelForHistory(transport.state);
+      const locator = sourceRef.locator;
+      // Older Host bindings have no scope in their immutable locator.
+      let sourceScope: string | undefined;
+      if (isRecord(locator) && typeof locator.speedScope === "string")
+        sourceScope = locator.speedScope;
+      else if (environment.CODEXHOST_THREAD_ID)
+        sourceScope = `legacy:${environment.CODEXHOST_DATA_DIR ?? ""}`;
+      const speedScope = input.kind === "resume" && sourceScope ? sourceScope : randomUUID();
+      let fastModelId: string | null = null;
+      const stored = sourceScope
+        ? await readOmpSpeedSelection(sourceSessionFile, sourceRef.nativeSessionId, sourceScope)
+        : null;
+      if (stored) {
+        const eligible =
+          current?.id === stored &&
+          startedModels.some((m) => sameOmpModel(m, current) && supportsOmpChatGptFast(m));
+        // A Host model hint alone never authorizes restoring (or changing) a request overlay.
+        const consistent =
+          !modelHint ||
+          (current &&
+            createOmpModelIndex(startedModels).ref(current).id === modelHint.id &&
+            modelHint.serviceTier === "priority");
+        if (eligible && consistent) fastModelId = await restoreOmpSpeed(transport, stored);
+        const previous = input.kind === "resume" ? stored : null;
+        if (previous !== fastModelId) {
+          await writeOmpSpeedSelection(transport.state, speedScope, fastModelId).catch(
+            () => undefined,
+          );
+        }
+      }
 
       let startedThinkingLevels = await transport.getAvailableThinkingLevels();
       const reconciled = await reconcileThinkingLevel(
@@ -2915,7 +3257,9 @@ export class OmpAdapter implements HarnessAdapter {
         initialAccountKey,
         environment,
         startedTransport: transport,
-        startedModels: await transport.getAvailableModels(),
+        startedModels,
+        fastModelId,
+        speedScope,
         startedThinkingLevels,
         initialUsage,
         supportsThinkingSelection: startedThinkingLevels !== null,
@@ -2950,6 +3294,8 @@ export class OmpAdapter implements HarnessAdapter {
       permissionMode: OmpPermissionMode;
       permissionModeId: HarnessPermissionModeId;
       startedTransport?: OmpTurnTransport;
+      fastModelId?: string | null;
+      speedScope?: string;
       startedModels?: readonly OmpNativeModel[];
       startedThinkingLevels?: HarnessThinkingOptionId[] | null;
       initialUsage?: HostUsage | null;
@@ -2995,6 +3341,8 @@ export class OmpAdapter implements HarnessAdapter {
         permissionMode: options.permissionMode,
         permissionModeId: options.permissionModeId,
         ...(options.startedTransport ? { startedTransport: options.startedTransport } : {}),
+        ...(options.fastModelId ? { fastModelId: options.fastModelId } : {}),
+        ...(options.speedScope ? { speedScope: options.speedScope } : {}),
         ...(options.startedModels ? { startedModels: options.startedModels } : {}),
         ...(options.startedThinkingLevels !== undefined
           ? { startedThinkingLevels: options.startedThinkingLevels }

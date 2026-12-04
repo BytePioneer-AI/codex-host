@@ -159,9 +159,7 @@ struct ChildOutcome {
     desktop_input_closed: bool,
 }
 
-#[cfg(target_os = "macos")]
-const PROCESS_TREE_REFRESH_INTERVAL: Duration = Duration::from_millis(20);
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const PROCESS_TREE_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -197,9 +195,8 @@ fn wait_for_child(
             root_status = child.try_wait()?;
         }
         // `has_live_processes` takes a full system process snapshot so escaped descendants can
-        // still be attributed to this launch. Preserve the responsive macOS observation needed
-        // for descendants that create a new process group; throttle Linux snapshots to avoid the
-        // measured idle CPU regression. Root exit and lifecycle signals still trigger immediate
+        // still be attributed to this launch. Throttle periodic snapshots while the root is
+        // running to avoid idle CPU overhead; root exit and lifecycle signals trigger immediate
         // snapshots through this branch or the signal operations.
         let now = Instant::now();
         let refresh_process_tree =

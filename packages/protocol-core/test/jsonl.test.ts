@@ -69,6 +69,11 @@ describe("Protocol Core strict JSONL", () => {
     expect(() => parseJsonFrame(Buffer.alloc(0))).toThrow("empty");
     expect(() => parseJsonFrame(Buffer.from([0xff]))).toThrow("invalid JSONL");
     expect(() => parseJsonFrame(Buffer.from("no-json"))).toThrow("invalid JSONL");
+    expect(() => parseJsonFrame(Buffer.from('{"n":1e400}'))).toThrow("invalid JSONL");
+    expect(() => parseJsonFrame(Buffer.from('{"nested":[-1e400]}'))).toThrow("invalid JSONL");
+    expect(() => parseJsonFrame(Buffer.from('{"__proto__":{"polluted":true}}'))).toThrow(
+      "invalid JSONL",
+    );
   });
 
   it("applies optional limits per frame rather than per transport chunk", async () => {

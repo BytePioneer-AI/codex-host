@@ -1,4 +1,8 @@
-import { stripDelegationMentions, type DelegationMention } from "@codexhost/shared-contracts";
+import {
+  ROLE_DELEGATION_MENTION_PATH_PREFIX,
+  stripDelegationMentions,
+  type DelegationMention,
+} from "@codexhost/shared-contracts";
 import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
 
 import { DELEGATION_SKILL_NAME } from "./delegation-skill.js";
@@ -48,14 +52,45 @@ function isRemoteTarget(mention: DelegationMention): boolean {
   return mention.hostId !== undefined && mention.hostId !== "local";
 }
 
+export type RoleDescriptionResolver = (slug: string) => string | undefined;
+
+export async function roleDescriptionResolver(
+  texts: readonly string[],
+  getRole: (slug: string) => Promise<{ description: string } | null>,
+): Promise<RoleDescriptionResolver | undefined> {
+  const carriers = texts.filter((text) => text.includes(ROLE_DELEGATION_MENTION_PATH_PREFIX));
+  if (carriers.length === 0) return undefined;
+  const slugs = new Set(
+    carriers.flatMap((text) =>
+      stripDelegationMentions(text).mentions.flatMap(({ roleSlug }) =>
+        roleSlug ? [roleSlug] : [],
+      ),
+    ),
+  );
+  const descriptions = new Map(
+    await Promise.all(
+      [...slugs].map(async (slug) => [slug, (await getRole(slug))?.description] as const),
+    ),
+  );
+  return (slug) => descriptions.get(slug);
+}
+
 function mentionKey(mention: DelegationMention): string {
+  if (mention.roleSlug !== undefined) return `role:${mention.roleSlug}`;
   const host = isRemoteTarget(mention) ? mention.hostId : "";
   return `${host ?? ""}::${mention.harnessId ?? ""}`;
 }
 
-function describeTargets(mentions: readonly DelegationMention[]): string {
+function describeTargets(
+  mentions: readonly DelegationMention[],
+  describeRole?: RoleDescriptionResolver,
+): string {
   return mentions
-    .map(({ hostId, harnessId, label }) => {
+    .map(({ hostId, harnessId, label, roleSlug }) => {
+      if (roleSlug !== undefined) {
+        const description = describeRole?.(roleSlug)?.replace(/\s+/gu, " ").trim();
+        return `@${label} (Role \`${roleSlug}\`${description ? `: ${description}` : ""})`;
+      }
       if (hostId !== undefined && hostId !== "local") {
         return harnessId !== undefined
           ? `@${label} (remote Host \`${hostId}\`, Harness \`${harnessId}\`)`
@@ -70,10 +105,16 @@ function describeTargets(mentions: readonly DelegationMention[]): string {
  * Explicit, model-facing delegation request derived from `#` / `@` mention chips.
  * The target Host and/or Harness is resolved by the Host, so the model does not guess it.
  */
-export function delegationMentionInstruction(mentions: readonly DelegationMention[]): string {
+export function delegationMentionInstruction(
+  mentions: readonly DelegationMention[],
+  describeRole?: RoleDescriptionResolver,
+): string {
   const plural = mentions.length > 1;
+  const roleCommands = mentions.flatMap(({ roleSlug }) =>
+    roleSlug === undefined ? [] : [`\`delegate start --role ${roleSlug}\``],
+  );
   const hasRemote = mentions.some(isRemoteTarget);
-  if (!hasRemote) {
+  if (!hasRemote && roleCommands.length === 0) {
     return [
       `[codexhost delegation] The user mentioned ${describeTargets(mentions)}.`,
       `Use the ${DELEGATION_SKILL_NAME} skill to delegate this request to ${plural ? "each mentioned Harness" : "that Harness"}`,
@@ -84,9 +125,14 @@ export function delegationMentionInstruction(mentions: readonly DelegationMentio
   const hasRemoteHostOnly = mentions.some((m) => isRemoteTarget(m) && m.harnessId === undefined);
   const hasLocal = mentions.some((m) => !isRemoteTarget(m) && m.harnessId !== undefined);
   const parts = [
-    `[codexhost delegation] The user mentioned ${describeTargets(mentions)}.`,
+    `[codexhost delegation] The user mentioned ${describeTargets(mentions, describeRole)}.`,
     `Use the ${DELEGATION_SKILL_NAME} skill to delegate this request to ${plural ? "each mentioned target" : "that target"} through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.`,
   ];
+  if (roleCommands.length > 0) {
+    parts.push(
+      `For Role targets, run ${roleCommands.join(", ")}, respecting the user's requested order and dependencies.`,
+    );
+  }
   if (hasRemoteWithHarness) {
     parts.push(
       "For remote targets with a Harness, run `delegate start --host <hostId> --harness <id> --cwd <remote-path>` (use `project list --host <hostId>` first if the user did not specify a remote path).",
@@ -103,20 +149,29 @@ export function delegationMentionInstruction(mentions: readonly DelegationMentio
   return parts.join(" ");
 }
 
-function appendInstruction(text: string, mentions: readonly DelegationMention[]): string {
-  const instruction = delegationMentionInstruction(mentions);
+function appendInstruction(
+  text: string,
+  mentions: readonly DelegationMention[],
+  describeRole?: RoleDescriptionResolver,
+): string {
+  const instruction = delegationMentionInstruction(mentions, describeRole);
   return text.trim().length === 0 ? instruction : `${text}\n\n${instruction}`;
 }
 
 function filterActionableMentions(mentions: readonly DelegationMention[]): DelegationMention[] {
-  return mentions.filter((m) => isRemoteTarget(m) || m.harnessId !== undefined);
+  return mentions.filter(
+    (m) => isRemoteTarget(m) || m.harnessId !== undefined || m.roleSlug !== undefined,
+  );
 }
 
 /** External Harness Turns carry plain text only. */
-export function rewriteDelegationMentionText(text: string): string {
+export function rewriteDelegationMentionText(
+  text: string,
+  describeRole?: RoleDescriptionResolver,
+): string {
   const { text: stripped, mentions } = stripDelegationMentions(text);
   const actionable = filterActionableMentions(mentions);
-  return actionable.length === 0 ? text : appendInstruction(stripped, actionable);
+  return actionable.length === 0 ? text : appendInstruction(stripped, actionable, describeRole);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -186,6 +241,7 @@ export function attachDelegationSkillInput(
 export function rewriteDelegationMentionInput(
   input: readonly JsonValue[],
   skill: DelegationSkillReference | null,
+  describeRole?: RoleDescriptionResolver,
 ): JsonValue[] | null {
   const mentions: DelegationMention[] = [];
   const seen = new Set<string>();
@@ -209,7 +265,7 @@ export function rewriteDelegationMentionInput(
   if (isRecord(target) && typeof target.text === "string") {
     rewritten[lastTextIndex] = {
       ...target,
-      text: appendInstruction(target.text, mentions),
+      text: appendInstruction(target.text, mentions, describeRole),
     } as JsonObject;
   }
   if (skill && !hasDelegationSkill(rewritten, skill)) {

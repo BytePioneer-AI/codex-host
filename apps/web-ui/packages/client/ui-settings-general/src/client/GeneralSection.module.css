@@ -5,7 +5,7 @@
 }
 
 .heading {
-  margin-bottom: 28px;
+  margin-bottom: 24px;
 }
 
 .title {
@@ -14,18 +14,18 @@
   font-size: 24px;
   font-weight: 600;
   line-height: 32px;
-  letter-spacing: -0.5px;
+  letter-spacing: -0.02em;
 }
 
 .description {
-  margin: 8px 0 0;
+  margin: 6px 0 0;
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;
   line-height: 20px;
 }
 
 .group + .group {
-  margin-top: 28px;
+  margin-top: 24px;
 }
 
 .groupTitle {
@@ -56,10 +56,6 @@
   border-bottom: none;
 }
 
-.footer {
-  margin-top: 8px;
-}
-
 @media (max-width: 640px) {
   .heading {
     margin-bottom: 16px;
@@ -69,7 +65,7 @@
   .title {
     font-size: 19px;
     line-height: 26px;
-    letter-spacing: -0.3px;
+    letter-spacing: -0.02em;
   }
 
   .description {

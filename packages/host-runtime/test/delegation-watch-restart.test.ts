@@ -462,6 +462,28 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     expect(store.records.size).toBe(0);
   });
 
+  it("keeps a mailbox message across a restart and delivers it with its sender", async () => {
+    const store = memoryStore();
+    const before = runtime({ coord: { status: "running" } });
+    before.send.mockRejectedValue(
+      new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn"),
+    );
+    const first = service(before, store);
+    await first.mail({ threadId: "coord", message: "合入了", from: "line" });
+    expect([...store.records.values()]).toMatchObject([
+      { threadId: "coord", state: "pendingDelivery", message: "合入了", from: "line" },
+    ]);
+    first.close();
+
+    const after = runtime({ coord: { status: "completed" }, line: { status: "completed" } });
+    service(after, store);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(after.sent).toHaveLength(1);
+    expect(after.sent[0]?.message).toContain("--- From [line](thread://line), sent ");
+    expect(after.sent[0]?.message).toContain("合入了");
+    expect(store.records.size).toBe(0);
+  });
+
   it("holds a restored notification until the notified Thread is reachable", async () => {
     const store = memoryStore();
     const before = runtime({ child: { status: "running" }, parent: { status: "running" } });
@@ -580,5 +602,284 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     await vi.advanceTimersByTimeAsync(POLL_MS);
     expect(fake.sent).toHaveLength(1);
     expect(diagnose).toHaveBeenCalled();
+  });
+
+  it("keeps an afterDelivery watch working without re-sending the mailbox message when watch persistence fails", async () => {
+    const diagnose = vi.fn();
+    const store = memoryStore();
+    const fake = runtime({ child: { status: "running" }, parent: { status: "completed" } });
+    const watches = new DelegationWatchService(fake, {
+      pollIntervalMs: POLL_MS,
+      store,
+      diagnose,
+    });
+    try {
+      fake.send.mockRejectedValueOnce(new DelegationControlError("THREAD_BUSY", "busy"));
+      await expect(
+        watches.mail({
+          threadId: "child",
+          message: "check the result",
+          from: "parent",
+          watch: { notifyThreadId: "parent", timeoutMs: 60_000 },
+        }),
+      ).resolves.toMatchObject({
+        delivery: "mailbox",
+        watch: { state: "afterDelivery", notifyThreadId: "parent" },
+      });
+
+      const originalSave = store.save.bind(store);
+      let failedWatchSave = false;
+      vi.spyOn(store, "save").mockImplementation(async (record) => {
+        if (!failedWatchSave && record.state === "watching") {
+          failedWatchSave = true;
+          throw new Error("disk full");
+        }
+        return originalSave(record);
+      });
+
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(failedWatchSave).toBe(true);
+      expect(diagnose).toHaveBeenCalled();
+      expect(fake.sent).toHaveLength(1);
+      expect(fake.sent[0]?.threadId).toBe("child");
+      await expect(watches.watches()).resolves.toMatchObject({
+        watches: [{ threadId: "child", notifyThreadId: "parent", state: "watching" }],
+      });
+
+      fake.update("child", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent).toHaveLength(2);
+      expect(fake.sent[1]?.threadId).toBe("parent");
+      expect(parseThreadWatchNotice(fake.sent[1]?.message ?? "")).toEqual([
+        { threadId: "child", label: "child", outcome: "completed" },
+      ]);
+      await expect(watches.watches()).resolves.toEqual({ watches: [] });
+    } finally {
+      watches.close();
+    }
+  });
+
+  it("does not leave or deliver a mailbox message after restart when polling overlaps a failed initial save", async () => {
+    const diagnose = vi.fn();
+    const store = memoryStore();
+    const fake = runtime({
+      child: { status: "running" },
+      parent: { status: "completed" },
+      other: { status: "running" },
+      observer: { status: "completed" },
+    });
+    const watches = new DelegationWatchService(fake, {
+      pollIntervalMs: POLL_MS,
+      restoreGraceMs: GRACE_MS,
+      store,
+      diagnose,
+    });
+    let restarted: DelegationWatchService | undefined;
+    try {
+      // Keep polling active while the mailbox message's initial save is in flight.
+      await watches.watch({ threadId: "other", notifyThreadId: "observer", timeoutMs: 60_000 });
+
+      const originalSave = store.save.bind(store);
+      const initialSaveStarted = Promise.withResolvers<void>();
+      const initialSave = Promise.withResolvers<void>();
+      let interceptedInitial = false;
+      vi.spyOn(store, "save").mockImplementation(async (record) => {
+        if (!interceptedInitial && record.message === "do not duplicate") {
+          interceptedInitial = true;
+          initialSaveStarted.resolve();
+          return initialSave.promise;
+        }
+        return originalSave(record);
+      });
+
+      fake.send.mockRejectedValueOnce(new DelegationControlError("THREAD_BUSY", "busy"));
+      const mailPromise = watches.mail({
+        threadId: "child",
+        message: "do not duplicate",
+        from: "parent",
+      });
+      await initialSaveStarted.promise;
+
+      // Trigger a polling tick before the initial save settles.
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+
+      initialSave.reject(new Error("disk full"));
+      await expect(mailPromise).rejects.toMatchObject({
+        code: "INTERNAL_ERROR",
+        message: expect.stringContaining("disk full"),
+      });
+
+      // Let any queued store writes finish, then restart with the same store.
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect([...store.records.values()].filter((record) => record.message !== undefined)).toEqual(
+        [],
+      );
+
+      watches.close();
+      restarted = service(fake, store);
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent).toEqual([]);
+      expect([...store.records.values()].filter((record) => record.message !== undefined)).toEqual(
+        [],
+      );
+    } finally {
+      watches.close();
+      restarted?.close();
+    }
+  });
+
+  it("propagates store errors from unwatch without dropping memory state and allows retry", async () => {
+    const store = memoryStore();
+    const fake = runtime({
+      old: { status: "running" },
+      child: { status: "running" },
+      coord: { status: "running" },
+    });
+    const watches = service(fake, store);
+    try {
+      await watches.watch({ threadId: "child", notifyThreadId: "old", timeoutMs: 60_000 });
+      fake.send.mockRejectedValueOnce(new DelegationControlError("THREAD_BUSY", "busy"));
+      await watches.mail({
+        threadId: "coord",
+        message: "keep me",
+        from: "old",
+        watch: { notifyThreadId: "old", timeoutMs: 60_000 },
+      });
+
+      vi.spyOn(store, "remove").mockRejectedValueOnce(new Error("remove failed"));
+      await expect(
+        watches.unwatch({ notifyThreadId: "old", threadId: "child" }),
+      ).rejects.toMatchObject({
+        code: "INTERNAL_ERROR",
+        message: expect.stringContaining("remove failed"),
+      });
+      expect([...store.records.values()]).toHaveLength(2);
+      await expect(watches.watches()).resolves.toMatchObject({
+        watches: expect.arrayContaining([
+          expect.objectContaining({ threadId: "child", notifyThreadId: "old", state: "watching" }),
+        ]),
+      });
+
+      await expect(watches.unwatch({ notifyThreadId: "old", threadId: "child" })).resolves.toEqual({
+        notifyThreadId: "old",
+        threadId: "child",
+        removed: [{ threadId: "child", state: "watching" }],
+        inFlight: [],
+      });
+      expect([...store.records.values()].filter((record) => record.threadId === "child")).toEqual(
+        [],
+      );
+
+      vi.spyOn(store, "save").mockRejectedValueOnce(new Error("save failed"));
+      await expect(
+        watches.unwatch({ notifyThreadId: "old", threadId: "coord" }),
+      ).rejects.toMatchObject({
+        code: "INTERNAL_ERROR",
+        message: expect.stringContaining("save failed"),
+      });
+      expect([...store.records.values()]).toMatchObject([
+        {
+          threadId: "coord",
+          message: "keep me",
+          watchAfterDelivery: { notifyThreadId: "old", timeoutMs: 60_000 },
+        },
+      ]);
+
+      await expect(watches.unwatch({ notifyThreadId: "old", threadId: "coord" })).resolves.toEqual({
+        notifyThreadId: "old",
+        threadId: "coord",
+        removed: [{ threadId: "coord", state: "afterDelivery" }],
+        inFlight: [],
+      });
+      const [mailRecord] = [...store.records.values()];
+      expect(mailRecord).toMatchObject({ threadId: "coord", message: "keep me" });
+      expect(mailRecord?.watchAfterDelivery).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent).toHaveLength(1);
+      expect(fake.sent[0]).toMatchObject({
+        threadId: "coord",
+        message: expect.stringContaining("keep me"),
+      });
+      await expect(watches.watches()).resolves.toEqual({ watches: [] });
+    } finally {
+      watches.close();
+    }
+  });
+  it("keeps a watch removed while unwatch is still writing the removal", async () => {
+    const store = memoryStore();
+    const fake = runtime({ old: { status: "idle" }, child: { status: "running" } });
+    let watches = service(fake, store);
+    try {
+      await watches.watch({ threadId: "child", notifyThreadId: "old", timeoutMs: 60_000 });
+      const removal = Promise.withResolvers<void>();
+      const remove = store.remove.bind(store);
+      vi.spyOn(store, "remove").mockImplementationOnce(async (id) => {
+        await removal.promise;
+        await remove(id);
+      });
+      const unwatching = watches.unwatch({ notifyThreadId: "old" });
+      // The child stops while the removal is pending: neither observation nor delivery may use it.
+      fake.update("child", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      await expect(watches.unwatch({ notifyThreadId: "old" })).resolves.toEqual({
+        notifyThreadId: "old",
+        removed: [],
+        inFlight: [],
+      });
+      removal.resolve();
+      await expect(unwatching).resolves.toEqual({
+        notifyThreadId: "old",
+        removed: [{ threadId: "child", state: "watching" }],
+        inFlight: [],
+      });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(store.records.size).toBe(0);
+
+      watches.close();
+      watches = service(fake, store);
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(fake.sent).toEqual([]);
+    } finally {
+      watches.close();
+    }
+  });
+
+  it("drops the watch promised by a mailbox message that is already being sent", async () => {
+    const store = memoryStore();
+    const fake = runtime({ old: { status: "idle" }, coord: { status: "running" } });
+    const watches = service(fake, store);
+    try {
+      fake.send.mockRejectedValueOnce(new DelegationControlError("THREAD_BUSY", "busy"));
+      await watches.mail({
+        threadId: "coord",
+        message: "from old",
+        from: "old",
+        watch: { notifyThreadId: "old", timeoutMs: 60_000 },
+      });
+      const sending = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const send = fake.send.getMockImplementation();
+      fake.send.mockImplementationOnce(async (input) => {
+        sending.resolve();
+        await release.promise;
+        return send!(input);
+      });
+      const tick = vi.advanceTimersByTimeAsync(POLL_MS);
+      await sending.promise;
+      await expect(watches.unwatch({ notifyThreadId: "old" })).resolves.toEqual({
+        notifyThreadId: "old",
+        removed: [{ threadId: "coord", state: "afterDelivery" }],
+        inFlight: [],
+      });
+      release.resolve();
+      await tick;
+      fake.update("coord", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(fake.sent.map(({ threadId }) => threadId)).toEqual(["coord"]);
+      await expect(watches.watches()).resolves.toEqual({ watches: [] });
+    } finally {
+      watches.close();
+    }
   });
 });

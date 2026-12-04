@@ -29,6 +29,7 @@ for relative in \
   app/console-server.mjs \
   app/console-web.js \
   app/desktop-controller.mjs \
+  app/desktop-mcp-client.mjs \
   app/host-runtime.mjs \
   app/web-server.mjs \
   app/web/index.html \

@@ -222,6 +222,7 @@ export class ChThreadHistory extends ChThreadView {
         });
         this.log.setProjection("queueState", {
           pausedReason: snapshot.queue?.pausedReason ?? null,
+          ...(snapshot.queue && !readOnly ? { canReorder: true } : {}),
           ...(this.canEditQueueItem ? { editable: projectedQueue.editable } : {}),
         });
       }

@@ -9,6 +9,12 @@ type Question = Extract<
   { type: "question" }
 >["questions"][number];
 type Pending = { threadId: string; turnId?: string; request: JsonObject; question: Question };
+type QuestionState = {
+  source?: Pending;
+  answeredIn?: Set<string | undefined>;
+  dismissed?: Set<string>;
+};
+type ThreadQuestions = { revision: number; questions: Map<string, QuestionState> };
 const object = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const keyOf = (threadId: string, questionId: string) => JSON.stringify([threadId, questionId]);
@@ -18,19 +24,32 @@ const publicId = (prefix: string, pending: Pending) =>
 /** Async questions are native messages, not server requests waiting for a tool result.
  * Keep only a volatile interaction projection; native history remains authoritative. */
 export class NativeAsyncQuestions {
-  readonly #pending = new Map<string, Pending>();
-  readonly #settled = new Map<string, Set<string>>();
+  readonly #threads = new Map<string, ThreadQuestions>();
   readonly #unconfirmed = new Set<string>();
-  readonly #dismissed = new Map<string, Set<string>>();
 
-  #settle(threadId: string, questionId: string): void {
-    let settled = this.#settled.get(threadId);
-    if (!settled) this.#settled.set(threadId, (settled = new Set()));
-    settled.add(questionId);
-    this.#pending.delete(keyOf(threadId, questionId));
+  #thread(threadId: string): ThreadQuestions {
+    let thread = this.#threads.get(threadId);
+    if (!thread) this.#threads.set(threadId, (thread = { revision: 0, questions: new Map() }));
+    return thread;
   }
 
-  #observeItem(threadId: string, item: JsonObject, turnId?: string): void {
+  #question(threadId: string, id: string): QuestionState {
+    const { questions } = this.#thread(threadId);
+    let state = questions.get(id);
+    if (!state) questions.set(id, (state = {}));
+    return state;
+  }
+
+  #settle(state: QuestionState, turnId?: string): boolean {
+    const changed = !state.answeredIn;
+    const answers = (state.answeredIn ??= new Set());
+    if (turnId !== undefined) answers.delete(undefined);
+    if (turnId !== undefined || !answers.size) answers.add(turnId);
+    return changed;
+  }
+
+  #observeItem(threadId: string, item: JsonObject, turnId?: string): boolean {
+    let changed = false;
     if (item.type === "userMessage" && Array.isArray(item.content)) {
       for (const part of item.content) {
         if (!object(part) || part.type !== "text" || typeof part.text !== "string") continue;
@@ -49,7 +68,8 @@ export class NativeAsyncQuestions {
               typeof reply.questionItemId === "string" &&
               typeof reply.answer === "string"
             )
-              this.#settle(threadId, reply.questionItemId);
+              changed =
+                this.#settle(this.#question(threadId, reply.questionItemId), turnId) || changed;
         } catch {
           // Ordinary or malformed user text cannot resolve a structured question.
         }
@@ -61,7 +81,7 @@ export class NativeAsyncQuestions {
       typeof item.id !== "string" ||
       !Array.isArray(item.questions)
     )
-      return;
+      return changed;
     const itemId = item.id;
     item.questions.forEach((value, index) => {
       if (!object(value) || typeof value.title !== "string" || !value.title.trim()) return;
@@ -72,7 +92,9 @@ export class NativeAsyncQuestions {
       )
         return;
       const id = JSON.stringify(["request_user_input_async", itemId, index]);
-      if (this.#settled.get(threadId)?.has(id)) return;
+      const state = this.#question(threadId, id);
+      const sourceTurnId = turnId ?? state.source?.turnId;
+      if (state.answeredIn && state.source?.turnId !== undefined) return;
       const options = (value.options ?? []) as string[];
       const question: Question = options.length
         ? {
@@ -84,60 +106,94 @@ export class NativeAsyncQuestions {
             options: options.map((label) => ({ value: label, label })),
           }
         : { id, prompt: value.title, type: "text" };
-      this.#pending.set(keyOf(threadId, id), {
+      if (!state.source && !state.answeredIn) changed = true;
+      state.source = {
         threadId,
-        ...(turnId !== undefined ? { turnId } : {}),
+        ...(sourceTurnId !== undefined ? { turnId: sourceTurnId } : {}),
         request: {
           ...value,
           threadId,
-          ...(turnId !== undefined ? { turnId } : {}),
+          ...(sourceTurnId !== undefined ? { turnId: sourceTurnId } : {}),
           itemId,
           questionItemId: id,
         },
         question,
-      });
+      };
     });
+    return changed;
   }
 
   observe(method: string, params: JsonObject): boolean {
     if (typeof params.threadId !== "string") return false;
-    const before = this.#pending.size;
-    if (method === "thread/closed") {
-      this.#settled.delete(params.threadId);
-      this.#dismissed.delete(params.threadId);
-      for (const [key, pending] of this.#pending)
-        if (pending.threadId === params.threadId) this.#pending.delete(key);
-    } else if ((method === "item/started" || method === "item/completed") && object(params.item)) {
-      this.#observeItem(
+    const { threadId } = params;
+    if (method === "thread/closed" || method === "thread/deleted") {
+      const hadQuestions = !!this.#threads.get(threadId)?.questions.size;
+      this.#threads.delete(threadId);
+      return hadQuestions;
+    }
+    if (method === "thread/reverted") {
+      // The native notification invalidates reads but does not identify the removed Turn.
+      const thread = this.#threads.get(threadId);
+      if (thread) thread.revision++;
+    }
+    if ((method === "item/started" || method === "item/completed") && object(params.item)) {
+      return this.#observeItem(
         params.threadId,
         params.item,
         typeof params.turnId === "string" ? params.turnId : undefined,
       );
     }
-    return this.#pending.size !== before;
+    return false;
   }
 
-  observeTurns(threadId: string, turns: JsonValue[]): void {
-    for (const turn of turns)
-      if (object(turn) && Array.isArray(turn.items))
-        for (const item of turn.items)
-          if (object(item))
-            this.#observeItem(threadId, item, typeof turn.id === "string" ? turn.id : undefined);
+  revertLastTurn(threadId: string, turnId: string): boolean {
+    const thread = this.#threads.get(threadId);
+    if (!thread) return false;
+    thread.revision++;
+    let changed = false;
+    for (const [id, state] of thread.questions) {
+      if (state.source?.turnId === turnId) {
+        thread.questions.delete(id);
+        changed = true;
+      } else if (state.answeredIn?.delete(turnId) && !state.answeredIn.size) {
+        delete state.answeredIn;
+        if (state.source?.turnId === undefined) thread.questions.delete(id);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /** Capture before reading history. Never replay a page across a revert, close or reset. */
+  captureHistory(threadId: string): (turns: JsonValue[]) => boolean {
+    const thread = this.#thread(threadId);
+    const { revision } = thread;
+    return (turns) => {
+      if (this.#threads.get(threadId) !== thread || thread.revision !== revision) return false;
+      for (const turn of turns)
+        if (object(turn) && Array.isArray(turn.items))
+          for (const item of turn.items)
+            if (object(item))
+              this.#observeItem(threadId, item, typeof turn.id === "string" ? turn.id : undefined);
+      return true;
+    };
   }
 
   pending(threadId: string, prefix: string): (Pending & { requestId: string })[] {
-    return [...this.#pending.values()]
-      .filter(
-        (pending) =>
-          pending.threadId === threadId &&
-          !this.#unconfirmed.has(keyOf(pending.threadId, pending.question.id)),
-      )
-      .map((pending) => ({ ...pending, requestId: publicId(prefix, pending) }));
+    const pending: (Pending & { requestId: string })[] = [];
+    const thread = this.#threads.get(threadId);
+    if (!thread) return pending;
+    for (const [id, { source, answeredIn }] of thread.questions) {
+      if (source && !answeredIn && !this.#unconfirmed.has(keyOf(threadId, id)))
+        pending.push({ ...source, requestId: publicId(prefix, source) });
+    }
+    return pending;
   }
 
   interactions(threadId: string, prefix: string): ClientInteraction[] {
+    const questions = this.#threads.get(threadId)?.questions;
     return this.pending(threadId, prefix)
-      .filter((pending) => !this.#dismissed.get(threadId)?.has(pending.requestId))
+      .filter((p) => !questions?.get(p.question.id)?.dismissed?.has(p.requestId))
       .map((pending) => ({
         requestId: pending.requestId,
         threadId,
@@ -151,15 +207,13 @@ export class NativeAsyncQuestions {
   }
 
   find(requestId: string, prefix: string): (Pending & { claimed: boolean }) | undefined {
-    const pending = [...this.#pending.values()].find(
-      (value) => publicId(prefix, value) === requestId,
-    );
-    return pending
-      ? {
-          ...pending,
-          claimed: this.#unconfirmed.has(keyOf(pending.threadId, pending.question.id)),
-        }
-      : undefined;
+    for (const [threadId, thread] of this.#threads) {
+      for (const [id, { source, answeredIn }] of thread.questions) {
+        if (source && !answeredIn && publicId(prefix, source) === requestId)
+          return { ...source, claimed: this.#unconfirmed.has(keyOf(threadId, id)) };
+      }
+    }
+    return undefined;
   }
 
   async respond(
@@ -169,7 +223,6 @@ export class NativeAsyncQuestions {
     prefix: string,
     request: (method: string, params: JsonObject) => Promise<NativeClientReply>,
   ): Promise<boolean> {
-    if ([...this.#dismissed.values()].some((ids) => ids.has(requestId))) return false;
     const receiptKey = requestId.startsWith(`${prefix}async:`)
       ? requestId.slice(`${prefix}async:`.length)
       : undefined;
@@ -178,6 +231,8 @@ export class NativeAsyncQuestions {
     const pending = this.find(requestId, prefix);
     if (!pending) return false;
     const key = keyOf(pending.threadId, pending.question.id);
+    const state = this.#question(pending.threadId, pending.question.id);
+    if (state.dismissed?.has(requestId)) return false;
     if (pending.threadId !== threadId)
       throw new Error("Interaction does not belong to this Thread");
     const answers = object(result) && object(result.answers) ? result.answers : undefined;
@@ -196,14 +251,13 @@ export class NativeAsyncQuestions {
     // The Web card encodes Skip as an empty answer list. Dismiss only this
     // volatile projection; no native answer or cancellation is submitted.
     if (answer.answers.length === 0) {
-      let dismissed = this.#dismissed.get(threadId);
-      if (!dismissed) this.#dismissed.set(threadId, (dismissed = new Set()));
-      dismissed.add(requestId);
+      (state.dismissed ??= new Set()).add(requestId);
       return true;
     }
 
     // Desktop may have answered since the card was rendered. Read before claiming;
     // concurrent Web responders then compete in one synchronous claim below.
+    const applyHistory = this.captureHistory(threadId);
     const page = await request("thread/turns/list", {
       threadId,
       limit: 5,
@@ -213,8 +267,12 @@ export class NativeAsyncQuestions {
     if ("error" in page) throw new ClientChannelRequestError(page.error.code, page.error.message);
     if (!object(page.result) || !Array.isArray(page.result.data))
       throw new Error("Codex returned an invalid Turn page");
-    this.observeTurns(threadId, page.result.data);
-    if (!this.#pending.has(keyOf(threadId, pending.question.id)) || this.#unconfirmed.has(key))
+    if (!applyHistory(page.result.data))
+      throw new ClientChannelRequestError(
+        -32078,
+        "Thread history changed; refresh before answering",
+      );
+    if (state.answeredIn || state.dismissed?.has(requestId) || this.#unconfirmed.has(key))
       return false;
     this.#unconfirmed.add(key);
     const active = page.result.data.find(
@@ -234,9 +292,11 @@ export class NativeAsyncQuestions {
       clientUserMessageId: randomUUID(),
     });
     if ("error" in sent) {
-      // Native validation refusals did not accept input; a refreshed card can be answered again.
-      // Transport and generation failures retain the claim because delivery is uncertain.
-      if (sent.error.code === -32600 || sent.error.code === -32602) this.#unconfirmed.delete(key);
+      // Native validation and local pre-dispatch refusals (-32078) did not accept input;
+      // a refreshed card can be answered again. Transport/generation errors retain the claim.
+      if (sent.error.code === -32600 || sent.error.code === -32602 || sent.error.code === -32078) {
+        this.#unconfirmed.delete(key);
+      }
       throw new ClientChannelRequestError(sent.error.code, sent.error.message);
     }
     if (
@@ -246,15 +306,18 @@ export class NativeAsyncQuestions {
         : !object(sent.result.turn) || typeof sent.result.turn.id !== "string")
     )
       throw new Error("Codex did not confirm the question reply; delivery outcome is unknown");
-    this.#settle(threadId, pending.question.id);
+    const settledTurnId = object(active)
+      ? String(active.id)
+      : object(sent.result.turn) && typeof sent.result.turn.id === "string"
+        ? sent.result.turn.id
+        : undefined;
+    this.#settle(state, settledTurnId);
     this.#unconfirmed.delete(key);
     return true;
   }
 
   clear(): void {
-    this.#pending.clear();
-    this.#settled.clear();
+    this.#threads.clear();
     this.#unconfirmed.clear();
-    this.#dismissed.clear();
   }
 }

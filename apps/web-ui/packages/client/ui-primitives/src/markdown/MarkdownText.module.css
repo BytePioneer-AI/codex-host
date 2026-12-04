@@ -99,6 +99,10 @@
   margin-right: 5px;
 }
 
+.linkLead {
+  white-space: nowrap;
+}
+
 .markdown :where(ul, ol) {
   margin: 16px 0;
   padding-left: 18px;
@@ -161,8 +165,7 @@
 }
 
 .markdown :not(pre) > code {
-  display: inline-flex;
-  align-items: center;
+  display: inline;
   box-sizing: border-box;
   font: var(--dsw-font-markdown-code);
   font-family: var(--ds-font-family-code);
@@ -170,7 +173,19 @@
   background-color: var(--dsw-alias-markdown-inline-code);
   border: 0.5px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-sm);
-  padding: 0 5px;
+  padding: 1.5px 5px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.markdown :not(pre) > code :where(a, .fileLink) {
+  border: none;
+  margin: 0;
+}
+
+.markdown .fileMention {
+  display: inline;
+  text-align: inherit;
 }
 
 .markdown :where(h1, h2, h3, h4, h5, h6) code {
@@ -639,4 +654,17 @@
 /* A reply's citation of one annotated selection reads as its label, not code. */
 .annotationCitation {
   white-space: nowrap;
+}
+
+/* Group chat member mention carrier `[@name](group-member://<id>)` rendered inline. */
+.groupMentionChip {
+  display: inline;
+  padding: 1px 6px;
+  margin: 0 1px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 500;
+  white-space: inherit;
+  overflow-wrap: anywhere;
 }

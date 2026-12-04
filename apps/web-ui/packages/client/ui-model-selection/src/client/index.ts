@@ -31,12 +31,24 @@ import { ModelControls } from "./ModelControls.tsx";
 import { en, zh, type ModelKey } from "./locales.ts";
 import { orderModelProviders } from "./provider-order.ts";
 import { isModelRoute, modelRowSelection } from "./fast-model.ts";
+import type { ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 
 export { ModelDirectory } from "./directory.ts";
 export type { ModelDirectoryState } from "./directory.ts";
 export { ModelDirectoryResolver } from "./service.ts";
 export type { ModelSelectInjected } from "./slots.ts";
 export type { ModelKey } from "./locales.ts";
+export { AgentRoleStore, RoleRequestError, roleModelSelection } from "./roles.ts";
+export type { AgentRole, AgentRoleState, SaveAgentRoleInput } from "./roles.ts";
+
+declare module "@deepseek-ai/dsh-session-projection/types" {
+  interface SessionProjectionMap {
+    /** Role a blank draft is bound to; its first message creates a Role Thread. */
+    draftRoleSlug: string | null;
+    /** Frozen Role identity of a Role-created or `@role`-delegated Thread. */
+    roleSnapshot: ThreadRoleSnapshot | null;
+  }
+}
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
@@ -302,8 +314,27 @@ export function apply(ctx: ClientContext): void {
               ...(available && !isRemote
                 ? { refreshModels: (harnessId) => models.refreshModels(harnessId) }
                 : {}),
-              select: (selection: ModelSelection) =>
-                available ? directory.select(selection) : Promise.resolve(undefined),
+              select: (selection: ModelSelection, roleSlug?: string | null) =>
+                available ? directory.select(selection, roleSlug) : Promise.resolve(undefined),
+              ...(available && !isRemote
+                ? {
+                    roles: {
+                      store: models.roles.store,
+                      load: () => {
+                        void models.roles.load().catch(() => {
+                          /* surfaced on the store */
+                        });
+                      },
+                      subscribe: (listener: () => void) => sessions.list.subscribe(listener),
+                      getDraftRoleSlug: () =>
+                        sessions.list.getSnapshot().byId[sessionId]?.projectionValues
+                          ?.draftRoleSlug ?? null,
+                      getRoleSnapshot: () =>
+                        sessions.list.getSnapshot().byId[sessionId]?.projectionValues
+                          ?.roleSnapshot ?? null,
+                    },
+                  }
+                : {}),
               setFavorite: (provider, modelId, enabled) =>
                 models.setFavorite(provider, modelId, enabled),
             };

@@ -847,4 +847,21 @@ describe("idle background output replay consistency", () => {
     expect(turns).toHaveLength(1);
     expect(turns[0]?.items.map(({ item }) => item.type)).toEqual(["agentMessage", "reasoning"]);
   });
+
+  it("preserves historical turn timestamps from replay event metadata without regressing on out-of-order events", () => {
+    const turns = projectReplayedEventsToTurns({
+      nativeSessionId,
+      cwd: "/repo",
+      events: [
+        { type: "user.text", text: "question", nativeTurnIndex: 0 },
+        { type: "agent.text", text: "answer" },
+        { type: "agent.thought", text: "late thought" },
+      ],
+      eventTimestamps: [1_700_000_000_000, 1_700_000_006_000, 1_700_000_005_000],
+    });
+    expect(turns[0]).toMatchObject({
+      startedAtMs: 1_700_000_000_000,
+      completedAtMs: 1_700_000_006_000,
+    });
+  });
 });

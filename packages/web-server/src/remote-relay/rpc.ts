@@ -1,13 +1,19 @@
 import { z } from "zod";
+import { setTimeout as delay } from "node:timers/promises";
 import { managedAccessTokens } from "../access-token-rpc.ts";
 import type { AccessTokenStore } from "../access-tokens.ts";
-import type { RpcRegistry } from "../transport.ts";
+import { LOCAL_CREDENTIAL } from "../auth.ts";
+import { RpcError, type RpcRegistry } from "../transport.ts";
 import {
   webRelayHostSchema,
   webRelayKindSchema,
   webRelayNameSchema,
 } from "@codexhost/shared-contracts";
 import type { RemoteRelay } from "./state.ts";
+import { relayHost } from "./settings.ts";
+
+export const RELAY_PAIR_METHOD = "codexhost/relayPair";
+export const RELAY_PAIR_TIMEOUT_MS = 60_000;
 
 export function registerRelayRpc(
   rpc: RpcRegistry,
@@ -47,5 +53,55 @@ export function registerRelayRpc(
       { kind, host },
     );
     return relay.state;
+  });
+}
+
+export function registerRelayPairRpc(
+  rpc: RpcRegistry,
+  tokens: AccessTokenStore | undefined,
+  relay: RemoteRelay,
+): void {
+  const input = z.strictObject({ host: webRelayHostSchema.optional() });
+  rpc.register(RELAY_PAIR_METHOD, async (args, context) => {
+    if (context.auth?.credential !== LOCAL_CREDENTIAL || !context.auth.local || context.relay)
+      throw new RpcError("auth/local-required", "Web pairing requires direct local access", {});
+    const store = managedAccessTokens(tokens);
+    const parsed = input.safeParse(args);
+    if (!parsed.success)
+      throw new RpcError("relay/invalid-host", "--relay requires a DNS hostname", {});
+
+    const selectedHost = relay.ensureForPairing(parsed.data.host);
+    const deadline = performance.now() + RELAY_PAIR_TIMEOUT_MS;
+    while (!context.signal?.aborted) {
+      const { state, enabled, kind, customHost } = relay.access;
+      if (state.status === "off" || state.status === "stopped")
+        throw new RpcError(
+          "relay/unavailable",
+          `Relay is ${state.status}${state.reason ? ` (${state.reason})` : ""}. Check Connect Devices.`,
+          state.reason ? { reason: state.reason } : {},
+        );
+      if (!enabled || relayHost({ relayKind: kind, relayHost: customHost }) !== selectedHost)
+        throw new RpcError(
+          "relay/changed",
+          "Relay settings changed during pairing. Try again.",
+          {},
+        );
+      if (state.status === "connected") return { url: state.url, token: store.current().secret };
+      if (state.status === "missing-certificate" && state.certificate.failure)
+        throw new RpcError(
+          "relay/certificate",
+          `Relay TLS certificate is not ready. Check Connect Devices (retry time: ${state.certificate.failure.retryAt}).`,
+          {},
+        );
+      if (performance.now() >= deadline)
+        throw new RpcError(
+          "relay/timeout",
+          `Relay did not become ready within 60 seconds (${state.status}). Check Connect Devices or try again.`,
+          {},
+        );
+      await delay(500, undefined, { signal: context.signal }).catch((error: unknown) => {
+        if (!context.signal?.aborted) throw error;
+      });
+    }
   });
 }

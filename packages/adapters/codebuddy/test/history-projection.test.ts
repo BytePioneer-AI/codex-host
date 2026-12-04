@@ -149,6 +149,173 @@ describe("CodeBuddy native history and output projection", () => {
     ]);
   });
 
+  it("fails closed on a missing parent row in the strict chain", () => {
+    expect(() =>
+      nativeHistoryRows(
+        lines([
+          user,
+          {
+            type: "function_call_result",
+            id: "orphan",
+            parentId: "gone",
+            callId: "call-2",
+            status: "completed",
+            output: "later",
+          },
+        ]),
+      ),
+    ).toThrow("parent is missing");
+  });
+
+  it("tolerates a missing parent row only in the display read", () => {
+    const snapshot = snapshotFromHistory(
+      lines([
+        user,
+        {
+          type: "function_call",
+          id: "call",
+          parentId: "user",
+          callId: "call-1",
+          name: "Bash",
+          arguments: { command: "pwd" },
+        },
+        {
+          type: "function_call_result",
+          id: "result",
+          parentId: "call",
+          callId: "call-1",
+          status: "completed",
+          output: "workspace",
+        },
+        {
+          type: "function_call_result",
+          id: "orphan",
+          parentId: "gone",
+          callId: "call-2",
+          status: "completed",
+          output: "later",
+        },
+        { ...assistant, id: "next-answer", parentId: "orphan" },
+      ]),
+      ref,
+      process.cwd(),
+    );
+    expect(snapshot.turns.map((turn) => turn.items)).toHaveLength(1);
+  });
+
+  it("does not revive a rolled-back branch when resuming above a parent gap", () => {
+    const rows = lines([
+      user,
+      { ...assistant, id: "answer", parentId: "user" },
+      { ...user, id: "old-user", parentId: "answer" },
+      { ...assistant, id: "old-answer", parentId: "old-user" },
+      { type: "resend-fork-notice", id: "rewind", parentId: "answer" },
+      { ...user, id: "new-user", parentId: "gone" },
+    ]);
+    // Strict readers fail closed instead of splicing the physically adjacent branch.
+    expect(() => nativeHistoryRows(rows)).toThrow("parent is missing");
+    const snapshot = snapshotFromHistory(rows, ref, process.cwd());
+    const rendered = JSON.stringify(snapshot.turns);
+    expect(rendered).not.toContain("old-user");
+    expect(rendered).not.toContain("old-answer");
+    expect(rendered).toContain("answer");
+  });
+
+  it("keeps earlier segments readable across two consecutive rewinds with a mid-chain gap", () => {
+    const rows = lines([
+      { ...user, id: "u0", content: "first-turn" },
+      {
+        ...assistant,
+        id: "a0",
+        parentId: "u0",
+        content: [{ type: "output_text", text: "first-reply" }],
+      },
+      { type: "resend-fork-notice", id: "rewind-1", parentId: "a0" },
+      { ...user, id: "u1", parentId: "a0", content: "second-turn" },
+      {
+        ...assistant,
+        id: "a1",
+        parentId: "u1",
+        content: [{ type: "output_text", text: "second-reply" }],
+      },
+      { ...user, id: "orphan", parentId: "ghost", content: "orphan-turn" },
+      {
+        ...assistant,
+        id: "orphan-answer",
+        parentId: "orphan",
+        content: [{ type: "output_text", text: "orphan-reply" }],
+      },
+      { type: "resend-fork-notice", id: "rewind-2", parentId: "orphan-answer" },
+      { ...user, id: "u2", parentId: "orphan-answer", content: "latest-turn" },
+    ]);
+    const snapshot = snapshotFromHistory(rows, ref, process.cwd());
+    const rendered = JSON.stringify(snapshot.turns);
+    expect(rendered).toContain("first-turn");
+    expect(rendered).toContain("second-turn");
+    expect(rendered).toContain("orphan-turn");
+    expect(rendered).toContain("latest-turn");
+  });
+
+  it("does not revive a rolled-back branch when a trailing fork notice has a missing parent", () => {
+    const rows = lines([
+      user,
+      { ...assistant, id: "answer", parentId: "user" },
+      { ...user, id: "old-user", parentId: "answer" },
+      { ...assistant, id: "old-answer", parentId: "old-user" },
+      { type: "resend-fork-notice", id: "rewind", parentId: "gone" },
+    ]);
+    expect(() => nativeHistoryRows(rows)).toThrow("parent is missing");
+    const snapshot = snapshotFromHistory(rows, ref, process.cwd());
+    const rendered = JSON.stringify(snapshot.turns);
+    expect(rendered).not.toContain("old-user");
+    expect(rendered).not.toContain("old-answer");
+    expect(snapshot.turns).toHaveLength(0);
+  });
+
+  it("stops at a missing compaction logical parent instead of jumping to a physical neighbor", () => {
+    const after = {
+      ...assistant,
+      id: "after",
+      parentId: "cmp",
+      content: [{ type: "output_text", text: "resumed" }],
+    };
+    const rows = lines([
+      user,
+      assistant,
+      { ...preMessageCompaction, logicalParentId: "gone" },
+      after,
+    ]);
+    expect(nativeHistoryRows(rows).map((row) => row.id)).toEqual(["cmp", "after"]);
+    const snapshot = snapshotFromHistory(rows, ref, process.cwd(), nativeCommandProfile);
+    const rendered = JSON.stringify(snapshot.turns);
+    // Display stops at the dangling logical parent instead of splicing the
+    // physically preceding turn back in. The compaction row is internal, so
+    // the truncated chain does not open a user Turn.
+    expect(rendered).not.toContain("hi");
+    expect(rendered).not.toContain("ok");
+    expect(snapshot.turns).toHaveLength(0);
+  });
+
+  it("does not misreport a shared missing parent as a parent cycle", () => {
+    const rows = lines([
+      { ...user, id: "first", parentId: "gone" },
+      { ...assistant, id: "second", parentId: "gone" },
+    ]);
+    expect(() => nativeHistoryRows(rows)).toThrow("parent is missing");
+    expect(() => snapshotFromHistory(rows, ref, process.cwd())).not.toThrow();
+  });
+
+  it("still rejects a native history parent cycle", () => {
+    expect(() =>
+      nativeHistoryRows(
+        lines([
+          { ...user, id: "a", parentId: "b" },
+          { type: "function_call", id: "b", parentId: "a", name: "Bash" },
+        ]),
+      ),
+    ).toThrow("parent cycle");
+  });
+
   it.each([
     "Do not delete files; only review.",
     "<user_query>Only review.</user_query>",
@@ -741,9 +908,10 @@ describe("CodeBuddy native history and output projection", () => {
     const snapshot = snapshotFromHistory(lines([user, old, assistant]), ref, process.cwd());
     expect(snapshot.turns[0]?.items).toMatchObject([{ item: { text: "ok" } }]);
     expect(snapshot.turns[0]?.nativeTurnRef.nativeTurnKey).toBe("user");
-    expect(() =>
-      snapshotFromHistory(lines([user, { ...assistant, parentId: "missing" }]), ref, process.cwd()),
-    ).toThrow("parent is missing");
+    expect(
+      snapshotFromHistory(lines([user, { ...assistant, parentId: "missing" }]), ref, process.cwd())
+        .turns,
+    ).toHaveLength(1);
     expect(() => snapshotFromHistory('{"incomplete":', ref, process.cwd())).toThrow(
       "invalid record",
     );
@@ -860,6 +1028,19 @@ describe("CodeBuddy native history and output projection", () => {
       totalTokens: 25,
       totalCredits: 0.12,
     });
+  });
+  it("tolerates a broken parent link in the display/usage read while strict rows fail closed", () => {
+    const history = lines([
+      user,
+      assistant,
+      { ...user, id: "orphan-user", parentId: "missing-parent" },
+      { ...assistant, id: "orphan-answer", parentId: "orphan-user" },
+    ]);
+    expect(() => nativeHistoryRows(history)).toThrow(/parent is missing/u);
+    // Display projection and usage accounting must not fail the whole read.
+    expect(() => snapshotFromHistory(history, ref, "/work").turns.length).not.toThrow();
+    expect(snapshotFromHistory(history, ref, "/work").turns.length).toBeGreaterThan(0);
+    expect(() => historyUsage(history)).not.toThrow();
   });
   it("does not expose partial arguments as output, deduplicates tool_call, and retains a failed tool", () => {
     const events: HostEvent[] = [];

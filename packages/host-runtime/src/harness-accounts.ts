@@ -1,4 +1,4 @@
-import type { HarnessAdapter } from "@codexhost/harness-adapter";
+import type { HarnessAdapter, InspectHarnessAccountInput } from "@codexhost/harness-adapter";
 import {
   harnessAccountInspectResultSchema,
   harnessAccountSnapshotSchema,
@@ -45,6 +45,7 @@ export async function inspectHarnessAccount(
   adapter: HarnessAdapter,
   descriptors: readonly HarnessPluginDescriptor[],
   timeoutMs = DEFAULT_ACCOUNT_INSPECTION_TIMEOUT_MS,
+  options?: InspectHarnessAccountInput,
 ): Promise<HarnessAccountInspectResult> {
   const identity = {
     harnessId: adapter.harnessId,
@@ -53,11 +54,18 @@ export async function inspectHarnessAccount(
   if (!adapter.inspectAccount && !adapter.inspectAccounts) {
     return harnessAccountInspectResultSchema.parse({ ...identity, account: null });
   }
+  const input = options?.refresh ? { refresh: true } : undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const value = await Promise.race([
       Promise.resolve().then(async (): Promise<unknown> =>
-        adapter.inspectAccounts ? adapter.inspectAccounts() : adapter.inspectAccount?.(),
+        adapter.inspectAccounts
+          ? input
+            ? adapter.inspectAccounts(input)
+            : adapter.inspectAccounts()
+          : input
+            ? adapter.inspectAccount?.(input)
+            : adapter.inspectAccount?.(),
       ),
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), timeoutMs);
@@ -127,7 +135,12 @@ export class HarnessAccountInspectionCache {
     }
     const active = this.#flights.get(adapter.harnessId);
     if (!refresh && active) return active;
-    const flight = inspectHarnessAccount(adapter, descriptors)
+    const flight = inspectHarnessAccount(
+      adapter,
+      descriptors,
+      DEFAULT_ACCOUNT_INSPECTION_TIMEOUT_MS,
+      refresh ? { refresh: true } : undefined,
+    )
       .then((result) => {
         if (this.#flights.get(adapter.harnessId) === flight) {
           this.#results.set(adapter.harnessId, {

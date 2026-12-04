@@ -7,6 +7,18 @@ export type { CodeToolbarLabels } from "./CodeToolbar.tsx";
 export { StateDot } from "./StateDot.tsx";
 export { RemotePluginIcon } from "./RemotePluginIcon.tsx";
 export { harnessIconSources } from "./harness-icon-sources.ts";
+export { RoleAvatar } from "./RoleAvatar.tsx";
+export type { RoleAvatarProps } from "./RoleAvatar.tsx";
+export {
+  ROLE_ACCENT_SWATCHES,
+  knownRoleAvatar,
+  publishRoleAvatars,
+  roleAvatarUrl,
+  roleAvatarsVersion,
+  setRoleAvatarUrlResolver,
+  subscribeRoleAvatars,
+} from "./role-avatars.ts";
+export type { RoleAvatarIdentity } from "./role-avatars.ts";
 export type { HarnessIconSources } from "./harness-icon-sources.ts";
 export type { StateDotState } from "./StateDot.tsx";
 export { IconFileDiffOutlineRegular } from "./icons/file-diff.tsx";
@@ -88,7 +100,7 @@ export {
   PermissionIconWorkspaceWriteMedium,
   PermissionIconWorkspaceWriteRegular,
 } from "./PermissionIcon.tsx";
-export { ReferenceIconMedium, ReferenceIconRegular } from "./ReferenceIcon.tsx";
+export { ReferenceIconMedium, ReferenceIconRegular, RoleBadgeGlyph } from "./ReferenceIcon.tsx";
 export type { ReferenceIconKind, ReferenceIconProps } from "./ReferenceIcon.tsx";
 export { LinkIconMedium, LinkIconRegular, classifyLinkPath } from "./LinkIcon.tsx";
 export type { LinkIconKind, LinkIconProps } from "./LinkIcon.tsx";
@@ -103,7 +115,7 @@ export type {
 export { projectUserText, type UserTextReferences } from "./user-text.tsx";
 export { Tooltip } from "./Tooltip.tsx";
 export type { TooltipSide } from "./Tooltip.tsx";
-export { pointerModality } from "./input-modality.ts";
+export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
 export { Toast } from "./Toast.tsx";
 export { useSustainedRecovery } from "./useSustainedRecovery.ts";
 export { fileSizeText } from "./file-size.ts";
@@ -166,14 +178,8 @@ export type {
 export { CodeBlock } from "./markdown/CodeBlock.tsx";
 export type { CodeBlockProps } from "./markdown/CodeBlock.tsx";
 export { JsonBlock } from "./markdown/JsonBlock.tsx";
-export {
-  CodeBlockFoldMemoryProvider,
-  MarkdownDelegateProvider,
-  useCodeBlockFoldMemory,
-  useMarkdownDelegate,
-} from "./markdown/MarkdownDelegate.tsx";
+export { MarkdownDelegateProvider, useMarkdownDelegate } from "./markdown/MarkdownDelegate.tsx";
 export type {
-  CodeBlockFoldMemory,
   MarkdownDelegate,
   MarkdownDelegateProviderProps,
   MarkdownExternalLinkHandler,
@@ -193,6 +199,18 @@ export { extractMarkdownPlainText } from "./markdown/plain-text.ts";
 export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown/plain-text.ts";
 export * from "./icons/index.tsx";
 export {
+  IconSettingsAboutOutline,
+  IconSettingsAccountsOutline,
+  IconSettingsAgentsOutline,
+  IconSettingsAppearanceOutline,
+  IconSettingsDelegationOutline,
+  IconSettingsExtensionsOutline,
+  IconSettingsRemoteOutline,
+  IconSettingsResourcesOutline,
+  IconSettingsUpdatesOutline,
+  IconSettingsUsageOutline,
+} from "./icons/settings-nav.tsx";
+export {
   PluginArtworkTerminal,
   PluginArtworkLoop,
   PluginArtworkSubagent,
@@ -202,3 +220,5 @@ export {
 export { GuideArtworkBrowser, GuideArtworkFiles } from "./guide-artwork.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
 export type { ImageLightboxLabels } from "./ImageLightbox.tsx";
+export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
+export { setHarnessIconSourceResolver } from "./harness-icon-sources.ts";

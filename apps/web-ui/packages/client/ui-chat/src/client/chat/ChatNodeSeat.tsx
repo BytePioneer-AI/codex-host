@@ -1,9 +1,5 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  CodeBlockFoldMemoryProvider,
-  JsonBlock,
-  useCodeBlockFoldMemory,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { JsonBlock } from "@deepseek-ai/dsh-client-ui-primitives";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type {
   ConversationLocationDataStore,
@@ -39,12 +35,6 @@ interface ChatNodeSeatProps extends Omit<ChatNodeOwnerProps, "responseAnnotation
   readonly actions: ChatViewSlotProps["actions"];
   readonly renderSlot: ChatViewSlotProps["renderSlot"];
   readonly t: ChatViewSlotProps["t"];
-  /** Whether this row's slot content should be mounted. Nested group members stay mounted. */
-  readonly mounted?: boolean;
-  /** Reserved height (px) while unmounted; ignored for hidden or zero-height seats. */
-  readonly placeholderHeight?: number;
-  /** Registers this top-level row shell with the transcript virtualizer. */
-  readonly registerRow?: (flowKey: string, element: HTMLDivElement | null) => void;
 }
 
 type RoutedChatNodeOwner = {
@@ -276,9 +266,6 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   actions,
   renderSlot,
   t,
-  mounted = true,
-  placeholderHeight,
-  registerRow,
 }: ChatNodeSeatProps) {
   const node = useChatNode(nodeKey);
   const routedNode = node as ChatNode | undefined;
@@ -359,7 +346,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     if (processMember) setOpen(true);
   }, [processMember, setOpen]);
   const wrapperRef = useSearchableHidden(processHidden, revealProcess);
-  useNearViewport(wrapperRef, Boolean(mounted) && node !== undefined && !processHidden);
+  useNearViewport(wrapperRef, node !== undefined && !processHidden);
   const flowKey =
     routedNode === undefined
       ? undefined
@@ -369,11 +356,11 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   const hasRow = routedNode !== undefined && flowKey !== undefined;
   const nodeKind = routedNode?.kind;
   // Reflect an empty direct `conversation.chat.node` slot onto the row shell so CSS
-  // can collapse empty seats without `:has()` sibling selectors inside container queries.
+  // can collapse empty seats without `:has()` sibling selectors.
   useLayoutEffect(() => {
     const element = wrapperRef.current;
     if (element === null) return;
-    if (!mounted || !hasRow) {
+    if (!hasRow) {
       if (element.hasAttribute(CHAT_EMPTY_ATTRIBUTE)) {
         element.removeAttribute(CHAT_EMPTY_ATTRIBUTE);
       }
@@ -388,23 +375,8 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     return () => {
       coordinator.unobserve(element);
     };
-  }, [mounted, hasRow, flowKey, nodeKind, wrapperRef]);
-  useLayoutEffect(() => {
-    if (registerRow === undefined || flowKey === undefined) return;
-    const element = wrapperRef.current;
-    if (element === null) return;
-    registerRow(flowKey, element);
-    return () => {
-      registerRow(flowKey, null);
-    };
-  }, [registerRow, flowKey, wrapperRef]);
+  }, [hasRow, flowKey, nodeKind, wrapperRef]);
   const [disclosureReset] = useState(() => createSnapshotStore(0));
-  const inheritedFoldMemory = useCodeBlockFoldMemory();
-  const ownFoldMemoryRef = useRef<Map<string, boolean> | null>(null);
-  if (inheritedFoldMemory === undefined && ownFoldMemoryRef.current === null) {
-    ownFoldMemoryRef.current = new Map();
-  }
-  const foldMemory = inheritedFoldMemory ?? ownFoldMemoryRef.current!;
   // A reply resolves its annotation citations against the message it answers.
   const responseAnnotations = useTurnAnnotations(nodeStore, turn);
   const turnData = turnDataOf(routedNode);
@@ -460,8 +432,6 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   // keyed-slot entry passed alongside that same Node. TypeScript does not
   // distribute an object containing a union into a union of objects itself.
   const routedOwner = { ...owner, node: routedNode } as RoutedChatNodeOwner;
-  const virtualizedPlaceholder =
-    !mounted && !processHidden && placeholderHeight !== undefined && placeholderHeight > 0;
   return (
     <div
       ref={wrapperRef}
@@ -476,24 +446,18 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       data-turn-process-member={processMember || undefined}
       data-turn-process-hidden={processHidden || undefined}
       data-turn-process-answer={compactAnswer || undefined}
-      data-chat-virtualized={virtualizedPlaceholder ? "" : undefined}
-      style={virtualizedPlaceholder ? { minHeight: placeholderHeight } : undefined}
     >
-      {mounted ? (
-        <CodeBlockFoldMemoryProvider memory={foldMemory} scope={flowKey}>
-          {renderSlot("conversation.chat.node", routedOwner, {
-            entryKey: routedNode.kind,
-            hookContext,
-            fallback: (
-              <JsonBlock
-                label={t("message.unknownSurface", { type: routedNode.kind })}
-                payload={routedNode.data}
-                truncatedLabel={(total) => t("json.truncated", { total })}
-              />
-            ),
-          })}
-        </CodeBlockFoldMemoryProvider>
-      ) : null}
+      {renderSlot("conversation.chat.node", routedOwner, {
+        entryKey: routedNode.kind,
+        hookContext,
+        fallback: (
+          <JsonBlock
+            label={t("message.unknownSurface", { type: routedNode.kind })}
+            payload={routedNode.data}
+            truncatedLabel={(total) => t("json.truncated", { total })}
+          />
+        ),
+      })}
     </div>
   );
 });

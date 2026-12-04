@@ -76,6 +76,11 @@
   overflow-y: auto;
 }
 
+/* Desktop shell: keep sticky group headings pinned while WKWebView bounces. */
+:global(html[data-tauri-shell]) .scrollable .viewport {
+  overscroll-behavior-y: none;
+}
+
 /* Pinned rows below the scroll region; l2 hairline (l1 is near-invisible on
  * the menu surface) mirrors the .separator spacing. */
 .footer {

@@ -8,6 +8,8 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitSta
 use std::time::{Duration, Instant};
 
 use super::PlatformError;
+#[cfg(target_os = "linux")]
+use super::linux_process_events::ProcessEvents;
 #[cfg(target_os = "macos")]
 use super::macos_process_events::ProcessEvents;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -22,10 +24,25 @@ pub struct ChildProcessGuard {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub struct ChildProcessGuard {
-    tree: std::sync::Mutex<ObservedProcessTree>,
-    #[cfg(target_os = "macos")]
-    events: Option<ProcessEvents>,
+    state: std::sync::Mutex<GuardedProcessTree>,
     armed: bool,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+struct GuardedProcessTree {
+    tree: ObservedProcessTree,
+    events: Option<ProcessEvents>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl GuardedProcessTree {
+    fn observe_for_cleanup(&mut self) -> Result<Vec<ProcessSnapshot>, PlatformError> {
+        #[cfg(target_os = "linux")]
+        if let Some(events) = &mut self.events {
+            events.release_watches();
+        }
+        self.tree.observe()
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -35,23 +52,24 @@ fn poisoned_tree_lock() -> PlatformError {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl ChildProcessGuard {
-    fn with_tree<T>(
+    fn with_state<T>(
         &self,
-        operation: impl FnOnce(&mut ObservedProcessTree) -> Result<T, PlatformError>,
+        operation: impl FnOnce(&mut GuardedProcessTree) -> Result<T, PlatformError>,
     ) -> Result<T, PlatformError> {
-        let mut tree = self.tree.lock().map_err(|_| poisoned_tree_lock())?;
-        operation(&mut tree)
+        let mut state = self.state.lock().map_err(|_| poisoned_tree_lock())?;
+        operation(&mut state)
     }
 
     fn has_live_members(&self) -> Result<bool, PlatformError> {
-        self.with_tree(|tree| Ok(!tree.observe()?.is_empty()))
+        self.with_state(|state| Ok(!state.observe_for_cleanup()?.is_empty()))
     }
 
     #[cfg(target_os = "macos")]
     fn retain_descendants(&mut self) -> Result<(), PlatformError> {
         let now = Instant::now();
+        let state = self.state.get_mut().map_err(|_| poisoned_tree_lock())?;
         let scan_due = {
-            let events = match &mut self.events {
+            let events = match &mut state.events {
                 Some(events) => Some(events),
                 unset => match ProcessEvents::new() {
                     Ok(events) => Some(unset.insert(events)),
@@ -62,7 +80,7 @@ impl ChildProcessGuard {
                 Some(events) => match events.scan_due(now) {
                     Ok(due) => due,
                     Err(_) => {
-                        self.events = None;
+                        state.events = None;
                         true
                     }
                 },
@@ -70,20 +88,55 @@ impl ChildProcessGuard {
             }
         };
         if scan_due {
-            let owned = self
-                .tree
-                .get_mut()
-                .map_err(|_| poisoned_tree_lock())?
-                .observe()?;
-            if let Some(events) = &mut self.events {
+            let owned = state.tree.observe()?;
+            if let Some(events) = &mut state.events {
                 events.record_scan(&owned, now);
             }
         }
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    fn retain_descendants(&mut self) -> Result<(), PlatformError> {
+        use super::linux_process_events::read_total_forks;
+        use nix::libc::{EMFILE, ENFILE};
+
+        let now = Instant::now();
+        let state = self.state.get_mut().map_err(|_| poisoned_tree_lock())?;
+        if state.events.is_none() {
+            state.events = ProcessEvents::new().ok();
+        }
+        if let Some(events) = &state.events {
+            match events.scan_due(now, read_total_forks) {
+                Ok(false) => return Ok(()),
+                Ok(true) => {}
+                Err(_) => state.events = None,
+            }
+        }
+        let forks_before = state.events.as_ref().and_then(|_| read_total_forks().ok());
+        if forks_before.is_none() {
+            state.events = None;
+        }
+        let owned = match state.tree.observe() {
+            Err(PlatformError::Io(error))
+                if matches!(error.raw_os_error(), Some(EMFILE | ENFILE))
+                    && state
+                        .events
+                        .as_mut()
+                        .is_some_and(ProcessEvents::release_watches) =>
+            {
+                state.tree.observe()?
+            }
+            result => result?,
+        };
+        if let (Some(events), Some(count)) = (&mut state.events, forks_before) {
+            events.record_scan(&owned, count, now);
+        }
+        Ok(())
+    }
+
     fn process_group_id(&self) -> Result<u32, PlatformError> {
-        self.with_tree(|tree| Ok(tree.process_group_id()))
+        self.with_state(|state| Ok(state.tree.process_group_id()))
     }
 
     fn signal(&self, signal: nix::sys::signal::Signal) -> Result<(), PlatformError> {
@@ -94,9 +147,9 @@ impl ChildProcessGuard {
         #[cfg(target_os = "macos")]
         use nix::unistd::Pid;
 
-        self.with_tree(|tree| {
-            let root_group = tree.process_group_id();
-            let owned = tree.observe()?;
+        self.with_state(|state| {
+            let root_group = state.tree.process_group_id();
+            let owned = state.observe_for_cleanup()?;
             if owned.is_empty() {
                 return Ok(());
             }
@@ -111,7 +164,7 @@ impl ChildProcessGuard {
                 .collect::<Vec<_>>();
             if !group_members.is_empty() {
                 #[cfg(target_os = "linux")]
-                tree.signal_processes(&group_members, signal)?;
+                state.tree.signal_processes(&group_members, signal)?;
                 #[cfg(target_os = "macos")]
                 if let Err(error) = killpg(Pid::from_raw(process_group), signal)
                     && error != Errno::ESRCH
@@ -125,7 +178,7 @@ impl ChildProcessGuard {
                 .into_iter()
                 .filter(|process| process.process_group_id != root_group)
                 .collect::<Vec<_>>();
-            tree.signal_processes(&escaped, signal)?;
+            state.tree.signal_processes(&escaped, signal)?;
             Ok(())
         })
     }
@@ -172,6 +225,34 @@ impl SupervisedChild {
 
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.child.try_wait()
+    }
+
+    /// Bind a newly spawned service child before publishing readiness. Its direct
+    /// child handle remains usable even if the registry cannot be scanned.
+    pub fn bind_to_service(
+        &mut self,
+        registration: &crate::IndependentServiceRegistration,
+    ) -> Result<(), PlatformError> {
+        registration
+            .register_child_pid(self.id())
+            .map(drop)
+            .map_err(|error| {
+                let cleanup = self.child.try_wait().and_then(|status| {
+                    if status.is_none() {
+                        self.child.kill()?;
+                        self.child.wait()?;
+                    }
+                    Ok(())
+                });
+                let detail = match cleanup {
+                    Ok(()) => "direct child reaped, descendant cleanup unconfirmed".to_owned(),
+                    Err(failure) => format!("direct child cleanup failed: {failure}"),
+                };
+                PlatformError::Invalid(format!(
+                    "binding service child PID {}: {error}; {detail}",
+                    self.id()
+                ))
+            })
     }
 
     pub fn terminate(&mut self) -> Result<(), PlatformError> {
@@ -258,17 +339,17 @@ impl SupervisedChild {
     }
 
     /// Keeps the ownership ledger current between lifecycle ticks, so a descendant
-    /// stays attributable after its parent exits. On macOS the tree is rescanned
-    /// only after an owned process forks, exits or execs, or at a fallback
-    /// interval; signals and tree-exit waits always rescan.
-    #[cfg(target_os = "macos")]
+    /// stays attributable after its parent exits. macOS uses kqueue events;
+    /// Linux uses the system fork counter and pidfds for known exits. Both
+    /// have a periodic fallback; signals and tree-exit waits always rescan.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn retain_descendants(&mut self) -> Result<(), PlatformError> {
         self.guard
             .as_mut()
             .map_or(Ok(()), ChildProcessGuard::retain_descendants)
     }
 
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     pub fn retain_descendants(&mut self) -> Result<(), PlatformError> {
         self.has_live_processes().map(drop)
     }
@@ -398,9 +479,10 @@ pub fn spawn_supervised(command: &mut Command) -> Result<SupervisedChild, Platfo
     Ok(SupervisedChild {
         child,
         guard: Some(ChildProcessGuard {
-            tree: std::sync::Mutex::new(ObservedProcessTree::new_following_root_exec(root)),
-            #[cfg(target_os = "macos")]
-            events: None,
+            state: std::sync::Mutex::new(GuardedProcessTree {
+                tree: ObservedProcessTree::new_following_root_exec(root),
+                events: None,
+            }),
             armed: true,
         }),
     })
@@ -413,6 +495,274 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unknown_registry_schema_does_not_hide_host_children() {
+        use nix::errno::Errno;
+        use nix::sys::signal::{Signal, kill};
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+        use nix::unistd::Pid;
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        const TEST: &str =
+            "process_supervision::tests::unknown_registry_schema_does_not_hide_host_children";
+        const ROLE: &str = "CODEXHOST_TEST_UNKNOWN_SCHEMA_HOST";
+        if std::env::var_os(ROLE).is_none() {
+            crate::linux_process_observation::tests::run_with_writable_home(
+                "codexhost-host-schema-XXXXXX",
+                |home| {
+                    Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", TEST, "--nocapture"])
+                        .env("HOME", home)
+                        .env(ROLE, "1")
+                        .output()
+                        .unwrap()
+                },
+            );
+            return;
+        }
+        nix::sys::prctl::set_child_subreaper(true).unwrap();
+        let registry = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".codexhost/service-registry");
+        fs::create_dir_all(&registry).unwrap();
+        let future = registry.join("future.json");
+        fs::write(&future, br#"{"schema_version":99}"#).unwrap();
+        fs::set_permissions(&future, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                r#"setsid /bin/sh -c 'printf "%s\n" "$$"; exec /bin/sleep 30' & wait"#,
+            ])
+            .stdout(Stdio::piped());
+        let mut host = spawn_supervised(&mut command).unwrap();
+        let mut line = String::new();
+        BufReader::new(host.take_stdout().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let pid: u32 = line.trim().parse().unwrap();
+        let child_pid = Pid::from_raw(pid.try_into().unwrap());
+        let wait_for_worker = || -> Result<WaitStatus, crate::PlatformError> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match waitpid(child_pid, Some(WaitPidFlag::WNOHANG)) {
+                    Ok(WaitStatus::StillAlive) | Err(Errno::EINTR) => {}
+                    Ok(status) => return Ok(status),
+                    Err(error) => return Err(std::io::Error::from(error).into()),
+                }
+                if Instant::now() >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "waiting for adopted worker",
+                    )
+                    .into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let worker = unix_process_snapshot(pid).unwrap();
+            assert_eq!(worker.parent_id, host.id());
+            assert_eq!(worker.process_group_id, pid);
+            host.force_terminate().unwrap();
+            host.wait_for_tree_exit(Duration::from_secs(5)).unwrap();
+            assert_eq!(
+                wait_for_worker().unwrap(),
+                WaitStatus::Signaled(child_pid, Signal::SIGKILL, false)
+            );
+        }));
+        if outcome.is_err() {
+            let _ = host.child.kill();
+            let _ = host.wait();
+            // After adoption a waitable, live worker still belongs to this fixture.
+            loop {
+                match waitpid(child_pid, Some(WaitPidFlag::WNOHANG)) {
+                    Err(Errno::EINTR) => continue,
+                    Ok(WaitStatus::StillAlive) => {
+                        kill(child_pid, Signal::SIGKILL).unwrap();
+                        wait_for_worker().unwrap();
+                    }
+                    _ => {}
+                }
+                break;
+            }
+        }
+        if let Err(failure) = outcome {
+            std::panic::resume_unwind(failure);
+        }
+        assert!(future.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_fd_pressure_releases_watches_and_cleans_up() {
+        use nix::libc::{EMFILE, SIGKILL, SIGTERM};
+        use rustix::process::{Resource, getrlimit, setrlimit};
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::Stdio;
+
+        const TEST: &str =
+            "process_supervision::tests::linux_fd_pressure_releases_watches_and_cleans_up";
+        const MODE: &str = "CODEXHOST_TEST_SUPERVISION_FD_PRESSURE";
+        let Ok(operation) = std::env::var(MODE) else {
+            // RLIMIT_NOFILE is process-wide. Keep the other tests outside the limit.
+            let mut failures = String::new();
+            for operation in ["3", "4", "forward", "force", "drop", "retain"] {
+                let output = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(MODE, operation)
+                    .output()
+                    .unwrap();
+                if !output.status.success() {
+                    failures.push_str(&String::from_utf8_lossy(&output.stdout));
+                    failures.push_str(&String::from_utf8_lossy(&output.stderr));
+                }
+            }
+            assert!(failures.is_empty(), "{failures}");
+            return;
+        };
+        let mut limit = getrlimit(Resource::Nofile);
+        limit.current = Some(32);
+        setrlimit(Resource::Nofile, limit).unwrap();
+
+        let fill_fds = || {
+            let mut files = Vec::new();
+            loop {
+                match fs::File::open("/dev/null") {
+                    Ok(file) => files.push(file),
+                    Err(error) => {
+                        assert_eq!(error.raw_os_error(), Some(EMFILE));
+                        return files;
+                    }
+                }
+            }
+        };
+
+        let script = if operation == "forward" {
+            r#"/bin/sleep 15 & echo "$!"; wait"#
+        } else {
+            r#"/bin/sleep 15 & a=$!; /bin/sleep 15 & b=$!; echo "$a $b"; wait"#
+        };
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]).stdout(Stdio::piped());
+        let mut child = spawn_supervised(&mut command).unwrap();
+        let mut line = String::new();
+        BufReader::new(child.take_stdout().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let owned: Vec<_> = std::iter::once(child.id())
+            .chain(line.split_whitespace().map(|pid| pid.parse().unwrap()))
+            .map(|pid| unix_process_snapshot(pid).unwrap())
+            .collect();
+        assert_eq!(owned.len(), if operation == "forward" { 2 } else { 3 });
+
+        let allocating = operation.parse::<usize>().ok();
+        if allocating.is_none() {
+            child.retain_descendants().unwrap();
+        }
+        if operation == "retain" {
+            // Force a full scan with only two free slots and active watches.
+            assert!(Command::new("/bin/true").status().unwrap().success());
+        }
+        let slots = allocating.unwrap_or(if operation == "retain" { 2 } else { 0 });
+        let mut fillers = fill_fds();
+        fillers.truncate(fillers.len() - slots);
+        let result = match operation.as_str() {
+            "forward" => child.forward_signal(SIGTERM),
+            "force" => child.force_terminate(),
+            "drop" => {
+                drop(child.guard.take());
+                Ok(())
+            }
+            _ => child.retain_descendants(),
+        };
+        let available = fill_fds().len();
+        drop(fillers);
+        if slots > 0 {
+            child.force_terminate().unwrap();
+        }
+        let expected = if operation == "forward" {
+            SIGTERM
+        } else {
+            SIGKILL
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let stopped = result.is_ok()
+            && loop {
+                if child.try_wait().unwrap().and_then(|status| status.signal()) == Some(expected)
+                    && owned[1..]
+                        .iter()
+                        .all(|leaf| unix_process_snapshot(leaf.id).is_err())
+                {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+        if !stopped {
+            for process in &owned {
+                let _ = crate::terminate_process_instance(process, true);
+            }
+            let _ = child.wait();
+        }
+        result.unwrap_or_else(|error| panic!("{operation}: {error}"));
+        assert!(stopped, "{operation} did not stop the supervised tree");
+        assert_eq!(available, allocating.unwrap_or(slots + 3), "{operation}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_retain_descendants_cleans_escaped_descendant_of_short_lived_parent() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::Stdio;
+
+        let mut command = Command::new("/bin/sh");
+        // The leaf reports its PID after setsid. Its parent waits for the test's first scan.
+        command
+            .args([
+                "-c",
+                r#"(setsid /bin/sh -c 'echo "$$"; exec /bin/sleep 30' & read -r release); exec /bin/sleep 30"#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = spawn_supervised(&mut command).unwrap();
+        let mut line = String::new();
+        BufReader::new(child.take_stdout().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let leaf: u32 = line.trim().parse().unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let before = unix_process_snapshot(leaf).unwrap();
+            assert_eq!(
+                unix_process_snapshot(before.parent_id).unwrap().parent_id,
+                child.id()
+            );
+            assert_ne!(before.process_group_id, child.process_group_id());
+            child.retain_descendants().unwrap();
+            child.take_stdin().unwrap().write_all(b"release\n").unwrap();
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while unix_process_snapshot(leaf).unwrap().parent_id == before.parent_id {
+                assert!(Instant::now() < deadline, "intermediate did not exit");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            child.force_terminate().unwrap();
+            child.wait_for_tree_exit(Duration::from_secs(5)).unwrap();
+            assert!(unix_process_snapshot(leaf).is_err());
+        }));
+        if result.is_err() {
+            if let Ok(snapshot) = unix_process_snapshot(leaf) {
+                let _ = crate::terminate_process_instance(&snapshot, true);
+            }
+            let _ = child.force_terminate();
+            let _ = child.wait();
+        }
+        result.unwrap();
+    }
 
     #[test]
     fn tracks_a_shebang_root_across_an_exec_transition() {

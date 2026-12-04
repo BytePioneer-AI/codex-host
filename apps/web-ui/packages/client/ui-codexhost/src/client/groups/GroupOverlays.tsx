@@ -1,0 +1,257 @@
+/** Shell overlay hosting Create Group, Rename Group, and Dissolve Group confirmation modals. */
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { AgentRole } from "@codexhost/shared-contracts";
+import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
+import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
+import { Button, Modal, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
+import { GroupEditorModal } from "./GroupEditorModal.tsx";
+import { useImeGuard } from "./ime-guard.ts";
+import type { GroupStore } from "./store.ts";
+
+export interface GroupOverlaysFace {
+  readonly groupStore: GroupStore;
+  readonly rolesStore: HostObservable<RolesPageStoreState>;
+  readonly loadRoles: () => Promise<readonly AgentRole[]>;
+  readonly harnessCatalog: HostObservable<RolesPageCatalogState>;
+  readonly workspacesList: HostObservable<WorkspaceSnapshot>;
+  readonly sessionsList: HostObservable<SessionListState>;
+  readonly searchSessions?:
+    | ((
+        query: string,
+        signal: AbortSignal,
+      ) => Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]>)
+    | undefined;
+  readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
+  readonly loadMoreSessions?: (() => Promise<void>) | undefined;
+}
+
+export function GroupOverlays({
+  groupStore,
+  rolesStore,
+  loadRoles,
+  harnessCatalog,
+  workspacesList,
+  sessionsList,
+  searchSessions,
+  loadSessionSummary,
+  loadMoreSessions,
+  t,
+}: GroupOverlaysFace & PropsLocale<"codexhostGroups">): ReactNode {
+  const state = useSyncExternalStore(
+    (fn) => groupStore.store.subscribe(fn),
+    () => groupStore.store.getSnapshot(),
+  );
+
+  const renameRoom =
+    state.renameRoomId === null
+      ? undefined
+      : state.rooms.find((r) => r.roomId === state.renameRoomId);
+  const deleteRoom =
+    state.deleteRoomId === null
+      ? undefined
+      : state.rooms.find((r) => r.roomId === state.deleteRoomId);
+
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const renameIme = useImeGuard(renameRoom?.roomId ?? null);
+
+  useEffect(() => {
+    if (renameRoom) {
+      setRenameDraft(renameRoom.title);
+      setRenameError(null);
+      setRenaming(false);
+    }
+  }, [renameRoom?.roomId, renameRoom?.title]);
+
+  useEffect(() => {
+    if (deleteRoom) {
+      setDeleteError(null);
+      setDeleting(false);
+    }
+  }, [deleteRoom?.roomId]);
+
+  const confirmRename = async (): Promise<void> => {
+    if (!renameRoom || renaming) return;
+    const trimmed = renameDraft.trim();
+    if (!trimmed) return;
+    setRenaming(true);
+    setRenameError(null);
+    try {
+      await groupStore.updateRoom({ roomId: renameRoom.roomId, title: trimmed });
+      groupStore.closeRenameModal();
+    } catch (err: unknown) {
+      setRenameError(
+        t("rename.failed", { message: err instanceof Error ? err.message : String(err) }),
+      );
+    } finally {
+      setRenaming(false);
+    }
+  };
+
+  const confirmDelete = async (): Promise<void> => {
+    if (!deleteRoom || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await groupStore.deleteRoom(deleteRoom.roomId);
+      groupStore.closeDeleteModal();
+    } catch (err: unknown) {
+      setDeleteError(
+        t("delete.failed", { message: err instanceof Error ? err.message : String(err) }),
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <>
+      <GroupEditorModal
+        open={state.createModalOpen}
+        mode="create"
+        rolesStore={rolesStore}
+        loadRoles={loadRoles}
+        harnessCatalog={harnessCatalog}
+        workspacesList={workspacesList}
+        sessionsList={sessionsList}
+        searchSessions={searchSessions}
+        loadSessionSummary={loadSessionSummary}
+        loadMoreSessions={loadMoreSessions}
+        onCreateRoom={(input) => groupStore.createRoom(input)}
+        onClose={() => groupStore.closeCreateModal()}
+        t={t}
+      />
+
+      <Modal
+        open={renameRoom !== undefined}
+        onClose={() => {
+          if (!renaming) groupStore.closeRenameModal();
+        }}
+        title={t("rename.title")}
+        closeLabel={t("close")}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={renaming}
+              onClick={() => groupStore.closeRenameModal()}
+            >
+              {t("cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={renaming || renameDraft.trim() === ""}
+              onClick={() => void confirmRename()}
+            >
+              {t("rename.save")}
+            </Button>
+          </>
+        }
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <input
+            type="text"
+            data-modal-autofocus
+            aria-label={t("rename.label")}
+            placeholder={t("rename.placeholder")}
+            value={renameDraft}
+            disabled={renaming}
+            style={{
+              width: "100%",
+              height: 36,
+              padding: "0 11px",
+              boxSizing: "border-box",
+              borderRadius: 10,
+              border: "0.5px solid var(--dsw-alias-border-l2)",
+              background: "var(--dsw-alias-bg-layer-2)",
+              color: "var(--dsw-alias-label-primary)",
+              fontSize: 13.5,
+            }}
+            onChange={(e) => {
+              setRenameDraft(e.target.value);
+              setRenameError(null);
+            }}
+            onCompositionStart={renameIme.onCompositionStart}
+            onCompositionEnd={renameIme.onCompositionEnd}
+            onBlur={renameIme.onBlur}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !renameIme.isComposing(e)) {
+                e.preventDefault();
+                void confirmRename();
+              }
+            }}
+          />
+          {renameError !== null && (
+            <div
+              style={{ fontSize: 12, color: "var(--dsw-alias-state-error-primary)" }}
+              role="alert"
+            >
+              {renameError}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={deleteRoom !== undefined}
+        onClose={() => {
+          if (!deleting) groupStore.closeDeleteModal();
+        }}
+        title={deleteRoom ? t("delete.title", { title: deleteRoom.title }) : ""}
+        description={t("delete.description")}
+        closeLabel={t("close")}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={deleting}
+              onClick={() => groupStore.closeDeleteModal()}
+            >
+              {t("cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={deleting}
+              style={{
+                background: "var(--dsw-alias-state-error-primary)",
+                borderColor: "var(--dsw-alias-state-error-primary)",
+              }}
+              onClick={() => void confirmDelete()}
+            >
+              {deleting ? t("delete.pending") : t("delete.confirm")}
+            </Button>
+          </>
+        }
+      >
+        {deleteError !== null && (
+          <div style={{ fontSize: 12, color: "var(--dsw-alias-state-error-primary)" }} role="alert">
+            {deleteError}
+          </div>
+        )}
+      </Modal>
+      {state.hideToastSeq !== null && (
+        <Toast
+          key={state.hideToastSeq}
+          text={t("section.hiddenToast")}
+          holdMs={5500}
+          actions={[
+            {
+              label: t("section.hiddenToastUndo"),
+              onClick: () => groupStore.setShowInSidebar(true),
+            },
+          ]}
+          onDone={() => groupStore.clearHideToast()}
+        />
+      )}
+    </>
+  );
+}

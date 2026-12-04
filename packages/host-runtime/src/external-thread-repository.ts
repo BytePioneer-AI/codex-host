@@ -22,6 +22,7 @@ import {
   type StoredThreadRecordV1,
   type StoredThreadSummaryV1,
   type StoredTurnMappingV1,
+  type StoredTurnTimingV1,
   type ThreadMetadataPatch,
 } from "@codexhost/mapping-store";
 import type { JsonObject, TodoPlan } from "@codexhost/protocol-core";
@@ -32,6 +33,7 @@ import {
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
+  type ThreadRoleSnapshot,
   type NativeCheckpointRef,
   type NativeSessionRef,
   type NativeTurnRef,
@@ -42,14 +44,15 @@ import {
   projectExternalSnapshot,
 } from "./external-subagent-threads.js";
 import { ownTurns } from "./external-thread-side-chat.js";
+import type { GroupRoomStore } from "./group-room-host.js";
 
 export type FailedTurn = NonNullable<StoredThreadRecordV1["failedTurns"]>[number];
 
-export interface ExternalThreadStore {
+export interface ExternalThreadStore extends GroupRoomStore {
   initialize(): Promise<void>;
   getThread(hostThreadId: HostThreadId): Promise<StoredThreadRecordV1 | null>;
   listThreads(): Promise<StoredThreadRecordV1[]>;
-  listThreadSummaries(): Promise<StoredThreadSummaryV1[]>;
+  listThreadSummaries(options?: { readonly?: boolean }): Promise<StoredThreadSummaryV1[]>;
   findSubagentThread?(
     parentHostThreadId: HostThreadId,
     nativeSubagentId: string,
@@ -61,7 +64,10 @@ export interface ExternalThreadStore {
   getDelegationByChild(childHostThreadId: HostThreadId): Promise<StoredDelegationRecordV1 | null>;
   findDelegationByRequest(requestId: string): Promise<StoredDelegationRecordV1 | null>;
   findRecentDelegation(input: FindRecentDelegationInput): Promise<StoredDelegationRecordV1 | null>;
-  listDelegations(parentHostThreadId?: HostThreadId): Promise<StoredDelegationRecordV1[]>;
+  listDelegations(
+    parentHostThreadId?: HostThreadId,
+    options?: { readonly?: boolean },
+  ): Promise<StoredDelegationRecordV1[]>;
   createDelegation(input: CreateDelegationInput): Promise<StoredDelegationRecordV1>;
   setDelegationStatus(
     delegationId: HostThreadId,
@@ -81,6 +87,10 @@ export interface ExternalThreadStore {
     hostThreadId: HostThreadId,
     expectedNativeSessionRef: NativeSessionRef,
     values: UsageMeasurementsSnapshot,
+  ): Promise<StoredThreadRecordV1>;
+  saveTurnTimes?(
+    hostThreadId: HostThreadId,
+    timings: Record<HostTurnId, StoredTurnTimingV1>,
   ): Promise<StoredThreadRecordV1>;
   upsertTurnMappings(
     hostThreadId: HostThreadId,
@@ -120,6 +130,10 @@ export interface ExternalThreadStore {
   replaceSectionPlacements(
     placements: readonly StoredSectionPlacementV1[],
   ): Promise<StoredSectionPlacementV1[]>;
+  getOfficialRoleSnapshot?: MappingStore["getOfficialRoleSnapshot"];
+  saveOfficialRoleSnapshot?: MappingStore["saveOfficialRoleSnapshot"];
+  removeOfficialRoleSnapshot?: MappingStore["removeOfficialRoleSnapshot"];
+  listOfficialRoleSnapshots?: MappingStore["listOfficialRoleSnapshots"];
   listThreadHandoffs?(): Promise<StoredThreadHandoffV1[]>;
   getThreadHandoff?(targetThreadId: HostThreadId): Promise<ThreadHandoffMetadata | null>;
   saveThreadHandoff?(
@@ -140,8 +154,85 @@ function nativeTurnKey(ref: NativeTurnRef): string {
   return `${ref.harnessId}\u0000${ref.nativeSessionId}\u0000${ref.nativeTurnKey}\u0000${ref.formatVersion}`;
 }
 
+function sameNativeTurnRef(left: NativeTurnRef, right: NativeTurnRef): boolean {
+  return (
+    left.harnessId === right.harnessId &&
+    left.nativeSessionId === right.nativeSessionId &&
+    left.nativeTurnKey === right.nativeTurnKey &&
+    left.formatVersion === right.formatVersion
+  );
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== typeof right || left === null || right === null) return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((item, index) => sameJsonValue(item, right[index]))
+    );
+  }
+  if (typeof left !== "object" || typeof right !== "object") return false;
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftObj).filter((key) => leftObj[key] !== undefined);
+  const rightKeys = Object.keys(rightObj).filter((key) => rightObj[key] !== undefined);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every(
+    (key) => Object.hasOwn(rightObj, key) && sameJsonValue(leftObj[key], rightObj[key]),
+  );
+}
+
+function sameNativeCheckpointRef(
+  left: NativeCheckpointRef | undefined,
+  right: NativeCheckpointRef | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.harnessId === right.harnessId &&
+    left.nativeSessionId === right.nativeSessionId &&
+    left.checkpointId === right.checkpointId &&
+    left.formatVersion === right.formatVersion &&
+    sameJsonValue(left.locator, right.locator)
+  );
+}
+
 function sameMapping(left: StoredTurnMappingV1, right: StoredTurnMappingV1): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+  return (
+    left.hostTurnId === right.hostTurnId &&
+    sameNativeTurnRef(left.nativeTurnRef, right.nativeTurnRef) &&
+    sameNativeCheckpointRef(left.nativeCheckpointRef, right.nativeCheckpointRef)
+  );
+}
+
+export function normalizeTurnTiming(
+  timing: { startedAtMs?: number | undefined; completedAtMs?: number | undefined } | undefined,
+): { startedAtMs: number; completedAtMs: number } | undefined {
+  const rawStart = timing?.startedAtMs;
+  const rawEnd = timing?.completedAtMs;
+  if (
+    rawStart === undefined ||
+    rawEnd === undefined ||
+    !Number.isFinite(rawStart) ||
+    !Number.isFinite(rawEnd) ||
+    rawStart < 0 ||
+    rawEnd < rawStart
+  ) {
+    return undefined;
+  }
+  const startedAtMs = Math.floor(rawStart);
+  const completedAtMs = Math.floor(rawEnd);
+  if (
+    !Number.isSafeInteger(startedAtMs) ||
+    !Number.isSafeInteger(completedAtMs) ||
+    completedAtMs < startedAtMs
+  ) {
+    return undefined;
+  }
+  return { startedAtMs, completedAtMs };
 }
 
 export function defaultMappingStoreDirectory(environment: NodeJS.ProcessEnv): string {
@@ -154,12 +245,19 @@ export function defaultMappingStoreDirectory(environment: NodeJS.ProcessEnv): st
 
 export function createProductionExternalThreadStore(
   environment: NodeJS.ProcessEnv,
+  options: { diagnose?: (message: string) => void } = {},
 ): ExternalThreadStore {
-  return new MappingStore({ directory: defaultMappingStoreDirectory(environment) });
+  return new MappingStore({
+    directory: defaultMappingStoreDirectory(environment),
+    ...(options.diagnose ? { diagnose: options.diagnose } : {}),
+  });
 }
 
 export class ExternalThreadRepository {
-  constructor(private readonly store: ExternalThreadStore) {}
+  constructor(
+    private readonly store: ExternalThreadStore,
+    private readonly diagnose?: (error: unknown) => void,
+  ) {}
 
   initialize(): Promise<void> {
     return this.store.initialize();
@@ -167,6 +265,33 @@ export class ExternalThreadRepository {
 
   close(): Promise<void> {
     return this.store.close();
+  }
+
+  listGroupRooms: GroupRoomStore["listGroupRooms"] = () => this.store.listGroupRooms();
+  getGroupRoom: GroupRoomStore["getGroupRoom"] = (id) => this.store.getGroupRoom(id);
+  saveGroupRoom: GroupRoomStore["saveGroupRoom"] = (room) => this.store.saveGroupRoom(room);
+  deleteGroupRoom: GroupRoomStore["deleteGroupRoom"] = (id) => this.store.deleteGroupRoom(id);
+  appendGroupMessage: GroupRoomStore["appendGroupMessage"] = (message) =>
+    this.store.appendGroupMessage(message);
+  readGroupMessages: GroupRoomStore["readGroupMessages"] = (id, options) =>
+    this.store.readGroupMessages(id, options);
+
+  async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
+    return (await this.store.getOfficialRoleSnapshot?.(threadId)) ?? null;
+  }
+
+  saveOfficialRoleSnapshot(threadId: string, snapshot: ThreadRoleSnapshot): Promise<void> {
+    if (!this.store.saveOfficialRoleSnapshot)
+      throw new Error("Thread Store cannot persist an official Role snapshot");
+    return this.store.saveOfficialRoleSnapshot(threadId, snapshot);
+  }
+
+  async removeOfficialRoleSnapshot(threadId: string): Promise<void> {
+    await this.store.removeOfficialRoleSnapshot?.(threadId);
+  }
+
+  async listOfficialRoleSnapshots(): Promise<Map<string, ThreadRoleSnapshot>> {
+    return (await this.store.listOfficialRoleSnapshots?.()) ?? new Map();
   }
 
   /** Native Sessions a Thread of this Harness left behind when a message was edited or rolled back. */
@@ -185,7 +310,7 @@ export class ExternalThreadRepository {
 
   /** Catalog reads; Turn mappings are omitted. */
   listSummaries(): Promise<StoredThreadSummaryV1[]> {
-    return this.store.listThreadSummaries();
+    return this.store.listThreadSummaries({ readonly: true });
   }
 
   /** Indexed lookup for a Subagent Thread owned by a parent Host Thread. */
@@ -269,7 +394,7 @@ export class ExternalThreadRepository {
   }
 
   listDelegations(parentHostThreadId?: HostThreadId): Promise<StoredDelegationRecordV1[]> {
-    return this.store.listDelegations(parentHostThreadId);
+    return this.store.listDelegations(parentHostThreadId, { readonly: true });
   }
 
   createDelegation(input: CreateDelegationInput): Promise<StoredDelegationRecordV1> {
@@ -381,6 +506,7 @@ export class ExternalThreadRepository {
     hostTurnId: StoredTurnMappingV1["hostTurnId"],
     nativeTurnRef: NativeTurnRef,
     nativeCheckpointRef?: NativeCheckpointRef,
+    timing?: { startedAtMs: number; completedAtMs: number },
   ): Promise<StoredThreadRecordV1> {
     if (
       record.state !== "ready" ||
@@ -393,13 +519,16 @@ export class ExternalThreadRepository {
     ) {
       throw new Error("Live Turn identity does not belong to the stored Thread");
     }
-    return this.store.upsertTurnMappings(record.hostThreadId, [
+    const updated = await this.store.upsertTurnMappings(record.hostThreadId, [
       {
         hostTurnId,
         nativeTurnRef,
         ...(nativeCheckpointRef ? { nativeCheckpointRef } : {}),
       },
     ]);
+    const normalizedTiming = normalizeTurnTiming(timing);
+    if (!normalizedTiming || updated.turnTimes?.[hostTurnId]) return updated;
+    return this.#saveTurnTimesBestEffort(updated, { [hostTurnId]: normalizedTiming });
   }
 
   saveFailedTurn(record: StoredThreadRecordV1, failure: FailedTurn): Promise<StoredThreadRecordV1> {
@@ -430,7 +559,8 @@ export class ExternalThreadRepository {
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
       };
     });
-    const nextRecord = await this.commitNative(record.hostThreadId, nativeSessionRef, mappings);
+    const committed = await this.commitNative(record.hostThreadId, nativeSessionRef, mappings);
+    const nextRecord = await this.#syncTurnTimes(committed, snapshot);
     return this.#projectSnapshot(nextRecord, snapshot);
   }
 
@@ -493,7 +623,7 @@ export class ExternalThreadRepository {
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
       };
     });
-    const nextRecord = await this.store.replaceReadySession({
+    const replaced = await this.store.replaceReadySession({
       hostThreadId: derived.hostThreadId,
       expectedRevision: derived.revision,
       expectedNativeSessionRef: derived.nativeSessionRef,
@@ -504,6 +634,7 @@ export class ExternalThreadRepository {
         hostTurnId: selectedSource.hostTurnId,
       },
     });
+    const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
     return this.#projectSnapshot(nextRecord, snapshot, derived);
   }
 
@@ -538,13 +669,14 @@ export class ExternalThreadRepository {
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
       };
     });
-    const nextRecord = await this.store.replaceReadySessionAfterLastTurn({
+    const replaced = await this.store.replaceReadySessionAfterLastTurn({
       hostThreadId: current.hostThreadId,
       expectedRevision: current.revision,
       expectedNativeSessionRef: current.nativeSessionRef,
       nativeSessionRef,
       turnMappings: mappings,
     });
+    const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
     return this.#projectSnapshot(nextRecord, snapshot, current);
   }
 
@@ -602,6 +734,17 @@ export class ExternalThreadRepository {
       );
     }
 
+    const latest = await this.find(record.hostThreadId);
+    if (
+      latest &&
+      latest.revision > record.revision &&
+      latest.state === "ready" &&
+      latest.nativeSessionRef?.nativeSessionId === nativeSessionRef.nativeSessionId
+    ) {
+      record = latest;
+      failures = latest.failedTurns ?? failures;
+    }
+
     const mappingsByNative = new Map<string, HostTurnId>();
     const mappedHostTurns = new Set(record.turnMappings.map(({ hostTurnId }) => hostTurnId));
     for (const failure of failures) {
@@ -612,15 +755,13 @@ export class ExternalThreadRepository {
     for (const mapping of record.turnMappings) {
       mappingsByNative.set(nativeTurnKey(mapping.nativeTurnRef), mapping.hostTurnId);
     }
-    const orderedMappings = snapshot.turns.map((turn) => {
-      return {
-        hostTurnId:
-          mappingsByNative.get(nativeTurnKey(turn.nativeTurnRef)) ??
-          hostTurnIdSchema.parse(randomUUID()),
-        nativeTurnRef: turn.nativeTurnRef,
-        ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
-      };
-    });
+    const orderedMappings = snapshot.turns.map((turn) => ({
+      hostTurnId:
+        mappingsByNative.get(nativeTurnKey(turn.nativeTurnRef)) ??
+        hostTurnIdSchema.parse(randomUUID()),
+      nativeTurnRef: turn.nativeTurnRef,
+      ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
+    }));
 
     const mappingsChanged =
       orderedMappings.length !== record.turnMappings.length ||
@@ -628,14 +769,50 @@ export class ExternalThreadRepository {
         const persisted = record.turnMappings[index];
         return !persisted || !sameMapping(mapping, persisted);
       });
-    const nextRecord = mappingsChanged
+    const reconciled = mappingsChanged
       ? options?.preserveUpdatedAt
         ? await this.store.reconcileTurnMappings(record.hostThreadId, orderedMappings, {
             preserveUpdatedAt: true,
           })
         : await this.store.reconcileTurnMappings(record.hostThreadId, orderedMappings)
       : record;
+    const nextRecord = await this.#syncTurnTimes(reconciled, snapshot);
     return this.#projectSnapshot(nextRecord, snapshot, undefined, failures);
+  }
+
+  async #syncTurnTimes(
+    record: StoredThreadRecordV1,
+    snapshot: HostThreadSnapshot,
+  ): Promise<StoredThreadRecordV1> {
+    if (!this.store.saveTurnTimes) return record;
+    const updates: Record<HostTurnId, StoredTurnTimingV1> = {};
+    for (const [index, turn] of snapshot.turns.entries()) {
+      const mapping = record.turnMappings[index];
+      if (!mapping) continue;
+      const timing = normalizeTurnTiming(turn);
+      const existing = record.turnTimes?.[mapping.hostTurnId];
+      if (
+        timing &&
+        (timing.startedAtMs !== existing?.startedAtMs ||
+          timing.completedAtMs !== existing?.completedAtMs)
+      ) {
+        updates[mapping.hostTurnId] = timing;
+      }
+    }
+    return this.#saveTurnTimesBestEffort(record, updates);
+  }
+
+  async #saveTurnTimesBestEffort(
+    record: StoredThreadRecordV1,
+    timings: Record<HostTurnId, StoredTurnTimingV1>,
+  ): Promise<StoredThreadRecordV1> {
+    if (!this.store.saveTurnTimes || Object.keys(timings).length === 0) return record;
+    try {
+      return await this.store.saveTurnTimes(record.hostThreadId, timings);
+    } catch (error) {
+      this.diagnose?.(error);
+      return record;
+    }
   }
 
   async #projectSnapshot(
@@ -673,6 +850,8 @@ export function createExternalThreadRecordInput(input: {
   inheritedTurnCount?: CreateProvisionalThreadInput["inheritedTurnCount"];
   importSourceRef?: CreateProvisionalThreadInput["importSourceRef"];
   subagent?: CreateProvisionalThreadInput["subagent"];
+  roleSnapshot?: CreateProvisionalThreadInput["roleSnapshot"];
+  pendingInjectedText?: CreateProvisionalThreadInput["pendingInjectedText"];
 }): CreateProvisionalThreadInput {
   return {
     hostThreadId: input.hostThreadId ?? hostThreadIdSchema.parse(randomUUID()),
@@ -692,6 +871,8 @@ export function createExternalThreadRecordInput(input: {
       : {}),
     ...(input.importSourceRef ? { importSourceRef: input.importSourceRef } : {}),
     ...(input.subagent ? { subagent: input.subagent } : {}),
+    ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
+    ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
   };
 }
 
@@ -783,6 +964,7 @@ export function externalThreadValue(input: {
     ephemeral: record.ephemeral,
     canAcceptDirectInput: record.subagent ? false : input.loaded === false ? null : true,
     historyMode: record.historyMode,
+    ...(record.roleSnapshot ? { roleSnapshot: record.roleSnapshot } : {}),
     isPinned: false,
     projectId: record.projectId ?? null,
     ...(record.projectlessWorkspace && !record.projectId

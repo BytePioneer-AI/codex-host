@@ -25,9 +25,13 @@ export * from "./usage-statistics.js";
 export * from "./thread-prewarm.js";
 export * from "./thread-questions.js";
 export * from "./thread-handoff.js";
+export * from "./agent-role.js";
+export * from "./group-chat.js";
 export * from "./web.js";
 export * from "./web-tool-output.js";
+export * from "./desktop-shell.js";
 export * from "./telemetry.js";
+export * from "./github-star.js";
 export {
   CONSOLE_HOST_METHODS,
   CONSOLE_OPEN_METHOD,
@@ -215,6 +219,10 @@ export {
   sameHarnessModelRef,
   harnessModelRefKey,
   harnessModelRefFromKey,
+  parseRoleModelRef,
+  formatRoleModel,
+  roleModelToSelectionKey,
+  selectionKeyToRoleModel,
   harnessModelSchema,
   harnessModelSelectionStateSchema,
   harnessPermissionModeScopeSchema,
@@ -415,6 +423,8 @@ export {
   HARNESS_COMMAND_MENTION_PATH_PREFIX,
   delegationMentionPath,
   remoteDelegationMentionPath,
+  ROLE_DELEGATION_MENTION_PATH_PREFIX,
+  roleDelegationMentionPath,
   harnessCommandMentionPath,
   harnessCommandReferences,
   restoreHarnessCommandMentions,
@@ -505,6 +515,7 @@ export {
   type WebUiExtensionsState,
 } from "./web-ui-extensions.js";
 export {
+  queueReorderItemIdsSchema,
   remoteDeliveryReplySchema,
   remoteQueueSnapshotSchema,
   remoteSessionOperationSchema,
@@ -520,6 +531,7 @@ export {
   REMOTE_PEER_ID_PATTERN,
   REMOTE_PEERS_METHODS,
   REMOTE_PEERS_CHANGED_EVENT,
+  REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT,
   REMOTE_PEER_COLORS,
   defaultRemotePeerColor,
   resolveRemotePeerColor,
@@ -529,6 +541,9 @@ export {
   remotePeerNodeIdSchema,
   remotePeerHostIdSchema,
   remotePeerTransportKindSchema,
+  remotePeerSshAuthModeSchema,
+  remotePeerSshConfigSchema,
+  remotePeerSshSummarySchema,
   remotePeerColorSchema,
   remotePeerStateSchema,
   remotePeerSummarySchema,
@@ -574,9 +589,19 @@ export {
   delegationHostHarnessesParamsSchema,
   delegationHostHarnessOptionSchema,
   delegationHostHarnessesResultSchema,
+  sshConfigHostEntrySchema,
+  remotePeerListSshConfigHostsResultSchema,
+  remotePeerSshConnectParamsSchema,
+  remotePeerSshTestResultSchema,
+  remotePeerSshInstallResultSchema,
+  remotePeerSshAuthPromptSchema,
+  remotePeerSshRespondAuthParamsSchema,
   type RemotePeerCapabilities,
   type RemotePeerColor,
   type RemotePeerTransportKind,
+  type RemotePeerSshAuthMode,
+  type RemotePeerSshConfig,
+  type RemotePeerSshSummary,
   type RemotePeerState,
   type RemotePeerSummary,
   type RemotePeerListResult,
@@ -613,6 +638,13 @@ export {
   type DelegationHostHarnessesParams,
   type DelegationHostHarnessOption,
   type DelegationHostHarnessesResult,
+  type SshConfigHostEntry,
+  type RemotePeerListSshConfigHostsResult,
+  type RemotePeerSshConnectParams,
+  type RemotePeerSshTestResult,
+  type RemotePeerSshInstallResult,
+  type RemotePeerSshAuthPrompt,
+  type RemotePeerSshRespondAuthParams,
 } from "./remote-peers.js";
 
 export {

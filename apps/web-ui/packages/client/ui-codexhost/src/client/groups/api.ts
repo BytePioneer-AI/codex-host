@@ -1,0 +1,252 @@
+/**
+ * Browser RPC client for `codexhost/groups/*` endpoints.
+ * Mirrors `ui-model-selection/src/client/roles.ts` JSON `client-request` envelope format.
+ */
+import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
+import {
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_METHOD,
+  type GroupAttachment,
+  type GroupsAddMemberParams,
+  type GroupsAddMemberResult,
+  type GroupsCreateParams,
+  type GroupsCreateResult,
+  type GroupsDeleteParams,
+  type GroupsDeleteResult,
+  type GroupsGetParams,
+  type GroupsGetResult,
+  type GroupsInspectCwdParams,
+  type GroupsInspectCwdResult,
+  type GroupsListParams,
+  type GroupsListResult,
+  type GroupsPostMessageParams,
+  type GroupsPostMessageResult,
+  type GroupsReadMessagesParams,
+  type GroupsReadMessagesResult,
+  type GroupsRemoveMemberParams,
+  type GroupsRemoveMemberResult,
+  type GroupsUpdateMemberParams,
+  type GroupsUpdateMemberResult,
+  type GroupsUpdateParams,
+  type GroupsUpdateResult,
+} from "@codexhost/shared-contracts";
+
+const METHOD_PREFIX = "codexhost/groups/";
+
+export type GroupRpcTransport = <TResult>(
+  method: string,
+  args: Record<string, unknown>,
+) => Promise<TResult>;
+
+let customTransport: GroupRpcTransport | undefined;
+let attachmentsUploadEnabled = true;
+
+/** Override the Group Chat RPC transport (e.g. Codex Desktop Host IPC instead of Web HTTP). */
+export function setGroupRpcTransport(transport: GroupRpcTransport | undefined): void {
+  customTransport = transport;
+}
+
+/** Enable or disable HTTP attachment uploads (disabled in hosts without Web upload routes). */
+export function setGroupAttachmentsEnabled(enabled: boolean): void {
+  attachmentsUploadEnabled = enabled;
+}
+
+export function isGroupAttachmentsEnabled(): boolean {
+  return attachmentsUploadEnabled;
+}
+
+/** A failed Group Chat RPC, keeping the server's structured error code. */
+export class GroupRequestError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+    this.name = "GroupRequestError";
+  }
+}
+
+async function groupCall<TResult>(method: string, args: Record<string, unknown>): Promise<TResult> {
+  if (customTransport !== undefined) {
+    return customTransport<TResult>(method, args);
+  }
+  const subpath = method.startsWith(METHOD_PREFIX) ? method.slice(METHOD_PREFIX.length) : method;
+  const response = await fetch(`api/codexhost/groups/${subpath}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      type: "client-request",
+      rpcId: randomUUID(),
+      method,
+      payload: { args },
+    }),
+  });
+  if (!response.ok) {
+    throw new GroupRequestError(`HTTP ${String(response.status)}`, "http");
+  }
+  const envelope = (await response.json()) as {
+    result: { ok: true; value: TResult } | { ok: false; error: { message: string; code: string } };
+  };
+  if (!envelope.result.ok) {
+    throw new GroupRequestError(envelope.result.error.message, envelope.result.error.code);
+  }
+  return envelope.result.value;
+}
+
+const UPLOAD_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const IMAGE_EXT_TO_MIME: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+const MOBILE_PHOTO_MAX_EDGE = 2048;
+const MOBILE_PHOTO_COMPRESS_BYTES = 1.5 * 1024 * 1024;
+
+function resolveImageMime(file: File): string | undefined {
+  const raw = file.type.trim().toLowerCase();
+  if (raw === "image/jpg") return "image/jpeg";
+  if (UPLOAD_IMAGE_MIMES.has(raw)) return raw;
+  const extMatch = /\.[^.\s]+$/u.exec(file.name.toLowerCase());
+  if (extMatch) return IMAGE_EXT_TO_MIME[extMatch[0]];
+  return undefined;
+}
+
+async function prepareImageForUpload(
+  file: File,
+): Promise<{ readonly file: File; readonly mime?: string }> {
+  const rawType = file.type.trim().toLowerCase();
+  const knownMime = resolveImageMime(file);
+  const isConvertible =
+    rawType === "image/heic" ||
+    rawType === "image/heif" ||
+    /\.(?:heic|heif)$/iu.test(file.name) ||
+    ((knownMime === "image/jpeg" || knownMime === "image/png" || knownMime === "image/webp") &&
+      file.size > MOBILE_PHOTO_COMPRESS_BYTES);
+
+  if (!isConvertible || typeof createImageBitmap !== "function") {
+    return knownMime ? { file, mime: knownMime } : { file };
+  }
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, MOBILE_PHOTO_MAX_EDGE / Math.max(bitmap.width, bitmap.height, 1));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return knownMime ? { file, mime: knownMime } : { file };
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const targetMime = knownMime === "image/png" ? "image/png" : "image/jpeg";
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, targetMime, targetMime === "image/jpeg" ? 0.85 : undefined),
+    );
+    canvas.width = 0;
+    canvas.height = 0;
+    if (!blob || blob.size === 0 || (knownMime !== undefined && blob.size >= file.size)) {
+      return knownMime ? { file, mime: knownMime } : { file };
+    }
+    const nextExt = targetMime === "image/png" ? ".png" : ".jpg";
+    const nextName = file.name
+      ? `${file.name.replace(/\.[^.]*$/u, "")}${nextExt}`
+      : `photo${nextExt}`;
+    return {
+      file: new File([blob], nextName, { type: targetMime, lastModified: file.lastModified }),
+      mime: targetMime,
+    };
+  } catch {
+    return knownMime ? { file, mime: knownMime } : { file };
+  } finally {
+    bitmap?.close();
+  }
+}
+
+export function groupAttachmentImageUrl(attachmentId: string): string {
+  return `api/codexhost/groups/image?id=${encodeURIComponent(attachmentId)}`;
+}
+
+export function formatAttachmentBytes(bytes: number): string {
+  if (bytes < 1024) return `${String(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export async function uploadGroupAttachment(
+  roomId: string,
+  rawFile: File,
+): Promise<GroupAttachment> {
+  const { file, mime } = await prepareImageForUpload(rawFile);
+  const params = new URLSearchParams({
+    roomId,
+    ...(file.name ? { name: file.name } : {}),
+    ...(mime ? { imageMediaType: mime } : {}),
+  });
+  const response = await fetch(`api/codexhost/groups/upload?${params.toString()}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/octet-stream" },
+    body: file,
+  });
+  const body = (await response.json().catch(() => null)) as
+    | { ok: true; value: GroupAttachment }
+    | { ok: false; error?: { message?: string; code?: string } }
+    | null;
+  if (!response.ok || !body || !body.ok) {
+    throw new GroupRequestError(
+      body && !body.ok && body.error?.message
+        ? body.error.message
+        : `HTTP ${String(response.status)}`,
+      body && !body.ok && body.error?.code ? body.error.code : "upload",
+    );
+  }
+  return body.value;
+}
+
+export const groupsApi = {
+  list(params: GroupsListParams = {}): Promise<GroupsListResult> {
+    return groupCall<GroupsListResult>(GROUPS_LIST_METHOD, params);
+  },
+  get(params: GroupsGetParams): Promise<GroupsGetResult> {
+    return groupCall<GroupsGetResult>(GROUPS_GET_METHOD, params);
+  },
+  create(params: GroupsCreateParams): Promise<GroupsCreateResult> {
+    return groupCall<GroupsCreateResult>(GROUPS_CREATE_METHOD, params);
+  },
+  update(params: GroupsUpdateParams): Promise<GroupsUpdateResult> {
+    return groupCall<GroupsUpdateResult>(GROUPS_UPDATE_METHOD, params);
+  },
+  delete(params: GroupsDeleteParams): Promise<GroupsDeleteResult> {
+    return groupCall<GroupsDeleteResult>(GROUPS_DELETE_METHOD, params);
+  },
+  addMember(params: GroupsAddMemberParams): Promise<GroupsAddMemberResult> {
+    return groupCall<GroupsAddMemberResult>(GROUPS_ADD_MEMBER_METHOD, params);
+  },
+  updateMember(params: GroupsUpdateMemberParams): Promise<GroupsUpdateMemberResult> {
+    return groupCall<GroupsUpdateMemberResult>(GROUPS_UPDATE_MEMBER_METHOD, params);
+  },
+  removeMember(params: GroupsRemoveMemberParams): Promise<GroupsRemoveMemberResult> {
+    return groupCall<GroupsRemoveMemberResult>(GROUPS_REMOVE_MEMBER_METHOD, params);
+  },
+  postMessage(params: GroupsPostMessageParams): Promise<GroupsPostMessageResult> {
+    return groupCall<GroupsPostMessageResult>(GROUPS_POST_MESSAGE_METHOD, params);
+  },
+  readMessages(params: GroupsReadMessagesParams): Promise<GroupsReadMessagesResult> {
+    return groupCall<GroupsReadMessagesResult>(GROUPS_READ_MESSAGES_METHOD, params);
+  },
+  inspectCwd(params: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
+    return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params);
+  },
+};

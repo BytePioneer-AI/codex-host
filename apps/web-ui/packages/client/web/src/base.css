@@ -78,6 +78,15 @@ body[data-codexhost-wallpaper] > #root {
   }
 }
 
+/* Desktop shell (Tauri: WKWebView / WebView2): same frame, but driven by a
+   trackpad or wheel. The shell has no history swipe to keep, so the root's
+   elastic bounce only drags the whole window contents (sidebar, header and
+   composer) away from the edges when an inner scroller hits its end. */
+html[data-tauri-shell],
+html[data-tauri-shell] body {
+  overscroll-behavior: none;
+}
+
 /* WebKit's fixedContainerEdges recognizes backdrop-filter layers at the top edge.
    A zero-radius filter preserves page pixels while marking the edge (WebKit 329103).
    Keep 6px for edge sampling even when safe-area-inset-top is zero. */

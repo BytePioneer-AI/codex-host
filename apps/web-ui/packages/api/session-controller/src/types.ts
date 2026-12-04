@@ -340,6 +340,8 @@ export interface SessionCreateRequest {
   readonly agentPreset?: string;
   /** Require an adopted blank draft to match the project's current default Harness. */
   readonly matchProjectDefault?: boolean;
+  /** Bind the new draft to a Role; its Harness, Model, and Thinking prefill the selection. */
+  readonly roleSlug?: string;
 }
 
 /** Session creation response value. */
@@ -351,6 +353,8 @@ export interface SessionCreateValue {
 /** Session model-selection request. */
 export interface SessionSelectModelRequest extends ModelSelection {
   readonly sessionId: SessionId;
+  /** Draft-only Role binding: a slug binds, null clears, omitted keeps it within the same Harness. */
+  readonly roleSlug?: string | null;
 }
 
 /** Accepted model selection after Host resolution. */

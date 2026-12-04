@@ -7,6 +7,7 @@ import {
   nativeCheckpointRefSchema,
   nativeSessionRefSchema,
   nativeTurnRefSchema,
+  threadRoleSnapshotSchema,
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
@@ -25,15 +26,24 @@ const isoDateSchema = z.string().refine((value) => !Number.isNaN(Date.parse(valu
   message: "Timestamp must be an ISO date",
 });
 
-export const storedTurnMappingV1Schema = z
-  .object({
-    hostTurnId: hostTurnIdSchema,
-    nativeTurnRef: nativeTurnRefSchema,
-    nativeCheckpointRef: nativeCheckpointRefSchema.optional(),
-  })
-  .strict();
+export const storedTurnMappingV1Schema = z.object({
+  hostTurnId: hostTurnIdSchema,
+  nativeTurnRef: nativeTurnRefSchema,
+  nativeCheckpointRef: nativeCheckpointRefSchema.optional(),
+});
 
 export type StoredTurnMappingV1 = z.infer<typeof storedTurnMappingV1Schema>;
+
+export const storedTurnTimingV1Schema = z
+  .object({
+    startedAtMs: z.number().int().nonnegative(),
+    completedAtMs: z.number().int().nonnegative(),
+  })
+  .refine((value) => value.completedAtMs >= value.startedAtMs, {
+    message: "Turn completedAtMs must not precede startedAtMs",
+  });
+
+export type StoredTurnTimingV1 = z.infer<typeof storedTurnTimingV1Schema>;
 
 const storedGitInfoV1Schema = z
   .object({
@@ -84,7 +94,9 @@ const storedThreadCoreV1Shape = {
   attachedToThreadId: hostThreadIdSchema.optional().catch(undefined),
   /** Leading Turns an attached Side Chat inherited from its source; they are not listed. */
   inheritedTurnCount: z.number().int().nonnegative().optional().catch(undefined),
-  /** `thread/inject_items` text not yet delivered; the next Turn carries it. */
+  /** Role identity captured at Thread creation, independent of future Role edits. */
+  roleSnapshot: threadRoleSnapshotSchema.optional().catch(undefined),
+  /** Text not yet delivered; the next Turn carries it. */
   pendingInjectedText: z
     .array(z.string())
     .max(MAX_PENDING_INJECTED_TEXTS)
@@ -132,6 +144,8 @@ const storedThreadMetadataFieldsShape = {
     .strict()
     .optional()
     .catch(undefined),
+  /** Turn start/completion fallback timestamps keyed by Host Turn ID. */
+  turnTimes: z.record(hostTurnIdSchema, storedTurnTimingV1Schema).optional().catch(undefined),
   /** Bounded first user message, independent of the official title. Empty means textless. */
   preview: z.string().max(4_096).optional(),
   projectId: nonBlankTextSchema.max(1_024).optional(),
@@ -148,6 +162,7 @@ const storedThreadMetadataFieldsShape = {
 
 export const THREAD_METADATA_FIELDS = [
   "usageMeasurements",
+  "turnTimes",
   "preview",
   "projectId",
   "projectlessWorkspace",
@@ -355,6 +370,8 @@ export interface CreateProvisionalThreadInput {
   historyMode: "legacy" | "paginated";
   projectId?: StoredThreadRecordV1["projectId"];
   projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
+  roleSnapshot?: StoredThreadRecordV1["roleSnapshot"];
+  pendingInjectedText?: StoredThreadRecordV1["pendingInjectedText"];
   forkSource?: { hostThreadId: HostThreadId; hostTurnId: HostTurnId };
   attachedToThreadId?: HostThreadId;
   inheritedTurnCount?: number;

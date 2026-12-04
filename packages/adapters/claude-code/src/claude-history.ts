@@ -16,9 +16,9 @@ import {
 } from "@codexhost/shared-contracts";
 
 import {
-  CLAUDE_SUBAGENT_TOOLS,
   ClaudeNativeTurnAccumulator,
   claudeSendMessageFailed,
+  isClaudeSubagentToolUse,
 } from "./native-message.js";
 import { ClaudeBackgroundOccupancy } from "./background-occupancy.js";
 import { claudeToolItem, type ClaudeToolItem } from "./claude-tool-item.js";
@@ -30,6 +30,7 @@ import { ClaudeTaskTracker, isClaudeTaskTool } from "./task-tracker.js";
 interface ClaudeHistoryRecord {
   uuid: string;
   message: Record<string, unknown>;
+  timestampMs?: number;
   failed: boolean;
   /** A Subagent transcript record; live, its tools never reach the Tool lifecycle. */
   nested: boolean;
@@ -76,6 +77,32 @@ export function isPersistedClaudeMessageId(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseTimestampMs(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+  }
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : undefined;
+  }
+  return undefined;
+}
+
+function turnTimestampRange(
+  messages: readonly { timestampMs?: number }[],
+): { startedAtMs: number; completedAtMs: number } | undefined {
+  let startedAtMs: number | undefined;
+  let completedAtMs: number | undefined;
+  for (const entry of messages) {
+    if (entry.timestampMs === undefined) continue;
+    startedAtMs ??= entry.timestampMs;
+    completedAtMs = Math.max(startedAtMs, entry.timestampMs);
+  }
+  return startedAtMs !== undefined && completedAtMs !== undefined
+    ? { startedAtMs, completedAtMs }
+    : undefined;
 }
 
 function textParts(value: unknown): string[] {
@@ -230,10 +257,13 @@ function conversationMessages(values: unknown[], sessionId: string): ClaudeHisto
     // A native interruption reuses the promptId of the record that started the Turn
     // or of a notification merged into it.
     const interrupted = isInterruptionRecord(value, turnPromptIds);
+    const timestampMs =
+      parseTimestampMs(value.timestamp) ?? parseTimestampMs(value.message.timestamp);
     const message: ClaudeHistoryMessage = {
       type: value.type,
       uuid: value.uuid,
       message: value.message,
+      ...(timestampMs !== undefined ? { timestampMs } : {}),
       // Failure metadata belongs to the outer SDK/transcript record, not its Message.
       failed:
         value.type === "assistant" &&
@@ -282,7 +312,9 @@ function conversationMessages(values: unknown[], sessionId: string): ClaudeHisto
       } else if (event.type === "subagent.completed") {
         if (sends.has(event.callId)) {
           const agentId = event.nativeSubagentId ?? sends.get(event.callId);
-          if (!event.isError && agentId) occupancy.occupyAgent(agentId);
+          if (!event.isError && event.continuesInBackground !== false && agentId) {
+            occupancy.occupyAgent(agentId);
+          }
           sends.delete(event.callId);
         } else if (!event.isError && event.continuesInBackground) {
           occupancy.occupySpawn(event.callId, event.nativeSubagentId);
@@ -451,6 +483,7 @@ export function mapClaudeSnapshotWithCheckpointIds(
     turnCheckpointIds.push(
       turnMessages.filter(isCheckpointCandidate).map((message) => message.uuid),
     );
+    const timing = turnTimestampRange(turnMessages);
     turns.push({
       nativeTurnRef: nativeTurnRefSchema.parse({
         harnessId: claudeCodeHarnessId,
@@ -458,6 +491,7 @@ export function mapClaudeSnapshotWithCheckpointIds(
         nativeTurnKey: user.uuid,
         formatVersion: 1,
       }),
+      ...(timing ? timing : {}),
       ...(checkpointMessage
         ? {
             checkpoint: nativeCheckpointRefSchema.parse({
@@ -593,7 +627,9 @@ export function mapClaudeSnapshotWithCheckpointIds(
             continue;
           }
           const toolItem =
-            !message.nested && !CLAUDE_SUBAGENT_TOOLS.has(block.name) ? (toolOrdinal += 1) : null;
+            !message.nested && !isClaudeSubagentToolUse(block.name, block.input)
+              ? (toolOrdinal += 1)
+              : null;
           const result = results.get(block.id);
           if (!result) continue;
           const output = toolResultOutput(result);
@@ -854,6 +890,7 @@ export function mapClaudeSubagentSnapshot(
       }
     }
     const checkpointMessage = turnMessages.findLast(({ type }) => type === "assistant");
+    const timing = turnTimestampRange(turnMessages);
     turns.push({
       nativeTurnRef: nativeTurnRefSchema.parse({
         harnessId: claudeCodeHarnessId,
@@ -864,6 +901,7 @@ export function mapClaudeSubagentSnapshot(
             : `subagent-turn-${user?.uuid ?? index}`,
         formatVersion: 1,
       }),
+      ...(timing ? timing : {}),
       ...(checkpointMessage
         ? {
             checkpoint: nativeCheckpointRefSchema.parse({

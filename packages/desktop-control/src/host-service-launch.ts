@@ -66,7 +66,29 @@ export async function ensureHostService(options: HostServiceLaunch): Promise<voi
     throw new Error(
       "A Desktop-owned CH Host is still running. Update and restart Desktop before enabling the independent Host; it will not be taken over.",
     );
-  const args = ["host", "ensure"];
+  await runHostService(options, "ensure");
+  const ready = await discoverHostClientChannel(directory);
+  if (ready?.owner !== "service" || !(await isHostClientChannelOnline(ready)))
+    throw new Error("Independent CH Host did not publish a ready authenticated endpoint");
+}
+
+/** Refresh the SSH connection's independent owner without starting an unused service. */
+export async function restartExistingHostService(options: HostServiceLaunch): Promise<void> {
+  const directory = join(options.dataDirectory, "client-hosts");
+  const previous = await discoverHostClientChannel(directory);
+  await runHostService(options, "restart-existing");
+  if (previous?.owner !== "service") return;
+  const ready = await discoverHostClientChannel(directory);
+  if (
+    ready?.owner !== "service" ||
+    ready.epoch === previous.epoch ||
+    !(await isHostClientChannelOnline(ready))
+  )
+    throw new Error("Independent CH Host did not publish a fresh authenticated endpoint");
+}
+
+async function runHostService(options: HostServiceLaunch, action: "ensure" | "restart-existing") {
+  const args = ["host", action];
   for (const [flag, value] of [
     ["--node", options.node ?? process.execPath],
     ["--host-runtime", options.runtime],
@@ -84,8 +106,10 @@ export async function ensureHostService(options: HostServiceLaunch): Promise<voi
   const env = Object.fromEntries(
     Object.entries({ ...process.env, ...options.environment }).filter(([key, value]) => {
       const upper = key.toUpperCase();
+      if (upper === "CODEX_DESKTOP_MANAGED" || upper === "CODEX_SERVICE_OWNER") return false;
       if (upper === "CODEXHOST_WEB_SERVICE") return value === "0" || value === "1";
       if (upper === "CODEXHOST_EXTERNAL_CLIENT_PORT") return typeof value === "string";
+      if (upper === "CODEXHOST_CLAUDE_CODE_ENTRYPOINT") return typeof value === "string";
       if (
         [
           "CODEXHOST_NPM_NODE_PATH",
@@ -100,11 +124,8 @@ export async function ensureHostService(options: HostServiceLaunch): Promise<voi
   );
   await promisify(execFile)(options.launcher, args, {
     env,
-    timeout: 45_000,
+    timeout: action === "restart-existing" ? 65_000 : 45_000,
     maxBuffer: 64 * 1024,
     windowsHide: true,
   });
-  const ready = await discoverHostClientChannel(directory);
-  if (ready?.owner !== "service" || !(await isHostClientChannelOnline(ready)))
-    throw new Error("Independent CH Host did not publish a ready authenticated endpoint");
 }

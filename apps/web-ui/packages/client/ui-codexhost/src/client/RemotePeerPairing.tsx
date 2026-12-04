@@ -7,22 +7,26 @@ import {
   type RemotePeerPairingReport,
   type RemotePeerPairingStatus,
   type RemotePeerPairingStep,
-  type RemotePeerSummary,
-  type RemotePeerTransportKind,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
 import { accessTokenApi, remotePeersApi } from "./api.ts";
 import { BidirectionalIcon, CheckMarkIcon, CloseIcon } from "./RemoteHostIcon.tsx";
+import {
+  isSshPeer,
+  type RemotePeerSummaryWithSsh,
+  type RemotePeerTransportKindWithSsh,
+} from "./ssh-peer-contracts.ts";
 import css from "./RemotePeersPanel.module.css";
 
 export type RemotePeersTranslate = PropsLocale<"codexhostImport">["t"];
 type Translate = RemotePeersTranslate;
 
-export const TRANSPORT_LABEL: Record<RemotePeerTransportKind, Parameters<Translate>[0]> = {
+export const TRANSPORT_LABEL: Record<RemotePeerTransportKindWithSsh, Parameters<Translate>[0]> = {
   relay: "remotePeers.transport.relay",
   tailscale: "remotePeers.transport.tailscale",
   lan: "remotePeers.transport.lan",
   custom: "remotePeers.transport.custom",
+  ssh: "remotePeers.transport.ssh",
 };
 
 export const errorMessageOf = (cause: unknown): string =>
@@ -86,8 +90,13 @@ export function extractShareableSelfOrigins(
   return result;
 }
 
-export function isMeshEligiblePeer(peer: RemotePeerSummary): boolean {
-  return peer.enabled && peer.state === "connected" && peer.supportsPeerPairing !== false;
+export function isMeshEligiblePeer(peer: RemotePeerSummaryWithSsh): boolean {
+  return (
+    peer.enabled &&
+    peer.state === "connected" &&
+    !isSshPeer(peer) &&
+    peer.supportsPeerPairing !== false
+  );
 }
 
 export interface SelfShareOriginsState {
@@ -346,13 +355,16 @@ export function SyncMeshModal({
   onOpenShareTab,
   t,
 }: {
-  peers: readonly RemotePeerSummary[];
+  peers: readonly RemotePeerSummaryWithSsh[];
   onClose: () => void;
   onSynced: (report: RemotePeerPairingReport) => Promise<void>;
   onOpenShareTab: () => void;
   t: Translate;
 }): ReactNode {
-  const enabledPeers = useMemo(() => peers.filter((peer) => peer.enabled), [peers]);
+  const enabledPeers = useMemo(
+    () => peers.filter((peer) => peer.enabled && !isSshPeer(peer)),
+    [peers],
+  );
   const readyPeers = useMemo(
     () => enabledPeers.filter((peer) => isMeshEligiblePeer(peer)),
     [enabledPeers],

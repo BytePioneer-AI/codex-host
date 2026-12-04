@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -116,6 +116,52 @@ describe("OMP session files", () => {
     });
   });
 
+  it("keeps the prior turn visible when background model usage arrives before the next turn", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-omp-session-"));
+    temporaryDirectories.push(directory);
+    const sessionFile = path.join(directory, "session.jsonl");
+    const entry = (id: string, parentId: string | null, role: "user" | "assistant") => ({
+      type: "message",
+      id,
+      parentId,
+      message: { role, content: [{ type: "text", text: id }] },
+    });
+    const usage = {
+      type: "model_usage",
+      id: "background-usage",
+      parentId: "activation",
+      activeLeafId: "first-answer",
+      purpose: "compaction:remote",
+    };
+    await writeFile(
+      sessionFile,
+      [
+        { type: "custom", id: "activation", parentId: null, customType: "session_activation" },
+        entry("first-user", "activation", "user"),
+        entry("first-answer", "first-user", "assistant"),
+        usage,
+      ]
+        .map((record) => `${JSON.stringify(record)}\n`)
+        .join(""),
+    );
+
+    const state = { sessionId: "omp-session", model: null };
+    const before = await readOmpSessionHistory(sessionFile);
+    expect(before.entries).toContainEqual(usage);
+    const prior = mapOmpSnapshot(before, state);
+    expect(prior.turns.map((turn) => turn.nativeTurnRef.nativeTurnKey)).toEqual(["first-user"]);
+
+    await appendFile(
+      sessionFile,
+      `${JSON.stringify(entry("next-user", "first-answer", "user"))}\n`,
+    );
+    const after = mapOmpSnapshot(await readOmpSessionHistory(sessionFile), state);
+    expect(after.turns.map((turn) => turn.nativeTurnRef.nativeTurnKey)).toEqual([
+      "first-user",
+      "next-user",
+    ]);
+  });
+
   it("reads an empty history without inventing an active entry", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-omp-session-"));
     temporaryDirectories.push(directory);
@@ -221,5 +267,37 @@ describe("OMP session files", () => {
     const unbounded = await readOmpSessionHistory(sessionFile);
     expect(unbounded.entries).toHaveLength(2);
     expect(unbounded.leafId).toBe("entry-2");
+  });
+
+  it("extracts historical turn startedAtMs and completedAtMs from entries", () => {
+    const snapshot = mapOmpSnapshot(
+      {
+        entries: [
+          {
+            type: "message",
+            id: "entry-1",
+            parentId: null,
+            timestamp: "2026-11-20T10:00:00.000Z",
+            message: { role: "user", content: [{ type: "text", text: "first" }] },
+          },
+          {
+            type: "message",
+            id: "entry-2",
+            parentId: "entry-1",
+            message: {
+              role: "assistant",
+              timestamp: Date.parse("2026-11-20T10:00:08.000Z"),
+              content: [{ type: "text", text: "second" }],
+            },
+          },
+        ],
+        leafId: "entry-2",
+      },
+      { sessionId: "omp-session", model: null },
+    );
+    expect(snapshot.turns[0]).toMatchObject({
+      startedAtMs: Date.parse("2026-11-20T10:00:00.000Z"),
+      completedAtMs: Date.parse("2026-11-20T10:00:08.000Z"),
+    });
   });
 });

@@ -1,4 +1,8 @@
 import { harnessCommandReferences, skillReferences } from "@codexhost/shared-contracts";
+import type { Root, RootContent } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 
 /** Sentence punctuation a bare `@name` token may carry without being part of the reference. */
 const TRAILING_PUNCTUATION_RE = /[.,;:!?，。；：！？]+$/u;
@@ -12,13 +16,61 @@ export interface UserTextRange {
   readonly end: number;
   /** Matched source text (hover title). */
   readonly label: string;
-  readonly kind: "session" | "harness" | "command" | "plain" | "skill";
+  readonly kind: "session" | "harness" | "command" | "plain" | "skill" | "web";
+  /** Safe HTTP(S) destination for a web link, independent of its source spelling. */
+  readonly href?: string;
   /** Pre-resolved display text (wire folds); derived from label when absent. */
   readonly display?: string;
 }
 
 interface RankedRange extends UserTextRange {
   readonly priority: number;
+}
+
+/** Reuse GFM URL boundaries while leaving code, images, and source formatting literal. */
+function webLinkRanges(text: string): RankedRange[] {
+  // Ordinary messages rarely contain links; skip the full Markdown parse.
+  // `[` keeps explicit/reference links whose scheme is written as a character
+  // reference (for example `[x](http&#58;//example.com)`).
+  if (!/https?:\/\/|www\.|\[/iu.test(text)) return [];
+  const ranges: RankedRange[] = [];
+  const definitions = new Map<string, string>();
+  const collectDefinitions = (node: Root | RootContent): void => {
+    if (node.type === "definition") {
+      // CommonMark keeps the first definition when an identifier repeats.
+      if (!definitions.has(node.identifier)) definitions.set(node.identifier, node.url);
+      return;
+    }
+    if ("children" in node) node.children.forEach(collectDefinitions);
+  };
+  const visit = (node: Root | RootContent): void => {
+    if (node.type === "link" || node.type === "linkReference") {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      const target = node.type === "link" ? node.url : definitions.get(node.identifier);
+      if (
+        start !== undefined &&
+        end !== undefined &&
+        target !== undefined &&
+        /^https?:\/\//iu.test(target)
+      ) {
+        ranges.push({
+          start,
+          end,
+          label: text.slice(start, end),
+          kind: "web",
+          href: target,
+          priority: 2,
+        });
+      }
+      return;
+    }
+    if ("children" in node) node.children.forEach(visit);
+  };
+  const tree = fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+  collectDefinitions(tree);
+  visit(tree);
+  return ranges;
 }
 
 function isEscaped(text: string, index: number, floor: number): boolean {
@@ -234,6 +286,31 @@ function scanDshSessionMentions(text: string): RankedRange[] {
 }
 
 /**
+ * Role delegation carriers `[@Label](subagent://codexhost-role/<slug>)`. The
+ * label class excludes `]` and newlines, so each match is linear.
+ */
+const ROLE_MENTION_RE =
+  /\[@([^\]\n\r]+)\]\((<)?subagent:\/\/codexhost-role\/[a-z0-9][a-z0-9-]{0,63}(>)?\)/gu;
+
+function scanRoleMentions(text: string): RankedRange[] {
+  if (!text.includes("subagent://codexhost-role/")) return [];
+  const results: RankedRange[] = [];
+  for (const match of text.matchAll(ROLE_MENTION_RE)) {
+    if (Boolean(match[2]) !== Boolean(match[3])) continue;
+    const start = match.index;
+    results.push({
+      start,
+      end: start + match[0].length,
+      label: match[0],
+      kind: "harness",
+      display: (match[1] ?? "").trim(),
+      priority: 0,
+    });
+  }
+  return results;
+}
+
+/**
  * Resolve non-overlapping decoration ranges for sent user text. Explicit wire
  * carriers (skill, command, harness, thread, session) are resolved first so a
  * preceding plain `@` token cannot swallow an adjacent explicit reference;
@@ -243,6 +320,7 @@ export function planUserTextRanges(
   text: string,
   sessionLabels: readonly string[],
   slashNames: readonly string[] = [],
+  webLinks = false,
 ): UserTextRange[] {
   const explicit: RankedRange[] = skillReferences(text).map((ref) => ({
     start: ref.start,
@@ -264,8 +342,10 @@ export function planUserTextRanges(
   }
   explicit.push(
     ...scanHarnessMentions(text),
+    ...scanRoleMentions(text),
     ...scanThreadMentions(text),
     ...scanDshSessionMentions(text),
+    ...(webLinks ? webLinkRanges(text) : []),
   );
   for (const rawLabel of [...new Set(sessionLabels)].sort((a, b) => b.length - a.length)) {
     const label = `@${rawLabel}`;

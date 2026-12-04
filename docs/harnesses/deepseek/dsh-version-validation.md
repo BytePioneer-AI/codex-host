@@ -38,6 +38,31 @@ codexhost 只对接写 Session Format V4 的 DSH，最低版本为 `0.1.7-rc.1`�
 - 首次安装、安装指引及连接页的“更新 CLI”均跟随 npm `latest`；保留既有安装管理策略，不因协议合并重新固定版本。安装最新版不代表已验证兼容，连接仍须通过 V4 协议校验。截至 2026-11-11，`latest` 与 `next` 均为 `0.2.2-rc.1`，`alpha` 为 `0.2.2-alpha.3`；`0.2.2-rc.2` 只发布了 GitHub Release（没有附件），尚未发布到 npm。
 - 旧 Session Ref 没有 locator（V0 时期）或带任意合法 SemVer locator（V3/V4 时期）时，都可以尝试恢复。Fork checkpoint 必须带 `v4-turn-end:` 前缀，且 locator 与当前 CLI 版本一致。
 
+## Thread 委派凭据桥接（0.2.2-rc.5 起）
+
+Thread 委派凭据桥接要求 DSH `0.2.2-rc.5` 或更高版本，与 Session Format V4 的最低连接版本 `0.1.7-rc.1` 分开判断。低于桥接门槛的版本继续走原有 V4 对接，不加载桥接插件，也不自动恢复被 DSH 子进程清理规则移除的 Thread 凭据。高版本满足启用门槛，不代表已经逐版验证兼容性。
+
+托管 `dsh web` 可以承载多个 Session。Adapter 使用 DSH 原生 `shellEnv` 扩展，按原生 Session ID 在插件内存中绑定当前 Thread 的 Runtime endpoint、Thread token、Thread ID 和 CLI 路径。命令执行时只恢复对应 Session 的 `DSH_CODEXHOST_*` 环境变量，保留 DSH 原有的全局凭据清理规则；凭据不写入生成的插件或 patch 文件。
+
+CLI 在缺少显式 Runtime token 时扫描带前缀的环境变量，仅在恰好一个非空前缀提供完整的 Runtime endpoint、token、Thread ID 和 CLI 路径时恢复普通 `CODEXHOST_*` 环境，并据此认证及推断父 Thread。没有完整来源或存在多个完整来源时保留原环境，不拼接不同来源的字段。DSH 的 `DSH_CODEXHOST_*` 使用此通用回退，无需在 Host Runtime 中识别 DSH 执行标识。Host Runtime 和 CLI 必须配套更新；旧 CLI 不识别桥接变量，仅更新 Host Runtime 不能恢复完整链路。
+
+桥接将 Runtime token 作为不透明凭据传递，不解析 Host 私有 token 格式。下文的绑定撤销仅指清除插件内存中的 Session 环境，阻止后续命令继续注入旧凭据；它不使已发给 Bash 子进程的 token 失效，也不删除子进程已持有的环境。token 的有效性遵循 Host Runtime 既有生命周期，Session 关闭不提供单独的 token 吊销或过期机制。
+
+桥接已加载时，每次打开或恢复 Session，完整环境替换旧绑定，缺失或不完整环境显式清除旧绑定；更新或清除请求失败时，打开操作返回错误，不交付可用的 Session。关闭时等待绑定清除请求；清除失败会使关闭操作返回错误，Session 仍完成本地终态收敛，Adapter 保留待清除的 Session ID。同 ID 再次打开须先确认旧绑定清除成功，再安装新身份。Adapter 正常或故障关闭时排空正在打开的 Session，重试待清除绑定，保留晚到的清理错误；重试失败仍继续停止连接。
+
+Session 自发故障时，后台清理立即接收 Promise 拒绝，保留绑定清除错误供后续关闭调用返回。代际替换单独确认旧进程树停止，确认后允许按需启动新代际，不因 socket 或临时文件清理失败阻塞恢复；清理诊断仍由关闭调用报告，旧进程树停止未确认时禁止替换。插件释放时通过 Cordis effect 注销 HTTP 路由并清空全部内存绑定；连接关闭时删除临时插件和 patch 文件。
+
+### 验证范围
+
+- 2026-12-01 在 macOS arm64、DSH `0.2.2-rc.5` 上完成真实模型自动验收：自定义 Provider 的 `gpt-6.1-sol`、`low`，约 80 秒完成 seed 历史读取、恰好一个子 Thread 的创建、自动父子关联及子结果读回。断言同时核对 DSH 压缩原生日志中的实际 Bash 调用与成功工具结果、Host 持久化父子关系以及父子最终状态；未显式指定父 Thread 或绕过当前 Thread 认证。该轮 14 次真实 Provider 请求均返回 200（包含标题生成），未使用模型 Fixture；未覆盖跨平台和 Desktop 壳内回归。
+- DSH `0.2.2-rc.5` 已用独立 Host 数据目录和配套 CLI 构建验证：真实 DSH 命令通过普通 CLI 读取其他 Thread 历史，以自定义 Provider 的 `gpt-6.1-sol`、`high` 创建子 Thread，省略 `--parent-thread` 后自动关联到正确父 Thread，并在子 Thread 完成后读回结果。DSH 内部命令未清理 Runtime 环境变量，也未使用 local-cli 凭据发现绕过。此结果不代表所有 Fork 或故障恢复场景已经真实验证。
+- DSH `0.2.2-rc.5`、Node.js `v26.13.1` 的隔离回归使用本地 Messages SSE 模型桩，实际运行 Host、DSH、Shell 和配套 CLI，不调用计费模型。`HEAD` 版 Adapter 搭配当前 Host Runtime / CLI 可复现 Shell 调用 CLI 时的 `missing_runtime_environment`；当前 Adapter 下，两个并发父 Thread 均能读取其他 Thread 历史、在不传 `--parent-thread` 时创建子 Thread、等待完成并读回结果，Host 持久化的父子关系分别正确。
+- 同一轮以真实 DSH Session 和测试身份验证：并发 Session 的 Shell 环境分别匹配各自绑定；关闭后以相同原生 Session ID、不传环境重开时，四个桥接变量均不存在；再次以新 Thread 身份恢复时，Shell 获得新绑定。Adapter 关闭后临时桥接文件已删除。此验证不覆盖撤销失败、进程终止失败或全部 Fork 路径。
+- 插件定向测试覆盖请求鉴权、Session 间凭据隔离、无绑定时无环境、显式撤销、卸载时路由注销与绑定清理、重载成功及临时文件清理。
+- Remote 定向回归覆盖撤销失败后以不完整环境复用 Session 时再次发送清除请求、清除失败向上传播，以及服务恢复后的清除成功；Adapter 生命周期测试确认撤销失败使关闭操作拒绝，清理失败的恢复操作不会交付 Session。局部日志故障与撤销失败同时发生时，延迟关闭不会产生未处理的 Promise 拒绝，重复关闭仍报告原撤销错误。
+- 真实 DSH 的故障注入在 Adapter HTTP 边界阻断撤销并返回 503：撤销未完成时，同 ID 恢复返回 sessionBusy；撤销失败使关闭操作拒绝；持续清除失败时不交付恢复的 Session；恢复 HTTP 后可重新绑定同一原生 Session 并关闭。
+- 真实 DSH 进程已启动的情况下，在进程管理依赖边界模拟 SIGTERM 无效和进程树终止 EPERM，确认连接关闭返回错误、进程仍存活且临时桥接文件已删除，再由探针直接终止隔离进程。此测试没有制造操作系统实际拒绝 kill 的权限条件，也不覆盖全部 Fork 路径。
+
 ## 0.2.2-rc.2 源码审计
 
 审计按固定 tag 进行：`dsh-v0.2.2-rc.1` → `dsh-v0.2.2-rc.2`（1568 个提交，其中 1105 个非合并提交，`0.2.2-rc.1` 是其祖先）。`session-format-catalog` 仍为 `currentVersion: 4`，迁移链没有新增版本。
@@ -466,7 +491,7 @@ V4 回放夹具 `packages/adapters/deepseek-harness/test/fixtures/dsh-020rc2-too
 
 ## 未验证的边界
 
-- 未使用真实计费模型；Desktop 端到端显示（权限选择器、PTC 子调用卡片、回合继续输出时仍打开的提问、崩溃恢复后的 Thread、`unsupported` 提示）需人工在 Desktop 中验证。
+- 除上述 Thread 委派链路的真实模型验收外，其余版本对接场景未使用真实计费模型；Desktop 端到端显示（权限选择器、PTC 子调用卡片、回合继续输出时仍打开的提问、崩溃恢复后的 Thread、`unsupported` 提示）需人工在 Desktop 中验证。
 - 0.2.0 系列的真实 CLI 验证只在 Linux 上运行；`0.2.1` 系列、`0.2.2-rc.1`、`0.2.2-rc.2` 以及 `0.2.0-rc.2`、`0.1.7-rc.1` 的复验只在 macOS arm64 上运行，没有在 Windows 或 Linux 上复验 `0.2.1` 与 `0.2.2` 系列。
 - `0.2.1-rc.1` 的 PTC 子调用 `meta` 与外部 Agent 子代理目录项只由 DSH 快照回放和单元测试覆盖，没有用真实 CLI 触发；Desktop 中 `0.2.1` 系列会话的显示未手测。
 - `0.2.2-rc.1` 的模型 badge 与授权提问（`kind: "approval"`）只由单元测试覆盖：前者需要官方 `/models` 下发声明，后者由需手动启用、仅限 macOS 的实验性 CUA 插件发出。Desktop 的模型选择器不显示 badge。

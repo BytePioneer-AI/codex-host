@@ -120,6 +120,8 @@ export interface SidebarAgentIconRow {
   threadId(): string | null;
   draftId(): string | null;
   placeholderPath?(): string | null;
+  /** Resolve placement without mutating DOM; returns a commit callback if a write is needed. */
+  prepareRender?(agent: RendererAgent, plugin?: HarnessPluginDescriptor): (() => void) | null;
   render(agent: RendererAgent, plugin?: HarnessPluginDescriptor): void;
   clear(): void;
 }
@@ -168,8 +170,19 @@ function sidebarAgentIconAnchor(titleTrigger: HTMLElement, title: HTMLElement): 
   return anchor;
 }
 
+const selfRemovedSidebarIcons = new WeakSet<Node>();
+
 export class BrowserSidebarAgentIconRow implements SidebarAgentIconRow {
   #scheduledThread: string | null | undefined;
+  #cachedAnchor: {
+    titleTrigger: HTMLElement;
+    title: HTMLElement;
+    titleTriggerParent: HTMLElement | null;
+    titleTriggerParentClass: string | undefined;
+    titleParent: HTMLElement | null;
+    anchor: HTMLElement;
+    anchorParent: HTMLElement | null;
+  } | null = null;
 
   constructor(readonly element: HTMLElement) {}
 
@@ -202,8 +215,7 @@ export class BrowserSidebarAgentIconRow implements SidebarAgentIconRow {
     return draftIdFromSidebarRowElement(this.element);
   }
 
-  render(agent: RendererAgent, plugin?: HarnessPluginDescriptor): void {
-    const presentation = JSON.stringify([agent, plugin?.name, plugin?.icon, plugin?.iconStyle]);
+  #findTitleParts(): { titleTrigger: HTMLElement; title: HTMLElement } | null {
     const scheduled =
       !this.element.hasAttribute(SIDEBAR_THREAD_ROW_ATTRIBUTE) &&
       this.element.matches(NATIVE_SCHEDULE_SIDEBAR_ROW_SELECTOR);
@@ -215,22 +227,16 @@ export class BrowserSidebarAgentIconRow implements SidebarAgentIconRow {
           (node) => node.id === this.element.getAttribute("aria-labelledby"),
         )
       : titleTrigger?.querySelector<HTMLElement>("[data-thread-title]");
-    if (!titleTrigger || !title) {
-      this.clear();
-      return;
-    }
-    const anchor = sidebarAgentIconAnchor(titleTrigger, title);
-    const icons = [
-      ...this.element.querySelectorAll<HTMLElement>(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`),
-    ];
-    if (
-      icons.length === 1 &&
-      icons[0]?.nextElementSibling === anchor &&
-      icons[0].getAttribute(SIDEBAR_AGENT_ICON_ATTRIBUTE) === agent &&
-      icons[0].dataset.presentation === presentation
-    ) {
-      return;
-    }
+    return titleTrigger && title ? { titleTrigger, title } : null;
+  }
+
+  #commitIcon(
+    anchor: HTMLElement,
+    titleTrigger: HTMLElement,
+    agent: RendererAgent,
+    presentation: string,
+    plugin?: HarnessPluginDescriptor,
+  ): void {
     this.clear();
 
     const label = `${rendererAgentLabel(agent, plugin)} Agent`;
@@ -253,8 +259,62 @@ export class BrowserSidebarAgentIconRow implements SidebarAgentIconRow {
     anchor.before(marker);
   }
 
+  prepareRender(agent: RendererAgent, plugin?: HarnessPluginDescriptor): (() => void) | null {
+    const presentation = JSON.stringify([agent, plugin?.name, plugin?.icon, plugin?.iconStyle]);
+    const parts = this.#findTitleParts();
+    if (!parts) {
+      this.#cachedAnchor = null;
+      const hasIcons = this.element.querySelector(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`) !== null;
+      return hasIcons ? () => this.clear() : null;
+    }
+    const { titleTrigger, title } = parts;
+    const icons = this.element.querySelectorAll<HTMLElement>(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`);
+    const cached = this.#cachedAnchor;
+    if (
+      icons.length === 1 &&
+      cached !== null &&
+      cached.titleTrigger === titleTrigger &&
+      cached.title === title &&
+      cached.titleTriggerParent === titleTrigger.parentElement &&
+      cached.titleTriggerParentClass === titleTrigger.parentElement?.className &&
+      cached.titleParent === title.parentElement &&
+      cached.anchorParent === cached.anchor.parentElement &&
+      cached.anchor.isConnected &&
+      this.element.contains(cached.anchor) &&
+      icons[0]?.nextElementSibling === cached.anchor &&
+      icons[0].getAttribute(SIDEBAR_AGENT_ICON_ATTRIBUTE) === agent &&
+      icons[0].dataset.presentation === presentation
+    ) {
+      return null;
+    }
+    const anchor = sidebarAgentIconAnchor(titleTrigger, title);
+    this.#cachedAnchor = {
+      titleTrigger,
+      title,
+      titleTriggerParent: titleTrigger.parentElement,
+      titleTriggerParentClass: titleTrigger.parentElement?.className,
+      titleParent: title.parentElement,
+      anchor,
+      anchorParent: anchor.parentElement,
+    };
+    if (
+      icons.length === 1 &&
+      icons[0]?.nextElementSibling === anchor &&
+      icons[0].getAttribute(SIDEBAR_AGENT_ICON_ATTRIBUTE) === agent &&
+      icons[0].dataset.presentation === presentation
+    ) {
+      return null;
+    }
+    return () => this.#commitIcon(anchor, titleTrigger, agent, presentation, plugin);
+  }
+
+  render(agent: RendererAgent, plugin?: HarnessPluginDescriptor): void {
+    this.prepareRender(agent, plugin)?.();
+  }
+
   clear(): void {
     for (const icon of this.element.querySelectorAll(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`)) {
+      selfRemovedSidebarIcons.add(icon);
       icon.remove();
     }
   }
@@ -288,6 +348,8 @@ export class BrowserSidebarAgentIconDom implements SidebarAgentIconDom {
   }
 
   observe(onChange: (rows: readonly SidebarAgentIconRow[]) => void): () => void {
+    const isIconMarker = (node: Node): boolean =>
+      node instanceof Element && node.hasAttribute(SIDEBAR_AGENT_ICON_ATTRIBUTE);
     const observer = new MutationObserver((mutations) => {
       const changed = new Set<SidebarAgentIconRow>();
       const collect = (node: Node): void => {
@@ -298,8 +360,17 @@ export class BrowserSidebarAgentIconDom implements SidebarAgentIconDom {
           changed.add(this.#row(element));
       };
       for (const mutation of mutations) {
+        if (
+          mutation.type === "childList" &&
+          (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0) &&
+          [...mutation.addedNodes].every(isIconMarker) &&
+          [...mutation.removedNodes].every((node) => selfRemovedSidebarIcons.has(node))
+        ) {
+          continue;
+        }
         const target =
           mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+        if (target?.closest(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`)) continue;
         const row = target?.closest<HTMLElement>(SIDEBAR_AGENT_ICON_ROW_SELECTOR);
         if (row) changed.add(this.#row(row));
         // Removing the row marker must also clear its old decoration and identity.
@@ -539,16 +610,34 @@ export function installRendererSidebarAgentIcons(options: {
       if (!pluginsByHost.has(hostId)) pluginsByHost.set(hostId, options.getPlugins?.(hostId));
       return pluginsByHost.get(hostId)?.find(({ id }) => id === agent);
     };
+    // Batch DOM style reads across all dirty rows before applying DOM writes so
+    // layout/style recalculation runs at most once per frame instead of once per row.
+    const pendingWrites: Array<() => void> = [];
+    const queueRender = (
+      row: SidebarAgentIconRow,
+      agent: RendererAgent,
+      plugin?: HarnessPluginDescriptor,
+    ): void => {
+      if (row.prepareRender) {
+        const commit = row.prepareRender(agent, plugin);
+        if (commit) pendingWrites.push(commit);
+      } else {
+        pendingWrites.push(() => row.render(agent, plugin));
+      }
+    };
+    const queueClear = (row: SidebarAgentIconRow): void => {
+      pendingWrites.push(() => row.clear());
+    };
     for (const row of rows) {
       if (!row.isConnected()) {
         trackRowThread(row);
-        row.clear();
+        queueClear(row);
         continue;
       }
       const hostId = row.hostId();
       if (!hostId) {
         trackRowThread(row);
-        row.clear();
+        queueClear(row);
         continue;
       }
       const threadId = hostThreadIdSchema.safeParse(row.threadId());
@@ -572,23 +661,23 @@ export function installRendererSidebarAgentIcons(options: {
             ownershipByThread.set(key, { agent: localAgent, stale: false });
             clearOwnershipRetry(key);
           }
-          row.render(localAgent, getPlugin(hostId, localAgent));
+          queueRender(row, localAgent, getPlugin(hostId, localAgent));
           continue;
         }
       }
       if (!threadId.success || !key) {
-        row.clear();
+        queueClear(row);
         continue;
       }
       if (cached) {
         // Revalidation must not remove a known icon while its reply is pending.
-        row.render(cached.agent, getPlugin(hostId, cached.agent));
+        queueRender(row, cached.agent, getPlugin(hostId, cached.agent));
         if (!cached.stale) {
           if (cached.agent === "codex" && cached.client)
             checkPlaceholder(row, hostId, threadId.data, cached.client);
           continue;
         }
-      } else row.clear();
+      } else queueClear(row);
       if (!pending.has(key) && !failed.has(key)) {
         let unresolved = unresolvedByHost.get(hostId);
         if (!unresolved) {
@@ -598,6 +687,7 @@ export function installRendererSidebarAgentIcons(options: {
         unresolved.add(threadId.data);
       }
     }
+    for (const write of pendingWrites) write();
     for (const [hostId, unresolved] of unresolvedByHost) {
       const client = options.getClient(hostId);
       if (!client) {

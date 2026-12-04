@@ -587,6 +587,21 @@ function clientConfig(
               "(type-only imports are erased and never reach this gate)",
           );
         },
+        generateBundle(_options, bundle) {
+          for (const output of Object.values(bundle)) {
+            if (output.type !== "chunk") continue;
+            for (const external of [...output.imports, ...output.dynamicImports]) {
+              const localChunk = external.startsWith("./") ? external.slice(2) : external;
+              if (localChunk in bundle) continue;
+              if (isRequested(external)) continue;
+              throw new Error(
+                `client bundle purity (${id}): unresolved external import ${JSON.stringify(external)} ` +
+                  "is not in the client module table — run `npm install` to install missing dependencies, " +
+                  "or declare it in dsh.client.external if it is a shared runtime module",
+              );
+            }
+          }
+        },
       },
       tscSourceMapPlugin(),
       asyncChunkRequirePlugin(),

@@ -17,6 +17,7 @@ import type {
 } from "./external-client-server.js";
 import type { ExternalClientRegistry } from "./external-clients.js";
 import type { HostInventory } from "./host-inventory.js";
+import { GROUP_CLI_LIST, GROUP_CLI_READ } from "./group-cli.js";
 
 const MAX_POLL_MS = 60_000;
 const MAX_EVENTS_PER_READ = 100;
@@ -50,6 +51,8 @@ const READ_ROUTES = new Set([
   "/v1/harness/list",
   "/v1/harness/inspect",
   "/v1/thread/read",
+  GROUP_CLI_LIST,
+  GROUP_CLI_READ,
   "/v1/thread/file",
   "/v1/thread/wait",
   "/v1/thread/watches",
@@ -94,15 +97,15 @@ function withHttpDefaults(route: string, body: Record<string, unknown>): Record<
           "harness and harnessId must name the same Harness",
         );
       const harnessId = rest.harnessId === undefined ? harness : rest.harnessId;
-      if (harnessId === undefined)
-        throw new DelegationControlError("INVALID_ARGUMENT", "harnessId is required");
+      if (harnessId === undefined && rest.roleSlug === undefined)
+        throw new DelegationControlError("INVALID_ARGUMENT", "harnessId or roleSlug is required");
       // A worktree is created before the Runtime resolves the Harness, so a malformed id must not get that far.
-      if (typeof harnessId !== "string" || harnessId === "")
+      if (harnessId !== undefined && (typeof harnessId !== "string" || harnessId === ""))
         throw new DelegationControlError(
           "INVALID_ARGUMENT",
           "harnessId must be a non-empty string",
         );
-      return { ...rest, harnessId };
+      return { ...rest, ...(harnessId === undefined ? {} : { harnessId }) };
     }
     case "/v1/thread/read":
       return { view: "result", ...body };
@@ -132,6 +135,7 @@ function forClient(
     return { ...body, parentThreadId: ownOrigin(client, body.parentThreadId, "parentThreadId") };
   if (
     route === "/v1/thread/watch" ||
+    route === "/v1/thread/unwatch" ||
     (route === "/v1/thread/send" && body.watchTimeoutMs !== undefined)
   )
     return { ...body, notifyThreadId: ownOrigin(client, body.notifyThreadId, "notifyThreadId") };

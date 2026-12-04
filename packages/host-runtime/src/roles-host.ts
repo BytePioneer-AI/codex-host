@@ -1,0 +1,88 @@
+import {
+  ROLES_CATALOG_METHOD,
+  ROLES_DELETE_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_LIKE_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_SAVE_METHOD,
+  jsonValueSchema,
+  rolesCatalogParamsSchema,
+  rolesDeleteParamsSchema,
+  rolesGetParamsSchema,
+  rolesLikeParamsSchema,
+  rolesListParamsSchema,
+  rolesSaveParamsSchema,
+  type CatalogRoleAvatar,
+} from "@codexhost/shared-contracts";
+import type { JsonRpcRequest } from "@codexhost/protocol-core";
+import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
+import type { RoleCatalogService } from "./role-catalog.js";
+import type { RoleStore } from "./role-store.js";
+
+const roleMethods: ReadonlySet<string> = new Set([
+  ROLES_LIST_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_SAVE_METHOD,
+  ROLES_DELETE_METHOD,
+  ROLES_CATALOG_METHOD,
+  ROLES_LIKE_METHOD,
+]);
+
+export function isRoleMethod(method: string): boolean {
+  return roleMethods.has(method);
+}
+
+export async function handleRoleRequest(
+  request: JsonRpcRequest,
+  store: RoleStore,
+  catalog?: RoleCatalogService,
+) {
+  const invalid = () => rpcError(request, -32602, "Invalid Role request");
+  const reply = (result: unknown) =>
+    rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
+  switch (request.method) {
+    case ROLES_LIST_METHOD: {
+      const params = rolesListParamsSchema.safeParse(request.params ?? {});
+      return params.success ? reply({ roles: await store.list(params.data.locale) }) : invalid();
+    }
+    case ROLES_GET_METHOD: {
+      const params = rolesGetParamsSchema.safeParse(request.params);
+      return params.success ? reply({ role: await store.get(params.data.slug) }) : invalid();
+    }
+    case ROLES_SAVE_METHOD: {
+      const params = rolesSaveParamsSchema.safeParse(request.params);
+      if (!params.success) return invalid();
+      let input = params.data;
+      if (input.avatar.startsWith("catalog:")) {
+        if (!catalog) {
+          return rpcError(request, -32603, "Role catalog is not configured");
+        }
+        const materialized = await catalog.materializeCatalogAvatar(
+          input.avatar as CatalogRoleAvatar,
+        );
+        input = { ...input, avatar: materialized };
+      }
+      return reply({ role: await store.save(input) });
+    }
+    case ROLES_DELETE_METHOD: {
+      const params = rolesDeleteParamsSchema.safeParse(request.params);
+      return params.success ? reply({ deleted: await store.delete(params.data.slug) }) : invalid();
+    }
+    case ROLES_CATALOG_METHOD: {
+      if (!catalog) {
+        return rpcError(request, -32603, "Role catalog is not configured");
+      }
+      const params = rolesCatalogParamsSchema.safeParse(request.params ?? {});
+      return params.success ? reply(await catalog.getCatalog(params.data)) : invalid();
+    }
+    case ROLES_LIKE_METHOD: {
+      if (!catalog) {
+        return rpcError(request, -32603, "Role catalog is not configured");
+      }
+      const params = rolesLikeParamsSchema.safeParse(request.params);
+      return params.success ? reply(await catalog.likeRole(params.data.slug)) : invalid();
+    }
+    default:
+      return rpcError(request, -32601, "Unknown Role method");
+  }
+}

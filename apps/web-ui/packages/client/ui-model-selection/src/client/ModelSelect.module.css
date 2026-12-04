@@ -133,7 +133,7 @@
 
 .modelPanel {
   position: absolute;
-  top: 0;
+  bottom: 0;
   right: calc(100% + 8px);
   width: max-content;
   min-width: 264px;
@@ -147,7 +147,7 @@
 
 .modelReplace .modelPanel {
   position: relative;
-  top: auto;
+  bottom: auto;
   right: auto;
   width: 100%;
   min-width: 0;
@@ -543,7 +543,7 @@
 
   .modelPanel {
     position: relative;
-    top: auto;
+    bottom: auto;
     right: auto;
     left: auto;
     min-width: 0;

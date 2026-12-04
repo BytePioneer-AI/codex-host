@@ -38,7 +38,7 @@ const SCOPED_PAGE_SIZE = 100;
 const SCOPED_MAX_PAGES = 10;
 
 /** Whether `cwd` is `folder` or lies below it. */
-function withinFolder(folder: string, cwd: string): boolean {
+export function withinFolder(folder: string, cwd: string): boolean {
   const relative = path.relative(path.resolve(folder), path.resolve(cwd));
   return (
     relative === "" ||

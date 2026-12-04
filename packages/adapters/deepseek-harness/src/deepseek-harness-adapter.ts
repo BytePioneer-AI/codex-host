@@ -69,6 +69,7 @@ interface DelegateOwner {
   inspection: HarnessInspection;
   faultError?: HarnessError;
   closePromise?: Promise<void>;
+  retire?: () => Promise<void>;
 }
 
 interface ActiveSelection {
@@ -365,7 +366,7 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
       version: executable.version,
       command: executable.command.command,
       commandArguments: executable.command.arguments,
-      onFault: (error) => this.#handleDelegateFault(owner, error),
+      onFault: (error, retire) => this.#handleDelegateFault(owner, error, retire),
     });
     const owner: DelegateOwner = {
       adapter,
@@ -391,15 +392,22 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     }
   }
 
-  #handleDelegateFault(owner: DelegateOwner, error: HarnessError): void {
+  #handleDelegateFault(
+    owner: DelegateOwner,
+    error: HarnessError,
+    retire?: () => Promise<void>,
+  ): void {
     owner.faultError ??= error;
+    if (retire) {
+      owner.retire ??= retire;
+    }
     if (this.#closed || this.#delegate !== owner) return;
     this.#delegate = undefined;
     this.#failure = undefined;
     const previous = this.#retiring ?? Promise.resolve();
     const retiring = previous
       .then(() =>
-        this.#closeOwner(owner).catch(() => {
+        this.#closeForReplacement(owner).catch(() => {
           this.#recordCleanupFailure();
         }),
       )
@@ -448,9 +456,21 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     return owner.closePromise;
   }
 
-  async #closeFailedCandidate(owner: DelegateOwner): Promise<DelegateSelectionError | undefined> {
+  async #closeForReplacement(owner: DelegateOwner): Promise<void> {
     try {
       await this.#closeOwner(owner);
+    } catch (error) {
+      this.#cleanupFailed = true;
+      if (!owner.retire) {
+        throw error;
+      }
+      await owner.retire();
+    }
+  }
+
+  async #closeFailedCandidate(owner: DelegateOwner): Promise<DelegateSelectionError | undefined> {
+    try {
+      await this.#closeForReplacement(owner);
     } catch {
       return this.#recordCleanupFailure();
     } finally {

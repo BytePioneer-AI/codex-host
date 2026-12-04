@@ -33,6 +33,8 @@ export interface ModelDirectoryState {
   harnesses: readonly ModelProviderGroup[];
   /** Harness fixed by native session history, or null before the first Turn. */
   boundHarnessId: string | null;
+  /** Whether the owning session is still an unsubmitted blank draft. */
+  isBlank: boolean;
   /** Provider-local failures from the last load; usable groups stay usable. */
   failures: readonly ModelCatalogFailure[];
   /** Supported Harness plugins that are not currently installed on the Host. */
@@ -59,6 +61,7 @@ export class ModelDirectory {
     groups: [],
     harnesses: [],
     boundHarnessId: null,
+    isBlank: true,
     failures: [],
     notInstalled: [],
     status: "idle",
@@ -115,9 +118,10 @@ export class ModelDirectory {
    * projection frame updates the shared current; failures surface on the store
    * and return with the operation so each entry can present its own failure.
    * @param selection - provider, provider-owned model id, and optional adapter-owned effort.
+   * @param roleSlug - draft-only Role binding: a slug binds, null clears, omitted keeps it.
    * @returns the selection outcome, including the original Remote failure.
    */
-  async select(selection: ModelSelection): Promise<RemoteResult<void>> {
+  async select(selection: ModelSelection, roleSlug?: string | null): Promise<RemoteResult<void>> {
     this.assertAvailable();
     const previous = this.store.getSnapshot().current;
     const previousEffort =
@@ -138,6 +142,7 @@ export class ModelDirectory {
       ...(selection.reasoningEffort === undefined
         ? {}
         : { reasoningEffort: selection.reasoningEffort }),
+      ...(roleSlug === undefined ? {} : { roleSlug }),
     });
     if (this.disposed || generation !== this.generation) {
       return result.ok ? { ok: true, value: undefined } : result;
@@ -207,7 +212,13 @@ export class ModelDirectory {
     if (this.disposed) return;
     const catalog = this.catalog.store.getSnapshot();
     const projected = modelSelectionProjection(this.projected.getSnapshot());
-    const intended = projected?.next ?? catalog.value?.default;
+    const blank = this.isBlank();
+    // A started (non-blank) Session's Harness and Model are fixed by the Host;
+    // an empty `{ lastUsed: null, next: null }` placeholder means controls have
+    // not landed yet and must never fall back to the blank-draft global default.
+    const unresolvedProjected =
+      projected === undefined || (!blank && projected.lastUsed === null && projected.next === null);
+    const intended = unresolvedProjected ? undefined : (projected.next ?? catalog.value?.default);
     const boundHarnessId = projected?.lastUsed?.provider ?? null;
     const harnesses = catalog.value?.groups ?? [];
     const groups = harnesses.filter((group) => group.id === (boundHarnessId ?? intended?.provider));
@@ -217,14 +228,18 @@ export class ModelDirectory {
       effort === undefined
         ? undefined
         : (reasoning?.efforts.find((level) => level.id === effort)?.name ?? effort);
-    if (catalog.status !== "ready" || catalog.value === null || projected === undefined) {
+    if (catalog.status !== "ready" || catalog.value === null || unresolvedProjected) {
       this.store.set({
-        current: catalog.value === null ? null : this.store.getSnapshot().current,
+        current:
+          catalog.value === null || (!blank && unresolvedProjected)
+            ? null
+            : this.store.getSnapshot().current,
         ...(retainedEffort === undefined ? {} : { retainedEffort }),
         routable: null,
         groups,
         harnesses,
         boundHarnessId,
+        isBlank: blank,
         failures: catalog.value?.failures ?? [],
         notInstalled: catalog.value?.notInstalled ?? [],
         harnessOrder: catalog.value?.harnessOrder ?? [],
@@ -255,6 +270,7 @@ export class ModelDirectory {
       groups,
       harnesses,
       boundHarnessId,
+      isBlank: blank,
       failures: catalog.value.failures,
       notInstalled: catalog.value.notInstalled ?? [],
       harnessOrder: catalog.value.harnessOrder ?? [],

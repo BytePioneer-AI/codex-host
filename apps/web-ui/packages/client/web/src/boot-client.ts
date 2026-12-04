@@ -153,6 +153,28 @@ export async function bootClient(options: ClientBootOptions): Promise<void> {
   }
 }
 
+/** Extract a concise human-readable message from an unknown plugin failure reason. */
+function formatFiberErrorMessage(error: unknown): string | undefined {
+  if (error === undefined || error === null) return undefined;
+  if (error instanceof Error) {
+    const message = error.message.trim();
+    return message.length > 0 ? message : error.name;
+  }
+  if (typeof error === "object" && "message" in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim().length > 0) {
+      return message.trim();
+    }
+  }
+  try {
+    const text = String(error).trim();
+    return text.length > 0 ? text : undefined;
+  } catch {
+    // Non-stringifiable thrown values (e.g. Object.create(null)) fall back to bare "failed".
+    return undefined;
+  }
+}
+
 /**
  * Reject entries that failed import/apply or still wait on missing services.
  * @param ctx - root Context carrying the Loader.
@@ -188,6 +210,10 @@ export function assertEntriesActive(
       failures.push(
         `${name}: pending (waiting for service${missing.length === 1 ? "" : "s"}: ${missing.join(", ") || "unknown"})`,
       );
+    } else if (state === "failed") {
+      const fiberError: unknown = Reflect.get(entry.fiber, "_error");
+      const message = formatFiberErrorMessage(fiberError);
+      failures.push(message === undefined ? `${name}: failed` : `${name}: failed: ${message}`);
     } else {
       failures.push(`${name}: ${state}`);
     }

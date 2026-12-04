@@ -365,22 +365,24 @@ export function resolveAntigravityAcpModelSelection(
     }
   }
 
-  if (requestedThinking) {
+  const bakedBaseId = split.modelRef.id;
+  const bakedEffort = requestedThinking ?? split.effort;
+  if (bakedEffort) {
     const baked = options.find(
       (choice) =>
-        choice.value === `${requestedModelId}-${requestedThinking}` ||
-        choice.value === `${requestedModelId}:${requestedThinking}`,
+        choice.value === `${bakedBaseId}-${bakedEffort}` ||
+        choice.value === `${bakedBaseId}:${bakedEffort}`,
     );
     if (baked) {
       return { targetValue: baked.value, bakedInThinking: true };
     }
   } else {
     const variants = options.filter((choice) => {
-      const separator = choice.value[requestedModelId.length];
+      const separator = choice.value[bakedBaseId.length];
       return (
-        choice.value.startsWith(requestedModelId) &&
+        choice.value.startsWith(bakedBaseId) &&
         (separator === "-" || separator === ":") &&
-        /^(?:low|medium|high|xhigh)$/u.test(choice.value.slice(requestedModelId.length + 1))
+        /^(?:low|medium|high|xhigh)$/u.test(choice.value.slice(bakedBaseId.length + 1))
       );
     });
     if (variants.length === 1 && variants[0]) {

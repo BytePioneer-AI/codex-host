@@ -228,6 +228,19 @@ describe("Antigravity model catalog", () => {
       targetValue: "1-3/baked:high",
       bakedInThinking: true,
     });
+    expect(resolveAntigravityAcpModelSelection(groupedOptions, [], "1-3/baked-high")).toEqual({
+      targetValue: "1-3/baked:high",
+      bakedInThinking: true,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(groupedOptions, [], "1-3/baked-high", "low"),
+    ).toEqual({
+      targetValue: "1-3/baked:low",
+      bakedInThinking: true,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(groupedOptions, [], "1-3/sole-xhigh"),
+    ).toBeUndefined();
     expect(resolveAntigravityAcpModelSelection(groupedOptions, available, "1-3/sole")).toEqual({
       targetValue: "1-3/sole:medium",
       bakedInThinking: true,

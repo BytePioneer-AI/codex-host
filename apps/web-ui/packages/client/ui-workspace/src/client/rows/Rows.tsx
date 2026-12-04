@@ -12,6 +12,7 @@
  */
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
+import { WORKSPACE_SESSION_MIME } from "./use-workspace-session-drag.tsx";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -872,8 +873,8 @@ export function SessionNodeItem({
               // A drag abandons the press: drop every pending pairing so the
               // state machine cannot swallow the next inverted click.
               clickGuard.current.cancel();
-              e.dataTransfer.effectAllowed =
-                reference === undefined ? "move" : reorderable ? "copyMove" : "copy";
+              e.dataTransfer.effectAllowed = reference === undefined ? "move" : "copyMove";
+              if (!row.blank) e.dataTransfer.setData(WORKSPACE_SESSION_MIME, node.id);
               e.dataTransfer.setData(
                 "text/plain",
                 reference === undefined ? node.id : threadReferenceInsert(reference).clipboardText,

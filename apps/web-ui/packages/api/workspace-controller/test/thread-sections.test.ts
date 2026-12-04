@@ -35,6 +35,31 @@ function strictSchema(codec: TypertCodec) {
 }
 
 describe("workspace-controller thread section contracts", () => {
+  it("encodes explicit project membership and checks the workspace receipt", async () => {
+    const schema = strictSchema(descriptor("moveSessionToWorkspace").parameters[0]!.codec);
+    expect(schema.parse({ sessionId: "thread", workspaceId: null })).toEqual({
+      sessionId: "thread",
+      workspaceId: null,
+    });
+    expect(() => schema.parse({ sessionId: "thread" })).toThrow();
+    const remote = {
+      moveSessionToWorkspace: vi.fn().mockResolvedValue({ ok: true, value: { workspaceId: null } }),
+    };
+    const controller = new WorkspaceController(
+      new Context(),
+      new ClientWorkspaceModel(remote as unknown as WorkspaceRemote),
+    );
+    await controller.moveSessionToWorkspace("thread" as SessionId, null);
+    expect(remote.moveSessionToWorkspace).toHaveBeenCalledWith({
+      sessionId: "thread",
+      workspaceId: null,
+    });
+    remote.moveSessionToWorkspace.mockResolvedValue({ ok: true, value: { workspaceId: "wrong" } });
+    await expect(controller.moveSessionToWorkspace("thread" as SessionId, null)).rejects.toThrow(
+      "not confirmed",
+    );
+  });
+
   it("opts in on the real Gateway stream and exposes the Host capability to Workspace consumers", async () => {
     const endpoint = "workspace/follow";
     const sections = [{ id: "s", name: "Research", appearance: null, threadIds: [] }];

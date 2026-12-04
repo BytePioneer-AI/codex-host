@@ -186,7 +186,7 @@ export class ChSessions {
   private refreshingArchiveChanges: Map<string, boolean> | undefined;
   private refreshingDeletedIds: Set<string> | undefined;
   private archiveRevision = 0;
-  private refreshingProjectAssignments: Map<string, string> | undefined;
+  private refreshingProjectAssignments: Map<string, string | null> | undefined;
   private readonly archiveOperations = new Map<string, symbol>();
   private readonly queueOperations = new Map<string, Promise<void>>();
   private refreshingTiming: SessionListTiming | undefined;
@@ -357,7 +357,7 @@ export class ChSessions {
     await this.refresh();
   }
   /** Assign a conversation to a native project, confirmed by Codex before Web shows the move. */
-  async assignNativeProject(sessionId: string, projectId: string): Promise<void> {
+  async assignNativeProject(sessionId: string, projectId: string | null): Promise<void> {
     const draft = this.drafts.get(sessionId);
     if (draft && !draft.canonicalId) {
       if (draft.creating)
@@ -365,19 +365,22 @@ export class ChSessions {
           "session/busy",
           "This conversation is starting; move it once it starts.",
         );
-      draft.projectId = projectId;
+      if (projectId === null) delete draft.projectId;
+      else draft.projectId = projectId;
       return;
     }
     const threadId = this.id(sessionId);
     const updated = await this.host.request<{ thread: ChThread }>("thread/metadata/update", {
       threadId,
-      projectId,
+      // The native protocol uses an empty string to clear; null means unchanged.
+      projectId: projectId ?? "",
     });
     if (updated.thread.projectId !== projectId)
       throw new RpcError(
         "workspace/assignment-unconfirmed",
         "Codex did not confirm the conversation's project.",
       );
+    this.workspaces.setExplicitlyUngrouped(threadId, projectId === null);
     this.refreshingProjectAssignments?.set(threadId, projectId);
     const row = this.rows.get(threadId);
     if (row) row.projectId = projectId;
@@ -889,6 +892,10 @@ export class ChSessions {
     const known = new Set(projects.projects.map((project) => project.id));
     const projectless = new Set(projects.projectless);
     return (row) => {
+      if (this.workspaces.isExplicitlyUngrouped(row.id)) {
+        if (!row.projectId) return undefined;
+        this.workspaces.setExplicitlyUngrouped(row.id, false);
+      }
       const explicit = [row.projectId, projects.assignments[row.id]].find(
         (id): id is string => typeof id === "string" && known.has(id),
       );
@@ -2066,6 +2073,37 @@ export class ChSessions {
   }
 
   register(rpc: RpcRegistry, streams: StreamRegistry): void {
+    rpc.register("workspace/moveSessionToWorkspace", async (args) => {
+      const input = requestOf<{ sessionId: string; workspaceId: string | null }>(args);
+      if (
+        typeof input.sessionId !== "string" ||
+        !input.sessionId ||
+        (input.workspaceId !== null &&
+          (typeof input.workspaceId !== "string" || !input.workspaceId))
+      )
+        throw new RpcError("workspace/move-invalid", "Choose a conversation and workspace.");
+      await this.refreshProjects();
+      const id = this.id(input.sessionId);
+      const row = this.rows.get(id);
+      if (
+        !this.workspaces.usesNativeProjects ||
+        !row ||
+        row.parentThreadId ||
+        this.tree.parent(id) ||
+        !this.threads.hasHarness(id) ||
+        this.drafts.has(input.sessionId)
+      )
+        throw new RpcError("workspace/move-unavailable", "This conversation cannot be moved.");
+      const target =
+        input.workspaceId === null ? undefined : this.workspaces.get(input.workspaceId);
+      if (input.workspaceId !== null && (!target?.projectId || target.remote))
+        throw new RpcError("workspace/not-found", "The local workspace is no longer available.");
+      await this.assignNativeProject(id, target?.projectId ?? null);
+      // In-flight directory reads must settle before publishing the confirmed placement.
+      await this.refreshing?.catch(() => undefined);
+      await this.refreshProjects();
+      return { workspaceId: input.workspaceId };
+    });
     this.fileReferences.register(rpc);
     this.fileInputs?.register(rpc);
     rpc.register("codexhost/turnDiffs", async (args) => {

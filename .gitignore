@@ -52,6 +52,7 @@ target/
 dist/
 /build/
 coverage/
+/.playwright-cli/
 playwright-report/
 blob-report/
 test-results/

@@ -30,6 +30,8 @@ export type {
   WorkspaceDeleteThreadSectionRequest,
   WorkspaceDeleteThreadSectionValue,
   WorkspaceId,
+  WorkspaceMoveSessionToWorkspaceRequest,
+  WorkspaceMoveSessionToWorkspaceValue,
   WorkspaceMoveSessionToSectionRequest,
   WorkspaceMoveSessionToSectionValue,
   WorkspaceThreadSection,

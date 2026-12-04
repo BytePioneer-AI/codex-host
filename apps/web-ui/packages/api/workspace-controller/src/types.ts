@@ -184,6 +184,16 @@ export interface WorkspacePinnedWorkspacesValue {
   readonly pinnedWorkspaceIds: readonly WorkspaceId[];
 }
 
+/** Change sidebar project membership without changing the execution directory. */
+export interface WorkspaceMoveSessionToWorkspaceRequest {
+  readonly sessionId: SessionId;
+  readonly workspaceId: WorkspaceId | null;
+}
+
+export interface WorkspaceMoveSessionToWorkspaceValue {
+  readonly workspaceId: WorkspaceId | null;
+}
+
 export interface WorkspaceMoveSessionToSectionRequest {
   readonly sessionId: SessionId;
   readonly sectionId: string | null;

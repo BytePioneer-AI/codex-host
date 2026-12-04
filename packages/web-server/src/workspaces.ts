@@ -83,6 +83,8 @@ interface WorkspaceState {
   pinnedWorkspaceOverrides?: Record<string, PinnedWorkspaceOverride>;
   /** Web-created assignments keyed by the Host-qualified Web Session ID. */
   remoteProjectIds?: Record<string, string>;
+  /** Explicit Web ungrouping suppresses legacy cwd-based project inference. */
+  ungroupedSessionIds?: string[];
   items: WorkspaceView[];
   archivedSessionIds: string[];
   pinnedSessionIds: string[];
@@ -603,6 +605,17 @@ export class Workspaces {
     }
     this.publishWorkspaceChanges(before);
     this.publishPinnedWorkspaces();
+  }
+
+  isExplicitlyUngrouped(sessionId: string): boolean {
+    return this.state.ungroupedSessionIds?.includes(sessionId) ?? false;
+  }
+
+  setExplicitlyUngrouped(sessionId: string, ungrouped: boolean): void {
+    if (this.isExplicitlyUngrouped(sessionId) === ungrouped) return;
+    const ids = (this.state.ungroupedSessionIds ?? []).filter((id) => id !== sessionId);
+    this.state.ungroupedSessionIds = ungrouped ? [...ids, sessionId] : ids;
+    this.save();
   }
 
   updateNativeProjectMember(sessionId: string, projectId: string | undefined): void {
@@ -1582,6 +1595,7 @@ export class Workspaces {
   /** Removes a deleted Session ID from persisted workspace lists, pins, and archives. */
   forgetSession(sessionId: string): void {
     if (!sessionId) return;
+    this.setExplicitlyUngrouped(sessionId, false);
     let changed = false;
     const nextArchived = this.state.archivedSessionIds.filter((id) => id !== sessionId);
     if (nextArchived.length !== this.state.archivedSessionIds.length) {

@@ -86,6 +86,12 @@ import {
   type ThreadSectionMoveInjected,
   type ThreadSectionMoveRequest,
 } from "./session-actions/MoveThreadSection.tsx";
+import {
+  MoveSessionWorkspaceMenuItem,
+  MoveSessionWorkspaceDialog,
+  type WorkspaceMoveMenuInjected,
+  type WorkspaceMoveDialogInjected,
+} from "./session-actions/MoveSessionWorkspace.tsx";
 import { createSectionMoveCoordinator } from "./rows/section-dnd.ts";
 import {
   ManageThreadSectionDialog,
@@ -304,6 +310,35 @@ export function apply(ctx: Context): void {
           .map((row) => row.id),
       ),
   );
+  const workspaceMoveRequest = createSnapshotStore<SessionId | null>(null);
+  const workspaceMoves = new Set<SessionId>();
+  const moveSessionToWorkspace: WorkspaceMoveDialogInjected["moveSessionToWorkspace"] = async (
+    sessionId,
+    workspaceId,
+  ) => {
+    if (workspaceMoves.has(sessionId)) throw new Error("This conversation is already moving.");
+    if (!workspaces.moveSessionToWorkspace) throw new Error("Workspace moves are unavailable.");
+    workspaceMoves.add(sessionId);
+    try {
+      await workspaces.moveSessionToWorkspace(sessionId, workspaceId);
+      viewInstance.actions.setGroupExpanded(workspaceId ?? "", true);
+    } finally {
+      workspaceMoves.delete(sessionId);
+    }
+  };
+  const workspaceMoveMenu = (): WorkspaceMoveMenuInjected => ({
+    hooks: { movableWorkspaceThreads: nativeThreadIds, moveWorkspaces: workspaces.list },
+    requestWorkspaceMove: (sessionId) => workspaceMoveRequest.set(sessionId),
+  });
+  const workspaceMoveDialog = (): WorkspaceMoveDialogInjected => ({
+    hooks: {
+      workspaceMoveRequest,
+      moveWorkspaces: workspaces.list,
+      movableWorkspaceThreads: nativeThreadIds,
+    },
+    dismissWorkspaceMove: () => workspaceMoveRequest.set(null),
+    moveSessionToWorkspace,
+  });
   const threadSectionMove = createSnapshotStore<ThreadSectionMoveRequest | null>(null);
   const scopedSessionIdsStore = createSnapshotStore<ReadonlySet<SessionId> | null>(null);
   const archivedFilterSource = derive(
@@ -610,6 +645,13 @@ export function apply(ctx: Context): void {
       workspaces.deleteThreadSection
         ? (request) => threadSectionManage.set(request)
         : undefined,
+    moveSessionToWorkspace: async (sessionId, workspaceId) => {
+      try {
+        await moveSessionToWorkspace(sessionId, workspaceId);
+      } catch {
+        notify({ kind: "workspaceMoveFailed" });
+      }
+    },
     moveSessionToSection: workspaces.moveSessionToSection
       ? (payload) => sectionMoveCoordinator.move(payload)
       : undefined,
@@ -675,7 +717,28 @@ export function apply(ctx: Context): void {
   // waits for the browser registration above to declare each list, and the
   // entries leave with it. Orders step by 100 so a plugin entry can land
   // between them.
+  ctx.slots.inject("shell.overlay", () =>
+    ctx.slots.register(
+      {
+        name: "shell.overlay",
+        id: "move-session-workspace",
+        locale: NS,
+        inject: workspaceMoveDialog,
+      },
+      MoveSessionWorkspaceDialog,
+    ),
+  );
   ctx.slots.inject("sidebar.workspaces.session.menu.item", function* () {
+    yield ctx.slots.register(
+      {
+        name: "sidebar.workspaces.session.menu.item",
+        id: "move-workspace",
+        order: 250,
+        locale: NS,
+        inject: workspaceMoveMenu,
+      },
+      MoveSessionWorkspaceMenuItem,
+    );
     yield ctx.slots.register(
       {
         name: "sidebar.workspaces.session.menu.item",

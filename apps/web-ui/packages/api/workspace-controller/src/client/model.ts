@@ -35,6 +35,8 @@ import type {
   WorkspaceId,
   WorkspaceView,
   WorkspaceThreadSection,
+  WorkspaceMoveSessionToWorkspaceRequest,
+  WorkspaceMoveSessionToWorkspaceValue,
   WorkspaceMoveSessionToSectionRequest,
   WorkspaceMoveSessionToSectionValue,
   WorkspaceMoveWorkspaceToSectionRequest,
@@ -370,6 +372,12 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       this.installPinnedWorkspaces(result.value.pinnedWorkspaceIds);
     }
     return result;
+  }
+
+  moveSessionToWorkspace(
+    request: WorkspaceMoveSessionToWorkspaceRequest,
+  ): Promise<RemoteResult<WorkspaceMoveSessionToWorkspaceValue>> {
+    return this.remote.moveSessionToWorkspace(request);
   }
 
   moveSessionToSection(

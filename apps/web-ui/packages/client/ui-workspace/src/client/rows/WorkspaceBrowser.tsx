@@ -1,3 +1,7 @@
+import {
+  useWorkspaceSessionDrag,
+  WorkspaceSessionDropTarget,
+} from "./use-workspace-session-drag.tsx";
 import { canReorderWorkspaces, resolveWorkspaceDropAnchor } from "./workspace-reorder.ts";
 import {
   computeWorkspaceParents,
@@ -396,6 +400,7 @@ type SessionTreeProps = Pick<
   | "copyWorkingDirectory"
   | "open"
   | "insertWorkspaceBefore"
+  | "moveSessionToWorkspace"
   | "moveWorkspaceToSection"
   | "setWorkspacePinned"
   | "loadMoreSessions"
@@ -532,6 +537,7 @@ function SessionTree({
   nativeSections,
   nativeThreadIds,
   useMovingSectionSessions,
+  moveSessionToWorkspace,
   moveSessionToSection,
   finePointer,
   manageThreadSection,
@@ -644,6 +650,7 @@ function SessionTree({
       setDrag(null);
     },
   });
+  const workspaceDragSession = useWorkspaceSessionDrag(nativeThreadIds);
   const nativeDragActive = drag !== null || workspaceDrag !== null || sectionDrag.active;
   useNativeDragAcceptance(workspaceDrag !== null || drag !== null);
   const currentGroup =
@@ -1197,78 +1204,101 @@ function SessionTree({
               }
         }
       >
-        {workspaceId === undefined ? (
-          <SectionHeading
-            label={t("group.ungrouped")}
-            expanded={group.expanded}
-            onToggle={() => {
-              toggleGroup(group);
-            }}
-            rowKey={`workspace:${group.key}`}
-            action={
-              canStartProjectless
-                ? {
-                    label: t("actions.newSession"),
-                    icon: <IconNewChatOutlineRegular size={16} />,
-                    onActivate: () => {
-                      setGroupExpanded(group.key, true);
-                      phoneSidebar?.close();
-                      startSession();
-                    },
-                  }
-                : undefined
-            }
-          />
-        ) : (
-          <ProjectRowItem
-            copyWorkingDirectory={copyWorkingDirectory}
-            newShortcut={shortcuts.find((row) => row.id === "session.new")}
-            group={group}
-            foldedActivity={foldedActivity}
-            showHost={!singleRemoteHostScoped}
-            home={home}
-            t={t}
-            onToggle={() => {
-              toggleGroup(group);
-            }}
-            onCreate={() => {
-              if (group.workspaceId !== undefined) {
-                // Preserve even the implicit default against current-session auto-expansion.
-                setGroupExpanded(group.key, group.expanded);
-                phoneSidebar?.close();
-                startSession(group.workspaceId);
+        <WorkspaceSessionDropTarget
+          sessionId={
+            moveSessionToWorkspace &&
+            workspaceDragSession &&
+            !group.remote &&
+            (workspaceId === undefined || workspaceById.get(workspaceId)?.projectId) &&
+            owningGroupKey(allWorkspaces, workspaceDragSession) !== group.key
+              ? workspaceDragSession
+              : null
+          }
+          workspaceId={workspaceId ?? null}
+          onHover={() => {
+            setDrag((current) => (current?.over ? { ...current, over: null } : current));
+            sectionDrag.clearHover();
+          }}
+          onMove={(sessionId, target) => {
+            sessionDropCommitted.current = true;
+            setDrag(null);
+            sectionDrag.end();
+            void moveSessionToWorkspace?.(sessionId, target);
+          }}
+        >
+          {workspaceId === undefined ? (
+            <SectionHeading
+              label={t("group.ungrouped")}
+              expanded={group.expanded}
+              onToggle={() => {
+                toggleGroup(group);
+              }}
+              rowKey={`workspace:${group.key}`}
+              action={
+                canStartProjectless
+                  ? {
+                      label: t("actions.newSession"),
+                      icon: <IconNewChatOutlineRegular size={16} />,
+                      onActivate: () => {
+                        setGroupExpanded(group.key, true);
+                        phoneSidebar?.close();
+                        startSession();
+                      },
+                    }
+                  : undefined
               }
-            }}
-            drag={workspaceDragProps}
-            pin={
-              setWorkspacePinned
-                ? {
-                    pinned,
-                    toggle: () => {
-                      workspaceToRefocus.current = workspaceId;
-                      if (!pinned) setSectionExpanded(PINNED_SECTION_KEY, true);
-                      setWorkspacePinned(workspaceId, !pinned).catch((reason: unknown) => {
-                        console.warn("workspace pin rejected:", reason);
-                      });
-                    },
-                  }
-                : undefined
-            }
-            actions={
-              localWorkspace
-                ? {
-                    ...(canMoveToSection
-                      ? { moveToSection: () => setSectionMoveId(workspaceId) }
-                      : {}),
-                    rename: () => onRenameRequest(workspaceId, group.label),
-                    defaultHarness: (returnFocusTo) =>
-                      onDefaultHarnessRequest(workspaceId, group.label, returnFocusTo),
-                    delete: () => onDeleteRequest(workspaceId, group.label),
-                  }
-                : undefined
-            }
-          />
-        )}
+            />
+          ) : (
+            <ProjectRowItem
+              copyWorkingDirectory={copyWorkingDirectory}
+              newShortcut={shortcuts.find((row) => row.id === "session.new")}
+              group={group}
+              foldedActivity={foldedActivity}
+              showHost={!singleRemoteHostScoped}
+              home={home}
+              t={t}
+              onToggle={() => {
+                toggleGroup(group);
+              }}
+              onCreate={() => {
+                if (group.workspaceId !== undefined) {
+                  // Preserve even the implicit default against current-session auto-expansion.
+                  setGroupExpanded(group.key, group.expanded);
+                  phoneSidebar?.close();
+                  startSession(group.workspaceId);
+                }
+              }}
+              drag={workspaceDragProps}
+              pin={
+                setWorkspacePinned
+                  ? {
+                      pinned,
+                      toggle: () => {
+                        workspaceToRefocus.current = workspaceId;
+                        if (!pinned) setSectionExpanded(PINNED_SECTION_KEY, true);
+                        setWorkspacePinned(workspaceId, !pinned).catch((reason: unknown) => {
+                          console.warn("workspace pin rejected:", reason);
+                        });
+                      },
+                    }
+                  : undefined
+              }
+              actions={
+                localWorkspace
+                  ? {
+                      ...(canMoveToSection
+                        ? { moveToSection: () => setSectionMoveId(workspaceId) }
+                        : {}),
+                      rename: () => onRenameRequest(workspaceId, group.label),
+                      defaultHarness: (returnFocusTo) =>
+                        onDefaultHarnessRequest(workspaceId, group.label, returnFocusTo),
+                      delete: () => onDeleteRequest(workspaceId, group.label),
+                    }
+                  : undefined
+              }
+            />
+          )}
+        </WorkspaceSessionDropTarget>
         {childRows.length > 0 && <div role="group">{childRows}</div>}
         {(sessions.length > 0 ||
           (recentWindow !== null && recentWindow.entries.length > 0) ||
@@ -2291,6 +2321,7 @@ function WorkspaceBrowserContent({
   unarchiveSession,
   createWorkspace,
   requestManageThreadSection,
+  moveSessionToWorkspace,
   moveSessionToSection,
   setScopedSessionIds,
   searchSessions,
@@ -3587,6 +3618,7 @@ function WorkspaceBrowserContent({
               nativeSections={scopedNativeSections}
               nativeThreadIds={nativeThreadIds}
               useMovingSectionSessions={useMovingSectionSessions}
+              moveSessionToWorkspace={moveSessionToWorkspace}
               moveSessionToSection={moveSessionToSection}
               finePointer={finePointer && canManageThreadSections}
               manageThreadSection={manageThreadSection}

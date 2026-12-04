@@ -248,6 +248,15 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_insertSessionBefore_re
   'updatedAt': z.string().readonly(),
 }).readonly(),
 }))
+let _deepseek_ai_dsh_api_workspace_controller_workspace_moveSessionToWorkspace_parameter_0$schema$value
+const _deepseek_ai_dsh_api_workspace_controller_workspace_moveSessionToWorkspace_parameter_0$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_moveSessionToWorkspace_parameter_0$schema$value ??= z.object({
+  'sessionId': z.intersection(z.string(), z.unknown()).readonly(),
+  'workspaceId': z.union([z.string(), z.literal(null)]).readonly(),
+}))
+let _deepseek_ai_dsh_api_workspace_controller_workspace_moveSessionToWorkspace_result$schema$value
+const _deepseek_ai_dsh_api_workspace_controller_workspace_moveSessionToWorkspace_result$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_moveSessionToWorkspace_result$schema$value ??= z.object({
+  'workspaceId': z.union([z.literal(null), z.string()]).readonly(),
+}))
 let _deepseek_ai_dsh_api_workspace_controller_workspace_moveSessionToSection_parameter_0$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_moveSessionToSection_parameter_0$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_moveSessionToSection_parameter_0$schema$value ??= z.object({
   'sessionId': z.intersection(z.string(), z.unknown()).readonly(),
@@ -675,6 +684,31 @@ export const TYPERT_REMOTE = {
         create: _deepseek_ai_dsh_api_workspace_controller_workspace_insertSessionBefore_result$schema,
       },
       sourceLocation: {"file":"packages/api/workspace-controller/src/index.ts","line":148,"column":3},
+    },
+    {
+      id: '@deepseek-ai/dsh-api-workspace-controller#workspace/moveSessionToWorkspace',
+      service: 'workspaceController',
+      namespace: 'workspace',
+      method: 'moveSessionToWorkspace',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          wire: 'request',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: '@deepseek-ai/dsh-api-workspace-controller/types#WorkspaceMoveSessionToWorkspaceRequest',
+            create: _deepseek_ai_dsh_api_workspace_controller_workspace_moveSessionToWorkspace_parameter_0$schema,
+          },
+        },
+      ],
+      result: {
+        mode: 'strict',
+        typeSymbol: '@deepseek-ai/dsh-api-workspace-controller/types#WorkspaceMoveSessionToWorkspaceValue',
+        create: _deepseek_ai_dsh_api_workspace_controller_workspace_moveSessionToWorkspace_result$schema,
+      },
+      sourceLocation: {"file":"packages/api/workspace-controller/src/index.ts","line":208,"column":3},
     },
     {
       id: '@deepseek-ai/dsh-api-workspace-controller#workspace/moveSessionToSection',

@@ -1006,3 +1006,10 @@
     transition: none;
   }
 }
+
+.sessionWorkspaceDropTarget {
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  outline: 1px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -1px;
+}

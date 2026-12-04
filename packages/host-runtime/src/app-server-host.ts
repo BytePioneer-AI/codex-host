@@ -515,6 +515,16 @@ export interface AppServerHostOptions {
   desktopConnected?(): boolean;
   /** GUI connection to the single external-session owner. */
   sharedThreads?: SharedThreadBridge;
+  /**
+   * In-process shared External Thread owner backed by the same Mapping Store.
+   * Lets Desktop thread lists, catalog reads, and section lists read the shared
+   * store with live owner runtime state without paginating back over JSONL streams.
+   */
+  sharedExternalStoreOwner?: {
+    isClosed(): boolean;
+    listRuntimeState(threadId: string): ExternalThreadListRuntimeState | null;
+    projectSectionPlacements(placements: StoredSectionPlacementV1[]): StoredSectionPlacementV1[];
+  };
   /** In-process SSH fronts send external Delegations to the same owner as GUI requests. */
   sharedDelegation?: DelegationControlRegistration;
   stockCodexPath: string;
@@ -2227,6 +2237,15 @@ export class AppServerHost {
         )
         .map((thread) => thread.id),
     ];
+  }
+
+  sharedExternalStoreOwner(): NonNullable<AppServerHostOptions["sharedExternalStoreOwner"]> {
+    return {
+      isClosed: () =>
+        this.#closeRequested || this.#desktopInputEnded || Boolean(this.#options.sharedThreads),
+      listRuntimeState: (threadId) => this.#listRuntimeState(threadId),
+      projectSectionPlacements: (placements) => this.#sectionDefinitions.project(placements),
+    };
   }
 
   #hasActiveWork(): boolean {
@@ -4822,19 +4841,25 @@ export class AppServerHost {
       return;
     }
     try {
+      const sharedStoreOwner = this.#activeSharedExternalStoreOwner();
       const officialRoleSnapshots = await this.#repository.listOfficialRoleSnapshots();
       const result = await readThreadCatalog({
         includeArchived: parsed.data.includeArchived ?? false,
         ...(parsed.data.officialCursor ? { officialCursor: parsed.data.officialCursor } : {}),
         ...(parsed.data.scope ? { scope: parsed.data.scope } : {}),
-        readLocal: () => this.#localThreadCatalog(),
+        readLocal: () =>
+          sharedStoreOwner
+            ? this.#readSharedStoreCatalog(sharedStoreOwner)
+            : this.#localThreadCatalog(),
         readContinuationImportTimes: async () =>
           readOfficialImportTimes(
             this.#officialRuntimeScope.permanentHome,
             await this.#repository.listSummaries(),
           ),
-        ...(this.#options.sharedThreads ? { sharedThreads: this.#options.sharedThreads } : {}),
-        runtimeFor: (id) => this.#listRuntimeState(id),
+        ...(!sharedStoreOwner && this.#options.sharedThreads
+          ? { sharedThreads: this.#options.sharedThreads }
+          : {}),
+        runtimeFor: (id) => sharedStoreOwner?.listRuntimeState(id) ?? this.#listRuntimeState(id),
         ...(this.#options.externalOnly
           ? { initializeOfficial: () => this.#initializeSharedOfficial() }
           : {}),
@@ -4849,6 +4874,13 @@ export class AppServerHost {
         },
         diagnose: (line) => this.#diagnose(line),
       });
+      if (sharedStoreOwner && this.#options.sharedThreads) {
+        this.#options.sharedThreads.rememberKnown(
+          result.ownership
+            .filter((entry) => entry.owner === "external")
+            .map((entry) => entry.threadId),
+        );
+      }
       await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
     } catch (error) {
       await this.#writer.json(
@@ -4868,10 +4900,13 @@ export class AppServerHost {
     const timing = new ThreadListTiming();
     let ok = false;
     try {
+      const sharedStoreOwner = this.#activeSharedExternalStoreOwner();
       const [{ records, placements, officialImportTimes }, officialRoleSnapshots] =
         await timing.measure("store", () =>
           Promise.all([
-            this.#localThreadCatalog(requireComplete),
+            sharedStoreOwner
+              ? this.#readSharedStoreCatalog(sharedStoreOwner)
+              : this.#localThreadCatalog(requireComplete),
             this.#repository.listOfficialRoleSnapshots(),
           ]),
         );
@@ -4881,11 +4916,12 @@ export class AppServerHost {
         placements.map((entry) => [entry.hostThreadId as string, entry]),
       );
       const sharedCatalog = this.#options.sharedThreads;
-      const sharedThreads = sharedCatalog
-        ? await timing.measure("shared_catalog", () =>
-            sharedCatalog.list(listRequest.params, { requireComplete }),
-          )
-        : undefined;
+      const sharedThreads =
+        !sharedStoreOwner && sharedCatalog
+          ? await timing.measure("shared_catalog", () =>
+              sharedCatalog.list(listRequest.params, { requireComplete }),
+            )
+          : undefined;
       timing.counts.sharedRows = sharedThreads?.length ?? 0;
       const result = await timing.measure("aggregate", () =>
         aggregateThreadList({
@@ -4894,7 +4930,8 @@ export class AppServerHost {
           officialImportTimes,
           ...(sharedThreads ? { sharedThreads } : {}),
           ...(origin === "client" ? { timing } : {}),
-          runtimeFor: (threadId) => this.#listRuntimeState(threadId),
+          runtimeFor: (threadId) =>
+            sharedStoreOwner?.listRuntimeState(threadId) ?? this.#listRuntimeState(threadId),
           placementOf: (threadId) => placementById.get(threadId),
           requestOfficialPage: async (params) => {
             if (requireComplete || (this.#options.externalOnly && origin !== "client"))
@@ -4929,6 +4966,13 @@ export class AppServerHost {
         }),
       );
       timing.counts.returnedRows = result.data.length;
+      if (sharedStoreOwner && sharedCatalog) {
+        sharedCatalog.rememberKnown(
+          result.data.flatMap((row) =>
+            row.modelProvider === "codexhost" && typeof row.id === "string" ? [row.id] : [],
+          ),
+        );
+      }
       await this.#writer.json(
         rpcEnvelope(request, { result: requireComplete ? { ...result, complete: true } : result }),
       );
@@ -4956,6 +5000,30 @@ export class AppServerHost {
       const snapshot = snapshots.get(row.id);
       return snapshot ? { ...row, roleSnapshot: snapshot } : row;
     });
+  }
+
+  #activeSharedExternalStoreOwner():
+    NonNullable<AppServerHostOptions["sharedExternalStoreOwner"]> | undefined {
+    const owner = this.#options.sharedExternalStoreOwner;
+    return owner && !owner.isClosed() ? owner : undefined;
+  }
+
+  async #readSharedStoreCatalog(
+    owner: NonNullable<AppServerHostOptions["sharedExternalStoreOwner"]>,
+  ): Promise<LocalThreadCatalog> {
+    const [records, storedPlacements] = await Promise.all([
+      this.#repository.listSummaries(),
+      this.#repository.listSectionPlacements(),
+    ]);
+    const officialImportTimes = await readOfficialImportTimes(
+      this.#officialRuntimeScope.permanentHome,
+      records,
+    );
+    return {
+      records,
+      placements: owner.projectSectionPlacements(storedPlacements),
+      officialImportTimes,
+    };
   }
 
   async #localThreadCatalog(requireComplete = false): Promise<LocalThreadCatalog> {
@@ -5039,11 +5107,12 @@ export class AppServerHost {
     externalRows: Map<string, JsonObject>;
     complete?: false;
   }> {
+    const sharedStoreOwner = this.#activeSharedExternalStoreOwner();
     const shared = this.#options.sharedThreads;
     let local = await this.#readLocalThreadCatalog(true);
     let sharedPlacements: StoredSectionPlacementV1[] = [];
     let sharedThreads: readonly JsonObject[] = [];
-    if (shared) {
+    if (shared && !sharedStoreOwner) {
       const requireComplete = mode !== "best-effort";
       try {
         [local, sharedPlacements, sharedThreads] = await Promise.all([
@@ -5071,7 +5140,8 @@ export class AppServerHost {
       externalThreadListEntries({
         records,
         query,
-        runtimeFor: (threadId) => this.#listRuntimeState(threadId),
+        runtimeFor: (threadId) =>
+          sharedStoreOwner?.listRuntimeState(threadId) ?? this.#listRuntimeState(threadId),
         placementOf: (threadId) => placementById.get(threadId),
       }).map((entry) => [String(entry.thread.id), entry.thread]),
     );
@@ -5080,6 +5150,9 @@ export class AppServerHost {
       // Older owners may still return the stored mirror. The section order is
       // built from the same definitions as the row fields.
       externalRows.set(id, { ...thread, ...threadSectionFields(placementById.get(id)) });
+    }
+    if (sharedStoreOwner && shared) {
+      shared.rememberKnown(externalRows.keys());
     }
     return { placements, externalRows };
   }

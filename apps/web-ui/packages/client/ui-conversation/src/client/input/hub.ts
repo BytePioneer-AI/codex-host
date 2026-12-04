@@ -219,6 +219,7 @@ export class InputHub implements SessionInputResolver {
       },
       inputTriggers: () => this.controller(actx),
       popup: () => this.popup(actx),
+      events: binding.eventSource,
       inbox: session.projections.faceOf("inbox") as ObservableSnapshot<InboxState | undefined>,
       defaultSink: (text, attachmentIds, mode, signal, onRequestId) =>
         this.sink(session, text, attachmentIds, mode, signal, onRequestId),

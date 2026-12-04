@@ -50,6 +50,7 @@ export { SegmentedControl } from "./SegmentedControl.tsx";
 export type { SegmentedControlOption } from "./SegmentedControl.tsx";
 export { Checkbox } from "./Checkbox.tsx";
 export { Input } from "./Input.tsx";
+export { SearchField } from "./SearchField.tsx";
 export { InlineEditor } from "./InlineEditor.tsx";
 export { Menu, MenuItemButton } from "./Menu.tsx";
 export { MenuSurface } from "./MenuSurface.tsx";
@@ -59,6 +60,7 @@ export type {
   MenuItemButtonProps,
   MenuEntry,
   MenuItem,
+  MenuSearch,
   MenuSeparator,
   MenuLabel,
 } from "./Menu.tsx";

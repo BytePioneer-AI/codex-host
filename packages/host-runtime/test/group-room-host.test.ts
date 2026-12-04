@@ -257,7 +257,7 @@ it("keeps the pinned reply default between messages, explicit mentions, and mute
     { kind: "harness", harnessId: "pi", handle: "other" },
   ]);
   const memberId = pinned!.memberId;
-  const policy = { unmentionedPolicy: "member", unmentionedMemberId: memberId };
+  const policy = { unmentionedPolicy: "none", unmentionedMemberId: memberId };
   const updateStatus = (status: string) =>
     call(GROUPS_UPDATE_MEMBER_METHOD, { roomId, memberId, status });
   expect(await call(GROUPS_UPDATE_METHOD, { roomId, ...policy })).toMatchObject({ room: policy });
@@ -274,6 +274,14 @@ it("keeps the pinned reply default between messages, explicit mentions, and mute
   expect((await post(roomId, "Back to the default")).awakenedMemberIds).toEqual([memberId]);
   await answer(await started(pinned!.threadId), 0, "Default answer");
 
+  // Indented code block containing a structured mention still uses the pinned default.
+  const indented = await post(
+    roomId,
+    `Example:\n\n    ${formatGroupMemberMentionLink("other", other!.memberId)}`,
+  );
+  expect(indented.awakenedMemberIds).toEqual([memberId]);
+  await answer(await started(pinned!.threadId), 0, "Indented answer");
+
   expect(await updateStatus("muted")).toMatchObject({ room: policy });
   const context = await post(roomId, "Context while muted");
   expect(context.awakenedMemberIds).toEqual([]);
@@ -284,7 +292,7 @@ it("keeps the pinned reply default between messages, explicit mentions, and mute
   await answer(await started(pinned!.threadId), 0, "Unmuted answer");
 });
 
-it("validates the pinned reply default and clears it on policy switches or removal", async () => {
+it("validates the pinned reply default, clears it on switches/removal, and never falls back on removed mentions", async () => {
   const { call, create, post } = await setup();
   const {
     roomId,
@@ -296,16 +304,19 @@ it("validates the pinned reply default and clears it on policy switches or remov
   const update = async (patch: JsonObject) =>
     groupsUpdateResultSchema.parse(await call(GROUPS_UPDATE_METHOD, { roomId, ...patch })).room;
   const pin = (unmentionedMemberId: string) =>
-    update({ unmentionedPolicy: "member", unmentionedMemberId });
-  await expect(update({ unmentionedMemberId: first!.memberId })).rejects.toThrow(
-    /member reply policy/u,
-  );
-  await expect(update({ unmentionedPolicy: "member" })).rejects.toThrow(/non-removed room member/u);
+    update({ unmentionedPolicy: "none", unmentionedMemberId });
+  await expect(
+    update({ unmentionedPolicy: "all", unmentionedMemberId: first!.memberId }),
+  ).rejects.toThrow(/Invalid Group Room request/u);
   await expect(pin(roomId)).rejects.toThrow(/non-removed room member/u);
   await pin(first!.memberId);
-  await expect(update({ unmentionedMemberId: null })).rejects.toThrow(/non-removed room member/u);
   expect(await update({ unmentionedMemberId: second!.memberId })).toMatchObject({
-    unmentionedPolicy: "member",
+    unmentionedPolicy: "none",
+    unmentionedMemberId: second!.memberId,
+  });
+  expect(await update({ title: "Renamed Room" })).toMatchObject({
+    title: "Renamed Room",
+    unmentionedPolicy: "none",
     unmentionedMemberId: second!.memberId,
   });
 
@@ -321,6 +332,27 @@ it("validates the pinned reply default and clears it on policy switches or remov
   expect(room).not.toHaveProperty("unmentionedMemberId");
   await expect(pin(second!.memberId)).rejects.toThrow(/non-removed room member/u);
   expect((await post(roomId, "No default after removal")).awakenedMemberIds).toEqual([]);
+
+  // Pin remaining active member, then post a stale structured mention targeting the removed member:
+  // Host must NOT fall back to waking the pinned default or all members.
+  await pin(first!.memberId);
+  expect(
+    (
+      await post(
+        roomId,
+        `${formatGroupMemberMentionLink("second", second!.memberId)} stale mention`,
+      )
+    ).awakenedMemberIds,
+  ).toEqual([]);
+  await update({ unmentionedPolicy: "all" });
+  expect(
+    (
+      await post(
+        roomId,
+        `${formatGroupMemberMentionLink("second", second!.memberId)} stale mention under all`,
+      )
+    ).awakenedMemberIds,
+  ).toEqual([]);
 });
 
 it("coalesces while a private Turn is busy and never republishes that Turn", async () => {

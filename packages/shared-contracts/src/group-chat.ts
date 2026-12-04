@@ -11,7 +11,7 @@ export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8
 export const groupRoomIdSchema = z.union([z.uuidv4(), remoteGroupRoomIdSchema]);
 export const groupMemberIdSchema = z.uuidv4();
 export const groupMemberHandleSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/u);
-export const groupUnmentionedPolicySchema = z.enum(["none", "last_speaker", "all", "member"]);
+export const groupUnmentionedPolicySchema = z.enum(["none", "last_speaker", "all"]);
 export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
 
 const nonnegativeInteger = z.int().nonnegative();
@@ -55,7 +55,7 @@ export const groupRoomRemoteHostSchema = z.object({
   filePreview: z.boolean().optional(),
 });
 
-export const groupRoomSchema = z
+const groupRoomObjectSchema = z
   .object({
     roomId: groupRoomIdSchema,
     title: nonblankString,
@@ -77,11 +77,11 @@ export const groupRoomSchema = z
     remote: groupRoomRemoteHostSchema.optional(),
   })
   .superRefine(({ members, unmentionedPolicy, unmentionedMemberId }, context) => {
-    if (unmentionedPolicy === "member" && unmentionedMemberId === undefined) {
+    if (unmentionedMemberId !== undefined && unmentionedPolicy !== "none") {
       context.addIssue({
         code: "custom",
         path: ["unmentionedMemberId"],
-        message: "A default member is required for the member reply policy",
+        message: 'A default member can only be set when unmentionedPolicy is "none"',
       });
     }
     const handles = new Set<string>();
@@ -97,6 +97,16 @@ export const groupRoomSchema = z
       handles.add(handle);
     }
   });
+
+export const groupRoomSchema = z.preprocess((value) => {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>;
+    if (record.unmentionedPolicy === "member" && record.unmentionedMemberId !== undefined) {
+      return { ...record, unmentionedPolicy: "none" };
+    }
+  }
+  return value;
+}, groupRoomObjectSchema);
 
 export const groupRoomSummarySchema = groupRoomSchema;
 
@@ -166,6 +176,7 @@ const roomIdentity = { roomId: groupRoomIdSchema };
 const memberIdentity = { ...roomIdentity, memberId: groupMemberIdSchema };
 const roomEdits = {
   title: nonblankString.optional(),
+  unmentionedPolicy: groupUnmentionedPolicySchema.optional(),
   allowAgentMentions: z.boolean().optional(),
   maxAgentHops: maxAgentHopsSchema.optional(),
 };
@@ -184,19 +195,32 @@ export const groupsGetResultSchema = z.object({
 });
 export const groupsCreateParamsSchema = z.strictObject({
   ...roomEdits,
-  unmentionedPolicy: groupUnmentionedPolicySchema.exclude(["member"]).optional(),
   defaultCwd: nonblankString.optional(),
   members: z.array(groupCreateMemberInputSchema),
 });
 export const groupsCreateResultSchema = z.object({ room: groupRoomSchema });
-export const groupsUpdateParamsSchema = z.strictObject({
-  ...roomIdentity,
-  ...roomEdits,
-  unmentionedPolicy: groupUnmentionedPolicySchema.optional(),
-  unmentionedMemberId: groupMemberIdSchema.nullable().optional(),
-  pinned: z.boolean().optional(),
-  relayPaused: z.boolean().optional(),
-});
+export const groupsUpdateParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    ...roomEdits,
+    unmentionedMemberId: groupMemberIdSchema.nullable().optional(),
+    pinned: z.boolean().optional(),
+    relayPaused: z.boolean().optional(),
+  })
+  .superRefine(({ unmentionedPolicy, unmentionedMemberId }, context) => {
+    if (
+      unmentionedMemberId !== undefined &&
+      unmentionedMemberId !== null &&
+      unmentionedPolicy !== undefined &&
+      unmentionedPolicy !== "none"
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["unmentionedMemberId"],
+        message: 'A default member can only be set when unmentionedPolicy is "none"',
+      });
+    }
+  });
 export const groupsUpdateResultSchema = groupsCreateResultSchema;
 export const groupsDeleteParamsSchema = z.strictObject(roomIdentity);
 export const groupsDeleteResultSchema = z.object({ deleted: z.boolean() });
@@ -442,6 +466,93 @@ export function splitGroupMentionSegments(text: string): GroupMentionSegment[] {
   }
   if (cursor < text.length) segments.push({ kind: "text", text: text.slice(cursor) });
   return segments;
+}
+
+function isIndentedCodeLine(line: string): boolean {
+  return /^(?: {4}| {0,3}\t)/u.test(line);
+}
+
+/** Mask CommonMark fenced, indented, and inline code while preserving exact character offsets. */
+export function maskGroupMentionCode(content: string): string {
+  const lines = content.split("\n");
+  let fence: { run: string; quotes: number } | undefined;
+  let inParagraph = false;
+  let prevQuotes = 0;
+  const proseLines: string[] = [];
+
+  for (const line of lines) {
+    let body = line;
+    let quotes = 0;
+    while (/^ {0,3}>[ \t]?/u.test(body)) {
+      body = body.replace(/^ {0,3}>[ \t]?/u, "");
+      quotes++;
+    }
+    const blank = body.trim().length === 0;
+    if (fence && quotes < fence.quotes && !blank) fence = undefined;
+    if (quotes !== prevQuotes && isIndentedCodeLine(body)) inParagraph = false;
+    prevQuotes = quotes;
+
+    const marker = /^ *(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})([^\r]*)\r?$/u.exec(body);
+    const run = marker?.[1];
+    const rest = marker?.[2] ?? "";
+    if (fence) {
+      if (run && run[0] === fence.run[0] && run.length >= fence.run.length && !rest.trim()) {
+        fence = undefined;
+        inParagraph = false;
+      }
+      proseLines.push(" ".repeat(line.length));
+      continue;
+    }
+    if (blank) {
+      inParagraph = false;
+      proseLines.push(" ".repeat(line.length));
+      continue;
+    }
+    if (!inParagraph && isIndentedCodeLine(body)) {
+      proseLines.push(" ".repeat(line.length));
+      continue;
+    }
+    if (run && (run[0] === "~" || !rest.includes("`"))) {
+      fence = { run, quotes };
+      inParagraph = false;
+      proseLines.push(" ".repeat(line.length));
+      continue;
+    }
+
+    inParagraph = true;
+    proseLines.push(body.padStart(line.length, " "));
+  }
+
+  return proseLines
+    .join("\n")
+    .split(/(\n\s*\n)/u)
+    .map((paragraph) => {
+      const runs = [...paragraph.matchAll(/`+/gu)];
+      const nextByLength = new Map<number, number>();
+      const closing: (number | undefined)[] = [];
+      for (let i = runs.length - 1; i >= 0; i--) {
+        const length = runs[i]![0].length;
+        closing[i] = nextByLength.get(length);
+        nextByLength.set(length, i);
+      }
+      let output = "";
+      let cursor = 0;
+      for (let i = 0; i < runs.length; i++) {
+        const start = runs[i]!.index;
+        const end = closing[i];
+        if (end === undefined) continue;
+        let escapes = 0;
+        while (paragraph[start - escapes - 1] === "\\") escapes++;
+        if (escapes % 2) continue;
+        const endOffset = runs[end]!.index + runs[end]![0].length;
+        // A non-whitespace gap prevents multi-word mentions from matching across inline code.
+        output += paragraph.slice(cursor, start) + "\0".repeat(endOffset - start);
+        cursor = endOffset;
+        i = end;
+      }
+      return output + paragraph.slice(cursor);
+    })
+    .join("");
 }
 
 /** Replace internal `group-member://` carriers with readable `@label` text for excerpts/previews. */

@@ -1,9 +1,12 @@
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   formatGroupMemberMentionLink,
+  maskGroupMentionCode,
   splitGroupMentionSegments,
   type GroupMember,
   type GroupRoom,
+  type GroupUnmentionedPolicy,
+  type GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 
 export interface ComposerMentionSpan {
@@ -24,6 +27,27 @@ type ReplyTargetRoom = Pick<
   "members" | "unmentionedPolicy" | "unmentionedMemberId" | "lastSpeakerMemberId"
 >;
 
+export type ReplyPolicyPatch = Pick<
+  GroupsUpdateParams,
+  "unmentionedPolicy" | "unmentionedMemberId"
+>;
+
+export type ReplyPolicySelectionId = `policy:${GroupUnmentionedPolicy}` | `member:${string}`;
+
+export interface PendingReplyPolicy {
+  readonly id: ReplyPolicySelectionId;
+  readonly patch: ReplyPolicyPatch;
+}
+
+export interface LatestPolicyQueue {
+  select(
+    id: string,
+    savedId: ReplyPolicySelectionId,
+    apply: (patch: ReplyPolicyPatch) => Promise<void>,
+  ): void;
+  reset(): void;
+}
+
 export type GroupReplyTargetResolution =
   | {
       readonly kind: "all" | "members";
@@ -38,9 +62,126 @@ export type GroupReplyTargetResolution =
         | "no_last_speaker"
         | "no_active_members"
         | "muted_mention"
+        | "removed_mention"
         | "muted_default_member"
         | "no_default_member";
     };
+
+export function resolveReplyPolicySelectionId(
+  room: Pick<GroupRoom, "unmentionedPolicy" | "unmentionedMemberId">,
+): ReplyPolicySelectionId {
+  return room.unmentionedMemberId !== undefined
+    ? `member:${room.unmentionedMemberId}`
+    : `policy:${room.unmentionedPolicy}`;
+}
+
+export function parseReplyPolicySelectionId(id: string): PendingReplyPolicy | null {
+  if (id.startsWith("member:")) {
+    const memberId = id.slice("member:".length);
+    if (!memberId) return null;
+    return {
+      id: `member:${memberId}`,
+      patch: { unmentionedPolicy: "none", unmentionedMemberId: memberId },
+    };
+  }
+  if (id === "policy:none" || id === "policy:last_speaker" || id === "policy:all") {
+    const policy = id.slice("policy:".length) as GroupUnmentionedPolicy;
+    return { id, patch: { unmentionedPolicy: policy } };
+  }
+  return null;
+}
+
+export function applyPendingReplyPolicy<T extends ReplyTargetRoom>(
+  room: T,
+  pending: PendingReplyPolicy | null,
+): T {
+  if (pending === null) return room;
+  const nextMemberId =
+    pending.patch.unmentionedMemberId === null ? undefined : pending.patch.unmentionedMemberId;
+  if (nextMemberId !== undefined) {
+    return { ...room, unmentionedPolicy: "none", unmentionedMemberId: nextMemberId };
+  }
+  const { unmentionedMemberId: _cleared, ...rest } = room;
+  return { ...rest, unmentionedPolicy: pending.patch.unmentionedPolicy ?? "none" } as T;
+}
+
+/**
+ * Serialize default-reply policy updates while keeping optimistic UI pinned to the latest user choice.
+ * Fast A -> B -> A clicks while B is still in-flight enqueue A instead of skipping it against stale props.
+ */
+export function createLatestPolicyQueue(options: {
+  readonly onPendingChange: (pending: PendingReplyPolicy | null) => void;
+  readonly onError: (error: unknown) => void;
+}): LatestPolicyQueue {
+  let resetEpoch = 0;
+  let latestSeq = 0;
+  let pending: (PendingReplyPolicy & { readonly seq: number }) | null = null;
+  let queued: (PendingReplyPolicy & { readonly seq: number }) | null = null;
+  let inFlight = false;
+  let currentApply: ((patch: ReplyPolicyPatch) => Promise<void>) | null = null;
+
+  const drain = async (
+    initial: PendingReplyPolicy & { readonly seq: number },
+    epoch: number,
+  ): Promise<void> => {
+    inFlight = true;
+    let active: (PendingReplyPolicy & { readonly seq: number }) | null = initial;
+    try {
+      while (active !== null && epoch === resetEpoch) {
+        const item = active;
+        active = null;
+        const apply = currentApply;
+        try {
+          if (apply !== null) await apply(item.patch);
+        } catch (error: unknown) {
+          if (epoch !== resetEpoch) return;
+          if (latestSeq === item.seq) {
+            pending = null;
+            options.onPendingChange(null);
+            options.onError(error);
+          }
+        }
+        if (epoch !== resetEpoch) return;
+        if (queued !== null) {
+          active = queued;
+          queued = null;
+        } else if (latestSeq === item.seq && pending?.seq === item.seq) {
+          pending = null;
+          options.onPendingChange(null);
+        }
+      }
+    } finally {
+      if (epoch === resetEpoch) inFlight = false;
+    }
+  };
+
+  return {
+    select(id, savedId, apply) {
+      const parsed = parseReplyPolicySelectionId(id);
+      if (parsed === null) return;
+      const effectiveId = pending?.id ?? savedId;
+      if (parsed.id === effectiveId) return;
+      const next = { ...parsed, seq: ++latestSeq };
+      pending = next;
+      currentApply = apply;
+      options.onPendingChange(parsed);
+      if (inFlight) {
+        queued = next;
+        return;
+      }
+      void drain(next, resetEpoch);
+    },
+    reset() {
+      resetEpoch += 1;
+      latestSeq += 1;
+      pending = null;
+      queued = null;
+      inFlight = false;
+      currentApply = null;
+      options.onPendingChange(null);
+    },
+  };
+}
 
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
@@ -54,97 +195,9 @@ function isIndentedCodeLine(line: string): boolean {
   return /^(?: {4}| {0,3}\t)/u.test(line);
 }
 
-/** Mask Markdown fenced and indented code blocks while preserving line offsets. */
-function maskCodeBlockLines(content: string): string[] {
-  const lines = content.split("\n");
-  let fence: { run: string; quotes: number } | undefined;
-  let inParagraph = false;
-  let prevQuotes = 0;
-  const proseLines: string[] = [];
-
-  for (const line of lines) {
-    let body = line;
-    let quotes = 0;
-    while (/^ {0,3}>[ \t]?/u.test(body)) {
-      body = body.replace(/^ {0,3}>[ \t]?/u, "");
-      quotes++;
-    }
-    const blank = body.trim().length === 0;
-    if (fence && quotes < fence.quotes && !blank) fence = undefined;
-    if (quotes !== prevQuotes && isIndentedCodeLine(body)) inParagraph = false;
-    prevQuotes = quotes;
-
-    const marker = /^ *(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})([^\r]*)\r?$/u.exec(body);
-    const run = marker?.[1];
-    const rest = marker?.[2] ?? "";
-    if (fence) {
-      if (run && run[0] === fence.run[0] && run.length >= fence.run.length && !rest.trim()) {
-        fence = undefined;
-        inParagraph = false;
-      }
-      proseLines.push(" ".repeat(line.length));
-      continue;
-    }
-    if (blank) {
-      inParagraph = false;
-      proseLines.push(" ".repeat(line.length));
-      continue;
-    }
-    if (!inParagraph && isIndentedCodeLine(body)) {
-      proseLines.push(" ".repeat(line.length));
-      continue;
-    }
-    if (run && (run[0] === "~" || !rest.includes("`"))) {
-      fence = { run, quotes };
-      inParagraph = false;
-      proseLines.push(" ".repeat(line.length));
-      continue;
-    }
-
-    inParagraph = true;
-    proseLines.push(body.padStart(line.length, " "));
-  }
-
-  return proseLines;
-}
-
-/** Mask Markdown code without shifting prose offsets, so replacements preserve the original draft. */
-function maskCode(content: string): string {
-  return maskCodeBlockLines(content)
-    .join("\n")
-    .split(/(\n\s*\n)/u)
-    .map((paragraph) => {
-      const runs = [...paragraph.matchAll(/`+/gu)];
-      const nextByLength = new Map<number, number>();
-      const closing: (number | undefined)[] = [];
-      for (let i = runs.length - 1; i >= 0; i--) {
-        const length = runs[i]![0].length;
-        closing[i] = nextByLength.get(length);
-        nextByLength.set(length, i);
-      }
-      let output = "";
-      let cursor = 0;
-      for (let i = 0; i < runs.length; i++) {
-        const start = runs[i]!.index;
-        const end = closing[i];
-        if (end === undefined) continue;
-        let escapes = 0;
-        while (paragraph[start - escapes - 1] === "\\") escapes++;
-        if (escapes % 2) continue;
-        const endOffset = runs[end]!.index + runs[end]![0].length;
-        // A non-whitespace gap prevents multi-word mentions from matching across inline code.
-        output += paragraph.slice(cursor, start) + "\0".repeat(endOffset - start);
-        cursor = endOffset;
-        i = end;
-      }
-      return output + paragraph.slice(cursor);
-    })
-    .join("");
-}
-
 function serializeSpans(draft: MentionDraft): string {
   const sorted = [...draft.spans].sort((a, b) => a.start - b.start);
-  const prose = sorted.length > 0 ? maskCode(draft.text) : draft.text;
+  const prose = sorted.length > 0 ? maskGroupMentionCode(draft.text) : draft.text;
   let output = "";
   let cursor = 0;
   for (const span of sorted) {
@@ -192,7 +245,7 @@ export function serializeMentionDraft(
   let output = "";
   let cursor = 0;
   let offset = 0;
-  for (const segment of splitGroupMentionSegments(maskCode(message))) {
+  for (const segment of splitGroupMentionSegments(maskGroupMentionCode(message))) {
     if (segment.kind === "mention") {
       offset += segment.raw.length;
       continue;
@@ -229,6 +282,9 @@ export function deriveGroupComposerReplyTarget({
 }): GroupReplyTargetResolution {
   const activeMembers = room.members.filter((member) => member.status === "active");
   const addressed = new Set<string>();
+  let explicitAddressed = false;
+  let hasMutedMention = false;
+  let hasRemovedMention = false;
   if (content.includes("@")) {
     const membersById = new Map<string, GroupMember>();
     const membersByHandle = new Map<string, GroupMember>();
@@ -237,7 +293,13 @@ export function deriveGroupComposerReplyTarget({
       membersById.set(member.memberId, member);
       membersByHandle.set(member.handle.trim().toLowerCase(), member);
     }
-    for (const segment of splitGroupMentionSegments(maskCode(content))) {
+    for (const member of room.members) {
+      if (member.status !== "removed") continue;
+      if (!membersById.has(member.memberId)) membersById.set(member.memberId, member);
+      const handleKey = member.handle.trim().toLowerCase();
+      if (!membersByHandle.has(handleKey)) membersByHandle.set(handleKey, member);
+    }
+    for (const segment of splitGroupMentionSegments(maskGroupMentionCode(content))) {
       if (segment.kind !== "mention") continue;
       const lower = segment.target.toLowerCase();
       if (lower === GROUP_MEMBER_MENTION_ALL_TARGET) {
@@ -245,17 +307,29 @@ export function deriveGroupComposerReplyTarget({
           ? { kind: "all", source: "explicit", members: activeMembers }
           : { kind: "none", source: "explicit", members: [], reason: "no_active_members" };
       }
+      explicitAddressed = true;
       const member = membersById.get(segment.target) ?? membersByHandle.get(lower);
-      if (member !== undefined) addressed.add(member.memberId);
+      if (member === undefined || member.status === "removed") {
+        hasRemovedMention = true;
+      } else if (member.status === "muted") {
+        hasMutedMention = true;
+      } else {
+        addressed.add(member.memberId);
+      }
     }
   }
-  if (addressed.size > 0) {
+  if (explicitAddressed) {
     const members = activeMembers.filter((member) => addressed.has(member.memberId));
     return members.length > 0
       ? { kind: "members", source: "explicit", members }
-      : { kind: "none", source: "explicit", members: [], reason: "muted_mention" };
+      : {
+          kind: "none",
+          source: "explicit",
+          members: [],
+          reason: hasRemovedMention && !hasMutedMention ? "removed_mention" : "muted_mention",
+        };
   }
-  if (room.unmentionedPolicy === "member") {
+  if (room.unmentionedMemberId !== undefined) {
     const member = room.members.find((member) => member.memberId === room.unmentionedMemberId);
     if (member?.status === "active") {
       return { kind: "members", source: "default", members: [member] };

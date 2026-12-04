@@ -508,3 +508,58 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
 
   groups.close();
 });
+
+it("keeps pinned default member rooms compatible with v0.34.0 remote listing and surfaces update failures", async () => {
+  const REMOTE_HOST_ID = "remote-peer:peer-pinned";
+  const REMOTE_ROOM_ID = "55555555-5555-4555-8555-555555555555";
+  const PROJECTED_ROOM_ID = remoteGroupRoomId(REMOTE_HOST_ID, REMOTE_ROOM_ID);
+  const pinnedRemoteRoom: GroupRoom = {
+    ...ROOM,
+    roomId: REMOTE_ROOM_ID,
+    unmentionedPolicy: "none",
+    unmentionedMemberId: MEMBER_ID,
+  };
+  const emitted: Array<{ event: string; args: unknown[] }> = [];
+  let rejectUpdates = false;
+  const peer = {
+    hostId: REMOTE_HOST_ID,
+    displayName: "pinned-peer",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string) => {
+        if (method === GROUPS_LIST_METHOD) return { rooms: [pinnedRemoteRoom] } as T;
+        if (method === GROUPS_UPDATE_METHOD) {
+          if (rejectUpdates) throw new Error("Invalid Group Room request");
+          return { room: pinnedRemoteRoom } as T;
+        }
+        throw new Error(`unexpected remote method ${method}`);
+      },
+    },
+  };
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    { request: async <T>() => ({ rooms: [] }) as T },
+    { emit: (event: string, ...args: unknown[]) => void emitted.push({ event, args }) },
+    {
+      peers: () => [peer],
+      peer: (hostId) => (hostId === REMOTE_HOST_ID ? peer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  assert.ok(listResult.ok);
+  const [listedRoom] = (listResult.value as { rooms: GroupRoom[] }).rooms;
+  assert.equal(listedRoom?.unmentionedPolicy, "none");
+  assert.equal(listedRoom?.unmentionedMemberId, MEMBER_ID);
+
+  rejectUpdates = true;
+  const failedUpdate = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, unmentionedPolicy: "none", unmentionedMemberId: MEMBER_ID },
+  });
+  assert.equal(failedUpdate.ok, false);
+  assert.equal(emitted.length, 0);
+
+  groups.close();
+});

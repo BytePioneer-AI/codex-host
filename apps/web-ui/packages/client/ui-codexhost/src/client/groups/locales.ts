@@ -133,7 +133,9 @@ export const en = {
   "composer.replyTooltipNoLastSpeaker":
     "Room default continues the last speaker, but no active speaker is available — saved as context only",
   "composer.replyTooltipMutedMention": "Mentioned member is muted — no one will be woken",
+  "composer.replyTooltipRemovedMention": "Mentioned member was removed — no one will be woken",
   "composer.replyTooltipMutedDefaultMember": "Default member is muted — saved as context only",
+  "composer.policyUpdateFailed": "Couldn’t update default reply target. {message}",
   "composer.replyMenuMemberSection": "Default reply to member",
   "composer.replyMenuDefaultSection": "Default when no @",
   "composer.replyMenuLastSpeaker": "Continue last speaker ({name})",
@@ -337,7 +339,9 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "composer.replyTooltipNoLastSpeaker":
     "群默认续聊上一位，但当前无活跃的最近发言者，本条仅记录作背景",
   "composer.replyTooltipMutedMention": "正文 @ 的成员已静音，本条不会唤醒任何成员",
+  "composer.replyTooltipRemovedMention": "正文 @ 的成员已移出群聊，本条不会唤醒任何成员",
   "composer.replyTooltipMutedDefaultMember": "默认固定成员已静音，本条仅记录作背景",
+  "composer.policyUpdateFailed": "更新默认回复目标失败。{message}",
   "composer.replyMenuMemberSection": "未 @ 时固定回复",
   "composer.replyMenuDefaultSection": "未 @ 时默认策略",
   "composer.replyMenuLastSpeaker": "续聊上一位（{name}）",

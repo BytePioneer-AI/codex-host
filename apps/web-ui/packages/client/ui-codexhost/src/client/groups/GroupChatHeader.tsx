@@ -1,12 +1,11 @@
 /** Two-row frosted HUD Group Chat header: identity + actions on row 1, direct-jump member status pills on row 2. */
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   MAX_GROUP_AGENT_HOPS,
   resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
-  type GroupsCreateParams,
 } from "@codexhost/shared-contracts";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
@@ -33,10 +32,16 @@ import { SelectField } from "../SelectField.tsx";
 import { deriveMemberRuntimeStatus, visibleRoomMembers } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import {
+  applyPendingReplyPolicy,
+  createLatestPolicyQueue,
+  resolveReplyPolicySelectionId,
+  type LatestPolicyQueue,
+  type PendingReplyPolicy,
+  type ReplyPolicySelectionId,
+} from "./reply-target.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
-
-type ReplyPolicyOption = NonNullable<GroupsCreateParams["unmentionedPolicy"]> | `member:${string}`;
 
 export interface GroupChatHeaderProps {
   readonly room: GroupRoom;
@@ -72,6 +77,17 @@ export function GroupChatHeader({
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [jumpHint, setJumpHint] = useState<string | null>(null);
+  const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
+  policyQueueRef.current ??= createLatestPolicyQueue({
+    onPendingChange: (next) => setPendingPolicy(next),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setJumpHint(translateRef.current("composer.policyUpdateFailed", { message: msg }));
+    },
+  });
   const settingsIme = useImeGuard(
     `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
   );
@@ -86,11 +102,19 @@ export function GroupChatHeader({
     setMemberNamesOpen(false);
     setMemberNameDrafts({});
     setMemberNameError(null);
+    policyQueueRef.current?.reset();
   }, [room.roomId]);
 
+  useEffect(() => () => policyQueueRef.current?.reset(), []);
+
   const members = visibleRoomMembers(room);
-  const defaultMemberId =
-    room.unmentionedPolicy === "member" ? room.unmentionedMemberId : undefined;
+  const displayRoom = useMemo(
+    () => applyPendingReplyPolicy(room, pendingPolicy),
+    [room, pendingPolicy],
+  );
+  const savedPolicyId = resolveReplyPolicySelectionId(room);
+  const selectedPolicyId = pendingPolicy?.id ?? savedPolicyId;
+  const defaultMemberId = displayRoom.unmentionedMemberId;
   const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
 
   const isUnindexedRemoteThread = (member: GroupMember): boolean => {
@@ -309,21 +333,15 @@ export function GroupChatHeader({
 
               <div className={css.settingsField}>
                 <span className={css.settingsLabel}>{t("settings.unmentioned")}</span>
-                <SelectField<ReplyPolicyOption>
+                <SelectField<ReplyPolicySelectionId>
                   size="sm"
                   portal={false}
                   ariaLabel={t("settings.unmentioned")}
-                  value={
-                    room.unmentionedPolicy === "member"
-                      ? defaultMemberId === undefined
-                        ? "none"
-                        : `member:${defaultMemberId}`
-                      : room.unmentionedPolicy
-                  }
+                  value={selectedPolicyId}
                   options={[
-                    { value: "none", label: t("settings.unmentioned.none") },
-                    { value: "last_speaker", label: t("settings.unmentioned.last_speaker") },
-                    { value: "all", label: t("settings.unmentioned.all") },
+                    { value: "policy:none", label: t("settings.unmentioned.none") },
+                    { value: "policy:last_speaker", label: t("settings.unmentioned.last_speaker") },
+                    { value: "policy:all", label: t("settings.unmentioned.all") },
                     ...members
                       .filter(
                         (member) =>
@@ -340,16 +358,9 @@ export function GroupChatHeader({
                       })),
                   ]}
                   onChange={(next) => {
-                    const patch =
-                      next === "none" || next === "last_speaker" || next === "all"
-                        ? { unmentionedPolicy: next }
-                        : {
-                            unmentionedPolicy: "member" as const,
-                            unmentionedMemberId: next.slice("member:".length),
-                          };
-                    void groupStore
-                      .updateRoom({ roomId: room.roomId, ...patch })
-                      .catch(() => undefined);
+                    policyQueueRef.current?.select(next, savedPolicyId, async (patch) => {
+                      await groupStore.updateRoom({ roomId: room.roomId, ...patch });
+                    });
                   }}
                 />
               </div>

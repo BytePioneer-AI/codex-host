@@ -105,3 +105,49 @@ it("canonicalizes plain @displayName/@handle in Agent prose into group-member://
     addressed: true,
   });
 });
+
+it("ignores mentions inside indented code blocks while keeping paragraph continuation mentions active", () => {
+  const alice = groupMember("alice", { displayName: "Alice" });
+  const bob = groupMember("bob", { displayName: "Bob" });
+  const aliceLink = formatGroupMemberMentionLink("Alice", alice.memberId);
+  const bobLink = formatGroupMemberMentionLink("Bob", bob.memberId);
+
+  const indentedCode = `Example:\n\n    ${aliceLink}\n\t${bobLink}`;
+  expect(
+    parseGroupMentions({ content: indentedCode, senderType: "user", members: [alice, bob] }),
+  ).toEqual({
+    memberIds: [],
+    mentionAll: false,
+    addressed: false,
+  });
+  expect(canonicalizeAgentGroupMentions("Example:\n\n    @Alice\n\t@Bob", [alice, bob])).toBe(
+    "Example:\n\n    @Alice\n\t@Bob",
+  );
+
+  const continuation = `请核对：\n    ${aliceLink}`;
+  expect(
+    parseGroupMentions({ content: continuation, senderType: "user", members: [alice, bob] }),
+  ).toEqual({
+    memberIds: [alice.memberId],
+    mentionAll: false,
+    addressed: true,
+  });
+});
+
+it("treats structured mentions targeting removed members as explicitly addressed without waking anyone", () => {
+  const active = groupMember("active", { displayName: "Active" });
+  const removed = groupMember("removed", { displayName: "Removed", status: "removed" });
+  const removedLink = formatGroupMemberMentionLink("Removed", removed.memberId);
+
+  expect(
+    parseGroupMentions({
+      content: `${removedLink} please check`,
+      senderType: "user",
+      members: [active, removed],
+    }),
+  ).toEqual({
+    memberIds: [],
+    mentionAll: false,
+    addressed: true,
+  });
+});

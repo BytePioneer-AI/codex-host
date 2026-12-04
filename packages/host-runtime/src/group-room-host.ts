@@ -272,26 +272,26 @@ export class GroupRoomHost {
   update({ roomId, ...patch }: GroupsUpdateParams) {
     return this.#lock(roomId, async () => {
       const room = await this.#room(roomId);
-      const nextPolicy = patch.unmentionedPolicy ?? room.unmentionedPolicy;
-      if (nextPolicy === "member") {
-        const nextMemberId =
-          patch.unmentionedMemberId === null
-            ? undefined
-            : (patch.unmentionedMemberId ?? room.unmentionedMemberId);
+      if (patch.unmentionedMemberId !== undefined && patch.unmentionedMemberId !== null) {
+        if (patch.unmentionedPolicy !== undefined && patch.unmentionedPolicy !== "none") {
+          throw invalid('A default member can only be set when unmentionedPolicy is "none"');
+        }
         if (
-          nextMemberId === undefined ||
-          !room.members.some((m) => m.memberId === nextMemberId && m.status !== "removed")
+          !room.members.some(
+            (m) => m.memberId === patch.unmentionedMemberId && m.status !== "removed",
+          )
         ) {
-          throw invalid("The member reply policy requires a non-removed room member");
+          throw invalid("The default reply member must be a non-removed room member");
         }
-        room.unmentionedMemberId = nextMemberId;
-      } else {
-        if (patch.unmentionedMemberId != null && patch.unmentionedPolicy === undefined) {
-          throw invalid("A default member can only be set with the member reply policy");
-        }
+        room.unmentionedPolicy = "none";
+        room.unmentionedMemberId = patch.unmentionedMemberId;
+      } else if (patch.unmentionedMemberId === null) {
+        delete room.unmentionedMemberId;
+        if (patch.unmentionedPolicy !== undefined) room.unmentionedPolicy = patch.unmentionedPolicy;
+      } else if (patch.unmentionedPolicy !== undefined) {
+        room.unmentionedPolicy = patch.unmentionedPolicy;
         delete room.unmentionedMemberId;
       }
-      room.unmentionedPolicy = nextPolicy;
       if (patch.title !== undefined) room.title = patch.title;
       if (patch.allowAgentMentions !== undefined)
         room.allowAgentMentions = patch.allowAgentMentions;
@@ -354,12 +354,7 @@ export class GroupRoomHost {
       );
       if (!changed) return { room, member };
       Object.assign(member, normalizedPatch);
-      if (
-        member.status === "removed" &&
-        room.unmentionedPolicy === "member" &&
-        room.unmentionedMemberId === memberId
-      ) {
-        room.unmentionedPolicy = "none";
+      if (member.status === "removed" && room.unmentionedMemberId === memberId) {
         delete room.unmentionedMemberId;
       }
       room.rosterVersion++;
@@ -557,12 +552,12 @@ export class GroupRoomHost {
     let targets = mentioned;
     if (!sender && !mentionAll && !parsed.addressed && input.targetMemberIds === undefined) {
       targets =
-        room.unmentionedPolicy === "all"
-          ? active
-          : room.unmentionedPolicy === "last_speaker"
-            ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
-            : room.unmentionedPolicy === "member"
-              ? active.filter((m) => m.memberId === room.unmentionedMemberId)
+        room.unmentionedMemberId !== undefined
+          ? active.filter((m) => m.memberId === room.unmentionedMemberId)
+          : room.unmentionedPolicy === "all"
+            ? active
+            : room.unmentionedPolicy === "last_speaker"
+              ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
               : [];
     }
     const activeTurn = sender ? this.options.activeTurn(sender.threadId) : undefined;

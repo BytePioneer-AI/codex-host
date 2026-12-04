@@ -34,10 +34,15 @@ import { formatAttachmentBytes, isGroupAttachmentsEnabled, uploadGroupAttachment
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
+  applyPendingReplyPolicy,
+  createLatestPolicyQueue,
   deriveGroupComposerReplyTarget,
+  resolveReplyPolicySelectionId,
   serializeMentionDraft,
   type ComposerMentionSpan,
+  type LatestPolicyQueue,
   type MentionDraft,
+  type PendingReplyPolicy,
 } from "./reply-target.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -244,6 +249,7 @@ export function GroupComposer({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [replyMenuOpen, setReplyMenuOpen] = useState(false);
+  const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -254,6 +260,16 @@ export function GroupComposer({
   const previewUrlsRef = useRef<Set<string>>(new Set());
   const activeRoomRef = useRef(room.roomId);
   activeRoomRef.current = room.roomId;
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
+  policyQueueRef.current ??= createLatestPolicyQueue({
+    onPendingChange: (next) => setPendingPolicy(next),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(translateRef.current("composer.policyUpdateFailed", { message: msg }));
+    },
+  });
 
   const revokeAllPreviews = (): void => {
     for (const url of previewUrlsRef.current) URL.revokeObjectURL(url);
@@ -267,10 +283,17 @@ export function GroupComposer({
     setDragging(false);
     setMentionMatch(null);
     setReplyMenuOpen(false);
+    policyQueueRef.current?.reset();
     setError(null);
   }, [room.roomId]);
 
-  useEffect(() => () => revokeAllPreviews(), []);
+  useEffect(
+    () => () => {
+      policyQueueRef.current?.reset();
+      revokeAllPreviews();
+    },
+    [],
+  );
 
   const activeMembers = useMemo<GroupMember[]>(
     () => room.members.filter((m) => m.status === "active"),
@@ -280,12 +303,16 @@ export function GroupComposer({
     () => new Map(room.members.map((m) => [m.memberId, m])),
     [room.members],
   );
+  const displayRoom = useMemo(
+    () => applyPendingReplyPolicy(room, pendingPolicy),
+    [room, pendingPolicy],
+  );
   const allToken = t("composer.all");
   const allLabel = allToken.replace(/^@/u, "");
   const content = useMemo(() => serializeMentionDraft(draft, room.members), [draft, room.members]);
   const effectiveReply = useMemo(
-    () => deriveGroupComposerReplyTarget({ room, content }),
-    [room, content],
+    () => deriveGroupComposerReplyTarget({ room: displayRoom, content }),
+    [displayRoom, content],
   );
   const lastSpeaker = activeMembers.find((member) => member.memberId === room.lastSpeakerMemberId);
 
@@ -661,16 +688,18 @@ export function GroupComposer({
           })
         : effectiveReply.reason === "no_last_speaker"
           ? t("composer.replyTooltipNoLastSpeaker")
-          : effectiveReply.reason === "muted_mention"
-            ? t("composer.replyTooltipMutedMention")
-            : effectiveReply.reason === "muted_default_member"
-              ? t("composer.replyTooltipMutedDefaultMember")
-              : t("composer.replyTooltipNone");
+          : effectiveReply.reason === "removed_mention"
+            ? t("composer.replyTooltipRemovedMention")
+            : effectiveReply.reason === "muted_mention"
+              ? t("composer.replyTooltipMutedMention")
+              : effectiveReply.reason === "muted_default_member"
+                ? t("composer.replyTooltipMutedDefaultMember")
+                : t("composer.replyTooltipNone");
 
   const replyPolicies = ["none", "last_speaker", "all"] as const;
   const pinnedMember =
-    room.unmentionedPolicy === "member" && room.unmentionedMemberId !== undefined
-      ? memberById.get(room.unmentionedMemberId)
+    displayRoom.unmentionedMemberId !== undefined
+      ? memberById.get(displayRoom.unmentionedMemberId)
       : undefined;
   const replyMenuMembers =
     pinnedMember?.status === "muted" ? [...activeMembers, pinnedMember] : activeMembers;
@@ -708,25 +737,13 @@ export function GroupComposer({
     })),
   ];
 
-  const replyMenuSelectedId =
-    room.unmentionedPolicy === "member" && room.unmentionedMemberId !== undefined
-      ? `member:${room.unmentionedMemberId}`
-      : `policy:${room.unmentionedPolicy}`;
+  const savedPolicyId = resolveReplyPolicySelectionId(room);
+  const replyMenuSelectedId = pendingPolicy?.id ?? savedPolicyId;
 
   const handleReplyMenuSelect = (id: string): void => {
     setReplyMenuOpen(false);
-    if (id === replyMenuSelectedId) return;
-    if (id.startsWith("member:")) {
-      void onChangePolicy({
-        unmentionedPolicy: "member",
-        unmentionedMemberId: id.slice("member:".length),
-      }).catch(() => undefined);
-      return;
-    }
-    const policy = replyPolicies.find((option) => id === `policy:${option}`);
-    if (policy !== undefined) {
-      void onChangePolicy({ unmentionedPolicy: policy }).catch(() => undefined);
-    }
+    setError(null);
+    policyQueueRef.current?.select(id, savedPolicyId, onChangePolicy);
   };
 
   return (

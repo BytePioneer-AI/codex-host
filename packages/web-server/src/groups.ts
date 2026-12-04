@@ -7,9 +7,11 @@ import {
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   groupsAddMemberParamsSchema,
   groupsAddMemberResultSchema,
@@ -25,12 +27,16 @@ import {
   groupsListResultSchema,
   groupsPostMessageParamsSchema,
   groupsPostMessageResultSchema,
+  groupsReadMemoryParamsSchema,
+  groupsReadMemoryResultSchema,
   groupsReadMessagesParamsSchema,
   groupsReadMessagesResultSchema,
   groupsRemoveMemberParamsSchema,
   groupsRemoveMemberResultSchema,
   groupsUpdateMemberParamsSchema,
   groupsUpdateMemberResultSchema,
+  groupsUpdateMemoryParamsSchema,
+  groupsUpdateMemoryResultSchema,
   groupsUpdateParamsSchema,
   groupsUpdateResultSchema,
   hostThreadIdSchema,
@@ -372,6 +378,39 @@ export class WebGroups {
         messages: result.messages.map((message) => projectRemoteMessage(peer.hostId, message)),
         totalSeq: result.totalSeq,
       };
+    });
+
+    rpc.register(GROUPS_READ_MEMORY_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsReadMemoryParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_READ_MEMORY_METHOD, {
+        roomId: nativeRoomId,
+      });
+      const result = groupsReadMemoryResultSchema.parse(raw);
+      if (peer === undefined) return result;
+      return {
+        ...result,
+        roomId: parsed.roomId,
+      };
+    });
+
+    rpc.register(GROUPS_UPDATE_MEMORY_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsUpdateMemoryParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_UPDATE_MEMORY_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const result = groupsUpdateMemoryResultSchema.parse(raw);
+      const projected =
+        peer === undefined
+          ? result
+          : {
+              ...result,
+              room: projectRemoteRoom(peer, result.room),
+            };
+      this.emitChanged(projected.room.roomId);
+      return projected;
     });
 
     rpc.register(GROUPS_INSPECT_CWD_METHOD, async (args) => {

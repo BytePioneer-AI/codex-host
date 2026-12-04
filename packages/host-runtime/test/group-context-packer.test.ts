@@ -181,3 +181,62 @@ it("keeps attachment order within each message when selecting the latest images 
     images.slice(1).map((image) => image.path),
   );
 });
+
+it("renders teammate activity, shared room memory, cleared memory, truncation, and forceRules", () => {
+  const self = groupMember("pi", { lastRosterVersion: 1, lastMemoryVersion: 1 });
+  const eng = groupMember("eng", { displayName: "Engineer" });
+  const qa = groupMember("qa", { displayName: "QA & Ops" });
+  const room = groupRoom([self, eng, qa], { memoryVersion: 2 });
+  const messages = [groupMessage(room.roomId, 1, "check status")];
+
+  const withMemoryAndActivity = packGroupContextWithImages(room, self, messages, {
+    memory: { version: 2, content: "# Decisions\nUse <strict> & fast API" },
+    activities: [
+      { memberId: self.memberId, state: "working" },
+      { memberId: eng.memberId, state: "working" },
+      { memberId: qa.memberId, state: "queued" },
+    ],
+  });
+  expect(withMemoryAndActivity.context).not.toContain("Public group chat:");
+  expect(withMemoryAndActivity.context).not.toContain("<roster>");
+  expect(withMemoryAndActivity.context).toContain(
+    "<activity>busy: @Engineer (working), @QA &amp; Ops (queued)</activity>",
+  );
+  expect(withMemoryAndActivity.context).not.toContain("@pi (working)");
+  expect(withMemoryAndActivity.context).toContain(
+    '<memory version="2">\n# Decisions\nUse &lt;strict&gt; &amp; fast API\n</memory>',
+  );
+  // Envelope parser still extracts the message cleanly when activity & memory tags are present.
+  expect(parseGroupContextMessage(withMemoryAndActivity.context)).toMatchObject({
+    roomTitle: room.title,
+    you: "@pi",
+    messages: [{ seq: 1, from: "user", senderType: "user", content: "check status" }],
+  });
+
+  // Same memoryVersion without includeMemory omits <memory>; forceRules re-injects rules only.
+  const syncedSelf = { ...self, lastMemoryVersion: 2 };
+  const rulesOnly = packGroupContextWithImages(room, syncedSelf, messages, {
+    memory: { version: 2, content: "# Decisions" },
+    forceRules: true,
+  });
+  expect(rulesOnly.context).toContain("Public group chat:");
+  expect(rulesOnly.context).toContain("[[NO_REPLY]]");
+  expect(rulesOnly.context).toContain(`group memory read|update ${room.roomId}`);
+  expect(rulesOnly.context).not.toContain("<roster>");
+  expect(rulesOnly.context).not.toContain("<memory");
+
+  // Cleared memory (version > 0 and blank content) renders self-closing cleared tag.
+  const cleared = packGroupContextWithImages({ ...room, memoryVersion: 3 }, syncedSelf, messages, {
+    memory: { version: 3, content: "   " },
+  });
+  expect(cleared.context).toContain('<memory version="3" cleared="true"/>');
+
+  // Oversized memory is safely truncated inside GROUP_CONTEXT_MAX_BYTES without splitting UTF-8.
+  const huge = packGroupContextWithImages(room, self, messages, {
+    memory: { version: 2, content: "记忆🌙".repeat(4_000) },
+    includeMemory: true,
+  });
+  expect(Buffer.byteLength(huge.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+  expect(huge.context).toContain("… [truncated; run");
+  expect(huge.context).not.toContain("\uFFFD");
+});

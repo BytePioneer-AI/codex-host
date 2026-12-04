@@ -11,9 +11,11 @@ import {
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   type GroupAttachment,
   type GroupsAddMemberParams,
@@ -30,12 +32,16 @@ import {
   type GroupsListResult,
   type GroupsPostMessageParams,
   type GroupsPostMessageResult,
+  type GroupsReadMemoryParams,
+  type GroupsReadMemoryResult,
   type GroupsReadMessagesParams,
   type GroupsReadMessagesResult,
   type GroupsRemoveMemberParams,
   type GroupsRemoveMemberResult,
   type GroupsUpdateMemberParams,
   type GroupsUpdateMemberResult,
+  type GroupsUpdateMemoryParams,
+  type GroupsUpdateMemoryResult,
   type GroupsUpdateParams,
   type GroupsUpdateResult,
 } from "@codexhost/shared-contracts";
@@ -245,6 +251,12 @@ export const groupsApi = {
   },
   readMessages(params: GroupsReadMessagesParams): Promise<GroupsReadMessagesResult> {
     return groupCall<GroupsReadMessagesResult>(GROUPS_READ_MESSAGES_METHOD, params);
+  },
+  readMemory(params: GroupsReadMemoryParams): Promise<GroupsReadMemoryResult> {
+    return groupCall<GroupsReadMemoryResult>(GROUPS_READ_MEMORY_METHOD, params);
+  },
+  updateMemory(params: GroupsUpdateMemoryParams): Promise<GroupsUpdateMemoryResult> {
+    return groupCall<GroupsUpdateMemoryResult>(GROUPS_UPDATE_MEMORY_METHOD, params);
   },
   inspectCwd(params: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
     return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params);

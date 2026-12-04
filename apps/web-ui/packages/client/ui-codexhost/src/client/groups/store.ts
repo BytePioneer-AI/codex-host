@@ -12,7 +12,10 @@ import type {
   GroupsAddMemberParams,
   GroupsCreateParams,
   GroupsPostMessageParams,
+  GroupsReadMemoryResult,
   GroupsUpdateMemberParams,
+  GroupsUpdateMemoryParams,
+  GroupsUpdateMemoryResult,
   GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 import { groupsApi } from "./api.ts";
@@ -394,6 +397,16 @@ export class GroupStore {
     const { room } = await groupsApi.update(params);
     this.upsertRoom(room);
     return room;
+  }
+
+  readMemory(roomId: string): Promise<GroupsReadMemoryResult> {
+    return groupsApi.readMemory({ roomId });
+  }
+
+  async updateMemory(params: GroupsUpdateMemoryParams): Promise<GroupsUpdateMemoryResult> {
+    const result = await groupsApi.updateMemory(params);
+    this.upsertRoom(result.room);
+    return result;
   }
 
   async deleteRoom(roomId: string): Promise<void> {

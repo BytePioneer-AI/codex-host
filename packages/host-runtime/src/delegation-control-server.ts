@@ -26,6 +26,8 @@ import { validateThreadExportInput, type ThreadExportInput } from "./delegation-
 import {
   GROUP_CLI_LIST,
   GROUP_CLI_MEMBER_REBIND,
+  GROUP_CLI_MEMORY_READ,
+  GROUP_CLI_MEMORY_UPDATE,
   GROUP_CLI_POST,
   GROUP_CLI_READ,
   routeGroupCliRequest,
@@ -263,6 +265,8 @@ export async function routeDelegationRequest(
     case GROUP_CLI_READ:
     case GROUP_CLI_POST:
     case GROUP_CLI_MEMBER_REBIND:
+    case GROUP_CLI_MEMORY_READ:
+    case GROUP_CLI_MEMORY_UPDATE:
       return routeGroupCliRequest(handlers.api.groups, route, body, callerAuth);
     case "/v1/host/list":
       return handlers.api.listHosts ? handlers.api.listHosts() : { hosts: [] };

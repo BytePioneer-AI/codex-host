@@ -6,7 +6,8 @@ it.each([
   "Y:\\scratchpad\\样片 demo #1.mp4",
   "/tmp/demo.mp4",
   "C:/Temp/a.pdf",
-  "\\\\server\\share\\demo.mp4",
+  "/tmp/[id].tsx",
+  "C:\\Temp\\样片 [1080p].mp4",
 ])("opens the exact absolute file spelling: %s", (path) => {
   expect(inlineFilePath(path)).toBe(path);
 });
@@ -21,6 +22,14 @@ it.each([
   "C:\\Temp\\",
   "/tmp/a.mp4\nnext",
   '"/tmp/a.mp4"',
+  "\\\\server\\share\\demo.mp4",
+  "\\\\demo.mp4",
+  "//server/share/demo.mp4",
+  "/\\server/share/demo.mp4",
+  "\\/server/share/demo.mp4",
+  "/opt/homebrew/bin/ffmpeg -i in.mp4 out.mp4",
+  "/usr/bin/ffmpeg --input in.mp4 out.mp4",
+  "C:\\Tools\\ffmpeg.exe -i in.mp4 out.mp4",
 ])("leaves ambiguous code tokens alone: %s", (token) => {
   expect(inlineFilePath(token)).toBeUndefined();
 });

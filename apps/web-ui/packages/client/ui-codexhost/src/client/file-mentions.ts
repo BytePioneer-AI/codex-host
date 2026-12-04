@@ -1,13 +1,14 @@
 import { isAbsoluteWorkspacePath, pathPartsOf } from "@deepseek-ai/dsh-util-workspace-path";
 import type { ChatFileMentions } from "@deepseek-ai/dsh-client-ui-chat/client";
 
-/** Only standalone absolute file names are eligible; commands and glob patterns stay code. */
+/** Recognize local absolute file names; network paths and ambiguous code stay inert. */
 export function inlineFilePath(value: string): string | undefined {
   if (
     value.trim() !== value ||
     !isAbsoluteWorkspacePath(value) ||
     /[\x00-\x1f\x7f<>"`|*?]/u.test(value) ||
-    value.startsWith("//") ||
+    /^[/\\]{2}/u.test(value) ||
+    /\s--?[A-Za-z0-9]/u.test(value) ||
     /[;&]/u.test(value)
   )
     return undefined;

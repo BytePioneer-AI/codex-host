@@ -94,7 +94,9 @@ it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events o
     [GROUPS_LIST_METHOD]: { rooms: [ROOM] },
     [GROUPS_GET_METHOD]: { room: ROOM, messages: [MESSAGE], hasMore: false },
     [GROUPS_CREATE_METHOD]: { room: ROOM },
-    [GROUPS_UPDATE_METHOD]: { room: { ...ROOM, title: "Updated Room", pinned: true } },
+    [GROUPS_UPDATE_METHOD]: {
+      room: { ...ROOM, title: "Updated Room", pinned: true, maxAgentHops: 20, relayHopLimit: 0 },
+    },
     [GROUPS_DELETE_METHOD]: { deleted: true },
     [GROUPS_ADD_MEMBER_METHOD]: { room: ROOM, member: MEMBER },
     [GROUPS_UPDATE_MEMBER_METHOD]: { room: ROOM, member: { ...MEMBER, status: "muted" } },
@@ -137,7 +139,13 @@ it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events o
     },
     {
       method: GROUPS_UPDATE_METHOD,
-      args: { roomId: ROOM_ID, title: "Updated Room", pinned: true, relayPaused: false },
+      args: {
+        roomId: ROOM_ID,
+        title: "Updated Room",
+        pinned: true,
+        relayPaused: false,
+        maxAgentHops: 0,
+      },
       writes: true,
     },
     { method: GROUPS_DELETE_METHOD, args: { roomId: ROOM_ID }, writes: true },
@@ -213,7 +221,7 @@ it("rejects invalid Group Chat RPC params with groups/invalid before calling Hos
     { method: GROUPS_LIST_METHOD, args: { extra: true } },
     { method: GROUPS_GET_METHOD, args: { roomId: "not-a-uuid" } },
     { method: GROUPS_CREATE_METHOD, args: { defaultCwd: "   ", members: [] } },
-    { method: GROUPS_UPDATE_METHOD, args: { roomId: ROOM_ID, maxAgentHops: 25 } },
+    { method: GROUPS_UPDATE_METHOD, args: { roomId: ROOM_ID, maxAgentHops: 201 } },
     { method: GROUPS_DELETE_METHOD, args: {} },
     {
       method: GROUPS_ADD_MEMBER_METHOD,

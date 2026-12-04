@@ -35,7 +35,13 @@ async function fixture(t: TestContext, native = false) {
     effectiveModel: { id: "native" },
     effectiveThinkingOptionId: "auto",
   });
-  const behavior = { rejectModel: false, rejectThinking: false, modelId: "confirmed-model" };
+  let savedConfiguration = structuredClone(configuration);
+  const behavior = {
+    rejectModel: false,
+    rejectThinking: false,
+    rejectModelSave: false,
+    modelId: "confirmed-model",
+  };
   const request = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === "codexhost/thread/model/select") {
@@ -43,10 +49,15 @@ async function fixture(t: TestContext, native = false) {
       if (behavior.rejectModel) throw new RpcError("model/rejected", "Model rejected");
       if (native && (params.model as { id: string }).id === configuration.effectiveModel?.id)
         throw new RpcError("host/rejected", "Codex settings confirmation timed out");
+      const unchanged = (params.model as { id: string }).id === configuration.effectiveModel?.id;
       configuration = harnessModelSelectionStateSchema.parse({
         ...configuration,
-        effectiveModel: { id: behavior.modelId },
+        effectiveModel: unchanged ? configuration.effectiveModel : { id: behavior.modelId },
       });
+      if (behavior.rejectModelSave) {
+        throw new RpcError("model/save-failed", "Model was applied but could not be saved");
+      }
+      savedConfiguration = structuredClone(configuration);
       return structuredClone(configuration) as T;
     }
     if (method === "codexhost/thread/thinking/select") {
@@ -110,7 +121,7 @@ async function fixture(t: TestContext, native = false) {
     });
   const selections = () =>
     frames.filter((frame) => frame.type === "projection" && frame.key === "modelSelection");
-  return { host, sessions, read, select, selections, behavior };
+  return { host, sessions, read, select, selections, behavior, saved: () => savedConfiguration };
 }
 
 function expectedSelection(model: string, reasoningEffort = "auto", provider = "fake") {
@@ -147,21 +158,49 @@ it(
   },
 );
 
-it("changes native Thinking without resubmitting the unchanged Model", async (t) => {
-  const f = await fixture(t, true);
-  const before = f.host.requests.length;
-  assert.ok((await f.select("high", "native")).ok);
-  assert.deepEqual(
-    f.host.requests.slice(before).map(({ method }) => method),
-    ["codexhost/thread/inspect", "codexhost/thread/thinking/select"],
-  );
-  assert.deepEqual(f.selections().at(-1)?.value, expectedSelection("native", "high", "codex"));
-  const confirmed = f.host.requests.length;
-  assert.ok((await f.select("high", "native")).ok);
-  assert.deepEqual(
-    f.host.requests.slice(confirmed).map(({ method }) => method),
-    ["codexhost/thread/inspect"],
-  );
+for (const native of [false, true]) {
+  it(`changes ${native ? "native" : "external"} Thinking through its configuration owner`, async (t) => {
+    const f = await fixture(t, native);
+    const before = f.host.requests.length;
+    assert.ok((await f.select("high", "native")).ok);
+    assert.deepEqual(
+      f.host.requests.slice(before).map(({ method }) => method),
+      native
+        ? ["codexhost/thread/inspect", "codexhost/thread/thinking/select"]
+        : [
+            "codexhost/thread/inspect",
+            "codexhost/thread/model/select",
+            "codexhost/thread/thinking/select",
+          ],
+    );
+    assert.deepEqual(
+      f.selections().at(-1)?.value,
+      expectedSelection("native", "high", native ? "codex" : "fake"),
+    );
+    const confirmed = f.host.requests.length;
+    assert.ok((await f.select("high", "native")).ok);
+    assert.deepEqual(
+      f.host.requests.slice(confirmed).map(({ method }) => method),
+      native
+        ? ["codexhost/thread/inspect"]
+        : ["codexhost/thread/inspect", "codexhost/thread/model/select"],
+    );
+  });
+}
+
+it("retries Host persistence when the external Model was applied but could not be saved", async (t) => {
+  const f = await fixture(t);
+  f.behavior.rejectModelSave = true;
+  assert.equal((await f.select()).ok, false);
+  assert.equal(f.saved().effectiveModel?.id, "native");
+  assert.equal((await f.select(undefined, "confirmed-model")).ok, false);
+  assert.equal(f.saved().effectiveModel?.id, "native");
+  assert.deepEqual(f.selections(), []);
+
+  f.behavior.rejectModelSave = false;
+  assert.ok((await f.select(undefined, "confirmed-model")).ok);
+  assert.equal(f.saved().effectiveModel?.id, "confirmed-model");
+  assert.deepEqual(f.selections().at(-1)?.value, expectedSelection("confirmed-model"));
 });
 
 it("does not submit settings when native Model and Thinking are already selected", async (t) => {

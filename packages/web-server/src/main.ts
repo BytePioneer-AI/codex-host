@@ -100,7 +100,7 @@ import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
 import { RemoteSessions, remoteSessionId } from "./remote-sessions.ts";
-import { serveChClientGateway } from "./ch-client-gateway.ts";
+import { isLocalOwnerRequest, serveChClientGateway } from "./ch-client-gateway.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
 import { createOfficeEngine } from "./office-engine.ts";
 import { harnessIconStyles } from "./harness-icon-styles.ts";
@@ -960,7 +960,6 @@ const server = createWebServer((request, response) => {
           rpc,
           await resolvePeerEpoch(),
           SERVER_VERSION,
-          [resolve(values.workspace as string)],
           {
             attachments: peerAttachmentsAvailable,
             workspaceFiles: peerWorkspaceFilesAvailable,
@@ -993,6 +992,7 @@ const server = createWebServer((request, response) => {
       await serveChClientGateway(chHost, request, response, {
         authenticated: requestAuth !== undefined,
         safeMode: values["safe-mode"],
+        localOwner: isLocalOwnerRequest(request, trust, auth !== undefined, requestAuth),
       });
       return;
     }

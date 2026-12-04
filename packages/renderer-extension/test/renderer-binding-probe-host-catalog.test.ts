@@ -3007,4 +3007,106 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
     clickListener(sendEvent);
     expect(applyAgent.mock.calls.length).toBe(callsAfterMount + 1);
   });
+
+  it("deduplicates per-composer host lookups and skips full-document host scans on steady-state mutation scans while still detecting host switches", async () => {
+    installFakeBrowser();
+    let activeHost = "local";
+    const localClient = {
+      listHarnessPlugins: vi.fn(listHarnessPlugins),
+      inspectHarness: vi.fn(async () => readyInspection()),
+      inspectThread: vi.fn(async () => ({ owner: "codex", locked: true })),
+      inspectThreadUsage: vi.fn(async () => ({ threadId: "thread-a", usage: null })),
+      subscribeThreadUsage: () => () => undefined,
+    };
+    const remoteClient = {
+      listHarnessPlugins: vi.fn(listHarnessPlugins),
+      inspectHarness: vi.fn(async () => readyInspection()),
+      inspectThread: vi.fn(async () => ({ owner: "codex", locked: true })),
+      inspectThreadUsage: vi.fn(async () => ({ threadId: "thread-a", usage: null })),
+      subscribeThreadUsage: () => () => undefined,
+    };
+    const currentHostId = vi.fn((composer?: Element) => (composer ? activeHost : activeHost));
+    const knownHostIds = vi.fn(() => ["local", "remote-ssh:box"]);
+    const canOpenHandoff = vi.fn((_composer: Element, _hostId?: string | null) => true);
+
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "pi"],
+      defaultAgent: "codex",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      undefined,
+      {
+        currentHostId,
+        knownHostIds,
+        clientForHost: (hostId: string) => (hostId === "local" ? localClient : remoteClient),
+      } as never,
+      vi.fn(() => true),
+      canOpenHandoff,
+    );
+
+    const flushAnimationFrame = () => {
+      const callbacks = testState.animationFrames.splice(0);
+      for (const callback of callbacks) callback(0);
+    };
+    const triggerMutationScan = () => {
+      testState.notifyMutations?.([
+        {
+          type: "childList",
+          target: document.documentElement,
+          addedNodes: [],
+          removedNodes: [],
+        } as unknown as MutationRecord,
+      ]);
+      flushAnimationFrame();
+    };
+
+    try {
+      await vi.waitFor(() => expect(localClient.listHarnessPlugins).toHaveBeenCalledOnce());
+      currentHostId.mockClear();
+      knownHostIds.mockClear();
+      canOpenHandoff.mockClear();
+
+      // Steady-state scan: resolves each mounted composer's hostId once (shared with canOpenHandoff),
+      // and avoids redundant full-document knownHostIds() and unscoped currentHostId() scans.
+      triggerMutationScan();
+      expect(currentHostId).toHaveBeenCalledTimes(1);
+      expect(currentHostId).toHaveBeenCalledWith(testState.composer);
+      expect(knownHostIds).not.toHaveBeenCalled();
+      expect(canOpenHandoff).toHaveBeenCalledWith(testState.composer, "local");
+
+      // Host switch on the mounted composer is detected immediately on the next scan.
+      activeHost = "remote-ssh:box";
+      currentHostId.mockClear();
+      triggerMutationScan();
+      await vi.waitFor(() => expect(remoteClient.inspectThread).toHaveBeenCalledOnce());
+      expect(currentHostId).toHaveBeenCalledWith(testState.composer);
+      expect(currentHostId).toHaveBeenCalledWith(undefined);
+
+      // When a mounted composer's live host drops to null, scan() and renderMounted()
+      // both pass null (never stale mounted.hostId) to canOpenHandoff without looping.
+      activeHost = null as unknown as string;
+      canOpenHandoff.mockImplementation(
+        (_composer: Element, hostId?: string | null) => hostId != null,
+      );
+      canOpenHandoff.mockClear();
+      triggerMutationScan();
+      expect(canOpenHandoff).toHaveBeenCalledWith(testState.composer, null);
+      expect(canOpenHandoff.mock.calls.every(([, hostId]) => hostId === null)).toBe(true);
+      canOpenHandoff.mockClear();
+      triggerMutationScan();
+      expect(canOpenHandoff).toHaveBeenCalledTimes(1);
+      expect(canOpenHandoff).toHaveBeenCalledWith(testState.composer, null);
+
+      // Raw "durable" hostId is preserved for handoff availability checks instead of normalizing to null.
+      activeHost = "durable";
+      canOpenHandoff.mockClear();
+      triggerMutationScan();
+      expect(canOpenHandoff).toHaveBeenCalledWith(testState.composer, "durable");
+    } finally {
+      probe.dispose();
+    }
+  });
 });

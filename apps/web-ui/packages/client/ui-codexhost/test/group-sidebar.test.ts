@@ -7,6 +7,7 @@ import {
   canToggleMemberSidebarVisibility,
   deriveSidebarGroupRooms,
   isGroupMemberVisibleInSidebar,
+  parseGroupMaxAgentHopsInput,
 } from "../src/client/groups/derive.ts";
 import {
   resolveSessionGroupPrefixRoom,
@@ -205,5 +206,18 @@ describe("deriveSidebarGroupRooms", () => {
         true,
       ),
     ).toBe(false);
+  });
+});
+
+describe("parseGroupMaxAgentHopsInput", () => {
+  it("accepts only non-negative integers in 0..200 and rejects negatives, decimals, and junk", () => {
+    expect(parseGroupMaxAgentHopsInput("0")).toBe(0);
+    expect(parseGroupMaxAgentHopsInput(" 0 ")).toBe(0);
+    expect(parseGroupMaxAgentHopsInput("1")).toBe(1);
+    expect(parseGroupMaxAgentHopsInput("10")).toBe(10);
+    expect(parseGroupMaxAgentHopsInput("200")).toBe(200);
+    for (const invalid of ["-1", "-0", "0.5", "1.5", "201", "1e2", "", "   ", "0a", "abc"]) {
+      expect(parseGroupMaxAgentHopsInput(invalid)).toBeNull();
+    }
   });
 });

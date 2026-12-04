@@ -209,6 +209,7 @@ export async function runSharedHostService(
           stockCodex: values["stock-codex"] ?? "",
           official,
           owner,
+          sharedExternalStoreOwner: host.sharedExternalStoreOwner(),
           hostExtensions: host.hostExtensions,
           store,
           prices,

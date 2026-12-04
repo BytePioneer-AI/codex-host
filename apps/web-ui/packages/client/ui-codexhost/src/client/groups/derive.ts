@@ -6,7 +6,11 @@ import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/c
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
+import {
+  MAX_GROUP_AGENT_HOPS,
+  type GroupMember,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 
 export type GroupMemberRuntimeStatus = "running" | "idle" | "needs-you" | "muted";
@@ -191,6 +195,18 @@ export function formatGroupRelativeTime(
   const days = Math.floor(hours / 24);
   if (days < 7) return t("time.d", { n: String(days) });
   return t("time.w", { n: String(Math.floor(days / 7)) });
+}
+
+/**
+ * Parse a relay hop limit input strictly as a non-negative integer in `0..MAX_GROUP_AGENT_HOPS`.
+ * Rejects negatives, decimals, blanks, and out-of-range strings so invalid edits never coerce to `0`.
+ */
+export function parseGroupMaxAgentHopsInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/u.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed > MAX_GROUP_AGENT_HOPS) return null;
+  return parsed;
 }
 
 /** Clock time `HH:mm` for message bubbles. */

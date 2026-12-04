@@ -26,7 +26,7 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
   - `last_speaker`: Wakes the most recent active non-muted speaker (records only if none exists).
   - `all`: Wakes all active non-muted members in parallel (human messages only).
 - **Hard loop & safety bounds**:
-  - Agent-to-agent `@name` relay is controlled by room-level `allowAgentMentions` (default `true`) and halts at `maxAgentHops` (default `5`, max `20`), posting a system notice waiting for human input.
+  - Agent-to-agent `@name` relay is controlled by room-level `allowAgentMentions` (default `true`) and halts at `maxAgentHops` (default `10`, range `0–200`, where `0` disables the hop breaker for unlimited relay), posting a system notice waiting for human input when a finite limit is reached. Persisted/wire room payloads keep `maxAgentHops` within `1–20` and carry `0` or `21–200` in optional `relayHopLimit` for forward compatibility with `v0.34.0` readers.
   - Self-mentions are ignored; `@all` / `@所有人` is honored only for human messages and skips muted members.
   - Any new human message increments `humanEpoch` and cancels queued relays from superseded epochs; `relayPaused` stops automatic relays immediately.
   - Member permission approvals and questions surface back to the human without cross-member bypass.
@@ -53,4 +53,5 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
   - Users can toggle each member's visibility in **Group settings → Manage members** (`codexhost/groups/member/update` with `showInSidebar`, without bumping `rosterVersion`). This toggle is shown only in hosts whose sidebar supports member visibility filtering (CH Web / CH Desktop Shell) and omitted in the embedded Codex Desktop native shell and for remote Peers that do not advertise `groupMemberSidebarVisibility`.
 - **Direct jump navigation**: Clicking a member status pill in the Group Chat header or **View execution ↗** on a message jumps directly to that member's native Thread and displays a `← Back to Group` return pill in the conversation header.
 - **Composer controls**: Aligns with the restrained native Thread composer visual tokens and includes a name-first member-avatar quick-pick bar (`@name` chips + `@all`, hiding internal handles/IDs), inline `unmentionedPolicy` selector, `@` autocomplete, one-click message reply, and a top `Needs You` banner aggregating blocked member approvals/questions.
+- **Resizable content column**: Shares the main Conversation page's left/right drag handles and `dsh.conversation.contentWidth` width preference so resizing either view keeps timeline, `Needs You` banner, and composer widths synchronized.
 - **Scope**: Codex Desktop native shell UI entry, saved team templates, shared task boards, and multi-worktree auto-merge are not included in v1.

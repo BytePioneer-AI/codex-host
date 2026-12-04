@@ -945,6 +945,43 @@ export async function runDelegationCli(input: {
       );
       return 0;
     }
+    if (group === "thread" && command === "unwatch") {
+      rejectUnknown(parsed, ["--notify"]);
+      if (parsed.positionals.length > 1)
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "thread unwatch accepts at most one Thread identifier",
+        );
+      const notifyThread = value(parsed, "--notify");
+      // Never defaults to the caller: a successor removing its predecessor's watches names it.
+      if (!notifyThread)
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "--notify <thread> is required: the Thread whose notifications are removed",
+        );
+      const rawThread = parsed.positionals[0];
+      const target = rawThread
+        ? resolveThreadTarget(rawThread, undefined, { allowNonPeerRemote: true })
+        : undefined;
+      if (isRemoteHostId(target?.hostId))
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Cross-host thread unwatch is not supported yet",
+        );
+      writeResult(
+        "thread unwatch",
+        await requestRuntime({
+          environment,
+          path: "/v1/thread/unwatch",
+          body: {
+            notifyThreadId: normalizeNotifyTarget(notifyThread),
+            ...(target ? { threadId: target.threadId } : {}),
+          },
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        }),
+      );
+      return 0;
+    }
     if (group === "thread" && command === "watches") {
       rejectUnknown(parsed, []);
       if (parsed.positionals.length > 0)

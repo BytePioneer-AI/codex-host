@@ -7,6 +7,7 @@ import {
 } from "../src/codex-thread-unread.js";
 
 const cleanups: Array<() => void> = [];
+const sshHost = "remote-ssh:fixture";
 afterEach(() => {
   vi.useRealTimers();
   for (const stop of cleanups.splice(0)) stop();
@@ -16,7 +17,10 @@ afterEach(() => {
 function fixture(catalogShape: "map" | "query" = "map") {
   let ready = true;
   let identity = "first-account";
-  let executionHost = catalogShape === "query" ? "ssh-config-one" : undefined;
+  let executionHost = "ssh-config-one";
+  let configuredHost = executionHost;
+  let markerAccount = identity;
+  let markerHost = executionHost;
   let snapshot: Record<string, string[]> = {
     local: ["absent-child", "internal"],
     remote: ["read"],
@@ -25,7 +29,23 @@ function fixture(catalogShape: "map" | "query" = "map") {
   const scopeListeners = new Set<() => void>();
   const state = {
     identityKey: () => identity,
+    isHostBacked: () => true,
     executionHostKey: () => executionHost,
+    forHost(host: string) {
+      const account = identity;
+      const key = executionHost;
+      const current = () =>
+        ready &&
+        identity === account &&
+        markerAccount === account &&
+        executionHost === key &&
+        markerHost === key &&
+        Array.isArray(snapshot[host]);
+      return {
+        isReady: current,
+        has: (id: string) => (current() ? snapshot[host]?.includes(id) : undefined),
+      };
+    },
     isReady: () => ready,
     read: () => (ready ? snapshot : undefined),
     isUnread: (host: string, id: string) => snapshot[host]?.includes(id),
@@ -119,9 +139,21 @@ function fixture(catalogShape: "map" | "query" = "map") {
       urls: ["app://-/assets/loaded.js"],
     },
   } as unknown as Window;
-  const imported = async () => ({ state, arbitraryUnreadAlias: nativeUnread, nativeSummary });
-  const owned = { read: {} };
-  const watch = createDesktopThreadUnreadWatcher(owner, imported, undefined, () => owned);
+  const getExecutionHostKeys = vi.fn<() => Promise<Record<string, string>>>(async () => ({
+    [sshHost]: configuredHost,
+  }));
+  const appServices = {
+    executionHosts: () => {},
+    remoteConnections: () => {},
+    threadReadState: Object.assign(() => {}, { getExecutionHostKeys }),
+  };
+  const imported = async () => ({
+    state,
+    appServices,
+    arbitraryUnreadAlias: nativeUnread,
+    nativeSummary,
+  });
+  const watch = createDesktopThreadUnreadWatcher(owner, imported);
   const received: DesktopThreadUnreadSnapshot[] = [];
   const stop = watch(["absent-child", "read", "internal", "side-parent"], (value) =>
     received.push(value),
@@ -132,8 +164,12 @@ function fixture(catalogShape: "map" | "query" = "map") {
       byKey = projectCatalog();
       for (const refresh of [...scopeListeners]) refresh();
     },
-    setExecutionHost(key: string) {
-      executionHost = key;
+    changeConfiguredHost(key: string) {
+      configuredHost = key;
+      for (const receive of [...stateListeners]) receive();
+    },
+    switchAccount() {
+      identity = "second-account";
       for (const receive of [...stateListeners]) receive();
     },
     received,
@@ -143,13 +179,17 @@ function fixture(catalogShape: "map" | "query" = "map") {
     nativeUnread,
     nativeSummary,
     imported,
+    getExecutionHostKeys,
     watch,
     stop,
     stateListeners,
     scopeListeners,
-    change(saved: typeof snapshot, nextIdentity = identity) {
+    change(saved: typeof snapshot, nextIdentity = identity, nextExecutionHost = executionHost) {
       snapshot = saved;
       identity = nextIdentity;
+      executionHost = nextExecutionHost;
+      markerAccount = nextIdentity;
+      markerHost = nextExecutionHost;
       for (const receive of [...stateListeners]) receive();
       for (const refresh of [...scopeListeners]) refresh();
     },
@@ -220,205 +260,169 @@ it("does not attach native listeners after unloading during discovery or guess w
   expect(f.scopeListeners.size).toBe(0);
 });
 
-const catalogShapes = ["map", "query"] as const;
-it.each(catalogShapes)("keeps SSH unread scoped (%s)", async (shape) => {
-  const f = fixture(shape);
-  const remote = "remote-ssh:fixture";
-  const values: DesktopThreadUnreadSnapshot[] = [];
-  const stop = f.watch(["read"], (value) => values.push(value), remote);
-  cleanups.push(stop);
-  await new Promise((r) => setTimeout(r));
-  f.change({ [remote]: ["read"] });
-  expect(values.at(-1)).toEqual({ read: null }); // same UUID is cataloged on local
-  expect(f.received.at(-1)?.read).toBeNull();
-  f.entries.set("local:read", {
-    summary: { conversationId: "read", hostId: remote, hasUnreadTurn: true },
-  });
-  f.change({ local: [] }); // no persisted bucket yet
-  expect(values.at(-1)).toEqual({ read: true });
-  expect(f.received.at(-1)?.read).toBe(false);
-  f.change({ local: [], [remote]: ["read"] });
-  expect(f.received.at(-1)?.read).toBe(false);
-  expect(values.at(-1)).toEqual({ read: true });
-  f.change({ local: ["read"] }, "another-account");
-  expect(values.at(-1)).toEqual({ read: null });
-  f.change({ [remote]: [] }, "another-account");
-  expect(values.at(-1)).toEqual({ read: shape === "query" ? false : null });
-  f.entries.set("local:read", {
-    summary: { conversationId: "read", hostId: remote, hasUnreadTurn: false },
-  });
-  f.change({ [remote]: [] });
-  expect(values.at(-1)).toEqual({ read: false });
-  f.entries.delete("local:read");
-  f.change({ [remote]: ["read"] }); // internal/live fallback has no evidence of SSH ownership
-  expect(values.at(-1)).toEqual({ read: null });
-  stop();
-  const n = values.length;
-  f.change({ [remote]: ["read"] });
-  expect(values).toHaveLength(n);
-});
+function sidebarEntry(hostId: string, hasUnreadTurn: boolean) {
+  return { summary: { conversationId: "read", hostId, hasUnreadTurn } };
+}
 
-it.each(catalogShapes)("clears old SSH unread (%s)", async (shape) => {
-  vi.useFakeTimers();
-  const f = fixture(shape);
-  const host = "remote-ssh:fixture";
-  let connection: object | null = {};
-  let verified: object | null = null;
-  const owned = { read: {} };
-  const watch = createDesktopThreadUnreadWatcher(
-    f.owner,
-    f.imported,
-    () => connection,
-    (_host, current) => (current === verified ? owned : undefined),
-  );
-  const values: DesktopThreadUnreadSnapshot[] = [];
-  const attach = () => {
-    const stop = watch(["read"], (value) => values.push(value), host);
-    cleanups.push(stop);
-    return stop;
-  };
-  const summary = { conversationId: "read", hostId: host, hasUnreadTurn: true };
-  f.entries.set("local:read", { summary });
-  f.change({ [host]: ["read"] });
-  let stop = attach();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(values.at(-1)).toEqual({ read: true });
-  connection = null;
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(values.at(-1)).toEqual({ read: null });
-  connection = {};
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(values.at(-1)).toEqual({ read: null });
-  f.change({ [host]: ["read", "another-thread"] });
-  expect(values.at(-1)).toEqual({ read: null });
-  verified = connection;
-  f.entries.set("local:read", { summary: { ...summary } });
-  f.change({ [host]: ["read"] });
-  expect(values.at(-1)).toEqual({ read: true });
-  stop();
-  f.change({ local: [] }, "another-account");
-  stop = attach();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(values.at(-1)).toEqual({ read: null });
-  f.entries.set("local:read", { summary: { ...summary, hasUnreadTurn: false } });
-  f.change(shape === "query" ? { [host]: [] } : { local: [] });
-  expect(values.at(-1)).toEqual({ read: false });
-  stop();
-});
-
-it.each([false, true])(
-  "rejects older directory entries when a replacement watch requests new IDs (added in place: %s)",
-  async (addedInPlace) => {
+it.each(["map", "query"] as const)(
+  "requires scoped markers and directory ownership (%s)",
+  async (shape) => {
     vi.useFakeTimers();
-    const f = fixture();
-    const host = "remote-ssh:fixture";
-    let connection = {};
-    const watch = createDesktopThreadUnreadWatcher(f.owner, f.imported, () => connection);
-    const initial: DesktopThreadUnreadSnapshot[] = [];
-    const values: DesktopThreadUnreadSnapshot[] = [];
-    const entry = (hasUnreadTurn: boolean) => ({
-      summary: { conversationId: "sibling", hostId: host, hasUnreadTurn },
-    });
-    if (!addedInPlace) f.entries.set("local:sibling", entry(true));
-    f.entries.set("local:read", {
-      summary: { conversationId: "read", hostId: host, hasUnreadTurn: true },
-    });
-    const stop = watch(
-      [addedInPlace ? "read" : "not-in-catalog"],
-      (value) => initial.push(value),
-      host,
-    );
-    cleanups.push(stop);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(initial.at(-1)).toEqual(addedInPlace ? { read: true } : { "not-in-catalog": null });
-    if (addedInPlace) f.entries.set("local:sibling", entry(true));
-    stop();
-
-    connection = {};
-    cleanups.push(watch(["sibling"], (value) => values.push(value), host));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(values.at(-1)).toEqual({ sibling: null });
-    f.entries.set("local:sibling", entry(false));
-    f.change({ local: [] });
-    expect(values.at(-1)).toEqual({ sibling: false });
-  },
-);
-
-it("does not revive old unread on reprojection and waits for the replacement SSH route to own the thread", async () => {
-  vi.useFakeTimers();
-  const f = fixture("query");
-  const host = "remote-ssh:fixture";
-  let connection: object | null = {};
-  let verified = connection;
-  let nodes: Record<string, unknown> = { read: {} };
-  const saved = { [host]: ["read"] };
-  const values: DesktopThreadUnreadSnapshot[] = [];
-  f.entries.set("local:read", {
-    summary: { conversationId: "read", hostId: host, hasUnreadTurn: true },
-  });
-  f.reprojectCatalog();
-  f.change(saved);
-  const watch = createDesktopThreadUnreadWatcher(
-    f.owner,
-    f.imported,
-    () => connection,
-    (_host, current) => (current === verified ? nodes : undefined),
-  );
-  cleanups.push(watch(["read"], (value) => values.push(value), host));
-  await vi.advanceTimersByTimeAsync(0);
-  expect(values.at(-1)).toEqual({ read: true });
-
-  connection = null;
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(values.at(-1)).toEqual({ read: null });
-  connection = {};
-  await vi.advanceTimersByTimeAsync(1000);
-  f.reprojectCatalog();
-  expect(values.at(-1)).toEqual({ read: null });
-  f.change({ [host]: ["read", "sibling"] });
-  expect(values.at(-1)).toEqual({ read: null });
-
-  f.change(saved);
-  verified = connection;
-  nodes = { sibling: {} };
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(values.at(-1)).toEqual({ read: null });
-  nodes = { read: {} };
-  await vi.advanceTimersByTimeAsync(1000);
-  // A same-config reconnect can reuse the native markers once the new route proves ownership.
-  expect(values.at(-1)).toEqual({ read: true });
-});
-
-it.each(["account", "host"] as const)(
-  "requires new native markers after a %s change",
-  async (kind) => {
-    const f = fixture("query");
-    const host = "remote-ssh:fixture";
-    const saved = { [host]: ["read"] };
-    const values: DesktopThreadUnreadSnapshot[] = [];
-    f.entries.set("local:read", {
-      summary: { conversationId: "read", hostId: host, hasUnreadTurn: true },
-    });
-    f.change(saved);
-    const conn = {};
-    const owned = { read: {} };
+    const f = fixture(shape);
+    const connection = {};
+    const nodes = { read: {} };
     const watch = createDesktopThreadUnreadWatcher(
       f.owner,
       f.imported,
-      () => conn,
-      () => owned,
+      () => connection,
+      () => nodes,
     );
-    cleanups.push(watch(["read"], (value) => values.push(value), host));
-    await new Promise((resolve) => setTimeout(resolve));
-    expect(values.at(-1)).toEqual({ read: true });
+    const receive = vi.fn<(value: DesktopThreadUnreadSnapshot) => void>();
+    cleanups.push(watch(["read"], receive, sshHost));
+    f.change({ local: [], [sshHost]: ["read"] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(receive).toHaveBeenLastCalledWith({ read: null });
+    expect(f.received.at(-1)?.read).toBe(false);
 
-    if (kind === "account") f.change(saved, "account-two");
-    else f.setExecutionHost("ssh-config-two");
-    f.reprojectCatalog();
-    expect(values.at(-1)).toEqual({ read: null });
-    f.change({ ...saved });
-    expect(values.at(-1)).toEqual({ read: null });
-    f.change({ [host]: [] });
-    expect(values.at(-1)).toEqual({ read: false });
+    f.entries.set("local:read", sidebarEntry(sshHost, true));
+    f.change({ local: [] });
+    expect(receive).toHaveBeenLastCalledWith({ read: null });
+    f.change({ local: [], [sshHost]: ["read"] });
+    expect(receive).toHaveBeenLastCalledWith({ read: true });
+    expect(f.received.at(-1)?.read).toBe(false);
+
+    f.switchAccount();
+    expect(receive).toHaveBeenLastCalledWith({ read: null });
+    // A replacement entry in the very same legacy Map is valid with new native markers.
+    f.entries.set("local:read", sidebarEntry(sshHost, false));
+    f.change({ local: [], [sshHost]: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(receive).toHaveBeenLastCalledWith({ read: false });
   },
 );
+
+it("rejects an unseen old-account snapshot across an inactive unread subscription", async () => {
+  vi.useFakeTimers();
+  const f = fixture("query");
+  const connection = {};
+  const nodes = { read: {} };
+  const watch = createDesktopThreadUnreadWatcher(
+    f.owner,
+    f.imported,
+    () => connection,
+    () => nodes,
+  );
+  const receive = vi.fn<(value: DesktopThreadUnreadSnapshot) => void>();
+  f.entries.set("local:read", sidebarEntry(sshHost, true));
+  f.change({ [sshHost]: ["read"] });
+  const stop = watch(["read"], receive, sshHost);
+  cleanups.push(stop);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(receive).toHaveBeenLastCalledWith({ read: true });
+  stop();
+
+  f.change({ [sshHost]: ["read", "another"] });
+  f.switchAccount();
+  f.entries.set("local:read", sidebarEntry(sshHost, false));
+  f.reprojectCatalog();
+  receive.mockClear();
+  cleanups.push(watch(["read"], receive, sshHost));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(receive.mock.calls).toEqual([[{ read: null }]]);
+  f.change({ [sshHost]: [] });
+  expect(receive).toHaveBeenLastCalledWith({ read: false });
+});
+
+it("invalidates a retired native host before its key and markers are replaced", async () => {
+  vi.useFakeTimers();
+  const f = fixture("query");
+  const connection = {};
+  const nodes = { read: {} };
+  const watch = createDesktopThreadUnreadWatcher(
+    f.owner,
+    f.imported,
+    () => connection,
+    () => nodes,
+  );
+  const receive = vi.fn<(value: DesktopThreadUnreadSnapshot) => void>();
+  f.entries.set("local:read", sidebarEntry(sshHost, true));
+  f.change({ [sshHost]: ["read"] });
+  cleanups.push(watch(["read"], receive, sshHost));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(receive).toHaveBeenLastCalledWith({ read: true });
+
+  f.changeConfiguredHost("ssh-config-two");
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+  await vi.advanceTimersByTimeAsync(0);
+  // The connection and thread ID can stay the same while the app's config has changed.
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+  f.change({ [sshHost]: [] }, "first-account", "ssh-config-two");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(receive).toHaveBeenLastCalledWith({ read: false });
+});
+
+it("discards late route verification and restores same-config markers when the new tree arrives", async () => {
+  vi.useFakeTimers();
+  const f = fixture("query");
+  let connection: object | null = {};
+  let nodeConnection = connection;
+  let nodes: Record<string, unknown> = { read: {} };
+  const watch = createDesktopThreadUnreadWatcher(
+    f.owner,
+    f.imported,
+    () => connection,
+    (_host, current) => (current === nodeConnection ? nodes : undefined),
+  );
+  const receive = vi.fn<(value: DesktopThreadUnreadSnapshot) => void>();
+  f.entries.set("local:read", sidebarEntry(sshHost, true));
+  f.change({ [sshHost]: ["read"] });
+  cleanups.push(watch(["read"], receive, sshHost));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(receive).toHaveBeenLastCalledWith({ read: true });
+
+  connection = {};
+  let complete!: (keys: Record<string, string>) => void;
+  f.getExecutionHostKeys.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+
+  connection = {};
+  nodeConnection = connection;
+  nodes = { sibling: {} };
+  complete({ [sshHost]: "ssh-config-one" });
+  await vi.advanceTimersByTimeAsync(1000);
+  f.reprojectCatalog();
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+  nodes = { read: {} };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(receive).toHaveBeenLastCalledWith({ read: true });
+
+  connection = null;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+});
+
+it("does not use unscoped native markers for SSH", async () => {
+  const f = fixture();
+  f.state.isHostBacked = () => false;
+  const connection = {};
+  const nodes = { read: {} };
+  const watch = createDesktopThreadUnreadWatcher(
+    f.owner,
+    f.imported,
+    () => connection,
+    () => nodes,
+  );
+  const receive = vi.fn<(value: DesktopThreadUnreadSnapshot) => void>();
+  f.entries.set("local:read", sidebarEntry(sshHost, true));
+  f.change({ local: [], [sshHost]: ["read"] });
+  cleanups.push(watch(["read"], receive, sshHost));
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(receive.mock.calls).toEqual([[{ read: null }]]);
+  expect(f.getExecutionHostKeys).not.toHaveBeenCalled();
+});

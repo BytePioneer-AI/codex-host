@@ -402,6 +402,7 @@ it("a later navigation supersedes an in-flight click, and metadata listeners sto
     finish = resolve;
   });
   const navigated: string[] = [];
+  let slowSignal: AbortSignal | undefined;
   let presentation: ((host: string) => void) | undefined;
   const stop = vi.fn();
   const r = createDesktopExtensionApi(
@@ -410,13 +411,18 @@ it("a later navigation supersedes an in-flight click, and metadata listeners sto
       ready: () => true,
       sidebar: { rows: () => [], observe: () => () => {} },
       watchTree: () => () => {},
+      watchHostTree: () => () => {},
       describe: () => undefined,
       onHarnessChange: (cb) => {
         presentation = cb;
         return stop;
       },
-      openThread: async (id, signal) => {
-        if (id === "slow") await pending;
+      openThread: async (id, signal, host) => {
+        if (id === "slow") {
+          expect(host).toBe("remote-ssh:example");
+          slowSignal = signal;
+          await pending;
+        }
         signal.throwIfAborted();
         navigated.push(id);
       },
@@ -427,9 +433,12 @@ it("a later navigation supersedes an in-flight click, and metadata listeners sto
   r.api.harnesses.onChange!(changed);
   presentation!("remote-ssh:example");
   const slow = r.api.navigate.openThread("slow", { hostId: "remote-ssh:example" });
+  const cancelled = expect(slow).rejects.toMatchObject({ name: "AbortError" });
+  expect(slowSignal?.aborted).toBe(false);
   await r.api.navigate.openThread("fast");
+  expect(slowSignal?.aborted).toBe(true);
   finish();
-  await expect(slow).rejects.toThrow();
+  await cancelled;
   expect(navigated).toEqual(["fast"]);
   r.stopDeliveries();
   r.reclaim();

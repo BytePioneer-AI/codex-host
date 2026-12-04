@@ -1,5 +1,10 @@
 import { committedReactAncestors } from "@codexhost/desktop-control/renderer-bindings";
 import { loadCodexNativeServices } from "./codex-native-services.js";
+import {
+  SIDEBAR_THREAD_HOST_ID_ATTRIBUTE,
+  SIDEBAR_THREAD_ID_ATTRIBUTE,
+  SIDEBAR_THREAD_ROW_SELECTOR,
+} from "./renderer-sidebar-agent-icons.js";
 
 interface NativeNavigationBus {
   handlers: Map<string, unknown>;
@@ -20,6 +25,17 @@ function isNavigationBus(value: unknown): value is NativeNavigationBus {
   );
 }
 
+function localThreadNeedsScrollPreservation(ownerWindow: Window, threadId: string): boolean {
+  const sidebar = ownerWindow.document?.querySelector("[data-app-action-sidebar-scroll]");
+  if (!sidebar) return false;
+  return ![...sidebar.querySelectorAll<HTMLElement>(SIDEBAR_THREAD_ROW_SELECTOR)].some(
+    (row) =>
+      (row.getAttribute(SIDEBAR_THREAD_HOST_ID_ATTRIBUTE) || "local") === "local" &&
+      row.getAttribute(SIDEBAR_THREAD_ID_ATTRIBUTE)?.replace(/^local:/u, "") === threadId &&
+      row.getClientRects().length > 0,
+  );
+}
+
 /** Opens a Thread through the same native route as the Desktop sidebar. */
 export async function openCodexThread(
   threadId: string,
@@ -37,7 +53,9 @@ export async function openCodexThread(
     path:
       `/local/${encodeURIComponent(threadId)}` +
       (remote ? "?hostId=" + encodeURIComponent(remote.hostId) : ""),
-    ...(remote ? { state: { preserveSidebarScroll: true } } : {}),
+    ...(remote || localThreadNeedsScrollPreservation(ownerWindow, threadId)
+      ? { state: { preserveSidebarScroll: true } }
+      : {}),
   });
 }
 

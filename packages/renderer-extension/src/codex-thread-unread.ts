@@ -8,9 +8,26 @@ import { loadCodexNativeServices } from "./codex-native-services.js";
 interface NativeThreadReadState {
   read(): unknown;
   identityKey(): string;
+  isHostBacked?(): boolean;
   executionHostKey?(hostId: string): unknown;
+  forHost?(hostId: string): { isReady(): boolean };
   isReady(): boolean;
   subscribe(observer: { type: "snapshot"; listener(): void }): () => void;
+}
+
+interface NativeAppServices {
+  threadReadState: { getExecutionHostKeys(): Promise<unknown> };
+}
+
+function isNativeAppServices(value: unknown): value is NativeAppServices {
+  // Desktop exposes RPC stubs that are callable for any property name. Match the
+  // service registry's own bindings before asking it for execution host keys.
+  return (
+    record(value) &&
+    Object.hasOwn(value, "executionHosts") &&
+    Object.hasOwn(value, "remoteConnections") &&
+    typeof Object.getOwnPropertyDescriptor(value, "threadReadState")?.value === "function"
+  );
 }
 
 type NativeSidebarUnread = (get: RendererAppScope["get"], sidebarKey: string) => boolean;
@@ -93,78 +110,9 @@ export function createDesktopThreadUnreadWatcher(
   }
   const loadState = cachedService(isNativeThreadReadState);
   const loadReader = cachedService(isNativeSidebarUnread);
-
-  interface SshUnreadIdentity {
-    account: string;
-    executionHost: string | undefined;
-    connection: object | null;
-    generation: number;
-    markerGeneration: number;
-    catalog: WeakRef<Map<unknown, unknown>> | undefined;
-    catalogEntries: WeakMap<object, number>;
-    markerSnapshots: WeakMap<object, number>;
-    buckets: WeakMap<object, number>;
-  }
-  // Track old data across replacement subscriptions without retaining Desktop's catalogs.
-  const sshState = new Map<string, SshUnreadIdentity>();
-  const rememberCatalog = (
-    state: SshUnreadIdentity,
-    hostId: string,
-    catalog: Map<unknown, unknown>,
-  ) => {
-    for (const entry of catalog.values()) {
-      if (
-        record(entry) &&
-        record(entry.summary) &&
-        entry.summary.hostId === hostId &&
-        !state.catalogEntries.has(entry)
-      )
-        state.catalogEntries.set(entry, state.generation);
-    }
-  };
+  const loadAppServices = cachedService(isNativeAppServices);
   const connectionChecks = new Set<() => void>();
   let timer: ReturnType<typeof setInterval> | undefined;
-  const defaultConnection = {};
-  const connectionFor = (hostId: string) =>
-    resolveSshConnection ? resolveSshConnection(hostId) : defaultConnection;
-  function getSshState(
-    hostId: string,
-    account: string,
-    executionHost: string | undefined,
-    connection: object | null,
-  ) {
-    let state = sshState.get(hostId);
-    if (!state) {
-      state = {
-        account,
-        executionHost,
-        connection,
-        generation: 0,
-        markerGeneration: 0,
-        catalogEntries: new WeakMap(),
-        catalog: undefined,
-        markerSnapshots: new WeakMap(),
-        buckets: new WeakMap(),
-      };
-      sshState.set(hostId, state);
-    } else if (
-      state.account !== account ||
-      state.executionHost !== executionHost ||
-      state.connection !== connection
-    ) {
-      const previousCatalog = state.catalog?.deref();
-      if (previousCatalog) rememberCatalog(state, hostId, previousCatalog);
-      // Host-backed markers belong to an account and configured execution host,
-      // so a new transport alone does not replace a proven marker scope.
-      if (state.account !== account || state.executionHost !== executionHost || !executionHost)
-        state.markerGeneration++;
-      state.account = account;
-      state.executionHost = executionHost;
-      state.connection = connection;
-      state.generation++;
-    }
-    return state;
-  }
 
   return (
     threadIds: readonly string[],
@@ -187,84 +135,125 @@ export function createDesktopThreadUnreadWatcher(
 
     publish(unknown());
     if (ids.length) {
-      void Promise.all([loadState(), loadReader()]).then(([state, unread]) => {
-        if (disposed || !state || !unread) return;
-        const remote = hostId !== "local";
-        let connection = remote ? connectionFor(hostId) : null;
+      const remote = hostId !== "local";
+      const services = [loadState(), loadReader(), remote ? loadAppServices() : null] as const;
+      void Promise.all(services).then(([state, unread, app]) => {
+        if (disposed || !state || !unread || (remote && !app)) return;
+        let connection: object | null = null;
         let observedNodes: Readonly<Record<string, unknown>> | undefined;
-        const executionHostFor = () => {
-          const key =
-            remote && typeof state.executionHostKey === "function"
-              ? state.executionHostKey(hostId)
-              : undefined;
-          return typeof key === "string" && key ? key : undefined;
-        };
+        let lastNativeSnapshot: unknown;
+        let validated:
+          | {
+              connection: object;
+              account: string;
+              key: string;
+              confirmed: boolean;
+            }
+          | undefined;
+        const connectionFor = () => (remote ? (resolveSshConnection?.(hostId) ?? null) : null);
         const currentNodes = () =>
           connection ? readSshTreeNodes?.(hostId, connection) : undefined;
-        const refresh = () => {
+        const executionHost = () =>
+          typeof state.executionHostKey === "function" ? state.executionHostKey(hostId) : undefined;
+        const refresh = (fromNative = false) => {
           const current = ++revision;
           stopScope();
           stopScope = () => {};
           if (disposed) return;
-          const identity = state.identityKey();
-          const executionHost = executionHostFor();
-          connection = remote ? connectionFor(hostId) : null;
-          const identityState = remote
-            ? getSshState(hostId, identity, executionHost, connection)
-            : undefined;
-          observedNodes = currentNodes();
-          if (remote && !connection) return publish(unknown());
-          const generation = identityState?.generation;
-          const markerGeneration = identityState?.markerGeneration;
-          const scope = readRendererAppScope(ownerWindow.document);
-          if (!scope) return publish(unknown());
           try {
-            const ready = () => {
-              const saved = state.read();
-              return state.isReady() && record(saved) && (remote || Array.isArray(saved.local));
-            };
-            if (!ready()) return publish(unknown());
+            const identity = state.identityKey();
+            connection = connectionFor();
+            observedNodes = currentNodes();
+            const nativeSnapshot = state.read();
+            // Desktop notifies on retirement before replacing the saved markers.
+            // An unchanged snapshot can invalidate a key check, never authenticate one.
+            const mayHaveRetired = fromNative && nativeSnapshot === lastNativeSnapshot;
+            lastNativeSnapshot = nativeSnapshot;
+            if (remote) {
+              const key = executionHost();
+              if (
+                !app ||
+                !connection ||
+                typeof state.isHostBacked !== "function" ||
+                state.isHostBacked() !== true ||
+                typeof state.forHost !== "function" ||
+                !state.isReady() ||
+                typeof key !== "string" ||
+                !key
+              ) {
+                validated = undefined;
+                return publish(unknown());
+              }
+              if (
+                mayHaveRetired ||
+                validated?.connection !== connection ||
+                validated.account !== identity ||
+                validated.key !== key
+              ) {
+                const attempt = { connection, account: identity, key, confirmed: false };
+                validated = attempt;
+                publish(unknown());
+                if (disposed) return;
+                void Promise.resolve()
+                  .then(() =>
+                    !disposed && validated === attempt
+                      ? app.threadReadState.getExecutionHostKeys()
+                      : undefined,
+                  )
+                  .then((keys) => {
+                    if (disposed || validated !== attempt) return;
+                    attempt.confirmed =
+                      record(keys) && Object.hasOwn(keys, hostId) && keys[hostId] === key;
+                    refresh();
+                  })
+                  .catch(() => {
+                    if (!disposed && validated === attempt) publish(unknown());
+                  });
+                return;
+              }
+              if (!validated.confirmed) return publish(unknown());
+            } else if (
+              !state.isReady() ||
+              !record(nativeSnapshot) ||
+              !Array.isArray(nativeSnapshot.local)
+            ) {
+              return publish(unknown());
+            }
+            const scope = readRendererAppScope(ownerWindow.document);
+            if (!scope) return publish(unknown());
+            const proof = remote ? validated : undefined;
+            const hostRead = proof ? state.forHost?.(hostId) : undefined;
             const closeScope = scope.watch(({ get }) => {
               if (disposed || current !== revision) return;
               try {
+                const saved = state.read();
                 if (
-                  !ready() ||
+                  !state.isReady() ||
+                  !record(saved) ||
                   identity !== state.identityKey() ||
-                  (identityState &&
-                    (identityState.generation !== generation ||
-                      executionHostFor() !== executionHost ||
-                      connectionFor(hostId) !== connection))
+                  (proof
+                    ? validated !== proof ||
+                      executionHost() !== proof.key ||
+                      connectionFor() !== proof.connection ||
+                      !hostRead?.isReady()
+                    : !Array.isArray(saved.local))
                 )
                   return publish(unknown());
-                const saved = state.read();
-                const bucket =
-                  record(saved) && Object.hasOwn(saved, hostId) ? saved[hostId] : undefined;
-                const snapshotEpoch = record(saved)
-                  ? identityState?.markerSnapshots.get(saved)
-                  : undefined;
-                const bucketEpoch = Array.isArray(bucket)
-                  ? identityState?.buckets.get(bucket)
-                  : undefined;
+                observedNodes = currentNodes();
+                // On the native host-backed path, the scoped handle's readiness covers this
+                // bucket. Build a Set to avoid scanning the same list for every Thread.
+                const bucket = Object.hasOwn(saved, hostId) ? saved[hostId] : undefined;
                 const marked =
-                  Array.isArray(bucket) &&
-                  bucket.every((id) => typeof id === "string") &&
-                  (snapshotEpoch === undefined || snapshotEpoch === markerGeneration) &&
-                  (bucketEpoch === undefined || bucketEpoch === markerGeneration)
+                  Array.isArray(bucket) && bucket.every((id) => typeof id === "string")
                     ? new Set<string>(bucket)
                     : null;
-                if (identityState && record(saved) && snapshotEpoch === undefined)
-                  identityState.markerSnapshots.set(saved, identityState.markerGeneration);
-                if (identityState && Array.isArray(bucket) && bucketEpoch === undefined)
-                  identityState.buckets.set(bucket, identityState.markerGeneration);
-                observedNodes = currentNodes();
                 let others: Set<string> | undefined;
                 const markedElsewhere = (id: string) => {
                   if (!others) {
                     others = new Set();
-                    if (record(saved))
-                      for (const [host, list] of Object.entries(saved))
-                        if (host !== hostId && Array.isArray(list))
-                          for (const item of list) if (typeof item === "string") others.add(item);
+                    for (const [host, list] of Object.entries(saved))
+                      if (host !== "local" && Array.isArray(list))
+                        for (const item of list) if (typeof item === "string") others.add(item);
                   }
                   return others.has(id);
                 };
@@ -272,66 +261,28 @@ export function createDesktopThreadUnreadWatcher(
                   ids.map((id) => {
                     const key = `local:${id}`;
                     let catalogHost: unknown;
-                    let catalogEntry: Record<string, unknown> | undefined;
-                    let summaryUnread: unknown;
-                    let usesCatalogQuery = false;
                     const value = unread((...args) => {
                       const dependency = get(...args);
                       const catalog = record(dependency) ? dependency.byKey : undefined;
                       if (isNativeCatalogByKey(catalog)) {
-                        if (
-                          identityState &&
-                          catalog instanceof Map &&
-                          identityState.catalog?.deref() !== catalog
-                        ) {
-                          const previousCatalog = identityState.catalog?.deref();
-                          if (previousCatalog)
-                            rememberCatalog(identityState, hostId, previousCatalog);
-                          rememberCatalog(identityState, hostId, catalog);
-                          identityState.catalog = new WeakRef(catalog);
-                        }
                         const entry: unknown = catalog.get(key);
                         if (
                           record(entry) &&
                           record(entry.summary) &&
                           entry.summary.conversationId === id
-                        ) {
+                        )
                           catalogHost = entry.summary.hostId;
-                          summaryUnread = entry.summary.hasUnreadTurn;
-                          if (catalog instanceof Map) {
-                            catalogEntry = entry;
-                          } else if (identityState && catalogHost === hostId) {
-                            const reference = catalog.reference(key);
-                            usesCatalogQuery =
-                              record(reference) &&
-                              reference.hostId === hostId &&
-                              reference.conversationId === id;
-                          }
-                        }
                       }
                       return dependency;
                     }, key);
-                    // A rebuilt sidebar index cannot authenticate unread data from a retired host
-                    // or account. After a transition require the live tree on the matching route.
-                    if (identityState) {
-                      if (catalogHost !== hostId) return [id, null];
-                      if (usesCatalogQuery) {
-                        if (identityState.generation > 0) {
-                          // shortcut: IDs outside the live tree stay unknown until ownership can be verified in one SSH batch.
-                          if (!observedNodes || !Object.hasOwn(observedNodes, id))
-                            return [id, null];
-                          return [id, marked?.has(id) ?? null];
-                        }
-                      } else {
-                        if (!catalogEntry) return [id, null];
-                        const entryEpoch = identityState.catalogEntries.get(catalogEntry);
-                        if (entryEpoch !== undefined && entryEpoch !== generation)
-                          return [id, null];
-                        if (entryEpoch === undefined)
-                          identityState.catalogEntries.set(catalogEntry, identityState.generation);
-                      }
-                      if (marked) return [id, marked.has(id)];
-                      return [id, typeof summaryUnread === "boolean" ? summaryUnread : null];
+                    if (proof) {
+                      if (
+                        catalogHost !== hostId ||
+                        !observedNodes ||
+                        !Object.hasOwn(observedNodes, id)
+                      )
+                        return [id, null];
+                      return [id, marked?.has(id) ?? null];
                     }
                     if (catalogHost !== undefined && catalogHost !== hostId)
                       return [id, marked?.has(id) ?? null];
@@ -351,12 +302,9 @@ export function createDesktopThreadUnreadWatcher(
             publish(unknown());
           }
         };
-        if (hostId !== "local" && resolveSshConnection) {
+        if (remote && resolveSshConnection) {
           const check = () => {
-            if (
-              !disposed &&
-              (connectionFor(hostId) !== connection || currentNodes() !== observedNodes)
-            )
+            if (!disposed && (connectionFor() !== connection || currentNodes() !== observedNodes))
               refresh();
           };
           connectionChecks.add(check);
@@ -372,8 +320,9 @@ export function createDesktopThreadUnreadWatcher(
           };
         }
         try {
-          stopState = state.subscribe({ type: "snapshot", listener: refresh });
-          refresh();
+          stopState = state.subscribe({ type: "snapshot", listener: () => refresh(true) });
+          if (disposed) stopState();
+          else refresh();
         } catch {
           stopScope();
           stopState();

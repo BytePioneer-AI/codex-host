@@ -1,10 +1,14 @@
+// @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { openCodexThread } from "../src/codex-schedule-navigation.js";
 import { openSshExtensionThread } from "../src/desktop-extension-api.js";
 import { loadCodexNativeServices } from "../src/codex-native-services.js";
 
 vi.mock("../src/codex-native-services.js", () => ({ loadCodexNativeServices: vi.fn() }));
-afterEach(() => vi.resetAllMocks());
+afterEach(() => {
+  vi.resetAllMocks();
+  document.body.replaceChildren();
+});
 const host = "remote-ssh-codex-managed:example+a/b";
 const signal = new AbortController().signal;
 const win = {} as Window;
@@ -45,3 +49,35 @@ it("drops navigation if the connection changes while discovering the native bus"
   ).rejects.toThrow("disconnected");
   expect(dispatchHostMessage).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["unmounted", null, true],
+  ["hidden", "local", true],
+  ["same ID on SSH", host, true],
+  ["visible", "local", false],
+] as const)(
+  "preserves local sidebar scroll for a %s row when needed",
+  async (name, rowHost, preserve) => {
+    const dispatchHostMessage = vi.fn();
+    vi.mocked(loadCodexNativeServices).mockResolvedValue({ dispatchHostMessage });
+    const sidebar = document.createElement("div");
+    sidebar.setAttribute("data-app-action-sidebar-scroll", "");
+    document.body.append(sidebar);
+    if (rowHost) {
+      const row = document.createElement("div");
+      row.setAttribute("data-app-action-sidebar-thread-row", "");
+      row.setAttribute("data-app-action-sidebar-thread-host-id", rowHost);
+      row.setAttribute("data-app-action-sidebar-thread-id", "local:child");
+      vi.spyOn(row, "getClientRects").mockReturnValue({
+        length: name === "hidden" ? 0 : 1,
+      } as DOMRectList);
+      sidebar.append(row);
+    }
+    await openCodexThread("child", signal, window);
+    expect(dispatchHostMessage).toHaveBeenCalledExactlyOnceWith({
+      type: "navigate-to-route",
+      path: "/local/child",
+      ...(preserve ? { state: { preserveSidebarScroll: true } } : {}),
+    });
+  },
+);

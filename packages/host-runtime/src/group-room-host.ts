@@ -73,6 +73,7 @@ interface Wake {
 type FinalText = () => string | undefined | Promise<string | undefined>;
 interface Flight {
   wake: Wake;
+  startedAtMs: number;
   turnId?: string;
   early: Map<string, FinalText>;
   completing?: boolean;
@@ -577,6 +578,10 @@ export class GroupRoomHost {
     const activeTurn = sender ? this.options.activeTurn(sender.threadId) : undefined;
     const matchingFlight =
       flight?.turnId && (sourceTurnId ?? activeTurn) === flight.turnId ? flight : undefined;
+    const durationMs =
+      sender && matchingFlight !== undefined
+        ? Math.max(0, Math.round(performance.now() - matchingFlight.startedAtMs))
+        : undefined;
     const wake = matchingFlight?.wake;
     const hop = sender ? (wake?.hop ?? 0) : 0;
     const originMemberId = sender ? (wake?.originMemberId ?? sender.memberId) : "";
@@ -608,6 +613,7 @@ export class GroupRoomHost {
             senderName: sender.displayName,
             senderThreadId: sender.threadId,
             sourceTurnId: sourceTurnId ?? activeTurn ?? undefined,
+            ...(durationMs !== undefined ? { durationMs } : {}),
           }
         : {}),
     });
@@ -744,6 +750,7 @@ export class GroupRoomHost {
       if (wakes.get(key) !== wake || this.#closed) continue;
       const flight: Flight = {
         wake: { ...wake },
+        startedAtMs: performance.now(),
         early: new Map(),
       };
       this.#flights.set(threadId, flight);

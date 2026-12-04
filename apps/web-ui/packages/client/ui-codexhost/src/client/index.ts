@@ -763,6 +763,9 @@ export function apply(ctx: ClientContext): void {
           locale: GROUPS_NS,
           inject: (): GroupChatPageFace => ({
             groupStore,
+            sessions: scope.sessions,
+            panelInfo: scope.layout.panelInfo,
+            groupPanelId: GROUP_CHAT_PANEL_ID,
             sessionsList: scope.sessions.list,
             sessionStatus: scope.uiSession.sessionStatus,
             workspacesList: scope.workspaces.list,

@@ -141,6 +141,7 @@ export const groupMessageSchema = z.object({
   mentionedMemberIds: z.array(groupMemberIdSchema),
   mentionAll: z.boolean().optional(),
   hopCount: nonnegativeInteger,
+  durationMs: nonnegativeInteger.optional(),
   createdAt: timestamp,
 });
 

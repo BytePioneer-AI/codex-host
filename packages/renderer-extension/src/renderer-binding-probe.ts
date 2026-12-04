@@ -131,6 +131,7 @@ import {
 } from "./desktop-surfaces-lifecycle.js";
 import type { PickerRoleOption } from "./renderer-agent-picker.js";
 import { installRendererSidebarThreadState } from "./renderer-sidebar-thread-state.js";
+import { installRendererSidebarProjectPagination } from "./renderer-sidebar-project-pagination.js";
 import { createRendererUsageStatisticsSource } from "./renderer-usage-statistics-source.js";
 import { createRendererSkillLibrary, type RendererSkillContext } from "./renderer-skill-library.js";
 import { installRendererSkillReferences } from "./renderer-skill-reference.js";
@@ -964,6 +965,7 @@ export function installRendererBindingProbe(
     return null;
   };
   const sidebarThreadState = installRendererSidebarThreadState();
+  const stopSidebarProjectPagination = installRendererSidebarProjectPagination();
   const catalogForWindow = sidebarCatalogForWindow(() => loadSidebarCatalog(window));
   const sidebarDom = new BrowserSidebarAgentIconDom(document);
   const sidebarAgentIcons = installRendererSidebarAgentIcons({
@@ -4504,6 +4506,7 @@ export function installRendererBindingProbe(
       skillLibrary.dispose();
       disposeSkillReferences();
       stopSidebarClosures();
+      stopSidebarProjectPagination();
       sidebarAgentIcons.dispose();
       sidebarThreadState.dispose();
       nativeScheduleControls.dispose();

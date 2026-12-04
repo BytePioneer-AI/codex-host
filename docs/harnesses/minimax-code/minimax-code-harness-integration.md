@@ -30,4 +30,10 @@ Model、Thinking 和权限模式来自原生广告与设置回执。权限模式
 
 会话用量来自 ACP `usage_update`。插件显示有效的已用上下文和窗口 Token 计数，以及可用的原生 USD 成本。缺失或无效的字段省略。请求级计量和全局用量统计尚未接入。
 
-当前未提供无人值守执行、Fork、回滚、会话导入、自主 Turn 或 Subagent。MiniMax Code `0.7.1` 的 ACP Fork 只能复制当前 Session，并校验工作目录，接口没有指定历史 Turn 的检查点。接收委派所需的普通 Prompt、审批和提问回落已经验证，多成员端到端委派尚未验证。插件构建与本地启用独立于 Codexhost 发行包。
+## 原生 Subagent
+
+在父 Turn 中让 Model 使用 MiniMax Code 的原生 `task`。Codexhost 在发起委派的 Turn 中显示一张委派卡片；同一 Turn 发起的多个直属子会话聚合在该卡片内。原生 `task` 结果建立子会话与父 Turn 的关联，ACP 委派通知补充状态，并在后台任务于父 Turn 结束后变化时更新子会话状态。恢复父历史时使用原生 journal 工具结果和任务记录中的父 Turn ID；不会把委派树里的历史成员挂到新的 Turn。
+
+从委派卡片打开子会话可只读查看其 `messages.jsonl` 中的用户与助手文本、推理、工具调用及结果和上下文压缩标记。插件以 `mode=ro&immutable=1` 读取 SQLite，核对数据根、工作目录及直属关系。运行中的 SQLite 尚未 checkpoint 时，仅在当前 ACP Session 已验证直属关联并报告原生创建时间的情况下，按该时间验证并读取确切的子会话目录和 manifest。原生通知触发合并后的 transcript 刷新，不轮询存储。此入口不会启动子会话或写入原生存储，不支持发送消息、恢复或停止子会话。
+
+当前未提供无人值守执行、Fork、回滚、会话导入或自主 Turn。MiniMax Code `0.7.1` 的 ACP Fork 只能复制当前 Session，并校验工作目录，接口没有指定历史 Turn 的检查点。接收委派所需的普通 Prompt、审批和提问回落已经验证，多成员端到端委派尚未验证。插件构建与本地启用独立于 Codexhost 发行包。

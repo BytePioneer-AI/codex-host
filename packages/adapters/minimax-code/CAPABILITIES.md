@@ -36,7 +36,7 @@
 | B8a | 命令与 Skill 目录 | 原生有则必做 | P0 | 支持 | `src/acp-transport.ts`、`src/session.ts` | `0.7.1` 的原生 `available_commands_update` 实测含 132 条。真实插件 Session 返回过滤后的 129 条（7 个命令、122 个 Skill，含 `codexhost-delegation`），逐项吻合。`/help` 返回原生临时结果。Fixture 覆盖整表替换、未知命令拒绝与 Skill 参数传递 | Session 独立目录。公共过滤规则在这次对照中排除了 `new`、`model`、`mcp` |
 | B9 | 审批 | 原生有则必做 | P0 | 支持 | `src/session.ts` | 在隔离数据根中用原生 `permission.json` 的 v2 `ask` 规则触发真实 shell 审批。原生提供 Allow once、Allow always 和 Deny，选择 Allow once 后命令输出预期内容并以 `0` 退出 | Deny 响应由 ACP Fixture 覆盖 |
 | B10 | 提问 | 原生有则必做 | P0 | 支持 | `src/session.ts`、`src/questionnaire.ts`、`src/history.ts` | 实机收到 Question 即作答，原生继续成功。提问 Turn 的实时 Ref 与冷读相同，继续 Turn 具有独立 Ref，恢复后两者一致。原进程和恢复后的新 Prompt 均成功。Fixture 覆盖表单与工具元数据逆序、ingress 未完成、重复响应和身份冲突 | 继续 Turn 通过快照提供。确认原生入口就绪最多等待 5 秒，超时返回 `unavailable` |
-| B11 | 原生 Subagent | 原生有则必做 | P2 | 不支持 | | | |
+| B11 | 原生 Subagent | 原生有则必做 | P2 | 支持 | `src/subagents.ts`、`src/subagent-history.ts` | `0.7.1` 隔离原生 ACP 探针验证前台与后台 `task`、委派通知和子 Session 记录；`test/adapter.test.ts` 覆盖分组、状态、只读快照和 WAL 期间的刷新 | 在父 Turn 中让 Model 使用原生 `task`，再从委派卡片打开子会话的只读 transcript；不支持发送、恢复或停止子会话 |
 | B12 | 自主 Turn | 原生有则必做 | P1 | 不支持 | `src/configuration.ts` | | |
 | B13 | 会话用量 | 原生有则必做 | P1 | 支持 | `src/acp-transport.ts`、`src/session.ts` | Fixture 覆盖打开时的 `initialUsage` 和后续 `session.usage.changed`，验证上下文 Token 和可选的原生 USD 成本 | 仅使用 ACP `usage_update` 已提供的有效字段，缺失字段省略 |
 | B14 | 请求级计量 | 原生有则必做 | P2 | 不支持 | | | |

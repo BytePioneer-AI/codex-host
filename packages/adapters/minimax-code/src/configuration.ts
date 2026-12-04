@@ -86,6 +86,7 @@ export function capabilities(configuration?: Configuration): HarnessSessionCapab
       permissionModeScope: "live",
     },
     history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+    subagents: { observe: true, readTranscript: true },
     autonomousTurns: { observe: false },
     steer: false,
     persistentPlan: false,

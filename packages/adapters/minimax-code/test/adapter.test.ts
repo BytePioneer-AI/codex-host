@@ -1,11 +1,21 @@
-import { chmod, copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
-import type { HarnessOutput, HarnessResult } from "@codexhost/harness-adapter";
+import type { HarnessOutput, HarnessResult, HostSubagentState } from "@codexhost/harness-adapter";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { projectMiniMaxSessionObservation } from "../src/acp-transport.js";
 import { createHarnessAdapter } from "../src/plugin.js";
@@ -81,15 +91,14 @@ beforeEach(async () => {
   ]);
   const db = new DatabaseSync(join(sqlite, "runtime-state.sqlite"));
   db.exec(`PRAGMA journal_mode = WAL;
-    CREATE TABLE local_runtime_sessions (session_id TEXT PRIMARY KEY, workspace_dir TEXT, history_relative_dir TEXT);
+    CREATE TABLE local_runtime_sessions (session_id TEXT PRIMARY KEY, workspace_dir TEXT, history_relative_dir TEXT, parent_session_id TEXT, session_kind TEXT, title TEXT);
+    CREATE TABLE local_runtime_background_tasks (task_id TEXT PRIMARY KEY, owner_session_id TEXT, kind TEXT, status TEXT, created_at_ms INTEGER, record_json TEXT);
     CREATE TABLE local_runtime_message_rows (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, msg_id TEXT NOT NULL, role TEXT, turn_id TEXT, data_json TEXT NOT NULL, UNIQUE(session_id,msg_id));
     CREATE TABLE local_runtime_turn_ingress (session_id TEXT, turn_id TEXT PRIMARY KEY, status TEXT, accepted_at_ms INTEGER, completed_at_ms INTEGER, accepted_sequence INTEGER);
     CREATE TABLE questionnaire_requests (request_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, msg_id TEXT, status TEXT NOT NULL);`);
-  db.prepare("INSERT INTO local_runtime_sessions VALUES (?, ?, ?)").run(
-    nativeSessionId,
-    cwd,
-    relative,
-  );
+  db.prepare(
+    "INSERT INTO local_runtime_sessions (session_id, workspace_dir, history_relative_dir, session_kind) VALUES (?, ?, ?, 'conversation')",
+  ).run(nativeSessionId, cwd, relative);
   db.close();
   adapter = await createHarnessAdapter({
     environment: { ...process.env, MINIMAX_DATA_DIR: data },
@@ -115,8 +124,8 @@ async function nextMatching(
   }
 }
 
-const start = (text: string) =>
-  ({ type: "turn.start", turnId, input: [{ type: "text", text }] }) as const;
+const start = (text: string, id = turnId) =>
+  ({ type: "turn.start", turnId: id, input: [{ type: "text", text }] }) as const;
 
 function completed(outputs: AsyncIterator<HarnessOutput>) {
   const items: HarnessOutput[] = [];
@@ -129,6 +138,205 @@ function completed(outputs: AsyncIterator<HarnessOutput>) {
     return { ...output.event, items };
   });
 }
+
+test("groups native Subagents by spawning Turn and refreshes authenticated read-only child history", async () => {
+  const child = `mvs_${"2".repeat(32)}`;
+  const foreground = `mvs_${"3".repeat(32)}`;
+  const otherTurnId = hostTurnIdSchema.parse("10000000-1111-4222-8333-444444444444");
+  const lastTurnId = hostTurnIdSchema.parse("20000000-1111-4222-8333-444444444444");
+  const sqlite = join(data, "v2", "sqlite");
+  const dbPath = join(sqlite, "runtime-state.sqlite");
+  const history = join(
+    data,
+    "v2",
+    "sessions",
+    `2026/01/01/12-00-01-002-session_${Buffer.from(child).toString("base64url")}`,
+  );
+  const messages = join(history, "messages.jsonl");
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  expect(session.capabilities.subagents).toEqual({ observe: true, readTranscript: true });
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("spawn children")));
+  const spawned = await completed(outputs);
+  expect(spawned.outcome).toMatchObject({ status: "succeeded" });
+  const originalGroup = spawned.items.flatMap((output) => {
+    if (output.kind !== "event" || output.event.type !== "item.completed") return [];
+    const item = output.event.snapshot.item;
+    return item.type === "subagentDelegation" ? [item] : [];
+  });
+  const expected = [
+    {
+      nativeSubagentId: child,
+      description: "Child 0",
+      role: "explore",
+      background: true,
+      status: "running",
+    },
+    {
+      nativeSubagentId: foreground,
+      description: "Child 1",
+      role: "explore",
+      background: false,
+      status: "interrupted",
+    },
+  ] satisfies Partial<HostSubagentState>[];
+  expect(originalGroup).toMatchObject([{ operation: "spawn", subagents: expected }]);
+  expect(spawned.items).toContainEqual({
+    kind: "event",
+    event: {
+      type: "item.updated",
+      turnId,
+      itemId: originalGroup[0]?.itemId,
+      update: { type: "subagents.replace", subagents: originalGroup[0]?.subagents },
+    },
+  });
+  const parent = session.initialState.nativeRef!;
+  const readChild = (nativeSubagentId = child) =>
+    adapter.subagents!.readSnapshot({ parent, nativeSubagentId, cwd });
+  const parentSnapshot = () => adapter.readSnapshot!({ nativeRef: parent, cwd });
+  expect(await readChild()).toMatchObject({ ok: false, error: { code: "sessionNotFound" } });
+  const uri = pathToFileURL(dbPath);
+  uri.search = "mode=ro&immutable=1";
+  const checkpointed = new DatabaseSync(uri, { readOnly: true });
+  try {
+    expect(
+      checkpointed
+        .prepare("SELECT session_id FROM local_runtime_sessions WHERE session_id = ?")
+        .get(child),
+    ).toBeUndefined();
+  } finally {
+    checkpointed.close();
+  }
+  await mkdir(history, { recursive: true });
+  const manifest = {
+    schemaVersion: 1,
+    layout: "v2-final-dated-session",
+    sessionId: child,
+    paths: { sessionDir: history, messages },
+    createdAtMs: Date.UTC(2026, 0, 1, 12, 0, 1, 2),
+  };
+  const manifestPath = join(history, "manifest.json");
+  await writeFile(manifestPath, JSON.stringify({ ...manifest, createdAtMs: 0 }));
+  expect(await readChild()).toMatchObject({ ok: false, error: { code: "protocolError" } });
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  const row = (id: string, message: Record<string, unknown>) =>
+    `${JSON.stringify({ message_id: id, turn_id: "child-turn-0", message })}\n`;
+  const answer = row("child-answer", {
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "child reasoning" },
+      { type: "text", text: "child answer" },
+      { type: "toolCall", id: "child-tool", name: "read", arguments: { file_path: "example.txt" } },
+    ],
+  });
+  await writeFile(
+    messages,
+    row("child-prompt", {
+      role: "user",
+      content: [{ type: "text", text: "child prompt" }],
+    }) + answer.slice(0, -1),
+  );
+  const before = value(await readChild());
+  expect(before.turns).toMatchObject([
+    {
+      nativeTurnRef: { nativeSessionId: child, nativeTurnKey: "child-turn-0" },
+      input: [{ type: "text", text: "child prompt" }],
+      items: [],
+      outcome: { status: "unknown" },
+    },
+  ]);
+  const restored = value(await parentSnapshot());
+  expect(restored.turns[0]?.items.map(({ item }) => item)).toContainEqual(originalGroup[0]);
+  const isChildRefresh = (output: HarnessOutput) =>
+    output.kind === "event" &&
+    output.event.type === "subagent.transcript.changed" &&
+    output.event.nativeSubagentId === child;
+  if (!spawned.items.some(isChildRefresh)) await nextMatching(outputs, isChildRefresh);
+
+  await appendFile(
+    messages,
+    "\n" +
+      row("child-result", {
+        role: "toolResult",
+        toolCallId: "child-tool",
+        toolName: "read",
+        isError: false,
+        content: [{ type: "text", text: "file contents" }],
+      }) +
+      row("child-compaction", { role: "compactionSummary", summary: "old context" }),
+  );
+  value(await session.execute(start("refresh children", otherTurnId)));
+  const later = await completed(outputs);
+  expect(later.outcome).toMatchObject({ status: "succeeded" });
+  expect(later.items).toContainEqual({
+    kind: "event",
+    event: {
+      type: "subagent.state.changed",
+      nativeSubagentId: child,
+      status: "pending",
+      resultSummary: "MiniMax Code status: future-native-status",
+    },
+  });
+  if (!later.items.some(isChildRefresh)) await nextMatching(outputs, isChildRefresh);
+  expect(value(await readChild()).turns[0]?.items).toMatchObject([
+    { item: { type: "reasoning", text: "child reasoning" } },
+    { item: { type: "agentMessage", text: "child answer" } },
+    {
+      item: {
+        type: "toolExecution",
+        toolName: "read",
+        arguments: { file_path: "example.txt" },
+        output: { content: [{ type: "text", text: "file contents" }] },
+      },
+      outcome: { status: "succeeded" },
+    },
+    { item: { type: "contextCompaction" } },
+  ]);
+  value(await session.execute(start("finish children", lastTurnId)));
+  expect((await completed(outputs)).items).toContainEqual({
+    kind: "event",
+    event: {
+      type: "subagent.state.changed",
+      nativeSubagentId: child,
+      status: "interrupted",
+    },
+  });
+  expect(
+    value(await parentSnapshot()).turns.map(
+      (turn) => turn.items.filter(({ item }) => item.type === "subagentDelegation").length,
+    ),
+  ).toEqual([1, 0, 0]);
+  await session.close();
+
+  const dbBefore = await readFile(dbPath);
+  expect(value(await readChild()).turns).toMatchObject([
+    {
+      outcome: { status: "cancelled" },
+      items: expect.arrayContaining([
+        {
+          item: expect.objectContaining({ type: "agentMessage", text: "child answer" }),
+          outcome: expect.anything(),
+        },
+      ]),
+    },
+  ]);
+  expect(await readFile(dbPath)).toEqual(dbBefore);
+  expect(await readdir(sqlite)).toEqual(["runtime-state.sqlite"]);
+  expect(
+    await adapter.subagents!.readSnapshot({
+      parent: { ...parent, nativeSessionId: foreground },
+      nativeSubagentId: child,
+      cwd,
+    }),
+  ).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+  const db = new DatabaseSync(dbPath);
+  db.exec("ALTER TABLE local_runtime_sessions DROP COLUMN parent_session_id");
+  db.close();
+  expect(await readChild()).toMatchObject({ ok: false, error: { code: "protocolError" } });
+  expect(value(await parentSnapshot()).turns[1]?.items.map(({ item }) => item)).toContainEqual(
+    expect.objectContaining({ type: "agentMessage", text: "answer" }),
+  );
+});
 
 test("uses exact journal identity across a competing writer, Approval, compacted read and native resume", async () => {
   const inspection = await adapter.inspect({ cwd });

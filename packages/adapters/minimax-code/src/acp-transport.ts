@@ -216,7 +216,10 @@ export class AcpTransport {
     const result = await this.rpc(
       this.connection.initialize({
         protocolVersion: PROTOCOL_VERSION,
-        clientCapabilities: { elicitation: { form: {} } },
+        clientCapabilities: {
+          elicitation: { form: {} },
+          _meta: { "minimax-code/extensions": true },
+        },
         clientInfo: { name: "codexhost", version: "1" },
       }),
       10_000,

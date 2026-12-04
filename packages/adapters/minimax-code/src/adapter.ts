@@ -3,6 +3,7 @@ import type {
   HarnessAdapter,
   HarnessResult,
   HarnessSession,
+  HarnessSubagentCapability,
   HostThreadSnapshot,
   InspectHarnessInput,
   OpenSessionInput,
@@ -19,6 +20,7 @@ import { readHistory, validateSessionRef } from "./history.js";
 import { cliVersion, dataRoot, resolveMiniMaxCode, runMiniMaxCode } from "./installation.js";
 import { failure, HARNESS_ID, MiniMaxError, nativeError, VERIFIED_VERSION } from "./native.js";
 import { MiniMaxSession } from "./session.js";
+import { readSubagentHistory } from "./subagent-history.js";
 
 const INSTALLATION = "https://github.com/MiniMax-AI/MiniMax-Code#installation";
 
@@ -136,6 +138,29 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
       return failure(error);
     }
   }
+
+  readonly subagents: HarnessSubagentCapability = {
+    readSnapshot: async (input) => {
+      try {
+        this.#requireOpen();
+        const cwd = workspace(input.cwd);
+        const root = dataRoot(this.environment, cwd);
+        const parent = validateSessionRef(input.parent, root);
+        let createdAtMs: number | undefined;
+        for (const session of this.#sessions) {
+          if (session.root !== root || session.cwd !== cwd) continue;
+          createdAtMs = session.childCreatedAtMs(parent, input.nativeSubagentId);
+          if (createdAtMs !== undefined) break;
+        }
+        return {
+          ok: true,
+          value: readSubagentHistory(root, cwd, parent, input.nativeSubagentId, createdAtMs),
+        };
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  };
 
   async open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>> {
     let session: MiniMaxSession | undefined;

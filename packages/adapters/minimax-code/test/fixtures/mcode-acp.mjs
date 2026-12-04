@@ -3,6 +3,11 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 
 const sessionId = `mvs_${"1".repeat(32)}`;
+const backgroundId = `mvs_${"2".repeat(32)}`;
+const foregroundId = `mvs_${"3".repeat(32)}`;
+const historicalId = `mvs_${"4".repeat(32)}`;
+const nestedId = `mvs_${"5".repeat(32)}`;
+const childCreatedAtMs = Date.UTC(2026, 0, 1, 12, 0, 1, 2);
 const wire = "m:fixture:local:v:thinking";
 const send = (message) =>
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -53,6 +58,110 @@ if (process.argv.includes("--version")) {
   let questionInput;
   let selected;
   const questionToolId = "reused-model-tool-id";
+  let delegationExtensions = false;
+  let delegationWriter;
+  const member = (id, parent, status, offset) => ({
+    sessionId: id,
+    parentSessionId: parent,
+    agentName: "explore",
+    task: "Fixture task",
+    status,
+    createdAtMs: childCreatedAtMs,
+    updatedAtMs: childCreatedAtMs + offset,
+  });
+  function delegation(members, method = "mcode/session/delegation_update") {
+    if (delegationExtensions) {
+      send({
+        method,
+        params: { sessionId, snapshot: { schemaVersion: 1, rootSessionId: sessionId, members } },
+      });
+    }
+  }
+  function spawnChildren(input, cwd) {
+    delegationWriter = new DatabaseSync(
+      join(process.env.MINIMAX_DATA_DIR, "v2", "sqlite", "runtime-state.sqlite"),
+    );
+    delegationWriter.exec("PRAGMA wal_autocheckpoint = 0");
+    delegation([
+      member(backgroundId, sessionId, "running", 100),
+      member(historicalId, sessionId, "completed", 99),
+      member(nestedId, backgroundId, "running", 100),
+    ]);
+    const tools = [backgroundId, foregroundId].map((childId, i) => {
+      const background = i === 0;
+      const toolCallId = `task-${i}`;
+      const rawInput = {
+        description: `Child ${i}`,
+        agent_name: "explore",
+        run_in_background: background,
+      };
+      const rawOutput = {
+        details: {
+          status: background ? "started" : "aborted",
+          agent_name: "explore",
+          sub_session_id: childId,
+          sub_turn_id: `child-turn-${i}`,
+        },
+      };
+      delegationWriter
+        .prepare(`INSERT INTO local_runtime_sessions VALUES (?, ?, ?, ?, 'task', ?)`)
+        .run(
+          childId,
+          cwd,
+          `2026/01/01/12-00-01-002-session_${Buffer.from(childId).toString("base64url")}`,
+          sessionId,
+          rawInput.description,
+        );
+      delegationWriter
+        .prepare(`INSERT INTO local_runtime_background_tasks VALUES (?, ?, 'subagent', ?, ?, ?)`)
+        .run(
+          `bg_${i}`,
+          sessionId,
+          background ? "running" : "aborted",
+          childCreatedAtMs,
+          JSON.stringify({
+            metadata: {
+              childSessionId: childId,
+              parentSessionId: sessionId,
+              parentTurnId: "spawn-native-turn",
+              executionMode: background ? "background" : "foreground",
+              agentName: "explore",
+            },
+          }),
+        );
+      delegationWriter
+        .prepare(`INSERT INTO local_runtime_turn_ingress VALUES (?, ?, ?, ?, ?, NULL)`)
+        .run(
+          childId,
+          rawOutput.details.sub_turn_id,
+          background ? "running" : "aborted",
+          childCreatedAtMs,
+          null,
+        );
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId,
+        name: "task",
+        title: "task",
+        kind: "other",
+      });
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId,
+        status: "completed",
+        rawInput,
+        rawOutput,
+      });
+      return {
+        tool_name: "task",
+        tool_call_id: toolCallId,
+        tool_call_args: JSON.stringify(rawInput),
+        tool_call_result_data: JSON.stringify(rawOutput),
+      };
+    });
+    journal("spawn-native-turn", "spawn-native-output", input, tools);
+    text("spawn-native-output", "parent answer");
+  }
   function journal(key, messageId, input, toolCalls, status = "completed") {
     const db = new DatabaseSync(
       join(process.env.MINIMAX_DATA_DIR, "v2", "sqlite", "runtime-state.sqlite"),
@@ -226,6 +335,8 @@ if (process.argv.includes("--version")) {
     }
     switch (method) {
       case "initialize":
+        delegationExtensions =
+          params.clientCapabilities?._meta?.["minimax-code/extensions"] === true;
         result(id, {
           protocolVersion: 1,
           agentInfo: { name: "minimax-code", version: "0.7.1" },
@@ -250,6 +361,7 @@ if (process.argv.includes("--version")) {
         result(id, { configOptions: configOptions() });
         break;
       case "session/close":
+        delegationWriter?.close();
         commands([{ name: "late" }]);
         result(id, {});
         break;
@@ -291,6 +403,40 @@ if (process.argv.includes("--version")) {
             usage({ used: 0, size: 0, cost: { amount: 0.25, currency: "USD" } });
             usage({ used: -1, size: 0.5, cost: { amount: -1, currency: "USD" } });
           }
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        if (input === "spawn children") {
+          spawnChildren(input, params.cwd ?? process.cwd());
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        if (input === "refresh children") {
+          const status = member(backgroundId, sessionId, "future-native-status", 200);
+          delegation([member(backgroundId, sessionId, "completed", 300)], "other/extension");
+          delegation([status]);
+          delegation([status]);
+          journal("refresh-native-turn", "refresh-native-output", input);
+          text("refresh-native-output", "next parent answer");
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        if (input === "finish children") {
+          const final = member(backgroundId, sessionId, "canceled", 300);
+          delegation([final]);
+          delegation([final]);
+          delegationWriter
+            .prepare(
+              "UPDATE local_runtime_background_tasks SET status = 'canceled' WHERE task_id = 'bg_0'",
+            )
+            .run();
+          delegationWriter
+            .prepare(
+              "UPDATE local_runtime_turn_ingress SET status = 'aborted' WHERE session_id = ?",
+            )
+            .run(backgroundId);
+          journal("finish-native-turn", "finish-native-output", input);
+          text("finish-native-output", "last parent answer");
           result(id, { stopReason: "end_turn" });
           break;
         }

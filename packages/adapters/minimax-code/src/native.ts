@@ -5,6 +5,10 @@ import type { HarnessError, HarnessErrorCode, HarnessResult } from "@codexhost/h
 export const HARNESS_ID = harnessIdSchema.parse("minimax-code");
 export const VERIFIED_VERSION = "0.7.1";
 
+export function isSessionId(value: unknown): value is string {
+  return typeof value === "string" && /^mvs_[0-9a-f]{32}$/u.test(value);
+}
+
 export class MiniMaxError extends Error {
   constructor(
     readonly code: HarnessErrorCode,

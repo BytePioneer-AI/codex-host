@@ -1,33 +1,45 @@
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import type {
-  HistoricalTurnOutcome,
+  HostSubagentState,
   HostThreadSnapshot,
   HostTurnSnapshot,
 } from "@codexhost/harness-adapter";
 import {
   nativeSessionRefSchema,
-  nativeTurnRefSchema,
   type NativeSessionRef,
   type NativeTurnRef,
 } from "@codexhost/shared-contracts";
-import { containedPath } from "./installation.js";
-import { HARNESS_ID, MiniMaxError, nativeError, nativeId, record } from "./native.js";
-import { fileChangeItem, itemId, toolItems } from "./projection.js";
+import {
+  addHistoryCompaction,
+  addHistoryText,
+  addHistoryTool,
+  historyTurn,
+  turnRef,
+  type SqlRow,
+} from "./history-projection.js";
+import {
+  exactPath,
+  historyDatabasePath,
+  historyError,
+  historyLedger,
+  journalSidecars,
+  ledgerRows,
+  missing,
+  readJson,
+  validateColumns,
+} from "./history-storage.js";
+import { HARNESS_ID, isSessionId, MiniMaxError, nativeId, record } from "./native.js";
 import { questionnaireRequestId } from "./questionnaire.js";
+import { addHistoricalDelegations } from "./subagent-history.js";
+import { taskResultState } from "./subagents.js";
 
 const LOCATOR_KIND = "mcode-data-root-v1";
-const SESSION_ID = /^mvs_[0-9a-f]{32}$/u;
-const DATED_DIR =
-  /^\d{4}\/(?:0[1-9]|1[0-2])\/(?:0[1-9]|[12]\d|3[01])\/(?:[01]\d|2[0-3])-[0-5]\d-[0-5]\d-\d{3}-session_([A-Za-z0-9_-]+)$/u;
-const MAX_LEDGER_BYTES = 64 * 1024 * 1024;
-
-type SqlRow = Record<string, SQLOutputValue>;
 
 export function sessionRef(id: string, root: string): NativeSessionRef {
-  if (!SESSION_ID.test(id)) throw historyError("Invalid MiniMax Code Session ID");
+  if (!isSessionId(id)) throw historyError("Invalid MiniMax Code Session ID");
   return nativeSessionRefSchema.parse({
     harnessId: HARNESS_ID,
     nativeSessionId: id,
@@ -42,7 +54,7 @@ export function validateSessionRef(ref: NativeSessionRef, root: string): string 
   if (
     !parsed.success ||
     ref.harnessId !== HARNESS_ID ||
-    !SESSION_ID.test(ref.nativeSessionId) ||
+    !isSessionId(ref.nativeSessionId) ||
     locator?.kind !== LOCATOR_KIND ||
     locator.dataRoot !== root ||
     Object.keys(locator).length !== 2
@@ -53,15 +65,6 @@ export function validateSessionRef(ref: NativeSessionRef, root: string): string 
     );
   }
   return ref.nativeSessionId;
-}
-
-function turnRef(id: string, key: string): NativeTurnRef {
-  return nativeTurnRefSchema.parse({
-    harnessId: HARNESS_ID,
-    nativeSessionId: id,
-    nativeTurnKey: key,
-    formatVersion: 1,
-  });
 }
 
 export function validateKnownTurns(
@@ -87,61 +90,15 @@ export function validateKnownTurns(
   }
 }
 
-function historyError(message = "Unrecognized MiniMax Code history schema"): MiniMaxError {
-  return new MiniMaxError("protocolError", message);
-}
-
-function missing(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
-}
-
-function exactPath(root: string, candidate: string): string {
-  const actual = containedPath(root, candidate);
-  if (path.relative(candidate, actual) !== "")
-    throw historyError("MiniMax Code history is not at its expected path");
-  return actual;
-}
-
-function readJson(text: string): Record<string, unknown> {
-  try {
-    const value = record(JSON.parse(text));
-    if (value) return value;
-  } catch {
-    /* Report a content-free protocol error. */
-  }
-  throw historyError();
-}
-
-function validateColumns(db: DatabaseSync, table: string, required: Record<string, string>): void {
-  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
-  for (const [name, type] of Object.entries(required)) {
-    if (!columns.some((col) => col.name === name && col.type === type)) throw historyError();
-  }
-}
-
-function journalSidecars(root: string, dbPath: string): number {
-  return ["-wal", "-shm"].reduce((count, suffix) => {
-    const file = `${dbPath}${suffix}`;
-    try {
-      if (!lstatSync(file).isFile()) throw historyError("Invalid MiniMax Code SQLite sidecar");
-      exactPath(root, file);
-      return count + 1;
-    } catch (error) {
-      if (!missing(error)) throw error;
-      return count;
-    }
-  }, 0);
-}
-
 function withHistory<T>(
   root: string,
   cwd: string,
   id: string,
   read: (db: DatabaseSync, ledger: string) => T,
 ): T {
-  if (!SESSION_ID.test(id)) throw historyError("Invalid MiniMax Code Session ID");
+  if (!isSessionId(id)) throw historyError("Invalid MiniMax Code Session ID");
   try {
-    const dbPath = exactPath(root, path.join(root, "v2", "sqlite", "runtime-state.sqlite"));
+    const dbPath = historyDatabasePath(root);
     const sidecars = journalSidecars(root, dbPath);
     if (sidecars === 1) throw historyError("MiniMax Code SQLite sidecars are in transition");
     const coldUri = pathToFileURL(dbPath);
@@ -189,27 +146,7 @@ function withHistory<T>(
           "MiniMax Code Session belongs to another workspace",
         );
       }
-      const relative = session.history_relative_dir;
-      const encoded = typeof relative === "string" && DATED_DIR.exec(relative)?.[1];
-      if (typeof relative !== "string" || encoded !== Buffer.from(id).toString("base64url"))
-        throw historyError();
-      const directory = exactPath(root, path.join(root, "v2", "sessions", relative));
-      const manifest = readFileSync(
-        exactPath(directory, path.join(directory, "manifest.json")),
-        "utf8",
-      );
-      const value = readJson(manifest);
-      const ledger = path.join(directory, "messages.jsonl");
-      const paths = record(value.paths);
-      if (
-        value.schemaVersion !== 1 ||
-        value.layout !== "v2-final-dated-session" ||
-        value.sessionId !== id ||
-        paths?.sessionDir !== directory ||
-        paths.messages !== ledger
-      )
-        throw historyError();
-      const valueRead = read(db, ledger);
+      const valueRead = read(db, historyLedger(root, id, session.history_relative_dir));
       if (sidecars === 0 && journalSidecars(root, dbPath) !== 0) {
         throw historyError("MiniMax Code SQLite sidecars appeared during a cold read");
       }
@@ -341,29 +278,15 @@ export function correlatedTurn(
   });
 }
 
-function historicalOutcome(status: SQLOutputValue | undefined): HistoricalTurnOutcome {
-  if (status === "completed") return { status: "succeeded" };
-  if (status === "aborted") return { status: "cancelled" };
-  if (status === "failed") return { status: "failed", error: nativeError(undefined) };
-  return {
-    status: "unknown",
-    reason: "MiniMax Code has no durable terminal outcome for this Turn",
-  };
-}
-
-function addJournalItems(turn: HostTurnSnapshot, data: Record<string, unknown>, cwd: string): void {
+function addJournalItems(
+  turn: HostTurnSnapshot,
+  data: Record<string, unknown>,
+  cwd: string,
+  children?: Map<string, HostSubagentState>,
+): void {
   if (typeof data.msg_id !== "string") throw historyError();
-  for (const [type, text] of [
-    ["reasoning", data.thinking_content],
-    ["agentMessage", data.msg_content],
-  ] as const) {
-    if (typeof text === "string" && text !== "") {
-      turn.items.push({
-        item: { type, text, itemId: itemId(type, data.msg_id) },
-        outcome: { status: "succeeded" },
-      });
-    }
-  }
+  addHistoryText(turn, "reasoning", data.msg_id, data.thinking_content);
+  addHistoryText(turn, "agentMessage", data.msg_id, data.msg_content);
   if (!Array.isArray(data.tool_calls)) return;
   for (const value of data.tool_calls) {
     const tool = record(value);
@@ -374,65 +297,35 @@ function addJournalItems(turn: HostTurnSnapshot, data: Record<string, unknown>, 
     const status = result?.isError === true ? "failed" : result ? "completed" : undefined;
     const update = {
       name: tool.tool_name,
-      kind: tool.tool_name === "bash" ? "execute" : undefined,
       rawInput: input ?? tool.tool_call_args,
       rawOutput: result,
       status,
     };
-    const items = toolItems(tool.tool_call_id, update, cwd);
-    const filePath = input?.file_path;
-    const patch = record(result?.details)?.patch;
-    if (
-      tool.tool_name === "edit" &&
-      tool.tool_call_status === 2 &&
-      status === "completed" &&
-      nativeId(filePath) &&
-      !/[\r\n]/u.test(filePath) &&
-      typeof patch === "string" &&
-      patch.startsWith(`--- ${filePath}\n+++ ${filePath}\n@@ `)
-    ) {
-      items.push(
-        fileChangeItem(tool.tool_call_id, [{ path: filePath, kind: "update", unifiedDiff: patch }]),
-      );
+    if (children) {
+      const child = taskResultState(update);
+      if (child && child.subagentId !== turn.nativeTurnRef.nativeSessionId) {
+        children.set(child.subagentId, child);
+      }
     }
-    for (const item of items) {
-      const outcome =
-        status === "completed"
-          ? ({ status: "succeeded" } as const)
-          : status === "failed"
-            ? ({ status: "failed", error: nativeError(undefined) } as const)
-            : ({ status: "cancelled" } as const);
-      const previous = turn.items.findIndex(
-        ({ item: existing }) => existing.itemId === item.itemId,
-      );
-      if (previous < 0) turn.items.push({ item, outcome });
-      else turn.items[previous] = { item, outcome };
-    }
+    addHistoryTool(turn, tool.tool_call_id, update, cwd, tool.tool_call_status === 2);
   }
 }
 
 function addLedgerCompactions(ledger: string, turns: Map<string, HostTurnSnapshot>): void {
-  const file = exactPath(path.dirname(ledger), ledger);
-  if (statSync(file).size > MAX_LEDGER_BYTES)
-    throw historyError("MiniMax Code history ledger exceeds the supported size");
-  const contents = readFileSync(file, "utf8");
-  const lines = contents.split("\n");
-  // A native process may still be appending the final line.
-  lines.pop();
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    const row = readJson(line);
+  for (const row of ledgerRows(ledger)) {
     const data = record(row.message);
     if (data?.role !== "compactionSummary" || !nativeId(row.turn_id) || !nativeId(row.message_id))
       continue;
-    turns.get(row.turn_id)?.items.push({
-      item: { type: "contextCompaction", itemId: itemId("compaction", row.message_id) },
-      outcome: { status: "succeeded" },
-    });
+    addHistoryCompaction(turns.get(row.turn_id), row.message_id);
   }
 }
 
-export function readHistory(root: string, cwd: string, id: string): HostThreadSnapshot {
+export function readHistory(
+  root: string,
+  cwd: string,
+  id: string,
+  includeDelegations = true,
+): HostThreadSnapshot {
   return withHistory(root, cwd, id, (db, ledger) => {
     const ingress = db
       .prepare(
@@ -442,6 +335,7 @@ export function readHistory(root: string, cwd: string, id: string): HostThreadSn
     const metadata = new Map(ingress.map((row) => [row.turn_id, row]));
     if (metadata.size !== ingress.length) throw historyError();
     const turns = new Map<string, HostTurnSnapshot>();
+    const groups = new Map<string, Map<string, HostSubagentState>>();
     for (const row of db
       .prepare(
         "SELECT msg_id, role, turn_id, data_json FROM local_runtime_message_rows WHERE session_id = ? ORDER BY id",
@@ -450,28 +344,20 @@ export function readHistory(root: string, cwd: string, id: string): HostThreadSn
       if (!nativeId(row.turn_id) || (row.role !== "user" && row.role !== "assistant")) continue;
       const data = journalData(row);
       const key = row.turn_id;
-      let turn = turns.get(key);
-      if (!turn) {
-        const entry = metadata.get(key);
-        turn = {
-          nativeTurnRef: turnRef(id, key),
-          input: [],
-          items: [],
-          outcome: historicalOutcome(entry?.status),
-          ...(typeof entry?.accepted_at_ms === "number"
-            ? { startedAtMs: entry.accepted_at_ms }
-            : {}),
-          ...(typeof entry?.completed_at_ms === "number"
-            ? { completedAtMs: entry.completed_at_ms }
-            : {}),
-        };
-        turns.set(key, turn);
-      }
+      const turn = turns.get(key) ?? historyTurn(id, key, metadata.get(key));
+      turns.set(key, turn);
       if (row.role === "user" && typeof data.msg_content === "string")
         turn.input.push({ type: "text", text: data.msg_content });
-      if (row.role === "assistant") addJournalItems(turn, data, cwd);
+      if (row.role === "assistant") {
+        const children = includeDelegations
+          ? (groups.get(key) ?? new Map<string, HostSubagentState>())
+          : undefined;
+        addJournalItems(turn, data, cwd, children);
+        if (children?.size) groups.set(key, children);
+      }
     }
     addLedgerCompactions(ledger, turns);
+    if (includeDelegations) addHistoricalDelegations(db, id, turns, groups);
     return { turns: [...turns.values()] };
   });
 }

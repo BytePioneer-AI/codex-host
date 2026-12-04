@@ -59,6 +59,7 @@ import type { Invocation } from "./installation.js";
 import { failure, HARNESS_ID, MiniMaxError, nativeError, nativeId, record } from "./native.js";
 import { itemId, toolItems } from "./projection.js";
 import { questionnaire, questionnaireRequestId, questionnaireResponse } from "./questionnaire.js";
+import { DELEGATION_UPDATE, MiniMaxSubagents } from "./subagents.js";
 
 const CANCEL_GRACE_MS = 5_000;
 const QUESTION_READY_MS = 5_000;
@@ -119,6 +120,7 @@ export class MiniMaxSession implements HarnessSession {
   readonly #output = new HarnessOutputChannel<HarnessOutput>();
   readonly outputs = this.#output.outputs;
   readonly #transport: AcpTransport;
+  readonly #subagents = new MiniMaxSubagents((event) => this.#event(event));
   readonly #interactions = new Map<string, PendingInteraction>();
   readonly #pastNotifications = new Set<string>();
   #configuration = new Configuration(undefined);
@@ -142,6 +144,11 @@ export class MiniMaxSession implements HarnessSession {
   ) {
     const handler: Client = {
       sessionUpdate: (params) => this.#update(params),
+      extNotification: (method, params) => {
+        if (method === DELEGATION_UPDATE && this.#sessionId && !this.#closing && !this.#fault) {
+          this.#subagents.observe(this.#sessionId, params);
+        }
+      },
       requestPermission: (params) => this.#permission(params),
       unstable_createElicitation: (params) => this.#question(params),
     };
@@ -150,6 +157,12 @@ export class MiniMaxSession implements HarnessSession {
       this.#closeInteractions();
       if (!this.#active) this.#finishFault();
     });
+  }
+
+  childCreatedAtMs(parent: string, child: string): number | undefined {
+    if (!this.#closing && !this.#fault && parent === this.#sessionId) {
+      return this.#subagents.childCreatedAtMs(child);
+    }
   }
 
   get initialState() {
@@ -555,7 +568,7 @@ export class MiniMaxSession implements HarnessSession {
     }
     if (!this.#nativeRef) {
       try {
-        if (nativeTurnRef || readHistory(this.root, this.cwd, sessionId).turns.length) {
+        if (nativeTurnRef || readHistory(this.root, this.cwd, sessionId, false).turns.length) {
           this.#nativeRef = sessionRef(sessionId, this.root);
           this.#stateChanged();
         }
@@ -565,6 +578,7 @@ export class MiniMaxSession implements HarnessSession {
     }
     for (const snapshot of turn.items.values())
       this.#event({ type: "item.completed", turnId: turn.id, snapshot });
+    this.#subagents.finish(turn.id);
     this.#active = undefined;
     this.#event({
       type: "turn.completed",
@@ -675,11 +689,10 @@ export class MiniMaxSession implements HarnessSession {
       if (requestId) this.#pastNotifications.add(`questionnaire:${requestId}`);
       return;
     }
-    // A fresh ask_user call can reuse the model's tool ID. Its native request ID is independent.
-    const reusedQuestionTool =
-      !textKind &&
-      (kind === "tool_call" ? update.name === "ask_user" : turn.tools.get(id)?.name === "ask_user");
-    if (this.#pastNotifications.has(notificationKey) && !reusedQuestionTool) return;
+    // A fresh ask_user or task call can reuse the model's tool ID. Their native request / child IDs are independent.
+    const toolName = kind === "tool_call" ? update.name : turn.tools.get(id)?.name;
+    const reusedNativeTool = !textKind && (toolName === "ask_user" || toolName === "task");
+    if (this.#pastNotifications.has(notificationKey) && !reusedNativeTool) return;
     if (textKind) {
       turn.messageIds.add(id);
       const type = kind === "agent_message_chunk" ? "agentMessage" : "reasoning";
@@ -689,6 +702,9 @@ export class MiniMaxSession implements HarnessSession {
     const previous = turn.tools.get(id);
     const current = { ...previous, ...update };
     turn.tools.set(id, current);
+    if (kind === "tool_call_update" && previous?.name === "task") {
+      this.#subagents.taskResult(turn.id, params.sessionId, current);
+    }
     const status = current.status;
     if (
       previous?.name === "ask_user" &&
@@ -947,6 +963,7 @@ export class MiniMaxSession implements HarnessSession {
     if (turn && !this.#fault) await this.#cancel(turn).catch(() => {});
     if (turn) await turn.done;
     this.#closeInteractions();
+    this.#subagents.close();
     await this.#transport.close(this.#closeSession ? this.#sessionId : undefined);
     this.#output.end();
     this.onClose();

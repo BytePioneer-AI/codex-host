@@ -15,6 +15,7 @@ import clsx from "clsx";
 import {
   Button,
   IconChevronDownOutlineRegular,
+  IconChevronUpOutlineRegular,
   IconCloseOutlineRegular,
   IconEditOutlineRegular,
   IconFolderCloseRegular,
@@ -185,6 +186,7 @@ export function RemoteWorkspaceDialog({ controller, t }: Props): ReactNode {
   }, [state.open, state.openToken, state.initialHostId, loadDirectory]);
 
   const currentPath = listing?.path ?? "";
+  const parentPath = listing?.parentPath ?? null;
   const homeDir = listing?.homeDir ?? selectedPeer?.homeDir;
   const breadcrumbs = useMemo(() => buildBreadcrumbs(currentPath, homeDir), [currentPath, homeDir]);
 
@@ -437,6 +439,21 @@ export function RemoteWorkspaceDialog({ controller, t }: Props): ReactNode {
                       }}
                     >
                       <HomeIcon />
+                    </button>
+                  </Tooltip>
+                  <Tooltip label={t("remoteWorkspace.parentFolder")} side="right" delayMs={400}>
+                    <button
+                      type="button"
+                      className={css.pathIconBtn}
+                      aria-label={t("remoteWorkspace.parentFolder")}
+                      disabled={busy || dirsLoading || parentPath === null}
+                      onClick={() => {
+                        if (parentPath !== null) {
+                          void loadDirectory(selectedPeer.peerId, parentPath);
+                        }
+                      }}
+                    >
+                      <IconChevronUpOutlineRegular size={14} />
                     </button>
                   </Tooltip>
 

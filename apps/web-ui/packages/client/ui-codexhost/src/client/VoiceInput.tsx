@@ -165,10 +165,16 @@ export function VoiceInputButton({
       const request = ++revision;
       void voiceApi.status().then(
         (status) => {
-          if (active && request === revision) setAvailable(status.available);
+          if (active && request === revision) {
+            voice.setAudioFormat(status.audioFormat ?? "native");
+            setAvailable(status.available);
+          }
         },
         () => {
-          if (active && request === revision) setAvailable(false);
+          if (active && request === revision) {
+            voice.setAudioFormat("native");
+            setAvailable(false);
+          }
         },
       );
     };
@@ -176,9 +182,11 @@ export function VoiceInputButton({
       if (document.visibilityState === "visible") refresh();
     };
     refresh();
+    const unsubscribe = voiceApi.subscribeStatusChange(refresh);
     document.addEventListener("visibilitychange", visible);
     return () => {
       active = false;
+      unsubscribe();
       document.removeEventListener("visibilitychange", visible);
     };
   }, [sessionId]);

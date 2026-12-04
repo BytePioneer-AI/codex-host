@@ -239,16 +239,19 @@ const RENDERER_HEALTH_CHECK_EXPRESSION = `(() => {
       healthy: false,
     };
   }
+  const localRoute = routing.forHost?.("local") ?? null;
   const connected =
+    localRoute?.manager?.kind === "main-process-rpc" ||
     routing.forComposer?.() != null ||
-    ["local", ...(routing.knownHostIds?.() ?? [])].some((id) => routing.forHost?.(id) != null);
+    localRoute != null ||
+    (routing.knownHostIds?.() ?? []).some((id) => routing.forHost?.(id) != null);
   const binding = window.__codexhostRendererBindingProbeV1?.status() ?? null;
   if (!binding || !connected) return { binding, healthy: false };
   const steering = window.__codexhostRpcSteeringV1;
   const steeringOk = Boolean(steering && steering.controller?.forHost === steering.forHost);
   const nativeRpcInstalled = Boolean(window.__codexhostNativeRpcRemoteControlV1);
   if (steeringOk && nativeRpcInstalled) return { binding, healthy: true };
-  const localManager = routing.forHost?.("local")?.manager;
+  const localManager = localRoute?.manager ?? routing.forHost?.("local")?.manager;
   const isMainProcessRpc = localManager?.kind === "main-process-rpc";
   const needsSteering =
     !steeringOk &&

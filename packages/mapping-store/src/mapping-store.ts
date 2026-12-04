@@ -123,9 +123,25 @@ function cloneRecord<T>(record: T): T {
   return structuredClone(record);
 }
 
+/** Freeze stored summary/delegation records once so read-only catalog listings avoid cloning. */
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      deepFreeze(value[index]);
+    }
+  } else {
+    for (const key of Object.keys(value)) {
+      deepFreeze((value as Record<string, unknown>)[key]);
+    }
+  }
+  return value;
+}
+
 function toThreadSummary(record: StoredThreadRecordV1): StoredThreadSummaryV1 {
   const { turnMappings: _turnMappings, ...summary } = record;
-  return summary;
+  return deepFreeze(summary);
 }
 
 function hydrateRecord(
@@ -343,9 +359,11 @@ export class MappingStore {
   readonly #sectionsDirectory: string;
   readonly #threadsDirectory: string;
   readonly #records = new Map<HostThreadId, StoredThreadSummaryV1>();
+  #summariesSnapshot: StoredThreadSummaryV1[] | null = null;
   readonly #hasTurnMappings = new Set<HostThreadId>();
   readonly #turnMappingsCache = new Map<HostThreadId, StoredTurnMappingV1[]>();
   readonly #delegations = new Map<HostThreadId, StoredDelegationRecordV1>();
+  #delegationsSnapshot: StoredDelegationRecordV1[] | null = null;
   readonly #delegationRequests = new Map<string, HostThreadId>();
   readonly #delegationChildren = new Map<HostThreadId, HostThreadId>();
   readonly #createRequests = new Map<string, HostThreadId>();
@@ -485,7 +503,7 @@ export class MappingStore {
       for await (const { name, file, record } of delegationReads) {
         if (record) {
           this.#indexDelegation(record);
-          this.#delegations.set(record.delegationId, record);
+          this.#setDelegation(record.delegationId, record);
         } else {
           const quarantine = path.join(
             this.#quarantineDirectory,
@@ -537,9 +555,11 @@ export class MappingStore {
     } catch (error) {
       // A retry on this instance must reload from disk, not reuse a partial load.
       this.#records.clear();
+      this.#summariesSnapshot = null;
       this.#hasTurnMappings.clear();
       this.#turnMappingsCache.clear();
       this.#delegations.clear();
+      this.#delegationsSnapshot = null;
       this.#sectionPlacements = [];
       this.#threadHandoffs.clear();
       this.#supersededSessions = [];
@@ -567,9 +587,12 @@ export class MappingStore {
   }
 
   /** Every Thread without Turn mappings, which dominate record size and no catalog reads. */
-  async listThreadSummaries(): Promise<StoredThreadSummaryV1[]> {
+  async listThreadSummaries(options?: { readonly?: boolean }): Promise<StoredThreadSummaryV1[]> {
     this.#requireInitialized();
-    return [...this.#records.values()].map(cloneRecord);
+    this.#summariesSnapshot ??= [...this.#records.values()];
+    return options?.readonly
+      ? [...this.#summariesSnapshot]
+      : this.#summariesSnapshot.map(cloneRecord);
   }
 
   /** Indexed lookup for a Subagent Thread owned by a parent Host Thread. */
@@ -640,11 +663,18 @@ export class MappingStore {
     return delegationId ? this.getDelegation(delegationId) : null;
   }
 
-  async listDelegations(parentHostThreadId?: HostThreadId): Promise<StoredDelegationRecordV1[]> {
+  async listDelegations(
+    parentHostThreadId?: HostThreadId,
+    options?: { readonly?: boolean },
+  ): Promise<StoredDelegationRecordV1[]> {
     this.#requireInitialized();
-    return [...this.#delegations.values()]
-      .filter((record) => !parentHostThreadId || record.parentHostThreadId === parentHostThreadId)
-      .map(cloneRecord);
+    this.#delegationsSnapshot ??= [...this.#delegations.values()];
+    const matched = parentHostThreadId
+      ? this.#delegationsSnapshot.filter(
+          (record) => record.parentHostThreadId === parentHostThreadId,
+        )
+      : [...this.#delegationsSnapshot];
+    return options?.readonly ? matched : matched.map(cloneRecord);
   }
 
   async findRecentDelegation(
@@ -689,7 +719,7 @@ export class MappingStore {
     }) as StoredDelegationRecordV1;
     await this.#replaceDelegationFile(record);
     this.#indexDelegation(record);
-    this.#delegations.set(record.delegationId, record);
+    this.#setDelegation(record.delegationId, record);
     return cloneRecord(record);
   }
 
@@ -712,7 +742,7 @@ export class MappingStore {
       updatedAt: this.#now().toISOString(),
     }) as StoredDelegationRecordV1;
     await this.#replaceDelegationFile(next);
-    this.#delegations.set(delegationId, next);
+    this.#setDelegation(delegationId, next);
     return cloneRecord(next);
   }
 
@@ -723,6 +753,7 @@ export class MappingStore {
     if (current) {
       this.#unindexDelegation(current);
       this.#delegations.delete(delegationId);
+      this.#delegationsSnapshot = null;
     }
   }
 
@@ -958,7 +989,7 @@ export class MappingStore {
       else delete next.usageMeasurements;
       if (sameJson(current.usageMeasurements, next.usageMeasurements)) return;
       await this.#writeMetadataFile(hostThreadId, threadMetadataOf(next));
-      this.#records.set(hostThreadId, toThreadSummary(next));
+      this.#setSummary(hostThreadId, next);
       result = next;
     });
     if (!result) throw new MappingStoreError("IO_ERROR", "Measurement update produced no record");
@@ -995,7 +1026,7 @@ export class MappingStore {
         return;
       }
       await this.#writeMetadataFile(hostThreadId, threadMetadataOf(next));
-      this.#records.set(hostThreadId, toThreadSummary(next));
+      this.#setSummary(hostThreadId, next);
       result = next;
     });
     if (!result) throw new MappingStoreError("IO_ERROR", "Turn timing update produced no record");
@@ -1530,6 +1561,7 @@ export class MappingStore {
     }
     this.#unindexRecord(current);
     this.#records.delete(hostThreadId);
+    this.#summariesSnapshot = null;
     this.#hasTurnMappings.delete(hostThreadId);
     this.#turnMappingsCache.delete(hostThreadId);
     if (this.#threadHandoffs.has(hostThreadId)) {
@@ -1911,8 +1943,18 @@ export class MappingStore {
     }
   }
 
+  #setSummary(hostThreadId: HostThreadId, record: StoredThreadRecordV1): void {
+    this.#records.set(hostThreadId, toThreadSummary(record));
+    this.#summariesSnapshot = null;
+  }
+
+  #setDelegation(delegationId: HostThreadId, record: StoredDelegationRecordV1): void {
+    this.#delegations.set(delegationId, deepFreeze(record));
+    this.#delegationsSnapshot = null;
+  }
+
   #storeRecord(record: StoredThreadRecordV1): void {
-    this.#records.set(record.hostThreadId, toThreadSummary(record));
+    this.#setSummary(record.hostThreadId, record);
     if (record.turnMappings.length > 0) {
       this.#hasTurnMappings.add(record.hostThreadId);
       this.#setCachedTurnMappings(record.hostThreadId, record.turnMappings);

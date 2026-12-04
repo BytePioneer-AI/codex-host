@@ -19,8 +19,12 @@ import {
   remotePeerTestResultSchema,
   remotePeerWorkspaceMutationResultSchema,
   updateCheckResultSchema,
+  VOICE_CONFIG_GET_METHOD,
+  VOICE_CONFIG_SET_METHOD,
+  voiceConfigSnapshotSchema,
   voiceStatusResultSchema,
   voiceTranscribeResultSchema,
+  type VoiceConfigUpdateParams,
   harnessSessionImportSourcesResultSchema,
   harnessSessionListResultSchema,
   webAccessStateSchema,
@@ -165,9 +169,38 @@ export async function acknowledgeReleaseAnnouncement(version: string) {
     throw new Error(reply.error.message ?? "Release announcement acknowledge failed");
 }
 
+const voiceStatusListeners = new Set<() => void>();
+
+function notifyVoiceStatusChanged(): void {
+  for (const listener of [...voiceStatusListeners]) {
+    try {
+      listener();
+    } catch {
+      // Ignore individual subscriber errors.
+    }
+  }
+}
+
 export const voiceApi = {
   status: async () =>
-    voiceStatusResultSchema.parse(await call<unknown>("codexhost/voice/status", {})),
+    voiceStatusResultSchema.parse(
+      await call<unknown>("codexhost/voice/status", { includeAudioFormat: true }),
+    ),
+  getConfig: async () =>
+    voiceConfigSnapshotSchema.parse(await call<unknown>(VOICE_CONFIG_GET_METHOD, {})),
+  setConfig: async (input: VoiceConfigUpdateParams) => {
+    const saved = voiceConfigSnapshotSchema.parse(
+      await call<unknown>(VOICE_CONFIG_SET_METHOD, input as Record<string, unknown>),
+    );
+    notifyVoiceStatusChanged();
+    return saved;
+  },
+  subscribeStatusChange: (listener: () => void): (() => void) => {
+    voiceStatusListeners.add(listener);
+    return () => {
+      voiceStatusListeners.delete(listener);
+    };
+  },
   transcribe: async (audio: Blob, signal: AbortSignal) => {
     const response = await fetch("api/voice/transcribe", {
       method: "POST",

@@ -2,8 +2,16 @@ import { it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, parse, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
@@ -13,6 +21,7 @@ import {
   REMOTE_PEERS_METHODS as methods,
   remotePeerHostId,
   remotePeerIntroduceResultSchema,
+  remotePeerListDirsResultSchema,
   remotePeerPairingReportSchema,
   remotePeerSummarySchema,
   remotePeerTestResultSchema,
@@ -88,13 +97,9 @@ it("normalizes credential links, enforces SSRF host policy, and classifies LAN/T
     assert.throws(() => parseConnectionLink(blockedEvenWithLoopback, { allowLoopback: true }));
 });
 
-it("recovers gracefully from corrupt remote-peers-v1.json, skips 0.0.0 version, and enforces dir boundaries", async (t) => {
+it("recovers gracefully from corrupt remote-peers-v1.json and skips placeholder server versions", (t) => {
   const root = mkdtempSync(join(tmpdir(), "peer-store-"));
-  const outside = mkdtempSync(join(tmpdir(), "peer-outside-"));
-  t.after(() => {
-    rmSync(root, { recursive: true, force: true });
-    rmSync(outside, { recursive: true, force: true });
-  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const data = new DataDir(root);
   const store = new PeerHostStore(data);
   writeFileSync(data.path("remote-peers-v1.json"), "{corrupt-json", "utf8");
@@ -113,12 +118,27 @@ it("recovers gracefully from corrupt remote-peers-v1.json, skips 0.0.0 version, 
     resolve(import.meta.dirname, "../../../package.json"),
   ]);
   assert.notEqual(repoVersion, "0.0.0");
+});
 
+it("browses and creates folders and workspaces outside the peer home directory", async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), "peer-dirs-"));
+  const root = join(fixture, "home");
+  const outside = join(fixture, "projects");
+  mkdirSync(root);
+  mkdirSync(outside);
+  const homeEnv = process.platform === "win32" ? "USERPROFILE" : "HOME";
+  const previousHome = process.env[homeEnv];
+  process.env[homeEnv] = root;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env[homeEnv];
+    else process.env[homeEnv] = previousHome;
+    rmSync(fixture, { recursive: true, force: true });
+  });
+  const data = new DataDir(join(fixture, "data"));
   const spacedDir = join(root, "folder with space ");
   mkdirSync(spacedDir);
-  if (process.platform !== "win32") {
-    symlinkSync(outside, join(root, "escape-link"));
-  }
+  const link = join(root, "project-link");
+  symlinkSync(outside, link, "junction");
   const ws = new Workspaces(data, root, true);
   const rpc = new RpcRegistry();
   ws.register(rpc, new StreamRegistry());
@@ -131,146 +151,63 @@ it("recovers gracefully from corrupt remote-peers-v1.json, skips 0.0.0 version, 
       rpc,
       undefined,
       "1",
-      [root],
     ),
     (err: unknown) => err instanceof PeerEndpointError && err.status === 503,
   );
-  // Listing at the allowed root filters out escaping symlinks and clamps parentPath at allowed roots.
-  const listedRoot = (await peerEndpoint(
-    "GET",
-    new URL(`http://localhost/api/peer/v1/dirs?path=${encodeURIComponent(root)}`),
-    {},
-    ws,
-    rpc,
-    "epoch-1",
-    "1",
-    [root],
-  )) as { path: string; parentPath: string | null; entries: { name: string }[] };
+  const request = (method: string, route: string, body: unknown = {}) =>
+    peerEndpoint(
+      method,
+      new URL(`http://localhost/api/peer/v1/${route}`),
+      body,
+      ws,
+      rpc,
+      "epoch-1",
+      "1",
+    );
+  const list = async (path?: string) =>
+    remotePeerListDirsResultSchema.parse(
+      await request("GET", path === undefined ? "dirs" : `dirs?path=${encodeURIComponent(path)}`),
+    );
+  const invalidPath = (err: unknown) => err instanceof PeerEndpointError && err.status === 400;
+
+  const home = await list();
+  assert.equal(home.path, root);
+  assert.equal((await list("")).path, root);
+  assert.equal(home.parentPath, fixture);
+  assert.ok(home.entries.some((entry) => entry.path === link));
+  assert.equal((await list(link)).path, link);
+  assert.equal((await list(outside)).parentPath, fixture);
+  for (let path = fixture; ; path = dirname(path)) {
+    const parent = (await list(path)).parentPath;
+    assert.equal(parent, path === parse(path).root ? null : dirname(path));
+    if (parent === null) break;
+  }
+
+  const name = process.platform === "win32" ? "New project" : "New project ";
+  const createdPath = join(outside, name);
+  assert.deepEqual(await request("POST", "dirs", { parentPath: outside, name }), {
+    path: createdPath,
+    name,
+  });
+  assert.ok(statSync(createdPath).isDirectory());
+  await request("POST", "workspaces", { path: createdPath });
+  assert.ok(ws.byPath(realpathSync(createdPath)));
+
   if (process.platform !== "win32") {
-    assert.equal(listedRoot.parentPath, null);
-    assert.ok(listedRoot.entries.some((e) => e.name === "folder with space "));
-    assert.ok(!listedRoot.entries.some((e) => e.name === "escape-link"));
-
-    // Trailing-space directory listing and creation both preserve trailing spaces.
-    const listed = (await peerEndpoint(
-      "GET",
-      new URL(`http://localhost/api/peer/v1/dirs?path=${encodeURIComponent(spacedDir)}`),
-      {},
-      ws,
-      rpc,
-      "epoch-1",
-      "1",
-      [root],
-    )) as { path: string; parentPath: string | null };
-    assert.equal(listed.path, spacedDir);
-    assert.equal(listed.parentPath, root);
-    const createdSpaced = (await peerEndpoint(
-      "POST",
-      new URL("http://localhost/api/peer/v1/dirs"),
-      { parentPath: root, name: "trail-space " },
-      ws,
-      rpc,
-      "epoch-1",
-      "1",
-      [root],
-    )) as { path: string; name: string };
-    assert.equal(createdSpaced.name, "trail-space ");
-    assert.ok(statSync(join(root, "trail-space ")).isDirectory());
+    assert.ok(home.entries.some((entry) => entry.path === spacedDir));
+    assert.equal((await list(spacedDir)).path, spacedDir);
   } else {
-    assert.ok(listedRoot.entries.some((e) => e.name.trim() === "folder with space"));
+    assert.ok(home.entries.some((entry) => entry.name.trim() === "folder with space"));
   }
 
-  // Out-of-bounds GET /dirs, POST /dirs, POST /workspaces, and symlink escape all return 403.
-  const forbiddenOutside = process.platform === "win32" ? dirname(homedir()) : outside;
-  const outOfBoundsPaths =
-    process.platform === "win32"
-      ? [forbiddenOutside]
-      : [outside, join(root, "..", "..", "etc"), "/", "/etc", join(root, "escape-link")];
-  for (const forbidden of outOfBoundsPaths) {
-    await assert.rejects(
-      peerEndpoint(
-        "GET",
-        new URL(`http://localhost/api/peer/v1/dirs?path=${encodeURIComponent(forbidden)}`),
-        {},
-        ws,
-        rpc,
-        "epoch-1",
-        "1",
-        [root],
-      ),
-      (err: unknown) => err instanceof PeerEndpointError && err.status === 403,
-      `GET /dirs should reject ${forbidden}`,
-    );
+  for (const path of ["~/../..", "~/../../etc", "../outside"]) {
+    await assert.rejects(list(path), invalidPath);
+    await assert.rejects(request("POST", "dirs", { parentPath: path, name: "nope" }), invalidPath);
+    await assert.rejects(request("POST", "workspaces", { path }), invalidPath);
   }
-  await assert.rejects(
-    peerEndpoint(
-      "POST",
-      new URL("http://localhost/api/peer/v1/dirs"),
-      { parentPath: forbiddenOutside, name: "nope" },
-      ws,
-      rpc,
-      "epoch-1",
-      "1",
-      [root],
-    ),
-    (err: unknown) => err instanceof PeerEndpointError && err.status === 403,
-  );
-  await assert.rejects(
-    peerEndpoint(
-      "POST",
-      new URL("http://localhost/api/peer/v1/workspaces"),
-      { path: forbiddenOutside },
-      ws,
-      rpc,
-      "epoch-1",
-      "1",
-      [root],
-    ),
-    (err: unknown) => err instanceof PeerEndpointError && err.status === 403,
-  );
-  // Tilde and relative paths are rejected consistently across /dirs and /workspaces.
-  for (const relativeOrTilde of ["~/../..", "~/../../etc", "../outside"]) {
-    await assert.rejects(
-      peerEndpoint(
-        "POST",
-        new URL("http://localhost/api/peer/v1/workspaces"),
-        { path: relativeOrTilde },
-        ws,
-        rpc,
-        "epoch-1",
-        "1",
-        [root],
-      ),
-      (err: unknown) => err instanceof PeerEndpointError && err.status === 400,
-    );
-    await assert.rejects(
-      peerEndpoint(
-        "GET",
-        new URL(`http://localhost/api/peer/v1/dirs?path=${encodeURIComponent(relativeOrTilde)}`),
-        {},
-        ws,
-        rpc,
-        "epoch-1",
-        "1",
-        [root],
-      ),
-      (err: unknown) => err instanceof PeerEndpointError && err.status === 400,
-    );
-    await assert.rejects(
-      peerEndpoint(
-        "POST",
-        new URL("http://localhost/api/peer/v1/dirs"),
-        { parentPath: relativeOrTilde, name: "nope" },
-        ws,
-        rpc,
-        "epoch-1",
-        "1",
-        [root],
-      ),
-      (err: unknown) => err instanceof PeerEndpointError && err.status === 400,
-    );
+  for (const name of [".", "..", "a/b", "a\\b", "a\0b"]) {
+    await assert.rejects(request("POST", "dirs", { parentPath: outside, name }), invalidPath);
   }
-  assert.equal(ws.list().filter((w) => !w.remote).length, 0);
 });
 it("pairs authenticated mobile callers with independent peers and recovers event streams", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "hub-"));
@@ -319,7 +256,7 @@ it("pairs authenticated mobile callers with independent peers and recovers event
       try {
         let reply;
         if (url.pathname.startsWith("/api/peer"))
-          reply = await peerEndpoint(req.method ?? "GET", url, p, ws, rpc, epoch, "1", [root]);
+          reply = await peerEndpoint(req.method ?? "GET", url, p, ws, rpc, epoch, "1");
         else {
           calls.push(p);
           reply = {
@@ -1894,7 +1831,6 @@ it("persists stable nodeId, exposes anonymous peerNodes, supports legacy peers, 
     wsRpc,
     "epoch-1",
     "0.26.1",
-    [root],
     { nodeId: manager.selfNodeId(), peerNodes: manager.peerNodes() },
   );
   const serialized = JSON.stringify(manifest);
@@ -1982,7 +1918,7 @@ async function pairingNode(
       return;
     }
     if (url.pathname === "/api/peer/v1/manifest") {
-      const manifest = await peerEndpoint("GET", url, {}, ws, rpc, epoch, "1", [], {
+      const manifest = await peerEndpoint("GET", url, {}, ws, rpc, epoch, "1", {
         peerPairing: peerPairingEnabled(),
         nodeId: manager.selfNodeId(),
         peerNodes: manager.peerNodes(),

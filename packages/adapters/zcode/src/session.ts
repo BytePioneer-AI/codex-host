@@ -536,6 +536,7 @@ export class ZcodeSession implements HarnessSession {
             ? [{ type: "text", text: text(event.payload?.input) }]
             : [],
         });
+        this.#emit({ type: "turn.started", turnId: id });
       }
       this.#active.nativeId = event.turnId;
       this.#active.messageId = text(event.payload?.messageId) || undefined;

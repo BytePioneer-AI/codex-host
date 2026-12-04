@@ -5,10 +5,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ChHostClient } from "../src/ch-host-client.ts";
+import { createChHostClient, type ChHostClient } from "../src/ch-host-client.ts";
 import { serveVoiceTranscription, registerVoiceStatus } from "../src/voice-http.ts";
 import { RpcError, RpcRegistry } from "../src/transport.ts";
-import { voiceFailure } from "@codexhost/shared-contracts";
+import {
+  VOICE_CONFIG_GET_METHOD,
+  VOICE_CONFIG_SET_METHOD,
+  voiceFailure,
+} from "@codexhost/shared-contracts";
 import { startServer } from "./support/server.ts";
 
 async function waitFor(check: () => Promise<boolean>) {
@@ -202,15 +206,54 @@ it("distinguishes Host connection failures, RPC errors and incompatible results 
   assert.equal(calls, cases.length + invalid.length + valid.length, "no automatic retry");
 });
 
-it("status exposes only parsed availability and handles an old/offline Host", async () => {
+it("status hides wav-only modes from legacy callers and exposes audioFormat only when opted in", async () => {
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
   const rpc = new RpcRegistry();
   registerVoiceStatus(rpc, {
-    request: async () => ({ available: true }),
+    request: async (method: string, params: Record<string, unknown>) => {
+      calls.push({ method, params });
+      return { available: true, audioFormat: "wav" };
+    },
+  } as unknown as ChHostClient);
+  // Default call (v0.34.0 client shape) omits audioFormat and reports unavailable for wav-only modes.
+  assert.deepEqual(await rpc.dispatch("codexhost/voice/status", {}), {
+    ok: true,
+    value: { available: false },
+  });
+  assert.deepEqual(calls.at(-1), { method: "codexhost/voice/status", params: {} });
+
+  // Opt-in call forwards includeAudioFormat and returns audioFormat.
+  assert.deepEqual(
+    await rpc.dispatch("codexhost/voice/status", { args: { includeAudioFormat: true } }),
+    {
+      ok: true,
+      value: { available: true, audioFormat: "wav" },
+    },
+  );
+  assert.deepEqual(calls.at(-1), {
+    method: "codexhost/voice/status",
+    params: { includeAudioFormat: true },
+  });
+
+  // Native mode stays available for legacy callers without leaking audioFormat.
+  registerVoiceStatus(rpc, {
+    request: async () => ({ available: true, audioFormat: "native" }),
   } as unknown as ChHostClient);
   assert.deepEqual(await rpc.dispatch("codexhost/voice/status", {}), {
     ok: true,
     value: { available: true },
   });
+
+  registerVoiceStatus(rpc, {
+    request: async () => ({ available: true }),
+  } as unknown as ChHostClient);
+  assert.deepEqual(
+    await rpc.dispatch("codexhost/voice/status", { args: { includeAudioFormat: true } }),
+    {
+      ok: true,
+      value: { available: true },
+    },
+  );
   for (const error of [
     new Error("private"),
     new RpcError("host/rejected", "private", { hostCode: -32601 }),
@@ -237,7 +280,12 @@ it("real voice routes retain Web authentication and same-origin gates", async (t
       { authenticated: true },
     ),
   );
-  for (const path of ["/api/voice/transcribe", "/api/codexhost/voice/status"]) {
+  for (const path of [
+    "/api/voice/transcribe",
+    "/api/codexhost/voice/status",
+    `/api/${VOICE_CONFIG_GET_METHOD}`,
+    `/api/${VOICE_CONFIG_SET_METHOD}`,
+  ]) {
     const url = new URL(path, base);
     assert.equal((await fetch(url, { method: "POST", body: "audio" })).status, 401);
     assert.equal(
@@ -254,4 +302,132 @@ it("real voice routes retain Web authentication and same-origin gates", async (t
       403,
     );
   }
+});
+
+it("forwards voice config get/set RPCs, validates input, and hides raw Host errors", async () => {
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  let response: unknown = {
+    mode: "codex",
+    baseUrl: "",
+    model: "",
+    hasApiKey: false,
+    codexAvailable: true,
+    available: true,
+  };
+  let nextError: unknown;
+  const rpc = new RpcRegistry();
+  registerVoiceStatus(rpc, {
+    request: async (method: string, params: Record<string, unknown>) => {
+      calls.push({ method, params });
+      if (nextError !== undefined) throw nextError;
+      return response;
+    },
+  });
+
+  assert.deepEqual(await rpc.dispatch(VOICE_CONFIG_GET_METHOD, {}), {
+    ok: true,
+    value: response,
+  });
+  assert.deepEqual(calls.at(-1), { method: VOICE_CONFIG_GET_METHOD, params: {} });
+
+  // Invalid base URLs (ftp, non-loopback http, embedded credentials, credential query params) and missing model are rejected before calling the Host.
+  for (const badUrl of [
+    "ftp://invalid.example",
+    "http://remote.example.com/v1",
+    "https://user:pass@api.example.com/v1",
+    "https://api.example.com/v1?api_key=sk-123",
+    "https://api.example.com/v1?x-api-key=sk-123",
+    "https://api.example.com/v1?client_secret=sec-1",
+  ]) {
+    const invalidReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
+      args: { mode: "openai-compatible", baseUrl: badUrl },
+    });
+    assert.equal(invalidReply.ok, false);
+    if (!invalidReply.ok) assert.equal(invalidReply.error.code, "voice/invalid-config");
+  }
+  const missingModelReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
+    args: { mode: "openai-chat-audio", baseUrl: "https://ark.cn-beijing.volces.com/api/v3" },
+  });
+  assert.equal(missingModelReply.ok, false);
+  if (!missingModelReply.ok) assert.equal(missingModelReply.error.code, "voice/invalid-config");
+  assert.equal(calls.length, 1);
+
+  // Semantic Host validation failure (-32062, e.g. DeepSeek ASR missing API key) maps to voice/invalid-config.
+  nextError = new RpcError("host/rejected", "DeepSeek ASR requires an API key", {
+    hostCode: -32062,
+  });
+  const missingKeyReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
+    args: { mode: "deepseek-asr" },
+  });
+  assert.equal(missingKeyReply.ok, false);
+  if (!missingKeyReply.ok) assert.equal(missingKeyReply.error.code, "voice/invalid-config");
+  nextError = undefined;
+
+  response = {
+    mode: "openai-compatible",
+    baseUrl: "https://api.siliconflow.cn/v1",
+    model: "FunAudioLLM/SenseVoiceSmall",
+    hasApiKey: true,
+    apiKeyHint: "sk-...1234",
+    codexAvailable: false,
+    available: true,
+  };
+  const savedReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
+    args: {
+      mode: "openai-compatible",
+      baseUrl: "https://api.siliconflow.cn/v1",
+      model: "FunAudioLLM/SenseVoiceSmall",
+      apiKey: "sk-secret-1234",
+    },
+  });
+  assert.deepEqual(savedReply, { ok: true, value: response });
+  assert.deepEqual(calls.at(-1), {
+    method: VOICE_CONFIG_SET_METHOD,
+    params: {
+      mode: "openai-compatible",
+      baseUrl: "https://api.siliconflow.cn/v1",
+      model: "FunAudioLLM/SenseVoiceSmall",
+      apiKey: "sk-secret-1234",
+    },
+  });
+
+  // Schema strips unknown future fields (forward-compatible) while rejecting plaintext apiKey.
+  response = { ...(response as Record<string, unknown>), futureField: "ok" };
+  const forwardReply = await rpc.dispatch(VOICE_CONFIG_GET_METHOD, {});
+  assert.equal(forwardReply.ok, true);
+
+  response = { ...(response as Record<string, unknown>), apiKey: "sk-leak" };
+  const leakedReply = await rpc.dispatch(VOICE_CONFIG_GET_METHOD, {});
+  assert.equal(leakedReply.ok, false);
+  if (!leakedReply.ok) assert.equal(leakedReply.error.code, "voice/unavailable");
+
+  // Incompatible older Host returns voice/host-incompatible without leaking raw details.
+  nextError = new RpcError("host/rejected", "private-host-detail", { hostCode: -32601 });
+  const incompatibleReply = await rpc.dispatch(VOICE_CONFIG_GET_METHOD, {});
+  assert.equal(incompatibleReply.ok, false);
+  if (!incompatibleReply.ok) {
+    assert.equal(incompatibleReply.error.code, "voice/host-incompatible");
+    assert.ok(!incompatibleReply.error.message.includes("private-host-detail"));
+  }
+});
+
+it("legacy --ch-cdp Desktop client rejects voice config RPCs before forwarding API keys to Desktop RPC", async () => {
+  const cdpHost = await createChHostClient({ cdp: "http://127.0.0.1:1" });
+  const rpc = new RpcRegistry();
+  registerVoiceStatus(rpc, cdpHost);
+
+  const getReply = await rpc.dispatch(VOICE_CONFIG_GET_METHOD, {});
+  assert.equal(getReply.ok, false);
+  if (!getReply.ok) assert.equal(getReply.error.code, "voice/host-incompatible");
+
+  const setReply = await rpc.dispatch(VOICE_CONFIG_SET_METHOD, {
+    args: {
+      mode: "openai-compatible",
+      baseUrl: "https://api.example.com/v1",
+      apiKey: "sk-never-forward-to-codex",
+    },
+  });
+  assert.equal(setReply.ok, false);
+  if (!setReply.ok) assert.equal(setReply.error.code, "voice/host-incompatible");
+  cdpHost.close();
 });

@@ -3,6 +3,8 @@ import type { MappingStore } from "@codexhost/mapping-store";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
   GROUP_NOTICE_MAX_LENGTH,
+  encodeGroupMaxAgentHops,
+  resolveGroupMaxAgentHops,
   type GroupCliListEntry,
   type GroupCliListMember,
   type GroupCliListResult,
@@ -71,6 +73,7 @@ interface Wake {
 type FinalText = () => string | undefined | Promise<string | undefined>;
 interface Flight {
   wake: Wake;
+  startedAtMs: number;
   turnId?: string;
   early: Map<string, FinalText>;
   completing?: boolean;
@@ -214,7 +217,7 @@ export class GroupRoomHost {
       defaultCwd: input.defaultCwd ?? "projectless",
       unmentionedPolicy: input.unmentionedPolicy ?? "none",
       allowAgentMentions: input.allowAgentMentions ?? true,
-      maxAgentHops: input.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS,
+      ...encodeGroupMaxAgentHops(input.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS),
       lastSeq: 0,
       rosterVersion: 1,
       humanEpoch: 0,
@@ -279,14 +282,39 @@ export class GroupRoomHost {
   update({ roomId, ...patch }: GroupsUpdateParams) {
     return this.#lock(roomId, async () => {
       const room = await this.#room(roomId);
+      if (patch.unmentionedMemberId !== undefined && patch.unmentionedMemberId !== null) {
+        if (patch.unmentionedPolicy !== undefined && patch.unmentionedPolicy !== "none") {
+          throw invalid('A default member can only be set when unmentionedPolicy is "none"');
+        }
+        if (
+          !room.members.some(
+            (m) => m.memberId === patch.unmentionedMemberId && m.status !== "removed",
+          )
+        ) {
+          throw invalid("The default reply member must be a non-removed room member");
+        }
+        room.unmentionedPolicy = "none";
+        room.unmentionedMemberId = patch.unmentionedMemberId;
+      } else if (patch.unmentionedMemberId === null) {
+        delete room.unmentionedMemberId;
+        if (patch.unmentionedPolicy !== undefined) room.unmentionedPolicy = patch.unmentionedPolicy;
+      } else if (patch.unmentionedPolicy !== undefined) {
+        room.unmentionedPolicy = patch.unmentionedPolicy;
+        delete room.unmentionedMemberId;
+      }
       if (patch.title !== undefined) room.title = patch.title;
-      if (patch.unmentionedPolicy !== undefined) room.unmentionedPolicy = patch.unmentionedPolicy;
       if (patch.allowAgentMentions !== undefined)
         room.allowAgentMentions = patch.allowAgentMentions;
-      if (patch.maxAgentHops !== undefined) room.maxAgentHops = patch.maxAgentHops;
+      if (patch.maxAgentHops !== undefined) {
+        const encoded = encodeGroupMaxAgentHops(patch.maxAgentHops);
+        room.maxAgentHops = encoded.maxAgentHops;
+        if (encoded.relayHopLimit === undefined) delete room.relayHopLimit;
+        else room.relayHopLimit = encoded.relayHopLimit;
+      }
       if (patch.pinned !== undefined) room.pinned = patch.pinned;
       if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
       validateGroupRoster(room);
+      const maxAgentHops = resolveGroupMaxAgentHops(room);
       if (patch.relayPaused === true || patch.allowAgentMentions === false) {
         this.#interruptRelays(roomId);
       } else {
@@ -294,7 +322,9 @@ export class GroupRoomHost {
           roomId,
           (wake) =>
             wake.hop > 0 &&
-            (room.relayPaused || !room.allowAgentMentions || wake.hop > room.maxAgentHops),
+            (room.relayPaused ||
+              !room.allowAgentMentions ||
+              (maxAgentHops > 0 && wake.hop > maxAgentHops)),
         );
       }
       return { room: await this.#save(room) };
@@ -341,8 +371,14 @@ export class GroupRoomHost {
         ([key, value]) => value !== member[key as keyof GroupMember],
       );
       if (!changed) return { room, member };
+      const rosterChanged = Object.entries(normalizedPatch).some(
+        ([key, value]) => key !== "showInSidebar" && value !== member[key as keyof GroupMember],
+      );
       Object.assign(member, normalizedPatch);
-      room.rosterVersion++;
+      if (member.status === "removed" && room.unmentionedMemberId === memberId) {
+        delete room.unmentionedMemberId;
+      }
+      if (rosterChanged) room.rosterVersion++;
       validateGroupRoster(room);
       if (member.status !== "active")
         this.#clearPending(roomId, (wake) => wake.memberId === memberId);
@@ -400,6 +436,7 @@ export class GroupRoomHost {
       const previousThreadId = member.threadId;
       member.threadId = existing.threadId;
       member.harnessId = existing.harnessId;
+      member.showInSidebar = true;
       member.lastRosterVersion = 0;
       member.lastDeliveredSeq =
         input.redeliverFrom !== undefined ? input.redeliverFrom - 1 : room.lastSeq;
@@ -537,15 +574,21 @@ export class GroupRoomHost {
     let targets = mentioned;
     if (!sender && !mentionAll && !parsed.addressed && input.targetMemberIds === undefined) {
       targets =
-        room.unmentionedPolicy === "all"
-          ? active
-          : room.unmentionedPolicy === "last_speaker"
-            ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
-            : [];
+        room.unmentionedMemberId !== undefined
+          ? active.filter((m) => m.memberId === room.unmentionedMemberId)
+          : room.unmentionedPolicy === "all"
+            ? active
+            : room.unmentionedPolicy === "last_speaker"
+              ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
+              : [];
     }
     const activeTurn = sender ? this.options.activeTurn(sender.threadId) : undefined;
     const matchingFlight =
       flight?.turnId && (sourceTurnId ?? activeTurn) === flight.turnId ? flight : undefined;
+    const durationMs =
+      sender && matchingFlight !== undefined
+        ? Math.max(0, Math.round(performance.now() - matchingFlight.startedAtMs))
+        : undefined;
     const wake = matchingFlight?.wake;
     const hop = sender ? (wake?.hop ?? 0) : 0;
     const epoch = sender ? (wake?.epoch ?? room.humanEpoch) : room.humanEpoch + 1;
@@ -561,7 +604,10 @@ export class GroupRoomHost {
         (wake
           ? wake.roomId === room.roomId && wake.memberId === sender.memberId
           : !flight && Boolean(activeTurn)));
-    const breaker = Boolean(sender && relayAllowed && targets.length && hop >= room.maxAgentHops);
+    const maxAgentHops = resolveGroupMaxAgentHops(room);
+    const breaker = Boolean(
+      sender && relayAllowed && targets.length && maxAgentHops > 0 && hop >= maxAgentHops,
+    );
     const message = await this.#append(room, {
       senderType,
       content,
@@ -577,6 +623,7 @@ export class GroupRoomHost {
             senderName: sender.displayName,
             senderThreadId: sender.threadId,
             sourceTurnId: sourceTurnId ?? activeTurn ?? undefined,
+            ...(durationMs !== undefined ? { durationMs } : {}),
           }
         : {}),
     });
@@ -589,7 +636,7 @@ export class GroupRoomHost {
       room.relayPaused = true;
       await this.#append(room, {
         senderType: "system",
-        content: `Automatic relay reached the ${room.maxAgentHops}-hop limit. Waiting for human input.`,
+        content: `Automatic relay reached the ${maxAgentHops}-hop limit. Waiting for human input.`,
         mentionedMemberIds: [],
         hopCount: hop,
       });
@@ -664,13 +711,14 @@ export class GroupRoomHost {
 
   async #eligible(threadId: string, wake: Wake) {
     const room = await this.options.store.getGroupRoom(wake.roomId);
+    const maxAgentHops = room ? resolveGroupMaxAgentHops(room) : 0;
     if (
       !room ||
       (wake.hop > 0 &&
         (!this.#relayValid(room.roomId, wake.relayGeneration) ||
           room.relayPaused ||
           !room.allowAgentMentions ||
-          wake.hop > room.maxAgentHops))
+          (maxAgentHops > 0 && wake.hop > maxAgentHops)))
     )
       return null;
     const member = room.members.find(
@@ -707,6 +755,7 @@ export class GroupRoomHost {
       if (wakes.get(key) !== wake || this.#closed) continue;
       const flight: Flight = {
         wake: { ...wake },
+        startedAtMs: performance.now(),
         early: new Map(),
       };
       this.#flights.set(threadId, flight);

@@ -400,6 +400,16 @@ const TOOLS: Tool[] = [
     }),
   },
   {
+    name: "thread_unwatch",
+    description:
+      "Remove this client's watches, or only the one on thread, so no event is recorded for them. Watches already being reported are returned in inFlight.",
+    inputSchema: { type: "object", properties: { thread } },
+    call: (args) => ({
+      route: "/v1/thread/unwatch",
+      body: args.thread === undefined ? {} : threadTarget(args),
+    }),
+  },
+  {
     name: "thread_watches",
     description:
       "List watches that have not been delivered yet, including taskName (last known title), threadStatus (current status, omitted if unreadable) and watchedForMs (elapsed time including Host downtime).",

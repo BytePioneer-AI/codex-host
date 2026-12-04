@@ -143,7 +143,7 @@ Web 本身走 HTTP，由 Tailscale 网络加密传输。能开启 HTTPS 时优�
 - `CODEXHOST_RELAY_ACME_DIRECTORY` 优先于中转下发的证书机构，并直连该目录，例如使用 staging 或本地测试 CA。更换目录后沿用账户私钥，旧目录的失败记录不适用；不会因此替换仍可用且未到续期时间的证书。staging 证书不被真实手机信任，切到生产前需要移除 staging 证书和失败记录。
 - **证书透明日志会公开中转地址。** 不要把地址当作秘密；访问安全依赖令牌。实现采用 TLS-ALPN-01，不做 DNS-01；证书机构由中转运营方选择，电脑不自动改用其他证书机构。
 - 控制连接出站默认为 WSS 443。`HTTPS_PROXY`（或 `https_proxy`）为 `http://` 代理时使用 CONNECT，仍校验控制地址的 TLS 证书；控制连接暂不支持 `NO_PROXY`、SOCKS 和代理认证。证书请求经中转时同样先经该代理 CONNECT 到控制地址；直连证书机构时使用 axios 的 `HTTPS_PROXY` / `NO_PROXY` 支持，HTTPS 目标走 CONNECT。
-- 连接尝试（含 DNS、CONNECT、TLS、升级及注册）限时 30 秒；60 秒未收到 WebSocket ping 则断开重连。退避从 1 秒倍增到 60 秒，每次随机取上限的 50%–100%；注册稳定 60 秒后重置退避。被替换、签名被拒、版本不支持时停止，不自动争抢身份；处理原因后关闭再打开开关或重启 Web。
+- 连接尝试（含 DNS、CONNECT、TLS、升级及注册）限时 30 秒；30 秒无入站活动时客户端主动发送 WebSocket ping 探活，5 秒内无回应立即断开重连；60 秒未收到服务端 WebSocket ping 同样断开重连。退避从 1 秒倍增到 60 秒，每次随机取上限的 50%–100%；注册稳定 60 秒后重置退避。被替换、签名被拒、版本不支持时停止，不自动争抢身份；处理原因后关闭再打开开关或重启 Web。
 - 经中转（以及 Funnel、cloudflared 等隧道或可信代理）访问时，侧栏浏览器画面会在后台尝试 WebRTC 直连，打不通或断开时自动留在中转，用户无感；局域网、Tailscale 与本机访问不尝试。直连期间双方会看到对方的公网地址，内置 STUN 服务商会看到查询方地址。细节见[服务器浏览器推流](standalone-web.md#服务器浏览器推流)。
 - 中转请求始终是非本机 HTTPS；忽略 `x-forwarded-*`，按 Relay 告知的手机 IP 限速。Origin 必须完整匹配该电脑的 HTTPS 来源。响应含 `Strict-Transport-Security: max-age=31536000`，不包含子域。中转 TLS 优先协商 HTTP/2，多路复用同一条连接上的 HTTP 请求；兼容 HTTP/1.1。TLS 内的 HTTP/2 自行设置接收窗口（流 2 MiB、连接 8 MiB，与外层隧道相同）：外层隧道窗口不作用于内层，按默认 64 KiB 时高延迟链路上的手机上传会被反复等待窗口更新拖慢。WebSocket 使用独立的 HTTP/1.1 连接，不启用 HTTP/2 扩展 CONNECT。不宣告 HTTP/3 或 ECH。本机、局域网、Tailscale 与反向代理连接 Web 的 HTTP 端口仍使用 HTTP/1.1。
 

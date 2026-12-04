@@ -3,8 +3,9 @@ import { expect, it, vi } from "vitest";
 import { installRendererSidebarProjectPagination } from "../src/renderer-sidebar-project-pagination.js";
 
 it("restores a project's full list after reopening and respects a later choice to show fewer", async () => {
-  document.body.innerHTML = "<div data-app-action-sidebar-scroll></div>";
-  const sidebar = document.body.firstElementChild!;
+  const sidebar = document.createElement("div");
+  sidebar.setAttribute("data-app-action-sidebar-scroll", "");
+  document.body.replaceChildren(sidebar);
   const header = document.createElement("div");
   header.setAttribute("role", "button");
   header.setAttribute("data-app-action-sidebar-project-id", "project");
@@ -21,16 +22,21 @@ it("restores a project's full list after reopening and respects a later choice t
     const list = document.createElement("section");
     list.setAttribute("data-app-action-sidebar-project-list-id", "project");
     list.setAttribute("data-app-action-sidebar-project-show-all", String(all));
-    list.innerHTML =
-      `<div data-app-action-sidebar-thread-row data-app-action-sidebar-thread-host-id="${host}"></div>`.repeat(
-        rows,
-      ) + "<button>展开显示</button>";
-    list.querySelector("button")!.onclick = () => {
+    for (let i = 0; i < rows; i++) {
+      const row = document.createElement("div");
+      row.setAttribute("data-app-action-sidebar-thread-row", "");
+      row.setAttribute("data-app-action-sidebar-thread-host-id", host);
+      list.append(row);
+    }
+    const button = document.createElement("button");
+    button.textContent = "展开显示";
+    button.onclick = () => {
       if (performance.now() < pageReadyAt && !showFewer) return;
       pageReadyAt = performance.now() + 300;
       if (showFewer) render(false);
       else render(false, true, rows + 1);
     };
+    list.append(button);
     sidebar.append(list);
   }
   const isAll = () =>
@@ -42,12 +48,20 @@ it("restores a project's full list after reopening and respects a later choice t
   render(false, true, 3);
   const stop = installRendererSidebarProjectPagination();
   try {
+    pageReadyAt = performance.now() + 300;
     header.click();
     header.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    await vi.waitFor(() => {
-      expect(isAll()).toBe("true");
-      expect(count).toBe(3);
-    });
+    await Promise.resolve();
+    expect(count).toBe(1);
+    header.click();
+    header.click();
+    await vi.waitFor(
+      () => {
+        expect(isAll()).toBe("true");
+        expect(count).toBe(3);
+      },
+      { timeout: 2_000 },
+    );
 
     header.click();
     host = "another-host";

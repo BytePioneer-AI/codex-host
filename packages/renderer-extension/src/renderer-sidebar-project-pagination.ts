@@ -8,6 +8,11 @@ const ROW_HOST = "data-app-action-sidebar-thread-host-id";
 const ROW = `[data-app-action-sidebar-thread-row][${ROW_HOST}]`;
 const SHOW_MORE_LABEL = /^(展开显示|show more|show all)$/iu;
 const NEXT_PAGE_DELAY_MS = 350;
+const restoringButtons = new WeakSet<Element>();
+
+export function isSidebarProjectPaginationRestore(target: Element): boolean {
+  return restoringButtons.has(target);
+}
 
 interface ExpandedProject {
   host: string;
@@ -47,7 +52,11 @@ export function installRendererSidebarProjectPagination(doc = document): () => v
     const listSelector = `[${LIST_ID}="${view.CSS.escape(id)}"][${SHOW_ALL}]`;
     const readList = (): HTMLElement | null => sidebar.querySelector(listSelector);
     if (header.getAttribute(FOLDED) === "false") {
-      pending.get(header)?.();
+      const stopRestore = pending.get(header);
+      if (stopRestore) {
+        stopRestore();
+        return;
+      }
       const list = readList();
       const previous = list?.getAttribute(SHOW_ALL) === "true" ? projectRows(list) : undefined;
       if (previous) projects.set(id, previous);
@@ -58,6 +67,7 @@ export function installRendererSidebarProjectPagination(doc = document): () => v
     if (!previous || pending.has(header)) return;
 
     let requestedCount = -1;
+    let retried = false;
     let nextPage: number | undefined;
     const restore = (): void => {
       if (!header.isConnected) return stop();
@@ -65,26 +75,35 @@ export function installRendererSidebarProjectPagination(doc = document): () => v
       const list = readList();
       if (!list) return;
       const current = projectRows(list);
-      if (!current || current.host !== previous.host) return;
+      if (!current) return;
+      if (current.host !== previous.host) return stop();
       if (list.getAttribute(SHOW_ALL) === "true" && current.count >= previous.count) return stop();
-      // Wait for Desktop to mount the requested page before requesting another.
-      if (current.count <= requestedCount || nextPage !== undefined) return;
+      if (current.count < requestedCount || nextPage !== undefined) return;
+      if (current.count === requestedCount && retried) return;
       const buttons = [...list.querySelectorAll("button")].filter(
         (button) =>
           !button.disabled &&
+          button.getAttribute("aria-disabled") !== "true" &&
           !button.closest(
             '[data-app-action-sidebar-thread-row],[hidden],[inert],[aria-hidden="true"]',
           ) &&
           SHOW_MORE_LABEL.test(button.textContent?.trim() ?? ""),
       );
-      if (buttons.length !== 1) return;
+      const [button] = buttons;
+      if (buttons.length !== 1 || !button) return;
+      retried = current.count === requestedCount;
       requestedCount = current.count;
       // Let Desktop finish the pagination transition before activating the next page.
       nextPage = view.setTimeout(() => {
         nextPage = undefined;
         restore();
       }, NEXT_PAGE_DELAY_MS);
-      buttons[0]?.click();
+      restoringButtons.add(button);
+      try {
+        button.click();
+      } finally {
+        restoringButtons.delete(button);
+      }
     };
     const observer = new view.MutationObserver(restore);
     const stop = (): void => {
@@ -99,7 +118,7 @@ export function installRendererSidebarProjectPagination(doc = document): () => v
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: [FOLDED, SHOW_ALL, ROW_HOST, "disabled", "hidden"],
+      attributeFilter: [FOLDED, SHOW_ALL, ROW_HOST, "disabled", "aria-disabled", "hidden"],
     });
   };
 

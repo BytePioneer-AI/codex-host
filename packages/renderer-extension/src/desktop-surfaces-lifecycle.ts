@@ -15,6 +15,7 @@ import {
   writeRendererHarnessPreferences,
 } from "./renderer-harness-preferences.js";
 import type { RendererModelClient } from "./renderer-model-client.js";
+import { isSidebarProjectPaginationRestore } from "./renderer-sidebar-project-pagination.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
 
 export const ROLES_TRIGGER_ATTRIBUTE = "data-codexhost-roles-trigger";
@@ -430,7 +431,7 @@ export function installDesktopSurfacesLifecycle(
   const onDocumentClickCapture = (event: MouseEvent): void => {
     if (activeKind === null) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (!target) return;
+    if (!target || isSidebarProjectPaginationRestore(target)) return;
     if (hostContainer?.contains(target)) return;
     if (target.closest(`[${ROLES_TRIGGER_ATTRIBUTE}]`)) return;
     if (target.closest(`[${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`)) return;

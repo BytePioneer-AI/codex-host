@@ -50,6 +50,9 @@ pub use macos_aqua_process::{
 mod macos_process_events;
 #[cfg(target_os = "macos")]
 mod macos_process_observation;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_recorded_executable;
 mod macos_shell_path;
 mod process;
 mod process_chain;
@@ -130,7 +133,8 @@ pub use process::force_stop_desktop;
 pub use process::{
     ProcessSnapshot, desktop_process_ids_for_installation,
     desktop_root_process_ids_for_installation, parent_process_id, process_executable_path,
-    process_exists, process_snapshot, terminate_process_by_id,
+    process_exists, process_snapshot, process_snapshot_with_recorded_executable,
+    terminate_process_by_id,
 };
 #[cfg(target_os = "windows")]
 pub use process::{desktop_process_ids, desktop_root_process_ids, process_started_at_micros};

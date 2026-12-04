@@ -1,0 +1,200 @@
+//! Snapshots of macOS processes whose executable was unlinked after exec.
+//!
+//! When an app update removes a bundle, `proc_pidpath` fails with `ENOENT` for
+//! processes still running from it. The exec path in `KERN_PROCARGS2` survives,
+//! but XNU copies it from the target's writable user stack, so a same-user
+//! process can rewrite it. This module therefore only serves callers that prove
+//! the process identity another way; `process_snapshot` never falls back here.
+use std::ffi::OsStr;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+
+use libproc::libproc::bsd_info::BSDInfo;
+use libproc::libproc::proc_pid::pidinfo;
+use nix::libc;
+
+use super::{PlatformError, ProcessSnapshot};
+
+/// Returns a snapshot with the recorded exec path only when the kernel reports
+/// the executable as unlinked (`ENOENT`) and the PID kept its start time across
+/// both reads. The path is the unnormalized one passed to `execve`; a process
+/// started through a symlink reports the symlink path, not its target.
+pub(super) fn unlinked_process_snapshot(
+    process_id: u32,
+) -> Result<Option<ProcessSnapshot>, PlatformError> {
+    let native_id = i32::try_from(process_id)
+        .map_err(|_| PlatformError::Invalid(format!("PID {process_id} exceeds i32::MAX")))?;
+    let Some(before) = bsd_info(native_id) else {
+        return Ok(None);
+    };
+    if !executable_unlinked(native_id) {
+        return Ok(None);
+    }
+    let Some(executable) = recorded_exec_path(native_id) else {
+        return Ok(None);
+    };
+    // Reject a PID reused between the reads instead of mixing two instances.
+    let started_at = started_at_micros(&before);
+    if bsd_info(native_id).is_none_or(|after| started_at_micros(&after) != started_at) {
+        return Ok(None);
+    }
+    Ok(Some(ProcessSnapshot {
+        id: before.pbi_pid,
+        parent_id: before.pbi_ppid,
+        process_group_id: before.pbi_pgid,
+        executable,
+        started_at_micros: started_at,
+    }))
+}
+
+fn bsd_info(native_id: i32) -> Option<BSDInfo> {
+    pidinfo::<BSDInfo>(native_id, 0).ok()
+}
+
+fn started_at_micros(info: &BSDInfo) -> u64 {
+    info.pbi_start_tvsec
+        .saturating_mul(1_000_000)
+        .saturating_add(info.pbi_start_tvusec)
+}
+
+fn executable_unlinked(native_id: i32) -> bool {
+    let mut buffer = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: `buffer` holds `buffer.len()` writable bytes.
+    let length =
+        unsafe { libc::proc_pidpath(native_id, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    length <= 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT)
+}
+
+/// Reads the absolute exec path that `KERN_PROCARGS2` recorded at exec time.
+fn recorded_exec_path(native_id: i32) -> Option<PathBuf> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, native_id];
+    let mut size: libc::size_t = 0;
+    // SAFETY: a null buffer asks sysctl for the required size only.
+    let status = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 || size <= std::mem::size_of::<libc::c_int>() {
+        return None;
+    }
+    let mut buffer = vec![0_u8; size];
+    // SAFETY: `buffer` holds `size` writable bytes and sysctl updates `size`.
+    let status = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    // Layout: argc (c_int), then the NUL-terminated exec path.
+    let args = buffer.get(std::mem::size_of::<libc::c_int>()..size)?;
+    let end = args.iter().position(|byte| *byte == 0)?;
+    let path = PathBuf::from(OsStr::from_bytes(&args[..end]));
+    path.is_absolute().then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+
+    use crate::process::ObservedProcessTree;
+    use crate::{
+        PlatformError, process_snapshot, process_snapshot_with_recorded_executable,
+        process_snapshots,
+    };
+
+    /// Stops the fixture and removes its directory even when an assertion fails.
+    struct UnlinkedFixture {
+        child: Child,
+        dir: PathBuf,
+    }
+
+    impl Drop for UnlinkedFixture {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn spawn_from_copy(dir: &Path) -> UnlinkedFixture {
+        std::fs::create_dir_all(dir).expect("create fixture dir");
+        let dir = dir.canonicalize().expect("canonical fixture dir");
+        let executable = dir.join("cat");
+        std::fs::copy("/bin/cat", &executable).expect("copy fixture executable");
+        // Re-sign ad hoc: the kernel kills a platform binary once its file is
+        // unlinked, while third-party images like the bundled node keep running.
+        let signed = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&executable)
+            .output()
+            .expect("run codesign");
+        assert!(signed.status.success(), "codesign fixture: {signed:?}");
+        let mut child = Command::new(&executable)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn fixture");
+        // An echoed line proves the image finished loading; unlinking it while
+        // dyld still maps it kills the process.
+        child
+            .stdin
+            .as_mut()
+            .expect("fixture stdin")
+            .write_all(b"ready\n")
+            .expect("write fixture readiness");
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().expect("fixture stdout"))
+            .read_line(&mut ready)
+            .expect("read fixture readiness");
+        assert_eq!(ready, "ready\n");
+        UnlinkedFixture { child, dir }
+    }
+
+    #[test]
+    fn only_the_recorded_snapshot_reports_an_unlinked_executable() {
+        let dir = std::env::temp_dir().join(format!(
+            "codexhost-unlinked-exe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let fixture = spawn_from_copy(&dir);
+        let pid = fixture.child.id();
+        let live = process_snapshot(pid).expect("snapshot fixture");
+        assert_eq!(live.executable, fixture.dir.join("cat"));
+        let mut tree = ObservedProcessTree::new(live.clone());
+
+        std::fs::remove_file(&live.executable).expect("unlink fixture executable");
+
+        // Verified views agree that the kernel can no longer name the image.
+        assert!(matches!(
+            process_snapshot(pid),
+            Err(PlatformError::NotFound(_))
+        ));
+        assert!(process_snapshots().unwrap().iter().all(|p| p.id != pid));
+        assert!(!tree.root_is_current().expect("check unlinked root"));
+        assert!(tree.observe().unwrap().iter().all(|p| p.id != pid));
+
+        let recorded = process_snapshot_with_recorded_executable(pid).expect("recorded snapshot");
+        assert_eq!(recorded.executable, live.executable);
+        assert_eq!(recorded.started_at_micros, live.started_at_micros);
+    }
+}

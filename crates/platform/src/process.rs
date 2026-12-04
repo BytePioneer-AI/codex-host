@@ -32,18 +32,11 @@ pub(crate) fn unix_process_snapshot(process_id: u32) -> Result<ProcessSnapshot, 
     let info = pidinfo::<BSDInfo>(native_id, 0).map_err(|error| {
         PlatformError::NotFound(format!("cannot inspect PID {process_id}: {error}"))
     })?;
-    // A live process whose executable was removed after exec (for example when an
-    // app update replaces its bundle) has no current vnode path, so `pidpath` fails.
-    // Fall back to the exec path the kernel recorded, matching Linux, where
-    // /proc/PID/exe still names the original file with a " (deleted)" suffix.
-    let executable = match pidpath(native_id) {
-        Ok(path) => PathBuf::from(path),
-        Err(error) => macos_exec_path(native_id).ok_or_else(|| {
-            PlatformError::NotFound(format!(
-                "cannot resolve PID {process_id} executable: {error}"
-            ))
-        })?,
-    };
+    let executable = PathBuf::from(pidpath(native_id).map_err(|error| {
+        PlatformError::NotFound(format!(
+            "cannot resolve PID {process_id} executable: {error}"
+        ))
+    })?);
     Ok(ProcessSnapshot {
         id: info.pbi_pid,
         parent_id: info.pbi_ppid,
@@ -54,53 +47,6 @@ pub(crate) fn unix_process_snapshot(process_id: u32) -> Result<ProcessSnapshot, 
             .saturating_mul(1_000_000)
             .saturating_add(info.pbi_start_tvusec),
     })
-}
-
-/// Reads the absolute exec path that `KERN_PROCARGS2` recorded when the process
-/// started. It stays available after the file is deleted or moved.
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-fn macos_exec_path(native_id: i32) -> Option<PathBuf> {
-    use nix::libc;
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, native_id];
-    let mut size: libc::size_t = 0;
-    // SAFETY: a null buffer asks sysctl for the required size only.
-    let status = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            mib.len() as libc::c_uint,
-            std::ptr::null_mut(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if status != 0 || size <= std::mem::size_of::<libc::c_int>() {
-        return None;
-    }
-    let mut buffer = vec![0_u8; size];
-    // SAFETY: `buffer` holds `size` writable bytes and sysctl updates `size`.
-    let status = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            mib.len() as libc::c_uint,
-            buffer.as_mut_ptr().cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if status != 0 {
-        return None;
-    }
-    // Layout: argc (c_int), then the NUL-terminated exec path.
-    let args = buffer.get(std::mem::size_of::<libc::c_int>()..size)?;
-    let end = args.iter().position(|byte| *byte == 0)?;
-    let path = PathBuf::from(OsStr::from_bytes(&args[..end]));
-    path.is_absolute().then_some(path)
 }
 
 #[cfg(target_os = "linux")]
@@ -164,6 +110,30 @@ pub fn process_snapshot(process_id: u32) -> Result<ProcessSnapshot, PlatformErro
         executable,
         started_at_micros,
     })
+}
+
+/// Like `process_snapshot`, but on macOS a process whose executable was unlinked
+/// after exec reports the exec path recorded at start instead of failing. That
+/// path is readable and writable by the target process, so use this only where
+/// the identity is proven another way, such as the Controller's HMAC handshake.
+/// Linux and Windows already report an unlinked image through `process_snapshot`.
+#[cfg(target_os = "macos")]
+pub fn process_snapshot_with_recorded_executable(
+    process_id: u32,
+) -> Result<ProcessSnapshot, PlatformError> {
+    match unix_process_snapshot(process_id) {
+        Ok(snapshot) => Ok(snapshot),
+        Err(error) => {
+            super::macos_recorded_executable::unlinked_process_snapshot(process_id)?.ok_or(error)
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn process_snapshot_with_recorded_executable(
+    process_id: u32,
+) -> Result<ProcessSnapshot, PlatformError> {
+    process_snapshot(process_id)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -1618,38 +1588,6 @@ mod tests {
         assert!(snapshot.process_group_id > 0);
         assert!(snapshot.executable.is_absolute());
         assert!(snapshot.started_at_micros > 0);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn snapshots_a_live_process_whose_executable_was_deleted() {
-        let dir = std::env::temp_dir().join(format!(
-            "codexhost-deleted-exe-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).expect("create fixture dir");
-        let dir = dir.canonicalize().expect("canonical fixture dir");
-        let executable = dir.join("sleep");
-        std::fs::copy("/bin/sleep", &executable).expect("copy fixture executable");
-        let mut child = std::process::Command::new(&executable)
-            .arg("30")
-            .spawn()
-            .expect("spawn fixture");
-        let live = process_snapshot(child.id()).expect("snapshot fixture");
-        assert_eq!(live.executable, executable);
-
-        std::fs::remove_dir_all(&dir).expect("delete fixture executable");
-        let orphaned = process_snapshot(child.id());
-        child.kill().expect("stop fixture");
-        child.wait().expect("reap fixture");
-
-        let orphaned = orphaned.expect("snapshot after executable deletion");
-        assert_eq!(orphaned.executable, executable);
-        assert_eq!(orphaned.started_at_micros, live.started_at_micros);
     }
 
     #[test]

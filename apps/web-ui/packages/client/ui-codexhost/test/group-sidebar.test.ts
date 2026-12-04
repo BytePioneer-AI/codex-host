@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
+  canToggleMemberSidebarVisibility,
   deriveSidebarGroupRooms,
   isGroupMemberVisibleInSidebar,
 } from "../src/client/groups/derive.ts";
@@ -176,5 +177,33 @@ describe("deriveSidebarGroupRooms", () => {
       SessionId("t-visible"),
     ]);
     expect(rooms[0]?.hiddenMemberThreadIds).toEqual([SessionId("t-hidden")]);
+  });
+
+  it("gates per-member sidebar visibility toggle on host support and remote peer capability", () => {
+    expect(canToggleMemberSidebarVisibility({}, true)).toBe(true);
+    expect(canToggleMemberSidebarVisibility({}, false)).toBe(false);
+    expect(
+      canToggleMemberSidebarVisibility(
+        {
+          remote: {
+            hostId: "remote-peer:p1",
+            displayName: "Peer",
+            memberSidebarVisibility: true,
+          },
+        },
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      canToggleMemberSidebarVisibility(
+        {
+          remote: {
+            hostId: "remote-peer:v34",
+            displayName: "Legacy v0.34.0 Peer",
+          },
+        },
+        true,
+      ),
+    ).toBe(false);
   });
 });

@@ -118,6 +118,17 @@ export function isGroupMemberVisibleInSidebar(member: Pick<GroupMember, "showInS
   return member.showInSidebar !== false;
 }
 
+/** Whether per-member sidebar visibility toggling is supported for this room on the current host. */
+export function canToggleMemberSidebarVisibility(
+  room: Pick<GroupRoom, "remote">,
+  supportsMemberSidebarVisibility: boolean,
+): boolean {
+  return (
+    supportsMemberSidebarVisibility &&
+    (room.remote === undefined || room.remote.memberSidebarVisibility === true)
+  );
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGroupRoomItem[] {
   return rooms.map((room) => {

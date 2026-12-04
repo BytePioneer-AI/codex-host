@@ -398,6 +398,7 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
       return peerOnline;
     },
     filePreview: true,
+    memberSidebarVisibility: true,
     host: {
       request: async <T>(method: string, params: Record<string, unknown>) => {
         remoteCalls.push({ method, params });
@@ -475,6 +476,7 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     state: "connected",
     color: "blue",
     filePreview: true,
+    memberSidebarVisibility: true,
   });
   assert.equal(listed[1]?.roomId, ROOM_ID);
   assert.equal(listed[1]?.remote, undefined);
@@ -530,6 +532,94 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   if (!offlineResult.ok) {
     assert.equal(offlineResult.error.code, "remote/offline");
   }
+
+  groups.close();
+});
+
+it("blocks showInSidebar updates to legacy v0.34.0 remote peers without capability while allowing other member edits", async () => {
+  const REMOTE_HOST_ID = "remote-peer:peer-v34";
+  const REMOTE_ROOM_ID = "55555555-5555-4555-8555-555555555555";
+  const REMOTE_THREAD_ID = "66666666-6666-4666-8666-666666666666";
+  const PROJECTED_ROOM_ID = remoteGroupRoomId(REMOTE_HOST_ID, REMOTE_ROOM_ID);
+
+  const remoteRoom: GroupRoom = {
+    ...ROOM,
+    roomId: REMOTE_ROOM_ID,
+    members: [{ ...MEMBER, threadId: REMOTE_THREAD_ID }],
+  };
+  const remoteCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const legacyPeer = {
+    hostId: REMOTE_HOST_ID,
+    displayName: "legacy-v34",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        remoteCalls.push({ method, params });
+        if (method === GROUPS_LIST_METHOD) return { rooms: [remoteRoom] } as T;
+        if (method === GROUPS_UPDATE_MEMBER_METHOD) {
+          assert.equal(
+            Object.hasOwn(params, "showInSidebar"),
+            false,
+            "legacy v0.34.0 peer must never receive showInSidebar",
+          );
+          const updatedMember: GroupMember = {
+            ...MEMBER,
+            threadId: REMOTE_THREAD_ID,
+            displayName: String(params.displayName ?? MEMBER.displayName),
+          };
+          return {
+            room: { ...remoteRoom, members: [updatedMember] },
+            member: updatedMember,
+          } as T;
+        }
+        throw new Error(`unexpected remote method ${method}`);
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string) => {
+        if (method === GROUPS_LIST_METHOD) return { rooms: [] } as T;
+        throw new Error(`unexpected local method ${method}`);
+      },
+    },
+    { emit: () => {} },
+    {
+      peers: () => [legacyPeer],
+      peer: (hostId) => (hostId === REMOTE_HOST_ID ? legacyPeer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  assert.ok(listResult.ok);
+  const listed = (listResult.value as { rooms: GroupRoom[] }).rooms;
+  assert.equal(listed[0]?.remote?.memberSidebarVisibility, undefined);
+
+  const blocked = await rpc.dispatch(GROUPS_UPDATE_MEMBER_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, memberId: MEMBER_ID, showInSidebar: false },
+  });
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) {
+    assert.equal(blocked.error.code, "groups/unsupported");
+  }
+  assert.equal(
+    remoteCalls.some((call) => call.method === GROUPS_UPDATE_MEMBER_METHOD),
+    false,
+  );
+
+  const renameAllowed = await rpc.dispatch(GROUPS_UPDATE_MEMBER_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, memberId: MEMBER_ID, displayName: "Renamed" },
+  });
+  assert.ok(renameAllowed.ok);
+  assert.deepEqual(remoteCalls.at(-1), {
+    method: GROUPS_UPDATE_MEMBER_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, memberId: MEMBER_ID, displayName: "Renamed" },
+  });
+  assert.equal((renameAllowed.value as { member: GroupMember }).member.displayName, "Renamed");
 
   groups.close();
 });

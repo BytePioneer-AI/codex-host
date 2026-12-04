@@ -31,6 +31,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import {
+  canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
   isGroupMemberVisibleInSidebar,
   visibleRoomMembers,
@@ -126,6 +127,10 @@ export function GroupChatHeader({
   }, [room.roomId]);
 
   const members = visibleRoomMembers(room);
+  const memberSidebarVisibilitySupported = canToggleMemberSidebarVisibility(
+    room,
+    supportsMemberSidebarVisibility,
+  );
   const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
 
   const isUnindexedRemoteThread = (member: GroupMember): boolean => {
@@ -174,7 +179,13 @@ export function GroupChatHeader({
   };
 
   const toggleMemberSidebarVisibility = async (member: GroupMember): Promise<void> => {
-    if (savingMemberId === member.memberId || togglingVisibilityIds.has(member.memberId)) return;
+    if (
+      !memberSidebarVisibilitySupported ||
+      savingMemberId === member.memberId ||
+      togglingVisibilityIds.has(member.memberId)
+    ) {
+      return;
+    }
     setTogglingVisibilityIds((prev) => new Set(prev).add(member.memberId));
     setMemberNameError(null);
     try {
@@ -502,7 +513,7 @@ export function GroupChatHeader({
                                 {t("save")}
                               </Button>
                             )}
-                            {supportsMemberSidebarVisibility && (
+                            {memberSidebarVisibilitySupported && (
                               <Tooltip label={visibilityLabel} side="top" align="end" portal>
                                 <button
                                   type="button"

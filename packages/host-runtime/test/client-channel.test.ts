@@ -55,7 +55,7 @@ const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
-async function setup(options: Parameters<typeof createFixture>[0] = {}) {
+async function setup(options: Parameters<typeof createFixture>[0] = {}, owner?: "service") {
   const fixture = createFixture(options);
   cleanup.push(() => stopFixture(fixture));
   await fixture.ready;
@@ -65,6 +65,7 @@ async function setup(options: Parameters<typeof createFixture>[0] = {}) {
     target: fixture.host,
     environment: {},
     directory,
+    ...(owner ? { owner } : {}),
   });
   cleanup.push(() => server.close());
   const a = new HostClientChannel(directory, server.descriptor),
@@ -85,6 +86,32 @@ function current(fixture: ReturnType<typeof createFixture>) {
 }
 
 describe("public authenticated owner channel", () => {
+  it.each(["end", "error"])("reports independent follow stream %s", async (outcome) => {
+    const { a } = await setup({}, "service");
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream = controller;
+      },
+    });
+    const fetchResponse = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body));
+    const controller = new AbortController();
+    const disconnected = vi.fn();
+    try {
+      await a.followThread("native-test", controller.signal, disconnected);
+    } finally {
+      fetchResponse.mockRestore();
+    }
+    stream.enqueue(new TextEncoder().encode("\n"));
+    if (outcome === "end") stream.close();
+    else stream.error(new Error("Follow transport was lost"));
+    await vi.waitFor(() => expect(disconnected).toHaveBeenCalledOnce());
+    // The other RPCs still use the live event channel.
+    await expect(
+      a.request("codexhost/thread/ownership/list", { threadIds: ["native-test"] }),
+    ).resolves.toEqual({ threads: [{ threadId: "native-test", owner: "codex" }] });
+  });
+
   it("rejects non-Codex draft command inspection before reading the Adapter catalog", async () => {
     const { fixture, a } = await setup();
     const readCatalog = vi.fn(() => ({ commands: [] }));

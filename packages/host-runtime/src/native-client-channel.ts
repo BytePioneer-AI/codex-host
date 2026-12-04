@@ -21,6 +21,7 @@ import {
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
 import {
+  canInheritOfficialForkModel,
   nativeCollaborationMode,
   nativeCollaborationSettingsMatch,
   nativeThreadConfiguration,
@@ -35,6 +36,7 @@ import {
   nativeElicitationApproval,
   nativeElicitationApprovalResponse,
 } from "./native-elicitation.js";
+import { isNativeThreadActivityMethod } from "./native-thread-idle-release.js";
 
 export type NativeClientReply =
   { result: JsonValue } | { error: { code: number; message: string } };
@@ -52,6 +54,11 @@ export interface NativeClientChannelDependencies {
   desktopConnected?(): boolean;
   readThreadHandoff?(threadId: string): Promise<ThreadHandoffMetadata | null>;
   readThreadRoleSnapshot?(threadId: string): Promise<ThreadRoleSnapshot | null>;
+  runThreadOperation?<T>(
+    threadId: string,
+    operation: () => Promise<T>,
+    options?: { touch?: boolean },
+  ): Promise<T>;
 }
 
 interface PendingNativeInteraction {
@@ -376,11 +383,11 @@ function turnIdFromPage(turn: unknown): string | undefined {
 }
 
 const RESUME_BEFORE = new Set([
+  "codexhost/thread/queue/send-now",
   "turn/start",
   "turn/steer",
   "turn/interrupt",
   "thread/revert",
-  "thread/queue/list",
   "thread/queue/add",
   "thread/queue/update",
   "thread/queue/delete",
@@ -472,22 +479,30 @@ export class NativeClientChannel {
         }
       }
       if (value.method === "thread/started") this.#startedThreads.add(threadId);
-      if (value.method === "thread/closed") {
+      const statusUnloaded =
+        value.method === "thread/status/changed" &&
+        isRecord(params.status) &&
+        params.status.type === "notLoaded";
+      if (value.method === "thread/closed" || statusUnloaded) {
         this.#collaborationModes.delete(threadId);
         this.#unconfirmedModes.delete(threadId);
         this.#resumedThreads.delete(threadId);
         this.#startedThreads.delete(threadId);
+        this.#configuration.delete(threadId);
       }
       const endedTurn =
         value.method === "turn/completed" && isRecord(params.turn) ? params.turn.id : undefined;
+      let clearedPending = false;
       if (value.method === "thread/closed" || typeof endedTurn === "string") {
         for (const pending of this.#pending.values()) {
           if (
             pending.kind === "question" &&
             pending.threadId === threadId &&
             (value.method === "thread/closed" || pending.params.turnId === endedTurn)
-          )
+          ) {
             this.#deletePending(pending.requestId);
+            clearedPending = true;
+          }
         }
       }
       if (value.method === "turn/started") {
@@ -495,7 +510,8 @@ export class NativeClientChannel {
         const pending = this.#unconfirmedModes.get(threadId);
         if (pending) pending.firstTurn = "started";
       }
-      this.#host.events.changed(threadId, value.method);
+      if (!statusUnloaded) this.#host.events.changed(threadId, value.method);
+      if (clearedPending) this.#host.events.changed(threadId, "serverRequest/resolved");
       if (asyncQuestionsChanged)
         this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
     }
@@ -579,9 +595,14 @@ export class NativeClientChannel {
     if (threadId) {
       this.noteThread(threadId);
       if (method === "thread/resume") this.#resumedThreads.add(threadId);
-      if (method === "thread/archive") {
+      if (method === "thread/archive" || method === "thread/unsubscribe") {
         this.#resumedThreads.delete(threadId);
         this.#startedThreads.delete(threadId);
+        if (method === "thread/unsubscribe") {
+          this.#configuration.delete(threadId);
+          this.#collaborationModes.delete(threadId);
+          this.#unconfirmedModes.delete(threadId);
+        }
       }
     }
     const configuredThreadId =
@@ -616,6 +637,12 @@ export class NativeClientChannel {
       } catch {
         return { error: { code: -32090, message: "Native Codex is unavailable" } };
       }
+    }
+    const threadId = threadIdFromParams(params);
+    if (threadId && this.#host.runThreadOperation) {
+      return this.#host.runThreadOperation(threadId, () => this.#request(method, params), {
+        touch: isNativeThreadActivityMethod(method),
+      });
     }
     return this.#request(method, params);
   }
@@ -740,18 +767,9 @@ export class NativeClientChannel {
         if (writing) this.#goalWrites.delete(threadId);
       }
     }
-    if (method === "codexhost/thread/queue/send-now") {
-      if (!threadId || typeof params.itemId !== "string" || !params.itemId)
-        return { error: { code: -32602, message: "threadId and itemId are required" } };
-      return sendNativeQueuedMessage(
-        (method, params) =>
-          generation === this.#generationToken
-            ? this.#dispatchRequest(method, params)
-            : Promise.resolve(stale()),
-        threadId,
-        params.itemId,
-      );
-    }
+    const queueItemId = stringValue(params.itemId);
+    if (method === "codexhost/thread/queue/send-now" && (!threadId || !queueItemId))
+      return { error: { code: -32602, message: "threadId and itemId are required" } };
     if (method === "codexhost/thread/inspect") {
       if (!threadId) return { error: { code: -32602, message: "threadId is required" } };
       if (!this.#configuration.has(threadId)) {
@@ -770,11 +788,30 @@ export class NativeClientChannel {
         }),
       };
     }
-    if (threadId && RESUME_BEFORE.has(method) && !this.#resumedThreads.has(threadId)) {
+    const inheritForkModel =
+      method === "thread/fork" &&
+      canInheritOfficialForkModel(params) &&
+      this.#knownThreads.has(params.threadId);
+    if (
+      threadId &&
+      (RESUME_BEFORE.has(method) || inheritForkModel) &&
+      !this.#resumedThreads.has(threadId)
+    ) {
       const resumed = await this.#host.request("thread/resume", { threadId, excludeTurns: true });
       if (generation !== this.#generationToken) return stale();
       this.observeResponse("thread/resume", { threadId }, resumed);
-      if ("error" in resumed) return resumed;
+      // A native Fork can still read history if it cannot restore the source subscription.
+      if ("error" in resumed && !inheritForkModel) return resumed;
+    }
+    if (method === "codexhost/thread/queue/send-now" && threadId && queueItemId) {
+      return sendNativeQueuedMessage(
+        (method, params) =>
+          generation === this.#generationToken
+            ? this.#dispatchRequest(method, params)
+            : Promise.resolve(stale()),
+        threadId,
+        queueItemId,
+      );
     }
     if (method === "turn/start" && params.delivery === "queue") {
       return submitNativeQueuedInput(
@@ -1230,6 +1267,14 @@ export class NativeClientChannel {
     this.#unconfirmedResponses.delete(pending.requestId);
     this.#host.events.changed(pending.threadId, "serverRequest/resolved");
     return true;
+  }
+
+  observeThreadUnsubscribed(threadId: string): void {
+    this.#collaborationModes.delete(threadId);
+    this.#unconfirmedModes.delete(threadId);
+    this.#resumedThreads.delete(threadId);
+    this.#startedThreads.delete(threadId);
+    this.#configuration.delete(threadId);
   }
 
   resetGeneration(): void {

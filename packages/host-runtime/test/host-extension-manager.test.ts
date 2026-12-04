@@ -794,10 +794,10 @@ it("seeds pinned default Desktop extension once and respects subsequent disable,
   expect(DEFAULT_DESKTOP_CATALOG_EXTENSIONS).toEqual([
     {
       id: "sidebar-thread-tree-lite",
-      version: "0.1.0",
-      sha256: "f031896b48dc1f67971df426a5ae9a3f68d9ce42b590b4710351b53e347da97e",
+      version: "0.1.1",
+      sha256: "6008a001c1ba681e03cc0ddb60650f17ee6e1b367d6758b25e2a9d00e9120211",
       downloadUrl:
-        "https://github.com/BytePioneer-AI/codexhost-ext-sidebar-thread-tree-lite/releases/download/v0.1.0/sidebar-thread-tree-lite.zip",
+        "https://github.com/BytePioneer-AI/codexhost-ext-sidebar-thread-tree-lite/releases/download/v0.1.1/sidebar-thread-tree-lite.zip",
     },
   ]);
   const zip = buildSidebarThreadTreeArchive();

@@ -164,6 +164,7 @@ const ChatNodeList = memo(function ChatNodeList({
         key={item.requestId}
         submission={item}
         renderMessageImages={seatProps.renderMessageImages}
+        onOpenFile={seatProps.openFile}
         t={seatProps.t}
       />
     ) : (
@@ -171,6 +172,7 @@ const ChatNodeList = memo(function ChatNodeList({
         key={item.id}
         content={item.content}
         renderMessageImages={seatProps.renderMessageImages}
+        onOpenFile={seatProps.openFile}
         t={seatProps.t}
       />
     ),
@@ -607,6 +609,7 @@ export function ChatView({
               <SentMessageRecovery
                 editing={messageEditing}
                 renderMessageImages={renderMessageImages}
+                onOpenFile={requestOpenFile}
                 t={t}
               />
             )}

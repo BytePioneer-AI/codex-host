@@ -931,8 +931,8 @@ describe("Antigravity model catalog", () => {
       bakedInThinking: false,
     });
 
-    // Reject a slug fallback candidate whose display name is already claimed by another catalog model,
-    // while keeping unique slug fallback when no other catalog model claims that option.
+    // Reject a slug fallback candidate whose display name or native ID is already claimed by
+    // another catalog model, while keeping unique slug fallback when no other catalog model claims it.
     const claimedSlugChoices = [{ value: "foo-model", name: "Bar Model" }];
     const claimedSlugAvailable = [
       { modelId: "1-3/foo", name: "Foo Model" },
@@ -956,6 +956,62 @@ describe("Antigravity model catalog", () => {
     ).toEqual({
       targetValue: "foo-model",
       bakedInThinking: false,
+    });
+
+    const nativeIdClaimedChoices = [{ value: "foo-model", name: "Legacy Label" }];
+    const nativeIdClaimedAvailable = [
+      { modelId: "1-3/foo", name: "Foo Model" },
+      { modelId: "foo-model", name: "Bar Model" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(
+        nativeIdClaimedChoices,
+        nativeIdClaimedAvailable,
+        "1-3/foo",
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveAntigravityAcpModelSelection(
+        nativeIdClaimedChoices,
+        nativeIdClaimedAvailable,
+        "foo-model",
+      ),
+    ).toEqual({
+      targetValue: "foo-model",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        nativeIdClaimedChoices,
+        [{ modelId: "1-3/foo", name: "Foo Model" }],
+        "1-3/foo",
+      ),
+    ).toEqual({
+      targetValue: "foo-model",
+      bakedInThinking: false,
+    });
+
+    // Base display-name matching must not match a baked-in thinking option whose label happens to
+    // equal the base display name (e.g. `1-3/foo:low` labeled `FOO`), allowing explicit `high`
+    // selection to continue resolving to `1-3/foo:high`.
+    const mislabeledBakedChoices = [
+      { value: "1-3/foo:low", name: "FOO" },
+      { value: "1-3/foo:high", name: "Foo (High)" },
+    ];
+    const mislabeledBakedAvailable = [
+      { modelId: "1-3/foo:low", name: "Foo (Low)" },
+      { modelId: "1-3/foo:high", name: "Foo (High)" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(
+        mislabeledBakedChoices,
+        mislabeledBakedAvailable,
+        "1-3/foo",
+        "high",
+      ),
+    ).toEqual({
+      targetValue: "1-3/foo:high",
+      bakedInThinking: true,
     });
 
     // Never treat a distinct catalog base model (`1-3/foo-high`, which has its own variants) as a

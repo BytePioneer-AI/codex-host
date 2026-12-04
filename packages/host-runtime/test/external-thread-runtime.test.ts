@@ -2276,9 +2276,8 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
 
     // Simulate catalog becoming unavailable when the idle Session revives in place.
     vi.spyOn(adapter, "inspect").mockResolvedValueOnce({
-      harnessId: ompHarnessId,
       status: "unavailable",
-      detail: "Gateway offline",
+      error: { code: "unavailable", message: "Gateway offline", retryable: true },
     });
     if (!(resolved.thread.session instanceof FakeHarnessSession)) {
       throw new Error("expected FakeHarnessSession");

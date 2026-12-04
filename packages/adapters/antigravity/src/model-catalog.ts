@@ -697,13 +697,18 @@ function isChoiceClaimedByOtherCatalogModel(
   baseIdsWithVariants: ReadonlySet<string>,
   expectedBaseId: string,
 ): boolean {
+  const choiceValue = choice.value.trim();
   const choiceName = choice.name.trim();
   const choiceKey = normalizeModelNameKey(choiceName);
-  if (!choiceKey) return false;
-  const choiceHasEffortLabel = stripEffortLabel(choiceName) !== choiceName;
+  const choiceHasEffortLabel = choiceKey !== "" && stripEffortLabel(choiceName) !== choiceName;
   for (const entry of availableModels) {
     const entryBaseId = catalogEntryBaseId(entry, baseIdsWithVariants);
     if (!entryBaseId || entryBaseId === expectedBaseId) continue;
+    const entryModelId = entry.modelId.trim();
+    if (choiceValue && (entryModelId === choiceValue || entryBaseId === choiceValue)) {
+      return true;
+    }
+    if (!choiceKey) continue;
     const entryKey = normalizeModelNameKey(entry.name);
     const entryBaseKey = normalizeModelNameKey(stripEffortLabel(entry.name));
     if (entryKey === choiceKey || (!choiceHasEffortLabel && entryBaseKey === choiceKey)) {
@@ -711,6 +716,19 @@ function isChoiceClaimedByOtherCatalogModel(
     }
   }
   return false;
+}
+
+function isNonBakedInBaseChoice(
+  choice: AntigravityAcpConfigOption["options"][number],
+  baseIdsWithVariants: ReadonlySet<string>,
+): boolean {
+  const choiceValue = choice.value.trim();
+  const choiceName = choice.name.trim();
+  return (
+    stripEffortLabel(choiceName) === choiceName &&
+    (baseIdsWithVariants.has(choiceValue) ||
+      !safeSplitAntigravityModelAndEffort(choiceValue)?.effort)
+  );
 }
 
 function matchModelChoiceByName(
@@ -729,7 +747,13 @@ function matchModelChoiceByName(
     return { ambiguous: true };
   }
   const targetSlug = toAcpModelSlug(name);
-  const nameMatches = options.filter((choice) => normalizeModelNameKey(choice.name) === targetKey);
+  const nameMatches = options.filter((choice) => {
+    if (normalizeModelNameKey(choice.name) !== targetKey) return false;
+    if (mode === "base") {
+      return isNonBakedInBaseChoice(choice, baseIdsWithVariants);
+    }
+    return true;
+  });
   if (nameMatches.length > 0) {
     if (nameMatches.length === 1 && nameMatches[0]) {
       return { matched: nameMatches[0], ambiguous: false };
@@ -750,11 +774,7 @@ function matchModelChoiceByName(
       return false;
     }
     if (mode === "base") {
-      const choiceName = choice.name.trim();
-      return (
-        stripEffortLabel(choiceName) === choiceName &&
-        !safeSplitAntigravityModelAndEffort(choiceValue)?.effort
-      );
+      return isNonBakedInBaseChoice(choice, baseIdsWithVariants);
     }
     return true;
   });

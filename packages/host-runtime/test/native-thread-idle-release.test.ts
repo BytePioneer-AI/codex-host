@@ -370,6 +370,40 @@ describe("native Thread idle release", () => {
     expect(idle.has("native-b")).toBe(true);
     idle.stop();
   });
+
+  it("does not repeat a timed-out unsubscribe until it settles or the Thread is resumed", async () => {
+    const queue = new DesktopRequestQueue();
+    const stuck = deferred();
+    const unsubscribe = vi.fn(() => stuck.promise);
+    const idle = new NativeThreadIdleRelease({
+      queue,
+      isRunning: () => false,
+      canRelease: () => true,
+      unsubscribe,
+      diagnose: vi.fn(),
+      unsubscribeTimeoutMs: 1_000,
+    });
+    idle.configure({ enabled: true, timeoutMinutes: 5 });
+    idle.track("native-stuck");
+
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await idle.drain();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(3 * MINUTE);
+    await idle.drain();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+    // A resume starts a new tracking state, which may be released again once idle.
+    idle.track("native-stuck");
+    await vi.advanceTimersByTimeAsync(6 * MINUTE);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await idle.drain();
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
+    idle.stop();
+    stuck.resolve();
+  });
 });
 
 describe("AppServerHost native idle release wiring", () => {

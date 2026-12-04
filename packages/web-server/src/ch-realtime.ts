@@ -2,6 +2,7 @@ import type { HostClientUpdate } from "@codexhost/desktop-control";
 import type { ChHostClient } from "./ch-host-client.ts";
 
 const DEFAULT_DEBOUNCE_MS = 100;
+const FOLLOW_RETRY_MS = 1000;
 
 export interface ChRealtimeOptions {
   /** Debounce interval for streaming followed-thread refreshes (defaults to 100ms). */
@@ -94,10 +95,15 @@ export class ChRealtime {
     if (this.online && watched && this.host.followThread) {
       if (watched.ready) return watched.ready;
       const invalidate = () => {
-        if (this.watched.get(id) === watched && watched.ready === ready) delete watched.ready;
+        if (this.watched.get(id) !== watched || watched.ready !== ready) return false;
+        delete watched.ready;
+        return true;
       };
       const ready = this.host
-        .followThread(id, watched.controller.signal, invalidate)
+        .followThread(id, watched.controller.signal, () => {
+          // A live view must not stay unregistered until some unrelated change re-reads it.
+          if (invalidate()) this.schedule(id, FOLLOW_RETRY_MS);
+        })
         .catch((error: unknown) => {
           invalidate();
           throw error;

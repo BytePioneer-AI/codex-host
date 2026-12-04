@@ -108,7 +108,17 @@ export class GroupRoomHost {
   #interruptRelays(roomId: string): number {
     const next = this.#relayGeneration(roomId) + 1;
     this.#relayGenerations.set(roomId, next);
-    this.#clearPending(roomId, (wake) => wake.hop > 0);
+    for (const [threadId, wakes] of this.#pending) {
+      for (const [key, wake] of wakes) {
+        if (wake.roomId !== roomId) continue;
+        if (wake.hop > 0) {
+          wakes.delete(key);
+        } else {
+          wakes.set(key, { ...wake, relayGeneration: next });
+        }
+      }
+      if (!wakes.size) this.#pending.delete(threadId);
+    }
     return next;
   }
 
@@ -763,6 +773,9 @@ export class GroupRoomHost {
       let claimed = false;
       const claimWake = () => {
         if (this.#closed || wakes.get(key) !== wake) return false;
+        if (wake.hop === 0) {
+          flight.wake.relayGeneration = this.#relayGeneration(wake.roomId);
+        }
         wakes.delete(key);
         claimed = true;
         return true;
@@ -791,8 +804,12 @@ export class GroupRoomHost {
         if (error instanceof DelegationControlError && error.code === "THREAD_BUSY") {
           if (claimed)
             await this.#lock(wake.roomId, async () => {
-              const target = await this.#eligible(threadId, wake);
-              if (target) this.#keepWake(threadId, wake);
+              const requeued =
+                wake.hop === 0
+                  ? { ...wake, relayGeneration: this.#relayGeneration(wake.roomId) }
+                  : wake;
+              const target = await this.#eligible(threadId, requeued);
+              if (target) this.#keepWake(threadId, requeued);
             });
           return;
         }

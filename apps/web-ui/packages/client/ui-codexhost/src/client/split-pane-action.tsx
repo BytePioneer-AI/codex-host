@@ -1,7 +1,12 @@
 /** Unobtrusive sidebar context-menu entry to open a session side-by-side in a split pane. */
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type {
+  HostObservable,
+  InjectFace,
+  PropsLocale,
+  PropsRuntime,
+} from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconCompareSplitOutlineRegular,
   MenuItemButton,
@@ -10,7 +15,15 @@ import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 
+const ABSENT_SPLIT_MAX_PANES: HostObservable<number> = {
+  getSnapshot: () => 1,
+  subscribe: () => () => {},
+};
+
 interface SplitSessionMenuInjected {
+  readonly hooks: {
+    readonly splitMaxPanes: HostObservable<number>;
+  };
   readonly openInSplit: (sessionId: SessionId) => void;
 }
 
@@ -22,16 +35,17 @@ function OpenInSplitMenuItem({
   sessionId,
   useMenuOpenState,
   useSessions,
-  useArchived,
+  useWorkspaces,
+  useSplitMaxPanes,
   openInSplit,
   t,
 }: SplitSessionMenuItemProps) {
   const [, setMenuOpen] = useMenuOpenState();
   const session = useSessions((snapshot) => snapshot.byId[sessionId]);
-  const archived = useArchived((ids) => ids.has(sessionId));
-  const isNarrow = typeof window !== "undefined" && window.innerWidth < 780;
+  const archived = useWorkspaces((snapshot) => snapshot.archivedSessionIds.includes(sessionId));
+  const maxPanes = useSplitMaxPanes((value) => value);
   if (
-    isNarrow ||
+    maxPanes < 2 ||
     archived ||
     session === undefined ||
     session.blank ||
@@ -61,6 +75,9 @@ export function registerSplitPaneSidebarAction(ctx: Context): void {
         order: 355,
         locale: "conversation",
         inject: (): SplitSessionMenuInjected => ({
+          hooks: {
+            splitMaxPanes: ctx.conversation.splitMaxPanes ?? ABSENT_SPLIT_MAX_PANES,
+          },
           openInSplit: (sessionId) => {
             ctx.layout.selectPanel(null);
             ctx.conversation.openSessionInSplit?.(sessionId, "split-right");

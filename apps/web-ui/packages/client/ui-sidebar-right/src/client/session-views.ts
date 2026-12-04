@@ -64,6 +64,14 @@ export class SidebarSessionViews {
     return view.mount();
   }
 
+  /**
+   * True while this owner still retains `reference` (not yet disposed).
+   * Prevents concurrent renders of stale snapshots from reading a released `reference.binding`.
+   */
+  isAlive(reference: SessionReference): boolean {
+    return this.viewsByReference.has(reference);
+  }
+
   /** Plugin shutdown releases every view, including any awaiting a React unmount. */
   dispose(): void {
     this.closed = true;

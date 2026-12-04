@@ -23,7 +23,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 import { NS } from "./locales.ts";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
-import type { SnapshotStore } from "@deepseek-ai/dsh-client-store";
+import type { ObservableSnapshot, SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type {
   ComposerAttachment,
   ComposerFileAttachment,
@@ -84,6 +84,11 @@ export interface IConversation {
    * Optional so minimal test fakes remain compatible.
    */
   openSessionInSplit?(sessionId: SessionId, side?: "split-left" | "split-right"): void;
+  /**
+   * Observable maximum simultaneous split panes for the active conversation workspace.
+   * Optional so minimal test fakes remain compatible.
+   */
+  readonly splitMaxPanes?: ObservableSnapshot<number>;
 }
 
 /** Create one browser-only image draft descriptor; only its id enters input state. */
@@ -181,6 +186,8 @@ export class ConversationController extends Service implements IConversation {
   private readonly foregroundRetried = new Set<DraftAttachmentId>();
   private activeFileUploads = 0;
   private readonly maxConcurrentFileUploads: number;
+  /** Observable maximum split pane capacity for the active conversation workspace. */
+  readonly splitMaxPanes?: ObservableSnapshot<number> | undefined;
   private readonly onOpenSessionInSplit?:
     ((sessionId: SessionId, side?: "split-left" | "split-right") => void) | undefined;
 
@@ -198,6 +205,7 @@ export class ConversationController extends Service implements IConversation {
       blocks: ComposerBlocks;
       maxConcurrentFileUploads: number;
       openSessionInSplit?: (sessionId: SessionId, side?: "split-left" | "split-right") => void;
+      splitMaxPanes?: ObservableSnapshot<number>;
     },
   ) {
     super(ctx, "conversation");
@@ -205,6 +213,7 @@ export class ConversationController extends Service implements IConversation {
     this.blocks = config.blocks;
     this.maxConcurrentFileUploads = config.maxConcurrentFileUploads;
     this.onOpenSessionInSplit = config.openSessionInSplit;
+    this.splitMaxPanes = config.splitMaxPanes;
     ctx.effect(() => {
       if (typeof document === "undefined") return;
       const retry = (): void => {

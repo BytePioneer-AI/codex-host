@@ -34,6 +34,7 @@ import type { SplitPaneView, SplitPaneWorkspaceSnapshot } from "../split/control
 import {
   maxPanesForWidth,
   resolveSplitDropZone,
+  selectVisiblePanes,
   type SplitDropIntent,
   type SplitPaneId,
 } from "../split/state.ts";
@@ -53,6 +54,7 @@ export interface SplitPanelActions {
   readonly equalizeWeights: () => void;
   readonly setMaxPanes: (maxPanes: number) => void;
   readonly mountReference: (reference: SessionReference) => () => void;
+  readonly isReferenceAlive: (reference: SessionReference) => boolean;
 }
 
 /** Injection contract for `ConversationPanel`. */
@@ -120,11 +122,13 @@ function SplitZoneGlyph({ intent }: { readonly intent: SplitDropIntent }) {
 function SplitSessionMount({
   reference,
   mountReference,
+  isReferenceAlive,
   SessionProvider,
   renderSlot,
 }: {
   readonly reference: SessionReference | undefined;
   readonly mountReference: (reference: SessionReference) => () => void;
+  readonly isReferenceAlive: (reference: SessionReference) => boolean;
   readonly SessionProvider: ConversationPanelProps["SessionProvider"];
   readonly renderSlot: ConversationPanelProps["renderSlot"];
 }) {
@@ -136,6 +140,9 @@ function SplitSessionMount({
   if (reference === undefined) {
     return <>{renderSlot("main.conversation", {})}</>;
   }
+  if (!isReferenceAlive(reference)) {
+    return null;
+  }
   return (
     <SessionProvider session={reference}>{renderSlot("main.conversation", {})}</SessionProvider>
   );
@@ -144,6 +151,7 @@ function SplitSessionMount({
 /** Interactive 1px vertical hairline divider with an 8px col-resize drag handle. */
 function SplitDivider({
   leftIndex,
+  valueNow,
   containerRef,
   onResize,
   onReset,
@@ -151,6 +159,7 @@ function SplitDivider({
   ariaLabel,
 }: {
   readonly leftIndex: number;
+  readonly valueNow: number;
   readonly containerRef: React.RefObject<HTMLDivElement | null>;
   readonly onResize: (leftIndex: number, deltaPx: number, containerWidth: number) => void;
   readonly onReset: () => void;
@@ -203,6 +212,9 @@ function SplitDivider({
         role="separator"
         aria-orientation="vertical"
         aria-label={ariaLabel}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={valueNow}
         tabIndex={0}
         data-dragging={dragging ? "true" : undefined}
         onPointerDown={onPointerDown}
@@ -238,14 +250,18 @@ export function ConversationPanel({
   SessionProvider,
   renderSlot,
   useSessions,
+  useWorkspaces,
   useSplitWorkspace,
   splitActions,
   t,
 }: ConversationPanelProps) {
   const workspace = useSplitWorkspace((snapshot) => snapshot);
   const byId = useSessions((list) => list.byId);
+  const archivedSessionIds = useWorkspaces((list) => list.archivedSessionIds);
   const catalogRef = useRef(byId);
   catalogRef.current = byId;
+  const archivedRef = useRef(archivedSessionIds);
+  archivedRef.current = archivedSessionIds;
 
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(() =>
@@ -260,7 +276,10 @@ export function ConversationPanel({
     if (el === null) return;
     const measure = () => {
       const width = el.clientWidth;
-      if (width > 0) setContainerWidth(width);
+      if (width > 0) {
+        setContainerWidth(width);
+        splitActions.setMaxPanes(maxPanesForWidth(width));
+      }
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -268,25 +287,21 @@ export function ConversationPanel({
     return () => {
       observer.disconnect();
     };
-  }, []);
+  }, [splitActions]);
 
   const maxPanes = maxPanesForWidth(containerWidth);
   const splitCapable = maxPanes >= 2;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     splitActions.setMaxPanes(maxPanes);
   }, [maxPanes, splitActions]);
 
-  // Collapse visually to the focused pane on narrow viewports (< 780px) without losing split state.
-  const visiblePanes: readonly SplitPaneView[] = useMemo(() => {
-    if (workspace.panes.length <= 1) return workspace.panes;
-    if (!splitCapable) {
-      const focused =
-        workspace.panes.find((pane) => pane.id === workspace.focusedPaneId) ?? workspace.panes[0];
-      return focused === undefined ? [] : [focused];
-    }
-    return workspace.panes;
-  }, [splitCapable, workspace.focusedPaneId, workspace.panes]);
+  // Cap visible panes to current viewport capacity while keeping the focused pane visible
+  // and preserving full split state in the controller for when width expands again.
+  const visiblePanes: readonly SplitPaneView[] = useMemo(
+    () => selectVisiblePanes(workspace.panes, workspace.focusedPaneId, maxPanes),
+    [maxPanes, workspace.focusedPaneId, workspace.panes],
+  );
 
   const isSplit = visiblePanes.length > 1;
   const visiblePanesRef = useRef(visiblePanes);
@@ -315,6 +330,7 @@ export function ConversationPanel({
       if (candidate === undefined) return undefined;
       const id = localThreadId(threadReferenceUri(candidate)) as SessionId | undefined;
       if (id === undefined) return undefined;
+      if (archivedRef.current.includes(id)) return undefined;
       const summary = catalogRef.current[id];
       if (summary === undefined || threadReferenceOf(summary) === undefined) return undefined;
       return id;
@@ -565,6 +581,7 @@ export function ConversationPanel({
               <SplitSessionMount
                 reference={solePane.reference}
                 mountReference={splitActions.mountReference}
+                isReferenceAlive={splitActions.isReferenceAlive}
                 SessionProvider={SessionProvider}
                 renderSlot={renderSlot}
               />
@@ -589,6 +606,17 @@ export function ConversationPanel({
       {visiblePanes.map((pane, index) => {
         const isFirst = index === 0;
         const isLast = index === visiblePanes.length - 1;
+        const leftPane = index > 0 ? visiblePanes[index - 1] : undefined;
+        const leftWorkspaceIndex =
+          leftPane === undefined
+            ? -1
+            : workspace.panes.findIndex((entry) => entry.id === leftPane.id);
+        const dividerValueNow =
+          index > 0
+            ? Math.round(
+                visiblePanes.slice(0, index).reduce((sum, entry) => sum + entry.weight, 0) * 100,
+              )
+            : 0;
         const paneContext: SplitPaneContextValue = {
           isSplit: true,
           splitCapable,
@@ -602,9 +630,10 @@ export function ConversationPanel({
         };
         return (
           <Fragment key={pane.id}>
-            {index > 0 && (
+            {index > 0 && leftWorkspaceIndex >= 0 && (
               <SplitDivider
-                leftIndex={index - 1}
+                leftIndex={leftWorkspaceIndex}
+                valueNow={dividerValueNow}
                 containerRef={workspaceRef}
                 onResize={splitActions.resizeAdjacent}
                 onReset={splitActions.equalizeWeights}
@@ -635,6 +664,7 @@ export function ConversationPanel({
                   <SplitSessionMount
                     reference={pane.reference}
                     mountReference={splitActions.mountReference}
+                    isReferenceAlive={splitActions.isReferenceAlive}
                     SessionProvider={SessionProvider}
                     renderSlot={renderSlot}
                   />

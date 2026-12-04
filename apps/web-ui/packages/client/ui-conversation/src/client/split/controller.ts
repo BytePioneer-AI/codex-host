@@ -92,6 +92,7 @@ export class SplitPaneController {
   private readonly snapshotStore: ReturnType<
     typeof createSnapshotStore<SplitPaneWorkspaceSnapshot>
   >;
+  private readonly maxPanesStore = createSnapshotStore<number>(1);
   private lastMainSessionId: SessionId | undefined;
   private maxPanes = 1;
   private committing = false;
@@ -109,9 +110,17 @@ export class SplitPaneController {
     return this.snapshotStore;
   }
 
+  /** Observable container-derived maximum pane count for split entry points. */
+  get maxPanesSnapshot(): ObservableSnapshot<number> {
+    return this.maxPanesStore;
+  }
+
   /** Current container-derived maximum pane count (updated by `ConversationPanel`). */
   setMaxPanes(maxPanes: number): void {
-    this.maxPanes = Math.max(1, maxPanes);
+    const next = Math.max(1, Math.floor(maxPanes));
+    if (next === this.maxPanes) return;
+    this.maxPanes = next;
+    this.maxPanesStore.set(next);
   }
 
   /** Current maximum pane count derived from the last measured workspace width. */
@@ -125,18 +134,44 @@ export class SplitPaneController {
     const list = this.deps.sessions.list.getSnapshot();
     const isArchived = this.deps.isArchived;
 
-    let next = this.state;
+    const previousState = this.state;
+    const previousFocusedId = previousState.panes.find(
+      (pane) => pane.id === previousState.focusedPaneId,
+    )?.sessionId;
+
+    const isSessionValid = (id: SessionId): boolean => {
+      if (isArchived?.(id) === true) return false;
+      const summary = list.byId[id];
+      if (summary === undefined) return false;
+      const binding = this.deps.sessions.binding(id);
+      return binding?.session.getSnapshot().removed !== true;
+    };
+
+    let next = previousState;
     if (list.phase === "ready" && next.panes.length > 1) {
-      next = pruneInvalidPanes(next, (id) => {
-        if (isArchived?.(id) === true) return false;
-        const summary = list.byId[id];
-        if (summary === undefined) return false;
-        const binding = this.deps.sessions.binding(id);
-        return binding?.session.getSnapshot().removed !== true;
-      });
+      next = pruneInvalidPanes(next, isSessionValid);
+    }
+
+    const prunedFocused =
+      next !== previousState &&
+      previousFocusedId !== undefined &&
+      !isSessionValid(previousFocusedId);
+    const nextFocusedId = next.panes.find((pane) => pane.id === next.focusedPaneId)?.sessionId;
+
+    if (prunedFocused && nextFocusedId !== undefined) {
+      // The focused split pane was archived or deleted; keep the promoted surviving pane
+      // intact and align mainView to it instead of overwriting it with stale/cleared mainId.
+      this.lastMainSessionId = nextFocusedId;
+      this.commit(next, { syncMain: true });
+      return;
     }
 
     const mainId = this.readMainSessionId();
+    if (mainId !== undefined && isArchived?.(mainId) === true) {
+      this.commit(next, { syncMain: false });
+      return;
+    }
+
     if (mainId !== this.lastMainSessionId) {
       this.lastMainSessionId = mainId;
       next = syncMainSession(next, mainId);
@@ -162,6 +197,7 @@ export class SplitPaneController {
     readonly maxPanes?: number;
   }): void {
     if (this.closed) return;
+    if (this.deps.isArchived?.(params.sessionId) === true) return;
     const effectiveMax = params.maxPanes ?? this.maxPanes;
     const next = openInSplit(this.state, {
       sessionId: params.sessionId,
@@ -177,13 +213,14 @@ export class SplitPaneController {
     sessionId: SessionId,
     intent: "split-left" | "split-right" = "split-right",
   ): void {
-    if (this.closed) return;
+    if (this.closed || this.maxPanes < 2) return;
+    if (this.deps.isArchived?.(sessionId) === true) return;
     const targetPaneId = this.state.focusedPaneId;
     this.openInSplit({
       sessionId,
       targetPaneId,
       intent,
-      maxPanes: Math.max(2, this.maxPanes),
+      maxPanes: this.maxPanes,
     });
   }
 
@@ -219,6 +256,11 @@ export class SplitPaneController {
     return entry.mount();
   };
 
+  /** Guard React renders against reading a reference already disposed during rapid transitions. */
+  isReferenceAlive = (reference: SessionReference): boolean => {
+    return this.retainedByReference.has(reference);
+  };
+
   /** Release all retained split references on plugin teardown. */
   dispose(): void {
     if (this.closed) return;
@@ -249,27 +291,38 @@ export class SplitPaneController {
       const previousFocusedSession = this.state.panes.find(
         (pane) => pane.id === this.state.focusedPaneId,
       )?.sessionId;
-      this.state = next;
 
-      // Retain all pane sessions when >= 2 panes are open; retire unused ones safely after publish.
+      // Retain all needed pane sessions BEFORE mutating `this.state` so a synchronous
+      // retain failure rolls back cleanly without diverging controller state and snapshot.
       const needed = new Set<SessionId>();
-      if (this.state.panes.length > 1) {
-        for (const pane of this.state.panes) {
+      if (next.panes.length > 1) {
+        for (const pane of next.panes) {
           if (pane.sessionId !== undefined) needed.add(pane.sessionId);
         }
       }
-      for (const sessionId of needed) {
-        if (!this.retainedBySession.has(sessionId)) {
-          const entry = new RetainedSplitSession(sessionId, this.deps.sessions, (disposed) => {
-            this.retainedByReference.delete(disposed.reference);
-            if (this.retainedBySession.get(disposed.sessionId) === disposed) {
-              this.retainedBySession.delete(disposed.sessionId);
-            }
-          });
-          this.retainedBySession.set(sessionId, entry);
-          this.retainedByReference.set(entry.reference, entry);
+      const newlyRetained: RetainedSplitSession[] = [];
+      try {
+        for (const sessionId of needed) {
+          if (!this.retainedBySession.has(sessionId)) {
+            const entry = new RetainedSplitSession(sessionId, this.deps.sessions, (disposed) => {
+              this.retainedByReference.delete(disposed.reference);
+              if (this.retainedBySession.get(disposed.sessionId) === disposed) {
+                this.retainedBySession.delete(disposed.sessionId);
+              }
+            });
+            newlyRetained.push(entry);
+            this.retainedBySession.set(sessionId, entry);
+            this.retainedByReference.set(entry.reference, entry);
+          }
         }
+      } catch (error) {
+        for (const entry of newlyRetained) {
+          entry.dispose();
+        }
+        throw error;
       }
+
+      this.state = next;
 
       const toRetire: RetainedSplitSession[] = [];
       for (const [sessionId, entry] of this.retainedBySession) {

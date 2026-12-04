@@ -796,6 +796,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
                 splitController.setMaxPanes(maxPanes);
               },
               mountReference: splitController.mountReference,
+              isReferenceAlive: splitController.isReferenceAlive,
             },
           }),
         },
@@ -817,6 +818,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     openSessionInSplit: (sessionId, side) => {
       splitController.openSessionSideBySide(sessionId, side);
     },
+    splitMaxPanes: splitController.maxPanesSnapshot,
   });
   ctx.plugin(todoDockEntry);
   ctx.plugin(queueDockEntry, inputHub);

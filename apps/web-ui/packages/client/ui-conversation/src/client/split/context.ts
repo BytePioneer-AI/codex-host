@@ -34,3 +34,10 @@ export const SplitPaneContext = createContext<SplitPaneContextValue>(DEFAULT_SPL
 export function useSplitPaneContext(): SplitPaneContextValue {
   return useContext(SplitPaneContext);
 }
+
+/** Auto-focus the composer in single-pane mode or only inside the focused pane when split. */
+export function shouldAutoFocusSplitPane(
+  split: Pick<SplitPaneContextValue, "isSplit" | "isFocused">,
+): boolean {
+  return !split.isSplit || split.isFocused;
+}

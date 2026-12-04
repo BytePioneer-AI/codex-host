@@ -52,6 +52,43 @@ export function maxPanesForWidth(containerWidth: number): number {
   return Math.min(MAX_SPLIT_PANES, Math.max(1, Math.floor(containerWidth / MIN_SPLIT_PANE_WIDTH)));
 }
 
+/**
+ * Select the visible subset of panes fitting within `maxPanes`, always keeping the
+ * focused pane visible and normalizing visible weights so they fill the viewport cleanly.
+ */
+export function selectVisiblePanes<T extends { readonly id: SplitPaneId; readonly weight: number }>(
+  panes: readonly T[],
+  focusedPaneId: SplitPaneId,
+  maxPanes: number,
+): readonly T[] {
+  const limit = Math.max(1, Math.floor(maxPanes));
+  if (panes.length <= limit) return panes;
+
+  const focusedIndex = Math.max(
+    0,
+    panes.findIndex((pane) => pane.id === focusedPaneId),
+  );
+  if (limit === 1) {
+    const sole = panes[focusedIndex] ?? panes[0];
+    return sole === undefined ? [] : [{ ...sole, weight: 1 }];
+  }
+
+  const maxStart = Math.max(0, panes.length - limit);
+  const start = Math.min(maxStart, Math.max(0, focusedIndex - Math.floor((limit - 1) / 2)));
+  const slice = panes.slice(start, start + limit);
+  const total = slice.reduce(
+    (sum, pane) => sum + (Number.isFinite(pane.weight) && pane.weight > 0 ? pane.weight : 1),
+    0,
+  );
+  return slice.map((pane) => ({
+    ...pane,
+    weight:
+      total > 0
+        ? (Number.isFinite(pane.weight) && pane.weight > 0 ? pane.weight : 1) / total
+        : 1 / slice.length,
+  }));
+}
+
 /** Create the default single-pane state identical to unsplit mode. */
 export function createInitialSplitState(sessionId?: SessionId): SplitPaneState {
   return {

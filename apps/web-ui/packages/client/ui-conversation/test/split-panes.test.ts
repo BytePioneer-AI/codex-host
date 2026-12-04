@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ISessions, SessionReference } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { shouldAutoFocusSplitPane } from "../src/client/split/context.ts";
 import { SplitPaneController } from "../src/client/split/controller.ts";
 import {
   MIN_SPLIT_PANE_WIDTH,
@@ -13,6 +14,7 @@ import {
   pruneInvalidPanes,
   resizeAdjacentPanes,
   resolveSplitDropZone,
+  selectVisiblePanes,
   syncMainSession,
   type RectLike,
 } from "../src/client/split/state.ts";
@@ -196,6 +198,61 @@ describe("split conversation state reducer", () => {
     const pruned = pruneInvalidPanes(state, (id) => id !== S4);
     expect(pruned.panes.map((p) => p.sessionId)).toEqual([S1, S2]);
     expect(pruned.focusedPaneId).toBe("pane-2");
+  });
+
+  it("caps visible panes to current maxPanes while always keeping the focused pane visible", () => {
+    let state = createInitialSplitState(S1);
+    state = openInSplit(state, {
+      sessionId: S2,
+      targetPaneId: "pane-1",
+      intent: "split-right",
+      maxPanes: 3,
+    });
+    state = openInSplit(state, {
+      sessionId: S3,
+      targetPaneId: "pane-2",
+      intent: "split-right",
+      maxPanes: 3,
+    });
+
+    // At 780-1139px (maxPanes=2), 3 panes collapse to 2 panes containing the focused pane.
+    const focusedRight = selectVisiblePanes(state.panes, "pane-3", 2);
+    expect(focusedRight.map((p) => p.id)).toEqual(["pane-2", "pane-3"]);
+    expect(focusedRight.reduce((sum, p) => sum + p.weight, 0)).toBeCloseTo(1, 5);
+
+    const focusedLeft = selectVisiblePanes(state.panes, "pane-1", 2);
+    expect(focusedLeft.map((p) => p.id)).toEqual(["pane-1", "pane-2"]);
+    expect(focusedLeft.reduce((sum, p) => sum + p.weight, 0)).toBeCloseTo(1, 5);
+
+    const focusedMiddle = selectVisiblePanes(state.panes, "pane-2", 2);
+    expect(focusedMiddle.map((p) => p.id)).toContain("pane-2");
+    expect(focusedMiddle).toHaveLength(2);
+
+    // At < 780px (maxPanes=1), collapses to only the focused pane with full weight.
+    const narrow = selectVisiblePanes(state.panes, "pane-2", 1);
+    expect(narrow.map((p) => p.id)).toEqual(["pane-2"]);
+    expect(narrow[0]!.weight).toBe(1);
+  });
+
+  it("gates composer autofocus to single-pane mode or the focused split pane only", () => {
+    expect(shouldAutoFocusSplitPane({ isSplit: false, isFocused: false })).toBe(true);
+    expect(shouldAutoFocusSplitPane({ isSplit: false, isFocused: true })).toBe(true);
+    expect(shouldAutoFocusSplitPane({ isSplit: true, isFocused: true })).toBe(true);
+    expect(shouldAutoFocusSplitPane({ isSplit: true, isFocused: false })).toBe(false);
+
+    // Splitting left from [S1] marks only the new left pane focused so the right sibling cannot steal DOM focus.
+    const leftSplit = openInSplit(createInitialSplitState(S1), {
+      sessionId: S2,
+      targetPaneId: "pane-1",
+      intent: "split-left",
+      maxPanes: 2,
+    });
+    expect(leftSplit.panes.map((p) => p.sessionId)).toEqual([S2, S1]);
+    expect(
+      leftSplit.panes.map((p) =>
+        shouldAutoFocusSplitPane({ isSplit: true, isFocused: p.id === leftSplit.focusedPaneId }),
+      ),
+    ).toEqual([true, false]);
   });
 });
 
@@ -402,16 +459,274 @@ describe("SplitPaneController lifecycle & re-entrancy", () => {
     expect(openMainSession).toHaveBeenCalledWith(S2);
 
     // Mount and then close pane-2: references release cleanly after unmount.
-    const unmount1 = controller.mountReference(snap.panes[0]!.reference!);
-    const unmount2 = controller.mountReference(snap.panes[1]!.reference!);
+    const ref1 = snap.panes[0]!.reference!;
+    const ref2 = snap.panes[1]!.reference!;
+    expect(controller.isReferenceAlive(ref1)).toBe(true);
+    expect(controller.isReferenceAlive(ref2)).toBe(true);
+    const unmount1 = controller.mountReference(ref1);
+    const unmount2 = controller.mountReference(ref2);
     controller.closePane("pane-2");
     expect(controller.snapshot.getSnapshot().panes.map((p) => p.sessionId)).toEqual([S1]);
     expect(openMainSession).toHaveBeenLastCalledWith(S1);
     unmount1();
     unmount2();
+    expect(controller.isReferenceAlive(ref1)).toBe(false);
+    expect(controller.isReferenceAlive(ref2)).toBe(false);
     expect(retainedCounts.size).toBe(0);
 
     disposeSub();
+    controller.dispose();
+  });
+
+  it("preserves surviving pane and syncs mainView when archiving or removing the focused split session", () => {
+    const createHarness = (initialIds: SessionId[]) => {
+      const listeners = new Set<() => void>();
+      let activeIds = [...initialIds];
+      const archived = new Set<SessionId>();
+      let mainId: SessionId | undefined = initialIds[0];
+      const retainedCounts = new Map<SessionId, number>();
+
+      const notify = () => {
+        for (const listener of listeners) listener();
+      };
+
+      const sessions = {
+        list: {
+          getSnapshot: () => ({
+            phase: "ready" as const,
+            ids: activeIds,
+            byId: Object.fromEntries(
+              activeIds.map((id) => [
+                id,
+                {
+                  id,
+                  retainedBy: {
+                    ...(mainId === id ? { mainView: 1 } : {}),
+                    ...(retainedCounts.get(id) ? { splitPane: retainedCounts.get(id)! } : {}),
+                  },
+                },
+              ]),
+            ),
+          }),
+          subscribe: (listener: () => void) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        },
+        binding: () => undefined,
+        retain: vi.fn((target: SessionId) => {
+          retainedCounts.set(target, (retainedCounts.get(target) ?? 0) + 1);
+          const ref = {
+            sessionId: target,
+            ready: Promise.resolve(),
+            release: vi.fn(() => {
+              const next = Math.max(0, (retainedCounts.get(target) ?? 1) - 1);
+              if (next === 0) retainedCounts.delete(target);
+              else retainedCounts.set(target, next);
+              notify();
+            }),
+          } as unknown as SessionReference;
+          notify();
+          return ref;
+        }),
+      } as unknown as ISessions;
+
+      const openMainSession = vi.fn((sessionId: SessionId) => {
+        mainId = sessionId;
+        notify();
+      });
+
+      const controller = new SplitPaneController({
+        sessions,
+        openMainSession,
+        isArchived: (id) => archived.has(id),
+      });
+      controller.setMaxPanes(3);
+      return {
+        controller,
+        archived,
+        openMainSession,
+        setMainId: (id: SessionId | undefined) => {
+          mainId = id;
+        },
+        removeSession: (id: SessionId) => {
+          activeIds = activeIds.filter((entry) => entry !== id);
+        },
+      };
+    };
+
+    // Ordering A: archived set updates BEFORE navigation clears mainView.
+    const a = createHarness([S1, S2]);
+    a.controller.openInSplit({
+      sessionId: S2,
+      targetPaneId: "pane-1",
+      intent: "split-right",
+      maxPanes: 2,
+    });
+    a.archived.add(S2);
+    a.controller.reconcileSessions();
+    expect(a.controller.snapshot.getSnapshot().panes.map((p) => p.sessionId)).toEqual([S1]);
+    expect(a.openMainSession).toHaveBeenLastCalledWith(S1);
+    a.controller.dispose();
+
+    // Ordering B: navigation clears mainView to undefined BEFORE reconcile runs.
+    const b = createHarness([S1, S2]);
+    b.controller.openInSplit({
+      sessionId: S2,
+      targetPaneId: "pane-1",
+      intent: "split-right",
+      maxPanes: 2,
+    });
+    b.archived.add(S2);
+    b.setMainId(undefined);
+    b.controller.reconcileSessions();
+    expect(b.controller.snapshot.getSnapshot().panes.map((p) => p.sessionId)).toEqual([S1]);
+    expect(b.openMainSession).toHaveBeenLastCalledWith(S1);
+    b.controller.dispose();
+
+    // 3 panes: deleting focused middle pane S2 preserves [S1, S3] and focuses S1.
+    const c = createHarness([S1, S2, S3]);
+    c.controller.openInSplit({
+      sessionId: S2,
+      targetPaneId: "pane-1",
+      intent: "split-right",
+      maxPanes: 3,
+    });
+    c.controller.openInSplit({
+      sessionId: S3,
+      targetPaneId: "pane-2",
+      intent: "split-right",
+      maxPanes: 3,
+    });
+    c.controller.focusPane("pane-2");
+    c.removeSession(S2);
+    c.setMainId(undefined);
+    c.controller.reconcileSessions();
+    expect(c.controller.snapshot.getSnapshot().panes.map((p) => p.sessionId)).toEqual([S1, S3]);
+    expect(c.controller.snapshot.getSnapshot().focusedPaneId).toBe("pane-1");
+    expect(c.openMainSession).toHaveBeenLastCalledWith(S1);
+    c.controller.dispose();
+  });
+
+  it("rejects archived sessions and enforces actual workspace maxPanes on side-by-side opens", () => {
+    const archived = new Set<SessionId>([S3]);
+    const retained = new Map<SessionId, number>();
+    let mainId: SessionId | undefined = S1;
+    const sessions = {
+      list: {
+        getSnapshot: () => ({
+          phase: "ready" as const,
+          ids: [S1, S2, S3],
+          byId: Object.fromEntries(
+            [S1, S2, S3].map((id) => [
+              id,
+              { id, retainedBy: mainId === id ? { mainView: 1 } : {} },
+            ]),
+          ),
+        }),
+        subscribe: () => () => {},
+      },
+      binding: () => undefined,
+      retain: vi.fn((target: SessionId) => {
+        retained.set(target, (retained.get(target) ?? 0) + 1);
+        return {
+          sessionId: target,
+          ready: Promise.resolve(),
+          release: vi.fn(() => {
+            retained.delete(target);
+          }),
+        } as unknown as SessionReference;
+      }),
+    } as unknown as ISessions;
+
+    const controller = new SplitPaneController({
+      sessions,
+      openMainSession: (id) => {
+        mainId = id;
+      },
+      isArchived: (id) => archived.has(id),
+    });
+
+    // Narrow workspace (maxPanes = 1): openSessionSideBySide must not create a hidden second pane.
+    expect(controller.maxPanesSnapshot.getSnapshot()).toBe(1);
+    controller.openSessionSideBySide(S2);
+    expect(controller.snapshot.getSnapshot().panes.map((p) => p.sessionId)).toEqual([S1]);
+
+    // Wide workspace (maxPanes = 2): archived session is rejected in both drag and menu entries.
+    controller.setMaxPanes(2);
+    expect(controller.maxPanesSnapshot.getSnapshot()).toBe(2);
+    controller.openInSplit({
+      sessionId: S3,
+      targetPaneId: "pane-1",
+      intent: "split-right",
+      maxPanes: 2,
+    });
+    controller.openSessionSideBySide(S3);
+    expect(controller.snapshot.getSnapshot().panes.map((p) => p.sessionId)).toEqual([S1]);
+
+    // Valid non-archived session opens cleanly up to maxPanes.
+    controller.openSessionSideBySide(S2);
+    expect(controller.snapshot.getSnapshot().panes.map((p) => p.sessionId)).toEqual([S1, S2]);
+    controller.dispose();
+  });
+
+  it("rolls back state and partial retentions if retain throws synchronously", () => {
+    const released: SessionId[] = [];
+    let shouldFail = true;
+    const sessions = {
+      list: {
+        getSnapshot: () => ({
+          phase: "ready" as const,
+          ids: [S1, S2],
+          byId: {
+            [S1]: { id: S1, retainedBy: { mainView: 1 } },
+            [S2]: { id: S2, retainedBy: {} },
+          },
+        }),
+        subscribe: () => () => {},
+      },
+      binding: () => undefined,
+      retain: vi.fn((target: SessionId) => {
+        if (target === S2 && shouldFail) {
+          throw new Error("session gone");
+        }
+        return {
+          sessionId: target,
+          ready: Promise.resolve(),
+          release: vi.fn(() => {
+            released.push(target);
+          }),
+        } as unknown as SessionReference;
+      }),
+    } as unknown as ISessions;
+
+    const controller = new SplitPaneController({
+      sessions,
+      openMainSession: () => {},
+    });
+
+    expect(() =>
+      controller.openInSplit({
+        sessionId: S2,
+        targetPaneId: "pane-1",
+        intent: "split-right",
+        maxPanes: 2,
+      }),
+    ).toThrow("session gone");
+
+    // State and snapshot remain at [S1], and S1's partial retention was rolled back.
+    expect(controller.snapshot.getSnapshot().panes.map((p) => p.sessionId)).toEqual([S1]);
+    expect(released).toEqual([S1]);
+
+    // A subsequent retry once retain succeeds publishes cleanly.
+    shouldFail = false;
+    controller.openInSplit({
+      sessionId: S2,
+      targetPaneId: "pane-1",
+      intent: "split-right",
+      maxPanes: 2,
+    });
+    expect(controller.snapshot.getSnapshot().panes.map((p) => p.sessionId)).toEqual([S1, S2]);
     controller.dispose();
   });
 });

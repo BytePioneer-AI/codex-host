@@ -282,6 +282,7 @@ export function apply(ctx: ClientContext): void {
           inject: (): RightbarRootInjected => ({
             hooks: { views: views.source },
             mountView: (reference) => views.mount(reference),
+            isViewAlive: (reference) => views.isAlive(reference),
             setExpandedFromSwipe: (sessionId, expanded) => {
               if (
                 controller.commandTarget(null)?.sessionId === sessionId &&

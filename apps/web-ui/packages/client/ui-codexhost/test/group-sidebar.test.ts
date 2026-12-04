@@ -3,7 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
-import { deriveSidebarGroupRooms } from "../src/client/groups/derive.ts";
+import {
+  deriveSidebarGroupRooms,
+  isGroupMemberVisibleInSidebar,
+} from "../src/client/groups/derive.ts";
 import {
   resolveSessionGroupPrefixRoom,
   SessionGroupPrefix,
@@ -152,18 +155,26 @@ describe("SessionGroupPrefix", () => {
 });
 
 describe("deriveSidebarGroupRooms", () => {
-  it("projects active and muted member thread ids while deriving hiddenMemberThreadIds", () => {
+  it("keeps legacy members without showInSidebar visible and hides only explicit showInSidebar: false", () => {
+    expect(isGroupMemberVisibleInSidebar({})).toBe(true);
+    expect(isGroupMemberVisibleInSidebar({ showInSidebar: true })).toBe(true);
+    expect(isGroupMemberVisibleInSidebar({ showInSidebar: false })).toBe(false);
+
     const rooms = deriveSidebarGroupRooms([
       makeRoom("room-1", "Ops", [
-        { memberId: "m1", threadId: "t1", status: "active" },
-        { memberId: "m2", threadId: "t2", status: "muted", showInSidebar: false },
-        { memberId: "m3", threadId: "t3", status: "active", showInSidebar: true },
-        { memberId: "m4", threadId: "t4", status: "removed" },
+        { memberId: "m-legacy", threadId: "t-legacy", status: "active" },
+        { memberId: "m-hidden", threadId: "t-hidden", status: "muted", showInSidebar: false },
+        { memberId: "m-visible", threadId: "t-visible", status: "active", showInSidebar: true },
+        { memberId: "m-removed", threadId: "t-removed", status: "removed", showInSidebar: false },
       ]),
     ]);
 
     expect(rooms).toHaveLength(1);
-    expect(rooms[0]?.memberThreadIds).toEqual([SessionId("t1"), SessionId("t2"), SessionId("t3")]);
-    expect(rooms[0]?.hiddenMemberThreadIds).toEqual([SessionId("t1"), SessionId("t2")]);
+    expect(rooms[0]?.memberThreadIds).toEqual([
+      SessionId("t-legacy"),
+      SessionId("t-hidden"),
+      SessionId("t-visible"),
+    ]);
+    expect(rooms[0]?.hiddenMemberThreadIds).toEqual([SessionId("t-hidden")]);
   });
 });

@@ -354,3 +354,110 @@ it("collects hidden group member ids across rooms and keeps pinned or explicitly
     ["t-hidden-pinned", "t-shared"],
   );
 });
+
+it("prunes nested hidden group members and promotes visible non-member descendants in Recents", () => {
+  // Tree 1: standalone parent -> hidden running group child -> visible standalone grandchild
+  const grandchild = {
+    ...recentRow("solo-grandchild", 700),
+    tree: {
+      depth: 2,
+      parentId: "g-nested-hidden",
+      children: [],
+      descendantIds: [],
+      descendantCount: 0,
+      activity: { running: 0, pendingInteraction: 0, completed: 0 },
+      updatedAt: 700,
+    },
+  };
+  const nestedHiddenChild = {
+    ...recentRow("g-nested-hidden", 1300, { running: true }),
+    tree: {
+      depth: 1,
+      parentId: "solo-parent",
+      children: [grandchild],
+      descendantIds: ["solo-grandchild"],
+      descendantCount: 1,
+      activity: { running: 0, pendingInteraction: 0, completed: 0 },
+      updatedAt: 1300,
+    },
+  };
+  const standaloneParent = {
+    ...recentRow("solo-parent", 600),
+    tree: {
+      depth: 0,
+      parentId: null,
+      children: [nestedHiddenChild],
+      descendantIds: ["g-nested-hidden", "solo-grandchild"],
+      descendantCount: 2,
+      activity: { running: 1, pendingInteraction: 0, completed: 0 },
+      updatedAt: 1300,
+    },
+  };
+
+  // Tree 2: hidden group root -> visible standalone child
+  const promotedChild = {
+    ...recentRow("solo-child-of-hidden-root", 850),
+    tree: {
+      depth: 1,
+      parentId: "g-hidden-root",
+      children: [],
+      descendantIds: [],
+      descendantCount: 0,
+      activity: { running: 0, pendingInteraction: 0, completed: 0 },
+      updatedAt: 850,
+    },
+  };
+  const hiddenRoot = {
+    ...recentRow("g-hidden-root", 500),
+    tree: {
+      depth: 0,
+      parentId: null,
+      children: [promotedChild],
+      descendantIds: ["solo-child-of-hidden-root"],
+      descendantCount: 1,
+      activity: { running: 0, pendingInteraction: 0, completed: 0 },
+      updatedAt: 850,
+    },
+  };
+
+  const rooms = [
+    {
+      roomId: "room-nested",
+      updatedAt: 400,
+      memberThreadIds: ["g-nested-hidden", "g-hidden-root"],
+      hiddenMemberThreadIds: ["g-nested-hidden", "g-hidden-root"],
+    },
+  ];
+
+  const result = recentSidebarWindow([standaloneParent, hiddenRoot], rooms, GROUP_INITIAL_ROWS);
+  assert.deepEqual(
+    result.entries.map((entry) =>
+      entry.kind === "group"
+        ? `g:${entry.room.roomId}:${entry.updatedAt}:[${entry.members.map((m) => m.id).join(",")}]`
+        : `s:${entry.node.id}:${entry.updatedAt}:[${entry.node.tree?.descendantIds.join(",") ?? ""}]`,
+    ),
+    [
+      "g:room-nested:1300:[]",
+      "s:solo-child-of-hidden-root:850:[]",
+      "s:solo-parent:700:[solo-grandchild]",
+    ],
+  );
+  const parentEntry = result.entries.find(
+    (entry) => entry.kind === "session" && entry.node.id === "solo-parent",
+  );
+  assert.ok(parentEntry && parentEntry.kind === "session");
+  assert.deepEqual(
+    parentEntry.node.tree?.children?.map((c) => c.id),
+    ["solo-grandchild"],
+  );
+  assert.equal(parentEntry.node.tree?.children?.[0]?.tree?.depth, 1);
+  assert.equal(parentEntry.node.tree?.children?.[0]?.tree?.parentId, "solo-parent");
+  assert.equal(parentEntry.node.tree?.activity.running, 0);
+
+  const promotedEntry = result.entries.find(
+    (entry) => entry.kind === "session" && entry.node.id === "solo-child-of-hidden-root",
+  );
+  assert.ok(promotedEntry && promotedEntry.kind === "session");
+  assert.equal(promotedEntry.node.tree?.depth, 0);
+  assert.equal(promotedEntry.node.tree?.parentId, null);
+});

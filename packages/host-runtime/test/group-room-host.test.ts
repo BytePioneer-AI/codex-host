@@ -156,8 +156,8 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   } = await creating;
   expect([reviewer?.handle, pi?.handle, codex?.handle]).toEqual(["reviewer", "pi", "codex"]);
   expect(codex?.displayName).toBe("codex");
-  expect(reviewer?.showInSidebar).toBeUndefined();
-  expect(pi?.showInSidebar).toBeUndefined();
+  expect(reviewer?.showInSidebar).toBe(false);
+  expect(pi?.showInSidebar).toBe(false);
   expect(codex?.showInSidebar).toBe(true);
   expect(reviewer).toMatchObject({
     displayName: "Reviewer",

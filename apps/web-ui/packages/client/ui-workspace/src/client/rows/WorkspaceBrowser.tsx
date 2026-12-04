@@ -924,10 +924,13 @@ function SessionTree({
   );
   const pinnedRows = useMemo(
     () =>
-      deriveFlat(list, rowState.pinnedSessionIds, rowState, statuses, forestRoots).filter(
-        (node) => node.pinned,
+      filterVisibleSidebarSessions(
+        deriveFlat(list, rowState.pinnedSessionIds, rowState, statuses, forestRoots).filter(
+          (node) => node.pinned,
+        ),
+        hiddenGroupMemberIds,
       ),
-    [list, rowState, statuses, forestRoots],
+    [list, rowState, statuses, forestRoots, hiddenGroupMemberIds],
   );
   const showPinnedSection =
     pinnedRows.length > 0 || pinnedGroups.length > 0 || pinnedGroupRooms.length > 0;
@@ -1656,12 +1659,16 @@ function nativeSectionLayout(
   return sections.map((section) => {
     const { id, threadIds } = section;
     const key = `native-section:${id}`;
-    const rows = threadIds.flatMap((threadId) => {
+    const rawRows = threadIds.flatMap((threadId) => {
       const row = roots.get(threadId);
-      if (!row || row.pinned || placed.has(threadId) || hiddenSessionIds?.has(threadId)) return [];
+      if (!row || row.pinned || placed.has(threadId)) return [];
       placed.add(threadId);
       return [row];
     });
+    const rows =
+      hiddenSessionIds && hiddenSessionIds.size > 0
+        ? filterVisibleSidebarSessions(rawRows, hiddenSessionIds).filter((row) => !row.pinned)
+        : rawRows;
     return { id, section, key, rows, expanded: sectionExpanded(expansion, key) };
   });
 }
@@ -1810,10 +1817,13 @@ function FlatList({
   );
   const pinnedRows = useMemo(
     () =>
-      deriveFlat(list, rowState.pinnedSessionIds, rowState, statuses, forestRoots).filter(
-        (node) => node.pinned,
+      filterVisibleSidebarSessions(
+        deriveFlat(list, rowState.pinnedSessionIds, rowState, statuses, forestRoots).filter(
+          (node) => node.pinned,
+        ),
+        hiddenGroupMemberIds,
       ),
-    [list, rowState, statuses, forestRoots],
+    [list, rowState, statuses, forestRoots, hiddenGroupMemberIds],
   );
   const [drag, setDrag] = useState<DragState | null>(null);
   const dropCommitted = useRef(false);

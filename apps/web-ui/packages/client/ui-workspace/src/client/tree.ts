@@ -18,7 +18,7 @@ import {
   type ThreadReference,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 
-import { buildThreadTree, type ThreadTreeInfo } from "./thread-tree.ts";
+import { buildThreadTree, pruneThreadTree, type ThreadTreeInfo } from "./thread-tree.ts";
 
 /** Only the shared external catalog advertises this capability; absence is unsupported. */
 declare module "@deepseek-ai/dsh-session-projection/types" {
@@ -562,15 +562,24 @@ export function deriveGroups(
   for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter)) {
     const expanded = expandedGroups.has(g.key);
     const isRecent = g.key === UNGROUPED_KEY;
-    const members = g.sessions.flatMap((session) => {
+    const rawMembers = g.sessions.flatMap((session) => {
       const root = roots.get(session.id);
       return root === undefined ||
         (view.excludePinned &&
-          ((!isRecent && root.pinned) || rowState.sectionedSessionIds?.has(root.id))) ||
-        (!isRecent && !root.pinned && view.hiddenSessionIds?.has(root.id) === true)
+          ((!isRecent && root.pinned) || rowState.sectionedSessionIds?.has(root.id)))
         ? []
         : [root];
     });
+    const members =
+      !isRecent && view.hiddenSessionIds && view.hiddenSessionIds.size > 0
+        ? pruneThreadTree(
+            rawMembers,
+            (node) => !node.pinned && view.hiddenSessionIds!.has(node.id),
+          ).filter(
+            (root) =>
+              !(view.excludePinned && (root.pinned || rowState.sectionedSessionIds?.has(root.id))),
+          )
+        : rawMembers;
     if (isRecent)
       members.sort(
         (a, b) =>

@@ -1,3 +1,5 @@
+import { pruneThreadTree } from "../thread-tree.ts";
+
 /** A presentation window over the existing catalog, not a second history or paging source. */
 interface SidebarRow {
   id: string;
@@ -6,10 +8,16 @@ interface SidebarRow {
   running: boolean;
   runningSubagentCount: number;
   pendingInteraction?: string;
+  completed?: boolean;
+  updatedAt?: number;
   tree?: {
+    depth?: number;
+    parentId?: string | null;
+    children?: readonly SidebarRow[];
     updatedAt?: number;
     descendantIds: readonly string[];
-    activity: { running: number; pendingInteraction: number };
+    descendantCount?: number;
+    activity: { running: number; pendingInteraction: number; completed?: number };
   };
 }
 
@@ -41,13 +49,30 @@ export function collectHiddenGroupMemberIds(
   return hidden;
 }
 
-/** Filter out hidden group member sessions while keeping pinned sessions visible. */
-export function filterVisibleSidebarSessions<T extends Pick<SidebarRow, "id" | "pinned">>(
-  sessions: readonly T[],
-  hiddenMemberIds: ReadonlySet<string>,
-): readonly T[] {
+/**
+ * Filter out hidden group member sessions (including nested tree nodes) while
+ * keeping pinned sessions and visible descendants of hidden nodes intact.
+ */
+export function filterVisibleSidebarSessions<
+  T extends Pick<SidebarRow, "id" | "pinned"> & {
+    updatedAt?: number;
+    running?: boolean;
+    runningSubagentCount?: number;
+    pendingInteraction?: string;
+    completed?: boolean;
+    tree?: {
+      depth?: number;
+      parentId?: string | null;
+      children?: readonly T[];
+      descendantIds: readonly string[];
+      descendantCount?: number;
+      activity: { running: number; pendingInteraction: number; completed?: number };
+      updatedAt?: number;
+    };
+  },
+>(sessions: readonly T[], hiddenMemberIds: ReadonlySet<string>): readonly T[] {
   if (hiddenMemberIds.size === 0) return sessions;
-  return sessions.filter((session) => session.pinned || !hiddenMemberIds.has(session.id));
+  return pruneThreadTree(sessions, (session) => !session.pinned && hiddenMemberIds.has(session.id));
 }
 
 export type RecentWindowEntry<T, R> =
@@ -63,13 +88,19 @@ export const GROUP_INITIAL_ROWS = 5;
 export const SIDEBAR_PAGE_ROWS = 10;
 export const WORKSPACE_INITIAL_ROWS = 5;
 
-function isAlwaysVisibleSession(session: SidebarRow, keepPinned: boolean): boolean {
+function isOwnAlwaysVisibleSession(session: SidebarRow, keepPinned: boolean): boolean {
   return (
     session.blank ||
     (keepPinned && session.pinned) ||
     session.running ||
     session.runningSubagentCount > 0 ||
-    session.pendingInteraction !== undefined ||
+    session.pendingInteraction !== undefined
+  );
+}
+
+function isAlwaysVisibleSession(session: SidebarRow, keepPinned: boolean): boolean {
+  return (
+    isOwnAlwaysVisibleSession(session, keepPinned) ||
     Boolean(session.tree?.activity.running) ||
     Boolean(session.tree?.activity.pendingInteraction)
   );
@@ -128,13 +159,39 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
     }
   }
 
-  const membersByRoomId = new Map<string, T[]>();
+  // Collect every member node (including nested tree descendants) so hidden
+  // members still drive their group room's recency, running visibility, and targeting.
+  const allMembersByRoomId = new Map<string, RecentSidebarRow[]>();
+  const recordRoomMembership = (node: RecentSidebarRow): void => {
+    const roomId = roomIdBySessionId.get(node.id);
+    if (roomId !== undefined) {
+      const bucket = allMembersByRoomId.get(roomId);
+      if (bucket === undefined) allMembersByRoomId.set(roomId, [node]);
+      else bucket.push(node);
+    }
+    for (const child of node.tree?.children ?? []) {
+      recordRoomMembership(child as RecentSidebarRow);
+    }
+  };
+  for (const session of sessions) recordRoomMembership(session);
+
+  // Prune hidden group members from trees while promoting visible descendants
+  // (e.g., standalone child sessions delegated from a hidden group member).
+  const visibleRoots =
+    hiddenMemberIds.size === 0
+      ? sessions
+      : pruneThreadTree(
+          sessions as readonly (T & { tree?: { children?: readonly T[] } })[],
+          (session) => !session.pinned && hiddenMemberIds.has(session.id),
+        );
+
+  const visibleMembersByRoomId = new Map<string, T[]>();
   const standalone: T[] = [];
-  for (const session of sessions) {
+  for (const session of visibleRoots) {
     const roomId = roomIdBySessionId.get(session.id);
     if (roomId !== undefined) {
-      const bucket = membersByRoomId.get(roomId);
-      if (bucket === undefined) membersByRoomId.set(roomId, [session]);
+      const bucket = visibleMembersByRoomId.get(roomId);
+      if (bucket === undefined) visibleMembersByRoomId.set(roomId, [session]);
       else bucket.push(session);
     } else {
       standalone.push(session);
@@ -147,7 +204,7 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
         readonly kind: "group";
         readonly room: R;
         readonly members: readonly T[];
-        readonly allMembers: readonly T[];
+        readonly allMembers: readonly RecentSidebarRow[];
         readonly updatedAt: number;
       };
 
@@ -158,16 +215,20 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
       updatedAt: node.tree?.updatedAt ?? node.updatedAt,
     })),
     ...rooms.map((room) => {
-      const allMembers = membersByRoomId.get(room.roomId) ?? [];
+      const visibleMembers = visibleMembersByRoomId.get(room.roomId) ?? [];
+      const allMembers = allMembersByRoomId.get(room.roomId) ?? [];
       let updatedAt = room.updatedAt;
-      for (const member of allMembers) {
+      for (const member of visibleMembers) {
         const memberUpdatedAt = member.tree?.updatedAt ?? member.updatedAt;
         if (memberUpdatedAt > updatedAt) updatedAt = memberUpdatedAt;
+      }
+      for (const member of allMembers) {
+        if (member.updatedAt > updatedAt) updatedAt = member.updatedAt;
       }
       return {
         kind: "group" as const,
         room,
-        members: filterVisibleSidebarSessions(allMembers, hiddenMemberIds),
+        members: visibleMembers,
         allMembers,
         updatedAt,
       };
@@ -187,11 +248,13 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
     const alwaysVisible =
       entry.kind === "session"
         ? isAlwaysVisibleSession(entry.node, false)
-        : entry.allMembers.some((member) => isAlwaysVisibleSession(member, false));
+        : entry.members.some((member) => isAlwaysVisibleSession(member, false)) ||
+          entry.allMembers.some((member) => isOwnAlwaysVisibleSession(member, false));
     const targeted =
       entry.kind === "session"
         ? isTargetSession(entry.node, currentId, revealId)
-        : entry.allMembers.some((member) => isTargetSession(member, currentId, revealId));
+        : entry.members.some((member) => isTargetSession(member, currentId, revealId)) ||
+          entry.allMembers.some((member) => member.id === currentId || member.id === revealId);
     const keep = alwaysVisible || ordinary++ < limit || targeted;
     if (!keep) continue;
     entries.push(

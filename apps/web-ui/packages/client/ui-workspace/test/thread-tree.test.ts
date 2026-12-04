@@ -711,3 +711,79 @@ it("collects delete candidates in leaf-first order including archived children w
     { id: id("archived-child"), title: "archived-child", running: false },
   ]);
 });
+
+it("prunes hidden group members inside delegation trees without dropping visible descendants", () => {
+  const list = catalog(
+    row("p", null, 10),
+    row("g-child", "p", 50),
+    row("c-under-hidden-child", "g-child", 20),
+    row("g-root", null, 30),
+    row("c-under-hidden-root", "g-root", 40),
+    row("d-under-c", "c-under-hidden-root", 45),
+    row("g-pinned", null, 15),
+    row("g-nested-under-pinned", "g-pinned", 60),
+    row("c-under-pinned-branch", "g-nested-under-pinned", 25),
+  );
+  const ws = workspace(
+    "ws",
+    "p",
+    "g-child",
+    "c-under-hidden-child",
+    "g-root",
+    "c-under-hidden-root",
+    "d-under-c",
+    "g-pinned",
+    "g-nested-under-pinned",
+    "c-under-pinned-branch",
+  );
+  const rowState: SessionRowState = {
+    pinnedSessionIds: [id("g-pinned")],
+    archivedSessionIds: [],
+    archivedFilter: "default",
+  };
+  const hiddenSessionIds = new Set(["g-child", "g-root", "g-pinned", "g-nested-under-pinned"]);
+  const groups = deriveGroups(list, [ws], rowState, new Map(), {
+    expandedGroups: ["ws"],
+    excludePinned: true,
+    hiddenSessionIds,
+  });
+  const wsGroup = groups.find((group) => group.key === "ws");
+  assert.ok(wsGroup);
+  assert.deepEqual(
+    wsGroup.sessions.map((node) => node.id),
+    ["p", "c-under-hidden-root"],
+  );
+  const pNode = wsGroup.sessions.find((node) => node.id === "p");
+  assert.ok(pNode);
+  assert.deepEqual(pNode.tree?.descendantIds, ["c-under-hidden-child"]);
+  assert.deepEqual(
+    visibleThreadRows([pNode], { p: true, "g-child": true }).map((node) => node.id),
+    ["p", "c-under-hidden-child"],
+  );
+  assert.equal(pNode.tree?.children[0]?.tree.depth, 1);
+  assert.equal(pNode.tree?.children[0]?.tree.parentId, "p");
+
+  const promotedRoot = wsGroup.sessions.find((node) => node.id === "c-under-hidden-root");
+  assert.ok(promotedRoot);
+  assert.equal(promotedRoot.tree?.depth, 0);
+  assert.equal(promotedRoot.tree?.parentId, null);
+  assert.deepEqual(promotedRoot.tree?.descendantIds, ["d-under-c"]);
+  assert.equal(promotedRoot.tree?.children[0]?.tree.depth, 1);
+  assert.equal(promotedRoot.tree?.children[0]?.tree.parentId, "c-under-hidden-root");
+
+  // Unexcluded pinned hidden root stays visible while its hidden non-pinned child is pruned.
+  const withoutExcludePinned = deriveGroups(list, [ws], rowState, new Map(), {
+    expandedGroups: ["ws"],
+    excludePinned: false,
+    hiddenSessionIds,
+  });
+  const pinnedNode = withoutExcludePinned[0]?.sessions.find((node) => node.id === "g-pinned");
+  assert.ok(pinnedNode);
+  assert.deepEqual(pinnedNode.tree?.descendantIds, ["c-under-pinned-branch"]);
+  assert.deepEqual(
+    visibleThreadRows([pinnedNode], { "g-pinned": true, "g-nested-under-pinned": true }).map(
+      (node) => node.id,
+    ),
+    ["g-pinned", "c-under-pinned-branch"],
+  );
+});

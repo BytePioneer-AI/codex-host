@@ -113,6 +113,11 @@ export function roomTimestampMs(iso: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/** Whether a group member's native Thread stays visible in the sidebar (legacy records without `showInSidebar` remain visible). */
+export function isGroupMemberVisibleInSidebar(member: Pick<GroupMember, "showInSidebar">): boolean {
+  return member.showInSidebar !== false;
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGroupRoomItem[] {
   return rooms.map((room) => {
@@ -124,7 +129,7 @@ export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGro
       updatedAt: roomTimestampMs(room.updatedAt),
       memberThreadIds: activeMembers.map((member) => member.threadId as SessionId),
       hiddenMemberThreadIds: activeMembers
-        .filter((member) => member.showInSidebar !== true)
+        .filter((member) => !isGroupMemberVisibleInSidebar(member))
         .map((member) => member.threadId as SessionId),
       ...(room.remote !== undefined ? { remote: room.remote } : {}),
     };

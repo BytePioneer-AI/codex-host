@@ -30,7 +30,11 @@ import {
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
-import { deriveMemberRuntimeStatus, visibleRoomMembers } from "./derive.ts";
+import {
+  deriveMemberRuntimeStatus,
+  isGroupMemberVisibleInSidebar,
+  visibleRoomMembers,
+} from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
@@ -42,6 +46,7 @@ export interface GroupChatHeaderProps {
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly groupStore: GroupStore;
   readonly onOpenAddMember: () => void;
+  readonly supportsMemberSidebarVisibility?: boolean | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -80,6 +85,7 @@ export function GroupChatHeader({
   sessionStatuses,
   groupStore,
   onOpenAddMember,
+  supportsMemberSidebarVisibility = false,
   t,
 }: GroupChatHeaderProps): ReactNode {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -140,7 +146,14 @@ export function GroupChatHeader({
 
   const saveInlineMemberName = async (member: GroupMember): Promise<void> => {
     const draft = (memberNameDrafts[member.memberId] ?? member.displayName).trim();
-    if (!draft || draft === member.displayName || savingMemberId !== null) return;
+    if (
+      !draft ||
+      draft === member.displayName ||
+      savingMemberId !== null ||
+      togglingVisibilityIds.has(member.memberId)
+    ) {
+      return;
+    }
     setSavingMemberId(member.memberId);
     setMemberNameError(null);
     try {
@@ -168,7 +181,7 @@ export function GroupChatHeader({
       await groupStore.updateMember({
         roomId: room.roomId,
         memberId: member.memberId,
-        showInSidebar: member.showInSidebar !== true,
+        showInSidebar: !isGroupMemberVisibleInSidebar(member),
       });
     } catch (err: unknown) {
       setMemberNameError(err instanceof Error ? err.message : String(err));
@@ -443,9 +456,10 @@ export function GroupChatHeader({
                         const draft = memberNameDrafts[member.memberId] ?? member.displayName;
                         const trimmed = draft.trim();
                         const dirty = trimmed.length > 0 && trimmed !== member.displayName;
-                        const busy = savingMemberId === member.memberId;
-                        const visibleInSidebar = member.showInSidebar === true;
-                        const visibilityBusy = busy || togglingVisibilityIds.has(member.memberId);
+                        const rowBusy =
+                          savingMemberId === member.memberId ||
+                          togglingVisibilityIds.has(member.memberId);
+                        const visibleInSidebar = isGroupMemberVisibleInSidebar(member);
                         const visibilityLabel = t(
                           visibleInSidebar
                             ? "member.sidebarVisibleTooltip"
@@ -460,7 +474,7 @@ export function GroupChatHeader({
                               aria-label={t("member.displayNameLabel")}
                               placeholder={t("member.displayNamePlaceholder")}
                               value={draft}
-                              disabled={busy}
+                              disabled={rowBusy}
                               onChange={(e) => {
                                 setMemberNameDrafts((prev) => ({
                                   ...prev,
@@ -482,34 +496,36 @@ export function GroupChatHeader({
                               <Button
                                 variant="outline"
                                 size="sm"
-                                disabled={busy}
+                                disabled={rowBusy}
                                 onClick={() => void saveInlineMemberName(member)}
                               >
                                 {t("save")}
                               </Button>
                             )}
-                            <Tooltip label={visibilityLabel} side="left">
-                              <button
-                                type="button"
-                                className={clsx(
-                                  css.settingsMemberVisibilityBtn,
-                                  visibleInSidebar && css.settingsMemberVisibilityBtnVisible,
-                                )}
-                                aria-label={visibilityLabel}
-                                aria-pressed={visibleInSidebar}
-                                data-member-sidebar-toggle={member.memberId}
-                                disabled={visibilityBusy}
-                                onClick={() => void toggleMemberSidebarVisibility(member)}
-                              >
-                                {visibleInSidebar ? <EyeIcon /> : <EyeOffIcon />}
-                              </button>
-                            </Tooltip>
+                            {supportsMemberSidebarVisibility && (
+                              <Tooltip label={visibilityLabel} side="left">
+                                <button
+                                  type="button"
+                                  className={clsx(
+                                    css.settingsMemberVisibilityBtn,
+                                    visibleInSidebar && css.settingsMemberVisibilityBtnVisible,
+                                  )}
+                                  aria-label={visibilityLabel}
+                                  aria-pressed={visibleInSidebar}
+                                  data-member-sidebar-toggle={member.memberId}
+                                  disabled={rowBusy}
+                                  onClick={() => void toggleMemberSidebarVisibility(member)}
+                                >
+                                  {visibleInSidebar ? <EyeIcon /> : <EyeOffIcon />}
+                                </button>
+                              </Tooltip>
+                            )}
                             <Tooltip label={t("member.remove")} side="left">
                               <button
                                 type="button"
                                 className={css.settingsMemberRemoveBtn}
                                 aria-label={t("member.remove")}
-                                disabled={busy}
+                                disabled={rowBusy}
                                 onClick={() => {
                                   setSettingsOpen(false);
                                   setMemberNamesOpen(false);

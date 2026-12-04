@@ -6863,16 +6863,26 @@ export class AppServerHost {
     }
     await this.#withConfigurationSelect(thread.id, async () => {
       const beforeRevision = thread.stateObserver.revision;
-      const result = await thread.session.execute({
-        type: "model.select",
-        model: params.data.model,
-      });
-      if (!result.ok) {
-        await this.#writer.json(rpcError(request, -32078, result.error.message));
-        return;
+      const currentModel = thread.stateObserver.state.effectiveModel;
+      // The observer may start with a requested Model that the Session has not confirmed.
+      const unchanged =
+        sameHarnessModelRef(currentModel, params.data.model) &&
+        (beforeRevision > 0 ||
+          sameHarnessModelRef(currentModel, thread.session.initialState.effectiveModel));
+      if (!unchanged) {
+        const result = await thread.session.execute({
+          type: "model.select",
+          model: params.data.model,
+        });
+        if (!result.ok) {
+          await this.#writer.json(rpcError(request, -32078, result.error.message));
+          return;
+        }
       }
       try {
-        const state = await thread.stateObserver.waitForChange(beforeRevision);
+        const state = unchanged
+          ? thread.stateObserver.state
+          : await thread.stateObserver.waitForChange(beforeRevision);
         const projected = harnessModelSelectionStateSchema.parse({
           ...(state.effectiveModel ? { effectiveModel: state.effectiveModel } : {}),
           ...(state.resolvedModelLabel ? { resolvedModelLabel: state.resolvedModelLabel } : {}),

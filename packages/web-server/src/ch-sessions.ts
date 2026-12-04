@@ -2467,7 +2467,7 @@ export class ChSessions {
       };
       // Unchanged native settings may not emit a confirmation notification.
       const configuration = publish(
-        sameHarnessModelRef(owner.effectiveModel, model)
+        owner.owner === "codex" && sameHarnessModelRef(owner.effectiveModel, model)
           ? {
               effectiveModel: owner.effectiveModel,
               effectiveThinkingOptionId: owner.effectiveThinkingOptionId,

@@ -555,7 +555,17 @@ export class RoleStore {
           slug = `${base.slice(0, 51) || "role"}-${randomUUID().slice(0, 8)}`;
         }
       }
-      const role = agentRoleSchema.parse({ ...input, slug, updatedAt: new Date().toISOString() });
+      const { displayOrder, ...fields } = input;
+      const order =
+        displayOrder === undefined && input.slug !== undefined
+          ? (await this.#read(roleSlugSchema.parse(input.slug)))?.displayOrder
+          : (displayOrder ?? undefined);
+      const role = agentRoleSchema.parse({
+        ...fields,
+        slug,
+        ...(order === undefined ? {} : { displayOrder: order }),
+        updatedAt: new Date().toISOString(),
+      });
       await this.#write(role);
       return role;
     });

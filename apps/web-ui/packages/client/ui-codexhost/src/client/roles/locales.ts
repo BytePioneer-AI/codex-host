@@ -58,7 +58,8 @@ export const en = {
   "editor.descriptionPlaceholder":
     "One line on what this Role is good at. Also shown in the @ menu.",
   "editor.displayOrder": "Display order",
-  "editor.displayOrderHint": "Lower numbers appear first. Leave blank to sort by name.",
+  "editor.displayOrderHint":
+    "Lower numbers appear first. Roles without a number follow in their default order.",
   "editor.displayOrderInvalid":
     "Enter a positive whole number for display order, or leave it blank.",
   "editor.engine": "Engine",
@@ -226,7 +227,7 @@ export const zh: Record<RolesLocaleKey, string> = {
   "editor.description": "简述",
   "editor.descriptionPlaceholder": "一句话说明这个角色擅长什么，也会显示在 @ 菜单中。",
   "editor.displayOrder": "显示顺序",
-  "editor.displayOrderHint": "数字越小越靠前；留空则排在已设置顺序的角色之后，按名称排列。",
+  "editor.displayOrderHint": "数字越小越靠前；留空的角色排在已编号角色之后，保持默认顺序。",
   "editor.displayOrderInvalid": "显示顺序请输入正整数，或留空。",
   "editor.engine": "引擎",
   "editor.harness": "Harness",

@@ -357,7 +357,6 @@ export function RolesPage({
         avatar: entry.avatar,
         accentColor: entry.accentColor,
         harnessId: existing?.harnessId ?? resolveInstallHarnessId(entry.recommendedHarnessId),
-        ...(existing?.displayOrder === undefined ? {} : { displayOrder: existing.displayOrder }),
         ...(existing?.model === undefined ? {} : { model: existing.model }),
         ...(existing?.thinkingOptionId === undefined
           ? {}

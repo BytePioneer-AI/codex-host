@@ -11,10 +11,13 @@ export const roleAccentColorSchema = z.enum(["stone", "rose", "mist", "sage", "a
 export const roleDisplayOrderSchema = z.number().int().positive();
 
 export function compareRoleDisplayOrder(
-  left: { readonly displayOrder?: number | undefined },
-  right: { readonly displayOrder?: number | undefined },
+  left: Pick<AgentRole, "displayOrder" | "name">,
+  right: Pick<AgentRole, "displayOrder" | "name">,
 ): number {
-  return (left.displayOrder ?? Infinity) - (right.displayOrder ?? Infinity) || 0;
+  if (left.displayOrder === right.displayOrder) {
+    return left.displayOrder === undefined ? 0 : left.name.localeCompare(right.name);
+  }
+  return (left.displayOrder ?? Infinity) - (right.displayOrder ?? Infinity);
 }
 export const BUILTIN_ROLE_AVATAR_IDS = [
   "pm-otter",
@@ -128,7 +131,7 @@ export const agentRoleSchema = roleIdentitySchema.extend({
 });
 export const saveAgentRoleInputSchema = agentRoleSchema
   .omit({ updatedAt: true, avatar: true })
-  .extend({ avatar: saveRoleAvatarSchema })
+  .extend({ avatar: saveRoleAvatarSchema, displayOrder: roleDisplayOrderSchema.nullish() })
   .partial({ slug: true });
 
 export const ROLES_LIST_METHOD = "codexhost/roles/list";

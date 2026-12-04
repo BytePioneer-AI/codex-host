@@ -339,9 +339,10 @@ export function RoleEditorDrawer({
     }
     setNameError(null);
     setHarnessError(null);
+    const orderText = displayOrder.trim();
     const parsedOrder = roleDisplayOrderSchema
-      .optional()
-      .safeParse(displayOrder.trim() ? Number(displayOrder) : undefined);
+      .nullable()
+      .safeParse(orderText === "" ? null : /^\d+$/u.test(orderText) ? Number(orderText) : NaN);
     if (!parsedOrder.success) {
       setDisplayOrderError(true);
       return;
@@ -359,7 +360,9 @@ export function RoleEditorDrawer({
         ...(isEdit ? { slug: target.role.slug } : {}),
         name: trimmedName,
         description: description.trim(),
-        ...(parsedOrder.data === undefined ? {} : { displayOrder: parsedOrder.data }),
+        ...(parsedOrder.data !== null || (isEdit && target.role.displayOrder !== undefined)
+          ? { displayOrder: parsedOrder.data }
+          : {}),
         harnessId: parsedHarness.data,
         ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
         ...(parsedThinking !== undefined ? { thinkingOptionId: parsedThinking } : {}),
@@ -639,7 +642,10 @@ export function RoleEditorDrawer({
                     className={clsx(css.input, displayOrderError && css.inputError)}
                     value={displayOrder}
                     placeholder={t("editor.default")}
-                    aria-describedby={`${displayOrderInputId}-hint`}
+                    aria-describedby={clsx(
+                      `${displayOrderInputId}-hint`,
+                      displayOrderError && `${displayOrderInputId}-error`,
+                    )}
                     aria-invalid={displayOrderError || undefined}
                     disabled={saving}
                     onChange={(event) => {
@@ -651,7 +657,7 @@ export function RoleEditorDrawer({
                     {t("editor.displayOrderHint")}
                   </span>
                   {displayOrderError && (
-                    <p role="alert" className={css.fieldError}>
+                    <p id={`${displayOrderInputId}-error`} role="alert" className={css.fieldError}>
                       {t("editor.displayOrderInvalid")}
                     </p>
                   )}

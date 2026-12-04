@@ -43,7 +43,10 @@ it("seeds three editable defaults once, bound to an installed Harness", async ()
   expect((await reopened.list()).map(({ name }) => name)).toEqual(["Coordinator", "前端设计师"]);
   expect(await reopened.get("lead")).toHaveProperty("displayOrder", 1);
   expect(await reopened.get("frontend-designer")).not.toHaveProperty("displayOrder");
-  await reopened.save({ ...lead, name: "Coordinator" });
+  await reopened.save({ ...lead, name: "Legacy editor rename" });
+  expect(await reopened.get("lead")).toHaveProperty("displayOrder", 1);
+  await reopened.save({ ...lead, name: "Coordinator", displayOrder: null });
+  expect(await reopened.get("lead")).not.toHaveProperty("displayOrder");
   expect((await reopened.list()).map(({ name }) => name)).toEqual(["前端设计师", "Coordinator"]);
   expect(await reopened.get("reviewer")).toBeNull();
 

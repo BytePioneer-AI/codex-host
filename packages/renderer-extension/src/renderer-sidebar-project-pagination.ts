@@ -1,0 +1,104 @@
+const SIDEBAR = "[data-app-action-sidebar-scroll]";
+const PROJECT_ID = "data-app-action-sidebar-project-id";
+const FOLDED = "data-app-action-sidebar-project-collapsed";
+const HEADER = `[${PROJECT_ID}][${FOLDED}][role="button"]`;
+const LIST_ID = "data-app-action-sidebar-project-list-id";
+const SHOW_ALL = "data-app-action-sidebar-project-show-all";
+const ROW_HOST = "data-app-action-sidebar-thread-host-id";
+const ROW = `[data-app-action-sidebar-thread-row][${ROW_HOST}]`;
+const SHOW_MORE_LABEL = /^(展开显示|show more|show all)$/iu;
+
+interface ExpandedProject {
+  host: string;
+  count: number;
+}
+
+function projectRows(list: HTMLElement): ExpandedProject | undefined {
+  const rows = [...list.querySelectorAll(ROW)];
+  const host = rows[0]?.getAttribute(ROW_HOST);
+  if (host && rows.every((row) => row.getAttribute(ROW_HOST) === host)) {
+    return { host, count: rows.length };
+  }
+}
+
+/** Desktop remounts the paginated list when a project is reopened. */
+export function installRendererSidebarProjectPagination(doc = document): () => void {
+  const view = doc.defaultView;
+  if (!view) return () => {};
+  const expanded = new WeakMap<Element, Map<string, ExpandedProject>>();
+  const pending = new Map<Element, () => void>();
+
+  const onToggle = (event: Event): void => {
+    if (event.defaultPrevented || !(event.target instanceof view.Element)) return;
+    if (
+      event instanceof view.KeyboardEvent &&
+      (event.repeat || (event.key !== "Enter" && event.key !== " "))
+    )
+      return;
+    const header = event.target.closest(HEADER);
+    const sidebar = header?.closest(SIDEBAR);
+    const id = header?.getAttribute(PROJECT_ID);
+    if (!header || !sidebar || !id) return;
+    // Project menus and other controls inside the native header own their own activation.
+    if (event.target.closest('button, a, [role="button"]') !== header) return;
+    let projects = expanded.get(sidebar);
+    if (!projects) expanded.set(sidebar, (projects = new Map()));
+    const listSelector = `[${LIST_ID}="${view.CSS.escape(id)}"][${SHOW_ALL}]`;
+    const readList = (): HTMLElement | null => sidebar.querySelector(listSelector);
+    if (header.getAttribute(FOLDED) === "false") {
+      pending.get(header)?.();
+      const list = readList();
+      const previous = list?.getAttribute(SHOW_ALL) === "true" ? projectRows(list) : undefined;
+      if (previous) projects.set(id, previous);
+      else projects.delete(id);
+      return;
+    }
+    const previous = projects.get(id);
+    if (!previous || pending.has(header)) return;
+
+    let requestedCount = -1;
+    const observer = new view.MutationObserver(() => {
+      if (!header.isConnected) return stop();
+      if (header.getAttribute(FOLDED) !== "false") return;
+      const list = readList();
+      if (!list) return;
+      const current = projectRows(list);
+      if (!current || current.host !== previous.host) return;
+      if (list.getAttribute(SHOW_ALL) === "true" && current.count >= previous.count) return stop();
+      // Wait for Desktop to mount the requested page before requesting another.
+      if (current.count <= requestedCount) return;
+      const buttons = [...list.querySelectorAll("button")].filter(
+        (button) =>
+          !button.disabled &&
+          !button.closest(
+            '[data-app-action-sidebar-thread-row],[hidden],[inert],[aria-hidden="true"]',
+          ) &&
+          SHOW_MORE_LABEL.test(button.textContent?.trim() ?? ""),
+      );
+      if (buttons.length !== 1) return;
+      requestedCount = current.count;
+      buttons[0]?.click();
+    });
+    const stop = (): void => {
+      observer.disconnect();
+      view.clearTimeout(timeout);
+      pending.delete(header);
+    };
+    const timeout = view.setTimeout(stop, 8_000);
+    pending.set(header, stop);
+    observer.observe(sidebar, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: [FOLDED, SHOW_ALL, ROW_HOST, "disabled", "hidden"],
+    });
+  };
+
+  doc.addEventListener("click", onToggle, true);
+  doc.addEventListener("keydown", onToggle, true);
+  return () => {
+    doc.removeEventListener("click", onToggle, true);
+    doc.removeEventListener("keydown", onToggle, true);
+    for (const stop of pending.values()) stop();
+  };
+}

@@ -544,6 +544,23 @@ export class SidebarRightController implements ISidebarRight {
   }
 
   /**
+   * Close every open tab of `kind` across all adopted sessions.
+   * @param kind - tab kind whose open occurrences should be closed.
+   */
+  closeTabsOfKind(kind: string): void {
+    for (const [sessionId, adoption] of [...this.adopted.entries()]) {
+      const tabs = Object.values(
+        adoption.store.getSnapshot().bySession[sessionId]?.layout.tabs ?? {},
+      );
+      for (const tab of tabs) {
+        if (tab.kind === kind) {
+          this.closeIn(sessionId, tab.id);
+        }
+      }
+    }
+  }
+
+  /**
    * The active tab of the active pane.
    * @returns the record, or `undefined` without an on-screen surface.
    */

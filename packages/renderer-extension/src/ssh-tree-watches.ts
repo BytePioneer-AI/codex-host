@@ -70,6 +70,12 @@ export function createSshTreeWatches(
     }
   };
   return {
+    nodesFor(host: string, connection: object) {
+      const entry = entries.get(host);
+      return entry?.client === connection && resolve(host) === connection
+        ? entry.snapshot?.nodes
+        : undefined;
+    },
     subscribe(host: string, listener: Receive) {
       if (!isDesktopSshHostId(host)) throw new Error("Expected an SSH Host");
       let e = entries.get(host);

@@ -8,6 +8,7 @@ import { loadCodexNativeServices } from "./codex-native-services.js";
 interface NativeThreadReadState {
   read(): unknown;
   identityKey(): string;
+  executionHostKey?(hostId: string): unknown;
   isReady(): boolean;
   subscribe(observer: { type: "snapshot"; listener(): void }): () => void;
 }
@@ -71,6 +72,10 @@ export function createDesktopThreadUnreadWatcher(
   ownerWindow: Window,
   importModule?: (url: string) => Promise<Record<string, unknown>>,
   resolveSshConnection?: (hostId: string) => object | null,
+  readSshTreeNodes?: (
+    hostId: string,
+    connection: object,
+  ) => Readonly<Record<string, unknown>> | undefined,
 ) {
   function cachedService<T>(match: (value: unknown) => value is T) {
     let loading: Promise<T | null> | undefined;
@@ -91,10 +96,13 @@ export function createDesktopThreadUnreadWatcher(
 
   interface SshUnreadIdentity {
     account: string;
+    executionHost: string | undefined;
     connection: object | null;
     generation: number;
-    catalog: WeakRef<NativeCatalogByKey> | undefined;
+    markerGeneration: number;
+    catalog: WeakRef<Map<unknown, unknown>> | undefined;
     catalogEntries: WeakMap<object, number>;
+    markerSnapshots: WeakMap<object, number>;
     buckets: WeakMap<object, number>;
   }
   // Track old data across replacement subscriptions without retaining Desktop's catalogs.
@@ -102,15 +110,16 @@ export function createDesktopThreadUnreadWatcher(
   const rememberCatalog = (
     state: SshUnreadIdentity,
     hostId: string,
-    catalog: NativeCatalogByKey,
+    catalog: Map<unknown, unknown>,
   ) => {
-    for (const key of catalog.keys()) {
-      if (typeof key !== "string") continue;
-      const reference = catalog instanceof Map ? catalog.get(key) : catalog.reference(key);
-      if (!record(reference) || state.catalogEntries.has(reference)) continue;
-      const owner = catalog instanceof Map ? reference.summary : reference;
-      if (record(owner) && owner.hostId === hostId)
-        state.catalogEntries.set(reference, state.generation);
+    for (const entry of catalog.values()) {
+      if (
+        record(entry) &&
+        record(entry.summary) &&
+        entry.summary.hostId === hostId &&
+        !state.catalogEntries.has(entry)
+      )
+        state.catalogEntries.set(entry, state.generation);
     }
   };
   const connectionChecks = new Set<() => void>();
@@ -118,23 +127,39 @@ export function createDesktopThreadUnreadWatcher(
   const defaultConnection = {};
   const connectionFor = (hostId: string) =>
     resolveSshConnection ? resolveSshConnection(hostId) : defaultConnection;
-  function getSshState(hostId: string, account: string, connection: object | null) {
+  function getSshState(
+    hostId: string,
+    account: string,
+    executionHost: string | undefined,
+    connection: object | null,
+  ) {
     let state = sshState.get(hostId);
     if (!state) {
       state = {
         account,
+        executionHost,
         connection,
         generation: 0,
+        markerGeneration: 0,
         catalogEntries: new WeakMap(),
         catalog: undefined,
+        markerSnapshots: new WeakMap(),
         buckets: new WeakMap(),
       };
       sshState.set(hostId, state);
-    } else if (state.account !== account || state.connection !== connection) {
-      // Record entries added since this subscription last observed the catalog.
+    } else if (
+      state.account !== account ||
+      state.executionHost !== executionHost ||
+      state.connection !== connection
+    ) {
       const previousCatalog = state.catalog?.deref();
       if (previousCatalog) rememberCatalog(state, hostId, previousCatalog);
+      // Host-backed markers belong to an account and configured execution host,
+      // so a new transport alone does not replace a proven marker scope.
+      if (state.account !== account || state.executionHost !== executionHost || !executionHost)
+        state.markerGeneration++;
       state.account = account;
+      state.executionHost = executionHost;
       state.connection = connection;
       state.generation++;
     }
@@ -164,18 +189,33 @@ export function createDesktopThreadUnreadWatcher(
     if (ids.length) {
       void Promise.all([loadState(), loadReader()]).then(([state, unread]) => {
         if (disposed || !state || !unread) return;
-        let connection = hostId === "local" ? null : connectionFor(hostId);
+        const remote = hostId !== "local";
+        let connection = remote ? connectionFor(hostId) : null;
+        let observedNodes: Readonly<Record<string, unknown>> | undefined;
+        const executionHostFor = () => {
+          const key =
+            remote && typeof state.executionHostKey === "function"
+              ? state.executionHostKey(hostId)
+              : undefined;
+          return typeof key === "string" && key ? key : undefined;
+        };
+        const currentNodes = () =>
+          connection ? readSshTreeNodes?.(hostId, connection) : undefined;
         const refresh = () => {
           const current = ++revision;
           stopScope();
           stopScope = () => {};
           if (disposed) return;
           const identity = state.identityKey();
-          const remote = hostId !== "local";
+          const executionHost = executionHostFor();
           connection = remote ? connectionFor(hostId) : null;
-          const identityState = remote ? getSshState(hostId, identity, connection) : undefined;
+          const identityState = remote
+            ? getSshState(hostId, identity, executionHost, connection)
+            : undefined;
+          observedNodes = currentNodes();
           if (remote && !connection) return publish(unknown());
           const generation = identityState?.generation;
+          const markerGeneration = identityState?.markerGeneration;
           const scope = readRendererAppScope(ownerWindow.document);
           if (!scope) return publish(unknown());
           try {
@@ -192,23 +232,31 @@ export function createDesktopThreadUnreadWatcher(
                   identity !== state.identityKey() ||
                   (identityState &&
                     (identityState.generation !== generation ||
+                      executionHostFor() !== executionHost ||
                       connectionFor(hostId) !== connection))
                 )
                   return publish(unknown());
                 const saved = state.read();
                 const bucket =
                   record(saved) && Object.hasOwn(saved, hostId) ? saved[hostId] : undefined;
+                const snapshotEpoch = record(saved)
+                  ? identityState?.markerSnapshots.get(saved)
+                  : undefined;
                 const bucketEpoch = Array.isArray(bucket)
                   ? identityState?.buckets.get(bucket)
                   : undefined;
                 const marked =
                   Array.isArray(bucket) &&
                   bucket.every((id) => typeof id === "string") &&
-                  (bucketEpoch === undefined || bucketEpoch === generation)
+                  (snapshotEpoch === undefined || snapshotEpoch === markerGeneration) &&
+                  (bucketEpoch === undefined || bucketEpoch === markerGeneration)
                     ? new Set<string>(bucket)
                     : null;
-                if (marked && identityState && bucketEpoch === undefined)
-                  identityState.buckets.set(bucket as string[], identityState.generation);
+                if (identityState && record(saved) && snapshotEpoch === undefined)
+                  identityState.markerSnapshots.set(saved, identityState.markerGeneration);
+                if (identityState && Array.isArray(bucket) && bucketEpoch === undefined)
+                  identityState.buckets.set(bucket, identityState.markerGeneration);
+                observedNodes = currentNodes();
                 let others: Set<string> | undefined;
                 const markedElsewhere = (id: string) => {
                   if (!others) {
@@ -226,11 +274,16 @@ export function createDesktopThreadUnreadWatcher(
                     let catalogHost: unknown;
                     let catalogEntry: Record<string, unknown> | undefined;
                     let summaryUnread: unknown;
+                    let usesCatalogQuery = false;
                     const value = unread((...args) => {
                       const dependency = get(...args);
                       const catalog = record(dependency) ? dependency.byKey : undefined;
                       if (isNativeCatalogByKey(catalog)) {
-                        if (identityState && identityState.catalog?.deref() !== catalog) {
+                        if (
+                          identityState &&
+                          catalog instanceof Map &&
+                          identityState.catalog?.deref() !== catalog
+                        ) {
                           const previousCatalog = identityState.catalog?.deref();
                           if (previousCatalog)
                             rememberCatalog(identityState, hostId, previousCatalog);
@@ -248,26 +301,35 @@ export function createDesktopThreadUnreadWatcher(
                           if (catalog instanceof Map) {
                             catalogEntry = entry;
                           } else if (identityState && catalogHost === hostId) {
-                            // get() wraps the summary anew; reference() identifies the catalog row.
                             const reference = catalog.reference(key);
-                            if (
+                            usesCatalogQuery =
                               record(reference) &&
                               reference.hostId === hostId &&
-                              reference.conversationId === id
-                            )
-                              catalogEntry = reference;
+                              reference.conversationId === id;
                           }
                         }
                       }
                       return dependency;
                     }, key);
-                    // Without exact ownership the native live selector can read another Host.
+                    // A rebuilt sidebar index cannot authenticate unread data from a retired host
+                    // or account. After a transition require the live tree on the matching route.
                     if (identityState) {
-                      if (!catalogEntry || catalogHost !== hostId) return [id, null];
-                      const entryEpoch = identityState.catalogEntries.get(catalogEntry);
-                      if (entryEpoch !== undefined && entryEpoch !== generation) return [id, null];
-                      if (entryEpoch === undefined)
-                        identityState.catalogEntries.set(catalogEntry, identityState.generation);
+                      if (catalogHost !== hostId) return [id, null];
+                      if (usesCatalogQuery) {
+                        if (identityState.generation > 0) {
+                          // shortcut: IDs outside the live tree stay unknown until ownership can be verified in one SSH batch.
+                          if (!observedNodes || !Object.hasOwn(observedNodes, id))
+                            return [id, null];
+                          return [id, marked?.has(id) ?? null];
+                        }
+                      } else {
+                        if (!catalogEntry) return [id, null];
+                        const entryEpoch = identityState.catalogEntries.get(catalogEntry);
+                        if (entryEpoch !== undefined && entryEpoch !== generation)
+                          return [id, null];
+                        if (entryEpoch === undefined)
+                          identityState.catalogEntries.set(catalogEntry, identityState.generation);
+                      }
                       if (marked) return [id, marked.has(id)];
                       return [id, typeof summaryUnread === "boolean" ? summaryUnread : null];
                     }
@@ -291,7 +353,11 @@ export function createDesktopThreadUnreadWatcher(
         };
         if (hostId !== "local" && resolveSshConnection) {
           const check = () => {
-            if (!disposed && connectionFor(hostId) !== connection) refresh();
+            if (
+              !disposed &&
+              (connectionFor(hostId) !== connection || currentNodes() !== observedNodes)
+            )
+              refresh();
           };
           connectionChecks.add(check);
           timer ??= setInterval(() => {

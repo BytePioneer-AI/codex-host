@@ -27,7 +27,10 @@ it("shares an SSH watch, drops stale deliveries and releases the final subscribe
   expect(second).toHaveBeenCalledTimes(1);
   expect(route.watchThreadTree).toHaveBeenCalledTimes(1);
   const old = push;
+  const previousRoute = route;
+  expect(service.nodesFor("remote-ssh:fixture", previousRoute)).toEqual({});
   route = null;
+  expect(service.nodesFor("remote-ssh:fixture", previousRoute)).toBeUndefined();
   vi.advanceTimersByTime(1000);
   expect(first).toHaveBeenLastCalledWith(null);
   old(snapshot(99));

@@ -11,6 +11,7 @@ import {
 import clsx from "clsx";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  harnessThinkingOptionIdSchema,
   selectionKeyToRoleModel,
   type AgentRole,
   type GroupCreateMemberInput,
@@ -57,6 +58,9 @@ interface DraftMember {
   readonly displayName: string;
   readonly note: string;
   readonly model?: string | undefined;
+  readonly modelLabel?: string | undefined;
+  readonly thinkingOptionId?: string | undefined;
+  readonly thinkingLabel?: string | undefined;
   readonly worktree: boolean;
 }
 
@@ -120,6 +124,13 @@ function harnessDisplayName(catalog: ModelCatalog | null, harnessId: string): st
   );
 }
 
+function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {
+  if (chosenModel.length > 0) {
+    return group.models.find((m) => m.id === chosenModel)?.reasoning?.efforts ?? [];
+  }
+  return group.models.find((m) => (m.reasoning?.efforts.length ?? 0) > 0)?.reasoning?.efforts ?? [];
+}
+
 let draftSeq = 0;
 
 export function GroupEditorModal({
@@ -163,6 +174,7 @@ export function GroupEditorModal({
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<DraftMember[]>([]);
   const [harnessModels, setHarnessModels] = useState<Record<string, string>>({});
+  const [harnessThinking, setHarnessThinking] = useState<Record<string, string>>({});
   const [collabOpen, setCollabOpen] = useState(false);
   const [unmentionedPolicy, setUnmentionedPolicy] = useState<GroupUnmentionedPolicy>("none");
   const [allowAgentMentions, setAllowAgentMentions] = useState(true);
@@ -186,9 +198,13 @@ export function GroupEditorModal({
     [workspacesSnapshot.items],
   );
 
-  // Reset form each time modal opens.
+  // Reset form each time modal opens or closes.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setHarnessModels({});
+      setHarnessThinking({});
+      return;
+    }
     void loadRoles().catch(() => undefined);
     setTitle("");
     setDefaultCwd(
@@ -200,6 +216,7 @@ export function GroupEditorModal({
     setSearch("");
     setSelected([]);
     setHarnessModels({});
+    setHarnessThinking({});
     setCollabOpen(false);
     setUnmentionedPolicy("none");
     setAllowAgentMentions(true);
@@ -490,6 +507,16 @@ export function GroupEditorModal({
   const addHarnessMember = (group: ModelProviderGroup): void => {
     setError(null);
     const chosenModel = harnessModels[group.id] ?? "";
+    const modelLabel =
+      chosenModel.length > 0
+        ? (group.models.find((m) => m.id === chosenModel)?.name ?? chosenModel)
+        : undefined;
+    const thinkingEfforts = resolveThinkingEfforts(group, chosenModel);
+    const rawThinking = harnessThinking[group.id] ?? "";
+    const matchedEffort =
+      rawThinking.length > 0
+        ? thinkingEfforts.find((effort) => effort.id === rawThinking)
+        : undefined;
     setSelected((prev) => [
       ...prev,
       {
@@ -500,7 +527,10 @@ export function GroupEditorModal({
         defaultName: group.name,
         displayName: group.name,
         note: "",
-        ...(chosenModel ? { model: chosenModel } : {}),
+        ...(chosenModel ? { model: chosenModel, modelLabel } : {}),
+        ...(matchedEffort
+          ? { thinkingOptionId: matchedEffort.id, thinkingLabel: matchedEffort.name }
+          : {}),
         worktree: false,
       },
     ]);
@@ -563,12 +593,16 @@ export function GroupEditorModal({
         };
       }
       const trimmedModel = (item.model ?? "").trim();
+      const trimmedThinking = (item.thinkingOptionId ?? "").trim();
       return {
         kind: "harness",
         harnessId: item.harnessId ?? "codex",
         displayName,
         ...(note.length > 0 ? { note } : {}),
         ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
+        ...(trimmedThinking.length > 0
+          ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(trimmedThinking) }
+          : {}),
         ...(isGitRepo && item.worktree ? { worktree: true } : {}),
       };
     });
@@ -797,6 +831,14 @@ export function GroupEditorModal({
                     const pickedCount = selected.filter(
                       (s) => s.kind === "harness" && s.harnessId === group.id,
                     ).length;
+                    const chosenModel = harnessModels[group.id] ?? "";
+                    const thinkingEfforts = resolveThinkingEfforts(group, chosenModel);
+                    const rawThinking = harnessThinking[group.id] ?? "";
+                    const chosenThinking = thinkingEfforts.some(
+                      (effort) => effort.id === rawThinking,
+                    )
+                      ? rawThinking
+                      : "";
                     return (
                       <div
                         key={group.id}
@@ -810,23 +852,59 @@ export function GroupEditorModal({
                           <div className={css.pickerNameLine}>
                             <span className={css.pickerName}>{group.name}</span>
                           </div>
-                          {group.models.length > 0 && (
-                            <SelectField
-                              size="sm"
-                              className={css.modelSelect}
-                              ariaLabel={group.name}
-                              value={harnessModels[group.id] ?? ""}
-                              options={[
-                                { value: "", label: t("editor.modelDefault") },
-                                ...group.models.map((m) => ({ value: m.id, label: m.name })),
-                              ]}
-                              onChange={(nextModel) =>
-                                setHarnessModels((prev) => ({
-                                  ...prev,
-                                  [group.id]: nextModel,
-                                }))
-                              }
-                            />
+                          {(group.models.length > 0 || thinkingEfforts.length > 0) && (
+                            <div className={css.harnessControls}>
+                              {group.models.length > 0 && (
+                                <SelectField
+                                  size="sm"
+                                  className={css.modelSelect}
+                                  ariaLabel={group.name}
+                                  value={chosenModel}
+                                  options={[
+                                    { value: "", label: t("editor.modelDefault") },
+                                    ...group.models.map((m) => ({ value: m.id, label: m.name })),
+                                  ]}
+                                  onChange={(nextModel) => {
+                                    setHarnessModels((prev) => ({
+                                      ...prev,
+                                      [group.id]: nextModel,
+                                    }));
+                                    const nextEfforts = resolveThinkingEfforts(group, nextModel);
+                                    setHarnessThinking((prev) => {
+                                      const currentThinking = prev[group.id] ?? "";
+                                      if (
+                                        currentThinking.length > 0 &&
+                                        !nextEfforts.some((effort) => effort.id === currentThinking)
+                                      ) {
+                                        return { ...prev, [group.id]: "" };
+                                      }
+                                      return prev;
+                                    });
+                                  }}
+                                />
+                              )}
+                              {thinkingEfforts.length > 0 && (
+                                <SelectField
+                                  size="sm"
+                                  className={css.thinkingSelect}
+                                  ariaLabel={t("editor.thinkingAria", { harness: group.name })}
+                                  value={chosenThinking}
+                                  options={[
+                                    { value: "", label: t("editor.thinkingDefault") },
+                                    ...thinkingEfforts.map((effort) => ({
+                                      value: effort.id,
+                                      label: effort.name,
+                                    })),
+                                  ]}
+                                  onChange={(nextThinking) =>
+                                    setHarnessThinking((prev) => ({
+                                      ...prev,
+                                      [group.id]: nextThinking,
+                                    }))
+                                  }
+                                />
+                              )}
+                            </div>
                           )}
                         </div>
                         <button
@@ -947,6 +1025,10 @@ export function GroupEditorModal({
               <div className={css.selectedList}>
                 {selected.map((item) => {
                   const accent = resolveAccentHex(item.roleAccent);
+                  const configSummary =
+                    item.kind === "harness"
+                      ? [item.modelLabel, item.thinkingLabel].filter(Boolean).join(" · ")
+                      : "";
                   return (
                     <div
                       key={item.key}
@@ -980,6 +1062,11 @@ export function GroupEditorModal({
                           <IconCloseOutlineRegular size={12} />
                         </button>
                       </div>
+                      {configSummary.length > 0 && (
+                        <span className={css.selectedConfigTag} title={configSummary}>
+                          {configSummary}
+                        </span>
+                      )}
                       <div className={css.selectedExtras}>
                         <input
                           type="text"

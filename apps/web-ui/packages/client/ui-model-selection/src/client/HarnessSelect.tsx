@@ -21,6 +21,7 @@ import css from "./HarnessSelect.module.css";
 
 const noopSubscribe = () => () => {};
 const noopHostId = () => undefined;
+const noopHostOnline = () => true;
 const noopHandoffStatus = (): HarnessHandoffStatus => "unsupported";
 const noopNull = () => null;
 const EMPTY_ROLES: AgentRoleState = { roles: [], status: "idle", error: null };
@@ -98,6 +99,10 @@ export function HarnessSelect({
   const iconHostId = useSyncExternalStore(
     iconHost?.subscribe ?? noopSubscribe,
     iconHost?.getHostId ?? noopHostId,
+  );
+  const iconHostOnline = useSyncExternalStore(
+    iconHost?.subscribe ?? noopSubscribe,
+    iconHost?.getHostOnline ?? noopHostOnline,
   );
   const handoffStatus = useSyncExternalStore(
     handoff?.subscribe ?? noopSubscribe,
@@ -559,6 +564,7 @@ export function HarnessSelect({
                 <RoleAvatar
                   avatar={shownRole.avatar}
                   hostId={iconHostId}
+                  hostOnline={iconHostOnline}
                   accentColor={shownRole.accentColor}
                   size={24}
                   fallback={

@@ -256,6 +256,9 @@ export function apply(ctx: ClientContext): void {
               subscribe: (listener: () => void) => sessions.list.subscribe(listener),
               getHostId: () =>
                 sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost?.hostId,
+              getHostOnline: () =>
+                sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost?.state !==
+                "disconnected",
             };
             const handoff: HarnessHandoffControl = {
               subscribe: (listener) => {

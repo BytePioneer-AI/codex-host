@@ -63,6 +63,7 @@ export interface ModelSelectInjected {
     readonly isRemoteSession: boolean;
     readonly subscribe: (listener: () => void) => () => void;
     readonly getHostId: () => string | undefined;
+    readonly getHostOnline?: () => boolean;
   };
   /** Cross-Harness context handoff launcher for bound local sessions. */
   handoff?: HarnessHandoffControl;

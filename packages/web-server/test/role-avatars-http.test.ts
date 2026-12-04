@@ -124,6 +124,9 @@ it("proxies only bounded authenticated custom Peer images", async (t) => {
         response.write(PNG);
         response.end(Buffer.alloc(ROLE_AVATAR_MAX_BYTES));
         break;
+      case "/role-avatars/custom/server-error.png":
+        response.writeHead(502).end();
+        break;
       default:
         response.writeHead(404).end();
     }
@@ -172,8 +175,15 @@ it("proxies only bounded authenticated custom Peer images", async (t) => {
   ]) {
     assert.equal((await fetch(base + path)).status, 404, path);
   }
+  assert.equal((await fetch(`${base}fixture/custom/server-error.png`)).status, 503);
   peer.state = "disconnected";
-  assert.equal((await fetch(`${base}fixture/custom/portrait.png`)).status, 404);
+  const offline = await fetch(`${base}fixture/custom/portrait.png`);
+  assert.equal(offline.status, 503);
+  assert.equal(offline.headers.get("cache-control"), "no-store");
+  peer.state = "connected";
+  const recovered = await fetch(`${base}fixture/custom/portrait.png`);
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), PNG);
 });
 
 it("fetches, validates, caches, and serves curated catalog avatars with mirror fallback", async (t) => {

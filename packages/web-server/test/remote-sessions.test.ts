@@ -4733,6 +4733,234 @@ it("does not revive zombie peer interaction cards when peer disconnects or reset
   }
 });
 
+it("recovers pending peer interactions on reconnect/reset even when a pre-disconnect thread/inspect is still in flight", async (t) => {
+  for (const disruption of ["offline", "reset"] as const) {
+    const root = mkdtempSync(join(tmpdir(), `codexhost-peer-inspect-recover-${disruption}-`));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    const hostId = `remote-peer:peer-inspect-recover-${disruption}`;
+    const epoch = "66666666-6666-4666-8666-666666666667";
+    const threadId = "recover-thread";
+    const row: ChThread = {
+      id: threadId,
+      cwd: "/remote/repo",
+      modelProvider: "codexhost",
+      createdAt: 100,
+      updatedAt: 200,
+      status: { type: "active" },
+      name: "Recover Thread",
+      turns: [
+        {
+          id: "turn-1",
+          status: "inProgress",
+          startedAt: 150,
+          items: [{ id: "u-1", type: "userMessage", content: [{ type: "text", text: "Wait" }] }],
+        },
+      ],
+    };
+    const pendingInteractions = [
+      {
+        requestId: "req-recover",
+        threadId,
+        kind: "question",
+        interaction: {
+          type: "question",
+          title: "Confirm reconnect recovery",
+          questions: [
+            {
+              id: "q1",
+              prompt: "Proceed?",
+              type: "choice",
+              multiple: false,
+              allowOther: false,
+              options: [{ value: "yes", label: "Yes" }],
+            },
+          ],
+        },
+        request: { method: "item/tool/requestUserInput", params: {} },
+      },
+    ];
+
+    let inspectCalls = 0;
+    const firstInspectEntered = Promise.withResolvers<undefined>();
+    const firstInspectGate = Promise.withResolvers<unknown>();
+    const listeners = new Set<(update: HostClientUpdate) => void>();
+
+    const transport: PeerChTransport = {
+      async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
+        const input = body as Record<string, unknown>;
+        if (route === "respond") return { resolved: true } as T;
+        if (route === "snapshot") {
+          return {
+            cursor: { epoch, sequence: 10 },
+            thread: { ...row, turns: [] },
+            turnsPage: { data: row.turns, nextCursor: null },
+            configuration: { native: {} },
+            interactions: input.truncateToolOutput === true ? [] : pendingInteractions,
+          } as T;
+        }
+        const method = String(input.method);
+        if (method === "codexhost/thread/catalog/read") {
+          return {
+            threads: [{ ...row, turns: [] }],
+            ownership: [{ threadId, owner: "external", harnessId: "antigravity" }],
+            officialCursor: { live: null },
+            archivedThreadIds: [],
+          } as T;
+        }
+        if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+        if (method === "codexhost/thread/inspect") {
+          inspectCalls += 1;
+          if (inspectCalls === 1) {
+            firstInspectEntered.resolve(undefined);
+            return (await firstInspectGate.promise) as T;
+          }
+          return { owner: "external", harnessId: "antigravity", locked: true } as T;
+        }
+        if (method === "codexhost/harness/plugins/list") {
+          return { plugins: [{ id: "antigravity", name: "Antigravity", version: "1.0.0" }] } as T;
+        }
+        if (method === "codexhost/harness/inspect") {
+          return { status: "ready", catalog: { models: [] } } as T;
+        }
+        throw new Error(`Unexpected peer RPC: ${method}`);
+      },
+      subscribe(listener) {
+        listeners.add(listener);
+        listener({ type: "connection", online: true });
+        listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+        return () => listeners.delete(listener);
+      },
+      manifest: () => ({
+        version: "1.0.0",
+        platform: "darwin",
+        hostname: `peer-recover-${disruption}`,
+        epoch,
+        projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+      }),
+    };
+
+    const events = new EventHub(`peer-recover-${disruption}`);
+    const frames: Array<Record<string, unknown>> = [];
+    events.handler(
+      {},
+      {
+        id: "browser-recover",
+        closed: false,
+        push: (frame) => frames.push(frame as Record<string, unknown>),
+        end() {},
+        fail() {},
+        onClose() {},
+      },
+    );
+    const peerProvider: RemotePeerProvider = { source: () => undefined };
+    const source = new PeerThreadSource({
+      hostId,
+      host: new PeerChHostClient(transport),
+      onCatalogChanged: () => remote.hostsChanged(hostId),
+      onThreadChanged: (tid) => peerProvider.onThreadChanged?.(hostId, tid),
+      onConnection: (online) => peerProvider.onConnection?.(hostId, online),
+      onReset: (e, full) => peerProvider.onReset?.(hostId, e, full),
+    });
+    peerProvider.source = (h) => (h === hostId ? source : undefined);
+
+    const workspaces = new Workspaces(new DataDir(root), root);
+    const remote = new RemoteSessions(
+      events,
+      async (op) => {
+        if (op.kind === "hosts") {
+          return [
+            {
+              hostId,
+              online: true,
+              epoch,
+              displayName: `Peer Recover ${disruption}`,
+              projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+            },
+          ];
+        }
+        if (op.kind === "usage") return { threadId, usage: {} };
+        throw new Error(`Unexpected op: ${op.kind}`);
+      },
+      workspaces,
+      peerProvider,
+    );
+    t.after(() => {
+      remote.close();
+      source.close();
+    });
+
+    const streams = new StreamRegistry();
+    let streamRouter: Parameters<StreamRegistry["routeSessions"]>[0] | undefined;
+    streams.routeSessions = (value) => {
+      streamRouter = value;
+    };
+    remote.install(new RpcRegistry(), streams);
+
+    await remote.refresh(hostId);
+    const sessionId = remoteSessionId(hostId, threadId);
+    const followerClosed = Promise.withResolvers<void>();
+    let closed = false;
+    const followPromise = defined(streamRouter)(
+      "session/follow",
+      { request: { address: { sessionId } } },
+      {
+        id: "follower-1",
+        get closed() {
+          return closed;
+        },
+        push() {},
+        end() {},
+        fail() {},
+        onClose(cb) {
+          void followerClosed.promise.then(cb);
+        },
+      },
+      async () => {},
+    );
+    t.after(() => {
+      closed = true;
+      followerClosed.resolve();
+    });
+    await firstInspectEntered.promise;
+
+    // Peer disconnects or resets while the first read's thread/inspect is still in flight.
+    if (disruption === "offline") {
+      for (const listener of [...listeners]) {
+        listener({ type: "connection", online: false });
+      }
+      for (const listener of [...listeners]) {
+        listener({ type: "connection", online: true });
+        listener({ type: "hello", version: 1, cursor: { epoch, sequence: 11 }, reset: false });
+      }
+    } else {
+      for (const listener of [...listeners]) {
+        listener({ type: "hello", version: 1, cursor: { epoch, sequence: 11 }, reset: true });
+      }
+    }
+
+    // Reconnect refresh must NOT reuse the stale in-flight read; pending interaction must recover
+    // before the old inspect even finishes.
+    for (let i = 0; i < 100 && !frames.some((frame) => frame.type === "waterfall"); i++) {
+      await sleep(10);
+    }
+    assert.equal(
+      frames.filter((frame) => frame.type === "waterfall").length,
+      1,
+      `pending interaction must recover on ${disruption} even while pre-disconnect inspect is still hanging`,
+    );
+
+    // Resolving the stale pre-disconnect inspect afterwards must not clear or corrupt live state.
+    firstInspectGate.resolve({ owner: "external", harnessId: "antigravity", locked: true });
+    await followPromise;
+    assert.equal(
+      frames.filter((frame) => frame.type === "waterfall").length,
+      1,
+      `stale pre-disconnect inspect settling must not emit duplicate or drop cards after ${disruption}`,
+    );
+  }
+});
+
 it("serves codexhost/turnDiffs for remote sessions and handles invalid requests and drafts cleanly", async (t) => {
   const hostId = "remote-peer:peer-diffs";
   const threadId = "diff-thread";

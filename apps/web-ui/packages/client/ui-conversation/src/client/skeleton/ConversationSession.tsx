@@ -37,6 +37,7 @@ interface Breadcrumb {
   readonly roleSnapshot?: NonNullable<SessionSummary["projectionValues"]>["roleSnapshot"];
   readonly harness?: { readonly id: string; readonly name: string } | null | undefined;
   readonly hostId?: string | undefined;
+  readonly hostOnline?: boolean | undefined;
 }
 
 function deriveAncestry(list: SessionListState, id: SessionId): readonly Breadcrumb[] {
@@ -55,6 +56,7 @@ function deriveAncestry(list: SessionListState, id: SessionId): readonly Breadcr
       roleSnapshot: summary.projectionValues?.roleSnapshot,
       harness: summary.projectionValues?.harnessIdentity,
       hostId: summary.projectionValues?.remoteHost?.hostId,
+      hostOnline: summary.projectionValues?.remoteHost?.state !== "disconnected",
     });
     if (summary.origin !== "subagent") break;
     cursor = summary.parentId;
@@ -72,6 +74,7 @@ function equalBreadcrumbs(left: readonly Breadcrumb[], right: readonly Breadcrum
         item.id === other.id &&
         item.displayTitle === other.displayTitle &&
         item.hostId === other.hostId &&
+        item.hostOnline === other.hostOnline &&
         item.harness?.name === other.harness?.name &&
         item.harness?.id === other.harness?.id &&
         item.roleSnapshot?.slug === other.roleSnapshot?.slug &&
@@ -159,6 +162,7 @@ export function ConversationSessionHeader({
                         <RoleAvatar
                           avatar={liveRole.avatar}
                           hostId={summary.hostId}
+                          hostOnline={summary.hostOnline}
                           fallback={fallback}
                           accentColor={liveRole.accentColor}
                           size={24}

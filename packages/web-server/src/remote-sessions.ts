@@ -209,6 +209,7 @@ interface Entry {
   viewOrigin?: number;
   historyReadAt?: number;
   reading?: Promise<ChThreadView>;
+  peerReadingKey?: { source: PeerThreadSource; resetRevision: number };
   queueReading?: Promise<void>;
   controls?: RemoteControls;
   peerHarnessIdentity?: { id: string; name: string };
@@ -559,6 +560,8 @@ export class RemoteSessions {
       this.clearPeerInteractions(hostId);
       for (const [id, entry] of this.entries) {
         if (entry.identity.hostId === hostId) {
+          delete entry.reading;
+          delete entry.peerReadingKey;
           this.cancelPeerInteractionRead(id);
           delete entry.peerInteractionsBootstrapped;
           entry.view?.log.setProjection("nativeInteractionError", null);
@@ -2385,6 +2388,8 @@ export class RemoteSessions {
   private offline(entry: Entry): void {
     const changed = entry.online;
     entry.online = false;
+    delete entry.reading;
+    delete entry.peerReadingKey;
     delete entry.peerInteractionsBootstrapped;
     if (changed) delete entry.usageRequest;
     delete entry.queueReading;
@@ -2476,7 +2481,9 @@ export class RemoteSessions {
     const configurationRevision = current.configurationRevision;
     const previousView = current.view;
     const previousReadOnly = previousView?.thread.canAcceptDirectInput === false;
-    current.reading ??= (async () => {
+    const existingReading = current.reading;
+    if (existingReading) return existingReading;
+    const desktopReading: Promise<ChThreadView> = (async () => {
       try {
         const before = JSON.stringify(this.summary(id, current));
         const snapshot = await readRemoteHistory(
@@ -2595,9 +2602,10 @@ export class RemoteSessions {
         throw error;
       }
     })().finally(() => {
-      delete current.reading;
+      if (current.reading === desktopReading) delete current.reading;
     });
-    return current.reading;
+    current.reading = desktopReading;
+    return desktopReading;
   }
   private readPeer(
     id: string,
@@ -2608,7 +2616,16 @@ export class RemoteSessions {
   ): Promise<ChThreadView> {
     const configurationRevision = current.configurationRevision;
     const startResetRevision = this.peerResetRevisions.get(current.identity.hostId) ?? 0;
-    current.reading ??= (async () => {
+    if (
+      current.reading &&
+      current.peerReadingKey?.source === source &&
+      current.peerReadingKey.resetRevision === startResetRevision
+    ) {
+      return current.reading;
+    }
+    const readingKey = { source, resetRevision: startResetRevision };
+    current.peerReadingKey = readingKey;
+    const peerReading: Promise<ChThreadView> = (async () => {
       try {
         const before = JSON.stringify(this.summary(id, current));
         const MAX_VIEW_REBUILDS = 4;
@@ -2654,6 +2671,7 @@ export class RemoteSessions {
           }
           requireCurrent();
           if (
+            current.peerReadingKey !== readingKey ||
             this.peers?.source(current.identity.hostId) !== source ||
             (this.peerResetRevisions.get(current.identity.hostId) ?? 0) !== startResetRevision
           ) {
@@ -2758,6 +2776,7 @@ export class RemoteSessions {
             : [undefined, undefined];
           requireCurrent();
           if (
+            current.peerReadingKey !== readingKey ||
             configurationRevision !== current.configurationRevision ||
             current.view !== history ||
             !current.online ||
@@ -2848,6 +2867,7 @@ export class RemoteSessions {
         if (
           snapshot &&
           !this.closed &&
+          current.peerReadingKey === readingKey &&
           current.online &&
           current.view === history &&
           this.peers?.source(current.identity.hostId) === source &&
@@ -2864,7 +2884,7 @@ export class RemoteSessions {
       } catch (error) {
         requireCurrent();
         // The Peer event stream owns connection state; history uses a separate HTTP request.
-        if (!this.closed) {
+        if (current.peerReadingKey === readingKey && !this.closed) {
           if (error instanceof RpcError && error.code === "remote/connection-changed")
             this.clearPending(id);
           current.historyError = {
@@ -2877,9 +2897,13 @@ export class RemoteSessions {
         throw error;
       }
     })().finally(() => {
-      delete current.reading;
+      if (current.peerReadingKey === readingKey) {
+        delete current.reading;
+        delete current.peerReadingKey;
+      }
     });
-    return current.reading;
+    current.reading = peerReading;
+    return peerReading;
   }
   private async followPeer(
     sessionId: string,

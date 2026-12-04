@@ -8,6 +8,14 @@ export const roleModelSchema = z
   .max(512)
   .refine((value) => !/\p{Cc}/u.test(value), "Role model must not contain control characters");
 export const roleAccentColorSchema = z.enum(["stone", "rose", "mist", "sage", "amber", "aqua"]);
+export const roleDisplayOrderSchema = z.number().int().positive();
+
+export function compareRoleDisplayOrder(
+  left: { readonly displayOrder?: number | undefined },
+  right: { readonly displayOrder?: number | undefined },
+): number {
+  return (left.displayOrder ?? Infinity) - (right.displayOrder ?? Infinity) || 0;
+}
 export const BUILTIN_ROLE_AVATAR_IDS = [
   "pm-otter",
   "frontend-otter",
@@ -111,6 +119,7 @@ const roleIdentitySchema = z.object({
 export const threadRoleSnapshotSchema = roleIdentitySchema.readonly();
 export const agentRoleSchema = roleIdentitySchema.extend({
   description: z.string(),
+  displayOrder: roleDisplayOrderSchema.optional(),
   harnessId: harnessIdSchema,
   model: roleModelSchema.optional(),
   thinkingOptionId: harnessThinkingOptionIdSchema.optional(),

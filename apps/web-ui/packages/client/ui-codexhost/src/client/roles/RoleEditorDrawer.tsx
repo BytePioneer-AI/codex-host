@@ -15,6 +15,7 @@ import {
   harnessIdSchema,
   harnessThinkingOptionIdSchema,
   roleAccentColorSchema,
+  roleDisplayOrderSchema,
   roleModelToSelectionKey,
   selectionKeyToRoleModel,
   type AgentRole,
@@ -144,6 +145,7 @@ export function RoleEditorDrawer({
   const editSessionRef = useRef(0);
   const nameInputId = useId();
   const descInputId = useId();
+  const displayOrderInputId = useId();
   const harnessSelectId = useId();
   const modelSelectId = useId();
   const thinkingSelectId = useId();
@@ -151,6 +153,7 @@ export function RoleEditorDrawer({
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [displayOrder, setDisplayOrder] = useState("");
   const [harnessId, setHarnessId] = useState(defaultHarnessId);
   const [model, setModel] = useState("");
   const [thinkingOptionId, setThinkingOptionId] = useState("");
@@ -163,6 +166,7 @@ export function RoleEditorDrawer({
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
+  const [displayOrderError, setDisplayOrderError] = useState(false);
   const [harnessError, setHarnessError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -174,6 +178,7 @@ export function RoleEditorDrawer({
     setUploading(false);
     setUploadError(null);
     setNameError(null);
+    setDisplayOrderError(false);
     setHarnessError(null);
     setSaving(false);
     setSaveError(null);
@@ -181,6 +186,7 @@ export function RoleEditorDrawer({
       const { role } = target;
       setName(role.name);
       setDescription(role.description);
+      setDisplayOrder(role.displayOrder?.toString() ?? "");
       setHarnessId(role.harnessId);
       setModel(toEditorModelKey(role.model));
       setThinkingOptionId(role.thinkingOptionId ?? "");
@@ -194,6 +200,7 @@ export function RoleEditorDrawer({
     const seededAvatar = seed?.avatar ?? defaultAvatar();
     setName(seed?.name ?? "");
     setDescription(seed?.description ?? "");
+    setDisplayOrder("");
     setHarnessId(seed?.harnessId ?? defaultHarnessIdRef.current);
     setModel(toEditorModelKey(seed?.model));
     setThinkingOptionId(seed?.thinkingOptionId ?? "");
@@ -332,6 +339,13 @@ export function RoleEditorDrawer({
     }
     setNameError(null);
     setHarnessError(null);
+    const parsedOrder = roleDisplayOrderSchema
+      .optional()
+      .safeParse(displayOrder.trim() ? Number(displayOrder) : undefined);
+    if (!parsedOrder.success) {
+      setDisplayOrderError(true);
+      return;
+    }
     setSaveError(null);
     setSaving(true);
     try {
@@ -345,6 +359,7 @@ export function RoleEditorDrawer({
         ...(isEdit ? { slug: target.role.slug } : {}),
         name: trimmedName,
         description: description.trim(),
+        ...(parsedOrder.data === undefined ? {} : { displayOrder: parsedOrder.data }),
         harnessId: parsedHarness.data,
         ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
         ...(parsedThinking !== undefined ? { thinkingOptionId: parsedThinking } : {}),
@@ -612,6 +627,34 @@ export function RoleEditorDrawer({
                     disabled={saving}
                     onChange={(event) => setDescription(event.target.value)}
                   />
+                </div>
+
+                <div className={css.field}>
+                  <label htmlFor={displayOrderInputId} className={css.label}>
+                    {t("editor.displayOrder")}
+                  </label>
+                  <input
+                    id={displayOrderInputId}
+                    inputMode="numeric"
+                    className={clsx(css.input, displayOrderError && css.inputError)}
+                    value={displayOrder}
+                    placeholder={t("editor.default")}
+                    aria-describedby={`${displayOrderInputId}-hint`}
+                    aria-invalid={displayOrderError || undefined}
+                    disabled={saving}
+                    onChange={(event) => {
+                      setDisplayOrder(event.target.value);
+                      setDisplayOrderError(false);
+                    }}
+                  />
+                  <span id={`${displayOrderInputId}-hint`} className={css.hint}>
+                    {t("editor.displayOrderHint")}
+                  </span>
+                  {displayOrderError && (
+                    <p role="alert" className={css.fieldError}>
+                      {t("editor.displayOrderInvalid")}
+                    </p>
+                  )}
                 </div>
               </section>
 

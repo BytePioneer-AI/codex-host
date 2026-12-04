@@ -57,6 +57,10 @@ export const en = {
   "editor.description": "Description",
   "editor.descriptionPlaceholder":
     "One line on what this Role is good at. Also shown in the @ menu.",
+  "editor.displayOrder": "Display order",
+  "editor.displayOrderHint": "Lower numbers appear first. Leave blank to sort by name.",
+  "editor.displayOrderInvalid":
+    "Enter a positive whole number for display order, or leave it blank.",
   "editor.engine": "Engine",
   "editor.harness": "Harness",
   "editor.harnessRequired": "Choose a Harness.",
@@ -221,6 +225,9 @@ export const zh: Record<RolesLocaleKey, string> = {
   "editor.nameRequired": "请为角色起个名字。",
   "editor.description": "简述",
   "editor.descriptionPlaceholder": "一句话说明这个角色擅长什么，也会显示在 @ 菜单中。",
+  "editor.displayOrder": "显示顺序",
+  "editor.displayOrderHint": "数字越小越靠前；留空则排在已设置顺序的角色之后，按名称排列。",
+  "editor.displayOrderInvalid": "显示顺序请输入正整数，或留空。",
   "editor.engine": "引擎",
   "editor.harness": "Harness",
   "editor.harnessRequired": "请选择 Harness。",

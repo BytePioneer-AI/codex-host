@@ -36,10 +36,14 @@ it("seeds three editable defaults once, bound to an installed Harness", async ()
   ]);
   const lead = roles.find(({ slug }) => slug === "lead")!;
   expect(lead.instructions).toContain("codexhost delegate");
-  await store.save({ ...lead, name: "Coordinator" });
+  await store.save({ ...lead, name: "Coordinator", displayOrder: 1 });
   expect(await store.delete("reviewer")).toBe(true);
   expect(await store.delete("reviewer")).toBe(false);
   const reopened = new RoleStore({ codexhostHome, locale: "en-US" });
+  expect((await reopened.list()).map(({ name }) => name)).toEqual(["Coordinator", "前端设计师"]);
+  expect(await reopened.get("lead")).toHaveProperty("displayOrder", 1);
+  expect(await reopened.get("frontend-designer")).not.toHaveProperty("displayOrder");
+  await reopened.save({ ...lead, name: "Coordinator" });
   expect((await reopened.list()).map(({ name }) => name)).toEqual(["前端设计师", "Coordinator"]);
   expect(await reopened.get("reviewer")).toBeNull();
 

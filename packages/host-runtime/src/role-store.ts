@@ -5,6 +5,7 @@ import lockfile from "proper-lockfile";
 import { parse, stringify } from "yaml";
 import {
   agentRoleSchema,
+  compareRoleDisplayOrder,
   harnessIdSchema,
   roleSlugSchema,
   type AgentRole,
@@ -530,7 +531,7 @@ export class RoleStore {
       const role = await this.#read(slug.data);
       if (role) roles.push(role);
     }
-    return roles;
+    return roles.sort(compareRoleDisplayOrder);
   }
 
   async get(slug: string): Promise<AgentRole | null> {

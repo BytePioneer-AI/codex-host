@@ -21,6 +21,33 @@ export interface RecentSidebarGroupRoom {
   readonly roomId: string;
   readonly updatedAt: number;
   readonly memberThreadIds?: readonly string[] | undefined;
+  readonly hiddenMemberThreadIds?: readonly string[] | undefined;
+}
+
+/** Collect member thread IDs hidden from sidebar lists, preserving threads visible in any room. */
+export function collectHiddenGroupMemberIds(
+  rooms: readonly Pick<RecentSidebarGroupRoom, "memberThreadIds" | "hiddenMemberThreadIds">[],
+): ReadonlySet<string> {
+  const hidden = new Set<string>();
+  const visible = new Set<string>();
+  for (const room of rooms) {
+    const roomHidden = new Set(room.hiddenMemberThreadIds ?? []);
+    for (const id of roomHidden) hidden.add(id);
+    for (const id of room.memberThreadIds ?? []) {
+      if (!roomHidden.has(id)) visible.add(id);
+    }
+  }
+  for (const id of visible) hidden.delete(id);
+  return hidden;
+}
+
+/** Filter out hidden group member sessions while keeping pinned sessions visible. */
+export function filterVisibleSidebarSessions<T extends Pick<SidebarRow, "id" | "pinned">>(
+  sessions: readonly T[],
+  hiddenMemberIds: ReadonlySet<string>,
+): readonly T[] {
+  if (hiddenMemberIds.size === 0) return sessions;
+  return sessions.filter((session) => session.pinned || !hiddenMemberIds.has(session.id));
 }
 
 export type RecentWindowEntry<T, R> =
@@ -86,9 +113,15 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
   currentId?: string,
   revealId?: string,
 ): { entries: readonly RecentWindowEntry<T, R>[]; hiddenCount: number; ordinaryCount: number } {
+  const hiddenMemberIds = collectHiddenGroupMemberIds(rooms);
   const roomIdBySessionId = new Map<string, string>();
   for (const room of rooms) {
     for (const threadId of room.memberThreadIds ?? []) {
+      if (!roomIdBySessionId.has(threadId)) {
+        roomIdBySessionId.set(threadId, room.roomId);
+      }
+    }
+    for (const threadId of room.hiddenMemberThreadIds ?? []) {
       if (!roomIdBySessionId.has(threadId)) {
         roomIdBySessionId.set(threadId, room.roomId);
       }
@@ -108,23 +141,34 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
     }
   }
 
-  const allEntries: RecentWindowEntry<T, R>[] = [
+  type InternalRecentEntry =
+    | { readonly kind: "session"; readonly node: T; readonly updatedAt: number }
+    | {
+        readonly kind: "group";
+        readonly room: R;
+        readonly members: readonly T[];
+        readonly allMembers: readonly T[];
+        readonly updatedAt: number;
+      };
+
+  const allEntries: InternalRecentEntry[] = [
     ...standalone.map((node) => ({
       kind: "session" as const,
       node,
       updatedAt: node.tree?.updatedAt ?? node.updatedAt,
     })),
     ...rooms.map((room) => {
-      const members = membersByRoomId.get(room.roomId) ?? [];
+      const allMembers = membersByRoomId.get(room.roomId) ?? [];
       let updatedAt = room.updatedAt;
-      for (const member of members) {
+      for (const member of allMembers) {
         const memberUpdatedAt = member.tree?.updatedAt ?? member.updatedAt;
         if (memberUpdatedAt > updatedAt) updatedAt = memberUpdatedAt;
       }
       return {
         kind: "group" as const,
         room,
-        members,
+        members: filterVisibleSidebarSessions(allMembers, hiddenMemberIds),
+        allMembers,
         updatedAt,
       };
     }),
@@ -138,18 +182,29 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
   });
 
   let ordinary = 0;
-  const entries = allEntries.filter((entry) => {
+  const entries: RecentWindowEntry<T, R>[] = [];
+  for (const entry of allEntries) {
     const alwaysVisible =
       entry.kind === "session"
         ? isAlwaysVisibleSession(entry.node, false)
-        : entry.members.some((member) => isAlwaysVisibleSession(member, false));
-    if (alwaysVisible) return true;
+        : entry.allMembers.some((member) => isAlwaysVisibleSession(member, false));
     const targeted =
       entry.kind === "session"
         ? isTargetSession(entry.node, currentId, revealId)
-        : entry.members.some((member) => isTargetSession(member, currentId, revealId));
-    return ordinary++ < limit || targeted;
-  });
+        : entry.allMembers.some((member) => isTargetSession(member, currentId, revealId));
+    const keep = alwaysVisible || ordinary++ < limit || targeted;
+    if (!keep) continue;
+    entries.push(
+      entry.kind === "group"
+        ? {
+            kind: "group",
+            room: entry.room,
+            members: entry.members,
+            updatedAt: entry.updatedAt,
+          }
+        : entry,
+    );
+  }
 
   return {
     entries,

@@ -143,9 +143,9 @@ describe("Group Chat contracts", () => {
       "member/update",
       contracts.GROUPS_UPDATE_MEMBER_METHOD,
       contracts.groupsUpdateMemberParamsSchema,
-      { roomId, memberId, status: "muted", note: "" },
+      { roomId, memberId, status: "muted", note: "", showInSidebar: true },
       contracts.groupsUpdateMemberResultSchema,
-      { room, member },
+      { room, member: { ...member, showInSidebar: true } },
     ],
     [
       "member/remove",

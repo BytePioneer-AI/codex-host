@@ -146,6 +146,12 @@ export interface TreeView {
    * Membership is unchanged.
    */
   excludePinned?: boolean;
+  /**
+   * Omit non-pinned hidden group member sessions from Workspace groups while
+   * keeping Recents unfiltered so `recentSidebarWindow` can derive group order
+   * and activity from all members.
+   */
+  hiddenSessionIds?: ReadonlySet<string>;
 }
 
 interface Group {
@@ -560,7 +566,8 @@ export function deriveGroups(
       const root = roots.get(session.id);
       return root === undefined ||
         (view.excludePinned &&
-          ((!isRecent && root.pinned) || rowState.sectionedSessionIds?.has(root.id)))
+          ((!isRecent && root.pinned) || rowState.sectionedSessionIds?.has(root.id))) ||
+        (!isRecent && !root.pinned && view.hiddenSessionIds?.has(root.id) === true)
         ? []
         : [root];
     });

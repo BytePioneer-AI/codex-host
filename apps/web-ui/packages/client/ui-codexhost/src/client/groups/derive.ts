@@ -115,16 +115,20 @@ export function roomTimestampMs(iso: string): number {
 
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGroupRoomItem[] {
-  return rooms.map((room) => ({
-    roomId: room.roomId,
-    title: room.title,
-    pinned: room.pinned,
-    updatedAt: roomTimestampMs(room.updatedAt),
-    memberThreadIds: room.members
-      .filter((member) => member.status !== "removed")
-      .map((member) => member.threadId as SessionId),
-    ...(room.remote !== undefined ? { remote: room.remote } : {}),
-  }));
+  return rooms.map((room) => {
+    const activeMembers = room.members.filter((member) => member.status !== "removed");
+    return {
+      roomId: room.roomId,
+      title: room.title,
+      pinned: room.pinned,
+      updatedAt: roomTimestampMs(room.updatedAt),
+      memberThreadIds: activeMembers.map((member) => member.threadId as SessionId),
+      hiddenMemberThreadIds: activeMembers
+        .filter((member) => member.showInSidebar !== true)
+        .map((member) => member.threadId as SessionId),
+      ...(room.remote !== undefined ? { remote: room.remote } : {}),
+    };
+  });
 }
 
 const HANDLE_REGEX = /^[a-z0-9][a-z0-9_-]{0,47}$/u;

@@ -405,6 +405,17 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
         if (method === GROUPS_GET_METHOD) {
           return { room: remoteRoom, messages: [remoteMessage], hasMore: false } as T;
         }
+        if (method === GROUPS_UPDATE_MEMBER_METHOD) {
+          const updatedMember: GroupMember = {
+            ...MEMBER,
+            threadId: REMOTE_THREAD_ID,
+            showInSidebar: Boolean(params.showInSidebar),
+          };
+          return {
+            room: { ...remoteRoom, members: [updatedMember] },
+            member: updatedMember,
+          } as T;
+        }
         if (method === GROUPS_POST_MESSAGE_METHOD) {
           return {
             room: remoteRoom,
@@ -481,6 +492,20 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     method: GROUPS_GET_METHOD,
     params: { roomId: REMOTE_ROOM_ID, limit: 20 },
   });
+
+  const updateMemberResult = await rpc.dispatch(GROUPS_UPDATE_MEMBER_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, memberId: MEMBER_ID, showInSidebar: true },
+  });
+  assert.ok(updateMemberResult.ok);
+  assert.deepEqual(remoteCalls.at(-1), {
+    method: GROUPS_UPDATE_MEMBER_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, memberId: MEMBER_ID, showInSidebar: true },
+  });
+  assert.equal((updateMemberResult.value as { member: GroupMember }).member.showInSidebar, true);
+  assert.equal(
+    (updateMemberResult.value as { room: GroupRoom }).room.members[0]?.showInSidebar,
+    true,
+  );
 
   const postResult = await rpc.dispatch(GROUPS_POST_MESSAGE_METHOD, {
     args: { roomId: PROJECTED_ROOM_ID, content: "hello remote" },

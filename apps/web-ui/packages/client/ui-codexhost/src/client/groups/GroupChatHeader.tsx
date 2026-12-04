@@ -45,6 +45,35 @@ export interface GroupChatHeaderProps {
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
+function EyeIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M1.5 8c1.1-3.05 3.68-4.75 6.5-4.75S13.4 4.95 14.5 8c-1.1 3.05-3.68 4.75-6.5 4.75S2.6 11.05 1.5 8Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="8" r="2.1" fill="currentColor" />
+    </svg>
+  );
+}
+
+function EyeOffIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.2 2.2L13.8 13.8M6.53 6.53a2.1 2.1 0 0 0 2.94 2.94M4.3 4.35C2.96 5.28 1.98 6.62 1.5 8c1.1 3.05 3.68 4.75 6.5 4.75 1.15 0 2.23-.28 3.2-.78M7.34 3.3c.22-.03.44-.05.66-.05 2.82 0 5.4 1.7 6.5 4.75-.38 1.05-1 2-1.82 2.75"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function GroupChatHeader({
   room,
   sessionList,
@@ -59,6 +88,9 @@ export function GroupChatHeader({
   const [memberNamesOpen, setMemberNamesOpen] = useState(false);
   const [memberNameDrafts, setMemberNameDrafts] = useState<Record<string, string>>({});
   const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
+  const [togglingVisibilityIds, setTogglingVisibilityIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [memberNameError, setMemberNameError] = useState<string | null>(null);
   const [openMemberMenuId, setOpenMemberMenuId] = useState<string | null>(null);
   const [editingMember, setEditingMember] = useState<GroupMember | null>(null);
@@ -83,6 +115,7 @@ export function GroupChatHeader({
   useEffect(() => {
     setMemberNamesOpen(false);
     setMemberNameDrafts({});
+    setTogglingVisibilityIds(new Set());
     setMemberNameError(null);
   }, [room.roomId]);
 
@@ -124,6 +157,28 @@ export function GroupChatHeader({
       setMemberNameError(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingMemberId(null);
+    }
+  };
+
+  const toggleMemberSidebarVisibility = async (member: GroupMember): Promise<void> => {
+    if (savingMemberId === member.memberId || togglingVisibilityIds.has(member.memberId)) return;
+    setTogglingVisibilityIds((prev) => new Set(prev).add(member.memberId));
+    setMemberNameError(null);
+    try {
+      await groupStore.updateMember({
+        roomId: room.roomId,
+        memberId: member.memberId,
+        showInSidebar: member.showInSidebar !== true,
+      });
+    } catch (err: unknown) {
+      setMemberNameError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTogglingVisibilityIds((prev) => {
+        if (!prev.has(member.memberId)) return prev;
+        const next = new Set(prev);
+        next.delete(member.memberId);
+        return next;
+      });
     }
   };
 
@@ -389,6 +444,13 @@ export function GroupChatHeader({
                         const trimmed = draft.trim();
                         const dirty = trimmed.length > 0 && trimmed !== member.displayName;
                         const busy = savingMemberId === member.memberId;
+                        const visibleInSidebar = member.showInSidebar === true;
+                        const visibilityBusy = busy || togglingVisibilityIds.has(member.memberId);
+                        const visibilityLabel = t(
+                          visibleInSidebar
+                            ? "member.sidebarVisibleTooltip"
+                            : "member.sidebarHiddenTooltip",
+                        );
                         return (
                           <div key={member.memberId} className={css.settingsMemberRow}>
                             <MemberAvatar member={member} size={18} />
@@ -426,6 +488,22 @@ export function GroupChatHeader({
                                 {t("save")}
                               </Button>
                             )}
+                            <Tooltip label={visibilityLabel} side="left">
+                              <button
+                                type="button"
+                                className={clsx(
+                                  css.settingsMemberVisibilityBtn,
+                                  visibleInSidebar && css.settingsMemberVisibilityBtnVisible,
+                                )}
+                                aria-label={visibilityLabel}
+                                aria-pressed={visibleInSidebar}
+                                data-member-sidebar-toggle={member.memberId}
+                                disabled={visibilityBusy}
+                                onClick={() => void toggleMemberSidebarVisibility(member)}
+                              >
+                                {visibleInSidebar ? <EyeIcon /> : <EyeOffIcon />}
+                              </button>
+                            </Tooltip>
                             <Tooltip label={t("member.remove")} side="left">
                               <button
                                 type="button"

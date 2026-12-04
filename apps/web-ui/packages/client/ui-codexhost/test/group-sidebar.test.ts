@@ -17,6 +17,7 @@ function makeRoom(
     readonly memberId: string;
     readonly threadId: string;
     readonly status?: "active" | "muted" | "removed";
+    readonly showInSidebar?: boolean;
   }>,
   overrides: Partial<GroupRoom> = {},
 ): GroupRoom {
@@ -41,6 +42,7 @@ function makeRoom(
       displayName: member.memberId,
       harnessId: "claude-code",
       status: member.status ?? "active",
+      ...(member.showInSidebar !== undefined ? { showInSidebar: member.showInSidebar } : {}),
       joinedAtSeq: 0,
       lastDeliveredSeq: 1,
       lastRosterVersion: 1,
@@ -150,16 +152,18 @@ describe("SessionGroupPrefix", () => {
 });
 
 describe("deriveSidebarGroupRooms", () => {
-  it("projects active and muted member thread ids while excluding removed members", () => {
+  it("projects active and muted member thread ids while deriving hiddenMemberThreadIds", () => {
     const rooms = deriveSidebarGroupRooms([
       makeRoom("room-1", "Ops", [
         { memberId: "m1", threadId: "t1", status: "active" },
-        { memberId: "m2", threadId: "t2", status: "muted" },
-        { memberId: "m3", threadId: "t3", status: "removed" },
+        { memberId: "m2", threadId: "t2", status: "muted", showInSidebar: false },
+        { memberId: "m3", threadId: "t3", status: "active", showInSidebar: true },
+        { memberId: "m4", threadId: "t4", status: "removed" },
       ]),
     ]);
 
     expect(rooms).toHaveLength(1);
-    expect(rooms[0]?.memberThreadIds).toEqual([SessionId("t1"), SessionId("t2")]);
+    expect(rooms[0]?.memberThreadIds).toEqual([SessionId("t1"), SessionId("t2"), SessionId("t3")]);
+    expect(rooms[0]?.hiddenMemberThreadIds).toEqual([SessionId("t1"), SessionId("t2")]);
   });
 });

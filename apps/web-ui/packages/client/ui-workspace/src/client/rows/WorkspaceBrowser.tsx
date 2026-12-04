@@ -142,6 +142,8 @@ import {
   type HostScopeFilterState,
 } from "./host-scope-filter.ts";
 import {
+  collectHiddenGroupMemberIds,
+  filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
   recentSidebarWindow,
   SIDEBAR_PAGE_ROWS,
@@ -612,14 +614,29 @@ function SessionTree({
     const entry = row ?? tree?.querySelector<HTMLElement>('[data-row-key][tabindex="0"]');
     entry?.focus();
   }, [pinnedWorkspaceIds]);
+  const hiddenGroupMemberIds = useMemo(
+    () =>
+      rowState.archivedFilter === "only"
+        ? EMPTY_HIDDEN_MEMBER_IDS
+        : collectHiddenGroupMemberIds(groupRooms),
+    [groupRooms, rowState.archivedFilter],
+  );
   const forestRoots = useMemo(
     () => new Map(deriveThreadForest(list, rowState, statuses).map((node) => [node.id, node])),
     [list, rowState, statuses],
   );
   const nativeLayout = useMemo(
     () =>
-      nativeSectionLayout(nativeSections, list, rowState, statuses, sectionExpansion, forestRoots),
-    [nativeSections, list, rowState, statuses, sectionExpansion, forestRoots],
+      nativeSectionLayout(
+        nativeSections,
+        list,
+        rowState,
+        statuses,
+        sectionExpansion,
+        forestRoots,
+        hiddenGroupMemberIds,
+      ),
+    [nativeSections, list, rowState, statuses, sectionExpansion, forestRoots, hiddenGroupMemberIds],
   );
   const visibleSectionRows = useMemo(
     () =>
@@ -731,6 +748,7 @@ function SessionTree({
       {
         expandedGroups,
         excludePinned: true,
+        hiddenSessionIds: hiddenGroupMemberIds,
       },
       forestRoots,
     );
@@ -759,6 +777,7 @@ function SessionTree({
     rowState,
     statuses,
     expandedGroups,
+    hiddenGroupMemberIds,
     canStartProjectless,
     groupRooms.length,
     forestRoots,
@@ -1618,6 +1637,7 @@ function SessionTree({
 /** The flat "In one list" body: every session is one draggable top-level row. */
 const NO_THREAD_SECTIONS: readonly WorkspaceThreadSection[] = [];
 const NO_PINNED_WORKSPACE_IDS: readonly string[] = [];
+const EMPTY_HIDDEN_MEMBER_IDS: ReadonlySet<string> = new Set();
 
 function nativeSectionLayout(
   sections: readonly WorkspaceThreadSection[],
@@ -1626,6 +1646,7 @@ function nativeSectionLayout(
   statuses: SessionStatuses,
   expansion: SessionTreeProps["sectionExpansion"],
   precomputedRoots?: ReadonlyMap<SessionId, SessionNode>,
+  hiddenSessionIds?: ReadonlySet<string>,
 ) {
   if (!sections.length) return [];
   const roots =
@@ -1637,7 +1658,7 @@ function nativeSectionLayout(
     const key = `native-section:${id}`;
     const rows = threadIds.flatMap((threadId) => {
       const row = roots.get(threadId);
-      if (!row || row.pinned || placed.has(threadId)) return [];
+      if (!row || row.pinned || placed.has(threadId) || hiddenSessionIds?.has(threadId)) return [];
       placed.add(threadId);
       return [row];
     });
@@ -1766,16 +1787,26 @@ function FlatList({
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
   const statuses = useSessionStatus((s) => s);
   const threadView = useThreadTreeView();
+  const hiddenGroupMemberIds = useMemo(
+    () =>
+      rowState.archivedFilter === "only"
+        ? EMPTY_HIDDEN_MEMBER_IDS
+        : collectHiddenGroupMemberIds(groupRooms),
+    [groupRooms, rowState.archivedFilter],
+  );
   const forestRoots = useMemo(
     () => new Map(deriveThreadForest(list, rowState, statuses).map((node) => [node.id, node])),
     [list, rowState, statuses],
   );
   const rows = useMemo(
     () =>
-      deriveFlat(list, sessionIds, rowState, statuses, forestRoots, {
-        floatPinned: false,
-      }).filter((node) => !rowState.sectionedSessionIds?.has(node.id)),
-    [list, sessionIds, rowState, statuses, forestRoots],
+      filterVisibleSidebarSessions(
+        deriveFlat(list, sessionIds, rowState, statuses, forestRoots, {
+          floatPinned: false,
+        }).filter((node) => !rowState.sectionedSessionIds?.has(node.id)),
+        hiddenGroupMemberIds,
+      ),
+    [list, sessionIds, rowState, statuses, forestRoots, hiddenGroupMemberIds],
   );
   const pinnedRows = useMemo(
     () =>
@@ -1804,8 +1835,16 @@ function FlatList({
     );
   const nativeLayout = useMemo(
     () =>
-      nativeSectionLayout(nativeSections, list, rowState, statuses, sectionExpansion, forestRoots),
-    [nativeSections, list, rowState, statuses, sectionExpansion, forestRoots],
+      nativeSectionLayout(
+        nativeSections,
+        list,
+        rowState,
+        statuses,
+        sectionExpansion,
+        forestRoots,
+        hiddenGroupMemberIds,
+      ),
+    [nativeSections, list, rowState, statuses, sectionExpansion, forestRoots, hiddenGroupMemberIds],
   );
   const visibleSectionRows = useMemo(
     () =>

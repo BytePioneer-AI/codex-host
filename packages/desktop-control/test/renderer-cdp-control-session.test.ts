@@ -430,15 +430,23 @@ describe("Renderer CDP Control Session", () => {
     };
 
     try {
-      // 1. Modern connected with steering + nativeRpc installed -> fast-path.
+      // 1. Modern connected with steering + nativeRpc installed -> fast-path without DOM composer discovery.
+      const modernForComposer = vi.fn(() => ({ hostId: "local", manager: rpcManager }));
+      const modernKnownHostIds = vi.fn(() => ["local"]);
       await expect(
         runCheck({
           __codexhostRendererBindingProbeV1: probe,
-          __codexhostHostRoutingV1: rpcRouting(true),
+          __codexhostHostRoutingV1: {
+            forComposer: modernForComposer,
+            forHost: () => ({ hostId: "local", manager: rpcManager }),
+            knownHostIds: modernKnownHostIds,
+          },
           __codexhostRpcSteeringV1: makeSteering(),
           __codexhostNativeRpcRemoteControlV1: {},
         }),
       ).resolves.toBe(true);
+      expect(modernForComposer).not.toHaveBeenCalled();
+      expect(modernKnownHostIds).not.toHaveBeenCalled();
 
       // 2. Modern disconnected -> must NOT take fast-path.
       await expect(

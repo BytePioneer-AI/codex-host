@@ -98,7 +98,7 @@ function nodeContainsComposerOrPortal(node: Node): boolean {
 
 export interface RendererHandoffControl {
   refresh(): void;
-  canOpenForComposer(composer: Element): boolean;
+  canOpenForComposer(composer: Element, hostId?: string | null): boolean;
   openForComposer(
     composer: Element,
     options?: { targetHarnessId?: string; anchor?: HTMLElement },
@@ -130,13 +130,18 @@ function defaultResolveComposerThreadId(composer: Element): HostThreadId | null 
   return parsed.success ? parsed.data : null;
 }
 
-function isComposerVisible(composer: Element, ownerWindow: Window): boolean {
+function isComposerDomVisible(composer: Element): boolean {
   if (!composer.isConnected) return false;
   if (
     typeof composer.closest === "function" &&
     composer.closest('[hidden], [inert], [aria-hidden="true"]')
   )
     return false;
+  return true;
+}
+
+function isComposerVisible(composer: Element, ownerWindow: Window): boolean {
+  if (!isComposerDomVisible(composer)) return false;
   if (typeof ownerWindow.getComputedStyle === "function") {
     const style = ownerWindow.getComputedStyle(composer);
     if (style.display === "none" || style.visibility === "hidden") return false;
@@ -151,10 +156,11 @@ function findActiveConversationComposer(
 ): { composer: Element; threadId: HostThreadId } | null {
   const composers = [...ownerDocument.querySelectorAll(CODEX_COMPOSER_SELECTOR)];
   for (const composer of composers) {
-    if (orbitComposerKind(composer) !== "codex" || hasNativeComposerRequest(composer)) continue;
-    if (!isComposerVisible(composer, ownerWindow)) continue;
+    if (!isComposerDomVisible(composer) || hasNativeComposerRequest(composer)) continue;
     const threadId = resolveThreadId(composer);
-    if (threadId) return { composer, threadId };
+    if (!threadId || orbitComposerKind(composer) !== "codex") continue;
+    if (!isComposerVisible(composer, ownerWindow)) continue;
+    return { composer, threadId };
   }
   return null;
 }
@@ -643,13 +649,13 @@ export function installRendererHandoffControl(
     });
   };
 
-  const canOpenForComposer = (composer: Element): boolean => {
+  const canOpenForComposer = (composer: Element, hostId?: string | null): boolean => {
     if (
       disposed ||
-      orbitComposerKind(composer) !== "codex" ||
+      !isComposerDomVisible(composer) ||
       hasNativeComposerRequest(composer) ||
-      !isComposerVisible(composer, ownerWindow) ||
-      !resolveThreadId(composer)
+      !resolveThreadId(composer) ||
+      orbitComposerKind(composer) !== "codex"
     )
       return false;
     // Native running Turns expose Stop in place of, or alongside, Send.
@@ -659,14 +665,15 @@ export function installRendererHandoffControl(
           button.getAttribute("aria-label")?.trim() || button.getAttribute("title")?.trim() || "",
         ) && isComposerVisible(button, ownerWindow),
     );
-    return !hasStop && clientForHost(options.getHostId?.(composer) ?? null) !== null;
+    const resolvedHostId = hostId !== undefined ? hostId : (options.getHostId?.(composer) ?? null);
+    return !hasStop && clientForHost(resolvedHostId) !== null;
   };
 
   const openForComposer = (
     composer: Element,
     openOptions?: { targetHarnessId?: string; anchor?: HTMLElement },
   ): boolean => {
-    if (!canOpenForComposer(composer)) return false;
+    if (!canOpenForComposer(composer) || !isComposerVisible(composer, ownerWindow)) return false;
     const threadId = resolveThreadId(composer);
     if (!threadId) return false;
     const hostId = options.getHostId?.(composer) ?? null;

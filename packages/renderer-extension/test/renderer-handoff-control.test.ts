@@ -776,4 +776,63 @@ describe("installRendererHandoffControl", () => {
       control.dispose();
     }
   });
+
+  it("avoids getComputedStyle in canOpenForComposer when idle while preserving hidden/Stop/openForComposer semantics", () => {
+    const draft = createConversationDom(null);
+    const hiddenAttr = createConversationDom("thread-hidden-attr");
+    hiddenAttr.shell.hidden = true;
+    const inertAttr = createConversationDom("thread-inert-attr");
+    inertAttr.shell.setAttribute("inert", "");
+    const ariaHidden = createConversationDom("thread-aria-hidden");
+    ariaHidden.shell.setAttribute("aria-hidden", "true");
+    const cssHidden = createConversationDom("thread-css-hidden");
+    cssHidden.composer.style.display = "none";
+    const idle = createConversationDom("thread-idle");
+
+    const getHostId = vi.fn(() => "local");
+    const client = createMockClient();
+    const control = installRendererHandoffControl({
+      getClient: () => client,
+      getHostId,
+      mountTrigger: false,
+    });
+    const computedSpy = vi.spyOn(window, "getComputedStyle");
+    try {
+      computedSpy.mockClear();
+      getHostId.mockClear();
+
+      expect(control.canOpenForComposer(draft.composer)).toBe(false);
+      expect(control.canOpenForComposer(hiddenAttr.composer)).toBe(false);
+      expect(control.canOpenForComposer(inertAttr.composer)).toBe(false);
+      expect(control.canOpenForComposer(ariaHidden.composer)).toBe(false);
+      expect(control.canOpenForComposer(cssHidden.composer)).toBe(true);
+      expect(control.canOpenForComposer(idle.composer)).toBe(true);
+      expect(computedSpy).not.toHaveBeenCalled();
+
+      // Explicit pre-resolved hostId skips redundant getHostId discovery.
+      getHostId.mockClear();
+      expect(control.canOpenForComposer(idle.composer, "local")).toBe(true);
+      expect(getHostId).not.toHaveBeenCalled();
+
+      // openForComposer still fails closed on a CSS-hidden composer.
+      const anchor = document.createElement("button");
+      document.body.append(anchor);
+      expect(control.openForComposer(cssHidden.composer, { anchor })).toBe(false);
+      expect(document.querySelector(`[${HANDOFF_POPOVER_ATTRIBUTE}]`)).toBeNull();
+
+      // A hidden Stop button does not disable handoff; a visible Stop button does.
+      const stopButton = document.createElement("button");
+      stopButton.type = "button";
+      stopButton.setAttribute("aria-label", "Stop generating");
+      stopButton.style.display = "none";
+      idle.composer.querySelector(".composer-toolbar")?.append(stopButton);
+      expect(control.canOpenForComposer(idle.composer, "local")).toBe(true);
+
+      stopButton.style.display = "";
+      expect(control.canOpenForComposer(idle.composer, "local")).toBe(false);
+    } finally {
+      computedSpy.mockRestore();
+      control.dispose();
+    }
+  });
 });

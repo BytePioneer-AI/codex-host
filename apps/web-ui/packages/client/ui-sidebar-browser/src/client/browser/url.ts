@@ -67,13 +67,12 @@ export function parseBrowserAddress(
     // A phrase such as "npm install @types/node" or "Error: ENOENT" is a search.
     if (scheme !== undefined && REFUSED_SCHEMES.has(scheme))
       return { ok: false, reason: "protocol" };
+    if (namesCredentials(trimmed, scheme)) return { ok: false, reason: "credentials" };
     candidate = searchAddress(trimmed, searchEngine);
   } else if (scheme !== undefined) {
     candidate = trimmed;
   } else {
-    // Refuse credentials before any search, also when the host or port is invalid. The userinfo
-    // ends at the last "@", so "@user:secret@host" carries one; a lone leading "@" does not.
-    if (authorityOf(trimmed).lastIndexOf("@") > 0) return { ok: false, reason: "credentials" };
+    if (namesCredentials(trimmed)) return { ok: false, reason: "credentials" };
     candidate = typedAddress(trimmed, searchEngine);
   }
   let url: URL;
@@ -129,6 +128,20 @@ function typedAddress(text: string, searchEngine: BrowserSearchEngine): string {
   if (PLAIN_HTTP_HOST.test(host) || (singleLabel && port)) return url.href;
   if (singleLabel) return searchAddress(text, searchEngine);
   return `https://${text}`;
+}
+
+/**
+ * Whether text that may become a search names a username or password in its host part; refuse it
+ * before any search, also when the host or port is invalid. A phrase's host part ends at its first
+ * space, so "npm install @types/node" names none. The userinfo ends at the last "@", so
+ * "@user:secret@host" names one; a lone leading "@" does not.
+ */
+function namesCredentials(text: string, scheme?: string): boolean {
+  const word = text.split(/\s/u, 1)[0] ?? "";
+  // "user:secret@host" reads as scheme "user", and "ftp://user:secret@host" has the userinfo after
+  // its scheme, so check the word with and without the scheme.
+  const readings = scheme === undefined ? [word] : [word, word.slice(scheme.length + 1)];
+  return readings.some((reading) => authorityOf(reading).lastIndexOf("@") > 0);
 }
 
 /** The authority of scheme-less text as the URL parser reads it: leading slashes are skipped. */

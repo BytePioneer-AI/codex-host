@@ -77,6 +77,18 @@ describe("parseBrowserAddress", () => {
       input: "@user:secret@intranet:99999",
       reason: "credentials",
     },
+    // A phrase's host part ends at its first space; a scheme in front does not hide it.
+    {
+      label: "a credential before a space",
+      input: "user:secret@example.com/path with space",
+      reason: "credentials",
+    },
+    { label: "a user before a space", input: "user@intranet notes", reason: "credentials" },
+    {
+      label: "a credential after a scheme and before a space",
+      input: "ftp://user:secret@example.com/a b",
+      reason: "credentials",
+    },
     { label: "a script phrase", input: "javascript: alert(1)", reason: "protocol" },
     { label: "a data phrase", input: "data: text/html,hi there", reason: "protocol" },
     { label: "a file phrase", input: "file:///etc/hosts copy", reason: "protocol" },

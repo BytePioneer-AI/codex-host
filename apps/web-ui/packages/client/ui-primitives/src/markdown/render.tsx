@@ -462,7 +462,10 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
               title={mention.title}
               aria-label={mention.label}
               aria-description={mention.title}
-              onClick={mention.open}
+              onClick={(event) => {
+                if (event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
+                mention.open();
+              }}
             >
               {withLeadingGlyph(
                 <LinkIconMedium kind={classifyLinkPath(value)} className={css.linkIcon} />,

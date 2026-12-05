@@ -140,7 +140,7 @@ export class GroupRooms {
       };
     } catch (error) {
       this.diagnose?.(`${file}: ${String(error)}`);
-      return { nextShortId: 1, tasks: [] };
+      throw error;
     }
   }
 

@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupMessage, GroupRoom, GroupTask } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { groupsApi } from "../src/client/groups/api.ts";
+import { GroupChatHeader } from "../src/client/groups/GroupChatHeader.tsx";
+import { hasComposerDraftToken } from "../src/client/groups/GroupComposer.tsx";
 import {
   filterGroupTasks,
   GroupTaskBoard,
@@ -462,12 +464,324 @@ describe("GroupTaskBoard DOM", () => {
       root.unmount();
     });
   });
+
+  it("shows refresh error banner over cached tasks, preserves failed detail drafts, handles Escape, incremental artifacts, overlay semantics, and external media context", async () => {
+    const room = makeRoom({ boardVersion: 6 });
+    const store = makeGroupStore();
+    const onOpenFile = vi.fn();
+    const taskA = makeTask(1, {
+      title: "Inspect cross-worktree clip",
+      status: "in_progress",
+      assigneeMemberId: ALICE_ID,
+      detail: "Original summary",
+      artifacts: [
+        {
+          path: "clips/demo#final.mp4",
+          label: "Bob Clip",
+          kind: "video",
+          sourceMemberId: BOB_ID,
+          cwd: "/workspace/bob-wt",
+        },
+      ],
+    });
+    const taskB = makeTask(2, {
+      title: "Second task",
+      status: "todo",
+      detail: "Task B summary",
+    });
+
+    const listSpy = vi.spyOn(store, "loadTasks").mockResolvedValue();
+    const updateSpy = vi
+      .spyOn(store, "updateTask")
+      .mockRejectedValueOnce(new Error("RPC rejected summary"))
+      .mockResolvedValueOnce(taskA);
+
+    let resolveDelete!: (deleted: boolean) => void;
+    const deletePromise = new Promise<boolean>((resolve) => {
+      resolveDelete = resolve;
+    });
+    vi.spyOn(store, "deleteTask").mockReturnValue(deletePromise);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const cwdOfThread = (threadId: string) =>
+      threadId === "thread-bob" ? "/workspace/bob-wt" : "/workspace/alice-wt";
+
+    act(() => {
+      root.render(
+        createElement(GroupTaskBoard, {
+          room,
+          tasks: [taskA, taskB],
+          loading: false,
+          error: "Network timeout",
+          groupStore: store,
+          cwdOfThread,
+          isOverlay: true,
+          onOpenFile,
+          onClose: () => {},
+          t: mockTranslate,
+        }),
+      );
+    });
+
+    // Narrow-viewport overlay renders as a modal dialog.
+    const boardAside = container.querySelector("aside");
+    expect(boardAside?.getAttribute("role")).toBe("dialog");
+    expect(boardAside?.getAttribute("aria-modal")).toBe("true");
+
+    // Refresh error banner appears alongside cached tasks with a retry button.
+    const errorBanner = container.querySelector('[role="alert"]');
+    expect(errorBanner?.textContent).toContain("Network timeout");
+    expect(container.querySelectorAll("article[data-task-id]")).toHaveLength(2);
+    const retryBtn = [...(errorBanner?.querySelectorAll("button") ?? [])].find(
+      (btn) => btn.textContent?.trim() === "retry",
+    );
+    expect(retryBtn).toBeDefined();
+    act(() => {
+      retryBtn!.click();
+    });
+    expect(listSpy).toHaveBeenCalledWith(ROOM_ID);
+
+    // Right-clicking artifact chip opens the internal file link context menu with valid MarkdownLinkMenuTarget.
+    const videoChip = container.querySelector(
+      'button[data-task-artifact-chip="video"]',
+    ) as HTMLButtonElement | null;
+    expect(videoChip).not.toBeNull();
+    act(() => {
+      videoChip!.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 40,
+          clientY: 60,
+        }),
+      );
+    });
+    const contextMenu = document.querySelector('[role="menu"]');
+    expect(contextMenu).not.toBeNull();
+    const openMenuItem = contextMenu?.querySelector(
+      'button[role="menuitem"]',
+    ) as HTMLButtonElement | null;
+    expect(openMenuItem).not.toBeNull();
+    act(() => {
+      openMenuItem!.click();
+    });
+    expect(onOpenFile).toHaveBeenCalledWith("clips/demo#final.mp4", {
+      threadId: "thread-bob",
+      cwd: "/workspace/bob-wt",
+    });
+    onOpenFile.mockClear();
+
+    // Opening media preview and clicking external open forwards Bob's threadId & cwd.
+    act(() => {
+      videoChip!.click();
+    });
+    const mediaLightbox = document.querySelector('[data-task-media-lightbox="video"]');
+    expect(mediaLightbox).not.toBeNull();
+    const externalOpenBtn = [...(mediaLightbox?.querySelectorAll("button") ?? [])].find(
+      (btn) => btn.textContent?.trim() === "markdown.linkMenu.openFile",
+    );
+    expect(externalOpenBtn).toBeDefined();
+    act(() => {
+      externalOpenBtn!.click();
+    });
+    expect(onOpenFile).toHaveBeenCalledWith("clips/demo#final.mp4", {
+      threadId: "thread-bob",
+      cwd: "/workspace/bob-wt",
+      external: true,
+    });
+    const closeMediaBtn = mediaLightbox?.querySelector(
+      'button[aria-label="close"]',
+    ) as HTMLButtonElement | null;
+    act(() => {
+      closeMediaBtn?.click();
+    });
+
+    // Open Task A detail modal.
+    const titleABtn = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "Inspect cross-worktree clip",
+    );
+    act(() => {
+      titleABtn!.click();
+    });
+
+    // Edit summary -> save fails -> draft stays open and modal displays error message.
+    const editSummaryBtn = [...document.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "board.detail.editSummary",
+    );
+    act(() => {
+      editSummaryBtn!.click();
+    });
+    const textarea = document.querySelector(
+      'textarea[aria-label="board.detail.summaryTitle"]',
+    ) as HTMLTextAreaElement;
+    const nativeSetter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )?.set;
+    act(() => {
+      nativeSetter?.call(textarea, "Unsaved draft that must survive error");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const saveBtn = [...document.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "save",
+    );
+    await act(async () => {
+      saveBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      document.querySelector('textarea[aria-label="board.detail.summaryTitle"]'),
+    ).not.toBeNull();
+    expect(
+      (
+        document.querySelector(
+          'textarea[aria-label="board.detail.summaryTitle"]',
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe("Unsaved draft that must survive error");
+    expect(document.body.textContent).toContain("RPC rejected summary");
+
+    // Pressing Escape inside the summary textarea cancels only summary editing and keeps modal open.
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.querySelector('textarea[aria-label="board.detail.summaryTitle"]')).toBeNull();
+    expect(document.querySelector('[data-task-detail-markdown="true"]')).not.toBeNull();
+
+    // Adding an artifact sends incremental addArtifacts instead of overwriting the whole array.
+    const detailModalEl = document.querySelector("[data-task-detail-modal]");
+    expect(detailModalEl).not.toBeNull();
+    const openAddArtifactBtn = [...detailModalEl!.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "board.detail.addArtifact",
+    );
+    expect(openAddArtifactBtn).toBeDefined();
+    act(() => {
+      openAddArtifactBtn!.click();
+    });
+    const pathInput = detailModalEl!.querySelector(
+      'input[aria-label="board.detail.artifactPathPlaceholder"]',
+    ) as HTMLInputElement;
+    expect(pathInput).not.toBeNull();
+    const inputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    act(() => {
+      inputSetter?.call(pathInput, "shots/new.png");
+      pathInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const submitArtifactBtn = [...detailModalEl!.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "board.newAdd",
+    );
+    expect(submitArtifactBtn).toBeDefined();
+    await act(async () => {
+      submitArtifactBtn!.click();
+      await Promise.resolve();
+    });
+    expect(updateSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        roomId: ROOM_ID,
+        taskId: taskA.taskId,
+        addArtifacts: [{ path: "shots/new.png", kind: "image" }],
+      }),
+    );
+
+    // Start deleting Task A, close modal, open Task B before delete finishes -> Task B stays open.
+    const detailDialogRoot = detailModalEl!.closest('[role="dialog"]') ?? document.body;
+    const deleteBtn = [...detailDialogRoot.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "board.delete",
+    );
+    expect(deleteBtn).toBeDefined();
+    act(() => {
+      deleteBtn!.click();
+    });
+    const closeDetailBtn = [...detailDialogRoot.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "close",
+    );
+    expect(closeDetailBtn).toBeDefined();
+    act(() => {
+      closeDetailBtn!.click();
+    });
+    const titleBBtn = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "Second task",
+    );
+    act(() => {
+      titleBBtn!.click();
+    });
+    expect(document.body.textContent).toContain("Task B summary");
+
+    await act(async () => {
+      resolveDelete(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(document.body.textContent).toContain("Task B summary");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("renders a polite live region for task badge changes and matches task draft tokens strictly", () => {
+    expect(hasComposerDraftToken("Working on #12 right now", "#1")).toBe(false);
+    expect(hasComposerDraftToken("Working on #1 right now", "#1")).toBe(true);
+    expect(hasComposerDraftToken("Check #1, please", "#1")).toBe(true);
+    expect(hasComposerDraftToken("foo#1", "#1")).toBe(false);
+
+    const room = makeRoom({ boardVersion: 2 });
+    const store = makeGroupStore();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        createElement(GroupChatHeader, {
+          room,
+          sessionList: {
+            ids: [],
+            byId: {},
+            loading: false,
+            error: null,
+          } as unknown as Parameters<typeof GroupChatHeader>[0]["sessionList"],
+          sessionStatuses: new Map() as unknown as Parameters<
+            typeof GroupChatHeader
+          >[0]["sessionStatuses"],
+          groupStore: store,
+          taskBoardOpen: false,
+          openTaskCount: 3,
+          needsHumanTaskCount: 1,
+          onToggleTaskBoard: () => {},
+          onOpenAddMember: () => {},
+          t: mockTranslate,
+        }),
+      );
+    });
+
+    const liveRegion = container.querySelector("[data-group-task-status-live]");
+    expect(liveRegion?.getAttribute("role")).toBe("status");
+    expect(liveRegion?.getAttribute("aria-live")).toBe("polite");
+    expect(liveRegion?.getAttribute("aria-atomic")).toBe("true");
+    expect(liveRegion?.textContent).toContain("header.tasksNeedsHumanTooltip(open=3,needsHuman=1)");
+
+    const hiddenBadges = container.querySelectorAll('span[aria-hidden="true"]');
+    expect([...hiddenBadges].some((el) => el.textContent?.trim() === "1")).toBe(true);
+
+    act(() => {
+      root.unmount();
+    });
+  });
 });
 
 describe("task-artifacts helpers", () => {
   it("infers artifact kinds, parses pipe labels, rejects unsafe schemes, and merges/deduplicates artifacts", () => {
     expect(inferClientTaskArtifactKind("shots/ui.PNG")).toBe("image");
     expect(inferClientTaskArtifactKind("recordings/clip.mov")).toBe("video");
+    expect(inferClientTaskArtifactKind("recordings/demo#final.mp4")).toBe("video");
+    expect(inferClientTaskArtifactKind("shots/check?v1.png")).toBe("image");
     expect(inferClientTaskArtifactKind("voice/note.mp3")).toBe("audio");
     expect(inferClientTaskArtifactKind("README.md")).toBe("file");
 
@@ -560,6 +874,134 @@ describe("task-artifacts helpers", () => {
       ["message", "video", "clips/walkthrough.mp4", false],
     ]);
     expect(merged[2]?.mediaUrl).toContain("/api/workspace-file/media");
+
+    // Lone UTF-16 surrogates never throw URIError during URL construction.
+    expect(() =>
+      resolveTaskMediaStreamUrl({
+        baseUri: "http://127.0.0.1:4100/",
+        room: localRoom,
+        threadId: "thread-alice",
+        cwd: "/workspace/demo",
+        rawPath: "clips/\uD800demo.mp4",
+      }),
+    ).not.toThrow();
+    expect(
+      resolveTaskMediaStreamUrl({
+        baseUri: "http://127.0.0.1:4100/",
+        room: localRoom,
+        threadId: "thread-alice",
+        cwd: "/workspace/demo",
+        rawPath: "clips/\uD800demo.mp4",
+      }),
+    ).toBeUndefined();
+
+    // Source message media attachments must use sender thread's cwd (not assignee's cwd) and omit URL when sender cwd is missing.
+    const memberById = new Map(localRoom.members.map((m) => [m.memberId, m]));
+    const crossCwdArtifacts = collectTaskDisplayArtifacts({
+      task: makeTask(9, {
+        assigneeMemberId: ALICE_ID,
+        artifacts: [
+          {
+            path: "outputs/from-bob.mp4",
+            kind: "video",
+            sourceMemberId: BOB_ID,
+            cwd: "/workspace/bob-wt",
+          },
+        ],
+      }),
+      sourceMessage: {
+        roomId: ROOM_ID,
+        seq: 4,
+        messageId: "msg-4",
+        senderType: "agent",
+        senderMemberId: BOB_ID,
+        senderThreadId: "thread-bob",
+        content: "video attached",
+        mentionedMemberIds: [],
+        hopCount: 0,
+        createdAt: "2026-12-01T10:00:00.000Z",
+        attachments: [
+          {
+            kind: "file",
+            attachmentId: "att-bob-vid",
+            name: "sender.mp4",
+            path: "clips/sender.mp4",
+            bytes: 1024,
+          },
+        ],
+      },
+      room: localRoom,
+      baseUri: "http://127.0.0.1:4100/",
+      threadId: "thread-alice",
+      remoteProxySessionId: undefined,
+      cwd: "/workspace/alice-wt",
+      memberById,
+      cwdOfThread: (tid) => (tid === "thread-alice" ? "/workspace/alice-wt" : undefined),
+      allowLocalFileMedia: true,
+    });
+    expect(crossCwdArtifacts[0]?.mediaUrl).toContain(
+      "%2Fworkspace%2Fbob-wt%2Foutputs%2Ffrom-bob.mp4",
+    );
+    expect(crossCwdArtifacts[0]?.threadId).toBe("thread-bob");
+    expect(crossCwdArtifacts[1]?.mediaUrl).toBeUndefined();
+
+    // Remote room source message image uses remote proxy when filePreview is enabled, and omits URL when disabled.
+    const remoteRoomWithPreview: GroupRoom = {
+      ...localRoom,
+      remote: {
+        peerId: "peer-1",
+        peerName: "Peer",
+        remoteRoomId: ROOM_ID,
+        filePreview: true,
+      },
+    };
+    const remoteMsg: GroupMessage = {
+      roomId: ROOM_ID,
+      seq: 5,
+      messageId: "msg-5",
+      senderType: "agent",
+      senderMemberId: BOB_ID,
+      senderThreadId: "thread-bob",
+      content: "remote shot",
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: "2026-12-01T10:00:00.000Z",
+      attachments: [
+        {
+          kind: "image",
+          attachmentId: "remote-img-1",
+          name: "shot.png",
+          path: "/remote/shot.png",
+          bytes: 256,
+        },
+      ],
+    };
+    const remoteEnabled = collectTaskDisplayArtifacts({
+      task: makeTask(10),
+      sourceMessage: remoteMsg,
+      room: remoteRoomWithPreview,
+      baseUri: "http://127.0.0.1:4100/",
+      threadId: "thread-alice",
+      remoteProxySessionId: "proxy-session-1",
+      cwd: "/workspace/demo",
+      allowLocalFileMedia: true,
+    });
+    expect(remoteEnabled[0]?.imageUrl).toContain("/api/remote-peer/file");
+    expect(remoteEnabled[0]?.imageUrl).toContain("sessionId=thread-bob");
+    const remoteDisabled = collectTaskDisplayArtifacts({
+      task: makeTask(10),
+      sourceMessage: remoteMsg,
+      room: {
+        ...remoteRoomWithPreview,
+        remote: { ...remoteRoomWithPreview.remote!, filePreview: false },
+      },
+      baseUri: "http://127.0.0.1:4100/",
+      threadId: "thread-alice",
+      remoteProxySessionId: "proxy-session-1",
+      cwd: "/workspace/demo",
+      allowLocalFileMedia: true,
+    });
+    expect(remoteDisabled[0]?.imageUrl).toBeUndefined();
   });
 });
 
@@ -681,5 +1123,92 @@ describe("GroupStore task board state", () => {
       expect(store.store.getSnapshot().boardVersionByRoom[ROOM_ID]).toBe(2);
       expect(store.store.getSnapshot().tasksByRoom[ROOM_ID]?.[0]?.status).toBe("in_progress");
     });
+  });
+
+  it("dedupes in-flight loadTasks without extra refetch and ignores stale listTasks snapshots", async () => {
+    const store = makeGroupStore();
+    const room = makeRoom({ boardVersion: 1 });
+    const task1 = makeTask(1, { status: "todo" });
+    const task2 = makeTask(2, { status: "in_progress" });
+
+    let resolveList!: (value: {
+      roomId: string;
+      boardVersion: number;
+      updatedAt: string;
+      tasks: GroupTask[];
+    }) => void;
+    const listPromise = new Promise<{
+      roomId: string;
+      boardVersion: number;
+      updatedAt: string;
+      tasks: GroupTask[];
+    }>((resolve) => {
+      resolveList = resolve;
+    });
+    const listSpy = vi.spyOn(groupsApi, "listTasks").mockReturnValueOnce(listPromise);
+
+    // dedupeInflight: true reuses the in-flight promise without triggering a follow-up fetch.
+    const p1 = store.loadTasks(ROOM_ID);
+    const p2 = store.loadTasks(ROOM_ID, { dedupeInflight: true });
+    expect(p2).toBe(p1);
+    expect(listSpy).toHaveBeenCalledTimes(1);
+
+    resolveList({
+      roomId: ROOM_ID,
+      boardVersion: 1,
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      tasks: [task1],
+    });
+    await p1;
+    await Promise.resolve();
+    expect(listSpy).toHaveBeenCalledTimes(1);
+
+    // A stale listTasks response (v1) resolving after createTask (v2) and deleteTask (v3) must not revert or resurrect tasks.
+    let resolveStaleList!: (value: {
+      roomId: string;
+      boardVersion: number;
+      updatedAt: string;
+      tasks: GroupTask[];
+    }) => void;
+    const staleListPromise = new Promise<{
+      roomId: string;
+      boardVersion: number;
+      updatedAt: string;
+      tasks: GroupTask[];
+    }>((resolve) => {
+      resolveStaleList = resolve;
+    });
+    listSpy.mockReturnValueOnce(staleListPromise).mockResolvedValueOnce({
+      roomId: ROOM_ID,
+      boardVersion: 3,
+      updatedAt: "2026-12-01T10:03:00.000Z",
+      tasks: [task2],
+    });
+    vi.spyOn(groupsApi, "createTask").mockResolvedValue({
+      room: { ...room, boardVersion: 2 },
+      boardVersion: 2,
+      task: task2,
+    });
+    vi.spyOn(groupsApi, "deleteTask").mockResolvedValue({
+      room: { ...room, boardVersion: 3 },
+      boardVersion: 3,
+      deleted: true,
+    });
+
+    const staleCall = store.loadTasks(ROOM_ID);
+    await store.createTask({ roomId: ROOM_ID, title: "Task 2" });
+    await store.deleteTask({ roomId: ROOM_ID, taskId: task1.taskId });
+
+    resolveStaleList({
+      roomId: ROOM_ID,
+      boardVersion: 1,
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      tasks: [task1],
+    });
+    await staleCall;
+
+    const snap = store.store.getSnapshot();
+    expect(snap.boardVersionByRoom[ROOM_ID]).toBe(3);
+    expect(snap.tasksByRoom[ROOM_ID]?.map((t) => t.shortId)).toEqual([2]);
   });
 });

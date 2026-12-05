@@ -422,12 +422,32 @@ export function GroupChatHeader({
               <BoardIcon />
               <span className={css.actionBtnLabel}>{t("header.tasks")}</span>
               {needsHumanTaskCount > 0 ? (
-                <span className={css.taskNeedsHumanPill}>{needsHumanTaskCount}</span>
+                <span className={css.taskNeedsHumanPill} aria-hidden="true">
+                  {needsHumanTaskCount}
+                </span>
               ) : openTaskCount > 0 ? (
-                <span className={css.memoryVersionPill}>{openTaskCount}</span>
+                <span className={css.memoryVersionPill} aria-hidden="true">
+                  {openTaskCount}
+                </span>
               ) : null}
             </button>
           </Tooltip>
+          <span
+            className={css.srOnly}
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-group-task-status-live=""
+          >
+            {needsHumanTaskCount > 0
+              ? t("header.tasksNeedsHumanTooltip", {
+                  open: String(openTaskCount),
+                  needsHuman: String(needsHumanTaskCount),
+                })
+              : openTaskCount > 0
+                ? t("header.tasksTooltip", { open: String(openTaskCount) })
+                : ""}
+          </span>
 
           {sharedMemorySupported && (
             <Tooltip

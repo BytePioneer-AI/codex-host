@@ -2781,3 +2781,122 @@ it("manages shared group task board CRUD, assignee validation, incremental <boar
   if (!snap.ok) throw new Error(snap.error.message);
   expect(snap.value.turns[2]?.input[0]?.text).toContain('<board version="3" empty="true"/>');
 });
+
+it("handles incremental artifacts, hash filenames, lone surrogates, board rollback, and sha256 reconciliation", async () => {
+  const { fixture, call, create } = await setup();
+  const {
+    roomId,
+    members: [alice],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "alice", displayName: "alice" }]);
+
+  // Filename with '#' or '?' keeps full extension inference (video), and lone surrogates are rejected.
+  const created = groupsCreateTaskResultSchema.parse(
+    await call(GROUPS_CREATE_TASK_METHOD, {
+      roomId,
+      title: "Artifact edge cases",
+      assigneeMemberId: alice!.memberId,
+      artifacts: [
+        { path: "recordings/demo#final.mp4", label: "Final Cut" },
+        { path: "shots/check?v1.png" },
+      ],
+    }),
+  );
+  expect(created.boardVersion).toBe(1);
+  expect(created.room.boardSha256).toMatch(/^[0-9a-f]{64}$/u);
+  expect(created.task.artifacts).toEqual([
+    expect.objectContaining({
+      path: "recordings/demo#final.mp4",
+      label: "Final Cut",
+      kind: "video",
+    }),
+    expect.objectContaining({
+      path: "shots/check?v1.png",
+      kind: "image",
+    }),
+  ]);
+
+  const loneSurrogate = await fixture.host.handleClientRequest(GROUPS_CREATE_TASK_METHOD, {
+    roomId,
+    title: "Bad surrogate path",
+    artifacts: [{ path: "clips/\uD800demo.mp4" }],
+  });
+  expect("error" in loneSurrogate).toBe(true);
+
+  // Incremental addArtifacts / removeArtifactPaths preserve concurrent additions without overwriting each other.
+  const [addA, addB] = await Promise.all([
+    call(GROUPS_UPDATE_TASK_METHOD, {
+      roomId,
+      taskId: created.task.taskId,
+      addArtifacts: [{ path: "shots/a.png", label: "Shot A" }],
+    }),
+    call(GROUPS_UPDATE_TASK_METHOD, {
+      roomId,
+      taskId: created.task.taskId,
+      addArtifacts: [{ path: "shots/b.png", label: "Shot B" }],
+    }),
+  ]);
+  const afterAdds = groupsListTasksResultSchema.parse(
+    await call(GROUPS_LIST_TASKS_METHOD, { roomId }),
+  );
+  expect(groupsUpdateTaskResultSchema.parse(addA).boardVersion).toBeGreaterThanOrEqual(2);
+  expect(groupsUpdateTaskResultSchema.parse(addB).boardVersion).toBeGreaterThanOrEqual(2);
+  expect(afterAdds.tasks[0]?.artifacts?.map((a) => a.path)).toEqual([
+    "recordings/demo#final.mp4",
+    "shots/check?v1.png",
+    "shots/a.png",
+    "shots/b.png",
+  ]);
+
+  const removedOne = groupsUpdateTaskResultSchema.parse(
+    await call(GROUPS_UPDATE_TASK_METHOD, {
+      roomId,
+      taskId: created.task.taskId,
+      removeArtifactPaths: ["shots/a.png"],
+    }),
+  );
+  expect(removedOne.task.artifacts?.map((a) => a.path)).toEqual([
+    "recordings/demo#final.mp4",
+    "shots/check?v1.png",
+    "shots/b.png",
+  ]);
+
+  // Reject combining full artifacts replacement with addArtifacts/removeArtifactPaths.
+  const conflict = await fixture.host.handleClientRequest(GROUPS_UPDATE_TASK_METHOD, {
+    roomId,
+    taskId: created.task.taskId,
+    artifacts: [{ path: "shots/only.png" }],
+    addArtifacts: [{ path: "shots/extra.png" }],
+  });
+  expect("error" in conflict).toBe(true);
+
+  // Roll back tasks file when saving room metadata fails.
+  const beforeRollback = groupsListTasksResultSchema.parse(
+    await call(GROUPS_LIST_TASKS_METHOD, { roomId }),
+  );
+  vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockRejectedValueOnce(
+    new Error("Synthetic board saveGroupRoom failure"),
+  );
+  const failedUpdate = await fixture.host.handleClientRequest(GROUPS_UPDATE_TASK_METHOD, {
+    roomId,
+    taskId: created.task.taskId,
+    title: "Should roll back",
+  });
+  expect("error" in failedUpdate).toBe(true);
+  const afterRollback = groupsListTasksResultSchema.parse(
+    await call(GROUPS_LIST_TASKS_METHOD, { roomId }),
+  );
+  expect(afterRollback.boardVersion).toBe(beforeRollback.boardVersion);
+  expect(afterRollback.tasks[0]?.title).toBe("Artifact edge cases");
+
+  // Reconcile boardVersion via boardSha256 when tasks file drifts ahead of room metadata.
+  const diskState = await fixture.mappingStore.readGroupTasks(roomId);
+  await fixture.mappingStore.writeGroupTasks(roomId, {
+    nextShortId: diskState.nextShortId,
+    tasks: diskState.tasks.map((task) => ({ ...task, title: "Reconciled from disk" })),
+  });
+  const reconciled = groupsListTasksResultSchema.parse(
+    await call(GROUPS_LIST_TASKS_METHOD, { roomId }),
+  );
+  expect(reconciled.boardVersion).toBe(beforeRollback.boardVersion + 1);
+  expect(reconciled.tasks[0]?.title).toBe("Reconciled from disk");
+});

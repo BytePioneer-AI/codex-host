@@ -3839,14 +3839,20 @@ export class AppServerHost {
         threadId,
         harnessId: record.harnessId,
         roleSnapshot: record.roleSnapshot,
+        ...(record.cwd ? { cwd: record.cwd } : {}),
       };
     }
     const nativeThread = await this.#readLocalNativeThread(threadId);
     if (!nativeThread || isArchivedOfficialThread(nativeThread)) return null;
+    const nativeCwd =
+      typeof nativeThread.cwd === "string" && nativeThread.cwd.trim()
+        ? nativeThread.cwd
+        : undefined;
     return {
       threadId,
       harnessId: harnessIdSchema.parse("codex"),
       roleSnapshot: (await this.#repository.getOfficialRoleSnapshot(threadId)) ?? undefined,
+      ...(nativeCwd ? { cwd: nativeCwd } : {}),
     };
   }
 

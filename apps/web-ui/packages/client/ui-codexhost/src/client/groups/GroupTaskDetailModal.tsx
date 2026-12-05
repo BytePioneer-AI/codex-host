@@ -57,6 +57,8 @@ export interface GroupPreviewMediaState {
   readonly url: string;
   readonly name: string;
   readonly path: string;
+  readonly threadId?: string | undefined;
+  readonly cwd?: string | undefined;
   readonly returnFocusTarget?: HTMLElement | null;
 }
 
@@ -70,7 +72,7 @@ export function GroupTaskMediaLightbox({
 }: {
   readonly media: GroupPreviewMediaState | null;
   readonly allowExternalOpen: boolean;
-  readonly onOpenExternal?: ((path: string) => void) | undefined;
+  readonly onOpenExternal?: ((media: GroupPreviewMediaState) => void) | undefined;
   readonly onCopyPath: (path: string) => void;
   readonly onClose: () => void;
   readonly t: TranslateNS<"codexhostGroups">;
@@ -156,7 +158,7 @@ export function GroupTaskMediaLightbox({
                 variant="outline"
                 size="sm"
                 icon={<IconRightUpOutlineMedium size={12} />}
-                onClick={() => onOpenExternal(media.path)}
+                onClick={() => onOpenExternal(media)}
               >
                 {t("markdown.linkMenu.openFile")}
               </Button>
@@ -178,7 +180,7 @@ export function GroupTaskMediaLightbox({
               <IconWarningOutlineRegular size={18} />
               <span>{t("board.detail.mediaLoadFailed")}</span>
               {allowExternalOpen && onOpenExternal !== undefined && (
-                <Button variant="outline" size="sm" onClick={() => onOpenExternal(media.path)}>
+                <Button variant="outline" size="sm" onClick={() => onOpenExternal(media)}>
                   {t("markdown.linkMenu.openFile")}
                 </Button>
               )}
@@ -289,8 +291,10 @@ export interface GroupTaskDetailModalProps {
     readonly progressNote?: string | null;
     readonly detail?: string | null;
     readonly artifacts?: readonly GroupTaskArtifact[] | null;
-  }) => Promise<void>;
-  readonly onDeleteTask: () => Promise<void>;
+    readonly addArtifacts?: readonly GroupTaskArtifact[];
+    readonly removeArtifactPaths?: readonly string[];
+  }) => Promise<string | null>;
+  readonly onDeleteTask: () => Promise<string | null>;
   readonly onFollowUpTask?: ((task: GroupTask, assignee: GroupMember) => void) | undefined;
   readonly onOpenArtifact: (artifact: TaskDisplayArtifact, triggerEl: HTMLElement | null) => void;
   readonly onArtifactContextMenu: (
@@ -353,6 +357,7 @@ export function GroupTaskDetailModal({
   const [artifactPathDraft, setArtifactPathDraft] = useState("");
   const [artifactLabelDraft, setArtifactLabelDraft] = useState("");
   const [artifactFormError, setArtifactFormError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const taskId = task?.taskId ?? "";
   const ime = useImeGuard(`task-detail:${room.roomId}:${taskId}`);
@@ -365,6 +370,7 @@ export function GroupTaskDetailModal({
     setArtifactPathDraft("");
     setArtifactLabelDraft("");
     setArtifactFormError(null);
+    setModalError(null);
     setTitleDraft(task?.title ?? "");
     setNoteDraft(task?.progressNote ?? "");
     setDetailDraft(task?.detail ?? "");
@@ -396,27 +402,42 @@ export function GroupTaskDetailModal({
 
   if (task === null) return null;
 
+  const runTaskUpdate = async (
+    patch: Parameters<GroupTaskDetailModalProps["onUpdateTask"]>[0],
+  ): Promise<boolean> => {
+    setModalError(null);
+    const err = await onUpdateTask(patch);
+    if (err !== null) {
+      setModalError(err);
+      return false;
+    }
+    return true;
+  };
+
   const handleSaveTitle = async (): Promise<void> => {
+    if (busy) return;
     const trimmed = titleDraft.trim();
     if (!trimmed || trimmed === task.title) {
       setEditingTitle(false);
       return;
     }
-    await onUpdateTask({ title: trimmed.slice(0, GROUP_TASK_TITLE_MAX_LENGTH) });
-    setEditingTitle(false);
+    const ok = await runTaskUpdate({ title: trimmed.slice(0, GROUP_TASK_TITLE_MAX_LENGTH) });
+    if (ok) setEditingTitle(false);
   };
 
   const handleSaveNote = async (clear = false): Promise<void> => {
+    if (busy) return;
     const nextNote = clear ? null : noteDraft.trim() || null;
-    await onUpdateTask({ progressNote: nextNote });
-    setEditingNote(false);
+    const ok = await runTaskUpdate({ progressNote: nextNote });
+    if (ok) setEditingNote(false);
   };
 
   const handleSaveDetail = async (clear = false): Promise<void> => {
+    if (busy) return;
     if (!clear && detailOverLimit) return;
     const nextDetail = clear ? null : detailDraft.trim() || null;
-    await onUpdateTask({ detail: nextDetail });
-    setEditingDetail(false);
+    const ok = await runTaskUpdate({ detail: nextDetail });
+    if (ok) setEditingDetail(false);
   };
 
   const handleAddArtifact = async (): Promise<void> => {
@@ -432,16 +453,24 @@ export function GroupTaskDetailModal({
       return;
     }
     setArtifactFormError(null);
-    await onUpdateTask({ artifacts: [...existing, parsed] });
-    setArtifactPathDraft("");
-    setArtifactLabelDraft("");
-    setAddingArtifact(false);
+    const ok = await runTaskUpdate({ addArtifacts: [parsed] });
+    if (ok) {
+      setArtifactPathDraft("");
+      setArtifactLabelDraft("");
+      setAddingArtifact(false);
+    }
   };
 
-  const handleRemoveArtifact = async (removeIndex: number): Promise<void> => {
-    const existing = task.artifacts ?? [];
-    const next = existing.filter((_, idx) => idx !== removeIndex);
-    await onUpdateTask({ artifacts: next.length > 0 ? next : null });
+  const handleRemoveArtifact = async (artifactPath: string): Promise<void> => {
+    if (busy) return;
+    await runTaskUpdate({ removeArtifactPaths: [artifactPath] });
+  };
+
+  const handleDelete = async (): Promise<void> => {
+    if (busy) return;
+    setModalError(null);
+    const err = await onDeleteTask();
+    if (err !== null) setModalError(err);
   };
 
   return (
@@ -474,7 +503,7 @@ export function GroupTaskDetailModal({
               className={css.dangerTextBtn}
               icon={<IconTrashOutlineRegular size={12} />}
               disabled={busy}
-              onClick={() => void onDeleteTask()}
+              onClick={() => void handleDelete()}
             >
               {t("board.delete")}
             </Button>
@@ -486,6 +515,12 @@ export function GroupTaskDetailModal({
       }
     >
       <div className={css.taskDetailBody} data-task-detail-modal={task.taskId}>
+        {modalError !== null && (
+          <div className={css.taskBoardHintError} role="alert" data-task-detail-error="">
+            <IconWarningOutlineRegular size={13} style={{ flex: "none" }} />
+            <span className={css.taskBoardErrorBannerText}>{modalError}</span>
+          </div>
+        )}
         {/* Title & Status / Assignee Controls */}
         <div className={css.taskDetailHeadSection}>
           {editingTitle ? (
@@ -505,6 +540,8 @@ export function GroupTaskDetailModal({
                     e.preventDefault();
                     void handleSaveTitle();
                   } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setEditingTitle(false);
                   }
                 }}
@@ -550,8 +587,8 @@ export function GroupTaskDetailModal({
                 value={task.status}
                 options={statusOptions}
                 onChange={(nextStatus) => {
-                  if (nextStatus === task.status) return;
-                  void onUpdateTask({ status: nextStatus });
+                  if (busy || nextStatus === task.status) return;
+                  void runTaskUpdate({ status: nextStatus });
                 }}
               />
             </div>
@@ -566,9 +603,10 @@ export function GroupTaskDetailModal({
                 value={effectiveAssigneeValue}
                 options={assigneeOptions}
                 onChange={(nextValue) => {
+                  if (busy) return;
                   const nextAssigneeId = nextValue === unassignedValue ? null : nextValue;
                   if (nextAssigneeId === (task.assigneeMemberId ?? null)) return;
-                  void onUpdateTask({ assigneeMemberId: nextAssigneeId });
+                  void runTaskUpdate({ assigneeMemberId: nextAssigneeId });
                 }}
               />
             </div>
@@ -582,7 +620,10 @@ export function GroupTaskDetailModal({
                 )}
                 aria-pressed={task.needsHuman}
                 disabled={busy}
-                onClick={() => void onUpdateTask({ needsHuman: !task.needsHuman })}
+                onClick={() => {
+                  if (busy) return;
+                  void runTaskUpdate({ needsHuman: !task.needsHuman });
+                }}
               >
                 <IconWarningOutlineRegular size={11} />
                 <span>{t("board.needsHumanBadge")}</span>
@@ -659,6 +700,8 @@ export function GroupTaskDetailModal({
                     e.preventDefault();
                     void handleSaveNote(false);
                   } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setEditingNote(false);
                   }
                 }}
@@ -745,6 +788,8 @@ export function GroupTaskDetailModal({
                     e.preventDefault();
                     void handleSaveDetail(false);
                   } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setEditingDetail(false);
                   }
                 }}
@@ -868,6 +913,8 @@ export function GroupTaskDetailModal({
                     e.preventDefault();
                     void handleAddArtifact();
                   } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setAddingArtifact(false);
                   }
                 }}
@@ -889,6 +936,8 @@ export function GroupTaskDetailModal({
                       e.preventDefault();
                       void handleAddArtifact();
                     } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
                       setAddingArtifact(false);
                     }
                   }}
@@ -948,14 +997,14 @@ export function GroupTaskDetailModal({
                         <div className={css.taskDetailArtifactPath}>{item.path}</div>
                       </div>
                     </button>
-                    {item.removable && item.artifactIndex !== undefined && (
+                    {item.removable && (
                       <Tooltip label={t("board.detail.removeArtifact")} side="top">
                         <button
                           type="button"
                           className={css.taskDetailArtifactRemoveBtn}
                           aria-label={t("board.detail.removeArtifact")}
                           disabled={busy}
-                          onClick={() => void handleRemoveArtifact(item.artifactIndex!)}
+                          onClick={() => void handleRemoveArtifact(item.path)}
                         >
                           <IconCloseOutlineRegular size={11} />
                         </button>

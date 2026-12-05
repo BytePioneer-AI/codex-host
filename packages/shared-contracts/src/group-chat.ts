@@ -144,6 +144,10 @@ const groupRoomObjectSchema = z
       .regex(/^[0-9a-f]{64}$/u)
       .optional(),
     boardVersion: nonnegativeInteger.default(0),
+    boardSha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/u)
+      .optional(),
     humanEpoch: nonnegativeInteger,
     relayPaused: z.boolean(),
     pinned: z.boolean(),
@@ -490,6 +494,13 @@ export const groupTaskArtifactSchema = z.object({
     )
     .optional(),
   kind: groupTaskArtifactKindSchema.optional(),
+  sourceMemberId: groupMemberIdSchema.optional(),
+  cwd: nonblankString
+    .refine(
+      (value) => value.trim().length <= GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH,
+      `Artifact cwd must be at most ${GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH} characters`,
+    )
+    .optional(),
 });
 
 export const groupTaskArtifactsSchema = z
@@ -547,18 +558,42 @@ export const groupsCreateTaskResultSchema = z.object({
   task: groupTaskSchema,
 });
 
-export const groupsUpdateTaskParamsSchema = z.strictObject({
-  ...roomIdentity,
-  taskId: groupTaskIdSchema,
-  title: groupTaskTitleSchema.optional(),
-  status: groupTaskStatusSchema.optional(),
-  assigneeMemberId: groupMemberIdSchema.nullable().optional(),
-  needsHuman: z.boolean().optional(),
-  progressNote: groupTaskNoteSchema.nullable().optional(),
-  detail: groupTaskDetailSchema.nullable().optional(),
-  artifacts: groupTaskArtifactsSchema.nullable().optional(),
-  sourceMessageSeq: positiveInteger.nullable().optional(),
-});
+const groupTaskRemoveArtifactPathsSchema = z
+  .array(
+    nonblankString.refine(
+      (value) => value.trim().length <= GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH,
+      `Artifact path must be at most ${GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH} characters`,
+    ),
+  )
+  .max(GROUP_TASK_MAX_ARTIFACTS);
+
+export const groupsUpdateTaskParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    taskId: groupTaskIdSchema,
+    title: groupTaskTitleSchema.optional(),
+    status: groupTaskStatusSchema.optional(),
+    assigneeMemberId: groupMemberIdSchema.nullable().optional(),
+    needsHuman: z.boolean().optional(),
+    progressNote: groupTaskNoteSchema.nullable().optional(),
+    detail: groupTaskDetailSchema.nullable().optional(),
+    artifacts: groupTaskArtifactsSchema.nullable().optional(),
+    addArtifacts: groupTaskArtifactsSchema.optional(),
+    removeArtifactPaths: groupTaskRemoveArtifactPathsSchema.optional(),
+    sourceMessageSeq: positiveInteger.nullable().optional(),
+  })
+  .superRefine(({ artifacts, addArtifacts, removeArtifactPaths }, context) => {
+    if (
+      artifacts !== undefined &&
+      (addArtifacts !== undefined || removeArtifactPaths !== undefined)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["artifacts"],
+        message: "Cannot combine artifacts with addArtifacts or removeArtifactPaths",
+      });
+    }
+  });
 export const groupsUpdateTaskResultSchema = z.object({
   room: groupRoomSchema,
   boardVersion: nonnegativeInteger,

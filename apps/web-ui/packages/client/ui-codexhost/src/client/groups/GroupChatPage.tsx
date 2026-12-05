@@ -57,6 +57,12 @@ export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroup
 
 const noopUnsubscribe = (): void => {};
 const STOP_PENDING_TIMEOUT_MS = 8_000;
+const TASK_BOARD_OVERLAY_MEDIA_QUERY = "(max-width: 980px)";
+
+function readIsNarrowViewport(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia(TASK_BOARD_OVERLAY_MEDIA_QUERY).matches;
+}
 
 export function GroupChatPage({
   groupStore,
@@ -115,6 +121,30 @@ export function GroupChatPage({
   const stoppingRequestSeqRef = useRef<Map<string, number>>(new Map());
   const mountedRoomIdRef = useRef<string | null>(null);
   const [bodyEl, setBodyEl] = useState<HTMLDivElement | null>(null);
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(readIsNarrowViewport);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(TASK_BOARD_OVERLAY_MEDIA_QUERY);
+    const sync = (): void => setIsNarrowViewport(mq.matches);
+    sync();
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", sync);
+      return () => mq.removeEventListener("change", sync);
+    }
+    mq.addListener(sync);
+    return () => mq.removeListener(sync);
+  }, []);
+
+  const isTaskBoardModalOverlay = state.taskBoardOpen && isNarrowViewport;
+
+  useEffect(() => {
+    if (!bodyEl) return;
+    bodyEl.inert = isTaskBoardModalOverlay;
+    return () => {
+      bodyEl.inert = false;
+    };
+  }, [bodyEl, isTaskBoardModalOverlay]);
 
   const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
   mountedRoomIdRef.current = activeRoomId;
@@ -189,7 +219,7 @@ export function GroupChatPage({
     setStoppingMemberIds(new Set());
     if (activeRoomId !== null) {
       void groupStore.loadRoom(activeRoomId).catch(() => undefined);
-      void groupStore.loadTasks(activeRoomId).catch(() => undefined);
+      void groupStore.loadTasks(activeRoomId, { dedupeInflight: true }).catch(() => undefined);
     }
   }, [activeRoomId, groupStore]);
 
@@ -433,7 +463,11 @@ export function GroupChatPage({
       )}
 
       <div className={css.pageBody}>
-        <div ref={setBodyEl} className={css.chatColumn}>
+        <div
+          ref={setBodyEl}
+          className={css.chatColumn}
+          aria-hidden={isTaskBoardModalOverlay || undefined}
+        >
           <GroupWidthControls container={bodyEl} />
           {state.roomError !== null && messages.length === 0 ? (
             <div className={css.centerState} role="alert">
@@ -482,7 +516,7 @@ export function GroupChatPage({
             key={room.roomId}
             room={room}
             replyTarget={replyTarget}
-            draftRequest={draftRequest}
+            draftRequest={draftRequest?.roomId === room.roomId ? draftRequest : null}
             runningCount={liveTargets.length}
             stoppingAll={allTargetsStopping}
             onStopAll={handleStopAll}
@@ -512,11 +546,13 @@ export function GroupChatPage({
               cwdOfThread={cwdOfThread}
               onOpenFile={openFile}
               hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
+              isOverlay={isNarrowViewport}
               onClose={() => groupStore.setTaskBoardOpen(false)}
               onFollowUpTask={(task, assignee) => {
                 draftRequestSeqRef.current += 1;
                 setDraftRequest({
                   id: draftRequestSeqRef.current,
+                  roomId: room.roomId,
                   memberId: assignee.memberId,
                   suffix: `#${String(task.shortId)} `,
                 });

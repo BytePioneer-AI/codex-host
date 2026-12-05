@@ -861,6 +861,40 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
       deleted: true,
     });
 
+    // Control characters and newlines in task title/note are escaped in --format text output.
+    const controlTask = await cli(bobAgentEnv, [
+      "group",
+      "task",
+      "add",
+      room1.roomId,
+      "--title",
+      "Line1\n\u001b[31mInjected",
+      "--note",
+      "Note\twith\rctrl",
+    ]);
+    expect(controlTask.code, controlTask.error).toBe(0);
+    const escapedText = await cli(bobAgentEnv, [
+      "group",
+      "task",
+      "list",
+      room1.roomId,
+      "--format",
+      "text",
+    ]);
+    expect(escapedText.code, escapedText.error).toBe(0);
+    expect(escapedText.output).toContain("Line1\\n\\x1b[31mInjected");
+    expect(escapedText.output).toContain("Note\\twith\\rctrl");
+    expect(escapedText.output).not.toContain("\u001b[31m");
+    const deleteControlTask = await cli(dispatchEnv, [
+      "group",
+      "task",
+      "delete",
+      room1.roomId,
+      "--task",
+      "#2",
+    ]);
+    expect(deleteControlTask.code, deleteControlTask.error).toBe(0);
+
     // Muted room member (@bob) can still read memory, but cannot update it.
     const muteBob = await fixture.host.handleClientRequest("codexhost/groups/member/update", {
       roomId: room1.roomId,

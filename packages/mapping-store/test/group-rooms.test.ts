@@ -308,10 +308,10 @@ describe("MappingStore Group Rooms", () => {
       /not found/u,
     );
 
-    // Corrupt tasks file degrades gracefully to empty board and emits diagnostic.
+    // Corrupt tasks file rejects rather than silently returning an empty board (preventing overwrite on subsequent writes) and emits a diagnostic.
     const file = groupFile(`${roomId}.tasks.json`);
     await writeFile(file, "{bad json");
-    await expect(store.readGroupTasks(roomId)).resolves.toEqual({ nextShortId: 1, tasks: [] });
+    await expect(store.readGroupTasks(roomId)).rejects.toThrow();
     expect(diagnostics).toEqual([expect.stringContaining(file)]);
   });
 });

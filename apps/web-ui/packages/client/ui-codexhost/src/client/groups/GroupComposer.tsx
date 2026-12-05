@@ -67,8 +67,30 @@ export interface GroupComposerSendPayload {
 
 export interface GroupComposerDraftRequest {
   readonly id: number;
+  readonly roomId: string;
   readonly memberId?: string | undefined;
   readonly suffix?: string | undefined;
+}
+
+/** Check whether a task reference or suffix token already exists as a standalone token in draft text. */
+export function hasComposerDraftToken(text: string, suffix: string): boolean {
+  const token = suffix.trim();
+  if (token.length === 0) return true;
+  const isTaskRef = /^#\d+$/u.test(token);
+  let from = 0;
+  while (from <= text.length - token.length) {
+    const idx = text.indexOf(token, from);
+    if (idx < 0) return false;
+    const before = idx > 0 ? text[idx - 1]! : "";
+    const after = idx + token.length < text.length ? text[idx + token.length]! : "";
+    const boundaryBefore =
+      idx === 0 || (isTaskRef ? !/[A-Za-z0-9_#]/u.test(before) : /\s/u.test(before));
+    const boundaryAfter =
+      idx + token.length === text.length || (isTaskRef ? !/\d/u.test(after) : /\s/u.test(after));
+    if (boundaryBefore && boundaryAfter) return true;
+    from = idx + 1;
+  }
+  return false;
 }
 
 export interface GroupComposerProps {
@@ -354,11 +376,21 @@ export function GroupComposer({
     });
   }, [replyTarget, memberById]);
 
-  // Apply external draft insertions (e.g. clicking "@Follow up" on a task card).
+  const appliedDraftRequestIdRef = useRef<number | null>(null);
+  const memberByIdRef = useRef(memberById);
+  memberByIdRef.current = memberById;
+
+  // Apply external draft insertions once per request id, deferring while a send is in flight.
   useEffect(() => {
     if (draftRequest === null) return;
+    if (draftRequest.roomId !== room.roomId) return;
+    if (sending) return;
+    if (appliedDraftRequestIdRef.current === draftRequest.id) return;
+    appliedDraftRequestIdRef.current = draftRequest.id;
     const targetMember =
-      draftRequest.memberId !== undefined ? memberById.get(draftRequest.memberId) : undefined;
+      draftRequest.memberId !== undefined
+        ? memberByIdRef.current.get(draftRequest.memberId)
+        : undefined;
     setDraft((prev) => {
       let next = prev;
       if (
@@ -375,7 +407,7 @@ export function GroupComposer({
         ).draft;
       }
       const suffix = draftRequest.suffix ?? "";
-      if (suffix.length > 0 && !next.text.includes(suffix.trim())) {
+      if (suffix.length > 0 && !hasComposerDraftToken(next.text, suffix)) {
         const sep = next.text.length > 0 && !/\s$/u.test(next.text) ? " " : "";
         next = { ...next, text: `${next.text}${sep}${suffix}` };
       }
@@ -388,7 +420,7 @@ export function GroupComposer({
         el.setSelectionRange(el.value.length, el.value.length);
       }
     });
-  }, [draftRequest, memberById]);
+  }, [draftRequest, room.roomId, sending]);
 
   // Auto-resize textarea height cleanly.
   useEffect(() => {

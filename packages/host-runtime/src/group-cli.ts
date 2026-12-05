@@ -342,6 +342,21 @@ function formatMemoryUpdate(result: GroupsUpdateMemoryResult): string {
   return `Updated memory for ${result.room.roomId} (memoryVersion=${result.memoryVersion}, bytes=${byteCount})`;
 }
 
+function escapeTerminalText(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/gu, (ch) => {
+    switch (ch) {
+      case "\n":
+        return "\\n";
+      case "\r":
+        return "\\r";
+      case "\t":
+        return "\\t";
+      default:
+        return `\\x${ch.charCodeAt(0).toString(16).padStart(2, "0")}`;
+    }
+  });
+}
+
 function formatTaskLine(task: GroupTask): string {
   const flags: string[] = [task.status];
   if (task.needsHuman) flags.push("NEEDS_HUMAN");
@@ -351,8 +366,9 @@ function formatTaskLine(task: GroupTask): string {
   if (task.detail) extras.push("detail");
   if (task.artifacts?.length) extras.push(`artifacts=${task.artifacts.length}`);
   const extraPart = extras.length > 0 ? ` ${extras.join(" ")}` : "";
-  const note = task.progressNote ? ` — ${task.progressNote}` : "";
-  return `#${task.shortId} [${flags.join(", ")}] ${task.title} (${task.taskId}${assignee}${seq}${extraPart})${note}`;
+  const title = escapeTerminalText(task.title);
+  const note = task.progressNote ? ` — ${escapeTerminalText(task.progressNote)}` : "";
+  return `#${task.shortId} [${flags.join(", ")}] ${title} (${task.taskId}${assignee}${seq}${extraPart})${note}`;
 }
 
 function parseTaskArtifactsOption(rawValues: readonly string[]): GroupTaskArtifact[] {

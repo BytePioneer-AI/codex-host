@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -33,6 +34,7 @@ import {
   IconWarningOutlineRegular,
   StateDot,
   Tooltip,
+  useModalLayer,
   writeClipboard,
   type MarkdownLinkMenuTarget,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -254,6 +256,7 @@ export interface GroupTaskBoardProps {
   readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
   readonly onOpenFile?: GroupOpenFileHandler | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
+  readonly isOverlay?: boolean | undefined;
   readonly onClose: () => void;
   readonly onFollowUpTask?: ((task: GroupTask, assignee: GroupMember) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
@@ -269,10 +272,14 @@ export function GroupTaskBoard({
   cwdOfThread,
   onOpenFile,
   hideLocalFileActions = false,
+  isOverlay = false,
   onClose,
   onFollowUpTask,
   t,
 }: GroupTaskBoardProps): ReactNode {
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const titleEditSessionRef = useRef(0);
+  const noteEditSessionRef = useRef(0);
   const [filter, setFilter] = useState<TaskBoardFilter>("all");
   const [newTitle, setNewTitle] = useState("");
   const [newAssigneeId, setNewAssigneeId] = useState<string>(UNASSIGNED_VALUE);
@@ -292,7 +299,11 @@ export function GroupTaskBoard({
   const [linkMenu, setLinkMenu] = useState<GroupLinkMenuState | null>(null);
   const ime = useImeGuard(room.roomId);
 
+  useModalLayer(drawerRef, isOverlay, onClose);
+
   useEffect(() => {
+    titleEditSessionRef.current += 1;
+    noteEditSessionRef.current += 1;
     setFilter("all");
     setNewTitle("");
     setNewAssigneeId(UNASSIGNED_VALUE);
@@ -440,6 +451,8 @@ export function GroupTaskBoard({
   const openTaskArtifact = useCallback(
     (task: GroupTask, item: TaskDisplayArtifact, triggerEl: HTMLElement | null) => {
       const ctx = resolveTaskContext(task);
+      const artifactThreadId = item.threadId ?? ctx.threadId;
+      const artifactCwd = item.cwd ?? ctx.cwd;
       if (item.kind === "image" && item.imageUrl) {
         setPreviewImage({
           url: item.imageUrl,
@@ -454,11 +467,13 @@ export function GroupTaskBoard({
           url: item.mediaUrl,
           name: item.label,
           path: item.path,
+          threadId: artifactThreadId,
+          cwd: artifactCwd,
           returnFocusTarget: triggerEl,
         });
         return;
       }
-      invokeOpenFile(item.path, { threadId: ctx.threadId, cwd: ctx.cwd });
+      invokeOpenFile(item.path, { threadId: artifactThreadId, cwd: artifactCwd });
     },
     [invokeOpenFile, resolveTaskContext],
   );
@@ -466,16 +481,20 @@ export function GroupTaskBoard({
   const openArtifactContextMenu = useCallback(
     (task: GroupTask, item: TaskDisplayArtifact, event: ReactMouseEvent<HTMLElement>) => {
       event.preventDefault();
+      event.stopPropagation();
       const ctx = resolveTaskContext(task);
+      const artifactThreadId = item.threadId ?? ctx.threadId;
+      const artifactCwd = item.cwd ?? ctx.cwd;
       setLinkMenu({
         target: {
           kind: "file",
+          href: item.path,
           path: item.path,
-          label: item.label,
+          trigger: event.currentTarget,
           position: pointRect(event.clientX, event.clientY),
         },
-        threadId: ctx.threadId,
-        cwd: ctx.cwd,
+        threadId: artifactThreadId,
+        cwd: artifactCwd,
       });
     },
     [resolveTaskContext],
@@ -525,6 +544,8 @@ export function GroupTaskBoard({
             url: mediaUrl,
             name: fileNameOfPath(path),
             path,
+            threadId: effectiveThreadId,
+            cwd: effectiveCwd,
             returnFocusTarget: options.trigger ?? null,
           });
           return;
@@ -577,17 +598,18 @@ export function GroupTaskBoard({
     [members, t],
   );
 
-  const withTaskBusy = async (taskId: string, fn: () => Promise<void>): Promise<void> => {
+  const withTaskBusy = async (taskId: string, fn: () => Promise<void>): Promise<string | null> => {
     setBusyTaskIds((prev) => new Set(prev).add(taskId));
     setActionError(null);
     try {
       await fn();
+      return null;
     } catch (err: unknown) {
-      setActionError(
-        t("board.actionFailed", {
-          message: err instanceof Error ? err.message : String(err),
-        }),
-      );
+      const formatted = t("board.actionFailed", {
+        message: err instanceof Error ? err.message : String(err),
+      });
+      setActionError(formatted);
+      return formatted;
     } finally {
       setBusyTaskIds((prev) => {
         if (!prev.has(taskId)) return prev;
@@ -631,32 +653,42 @@ export function GroupTaskBoard({
   };
 
   const handleSaveNote = async (task: GroupTask, clear = false): Promise<void> => {
+    if (busyTaskIds.has(task.taskId)) return;
+    const sessionId = noteEditSessionRef.current;
     const nextNote = clear ? null : noteDraft.trim() || null;
-    await withTaskBusy(task.taskId, async () => {
+    const err = await withTaskBusy(task.taskId, async () => {
       await groupStore.updateTask({
         roomId: room.roomId,
         taskId: task.taskId,
         progressNote: nextNote,
       });
+    });
+    if (err === null && noteEditSessionRef.current === sessionId) {
       setEditingNoteTaskId(null);
       setNoteDraft("");
-    });
+    }
   };
 
   const handleSaveTitle = async (task: GroupTask): Promise<void> => {
+    if (busyTaskIds.has(task.taskId)) return;
+    const sessionId = titleEditSessionRef.current;
     const trimmed = titleDraft.trim();
     if (!trimmed || trimmed === task.title) {
-      setEditingTitleTaskId(null);
+      if (titleEditSessionRef.current === sessionId) {
+        setEditingTitleTaskId(null);
+      }
       return;
     }
-    await withTaskBusy(task.taskId, async () => {
+    const err = await withTaskBusy(task.taskId, async () => {
       await groupStore.updateTask({
         roomId: room.roomId,
         taskId: task.taskId,
         title: trimmed.slice(0, GROUP_TASK_TITLE_MAX_LENGTH),
       });
-      setEditingTitleTaskId(null);
     });
+    if (err === null && titleEditSessionRef.current === sessionId) {
+      setEditingTitleTaskId(null);
+    }
   };
 
   const detailTask = useMemo(
@@ -702,6 +734,8 @@ export function GroupTaskBoard({
       threadId: ctx.threadId,
       remoteProxySessionId,
       cwd: ctx.cwd,
+      memberById,
+      cwdOfThread,
     });
     const assigneeInMembers =
       detailTask.assigneeMemberId !== undefined &&
@@ -728,6 +762,7 @@ export function GroupTaskBoard({
   }, [
     assigneeOptions,
     baseUri,
+    cwdOfThread,
     detailTask,
     memberById,
     members,
@@ -740,7 +775,11 @@ export function GroupTaskBoard({
 
   return (
     <aside
+      ref={drawerRef}
       className={css.taskBoardDrawer}
+      role={isOverlay ? "dialog" : undefined}
+      aria-modal={isOverlay ? true : undefined}
+      tabIndex={isOverlay ? -1 : undefined}
       aria-label={t("board.title")}
       data-group-task-board={room.roomId}
     >
@@ -912,10 +951,27 @@ export function GroupTaskBoard({
         )}
       </div>
 
+      {error !== null && tasks.length > 0 && (
+        <div className={css.taskBoardErrorBanner} role="alert" data-task-board-refresh-error="">
+          <IconWarningOutlineRegular size={13} style={{ flex: "none" }} />
+          <span className={css.taskBoardErrorBannerText}>
+            {t("board.loadFailed", { message: error })}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={loading}
+            onClick={() => void groupStore.loadTasks(room.roomId).catch(() => undefined)}
+          >
+            {t("retry")}
+          </Button>
+        </div>
+      )}
+
       {actionError !== null && (
         <div className={css.taskBoardErrorBanner} role="alert">
           <IconWarningOutlineRegular size={13} style={{ flex: "none" }} />
-          <span>{actionError}</span>
+          <span className={css.taskBoardErrorBannerText}>{actionError}</span>
         </div>
       )}
 
@@ -999,6 +1055,8 @@ export function GroupTaskBoard({
               threadId: taskCtx.threadId,
               remoteProxySessionId,
               cwd: taskCtx.cwd,
+              memberById,
+              cwdOfThread,
             });
             const quickArtifacts = displayArtifacts.slice(0, CARD_QUICK_ARTIFACT_LIMIT);
             const extraArtifactCount = Math.max(
@@ -1093,6 +1151,7 @@ export function GroupTaskBoard({
                       aria-label={t("board.titleEdit")}
                       disabled={busy}
                       onClick={() => {
+                        titleEditSessionRef.current += 1;
                         setEditingTitleTaskId(task.taskId);
                         setTitleDraft(task.title);
                       }}
@@ -1138,6 +1197,9 @@ export function GroupTaskBoard({
                           e.preventDefault();
                           void handleSaveTitle(task);
                         } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          titleEditSessionRef.current += 1;
                           setEditingTitleTaskId(null);
                         }
                       }}
@@ -1223,6 +1285,9 @@ export function GroupTaskBoard({
                           e.preventDefault();
                           void handleSaveNote(task, false);
                         } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          noteEditSessionRef.current += 1;
                           setEditingNoteTaskId(null);
                         }
                       }}
@@ -1242,7 +1307,10 @@ export function GroupTaskBoard({
                       <button
                         type="button"
                         className={css.taskLinkBtn}
-                        onClick={() => setEditingNoteTaskId(null)}
+                        onClick={() => {
+                          noteEditSessionRef.current += 1;
+                          setEditingNoteTaskId(null);
+                        }}
                       >
                         {t("cancel")}
                       </button>
@@ -1262,6 +1330,7 @@ export function GroupTaskBoard({
                     className={css.taskNoteBox}
                     title={t("board.noteEdit")}
                     onClick={() => {
+                      noteEditSessionRef.current += 1;
                       setEditingNoteTaskId(task.taskId);
                       setNoteDraft(task.progressNote ?? "");
                     }}
@@ -1273,6 +1342,7 @@ export function GroupTaskBoard({
                     type="button"
                     className={css.taskAddNoteBtn}
                     onClick={() => {
+                      noteEditSessionRef.current += 1;
                       setEditingNoteTaskId(task.taskId);
                       setNoteDraft("");
                     }}
@@ -1384,23 +1454,28 @@ export function GroupTaskBoard({
           expandCodeLabel={expandCodeLabel}
           collapseCodeLabel={collapseCodeLabel}
           onClose={() => setDetailTaskId(null)}
-          onUpdateTask={async (patch) => {
-            await withTaskBusy(detailTask.taskId, async () => {
+          onUpdateTask={(patch) => {
+            const targetTaskId = detailTask.taskId;
+            return withTaskBusy(targetTaskId, async () => {
               await groupStore.updateTask({
                 roomId: room.roomId,
-                taskId: detailTask.taskId,
+                taskId: targetTaskId,
                 ...patch,
               });
             });
           }}
           onDeleteTask={async () => {
-            await withTaskBusy(detailTask.taskId, async () => {
+            const targetTaskId = detailTask.taskId;
+            const err = await withTaskBusy(targetTaskId, async () => {
               await groupStore.deleteTask({
                 roomId: room.roomId,
-                taskId: detailTask.taskId,
+                taskId: targetTaskId,
               });
-              setDetailTaskId(null);
             });
+            if (err === null) {
+              setDetailTaskId((current) => (current === targetTaskId ? null : current));
+            }
+            return err;
           }}
           onFollowUpTask={onFollowUpTask}
           onOpenArtifact={(item, triggerEl) => openTaskArtifact(detailTask, item, triggerEl)}
@@ -1425,8 +1500,12 @@ export function GroupTaskBoard({
         allowExternalOpen={
           !effectiveHideLocalFileActions && canOpenFiles && onOpenFile !== undefined
         }
-        onOpenExternal={(filePath) => {
-          invokeOpenFile(filePath, { external: true });
+        onOpenExternal={(media) => {
+          invokeOpenFile(media.path, {
+            external: true,
+            threadId: media.threadId,
+            cwd: media.cwd,
+          });
         }}
         onCopyPath={(filePath) => copyText(filePath, t("markdown.linkMenu.copied"))}
         onClose={() => setPreviewMedia(null)}

@@ -191,7 +191,8 @@ function boardBlock(
       );
     }
     const metaPart = metaTags.length > 0 ? ` [${metaTags.join(", ")}]` : "";
-    return `#${task.shortId} [${statusTag}] ${ownerPart}: ${task.title.trim()}${note ? ` — ${note}` : ""}${seqPart}${metaPart}`;
+    const title = task.title.trim().replace(/\s+/gu, " ");
+    return `#${task.shortId} [${statusTag}] ${ownerPart}: ${title}${note ? ` — ${note}` : ""}${seqPart}${metaPart}`;
   };
 
   const lines: string[] = [summaryLine];
@@ -222,6 +223,36 @@ function boardBlock(
   }
   if (kept.length === 0) return "";
   return `${open}${kept.join("\n")}${truncation}${close}`;
+}
+
+function minBoardBlockBytes(room: GroupRoom, board: GroupContextBoard): number {
+  if (board.tasks.length === 0) {
+    return board.version > 0 ? bytes(`<board version="${board.version}" empty="true"/>\n`) : 0;
+  }
+  const open = `<board version="${board.version}">\n`;
+  const close = "\n</board>\n";
+  let blockedCount = 0;
+  let inProgressCount = 0;
+  let todoCount = 0;
+  let doneCount = 0;
+  let cancelledCount = 0;
+  for (const task of board.tasks) {
+    if (task.status === "blocked") blockedCount += 1;
+    else if (task.status === "in_progress") inProgressCount += 1;
+    else if (task.status === "todo") todoCount += 1;
+    else if (task.status === "done") doneCount += 1;
+    else cancelledCount += 1;
+  }
+  const summaryParts = [
+    `blocked=${blockedCount}`,
+    `in_progress=${inProgressCount}`,
+    `todo=${todoCount}`,
+    `done=${doneCount}`,
+  ];
+  if (cancelledCount > 0) summaryParts.push(`cancelled=${cancelledCount}`);
+  const summaryLine = escape(`summary: ${summaryParts.join(", ")}`);
+  const truncation = `\n… [truncated; run "$CODEXHOST_CLI_PATH" group task list ${room.roomId} --format text]`;
+  return bytes(`${open}${summaryLine}${truncation}${close}`);
 }
 
 function header(
@@ -332,18 +363,23 @@ export function packGroupContextWithImages(
       omissionOverhead -
       MIN_MESSAGES_BUDGET_BYTES,
   );
-  const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMetaBudget);
   const memoryExpected =
     includeMemory &&
     options?.memory !== undefined &&
     (options.memory.content.trim().length > 0 || options.memory.version > 0);
-  const memoryDelivered = !memoryExpected || memorySection.length > 0;
-  const maxBoardBudget = Math.max(0, maxMetaBudget - bytes(memorySection));
-  const boardSection = boardBlock(room, options?.board, includeBoard, maxBoardBudget);
   const boardExpected =
     includeBoard &&
     options?.board !== undefined &&
     (options.board.tasks.length > 0 || options.board.version > 0);
+  const boardReserve =
+    memoryExpected && boardExpected && options?.board !== undefined
+      ? Math.min(minBoardBlockBytes(room, options.board), Math.floor(maxMetaBudget / 2))
+      : 0;
+  const maxMemoryBudget = Math.max(0, maxMetaBudget - boardReserve);
+  const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMemoryBudget);
+  const memoryDelivered = !memoryExpected || memorySection.length > 0;
+  const maxBoardBudget = Math.max(0, maxMetaBudget - bytes(memorySection));
+  const boardSection = boardBlock(room, options?.board, includeBoard, maxBoardBudget);
   const boardDelivered = !boardExpected || boardSection.length > 0;
   const prefix = `${basePrefix}${memorySection}${boardSection}`;
   const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;

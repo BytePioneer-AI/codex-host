@@ -315,7 +315,7 @@ export function ConversationContent(props: ConversationContentProps) {
         editor={referenceEditor}
         useSessions={useSessions}
         t={t}
-        composerOnly={props.variant === "main" && splitContext.splitCapable}
+        suppressed={splitContext.splitDropActive}
       />
     </div>
   );

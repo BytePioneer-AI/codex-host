@@ -52,6 +52,7 @@ export function ConversationHeader({
         split.isSplit && !split.isFocused && css.headerSplitUnfocused,
       )}
       data-window-drag
+      data-conversation-header=""
       data-conversation-navigation-focus
       data-cx-region="topbar"
       data-split-header={split.isSplit ? "true" : undefined}

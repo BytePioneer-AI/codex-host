@@ -43,8 +43,23 @@ export const MIN_SPLIT_PANE_WIDTH = 380;
 export const SPLIT_COLLAPSE_VIEWPORT_WIDTH = 780;
 /** Hard ceiling on simultaneous side-by-side panes even on ultrawide monitors. */
 export const MAX_SPLIT_PANES = 3;
-/** Outer horizontal zone ratio (left 35%, right 35%, center 30% when already split). */
-export const SPLIT_EDGE_ZONE_RATIO = 0.35;
+/** Narrow outer edge band ratio used to trigger drag-to-split without stealing center reference drops. */
+export const SPLIT_EDGE_ZONE_RATIO = 0.16;
+/** Minimum and maximum right-edge split hotzone widths (px) in single-pane mode. */
+export const SINGLE_PANE_EDGE_MIN_PX = 88;
+export const SINGLE_PANE_EDGE_MAX_PX = 148;
+/** Minimum and maximum edge split hotzone widths (px) in multi-pane mode. */
+export const MULTI_PANE_EDGE_MIN_PX = 72;
+export const MULTI_PANE_EDGE_MAX_PX = 128;
+
+/** Compute the narrow edge band width (px) for drag-to-split on a pane of `paneWidth`. */
+export function splitEdgeZoneWidth(paneWidth: number, paneCount: number): number {
+  if (!Number.isFinite(paneWidth) || paneWidth <= 0) return 0;
+  const minPx = paneCount <= 1 ? SINGLE_PANE_EDGE_MIN_PX : MULTI_PANE_EDGE_MIN_PX;
+  const maxPx = paneCount <= 1 ? SINGLE_PANE_EDGE_MAX_PX : MULTI_PANE_EDGE_MAX_PX;
+  const clamped = Math.min(maxPx, Math.max(minPx, paneWidth * SPLIT_EDGE_ZONE_RATIO));
+  return Math.min(clamped, paneWidth * 0.45);
+}
 
 /** Compute the maximum simultaneous panes allowed for the measured workspace width. */
 export function maxPanesForWidth(containerWidth: number): number {
@@ -377,9 +392,61 @@ export function isPointInsideRect(x: number, y: number, rect: RectLike, padding 
 }
 
 /**
+ * True when executing `openInSplit` with the resolved drop intent will perform a real,
+ * user-visible split or pane update rather than a no-op or misleading blank replacement.
+ */
+export function canExecuteSplitDrop(
+  state: Pick<SplitPaneState, "panes" | "focusedPaneId">,
+  params: {
+    readonly sessionId: SessionId;
+    readonly targetPaneId: SplitPaneId;
+    readonly intent: SplitDropIntent;
+    readonly maxPanes: number;
+    readonly isTargetBlank?: boolean;
+  },
+): boolean {
+  const { sessionId, targetPaneId, intent, maxPanes, isTargetBlank = false } = params;
+  if (maxPanes < 2 && state.panes.length <= 1) return false;
+
+  const targetPane = state.panes.find((pane) => pane.id === targetPaneId);
+  if (targetPane === undefined) return false;
+
+  // Single-pane blank/hero view has no active conversation to split beside;
+  // do not show a misleading "split right" preview when dropping would only populate it.
+  if (state.panes.length <= 1 && (targetPane.sessionId === undefined || isTargetBlank)) {
+    return false;
+  }
+
+  const existingPane = state.panes.find((pane) => pane.sessionId === sessionId);
+  if (existingPane !== undefined) {
+    if (state.panes.length <= 1) return false;
+    if (existingPane.id === targetPaneId) return false;
+    // Replacing a target pane with an already-open session only focuses the existing pane.
+    if (intent === "replace") return false;
+    // Reordering an already-open pane is only meaningful if the resulting pane order changes.
+    const next = openInSplit(
+      { ...state, nextPaneSeq: state.panes.length + 1 },
+      { sessionId, targetPaneId, intent, maxPanes },
+    );
+    const sameOrder =
+      next.panes.length === state.panes.length &&
+      next.panes.every((pane, index) => pane.id === state.panes[index]?.id);
+    return !sameOrder;
+  }
+
+  return true;
+}
+
+/**
  * Resolve which split drop zone (if any) a dragged thread reference targets.
- * Returns `null` when the pointer is over the Composer exclusion zone so existing
- * drag-to-reference into InputBar runs completely untouched.
+ *
+ * - Default center transcript & Composer always return `null` so drag-to-reference works naturally.
+ * - Left edge of the leftmost pane (`isFirstPane`) never triggers split so sidebar drag/reorder
+ *   and custom-section drag-out are never hijacked by a 1px slip past the sidebar border.
+ * - Single pane: only the right-edge narrow band (outside Composer & Header) triggers `split-right`.
+ * - Multi-pane below capacity: right edge -> `split-right`, non-first left edge -> `split-left`,
+ *   Header -> `replace`, body & Composer -> `null`.
+ * - Multi-pane at capacity: Header or right edge -> `replace`, body & Composer -> `null`.
  */
 export function resolveSplitDropZone(params: {
   readonly clientX: number;
@@ -389,7 +456,10 @@ export function resolveSplitDropZone(params: {
   readonly targetPaneId: SplitPaneId;
   readonly paneCount: number;
   readonly maxPanes: number;
+  readonly isFirstPane?: boolean;
   readonly insideComposerElement?: boolean;
+  readonly insideHeader?: boolean;
+  readonly headerRect?: RectLike | null;
 }): SplitDropResolution | null {
   const {
     clientX,
@@ -399,7 +469,10 @@ export function resolveSplitDropZone(params: {
     targetPaneId,
     paneCount,
     maxPanes,
+    isFirstPane,
     insideComposerElement = false,
+    insideHeader = false,
+    headerRect = null,
   } = params;
 
   if (insideComposerElement) return null;
@@ -408,20 +481,27 @@ export function resolveSplitDropZone(params: {
   if (!isPointInsideRect(clientX, clientY, paneRect)) return null;
   if (maxPanes <= 1 && paneCount <= 1) return null;
 
-  const ratio = Math.min(1, Math.max(0, (clientX - paneRect.left) / paneRect.width));
+  const inHeader =
+    insideHeader || (headerRect !== null && isPointInsideRect(clientX, clientY, headerRect));
+  const isFirst = isFirstPane ?? paneCount <= 1;
+  const edgeWidth = splitEdgeZoneWidth(paneRect.width, paneCount);
+  const inRightEdge = edgeWidth > 0 && clientX >= paneRect.right - edgeWidth;
+  const inLeftEdge = !isFirst && edgeWidth > 0 && clientX <= paneRect.left + edgeWidth;
 
   if (paneCount <= 1) {
-    return {
-      targetPaneId,
-      intent: ratio < SPLIT_EDGE_ZONE_RATIO ? "split-left" : "split-right",
-    };
+    if (inHeader) return null;
+    return inRightEdge ? { targetPaneId, intent: "split-right" } : null;
   }
 
-  if (paneCount < maxPanes) {
-    if (ratio < SPLIT_EDGE_ZONE_RATIO) return { targetPaneId, intent: "split-left" };
-    if (ratio > 1 - SPLIT_EDGE_ZONE_RATIO) return { targetPaneId, intent: "split-right" };
+  if (inHeader) {
     return { targetPaneId, intent: "replace" };
   }
 
-  return { targetPaneId, intent: "replace" };
+  if (paneCount < maxPanes) {
+    if (inRightEdge) return { targetPaneId, intent: "split-right" };
+    if (inLeftEdge) return { targetPaneId, intent: "split-left" };
+    return null;
+  }
+
+  return inRightEdge ? { targetPaneId, intent: "replace" } : null;
 }

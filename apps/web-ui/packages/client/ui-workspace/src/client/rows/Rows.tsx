@@ -37,7 +37,11 @@ import {
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { abbreviateHomePath } from "@deepseek-ai/dsh-util-workspace-path";
-import type { MenuOpenState, WorkspaceBrowserProps } from "../contract/slots.ts";
+import type {
+  MenuOpenState,
+  SessionOpenOptions,
+  WorkspaceBrowserProps,
+} from "../contract/slots.ts";
 import type { GroupNode, SearchResultNode, SessionNode } from "../tree.ts";
 import {
   THREAD_REFERENCE_MIME,
@@ -570,6 +574,16 @@ function SessionHoverContent({
  * @param props.t - Workspace-browser translation seat.
  * @returns the result row.
  */
+/** True when a primary pointer/click event carries only the Alt/Option split modifier. */
+function isSplitClickModifier(event: {
+  readonly altKey: boolean;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly shiftKey: boolean;
+}): boolean {
+  return event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey;
+}
+
 export function SearchResultItem({
   result,
   currentId,
@@ -579,7 +593,7 @@ export function SearchResultItem({
 }: {
   result: SearchResultNode;
   currentId: string | undefined;
-  onOpen: (id: SearchResultNode["id"]) => void;
+  onOpen: (id: SearchResultNode["id"], options?: SessionOpenOptions) => void;
   onUnarchive: (id: SearchResultNode["id"]) => void;
   t: RowTranslate;
 }) {
@@ -598,8 +612,8 @@ export function SearchResultItem({
       aria-description={result.archived ? t("toast.archivedNotOpenable") : undefined}
       data-row-key={`search:${result.id}`}
       tabIndex={-1}
-      onClick={() => {
-        onOpen(result.id);
+      onClick={(e) => {
+        onOpen(result.id, isSplitClickModifier(e) ? { split: true } : undefined);
       }}
     >
       <span className={css.searchResultHeading}>
@@ -683,7 +697,7 @@ export const SessionNodeItem = memo(
     showHost?: boolean | undefined;
     currentId: string | undefined;
     now: number;
-    onOpen: (id: SessionNode["id"]) => void;
+    onOpen: (id: SessionNode["id"], options?: SessionOpenOptions) => void;
     /** Open the rename dialog for this session (id + current title). */
     onRenameRequest: (id: SessionNode["id"], currentTitle: string) => void;
     /** Scroll this row into view after search navigation, then acknowledge it. */
@@ -744,14 +758,14 @@ export const SessionNodeItem = memo(
     const clickGuard = useRef(new InvertedClickGuard());
     const fallbackTimer = useRef<number | undefined>(undefined);
     useEffect(() => () => window.clearTimeout(fallbackTimer.current), []);
-    const activateRow = () => {
+    const activateRow = (split = false) => {
       if (dragged.current) return;
-      if (selected && !row.archived && node.tree?.descendantCount) {
+      if (!split && selected && !row.archived && node.tree?.descendantCount) {
         if (expanded) markCompletionsRead(node.tree.descendantIds);
         toggle(node.id, !expanded, childGroupId);
         return;
       }
-      onOpen(node.id);
+      onOpen(node.id, split ? { split: true } : undefined);
     };
     const [menuOpen, setMenuOpen] = useState(false);
     const [contextPoint, setContextPoint] = useState<DOMRect | null>(null);
@@ -844,13 +858,14 @@ export const SessionNodeItem = memo(
             return;
           }
           if (!clickGuard.current.orphanUp(e.pointerId)) return;
+          const splitModifier = isSplitClickModifier(e);
           window.clearTimeout(fallbackTimer.current);
           fallbackTimer.current = window.setTimeout(() => {
             // Consume the pending orphan state unconditionally, even when the
             // fallback is not allowed: a stale orphanUpId would make a later
             // normal pointerdown be misread as the late down of an old press.
             if (!clickGuard.current.takeFallback()) return;
-            activateRow();
+            activateRow(splitModifier);
           }, 32);
         }}
         onPointerCancel={() => {
@@ -859,10 +874,10 @@ export const SessionNodeItem = memo(
           clickGuard.current.cancel();
           window.clearTimeout(fallbackTimer.current);
         }}
-        onClick={() => {
+        onClick={(e) => {
           clickGuard.current.clicked();
           window.clearTimeout(fallbackTimer.current);
-          activateRow();
+          activateRow(isSplitClickModifier(e));
         }}
         draggable={draggable}
         onDragStart={

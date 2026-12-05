@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import clsx from "clsx";
@@ -32,6 +33,8 @@ import { isEventInComposerZone } from "../split/composer-zone.ts";
 import { SplitPaneContext, type SplitPaneContextValue } from "../split/context.ts";
 import type { SplitPaneView, SplitPaneWorkspaceSnapshot } from "../split/controller.ts";
 import {
+  canExecuteSplitDrop,
+  isPointInsideRect,
   maxPanesForWidth,
   resolveSplitDropZone,
   selectVisiblePanes,
@@ -79,15 +82,29 @@ interface ActiveDropOverlay {
   readonly targetPaneId: SplitPaneId;
   readonly intent: SplitDropIntent;
   readonly title: string;
+  readonly topOffset: number;
+  readonly bottomOffset: number;
+}
+
+interface ActiveEdgeHint {
+  readonly targetPaneId: SplitPaneId;
+  readonly topOffset: number;
+  readonly bottomOffset: number;
 }
 
 /** Minimal geometric split indicator icon showing which region the drop targets. */
-function SplitZoneGlyph({ intent }: { readonly intent: SplitDropIntent }) {
+function SplitZoneGlyph({
+  intent,
+  className,
+}: {
+  readonly intent: SplitDropIntent;
+  readonly className?: string;
+}) {
   return (
     <svg
-      className={css.dropGlyph}
-      width="18"
-      height="16"
+      className={clsx(css.dropGlyph, className)}
+      width="16"
+      height="14"
       viewBox="0 0 18 16"
       fill="none"
       aria-hidden="true"
@@ -100,7 +117,7 @@ function SplitZoneGlyph({ intent }: { readonly intent: SplitDropIntent }) {
         rx="2.5"
         stroke="currentColor"
         strokeWidth="1.35"
-        strokeOpacity="0.45"
+        strokeOpacity="0.48"
       />
       {intent === "split-left" && (
         <rect x="2.5" y="3" width="6" height="10" rx="1.25" fill="currentColor" />
@@ -116,7 +133,7 @@ function SplitZoneGlyph({ intent }: { readonly intent: SplitDropIntent }) {
           height="10"
           rx="1.25"
           fill="currentColor"
-          fillOpacity="0.85"
+          fillOpacity="0.82"
         />
       )}
     </svg>
@@ -274,6 +291,7 @@ export function ConversationPanel({
   );
   const [resizing, setResizing] = useState(false);
   const [dropOverlay, setDropOverlay] = useState<ActiveDropOverlay | null>(null);
+  const [edgeHint, setEdgeHint] = useState<ActiveEdgeHint | null>(null);
   const suppressAutoFocusUntil = useRef(0);
 
   useLayoutEffect(() => {
@@ -309,6 +327,8 @@ export function ConversationPanel({
   );
 
   const isSplit = visiblePanes.length > 1;
+  const workspaceSnapshotRef = useRef(workspace);
+  workspaceSnapshotRef.current = workspace;
   const visiblePanesRef = useRef(visiblePanes);
   visiblePanesRef.current = visiblePanes;
   const maxPanesRef = useRef(maxPanes);
@@ -319,9 +339,14 @@ export function ConversationPanel({
     if (root === null) return;
     let dragged: ThreadReference | undefined;
 
+    const clearOverlays = () => {
+      setDropOverlay(null);
+      setEdgeHint(null);
+    };
+
     const reset = () => {
       dragged = undefined;
-      setDropOverlay(null);
+      clearOverlays();
     };
 
     const transferOf = (event: DragEvent): DataTransfer | null => {
@@ -370,6 +395,68 @@ export function ConversationPanel({
       return null;
     };
 
+    const inspectPaneDrop = (event: DragEvent, paneEl: HTMLElement, targetPaneId: SplitPaneId) => {
+      const paneRect = paneEl.getBoundingClientRect();
+      const headerEl = paneEl.querySelector<HTMLElement>("[data-conversation-header]");
+      const headerRect = headerEl !== null ? headerEl.getBoundingClientRect() : null;
+      const topOffset =
+        headerRect !== null && headerRect.height > 0
+          ? Math.max(0, Math.round(headerRect.bottom - paneRect.top))
+          : 0;
+      const targetEl =
+        event.target instanceof Element
+          ? event.target
+          : event.target instanceof Node
+            ? event.target.parentElement
+            : null;
+      const inHeaderElement = headerEl !== null && targetEl !== null && headerEl.contains(targetEl);
+      const inHeaderPoint =
+        headerRect !== null &&
+        headerRect.width > 0 &&
+        headerRect.height > 0 &&
+        isPointInsideRect(event.clientX, event.clientY, headerRect);
+      const insideHeaderButton =
+        inHeaderElement &&
+        targetEl.closest('button, a, input, [role="button"], [role="tab"]') !== null;
+      const insideHeader = !insideHeaderButton && (inHeaderElement || inHeaderPoint);
+      const inComposer = isEventInComposerZone(event, paneEl);
+
+      const isHero =
+        paneEl.querySelector('[data-phase="hero"], [data-content-phase="hero"]') !== null;
+      const composerAnchorEl = isHero
+        ? null
+        : (paneEl.querySelector<HTMLElement>("[data-composer-card]") ??
+          paneEl.querySelector<HTMLElement>("[data-composer-seat]"));
+      const composerAnchorRect =
+        composerAnchorEl !== null ? composerAnchorEl.getBoundingClientRect() : null;
+      const bottomOffset =
+        composerAnchorRect !== null &&
+        composerAnchorRect.height > 0 &&
+        composerAnchorRect.top > paneRect.top + topOffset + 120
+          ? Math.max(0, Math.round(paneRect.bottom - composerAnchorRect.top))
+          : 0;
+
+      const panes = visiblePanesRef.current;
+      const paneIndex = panes.findIndex((pane) => pane.id === targetPaneId);
+      const targetPane = paneIndex >= 0 ? panes[paneIndex] : undefined;
+      const targetSummary =
+        targetPane?.sessionId === undefined ? undefined : catalogRef.current[targetPane.sessionId];
+      const isTargetBlank =
+        targetPane?.sessionId === undefined || targetSummary?.blank === true || isHero;
+
+      return {
+        paneRect,
+        headerRect,
+        topOffset,
+        bottomOffset,
+        insideHeader,
+        insideHeaderButton,
+        inComposer,
+        isFirstPane: paneIndex <= 0,
+        isTargetBlank,
+      };
+    };
+
     const onDragStart = (event: DragEvent) => {
       reset();
       const transfer = transferOf(event);
@@ -383,71 +470,109 @@ export function ConversationPanel({
     const onDragOver = (event: DragEvent) => {
       const transfer = transferOf(event);
       if (transfer === null || maxPanesRef.current < 2) {
-        setDropOverlay(null);
+        clearOverlays();
         return;
       }
       const paneEl = paneElementAt(event);
       if (paneEl === null) {
-        setDropOverlay(null);
+        clearOverlays();
         return;
       }
-      // Composer exclusion zone: let InputBar's existing drag-to-reference run untouched!
-      if (isEventInComposerZone(event, paneEl)) {
-        setDropOverlay(null);
+      const targetPaneId = paneEl.dataset.splitPaneId;
+      if (!targetPaneId) {
+        clearOverlays();
         return;
       }
 
       const candidate = extractDragged(transfer);
       const sessionId = resolveSessionId(candidate);
-      if (candidate === undefined && dragged === undefined) {
-        // In browsers where dragstart happened outside our listener (unlikely), still allow if MIME is present.
-        // Without a validated session id, keep overlay hidden unless we know the session.
-        return;
-      }
-      if (candidate !== undefined && sessionId === undefined) {
-        setDropOverlay(null);
+      if (sessionId === undefined) {
+        clearOverlays();
         return;
       }
 
-      const targetPaneId = paneEl.dataset.splitPaneId;
-      if (!targetPaneId) {
-        setDropOverlay(null);
-        return;
+      const info = inspectPaneDrop(event, paneEl, targetPaneId);
+      const currentState = workspaceSnapshotRef.current;
+
+      if (!info.insideHeaderButton && !info.inComposer) {
+        const resolution = resolveSplitDropZone({
+          clientX: event.clientX,
+          clientY: event.clientY,
+          paneRect: info.paneRect,
+          composerRect: null,
+          targetPaneId,
+          paneCount: visiblePanesRef.current.length,
+          maxPanes: maxPanesRef.current,
+          isFirstPane: info.isFirstPane,
+          insideComposerElement: false,
+          insideHeader: info.insideHeader,
+          headerRect: info.headerRect,
+        });
+
+        if (
+          resolution !== null &&
+          canExecuteSplitDrop(currentState, {
+            sessionId,
+            targetPaneId: resolution.targetPaneId,
+            intent: resolution.intent,
+            maxPanes: maxPanesRef.current,
+            isTargetBlank: info.isTargetBlank,
+          })
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          transfer.dropEffect = "copy";
+
+          const title = candidate?.title ?? "";
+          setEdgeHint(null);
+          setDropOverlay((current) =>
+            current !== null &&
+            current.targetPaneId === resolution.targetPaneId &&
+            current.intent === resolution.intent &&
+            current.title === title &&
+            current.topOffset === info.topOffset &&
+            current.bottomOffset === info.bottomOffset
+              ? current
+              : {
+                  targetPaneId: resolution.targetPaneId,
+                  intent: resolution.intent,
+                  title,
+                  topOffset: info.topOffset,
+                  bottomOffset: info.bottomOffset,
+                },
+          );
+          return;
+        }
       }
 
-      const resolution = resolveSplitDropZone({
-        clientX: event.clientX,
-        clientY: event.clientY,
-        paneRect: paneEl.getBoundingClientRect(),
-        composerRect: null,
-        targetPaneId,
-        paneCount: visiblePanesRef.current.length,
-        maxPanes: maxPanesRef.current,
-        insideComposerElement: false,
-      });
+      // Non-split zone: never intercept or override dropEffect so thread-reference drops
+      // and sidebar reorder / custom-section drag-out pass through completely untouched.
+      setDropOverlay(null);
 
-      if (resolution === null) {
-        setDropOverlay(null);
-        return;
+      const canSplitMore =
+        !info.insideHeader &&
+        !info.insideHeaderButton &&
+        visiblePanesRef.current.length < maxPanesRef.current &&
+        canExecuteSplitDrop(currentState, {
+          sessionId,
+          targetPaneId,
+          intent: "split-right",
+          maxPanes: maxPanesRef.current,
+          isTargetBlank: info.isTargetBlank,
+        });
+
+      if (canSplitMore) {
+        setEdgeHint((current) =>
+          current !== null &&
+          current.targetPaneId === targetPaneId &&
+          current.topOffset === info.topOffset &&
+          current.bottomOffset === info.bottomOffset
+            ? current
+            : { targetPaneId, topOffset: info.topOffset, bottomOffset: info.bottomOffset },
+        );
+      } else {
+        setEdgeHint(null);
       }
-
-      event.preventDefault();
-      event.stopPropagation();
-      transfer.dropEffect = "copy";
-
-      const title = candidate?.title ?? "";
-      setDropOverlay((current) =>
-        current !== null &&
-        current.targetPaneId === resolution.targetPaneId &&
-        current.intent === resolution.intent &&
-        current.title === title
-          ? current
-          : {
-              targetPaneId: resolution.targetPaneId,
-              intent: resolution.intent,
-              title,
-            },
-      );
     };
 
     const onDragLeave = (event: DragEvent) => {
@@ -461,7 +586,7 @@ export function ConversationPanel({
         event.clientY <= bounds.top ||
         event.clientY >= bounds.bottom
       ) {
-        setDropOverlay(null);
+        clearOverlays();
       }
     };
 
@@ -469,33 +594,48 @@ export function ConversationPanel({
       const transfer = transferOf(event);
       if (transfer !== null && maxPanesRef.current >= 2) {
         const paneEl = paneElementAt(event);
-        if (paneEl !== null && !isEventInComposerZone(event, paneEl)) {
+        const targetPaneId = paneEl?.dataset.splitPaneId;
+        if (paneEl !== null && targetPaneId) {
           const candidate =
             parseThreadReferenceDrag(transfer.getData(THREAD_REFERENCE_MIME)) ?? dragged;
           const sessionId = resolveSessionId(candidate);
-          const targetPaneId = paneEl.dataset.splitPaneId;
-          if (sessionId !== undefined && targetPaneId) {
-            const resolution = resolveSplitDropZone({
-              clientX: event.clientX,
-              clientY: event.clientY,
-              paneRect: paneEl.getBoundingClientRect(),
-              composerRect: null,
-              targetPaneId,
-              paneCount: visiblePanesRef.current.length,
-              maxPanes: maxPanesRef.current,
-              insideComposerElement: false,
-            });
-            if (resolution !== null) {
-              event.preventDefault();
-              event.stopPropagation();
-              transfer.dropEffect = "copy";
-              suppressAutoFocusUntil.current = performance.now() + 250;
-              splitActions.openInSplit({
-                sessionId,
-                targetPaneId: resolution.targetPaneId,
-                intent: resolution.intent,
+          if (sessionId !== undefined) {
+            const info = inspectPaneDrop(event, paneEl, targetPaneId);
+            if (!info.insideHeaderButton && !info.inComposer) {
+              const resolution = resolveSplitDropZone({
+                clientX: event.clientX,
+                clientY: event.clientY,
+                paneRect: info.paneRect,
+                composerRect: null,
+                targetPaneId,
+                paneCount: visiblePanesRef.current.length,
                 maxPanes: maxPanesRef.current,
+                isFirstPane: info.isFirstPane,
+                insideComposerElement: false,
+                insideHeader: info.insideHeader,
+                headerRect: info.headerRect,
               });
+              if (
+                resolution !== null &&
+                canExecuteSplitDrop(workspaceSnapshotRef.current, {
+                  sessionId,
+                  targetPaneId: resolution.targetPaneId,
+                  intent: resolution.intent,
+                  maxPanes: maxPanesRef.current,
+                  isTargetBlank: info.isTargetBlank,
+                })
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                transfer.dropEffect = "copy";
+                suppressAutoFocusUntil.current = performance.now() + 250;
+                splitActions.openInSplit({
+                  sessionId,
+                  targetPaneId: resolution.targetPaneId,
+                  intent: resolution.intent,
+                  maxPanes: maxPanesRef.current,
+                });
+              }
             }
           }
         }
@@ -507,20 +647,22 @@ export function ConversationPanel({
       if (event.key === "Escape") reset();
     };
 
+    // Capture on `window` so split-zone adjudication always runs ahead of `document`
+    // capture listeners (such as ThreadReferenceDropTarget), preventing any overlap.
     document.addEventListener("dragstart", onDragStart);
-    document.addEventListener("dragenter", onDragOver, true);
-    document.addEventListener("dragover", onDragOver, true);
-    document.addEventListener("dragleave", onDragLeave, true);
-    document.addEventListener("drop", onDrop, true);
+    window.addEventListener("dragenter", onDragOver, true);
+    window.addEventListener("dragover", onDragOver, true);
+    window.addEventListener("dragleave", onDragLeave, true);
+    window.addEventListener("drop", onDrop, true);
     window.addEventListener("dragend", reset);
     window.addEventListener("blur", reset);
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("dragstart", onDragStart);
-      document.removeEventListener("dragenter", onDragOver, true);
-      document.removeEventListener("dragover", onDragOver, true);
-      document.removeEventListener("dragleave", onDragLeave, true);
-      document.removeEventListener("drop", onDrop, true);
+      window.removeEventListener("dragenter", onDragOver, true);
+      window.removeEventListener("dragover", onDragOver, true);
+      window.removeEventListener("dragleave", onDragLeave, true);
+      window.removeEventListener("drop", onDrop, true);
       window.removeEventListener("dragend", reset);
       window.removeEventListener("blur", reset);
       window.removeEventListener("keydown", onKeyDown, true);
@@ -528,42 +670,65 @@ export function ConversationPanel({
   }, [splitActions]);
 
   const renderDropOverlay = (paneId: SplitPaneId) => {
-    if (dropOverlay === null || dropOverlay.targetPaneId !== paneId) return null;
-    const labelKey =
-      dropOverlay.intent === "split-left"
-        ? "split.dropLeft"
-        : dropOverlay.intent === "split-right"
-          ? "split.dropRight"
-          : "split.dropReplace";
-    return (
-      <div
-        className={clsx(
-          css.dropPreview,
-          dropOverlay.intent === "split-left" && css.dropPreviewLeft,
-          dropOverlay.intent === "split-right" && css.dropPreviewRight,
-          dropOverlay.intent === "replace" && css.dropPreviewReplace,
-        )}
-        data-split-drop-preview={dropOverlay.intent}
-        role="status"
-        aria-live="polite"
-      >
-        <div className={css.dropCard}>
-          <div className={css.dropHeader}>
-            <SplitZoneGlyph intent={dropOverlay.intent} />
-            <span>{t(labelKey)}</span>
-          </div>
-          {dropOverlay.title !== "" && (
-            <div className={css.dropSessionChip}>{dropOverlay.title}</div>
+    if (dropOverlay !== null && dropOverlay.targetPaneId === paneId) {
+      const labelKey =
+        dropOverlay.intent === "split-left"
+          ? "split.dropLeft"
+          : dropOverlay.intent === "split-right"
+            ? "split.dropRight"
+            : "split.dropReplace";
+      return (
+        <div
+          className={clsx(
+            css.dropPreview,
+            dropOverlay.intent === "split-left" && css.dropPreviewLeft,
+            dropOverlay.intent === "split-right" && css.dropPreviewRight,
+            dropOverlay.intent === "replace" && css.dropPreviewReplace,
           )}
-          <div className={css.dropCaption}>{t("split.dropCaption")}</div>
+          style={{
+            top: `${dropOverlay.topOffset + 8}px`,
+            bottom: `${dropOverlay.bottomOffset + 8}px`,
+          }}
+          data-split-drop-preview={dropOverlay.intent}
+          role="status"
+          aria-live="polite"
+        >
+          <div className={css.dropPill}>
+            <SplitZoneGlyph intent={dropOverlay.intent} />
+            <span className={css.dropLabel}>{t(labelKey)}</span>
+            {dropOverlay.title !== "" && (
+              <span className={css.dropTitle}>· {dropOverlay.title}</span>
+            )}
+          </div>
         </div>
-      </div>
-    );
+      );
+    }
+
+    if (edgeHint !== null && edgeHint.targetPaneId === paneId) {
+      return (
+        <div
+          className={clsx(css.edgeDockHint, isSplit && css.edgeDockHintCompact)}
+          style={{
+            top: `${edgeHint.topOffset + 8}px`,
+            bottom: `${edgeHint.bottomOffset + 8}px`,
+          }}
+          data-split-edge-hint="right"
+          aria-hidden="true"
+        >
+          <SplitZoneGlyph intent="split-right" className={css.edgeDockGlyph} />
+          <span className={css.edgeDockLabel}>{t("split.dropRight")}</span>
+        </div>
+      );
+    }
+
+    return null;
   };
 
   if (!isSplit) {
     const solePane = visiblePanes[0];
     const solePaneId = solePane?.id ?? "pane-1";
+    const soleSplitDropActive = dropOverlay !== null && dropOverlay.targetPaneId === solePaneId;
+    const soleEdgeHintActive = edgeHint !== null && edgeHint.targetPaneId === solePaneId;
     const singleContext: SplitPaneContextValue = {
       isSplit: false,
       splitCapable,
@@ -572,6 +737,7 @@ export function ConversationPanel({
       isLast: true,
       paneId: solePaneId,
       onClosePane: undefined,
+      splitDropActive: soleSplitDropActive,
     };
     return (
       <div
@@ -580,7 +746,19 @@ export function ConversationPanel({
         data-split-workspace=""
         data-split-count="1"
       >
-        <div className={css.singlePane} data-split-pane-id={solePaneId}>
+        <div
+          className={css.singlePane}
+          style={
+            soleEdgeHintActive
+              ? ({
+                  "--split-edge-hint-width": "116px",
+                  "--split-overlay-bottom": `${edgeHint.bottomOffset}px`,
+                } as CSSProperties)
+              : undefined
+          }
+          data-split-pane-id={solePaneId}
+          data-split-edge-hint-active={soleEdgeHintActive ? "true" : undefined}
+        >
           <SplitPaneContext.Provider value={singleContext}>
             {solePane?.reference !== undefined ? (
               <SplitSessionMount
@@ -622,6 +800,9 @@ export function ConversationPanel({
                 visiblePanes.slice(0, index).reduce((sum, entry) => sum + entry.weight, 0) * 100,
               )
             : 0;
+        const paneSplitDropActive = dropOverlay !== null && dropOverlay.targetPaneId === pane.id;
+        const paneEdgeHintActive = edgeHint !== null && edgeHint.targetPaneId === pane.id;
+        const paneReplaceActive = paneSplitDropActive && dropOverlay.intent === "replace";
         const paneContext: SplitPaneContextValue = {
           isSplit: true,
           splitCapable,
@@ -632,6 +813,7 @@ export function ConversationPanel({
           onClosePane: () => {
             splitActions.closePane(pane.id);
           },
+          splitDropActive: paneSplitDropActive,
         };
         return (
           <Fragment key={pane.id}>
@@ -655,13 +837,25 @@ export function ConversationPanel({
             )}
             <div
               className={css.pane}
-              style={{ flex: `${pane.weight} 1 0%` }}
+              style={
+                {
+                  flex: `${pane.weight} 1 0%`,
+                  ...(paneEdgeHintActive
+                    ? {
+                        "--split-edge-hint-width": "96px",
+                        "--split-overlay-bottom": `${edgeHint.bottomOffset}px`,
+                      }
+                    : {}),
+                } as CSSProperties
+              }
               data-split-pane="true"
               data-split-pane-id={pane.id}
               data-split-session={pane.sessionId}
               data-split-focused={pane.focused ? "true" : "false"}
               data-split-first={isFirst ? "true" : undefined}
               data-split-last={isLast ? "true" : undefined}
+              data-split-edge-hint-active={paneEdgeHintActive ? "true" : undefined}
+              data-split-header-drop={paneReplaceActive ? "replace" : undefined}
               onPointerDownCapture={() => {
                 suppressAutoFocusUntil.current = 0;
                 if (!pane.focused) splitActions.focusPane(pane.id);

@@ -477,4 +477,272 @@ describe("chat scroll paging anchor, wheel intent, and reading sample latching",
       viewport.detach();
     }
   });
+
+  it("does not double-apply prepend delta when native overflow-anchor already shifted scrollTop", () => {
+    const viewport = new ChatViewport();
+    viewport.attach(dom.list, dom.column);
+    let saved: ChatScrollPosition | null = null;
+    const store = {
+      read: () => saved,
+      save: (pos: ChatScrollPosition | null) => {
+        saved = pos;
+      },
+    };
+    const follow = new ScrollFollow(false, 25);
+    const reading = new ChatReading(
+      viewport,
+      store,
+      { initialized: true, followingTail: false, activeTurn: 1 },
+      () => {},
+      follow,
+    );
+    const navigation = new ChatNavigation(
+      viewport,
+      reading,
+      {
+        historyReady: true,
+        firstSeq: 20,
+        hasMore: true,
+        loadingOlder: false,
+        olderFailed: false,
+        loadOlder: () => {},
+        loadThrough: async () => {},
+      },
+      () => {},
+    );
+
+    try {
+      dom.setScrollHeight(12000);
+      viewport.acknowledge({ top: 200, floor: 11400, height: 600 });
+      navigation.loadEarlier();
+      expect(viewport.preserving).toBe(true);
+
+      // Chrome native overflow-anchor shifts scrollTop by +8700 alongside a -20px upward reader step (200 -> 180 -> 8880).
+      dom.setRowTopOffset(8700);
+      dom.setScrollTop(8880);
+      expect(navigation.contentCommitted(true)).toBe(true);
+      expect(dom.getScrollTop()).toBe(8880);
+      expect(viewport.preserving).toBe(true);
+    } finally {
+      reading.dispose();
+      navigation.dispose();
+      viewport.detach();
+    }
+  });
+
+  it("guards against WKWebView stale scrollTop writeback, cascade paging, and negative rubber-band clobbering", () => {
+    const viewport = new ChatViewport();
+    viewport.attach(dom.list, dom.column);
+    let saved: ChatScrollPosition | null = null;
+    const store = {
+      read: () => saved,
+      save: (pos: ChatScrollPosition | null) => {
+        saved = pos;
+      },
+    };
+    const follow = new ScrollFollow(false, 25);
+    const reading = new ChatReading(
+      viewport,
+      store,
+      { initialized: true, followingTail: false, activeTurn: 1 },
+      () => {},
+      follow,
+    );
+    let firstSeq = 20;
+    let loadingOlder = false;
+    let loadOlderCalls = 0;
+    const navInput = () => ({
+      historyReady: true,
+      firstSeq,
+      hasMore: true,
+      loadingOlder,
+      olderFailed: false,
+      loadOlder: () => {
+        loadOlderCalls += 1;
+        loadingOlder = true;
+        navigation.setInput(navInput());
+      },
+      loadThrough: async () => {},
+    });
+    const navigation = new ChatNavigation(viewport, reading, navInput(), () => {});
+    const disconnectReading = reading.connect((sample) => navigation.readerSampled(sample));
+    let olderFrame: number | null = null;
+    const queueOlder = () => {
+      if (olderFrame !== null) return;
+      olderFrame = requestAnimationFrame(() => {
+        olderFrame = null;
+        navigation.autoLoadEarlier();
+      });
+    };
+    const disconnectViewport = viewport.connect({
+      scroll: (scroll) => {
+        reading.onScroll(scroll);
+        if (scroll.movedByReader && scroll.towardStart) queueOlder();
+      },
+      olderIntent: queueOlder,
+      scrollEnd: () => {
+        reading.onScrollEnd();
+        navigation.readerSettled();
+      },
+      resize: () => {
+        if (!navigation.contentCommitted()) reading.onResize();
+        navigation.reconcile();
+      },
+      interact: () => navigation.cancel(),
+    });
+
+    try {
+      dom.setScrollHeight(12000);
+      dom.setScrollTop(159);
+      viewport.acknowledge({ top: 159, floor: 11400, height: 600 });
+      navigation.loadEarlier();
+      expect(loadOlderCalls).toBe(1);
+      expect(viewport.preserving).toBe(true);
+
+      // Negative rubber-band overscroll (-20) with target <= 0 must not force scrollTop = 0,
+      // and native rebound back to 0 keeps paging alive.
+      dom.setScrollTop(-20);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      const rubberBandLanding = viewport.preserve();
+      expect(rubberBandLanding?.metrics.top).toBe(-20);
+      expect(dom.getScrollTop()).toBe(-20);
+      dom.setScrollTop(0);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      expect(viewport.preserving).toBe(true);
+
+      // Reader scrolls from 159 when Page 2 commits +8685px above row-0 (159 -> 8844).
+      dom.setScrollTop(159);
+      viewport.acknowledge({ top: 159, floor: 11400, height: 600 });
+      viewport.beginPaging();
+      firstSeq = 10;
+      loadingOlder = false;
+      navigation.setInput(navInput());
+      dom.setRowTopOffset(8685);
+      expect(navigation.contentCommitted(true)).toBe(true);
+      expect(dom.getScrollTop()).toBe(8844);
+
+      // Even if a transient caller invokes autoLoadEarlier during the post-prepend cooldown, it must skip.
+      dom.setScrollTop(120);
+      navigation.autoLoadEarlier();
+      expect(loadOlderCalls).toBe(1);
+      dom.setScrollTop(8844);
+
+      // 5ms later, WebKit's async scroll thread overwrites scrollTop with stale 153:
+      // viewport must pull scrollTop back to 8844 and suppress cascading loadOlder.
+      vi.advanceTimersByTime(5);
+      dom.setScrollTop(153);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      expect(dom.getScrollTop()).toBe(8844);
+      expect(viewport.preserving).toBe(true);
+
+      vi.advanceTimersByTime(16);
+      expect(loadOlderCalls).toBe(1);
+
+      // WebKit syncing back near 8838 / 8844 must not be mistaken for downward scroll that kills paging.
+      dom.setScrollTop(8838);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      dom.setScrollTop(8844);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      expect(viewport.preserving).toBe(true);
+      expect(loadOlderCalls).toBe(1);
+
+      // Genuine downward scroll beyond expectedTop + 4 releases paging immediately.
+      dom.setScrollTop(8920);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      expect(viewport.preserving).toBe(false);
+    } finally {
+      if (olderFrame !== null) cancelAnimationFrame(olderFrame);
+      disconnectViewport();
+      disconnectReading();
+      reading.dispose();
+      navigation.dispose();
+      viewport.detach();
+    }
+  });
+
+  it("ignores sub-4px downward pixel wheel tremor while preserving, yet releases on real downward wheel", () => {
+    const viewport = new ChatViewport();
+    viewport.attach(dom.list, dom.column);
+    let saved: ChatScrollPosition | null = null;
+    const store = {
+      read: () => saved,
+      save: (pos: ChatScrollPosition | null) => {
+        saved = pos;
+      },
+    };
+    const follow = new ScrollFollow(false, 25);
+    const reading = new ChatReading(
+      viewport,
+      store,
+      { initialized: true, followingTail: false, activeTurn: 1 },
+      () => {},
+      follow,
+    );
+    const navigation = new ChatNavigation(
+      viewport,
+      reading,
+      {
+        historyReady: true,
+        firstSeq: 10,
+        hasMore: true,
+        loadingOlder: true,
+        olderFailed: false,
+        loadOlder: () => {},
+        loadThrough: async () => {},
+      },
+      () => {},
+    );
+    const interact = vi.fn(() => navigation.cancel());
+    const disconnectViewport = viewport.connect({
+      scroll: (scroll) => reading.onScroll(scroll),
+      scrollEnd: () => {},
+      resize: () => {},
+      interact,
+      olderIntent: () => {},
+    });
+
+    try {
+      dom.setScrollTop(0);
+      viewport.acknowledge({ top: 0, floor: 1400, height: 600 });
+      viewport.beginPaging();
+      expect(viewport.preserving).toBe(true);
+
+      // Sub-4px pixel-mode recoil at scrollTop === 0 while waiting for loadOlder:
+      dom.scroller.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 1, deltaMode: 0, bubbles: true }),
+      );
+      dom.scroller.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 3, deltaMode: 0, bubbles: true }),
+      );
+      expect(viewport.preserving).toBe(true);
+      expect(interact).not.toHaveBeenCalled();
+
+      // Prepend still compensates cleanly from 0 -> 1200.
+      dom.setRowTopOffset(1200);
+      expect(navigation.contentCommitted(true)).toBe(true);
+      expect(dom.getScrollTop()).toBe(1200);
+      expect(viewport.preserving).toBe(true);
+
+      // Real downward pixel wheel (deltaY >= 4) releases paging immediately.
+      dom.scroller.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 4, deltaMode: 0, bubbles: true }),
+      );
+      expect(viewport.preserving).toBe(false);
+      expect(interact).toHaveBeenCalledTimes(1);
+
+      // Non-pixel mode (e.g. line scroll deltaMode === 1) with deltaY === 1 also releases immediately.
+      viewport.beginPaging();
+      expect(viewport.preserving).toBe(true);
+      dom.scroller.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 1, deltaMode: 1, bubbles: true }),
+      );
+      expect(viewport.preserving).toBe(false);
+      expect(interact).toHaveBeenCalledTimes(2);
+    } finally {
+      disconnectViewport();
+      reading.dispose();
+      navigation.dispose();
+      viewport.detach();
+    }
+  });
 });

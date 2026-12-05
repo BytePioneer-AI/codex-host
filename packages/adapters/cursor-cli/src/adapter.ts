@@ -661,7 +661,7 @@ export class CursorSession implements HarnessSession {
         return rejected("invalidState", "Cursor turn is not active");
       const active = this.#active;
       active.cancelled = true;
-      this.#interactions.cancel();
+      this.#interactions.cancelAll();
       try {
         await this.transport.cancel();
       } catch {
@@ -890,7 +890,7 @@ export class CursorSession implements HarnessSession {
     } catch (error) {
       if (outcome.status === "succeeded") outcome = { status: "failed", error: cursorError(error) };
     }
-    this.#interactions.cancel();
+    this.#interactions.cancelAll();
     output.finish(outcome);
     this.#active = undefined;
     this.#channel.emit({
@@ -912,7 +912,7 @@ export class CursorSession implements HarnessSession {
     this.#closed = true;
     const active = this.#active;
     if (active) active.cancelled = true;
-    this.#interactions.cancel();
+    this.#interactions.cancelAll();
     try {
       await this.transport.close();
       await active?.task;

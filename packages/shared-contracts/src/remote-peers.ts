@@ -255,6 +255,24 @@ export type RemotePeerPairingReport = z.infer<typeof remotePeerPairingReportSche
 export const remotePeerBroadcastModeSchema = z.enum(["address", "ssh", "outbound-only"]);
 export type RemotePeerBroadcastMode = z.infer<typeof remotePeerBroadcastModeSchema>;
 
+export const remotePeerSyncLinkModeSchema = z.enum(["address", "ssh"]);
+export type RemotePeerSyncLinkMode = z.infer<typeof remotePeerSyncLinkModeSchema>;
+
+export const remotePeerSyncLinkSchema = z
+  .object({
+    targetPeerId: remotePeerIdSchema,
+    introducedHost: z.union([z.literal("local"), remotePeerIdSchema]),
+    mode: remotePeerSyncLinkModeSchema.optional(),
+    origin: z.string().min(1).max(2048).optional(),
+  })
+  .refine((link) => link.targetPeerId !== link.introducedHost, {
+    message: "targetPeerId and introducedHost must differ",
+  })
+  .refine((link) => !(link.introducedHost === "local" && link.mode === "ssh"), {
+    message: "Local host cannot be introduced via SSH mode",
+  });
+export type RemotePeerSyncLink = z.infer<typeof remotePeerSyncLinkSchema>;
+
 export const remotePeerSyncMeshParamsSchema = z.object({
   peerIds: z.array(remotePeerIdSchema).max(64).optional(),
   includeSelf: z.boolean().optional(),
@@ -262,6 +280,7 @@ export const remotePeerSyncMeshParamsSchema = z.object({
   selfOrigin: z.string().min(1).max(2048).optional(),
   peerOrigins: z.record(remotePeerIdSchema, z.string().min(1).max(2048)).optional(),
   peerModes: z.record(remotePeerIdSchema, remotePeerBroadcastModeSchema).optional(),
+  links: z.array(remotePeerSyncLinkSchema).max(256).optional(),
 });
 export type RemotePeerSyncMeshParams = z.infer<typeof remotePeerSyncMeshParamsSchema>;
 

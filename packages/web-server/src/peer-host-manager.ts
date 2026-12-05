@@ -869,6 +869,8 @@ export class PeerHostManager {
           (ids === undefined || ids.has(client.record.peerId)),
       ),
       anchor,
+      links: params.links,
+      peerById: (peerId) => this.clients.get(peerId),
       includeSelf: params.includeSelf !== false,
       includeMesh: params.includeMesh !== false,
       selfOrigin: params.selfOrigin,

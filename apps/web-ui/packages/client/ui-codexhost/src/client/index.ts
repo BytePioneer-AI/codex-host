@@ -598,6 +598,7 @@ export function apply(ctx: ClientContext): void {
           name: "sidebar.primary.action",
           id: ROLES_PANEL_ID,
           order: 30,
+          label: () => ctx.locale.bind(ROLES_NS)("panel"),
           locale: ROLES_NS,
           inject: (): RolesActionFace => ({
             openRoles: () => ctx.layout.selectPanel(ROLES_PANEL_ID),
@@ -971,6 +972,7 @@ export function apply(ctx: ClientContext): void {
         name: "sidebar.primary.action",
         id: PLUGINS_PANEL_ID,
         order: 20,
+        label: () => t("settings.extensions"),
         locale: NS,
         inject: (): PluginsActionFace => ({
           openPlugins: () => ctx.layout.selectPanel(PLUGINS_PANEL_ID),
@@ -1000,6 +1002,7 @@ export function apply(ctx: ClientContext): void {
           name: "sidebar.primary.action",
           id: "codexhost-remote-access",
           order: 10,
+          label: () => t("remoteAccess"),
           locale: NS,
           inject: (): RemoteAccessActionFace => ({
             openSection: (id) => scope.settingsNavigation.openSection(id),

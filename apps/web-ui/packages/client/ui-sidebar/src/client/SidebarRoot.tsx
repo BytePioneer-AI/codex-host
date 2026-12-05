@@ -16,7 +16,7 @@
  * scrollbar indirection away while it is elsewhere, so a list the user is not
  * pointing at carries no bar.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   FishLogo,
@@ -35,6 +35,7 @@ import type {
   SidebarRootInjected,
   SidebarSectionOwnerProps,
 } from "./contract/slots.ts";
+import { NavigationVisibilityMenu, useHiddenEntries } from "./NavigationVisibility.tsx";
 import css from "./SidebarRoot.module.css";
 
 /** Wide-content unmount delay; matches the 150ms wide-content fade-out. */
@@ -134,12 +135,15 @@ export function SidebarRoot({
   toggleSidebar,
   selectPanel,
   usePanels,
+  usePrimaryActions,
   useShortcuts,
   usePanelInfo,
   t,
   renderSlot,
 }: SidebarRootComponentProps) {
   const panels = usePanels((snapshot) => snapshot);
+  const primaryActions = usePrimaryActions((snapshot) => snapshot);
+  const [hiddenEntries, toggleHiddenEntry] = useHiddenEntries();
   const phoneSidebar = usePhoneSidebar();
   const shortcut = useShortcuts((rows) => rows.find((row) => row.id === "sidebar.left.toggle"));
   const newShortcut = useShortcuts((rows) => rows.find((row) => row.id === "session.new"));
@@ -391,6 +395,15 @@ export function SidebarRoot({
             )}
           </button>
         </Tooltip>
+        {wide && panelsExpanded && (
+          <NavigationVisibilityMenu
+            entries={[...panels, ...primaryActions]}
+            hidden={hiddenEntries}
+            onToggle={toggleHiddenEntry}
+            label={t("panels.customize")}
+            heading={t("panels.customizeHeading")}
+          />
+        )}
         {wide && (
           <Tooltip label={t("panels.label")} delayMs={350} side="right">
             <button
@@ -426,29 +439,41 @@ export function SidebarRoot({
 
       {(!wide || panelsExpanded) && (
         <nav className={css.panelList} aria-label={t("panels.label")}>
-          {panels.map(({ id, label }) => (
-            <PanelRow
-              key={id}
-              id={id}
-              label={label}
-              wide={wide}
-              usePanelInfo={usePanelInfo}
-              selectPanel={selectPanel}
-              renderSlot={renderSlot}
-            />
-          ))}
-          {renderSlot("sidebar.primary.action", {
-            size: wide ? 16 : 18,
-            renderAction: ({ label, icon, onClick, active }) => (
-              <PanelNavigationRow
+          {panels
+            .filter(({ id }) => !hiddenEntries.has(id))
+            .map(({ id, label }) => (
+              <PanelRow
+                key={id}
+                id={id}
                 label={label}
-                icon={icon}
-                onClick={onClick}
-                active={active}
                 wide={wide}
+                usePanelInfo={usePanelInfo}
+                selectPanel={selectPanel}
+                renderSlot={renderSlot}
               />
-            ),
-          })}
+            ))}
+          {primaryActions
+            .filter(({ id }) => !hiddenEntries.has(id))
+            .map(({ id }) => (
+              <Fragment key={id}>
+                {renderSlot(
+                  "sidebar.primary.action",
+                  {
+                    size: wide ? 16 : 18,
+                    renderAction: ({ label, icon, onClick, active }) => (
+                      <PanelNavigationRow
+                        label={label}
+                        icon={icon}
+                        onClick={onClick}
+                        active={active}
+                        wide={wide}
+                      />
+                    ),
+                  },
+                  { only: id },
+                )}
+              </Fragment>
+            ))}
         </nav>
       )}
 

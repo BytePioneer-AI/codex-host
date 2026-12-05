@@ -3147,4 +3147,121 @@ it("reports explicit groupRebindFailures while preserving the created target Thr
     },
   ]);
   expect(await fixture.mappingStore.getThread(handedOff.threadId)).not.toBeNull();
+
+  // Also ensure an empty Error() still yields a non-blank fallback failure message so result schema parsing succeeds.
+  const blankSaveSpy = vi
+    .spyOn(fixture.mappingStore, "saveGroupRoom")
+    .mockRejectedValueOnce(new Error());
+  const blankHandedOff = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: worker.threadId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+      expectedGroupMember: { roomId: room.roomId, memberId: worker.memberId },
+    }),
+  );
+  blankSaveSpy.mockRestore();
+  expect(blankHandedOff.threadId).not.toBe(worker.threadId);
+  expect(blankHandedOff.groupRebindFailures).toHaveLength(1);
+  expect(blankHandedOff.groupRebindFailures?.[0]?.message.trim().length).toBeGreaterThan(0);
+});
+
+it("does not rebind a replacement seat in expectedGroupMember's room and pauses source wakes during handoff guard", async () => {
+  const { fixture, create } = await setup();
+  const roomA = await create(
+    [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "A1" }],
+    {
+      title: "Room A",
+    },
+  );
+  const seatA1 = roomA.members[0]!;
+  const sharedThreadId = seatA1.threadId;
+  const roomB = await create(
+    [{ kind: "existing", threadId: sharedThreadId, handle: "b", displayName: "B1" }],
+    { title: "Room B" },
+  );
+  const seatB1 = roomB.members[0]!;
+
+  // Remove seatA1 and re-add the same thread as a replacement seatA2 in Room A.
+  const delivered: Array<{ threadId: string; context: string }> = [];
+  let seq = 0;
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) =>
+      threadId === sharedThreadId ? { threadId, harnessId: "pi", cwd: "/synthetic" } : null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `guard-turn-${++seq}`;
+      delivered.push({ threadId, context });
+      queueMicrotask(() => {
+        host.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: () => null,
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    // 1) Hold handoff guard on sharedThreadId: a message posted during extraction must NOT drain to the old thread.
+    const releaseGuard = await host.beginGroupHandoffGuard({
+      sourceThreadId: sharedThreadId,
+      rebindGroupMembers: true,
+    });
+    await host.post({
+      roomId: roomB.roomId,
+      content: `${formatGroupMemberMentionLink("B1", seatB1.memberId)} arrived during handoff`,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(delivered).toHaveLength(0);
+
+    // 2) Replace seatA1 with seatA2 in Room A while guard is held.
+    await host.removeMember({ roomId: roomA.roomId, memberId: seatA1.memberId });
+    const updatedRoomA = (
+      await host.addMember({
+        roomId: roomA.roomId,
+        member: { kind: "existing", threadId: sharedThreadId, handle: "a2", displayName: "A2" },
+      })
+    ).room;
+    const seatA2 = updatedRoomA.members.find((m) => m.status !== "removed")!;
+
+    // Rebind expecting seatA1 in Room A: must report failure for seatA1, leave seatA2 untouched,
+    // rebind Room B normally, and deliver the queued Room B wake to the new target thread.
+    const outcome = await host.rebindThreadsForHandoff({
+      sourceThreadId: sharedThreadId,
+      targetThread: { threadId: "target-thread-guarded", harnessId: "claude-code" },
+      expectedGroupMember: { roomId: roomA.roomId, memberId: seatA1.memberId },
+    });
+    releaseGuard();
+
+    expect(outcome.reboundGroups).toEqual([
+      {
+        roomId: roomB.roomId,
+        roomTitle: "Room B",
+        memberId: seatB1.memberId,
+        displayName: "B1",
+      },
+    ]);
+    expect(outcome.failures).toHaveLength(1);
+    expect(outcome.failures[0]).toMatchObject({
+      roomId: roomA.roomId,
+      memberId: seatA1.memberId,
+    });
+
+    const latestRoomA = (await host.get({ roomId: roomA.roomId })).room!;
+    expect(latestRoomA.members.find((m) => m.memberId === seatA2.memberId)?.threadId).toBe(
+      sharedThreadId,
+    );
+
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]?.threadId).toBe("target-thread-guarded");
+    expect(delivered[0]?.context).toContain("arrived during handoff");
+  } finally {
+    host.close();
+  }
 });

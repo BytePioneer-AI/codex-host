@@ -223,6 +223,7 @@
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 17px;
+  overflow-wrap: anywhere;
 }
 
 .partialBox {

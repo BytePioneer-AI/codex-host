@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import {
   Button,
@@ -173,23 +173,54 @@ export function HandoffModal({
     };
   }, [loadGroupBindings]);
 
+  const latestGroupBindingsStateRef = useRef<ChatHandoffGroupBindingsState>(
+    groupBindingsState ?? { status: "ready", bindings: [] },
+  );
+  latestGroupBindingsStateRef.current = groupBindingsState ?? { status: "ready", bindings: [] };
+  const refreshGroupBindingsRef = useRef(refreshGroupBindings);
+  refreshGroupBindingsRef.current = refreshGroupBindings;
+
   useEffect(() => {
     if (!open) return;
     setSubmitError(null);
     setModelQuery("");
     setRebindGroupMembers(true);
-    const initial = groupBindingsState ?? { status: "ready", bindings: [] };
+    const initial = latestGroupBindingsStateRef.current;
     setResolvedGroupState(initial);
     const cancelCatalog = loadCatalog();
     const cancelGroupBindings =
-      initial.status !== "ready" && loadGroupBindings !== undefined
-        ? refreshGroupBindings()
-        : undefined;
+      initial.status !== "ready" ? refreshGroupBindingsRef.current() : undefined;
     return () => {
       cancelCatalog();
       cancelGroupBindings?.();
     };
-  }, [open, loadCatalog, groupBindingsState, loadGroupBindings, refreshGroupBindings]);
+  }, [open, loadCatalog]);
+
+  const incomingGroupSignature = useMemo(() => {
+    const state = groupBindingsState ?? { status: "ready", bindings: [] };
+    if (state.status === "ready") {
+      return `ready:${state.bindings
+        .map(
+          (binding) =>
+            `${binding.roomId}:${binding.memberId}:${binding.roomTitle}:${binding.displayName}`,
+        )
+        .join("|")}`;
+    }
+    if (state.status === "error") {
+      return `error:${state.message ?? ""}`;
+    }
+    return "loading";
+  }, [groupBindingsState]);
+
+  useEffect(() => {
+    if (!open) return;
+    const incoming = latestGroupBindingsStateRef.current;
+    setResolvedGroupState((prev) => {
+      if (incoming.status === "ready") return incoming;
+      if (prev.status === "ready") return prev;
+      return incoming;
+    });
+  }, [open, incomingGroupSignature]);
 
   const harnesses = useMemo(() => orderedHarnesses(catalog), [catalog]);
   const selectedGroup = useMemo(

@@ -862,8 +862,27 @@ export function apply(ctx: ClientContext): void {
       );
       const matchingFailure =
         result.groupRebindFailures?.find(
-          (failure) => failure.roomId === roomId || failure.memberId === member.memberId,
-        ) ?? result.groupRebindFailures?.[0];
+          (failure) => failure.roomId === roomId && failure.memberId === member.memberId,
+        ) ??
+        result.groupRebindFailures?.find((failure) => failure.roomId === roomId) ??
+        result.groupRebindFailures?.[0];
+      if (rebound && result.groupRebindFailures && result.groupRebindFailures.length > 0) {
+        const otherFailures = result.groupRebindFailures.filter(
+          (failure) => !(failure.roomId === roomId && failure.memberId === member.memberId),
+        );
+        if (otherFailures.length > 0) {
+          const detail = otherFailures
+            .map((failure) =>
+              failure.roomTitle ? `${failure.roomTitle}: ${failure.message}` : failure.message,
+            )
+            .join("; ");
+          const activeLocale = ctx.locale.getLocale().active;
+          const noticeText = activeLocale.startsWith("zh")
+            ? `当前群席位已切换，但其他绑定该会话的群聊未能自动更新：${detail}`
+            : `Updated this group seat, but other Group Chats bound to this session could not be updated automatically: ${detail}`;
+          groupStore.showNotice(noticeText);
+        }
+      }
       return {
         targetSessionId: result.sessionId,
         rebound,

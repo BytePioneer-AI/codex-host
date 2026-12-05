@@ -311,58 +311,51 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
   const { rpc, call } = makeSessions();
   const draft = await call<{ sessionId: string }>("session/create", { cwd: source.cwd });
 
-  assert.equal(
-    (
-      await rpc.dispatch("session/handoff", {
-        args: { request: { sessionId: draft.sessionId, targetHarnessId: "codex" } },
-      })
-    ).ok,
-    false,
-  );
-  assert.equal(
-    (
-      await rpc.dispatch("session/handoff", {
-        args: { request: { sessionId: source.id, targetHarnessId: "" } },
-      })
-    ).ok,
-    false,
-  );
-  assert.equal(
-    (
-      await rpc.dispatch("session/handoff", {
-        args: {
-          request: {
-            sessionId: source.id,
-            targetHarnessId: "codex",
-            rebindGroupMembers: "yes",
-          },
-        },
-      })
-    ).ok,
-    false,
-  );
-  assert.equal(
-    (
-      await rpc.dispatch("session/handoff", {
-        args: {
-          request: {
-            sessionId: source.id,
-            targetHarnessId: "codex",
-            expectedGroupMember: { roomId: "", memberId: "m1" },
-          },
-        },
-      })
-    ).ok,
-    false,
-  );
-  assert.equal(
-    (
-      await rpc.dispatch("session/handoff", {
-        args: { request: { sessionId: source.id, targetHarnessId: "codex" } },
-      })
-    ).ok,
-    false,
-  );
+  const draftRes = await rpc.dispatch("session/handoff", {
+    args: { request: { sessionId: draft.sessionId, targetHarnessId: "codex" } },
+  });
+  assert.equal(draftRes.ok, false);
+  assert.equal(draftRes.error.code, "session/handoff-unavailable");
+
+  const emptyRes = await rpc.dispatch("session/handoff", {
+    args: { request: { sessionId: source.id, targetHarnessId: "codex" } },
+  });
+  assert.equal(emptyRes.ok, false);
+  assert.equal(emptyRes.error.code, "session/handoff-unavailable");
+
+  // Use a source session WITH completed turns so invalid-param checks cannot be masked by empty history.
+  const populated = fixture(t, 2);
+  const populatedRpc = populated.makeSessions().rpc;
+
+  const emptyHarnessRes = await populatedRpc.dispatch("session/handoff", {
+    args: { request: { sessionId: populated.source.id, targetHarnessId: "" } },
+  });
+  assert.equal(emptyHarnessRes.ok, false);
+  assert.equal(emptyHarnessRes.error.code, "session/handoff-invalid");
+
+  const badRebindFlagRes = await populatedRpc.dispatch("session/handoff", {
+    args: {
+      request: {
+        sessionId: populated.source.id,
+        targetHarnessId: "codex",
+        rebindGroupMembers: "yes",
+      },
+    },
+  });
+  assert.equal(badRebindFlagRes.ok, false);
+  assert.equal(badRebindFlagRes.error.code, "session/handoff-invalid");
+
+  const badExpectedMemberRes = await populatedRpc.dispatch("session/handoff", {
+    args: {
+      request: {
+        sessionId: populated.source.id,
+        targetHarnessId: "codex",
+        expectedGroupMember: { roomId: "", memberId: "m1" },
+      },
+    },
+  });
+  assert.equal(badExpectedMemberRes.ok, false);
+  assert.equal(badExpectedMemberRes.error.code, "session/handoff-invalid");
 
   // Retired view rejected before hitting Host.
   const host2 = new FakeChHost();
@@ -377,6 +370,10 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
   );
   assert.equal(
     host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD),
+    false,
+  );
+  assert.equal(
+    populated.host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD),
     false,
   );
   assert.equal(

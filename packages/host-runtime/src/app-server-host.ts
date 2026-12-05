@@ -188,6 +188,7 @@ import {
   threadInspectionParamsSchema,
   threadInspectionSchema,
   threadHandoffParamsSchema,
+  type ThreadHandoffResult,
   threadModelSelectParamsSchema,
   threadUsageInspectionParamsSchema,
   threadUsageInspectionSchema,
@@ -7935,82 +7936,91 @@ export class AppServerHost {
     const shouldRebindGroups =
       parsed.data.rebindGroupMembers !== false &&
       !this.#options.sharedThreads?.options.delegateCreates;
+    let releaseGroupHandoffGuard: () => void = () => {};
     if (
       !this.#options.sharedThreads?.options.delegateCreates &&
       (shouldRebindGroups || parsed.data.expectedGroupMember !== undefined)
     ) {
       try {
-        await this.#groups.verifyHandoffGroupPreconditions({
+        releaseGroupHandoffGuard = await this.#groups.beginGroupHandoffGuard({
           sourceThreadId: parsed.data.sourceThreadId,
           expectedGroupMember: parsed.data.expectedGroupMember,
           rebindGroupMembers: shouldRebindGroups,
         });
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Group member handoff precondition failed";
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const message = rawMessage.trim() || "Group member handoff precondition failed";
         await this.#writer.json(rpcError(request, -32000, message));
         return;
       }
     }
-    const execution = await executeThreadHandoff({
-      params: parsed.data,
-      adapters: this.#externalAdapters,
-      repository: this.#repository,
-      runtime: this.#externalRuntime,
-      environment: this.#options.environment ?? process.env,
-      getRole: (slug) => this.#roles.get(slug),
-      harnessLabel: (harnessId) => this.#harnessDisplayLabel(harnessId),
-      locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
-      resolveExternalThread: (threadId) => this.#resolveExternalThread(threadId),
-      refreshExternalThread: (thread) => this.#refreshExternalThread(thread),
-      externalHistoryTurns: (thread) => this.#externalHistoryTurns(thread),
-      registerExternalThread: (input) => this.#registerExternalThread(input),
-      requestOfficial: (method, params) => this.#requestOfficial(method, params),
-      diagnose: (error) => this.#diagnose(error),
-    });
-    if (!execution.ok) {
-      await this.#writer.json(rpcError(request, execution.error.code, execution.error.message));
-      return;
-    }
-    let result = execution.result;
-    if (shouldRebindGroups) {
-      try {
-        const rebindOutcome = await this.#groups.rebindThreadsForHandoff({
-          sourceThreadId: parsed.data.sourceThreadId,
-          targetThread: {
-            threadId: execution.result.threadId,
-            harnessId: execution.result.handoff.targetHarnessId,
-          },
-          expectedGroupMember: parsed.data.expectedGroupMember,
-        });
-        if (rebindOutcome.reboundGroups.length > 0 || rebindOutcome.failures.length > 0) {
+    let execution: Awaited<ReturnType<typeof executeThreadHandoff>>;
+    let result: ThreadHandoffResult;
+    try {
+      execution = await executeThreadHandoff({
+        params: parsed.data,
+        adapters: this.#externalAdapters,
+        repository: this.#repository,
+        runtime: this.#externalRuntime,
+        environment: this.#options.environment ?? process.env,
+        getRole: (slug) => this.#roles.get(slug),
+        harnessLabel: (harnessId) => this.#harnessDisplayLabel(harnessId),
+        locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
+        resolveExternalThread: (threadId) => this.#resolveExternalThread(threadId),
+        refreshExternalThread: (thread) => this.#refreshExternalThread(thread),
+        externalHistoryTurns: (thread) => this.#externalHistoryTurns(thread),
+        registerExternalThread: (input) => this.#registerExternalThread(input),
+        requestOfficial: (method, params) => this.#requestOfficial(method, params),
+        diagnose: (error) => this.#diagnose(error),
+      });
+      if (!execution.ok) {
+        await this.#writer.json(rpcError(request, execution.error.code, execution.error.message));
+        return;
+      }
+      result = execution.result;
+      if (shouldRebindGroups) {
+        try {
+          const rebindOutcome = await this.#groups.rebindThreadsForHandoff({
+            sourceThreadId: parsed.data.sourceThreadId,
+            targetThread: {
+              threadId: execution.result.threadId,
+              harnessId: execution.result.handoff.targetHarnessId,
+            },
+            expectedGroupMember: parsed.data.expectedGroupMember,
+          });
+          if (rebindOutcome.reboundGroups.length > 0 || rebindOutcome.failures.length > 0) {
+            result = {
+              ...execution.result,
+              ...(rebindOutcome.reboundGroups.length > 0
+                ? { reboundGroups: rebindOutcome.reboundGroups }
+                : {}),
+              ...(rebindOutcome.failures.length > 0
+                ? { groupRebindFailures: rebindOutcome.failures }
+                : {}),
+            };
+          }
+        } catch (error) {
+          this.#diagnose(error);
+          const rawMessage = error instanceof Error ? error.message : String(error);
           result = {
             ...execution.result,
-            ...(rebindOutcome.reboundGroups.length > 0
-              ? { reboundGroups: rebindOutcome.reboundGroups }
-              : {}),
-            ...(rebindOutcome.failures.length > 0
-              ? { groupRebindFailures: rebindOutcome.failures }
-              : {}),
+            groupRebindFailures: [
+              {
+                ...(parsed.data.expectedGroupMember
+                  ? {
+                      roomId: parsed.data.expectedGroupMember.roomId,
+                      memberId: parsed.data.expectedGroupMember.memberId,
+                    }
+                  : {}),
+                message:
+                  rawMessage.trim() || "Failed to update group member binding after handoff.",
+              },
+            ],
           };
         }
-      } catch (error) {
-        this.#diagnose(error);
-        result = {
-          ...execution.result,
-          groupRebindFailures: [
-            {
-              ...(parsed.data.expectedGroupMember
-                ? {
-                    roomId: parsed.data.expectedGroupMember.roomId,
-                    memberId: parsed.data.expectedGroupMember.memberId,
-                  }
-                : {}),
-              message: error instanceof Error ? error.message : String(error),
-            },
-          ],
-        };
       }
+    } finally {
+      releaseGroupHandoffGuard();
     }
     await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
     this.clientEvents.changed(execution.result.threadId, "codexhost/thread/tree/changed");

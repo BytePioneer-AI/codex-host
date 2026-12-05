@@ -341,6 +341,12 @@ Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射
 
 `HarnessAdapter.readSnapshot?(input)` 是可选的无状态只读入口，允许支持本地历史解析的 Adapter（当前包括 Pi、OMP、Antigravity、Claude Code）直接从原生历史文件/数据库投影 `HostThreadSnapshot`，无需 `open({ kind: "resume" })` 或拉起 Harness 子进程；Broker 通过 `adapter.readSnapshot` 转发该方法，未实现时返回 `unsupported`。Host 在 `thread/read`、`thread/turns/list`、`thread/items/list`、`ClientChannelHost.clientSnapshot` 以及委派 `/v1/thread/read`、`exportThread` 中对未加载（或已故障空闲）的外部 Thread 优先走冷读（未运行的 Subagent Thread 同样优先走 `adapter.subagents.readSnapshot` 无状态冷读，不常驻 `ReadonlySnapshotSession`），且只读路径不重置已加载会话的 `idleRelease` 空闲计时器、不因补齐历史 Turn 映射或迁移 `transportModelId` 而改写 `updatedAt`。当 Adapter 返回 `unsupported` 时：委派 `/v1/thread/read` 与 `exportThread` 走受并发上限约束的临时恢复-读取-释放回退（经 `ExternalThreadLifecycle.release()` 确认关闭，不注册进常驻 `#threads`）；Desktop/Web 交互式读取（`thread/read`、`thread/turns/list`、`clientSnapshot`）则回退到热恢复以便复用会话。父会话空闲释放时同步回收其已加载的子 Agent 会话。冷读返回 `persistentPlan: true` 的快照在 `thread/read` 时同样重放 `turn/plan/updated`，挂靠 Side Chat 仍按 `ownTurns` 裁剪父会话历史。
 
+## 共享 ACP 积木
+
+`@codexhost/adapter-acp` 为 ACP 插件提供进程生命周期、会话通知路由、Turn 输出投影、交互注册和回放分组。插件直接使用 SDK 的 `ClientSideConnection`，负责原生初始化、认证、会话能力、工具归类及 Native Turn Ref。共享包通过插件构建进入发行产物，测试用内存 Agent 从 `@codexhost/adapter-acp/testing` 导入。
+
+`AcpProcess` 在 SDK 收到 RPC 响应前按线序投递同一流中先到达的会话更新。插件应在 Turn 的全部工作完成后将 `AcpSessionRouter` 切回 idle，并在取消、故障或关闭时调用 `AcpInteractions.cancelAll()` 结束待决交互。启用退出排空窗口时，进程退出后仍可投递已写入的更新，新的交互请求会返回取消。回放完成后，插件须检查 `replayOverflow`，并以原生身份规则核对 `groupReplayTurns` 产生的分组。
+
 ## 构建、发行与远程路径
 
 `npm run build:typescript` 在 TypeScript 编译后执行 `npm run build:plugins`，按发行清单生成 Host 的相邻插件目录。`npm start` 沿用这个构建路径；`--no-build` 需要之前已生成插件产物。根目录普通发行构建包含预装插件，核心 Host 自身则不依赖这些 Adapter 包。

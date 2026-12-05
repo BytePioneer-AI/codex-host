@@ -67,11 +67,14 @@
 /* `hidden="until-found"` retains a zero-height box so browser find can reveal
    its subtree. Direct Chat Node Seats and auxiliary rows share one flow;
    hidden and genuinely empty Seats do not contribute spacing.
-   Empty slot wrappers are tracked via `[data-chat-empty]` rather than `:has()`. */
-.column
-  > :not([hidden]):not(.flowItem:is(:empty, [data-chat-empty]))
-  ~ :not([hidden]):not(.flowItem:is(:empty, [data-chat-empty])) {
+   Empty slot wrappers are tracked via `[data-chat-empty]` rather than `:has()`.
+   Avoids O(N²) general-sibling (`~`) matching across long flat columns. */
+.column > :not([hidden]):not(.flowItem:is(:empty, [data-chat-empty])) {
   margin-top: var(--dsh-chat-flow-gap, 6px);
+}
+
+.column > :nth-child(1 of :not([hidden]):not(.flowItem:is(:empty, [data-chat-empty]))) {
+  margin-top: 0;
 }
 
 /* Process rows sit 6px apart; an Assistant response is separated from its

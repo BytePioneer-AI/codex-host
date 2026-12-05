@@ -55,6 +55,22 @@ function domToReact(node: ChildNode, key: number): ReactNode {
     : createElement(element.localName, props, ...children);
 }
 
+/** Maximum rendered TeX fragments retained across thread switches. */
+export const KATEX_CACHE_MAX_ENTRIES = 200;
+const KATEX_CACHE_MAX_SOURCE_CHARS = 16_384;
+
+const katexCache = new Map<string, ReactNode>();
+
+/** Clear the module-wide {@link renderTexToReact} LRU cache (primarily for tests). */
+export function resetKatexCache(): void {
+  katexCache.clear();
+}
+
+/** Report current entry count of the {@link renderTexToReact} LRU cache. */
+export function getKatexCacheSize(): number {
+  return katexCache.size;
+}
+
 /**
  * Render TeX source to React elements through KaTeX.
  * @param value - The TeX source (math node value; fenced `math` blocks append
@@ -64,6 +80,16 @@ function domToReact(node: ChildNode, key: number): ReactNode {
  * parse (colored with KaTeX's stock `errorColor`, matching rehype-katex).
  */
 export function renderTexToReact(value: string, displayMode: boolean): ReactNode {
+  const cacheable = value.length <= KATEX_CACHE_MAX_SOURCE_CHARS;
+  const cacheKey = cacheable ? `${displayMode ? "1" : "0"}\0${value}` : undefined;
+  if (cacheKey !== undefined) {
+    const cached = katexCache.get(cacheKey);
+    if (cached !== undefined) {
+      katexCache.delete(cacheKey);
+      katexCache.set(cacheKey, cached);
+      return cached;
+    }
+  }
   let html: string;
   try {
     html = katex.renderToString(value, { displayMode, throwOnError: true });
@@ -82,5 +108,15 @@ export function renderTexToReact(value: string, displayMode: boolean): ReactNode
     }
   }
   const parsed = new DOMParser().parseFromString(html, "text/html");
-  return [...parsed.body.childNodes].map(domToReact);
+  const rendered = [...parsed.body.childNodes].map(domToReact);
+  if (cacheKey !== undefined) {
+    katexCache.set(cacheKey, rendered);
+    while (katexCache.size > KATEX_CACHE_MAX_ENTRIES) {
+      const oldest = katexCache.keys().next();
+      /* v8 ignore next */
+      if (oldest.done) break;
+      katexCache.delete(oldest.value);
+    }
+  }
+  return rendered;
 }

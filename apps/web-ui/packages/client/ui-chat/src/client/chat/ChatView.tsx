@@ -41,6 +41,7 @@ import { assertNever } from "@deepseek-ai/dsh-util-values";
 import { TurnNavigator } from "./TurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
 import { mergeTurnRailItems } from "./turn-rail-items.ts";
+import { useTailFirstHydration } from "./tail-hydration.ts";
 import { useChatScroll } from "./use-chat-scroll.ts";
 import {
   REMOTE_PEER_FILE_PROXY_PATH,
@@ -501,10 +502,22 @@ export function ChatView({
     latestSteering?.source.kind === "user" && "rpcId" in latestSteering.source
       ? latestSteering.source.rpcId
       : (latestSteering?.id ?? null);
+  const { visibleEntries, tailStartIndex, tailHydrating, flushTailHydration } =
+    useTailFirstHydration({
+      sessionId,
+      entries,
+      nodeStore,
+      chatScroll,
+      viewRequest,
+    });
   const scroll = useChatScroll({
     displayReady: openState === "open" || order.length > 0,
     historyReady: openState === "open",
     order,
+    renderedCount: visibleEntries.length,
+    tailStartIndex,
+    tailHydrating,
+    onFlushTailHydration: flushTailHydration,
     firstSeq,
     lastKey,
     running,
@@ -623,7 +636,7 @@ export function ChatView({
               t={t}
             >
               <ChatNodeList
-                entries={entries}
+                entries={visibleEntries}
                 pendingInputs={pendingInputs}
                 lastInputTurn={lastInputTurn}
                 revealNodeKey={revealNodeKey}

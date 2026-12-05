@@ -596,6 +596,12 @@ export function apply(ctx: Context): void {
       uiWorkspace.startSession(workspaceId);
     },
     open: openSession,
+    prewarmSession: (sessionId) => {
+      uiWorkspace.prewarmSession(sessionId);
+    },
+    cancelPrewarmSession: () => {
+      uiWorkspace.cancelPrewarmSession();
+    },
     copyWorkingDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);

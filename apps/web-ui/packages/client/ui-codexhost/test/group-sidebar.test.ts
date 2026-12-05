@@ -7,8 +7,10 @@ import {
   canAccessGroupSharedMemory,
   canToggleMemberSidebarVisibility,
   deriveSidebarGroupRooms,
+  groupMemoryMaxBytesToKb,
   isGroupMemberVisibleInSidebar,
   parseGroupMaxAgentHopsInput,
+  parseGroupMemoryMaxKbInput,
 } from "../src/client/groups/derive.ts";
 import {
   resolveSessionGroupPrefixRoom,
@@ -243,6 +245,28 @@ describe("parseGroupMaxAgentHopsInput", () => {
     for (const invalid of ["-1", "-0", "0.5", "1.5", "201", "1e2", "", "   ", "0a", "abc"]) {
       expect(parseGroupMaxAgentHopsInput(invalid)).toBeNull();
     }
+  });
+});
+
+describe("parseGroupMemoryMaxKbInput & groupMemoryMaxBytesToKb", () => {
+  it("accepts integer KB values in 1..256 and rejects zero, negatives, decimals, and out-of-range strings", () => {
+    expect(parseGroupMemoryMaxKbInput("1")).toBe(1);
+    expect(parseGroupMemoryMaxKbInput("4")).toBe(4);
+    expect(parseGroupMemoryMaxKbInput(" 16 ")).toBe(16);
+    expect(parseGroupMemoryMaxKbInput("256")).toBe(256);
+    for (const invalid of ["0", "-1", "257", "4.5", "1e2", "", "   ", "16kb", "abc"]) {
+      expect(parseGroupMemoryMaxKbInput(invalid)).toBeNull();
+    }
+  });
+
+  it("converts byte limits to rounded and clamped integer KB values", () => {
+    expect(groupMemoryMaxBytesToKb(1_024)).toBe(1);
+    expect(groupMemoryMaxBytesToKb(4_096)).toBe(4);
+    expect(groupMemoryMaxBytesToKb(16_384)).toBe(16);
+    expect(groupMemoryMaxBytesToKb(262_144)).toBe(256);
+    expect(groupMemoryMaxBytesToKb(5_000)).toBe(5);
+    expect(groupMemoryMaxBytesToKb(512)).toBe(1);
+    expect(groupMemoryMaxBytesToKb(500_000)).toBe(256);
   });
 });
 

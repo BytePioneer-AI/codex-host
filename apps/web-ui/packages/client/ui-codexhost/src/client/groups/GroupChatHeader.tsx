@@ -10,8 +10,12 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
+  GROUP_MEMORY_BYTES_PER_KB,
+  GROUP_MEMORY_MAX_KB,
+  GROUP_MEMORY_MIN_KB,
   MAX_GROUP_AGENT_HOPS,
   resolveGroupMaxAgentHops,
+  resolveGroupMemoryMaxBytes,
   resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
@@ -44,8 +48,10 @@ import {
   canAccessGroupSharedMemory,
   canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
+  groupMemoryMaxBytesToKb,
   isGroupMemberVisibleInSidebar,
   parseGroupMaxAgentHopsInput,
+  parseGroupMemoryMaxKbInput,
   visibleRoomMembers,
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
@@ -111,14 +117,20 @@ export function GroupChatHeader({
   t,
 }: GroupChatHeaderProps): ReactNode {
   const effectiveMaxAgentHops = resolveGroupMaxAgentHops(room);
+  const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
+  const effectiveMemoryMaxKb = groupMemoryMaxBytesToKb(effectiveMemoryMaxBytes);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(room.title);
   const [hopsDraft, setHopsDraft] = useState(String(effectiveMaxAgentHops));
   const [hopsError, setHopsError] = useState<string | null>(null);
+  const [memoryMaxKbDraft, setMemoryMaxKbDraft] = useState(String(effectiveMemoryMaxKb));
+  const [memoryMaxKbError, setMemoryMaxKbError] = useState<string | null>(null);
   const activeRoomIdRef = useRef(room.roomId);
   activeRoomIdRef.current = room.roomId;
   const hopsInputId = useId();
   const hopsHintId = `${hopsInputId}-hint`;
+  const memoryMaxKbInputId = useId();
+  const memoryMaxKbHintId = `${memoryMaxKbInputId}-hint`;
   const [memberNamesOpen, setMemberNamesOpen] = useState(false);
   const [memberNameDrafts, setMemberNameDrafts] = useState<Record<string, string>>({});
   const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
@@ -160,12 +172,18 @@ export function GroupChatHeader({
   }, [room.title, effectiveMaxAgentHops]);
 
   useEffect(() => {
+    setMemoryMaxKbDraft(String(effectiveMemoryMaxKb));
+    setMemoryMaxKbError(null);
+  }, [room.roomId, effectiveMemoryMaxKb]);
+
+  useEffect(() => {
     setMemberNamesOpen(false);
     setMemberNameDrafts({});
     setTogglingVisibilityIds(new Set());
     setMemberNameError(null);
     policyQueueRef.current?.reset();
     setHopsError(null);
+    setMemoryMaxKbError(null);
     setMemoryOpen(false);
   }, [room.roomId]);
 
@@ -284,6 +302,29 @@ export function GroupChatHeader({
           if (activeRoomIdRef.current !== targetRoomId) return;
           setHopsDraft(String(previousHops));
           setHopsError(err instanceof Error ? err.message : String(err));
+        });
+    }
+  };
+
+  const commitMemoryMaxKb = (): void => {
+    const parsedKb = parseGroupMemoryMaxKbInput(memoryMaxKbDraft);
+    if (parsedKb === null) {
+      setMemoryMaxKbDraft(String(effectiveMemoryMaxKb));
+      setMemoryMaxKbError(null);
+      return;
+    }
+    setMemoryMaxKbDraft(String(parsedKb));
+    setMemoryMaxKbError(null);
+    const nextBytes = parsedKb * GROUP_MEMORY_BYTES_PER_KB;
+    if (parsedKb !== effectiveMemoryMaxKb && nextBytes !== effectiveMemoryMaxBytes) {
+      const targetRoomId = room.roomId;
+      const previousKb = effectiveMemoryMaxKb;
+      void groupStore
+        .updateRoom({ roomId: targetRoomId, memoryMaxBytes: nextBytes })
+        .catch((err: unknown) => {
+          if (activeRoomIdRef.current !== targetRoomId) return;
+          setMemoryMaxKbDraft(String(previousKb));
+          setMemoryMaxKbError(err instanceof Error ? err.message : String(err));
         });
     }
   };
@@ -419,6 +460,7 @@ export function GroupChatHeader({
               setMemberNamesOpen(false);
               setMemberNameError(null);
               setHopsError(null);
+              setMemoryMaxKbError(null);
             }}
             align="end"
             portal
@@ -563,6 +605,52 @@ export function GroupChatHeader({
                       <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
                     </div>
                   ) : null}
+                </>
+              )}
+
+              {sharedMemorySupported && (
+                <>
+                  <div className={css.settingsHopsRow}>
+                    <div>
+                      <label className={css.settingsLabel} htmlFor={memoryMaxKbInputId}>
+                        {t("settings.memoryMaxKb")}
+                      </label>
+                      <div className={css.settingsHopsHint} id={memoryMaxKbHintId}>
+                        {t("settings.memoryMaxKb.hint")}
+                      </div>
+                    </div>
+                    <input
+                      id={memoryMaxKbInputId}
+                      aria-describedby={memoryMaxKbHintId}
+                      type="number"
+                      min={GROUP_MEMORY_MIN_KB}
+                      max={GROUP_MEMORY_MAX_KB}
+                      step={1}
+                      className={css.hopsInput}
+                      value={memoryMaxKbDraft}
+                      onChange={(e) => {
+                        setMemoryMaxKbDraft(e.target.value);
+                        setMemoryMaxKbError(null);
+                      }}
+                      onCompositionStart={settingsIme.onCompositionStart}
+                      onCompositionEnd={settingsIme.onCompositionEnd}
+                      onBlur={() => {
+                        settingsIme.onBlur();
+                        commitMemoryMaxKb();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !settingsIme.isComposing(e)) {
+                          e.preventDefault();
+                          commitMemoryMaxKb();
+                        }
+                      }}
+                    />
+                  </div>
+                  {memoryMaxKbError !== null && (
+                    <div className={css.settingsMemberError} role="alert">
+                      {memoryMaxKbError}
+                    </div>
+                  )}
                 </>
               )}
 
@@ -962,6 +1050,7 @@ export function GroupChatHeader({
           open={memoryOpen}
           roomId={room.roomId}
           roomMemoryVersion={room.memoryVersion}
+          roomMemoryMaxBytes={effectiveMemoryMaxBytes}
           groupStore={groupStore}
           onClose={() => setMemoryOpen(false)}
           onNotify={setJumpHint}

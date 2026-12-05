@@ -4,6 +4,8 @@ import {
   GROUPS_CREATE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_UPDATE_METHOD,
+  GROUP_MEMORY_HARD_MAX_BYTES,
   ROLES_SAVE_METHOD,
   groupsCreateResultSchema,
   groupsGetResultSchema,
@@ -660,6 +662,45 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
       memoryVersion: 2,
       content: "",
     });
+
+    // Raising the room's memoryMaxBytes lets CLI writes exceed the default 4 KiB limit.
+    const raisedMemoryLimit = await fixture.host.handleClientRequest(GROUPS_UPDATE_METHOD, {
+      roomId: room1.roomId,
+      memoryMaxBytes: 16_384,
+    });
+    if ("error" in raisedMemoryLimit) throw new Error(raisedMemoryLimit.error.message);
+
+    const sixKbContent = "z".repeat(6_144);
+    const largeCliWrite = await cli(
+      dispatchEnv,
+      [
+        "group",
+        "memory",
+        "update",
+        room1.roomId,
+        "--content-file",
+        "-",
+        "--expected-version",
+        "2",
+        "--format",
+        "json",
+      ],
+      sixKbContent,
+    );
+    expect(largeCliWrite.code, largeCliWrite.error).toBe(0);
+    expect(JSON.parse(largeCliWrite.output)).toMatchObject({
+      memoryVersion: 3,
+      content: sixKbContent,
+    });
+
+    // Payloads above the hard cap are still rejected locally before contacting Host.
+    const overHardCap = await cli(
+      {},
+      ["group", "memory", "update", room1.roomId, "--content-file", "-"],
+      "x".repeat(GROUP_MEMORY_HARD_MAX_BYTES + 1),
+    );
+    expect(overHardCap.code).not.toBe(0);
+    expect(overHardCap.error).toContain(`${GROUP_MEMORY_HARD_MAX_BYTES}`);
 
     // Muted room member (@bob) can still read memory, but cannot update it.
     const muteBob = await fixture.host.handleClientRequest("codexhost/groups/member/update", {

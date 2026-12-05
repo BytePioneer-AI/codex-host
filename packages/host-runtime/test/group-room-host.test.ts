@@ -17,6 +17,7 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUP_MEMORY_MAX_BYTES,
   GROUP_NO_REPLY_MARKER,
   LEGACY_MAX_GROUP_AGENT_HOPS,
   ROLES_SAVE_METHOD,
@@ -1659,6 +1660,80 @@ it("rolls back shared room memory file and version when saving room metadata fai
     }),
   );
   expect(v2.memoryVersion).toBe(2);
+});
+
+it("enforces configurable per-room memoryMaxBytes on create, update, and memory writes", async () => {
+  const { fixture, call, create } = await setup();
+  const created = await create([{ kind: "harness", harnessId: "pi", handle: "a" }], {
+    memoryMaxBytes: 8_192,
+  });
+  expect(created.memoryMaxBytes).toBe(8_192);
+
+  // Room created with 8 KiB accepts 6 KiB immediately.
+  const sixKb = "m".repeat(6_144);
+  const v1 = groupsUpdateMemoryResultSchema.parse(
+    await call(GROUPS_UPDATE_MEMORY_METHOD, {
+      roomId: created.roomId,
+      content: sixKb,
+      expectedVersion: 0,
+    }),
+  );
+  expect(v1.memoryVersion).toBe(1);
+  expect(v1.content).toBe(sixKb);
+
+  // A room using default limit rejects > 4 KiB until raised via GROUPS_UPDATE_METHOD.
+  const defaultRoom = await create([{ kind: "harness", harnessId: "pi", handle: "b" }]);
+  expect(defaultRoom.memoryMaxBytes).toBeUndefined();
+
+  const rejectedDefault = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId: defaultRoom.roomId,
+    content: "x".repeat(GROUP_MEMORY_MAX_BYTES + 1),
+  });
+  expect("error" in rejectedDefault).toBe(true);
+  if ("error" in rejectedDefault) {
+    expect(rejectedDefault.error.message).toContain(`${GROUP_MEMORY_MAX_BYTES} UTF-8 bytes`);
+  }
+
+  const raised = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: defaultRoom.roomId, memoryMaxBytes: 16_384 }),
+  );
+  expect(raised.room.memoryMaxBytes).toBe(16_384);
+
+  const tenKb = "k".repeat(10_240);
+  const savedTenKb = groupsUpdateMemoryResultSchema.parse(
+    await call(GROUPS_UPDATE_MEMORY_METHOD, {
+      roomId: defaultRoom.roomId,
+      content: tenKb,
+      expectedVersion: 0,
+    }),
+  );
+  expect(savedTenKb.memoryVersion).toBe(1);
+  expect(savedTenKb.content).toBe(tenKb);
+
+  // Resetting back to default (4 KiB) omits redundant memoryMaxBytes on disk, keeps existing
+  // memory readable, and blocks new oversized writes.
+  const reset = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: defaultRoom.roomId,
+      memoryMaxBytes: GROUP_MEMORY_MAX_BYTES,
+    }),
+  );
+  expect(reset.room.memoryMaxBytes).toBeUndefined();
+
+  const stillReadable = groupsReadMemoryResultSchema.parse(
+    await call(GROUPS_READ_MEMORY_METHOD, { roomId: defaultRoom.roomId }),
+  );
+  expect(stillReadable.content).toBe(tenKb);
+
+  const rejectedAfterReset = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId: defaultRoom.roomId,
+    content: "y".repeat(GROUP_MEMORY_MAX_BYTES + 1),
+    expectedVersion: 1,
+  });
+  expect("error" in rejectedAfterReset).toBe(true);
+  if ("error" in rejectedAfterReset) {
+    expect(rejectedAfterReset.error.message).toContain(`${GROUP_MEMORY_MAX_BYTES} UTF-8 bytes`);
+  }
 });
 
 it("isolates post-compaction memory re-injection per (roomId, threadId) across shared threads", async () => {

@@ -7,6 +7,9 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
+  GROUP_MEMORY_BYTES_PER_KB,
+  GROUP_MEMORY_MAX_KB,
+  GROUP_MEMORY_MIN_KB,
   MAX_GROUP_AGENT_HOPS,
   type GroupMember,
   type GroupRoom,
@@ -211,6 +214,32 @@ export function parseGroupMaxAgentHopsInput(raw: string): number | null {
   if (!/^\d+$/u.test(trimmed)) return null;
   const parsed = Number(trimmed);
   if (!Number.isSafeInteger(parsed) || parsed > MAX_GROUP_AGENT_HOPS) return null;
+  return parsed;
+}
+
+/** Convert a room's shared memory byte limit into the integer KB value shown in Group Settings. */
+export function groupMemoryMaxBytesToKb(bytes: number): number {
+  return Math.max(
+    GROUP_MEMORY_MIN_KB,
+    Math.min(GROUP_MEMORY_MAX_KB, Math.round(bytes / GROUP_MEMORY_BYTES_PER_KB)),
+  );
+}
+
+/**
+ * Parse a shared memory size limit input strictly as an integer KB in `GROUP_MEMORY_MIN_KB..GROUP_MEMORY_MAX_KB`.
+ * Rejects zero, negatives, decimals, blanks, and out-of-range strings.
+ */
+export function parseGroupMemoryMaxKbInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/u.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < GROUP_MEMORY_MIN_KB ||
+    parsed > GROUP_MEMORY_MAX_KB
+  ) {
+    return null;
+  }
   return parsed;
 }
 

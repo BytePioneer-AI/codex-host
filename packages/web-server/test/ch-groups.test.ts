@@ -16,7 +16,8 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
-  GROUP_MEMORY_MAX_BYTES,
+  GROUP_MEMORY_HARD_MAX_BYTES,
+  GROUP_MEMORY_MIN_BYTES,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
@@ -102,7 +103,14 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     [GROUPS_GET_METHOD]: { room: ROOM, messages: [MESSAGE], hasMore: false },
     [GROUPS_CREATE_METHOD]: { room: ROOM },
     [GROUPS_UPDATE_METHOD]: {
-      room: { ...ROOM, title: "Updated Room", pinned: true, maxAgentHops: 20, relayHopLimit: 0 },
+      room: {
+        ...ROOM,
+        title: "Updated Room",
+        pinned: true,
+        maxAgentHops: 20,
+        relayHopLimit: 0,
+        memoryMaxBytes: 16_384,
+      },
     },
     [GROUPS_DELETE_METHOD]: { deleted: true },
     [GROUPS_ADD_MEMBER_METHOD]: { room: ROOM, member: MEMBER },
@@ -164,6 +172,7 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
         pinned: true,
         relayPaused: false,
         maxAgentHops: 0,
+        memoryMaxBytes: 16_384,
       },
       writes: true,
     },
@@ -251,6 +260,14 @@ it("rejects invalid Group Chat RPC params with groups/invalid before calling Hos
     { method: GROUPS_GET_METHOD, args: { roomId: "not-a-uuid" } },
     { method: GROUPS_CREATE_METHOD, args: { defaultCwd: "   ", members: [] } },
     { method: GROUPS_UPDATE_METHOD, args: { roomId: ROOM_ID, maxAgentHops: 201 } },
+    {
+      method: GROUPS_UPDATE_METHOD,
+      args: { roomId: ROOM_ID, memoryMaxBytes: GROUP_MEMORY_MIN_BYTES - 1 },
+    },
+    {
+      method: GROUPS_UPDATE_METHOD,
+      args: { roomId: ROOM_ID, memoryMaxBytes: GROUP_MEMORY_HARD_MAX_BYTES + 1 },
+    },
     { method: GROUPS_DELETE_METHOD, args: {} },
     {
       method: GROUPS_ADD_MEMBER_METHOD,
@@ -269,7 +286,7 @@ it("rejects invalid Group Chat RPC params with groups/invalid before calling Hos
     { method: GROUPS_READ_MEMORY_METHOD, args: { roomId: "bad-room" } },
     {
       method: GROUPS_UPDATE_MEMORY_METHOD,
-      args: { roomId: ROOM_ID, content: "x".repeat(GROUP_MEMORY_MAX_BYTES + 1) },
+      args: { roomId: ROOM_ID, content: "x".repeat(GROUP_MEMORY_HARD_MAX_BYTES + 1) },
     },
     { method: GROUPS_INSPECT_CWD_METHOD, args: { cwd: "   " } },
   ];

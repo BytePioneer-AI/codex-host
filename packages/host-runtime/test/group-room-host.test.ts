@@ -2698,9 +2698,7 @@ it("enforces optional leader mode: leader dispatches teammates, non-leaders can 
   const qaSession = fixture.adapter.sessions[2]!;
   const qaSnap = await qaSession.readSnapshot();
   if (!qaSnap.ok) throw new Error(qaSnap.error.message);
-  expect(qaSnap.value.turns[1]?.input[0]?.text).toContain(
-    "<leader_mode>Leader mode has been turned off.",
-  );
+  expect(qaSnap.value.turns[1]?.input[0]?.text).toContain("<leader_mode>Leader mode is now off:");
 
   // 6. Setting a leader later clears leaderClearedRosterVersion, and removing that member records it again.
   const promoted = groupsUpdateResultSchema.parse(

@@ -40,7 +40,7 @@ function omission(room: GroupRoom, seq: number | string): string {
 }
 
 const LEADER_MODE_OFF_SENTENCE =
-  "Leader mode has been turned off. The previous restriction against @mentioning other teammates no longer applies; you may @mention any teammate freely.";
+  "Leader mode is now off: you may @mention any teammate freely again.";
 
 function leaderRuleSentence(
   room: GroupRoom,

@@ -180,7 +180,7 @@ export function GroupChatHeader({
     setTogglingVisibilityIds(new Set());
     setMemberNameError(null);
     policyQueueRef.current?.reset();
-    leaderQueueRef.current?.reset();
+    leaderQueueRef.current?.setActiveRoom(room.roomId);
     setLeaderError(null);
     setHopsError(null);
     setMemoryOpen(false);
@@ -189,7 +189,7 @@ export function GroupChatHeader({
   useEffect(
     () => () => {
       policyQueueRef.current?.reset();
-      leaderQueueRef.current?.reset();
+      leaderQueueRef.current?.setActiveRoom(null);
     },
     [],
   );
@@ -203,9 +203,15 @@ export function GroupChatHeader({
   const selectLeader = (nextLeaderId: string | null): void => {
     setLeaderError(null);
     const targetRoomId = room.roomId;
-    leaderQueueRef.current?.select(nextLeaderId, savedLeaderMemberId, async (leaderMemberId) => {
-      await groupStore.updateRoom({ roomId: targetRoomId, leaderMemberId });
-    });
+    leaderQueueRef.current?.setActiveRoom(targetRoomId);
+    leaderQueueRef.current?.select(
+      targetRoomId,
+      nextLeaderId,
+      savedLeaderMemberId,
+      async (leaderMemberId) => {
+        await groupStore.updateRoom({ roomId: targetRoomId, leaderMemberId });
+      },
+    );
   };
 
   const members = visibleRoomMembers(room);

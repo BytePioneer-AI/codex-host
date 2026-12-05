@@ -351,7 +351,7 @@ it("marks the group leader in <roster> and injects role-specific leader-mode gui
   );
   expect(clearedWakeCtx).not.toContain('leader="true"');
   expect(clearedWakeCtx).toContain(
-    "<leader_mode>Leader mode has been turned off. The previous restriction against @mentioning other teammates no longer applies; you may @mention any teammate freely.</leader_mode>",
+    "<leader_mode>Leader mode is now off: you may @mention any teammate freely again.</leader_mode>",
   );
 
   // Once the member has synced past leaderClearedRosterVersion (or for a brand-new member), do not repeat it.
@@ -360,13 +360,35 @@ it("marks the group leader in <roster> and injects role-specific leader-mode gui
     { ...worker, lastRosterVersion: 3 },
     messages,
   );
-  expect(afterSyncedCtx).not.toContain("Leader mode has been turned off");
+  expect(afterSyncedCtx).not.toContain("Leader mode is now off");
   const brandNewMemberCtx = packGroupContext(
     clearedRoom,
     { ...worker, lastRosterVersion: 0 },
     messages,
   );
-  expect(brandNewMemberCtx).not.toContain("Leader mode has been turned off");
+  expect(brandNewMemberCtx).not.toContain("Leader mode is now off");
+
+  // Clearing leader mode on a valid room at the exact groupRosterFits ceiling must never increase header size.
+  const soleLeader = groupMember("lead", { displayName: "Lead", lastRosterVersion: 1, note: "" });
+  let lo = 0;
+  let hi = GROUP_CONTEXT_MAX_BYTES;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const probe = groupRoom([{ ...soleLeader, note: "n".repeat(mid) }], {
+      leaderMemberId: soleLeader.memberId,
+    });
+    if (groupRosterFits(probe)) lo = mid;
+    else hi = mid - 1;
+  }
+  const tightLeaderRoom = groupRoom([{ ...soleLeader, note: "n".repeat(lo) }], {
+    leaderMemberId: soleLeader.memberId,
+  });
+  expect(groupRosterFits(tightLeaderRoom)).toBe(true);
+  const tightClearedRoom = groupRoom([{ ...soleLeader, note: "n".repeat(lo) }], {
+    rosterVersion: 2,
+    leaderClearedRosterVersion: 2,
+  });
+  expect(groupRosterFits(tightClearedRoom)).toBe(true);
 });
 
 it("XML-escapes leader display names in first-wake rules and mid-room <leader_mode> blocks without double escaping", () => {

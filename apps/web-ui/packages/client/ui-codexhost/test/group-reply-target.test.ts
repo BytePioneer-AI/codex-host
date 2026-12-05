@@ -352,6 +352,7 @@ describe("createLatestLeaderQueue", () => {
       },
       onError: (err) => errors.push(err),
     });
+    queue.setActiveRoom("room-1");
 
     const apply = (leaderId: string | null) =>
       new Promise<void>((resolve) => {
@@ -360,11 +361,11 @@ describe("createLatestLeaderQueue", () => {
       });
 
     // Current saved leader is Alice; switch to Bob, then quickly revert back to Alice before Bob settles.
-    queue.select(bob.memberId, alice.memberId, apply);
+    queue.select("room-1", bob.memberId, alice.memberId, apply);
     expect(pending).toBe(bob.memberId);
     expect(sent).toEqual([bob.memberId]);
 
-    queue.select(alice.memberId, alice.memberId, apply);
+    queue.select("room-1", alice.memberId, alice.memberId, apply);
     expect(pending).toBe(alice.memberId);
     expect(sent).toEqual([bob.memberId]);
 
@@ -392,8 +393,9 @@ describe("createLatestLeaderQueue", () => {
       },
       onError: (err) => errors.push(err),
     });
+    queue.setActiveRoom("room-1");
 
-    queue.select(null, alice.memberId, async () => {
+    queue.select("room-1", null, alice.memberId, async () => {
       throw new Error("groups/unsupported");
     });
     expect(pending).toBeNull();
@@ -406,29 +408,53 @@ describe("createLatestLeaderQueue", () => {
     expect((errors[0] as Error).message).toBe("groups/unsupported");
   });
 
-  it("ignores stale rejections after reset on room switch", async () => {
+  it("preserves queued leader updates after switching rooms while detaching stale UI callbacks", async () => {
     let pending: string | null | undefined = undefined;
     const errors: unknown[] = [];
-    let rejectFirst: ((reason?: unknown) => void) | undefined;
+    const sent: Array<{ roomId: string; leaderId: string | null }> = [];
+    const resolvers: Array<() => void> = [];
     const queue = createLatestLeaderQueue({
       onPendingChange: (next) => {
         pending = next;
       },
       onError: (err) => errors.push(err),
     });
+    queue.setActiveRoom("room-1");
 
-    queue.select(
-      bob.memberId,
-      null,
-      () =>
-        new Promise<void>((_resolve, reject) => {
-          rejectFirst = reject;
-        }),
-    );
-    queue.reset();
+    const applyFor = (roomId: string) => (leaderId: string | null) =>
+      new Promise<void>((resolve) => {
+        sent.push({ roomId, leaderId });
+        resolvers.push(resolve);
+      });
+
+    // Room 1: A -> B (in-flight) -> C (queued), then immediately switch to Room 2.
+    queue.select("room-1", bob.memberId, alice.memberId, applyFor("room-1"));
+    queue.select("room-1", null, alice.memberId, applyFor("room-1"));
+    expect(pending).toBeNull();
+
+    queue.setActiveRoom("room-2");
     expect(pending).toBeUndefined();
 
-    rejectFirst?.(new Error("disconnected"));
+    // Room 2 saves independently without colliding with Room 1.
+    queue.select("room-2", alice.memberId, null, applyFor("room-2"));
+    expect(pending).toBe(alice.memberId);
+
+    // Room 1's first request (B) settles -> Room 1 must STILL flush its queued latest choice (null)!
+    resolvers.shift()!();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(sent).toEqual([
+      { roomId: "room-1", leaderId: bob.memberId },
+      { roomId: "room-2", leaderId: alice.memberId },
+      { roomId: "room-1", leaderId: null },
+    ]);
+    // Active UI stays pinned to Room 2's pending state.
+    expect(pending).toBe(alice.memberId);
+
+    // Finish Room 2 and Room 1's queued save.
+    resolvers.shift()!();
+    resolvers.shift()!();
     await Promise.resolve();
     await Promise.resolve();
 

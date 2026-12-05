@@ -154,6 +154,11 @@ export interface RightbarOwnerProps {
    * Before a narrow opening, includes the space from collapsing the left sidebar.
    */
   canShow: boolean;
+  /**
+   * Center column width (px) that would remain if the right panel reserves a grid track.
+   * Independent of whether a track is currently reserved, preventing push/overlay oscillation.
+   */
+  trackedCenterWidth?: number;
 }
 
 /** Required services (cordis fiber inject — the loader passes all module exports as an object plugin). */

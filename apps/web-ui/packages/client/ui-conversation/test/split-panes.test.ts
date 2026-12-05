@@ -1247,4 +1247,93 @@ describe("SplitPaneController lifecycle & re-entrancy", () => {
     expect(controller.snapshot.getSnapshot().panes.map((p) => p.sessionId)).toEqual([S1, S2]);
     controller.dispose();
   });
+
+  it("publishes viewport-capped visibleWorkspaceSnapshot and focuses matching pane via focusSession", () => {
+    let mainId: SessionId | undefined = S1;
+    const openedMain: SessionId[] = [];
+    const sessions = {
+      list: {
+        getSnapshot: () => ({
+          phase: "ready" as const,
+          ids: [S1, S2, S3],
+          byId: {
+            [S1]: { id: S1, retainedBy: mainId === S1 ? { mainView: 1 } : {} },
+            [S2]: { id: S2, retainedBy: mainId === S2 ? { mainView: 1 } : {} },
+            [S3]: { id: S3, retainedBy: mainId === S3 ? { mainView: 1 } : {} },
+          },
+        }),
+        subscribe: () => () => {},
+      },
+      binding: () => undefined,
+      retain: vi.fn((target: SessionId) => ({
+        sessionId: target,
+        ready: Promise.resolve(),
+        release: vi.fn(),
+      })),
+    } as unknown as ISessions;
+
+    const controller = new SplitPaneController({
+      sessions,
+      openMainSession: (id) => {
+        mainId = id;
+        openedMain.push(id);
+      },
+    });
+    controller.setMaxPanes(3);
+    controller.openInSplit({
+      sessionId: S2,
+      targetPaneId: "pane-1",
+      intent: "split-right",
+      maxPanes: 3,
+    });
+    controller.openInSplit({
+      sessionId: S3,
+      targetPaneId: "pane-2",
+      intent: "split-right",
+      maxPanes: 3,
+    });
+
+    expect(controller.visibleWorkspaceSnapshot.getSnapshot()).toEqual({
+      focusedPaneId: "pane-3",
+      panes: [
+        { id: "pane-1", sessionId: S1, focused: false },
+        { id: "pane-2", sessionId: S2, focused: false },
+        { id: "pane-3", sessionId: S3, focused: true },
+      ],
+    });
+
+    // Weight-only resize must not trigger spurious visibleWorkspaceSnapshot notifications.
+    const visibleListener = vi.fn();
+    const unsubscribe = controller.visibleWorkspaceSnapshot.subscribe(visibleListener);
+    controller.resizeAdjacent(0, 60, 1200);
+    expect(visibleListener).not.toHaveBeenCalled();
+
+    // Narrowing maxPanes to 2 updates visibleWorkspaceSnapshot to the 2 visible panes keeping focus.
+    controller.setMaxPanes(2);
+    expect(visibleListener).toHaveBeenCalledTimes(1);
+    expect(controller.visibleWorkspaceSnapshot.getSnapshot()).toEqual({
+      focusedPaneId: "pane-3",
+      panes: [
+        { id: "pane-2", sessionId: S2, focused: false },
+        { id: "pane-3", sessionId: S3, focused: true },
+      ],
+    });
+
+    // focusSession focuses the pane hosting S1 and syncs mainView; unknown session is a no-op.
+    controller.focusSession("missing-session" as SessionId);
+    expect(controller.visibleWorkspaceSnapshot.getSnapshot().focusedPaneId).toBe("pane-3");
+
+    controller.focusSession(S1);
+    expect(openedMain.at(-1)).toBe(S1);
+    expect(controller.visibleWorkspaceSnapshot.getSnapshot()).toEqual({
+      focusedPaneId: "pane-1",
+      panes: [
+        { id: "pane-1", sessionId: S1, focused: true },
+        { id: "pane-2", sessionId: S2, focused: false },
+      ],
+    });
+
+    unsubscribe();
+    controller.dispose();
+  });
 });

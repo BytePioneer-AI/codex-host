@@ -17,6 +17,8 @@ export interface SplitPaneContextValue {
   readonly paneId: SplitPaneId | undefined;
   /** Close this split pane; undefined in single-pane mode. */
   readonly onClosePane: (() => void) | undefined;
+  /** True while this pane owns an active split drop preview (suppresses reference drop overlay). */
+  readonly splitDropActive: boolean;
 }
 
 const DEFAULT_SPLIT_PANE_CONTEXT: SplitPaneContextValue = {
@@ -27,6 +29,7 @@ const DEFAULT_SPLIT_PANE_CONTEXT: SplitPaneContextValue = {
   isLast: true,
   paneId: undefined,
   onClosePane: undefined,
+  splitDropActive: false,
 };
 
 export const SplitPaneContext = createContext<SplitPaneContextValue>(DEFAULT_SPLIT_PANE_CONTEXT);

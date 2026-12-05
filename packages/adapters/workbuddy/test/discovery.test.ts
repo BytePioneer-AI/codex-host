@@ -8,7 +8,7 @@ const internationalRelease = (cli: string) => {
 };
 
 describe("WorkBuddy app discovery", () => {
-  it.each(["WorkBuddy.exe", "WorkBuddy AI.exe", "WorkBuddyAI.exe"])(
+  it.each(["WorkBuddy.exe", "WorkBuddy AI.exe", "WorkBuddyAI.exe", "WorkBuddyAI-app.exe"])(
     "finds %s inside a selected installation directory",
     (name) => {
       const directory = "D:\\自定义 WorkBuddy";
@@ -45,6 +45,11 @@ describe("WorkBuddy app discovery", () => {
     [
       "win32",
       "D:\\Custom Apps\\WorkBuddyAI.exe",
+      "D:\\Custom Apps\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy",
+    ],
+    [
+      "win32",
+      "D:\\Custom Apps\\WorkBuddyAI-app.exe",
       "D:\\Custom Apps\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy",
     ],
     [
@@ -121,38 +126,72 @@ describe("WorkBuddy app discovery", () => {
     });
   });
 
-  it("falls back to the 5.12+ launcher versions/<version>/ layout on Windows", () => {
-    const root = "C:\\Users\\Test\\AppData\\Local\\Programs\\WorkBuddy";
-    const versionRoot = `${root}\\versions\\5.12.1`;
-    const launcher = `${root}\\WorkBuddy.exe`;
-    const executable = `${versionRoot}\\WorkBuddy-app.exe`;
+  it.each([
+    ["WorkBuddy", "WorkBuddy.exe", "WorkBuddy-app.exe", "5.12.1"],
+    ["WorkBuddyAI", "WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "5.12.3"],
+  ])(
+    "falls back to the 5.12+ launcher versions/<version>/ layout on Windows (%s)",
+    (folder, launcherName, appName, version) => {
+      const root = `C:\\Users\\Test\\AppData\\Local\\Programs\\${folder}`;
+      const versionRoot = `${root}\\versions\\${version}`;
+      const launcher = `${root}\\${launcherName}`;
+      const executable = `${versionRoot}\\${appName}`;
+      const cli = `${versionRoot}\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`;
+      const invocation = workBuddyInvocation(
+        {
+          USERPROFILE: "C:\\Users\\Test",
+          LOCALAPPDATA: "C:\\Users\\Test\\AppData\\Local",
+          PATH: root,
+        },
+        true,
+        {
+          readProduct: internationalRelease,
+          platform: "win32",
+          isExecutable: (candidate) =>
+            [launcher, executable, cli].some(
+              (file) => file.toLowerCase() === candidate.toLowerCase(),
+            ),
+          subdirectories: (candidate) =>
+            candidate.toLowerCase() === `${root}\\versions`.toLowerCase() ? [version] : [],
+        },
+      );
+      expect(invocation.command.toLowerCase()).toBe(executable.toLowerCase());
+      expect(invocation.arguments).toEqual([
+        "--eval",
+        expect.any(String),
+        cli,
+        "--acp",
+        "--no-session-persistence",
+      ]);
+      expect(invocation.environment.ELECTRON_RUN_AS_NODE).toBe("1");
+    },
+  );
+
+  it("finds WorkBuddyAI-app.exe when a versioned WorkBuddyAI root directory is configured on Windows", () => {
+    const root = "D:\\自定义 WorkBuddyAI";
+    const versionRoot = `${root}\\versions\\5.12.3`;
+    const launcher = `${root}\\WorkBuddyAI.exe`;
+    const executable = `${versionRoot}\\WorkBuddyAI-app.exe`;
     const cli = `${versionRoot}\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`;
     const invocation = workBuddyInvocation(
-      {
-        USERPROFILE: "C:\\Users\\Test",
-        LOCALAPPDATA: "C:\\Users\\Test\\AppData\\Local",
-        PATH: root,
-      },
-      true,
+      { USERPROFILE: "C:\\Users\\Test", CODEXHOST_WORKBUDDY_COMMAND: root },
+      false,
       {
         readProduct: internationalRelease,
         platform: "win32",
+        isDirectory: (candidate) => candidate === root,
         isExecutable: (candidate) =>
           [launcher, executable, cli].some(
             (file) => file.toLowerCase() === candidate.toLowerCase(),
           ),
+        isFile: () => false,
         subdirectories: (candidate) =>
-          candidate.toLowerCase() === `${root}\\versions`.toLowerCase() ? ["5.12.1"] : [],
+          candidate.toLowerCase() === `${root}\\versions`.toLowerCase() ? ["5.12.3"] : [],
       },
     );
     expect(invocation.command.toLowerCase()).toBe(executable.toLowerCase());
-    expect(invocation.arguments).toEqual([
-      "--eval",
-      expect.any(String),
-      cli,
-      "--acp",
-      "--no-session-persistence",
-    ]);
+    expect(invocation.bundledCliPath?.toLowerCase()).toBe(cli.toLowerCase());
+    expect(invocation.arguments).toEqual(["--eval", expect.any(String), cli, "--acp"]);
     expect(invocation.environment.ELECTRON_RUN_AS_NODE).toBe("1");
   });
 
@@ -193,26 +232,32 @@ describe("WorkBuddy app discovery", () => {
     expect(invocation.environment.ELECTRON_RUN_AS_NODE).toBe("1");
   });
 
-  it("finds WorkBuddy-app.exe when a versions/<version> directory is configured on Windows", () => {
-    const directory = "C:\\Users\\Test\\AppData\\Local\\Programs\\WorkBuddy\\versions\\5.12.1";
-    const executable = `${directory}\\WorkBuddy-app.exe`;
-    const cli = `${directory}\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`;
-    const invocation = workBuddyInvocation(
-      { USERPROFILE: "C:\\Users\\Test", CODEXHOST_WORKBUDDY_COMMAND: directory },
-      false,
-      {
-        readProduct: internationalRelease,
-        platform: "win32",
-        isDirectory: (candidate) => candidate === directory,
-        isExecutable: (candidate) =>
-          [executable, cli].some((file) => file.toLowerCase() === candidate.toLowerCase()),
-      },
-    );
-    expect(invocation.command.toLowerCase()).toBe(executable.toLowerCase());
-    expect(invocation.bundledCliPath?.toLowerCase()).toBe(cli.toLowerCase());
-    expect(invocation.arguments).toEqual(["--eval", expect.any(String), cli, "--acp"]);
-    expect(invocation.environment.ELECTRON_RUN_AS_NODE).toBe("1");
-  });
+  it.each([
+    ["WorkBuddy", "WorkBuddy-app.exe", "5.12.1"],
+    ["WorkBuddyAI", "WorkBuddyAI-app.exe", "5.12.3"],
+  ])(
+    "finds %s when a versions/<version> directory is configured on Windows (%s)",
+    (folder, appName, version) => {
+      const directory = `C:\\Users\\Test\\AppData\\Local\\Programs\\${folder}\\versions\\${version}`;
+      const executable = `${directory}\\${appName}`;
+      const cli = `${directory}\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy`;
+      const invocation = workBuddyInvocation(
+        { USERPROFILE: "C:\\Users\\Test", CODEXHOST_WORKBUDDY_COMMAND: directory },
+        false,
+        {
+          readProduct: internationalRelease,
+          platform: "win32",
+          isDirectory: (candidate) => candidate === directory,
+          isExecutable: (candidate) =>
+            [executable, cli].some((file) => file.toLowerCase() === candidate.toLowerCase()),
+        },
+      );
+      expect(invocation.command.toLowerCase()).toBe(executable.toLowerCase());
+      expect(invocation.bundledCliPath?.toLowerCase()).toBe(cli.toLowerCase());
+      expect(invocation.arguments).toEqual(["--eval", expect.any(String), cli, "--acp"]);
+      expect(invocation.environment.ELECTRON_RUN_AS_NODE).toBe("1");
+    },
+  );
 
   it.each([
     "/Applications/WorkBuddy.app",

@@ -1,5 +1,5 @@
 import type { SessionNotification, ToolCallContent } from "@agentclientprotocol/sdk";
-import { createTwoFilesPatch } from "diff";
+import { acpFileChanges, groupReplayTurns } from "@codexhost/adapter-acp";
 import type {
   HostEvent,
   HostFileChange,
@@ -27,34 +27,16 @@ import {
 const TOOL_OUTPUT_LIMIT = 100_000;
 
 function cursorFileChanges(content: ToolCallContent[]): HostFileChange[] {
-  const changes: HostFileChange[] = [];
-  let remaining = TOOL_OUTPUT_LIMIT;
-  for (const entry of content) {
-    if (entry.type !== "diff" || entry.oldText === entry.newText) continue;
-    // Cursor 2026.09.10's new-file diffString fallback includes patch headers
-    // as content and loses newline information. Do not fabricate a repaired file.
-    const leakedHeader = `++ b/${entry.path}`;
-    if (
-      entry.oldText === "-- /dev/null" &&
-      (entry.newText === leakedHeader || entry.newText.startsWith(`${leakedHeader}\n`))
-    )
-      continue;
-    const kind = entry.oldText == null ? "add" : "update";
-    const unifiedDiff = createTwoFilesPatch(
-      kind === "add" ? "/dev/null" : entry.path,
-      entry.path,
-      entry.oldText ?? "",
-      entry.newText,
-      undefined,
-      undefined,
-      { timeout: 100 },
-    );
-    // A fileChange has no truncation marker. Keep whole patches or only tool output.
-    if (unifiedDiff === undefined || unifiedDiff.length > remaining) continue;
-    changes.push({ path: entry.path, kind, unifiedDiff });
-    remaining -= unifiedDiff.length;
-  }
-  return changes;
+  return acpFileChanges(
+    content.filter((entry) => {
+      if (entry.type !== "diff" || entry.oldText !== "-- /dev/null") return true;
+      // Cursor 2026.09.10's new-file diffString fallback includes patch headers
+      // as content and loses newline information.
+      const leakedHeader = `++ b/${entry.path}`;
+      return entry.newText !== leakedHeader && !entry.newText.startsWith(`${leakedHeader}\n`);
+    }),
+    TOOL_OUTPUT_LIMIT,
+  );
 }
 
 export class CursorTurnOutput {
@@ -270,24 +252,26 @@ export class CursorTurnOutput {
 export function cursorSnapshot(
   sessionId: string,
   native: CursorNativeTurn[],
-  replay: SessionNotification[],
+  replay: readonly SessionNotification[],
   nativeSubagentId?: string,
 ): HostThreadSnapshot {
   const address = nativeSubagentId === undefined ? undefined : cursorTaskAddress(nativeSubagentId);
   let childSnapshot: HostThreadSnapshot | undefined;
-  const groups: Array<{ text: string; events: SessionNotification[] }> = [];
-  for (const notification of replay) {
-    if (notification.sessionId !== sessionId) throw new Error("Cursor replay session mismatch");
-    if (notification.update.sessionUpdate === "user_message_chunk") {
-      if (notification.update.content.type !== "text")
-        throw new Error("Cursor replay contains unsupported non-text user input");
-      groups.push({ text: notification.update.content.text, events: [] });
-    } else groups.at(-1)?.events.push(notification);
-  }
+  for (const { sessionId: replaySessionId } of replay)
+    if (replaySessionId !== sessionId) throw new Error("Cursor replay session mismatch");
+  // Each native user record starts a Turn, including consecutive records.
+  const groups = groupReplayTurns(replay, () => true);
+  const prompts = groups.map(({ userChunks }) => {
+    const content = userChunks[0]?.update.content;
+    if (content?.type !== "text")
+      throw new Error("Cursor replay contains unsupported non-text user input");
+    return content.text;
+  });
   if (groups.length !== native.length) throw new Error("Cursor replay/native turn count mismatch");
-  const turns: HostTurnSnapshot[] = groups.map((group, index) => {
+  const turns: HostTurnSnapshot[] = groups.map(({ updates }, index) => {
     const identity = native[index];
-    if (!identity || identity.text !== group.text)
+    const text = prompts[index];
+    if (!identity || text === undefined || identity.text !== text)
       throw new Error("Cursor replay/native prompt mismatch");
     const items: HostItemSnapshot[] = [];
     const output = new CursorTurnOutput(
@@ -297,7 +281,7 @@ export function cursorSnapshot(
       },
       index,
     );
-    for (const event of group.events) output.update(event);
+    for (const event of updates) output.update(event);
     output.finish({ status: "succeeded" });
     if (address?.turnIndex === index && nativeSubagentId !== undefined) {
       // Reuse the replayed Task's full output, not its abbreviated card summary.
@@ -310,7 +294,7 @@ export function cursorSnapshot(
         nativeTurnKey: identity.id,
         formatVersion: 1,
       }),
-      input: [{ type: "text", text: group.text }],
+      input: [{ type: "text", text }],
       ...(cursorForkAvailable() && (index === native.length - 1 || native[index + 1]?.rewindRoot)
         ? { checkpoint: cursorCheckpoint(sessionId, identity.id) }
         : {}),

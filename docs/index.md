@@ -83,6 +83,12 @@
 | --- | --- |
 | [`harnesses/devin/devin-cli-acp-integration.md`](harnesses/devin/devin-cli-acp-integration.md) | Devin CLI 原生 ACP 插件、动态 Thinking 配置、Turn 身份与能力边界；维护 Devin Adapter 时阅读。 |
 
+### Doubao
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/doubao/doubao-harness-integration.md`](harnesses/doubao/doubao-harness-integration.md) | 豆包 CLI（`doubao acp serve`）预装 ACP 插件：登录检测、模型与推理强度、权限模式与无人值守、Turn 身份、导入与能力边界；维护 Doubao Adapter 时阅读。 |
+
 ### DeepSeek Harness
 
 | 文档 | 内容与阅读时机 |

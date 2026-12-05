@@ -49,7 +49,7 @@ function daysSince(raw: string | undefined, nowMs: number): number | null {
  * Determine whether a catalog entry is natively usable on the given host surface.
  * Appearance themes that inject only into one host (`apis.web` without `apis.desktop`,
  * or `apis.desktop` without `apis.web`) are treated as non-compatible on the opposite
- * host surface for ranking and featured placement even when they also declare a
+ * host surface for marketplace ranking even when they also declare a
  * cross-platform `page` or `widget`.
  */
 export function isHostExtensionCompatibleWithHost(
@@ -310,12 +310,11 @@ export interface SelectFeaturedHostExtensionsOptions {
 
 /**
  * Select curated Featured entries for the Marketplace home showcase:
- * - Filters out entries incompatible with the current host surface when `host` is provided.
- * - When any entry in the catalog explicitly sets `featured: true`, returns all compatible
+ * - When any entry in the catalog explicitly sets `featured: true`, returns all
  *   explicitly featured entries ordered by ascending `featuredOrder` (then dynamic score),
- *   without truncating them to `limit`.
- * - Otherwise falls back to the top `limit` compatible entries (default 3) by official tier
- *   and dynamic recommended score.
+ *   regardless of host surface and without truncating them to `limit`.
+ * - Otherwise falls back to the top `limit` entries (default 3), preferring host-compatible
+ *   entries when `host` is provided, then official tier and dynamic recommended score.
  */
 export function selectFeaturedHostExtensions(
   entries: readonly HostExtensionCatalogEntry[],
@@ -325,32 +324,32 @@ export function selectFeaturedHostExtensions(
   const fallbackLimit = Math.max(0, Math.floor(options.limit ?? HOST_EXTENSION_FEATURED_LIMIT));
   const nowMs = options.nowMs ?? Date.now();
   const host = options.host;
-  const compatible = host
-    ? entries.filter((entry) => isHostExtensionCompatibleWithHost(entry, host))
-    : [...entries];
-  if (compatible.length === 0) return [];
 
   const scores = new Map<string, number>();
-  for (const entry of compatible) {
+  for (const entry of entries) {
     scores.set(entry.id, scoreHostExtensionForRecommended(entry, nowMs));
   }
 
-  const hasExplicitFeaturedInCatalog = entries.some((entry) => entry.featured === true);
-  if (hasExplicitFeaturedInCatalog) {
-    return compatible
-      .filter((entry) => entry.featured === true)
-      .sort((left, right) => {
-        const leftOrder = left.featuredOrder ?? Number.POSITIVE_INFINITY;
-        const rightOrder = right.featuredOrder ?? Number.POSITIVE_INFINITY;
-        if (leftOrder !== rightOrder) return leftOrder - rightOrder;
-        return compareByRecommendedScore(left, right, scores);
-      });
+  const explicitFeatured = entries.filter((entry) => entry.featured === true);
+  if (explicitFeatured.length > 0) {
+    return explicitFeatured.sort((left, right) => {
+      const leftOrder = left.featuredOrder ?? Number.POSITIVE_INFINITY;
+      const rightOrder = right.featuredOrder ?? Number.POSITIVE_INFINITY;
+      if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+      return compareByRecommendedScore(left, right, scores);
+    });
   }
 
   if (fallbackLimit === 0) return [];
 
-  return [...compatible]
+  return [...entries]
     .sort((left, right) => {
+      if (host) {
+        const compatDelta =
+          Number(isHostExtensionCompatibleWithHost(right, host)) -
+          Number(isHostExtensionCompatibleWithHost(left, host));
+        if (compatDelta !== 0) return compatDelta;
+      }
       const officialDelta =
         Number(right.trustTier === "official") - Number(left.trustTier === "official");
       if (officialDelta !== 0) return officialDelta;

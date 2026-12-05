@@ -17,6 +17,7 @@ const info = {
 };
 const row = (sessionId) => ({ sessionId, cwd: process.cwd(), updatedAt: "2026-10-01T00:00:00Z" });
 const send = (value) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...value })}\n`);
+let authenticated = false;
 // Closing must also handle a native process that ignores stdin EOF.
 if (scenario === "stalled-list" || scenario === "stalled-initialize") setInterval(() => {}, 1_000);
 for await (const line of createInterface({ input: process.stdin })) {
@@ -30,10 +31,26 @@ for await (const line of createInterface({ input: process.stdin })) {
   switch (request.method) {
     case "initialize":
       if (scenario === "stalled-initialize") continue;
-      result = { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true } };
+      result = {
+        protocolVersion: 1,
+        authMethods: scenario === "api-key" ? [{ id: "devin-browser", name: "Browser" }] : [],
+        agentCapabilities: { loadSession: true },
+      };
+      break;
+    case "authenticate":
+      if (
+        scenario !== "api-key" ||
+        request.params.methodId !== "devin-browser" ||
+        request.params._meta?.api_key !== "synthetic-key"
+      )
+        throw new Error("Invalid synthetic authentication request");
+      authenticated = true;
+      result = {};
       break;
     case "session/list":
       if (scenario === "stalled-list") continue;
+      if (scenario === "api-key" && !authenticated)
+        throw new Error("Missing synthetic authentication");
       if (scenario === "auth-error" || (scenario === "page-error" && request.params.cursor)) {
         send({
           id: request.id,

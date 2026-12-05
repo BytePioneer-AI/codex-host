@@ -18,7 +18,6 @@ import {
   formatHostExtensionOperationError,
   formatMessage,
   hasCatalogUpdate,
-  isHostExtensionCompatibleWithHost,
   parseSafeExtensionIconUrl,
   rankHostExtensionCatalogEntries,
   selectFeaturedCatalogEntries,
@@ -272,10 +271,7 @@ export function renderDesktopExtensionsMarketplaceGrid(
   };
 
   const hasExplicitFeatured = visibleEntries.some((entry) => entry.featured === true);
-  const desktopCompatibleCount = visibleEntries.filter((entry) =>
-    isHostExtensionCompatibleWithHost(entry, "desktop"),
-  ).length;
-  const showFeaturedSection = isDefaultHome && (hasExplicitFeatured || desktopCompatibleCount > 3);
+  const showFeaturedSection = isDefaultHome && (hasExplicitFeatured || visibleEntries.length > 3);
 
   const featuredEntries = showFeaturedSection
     ? selectFeaturedCatalogEntries(visibleEntries, 3)

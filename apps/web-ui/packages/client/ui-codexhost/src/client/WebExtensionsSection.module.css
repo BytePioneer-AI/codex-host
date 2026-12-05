@@ -1548,11 +1548,19 @@
   .barActions {
     width: 100%;
     margin-left: 0;
+    flex-wrap: wrap;
   }
 
   .searchBox {
-    flex: 1;
+    flex: 1 1 120px;
     width: auto;
+    min-width: 110px;
+  }
+
+  .filterButton {
+    padding: 0 8px;
+    gap: 4px;
+    font-size: 12px;
   }
 }
 
@@ -1586,11 +1594,19 @@
 :global([data-phone]) .barActions {
   width: 100%;
   margin-left: 0;
+  flex-wrap: wrap;
 }
 
 :global([data-phone]) .searchBox {
-  flex: 1;
+  flex: 1 1 120px;
   width: auto;
+  min-width: 110px;
+}
+
+:global([data-phone]) .filterButton {
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 12px;
 }
 
 :global([data-phone]) .moreMenuAnchor {

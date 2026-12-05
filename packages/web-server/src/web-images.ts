@@ -11,6 +11,11 @@ import {
   readSync,
   writeFileSync,
 } from "node:fs";
+import {
+  lstat as lstatAsync,
+  open as openAsync,
+  realpath as realpathAsync,
+} from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { imageSize } from "image-size";
@@ -160,6 +165,60 @@ export function readImageFile(path: string): Buffer {
     );
   } finally {
     if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** Async counterpart to {@link readImageFile} that keeps large local image reads off the event loop. */
+export async function readImageFileAsync(path: string): Promise<Buffer> {
+  if (process.platform === "win32") path = path.replace(/^\/(?=[A-Za-z]:[/\\])/u, "");
+  let handle: Awaited<ReturnType<typeof openAsync>> | undefined;
+  try {
+    if (
+      !isAbsolute(path) ||
+      path.startsWith("\\\\") ||
+      path.startsWith("//") ||
+      /[\u0000-\u001f\u007f]/u.test(path) ||
+      path.split(/[\\/]/u).includes("..")
+    )
+      throw new Error("Invalid local image path");
+    let expected = resolve(path);
+    for (const root of [tmpdir(), homedir(), ...(process.platform === "darwin" ? ["/tmp"] : [])]) {
+      const suffix = relative(resolve(root), expected);
+      if (suffix && suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix)) {
+        expected = join(await realpathAsync(root), suffix);
+        break;
+      }
+    }
+    const [realPath, linkStat] = await Promise.all([realpathAsync(path), lstatAsync(path)]);
+    if (realPath !== expected || linkStat.isSymbolicLink())
+      throw new Error("Image symlink refused");
+    handle = await openAsync(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    const before = await handle.stat();
+    if (!before.isFile()) throw new Error("Invalid image file");
+    if (before.size > WEB_IMAGE_LIMITS.maxImageBytes)
+      return invalid("IMAGE_TOO_LARGE", "Image exceeds 50 MiB.");
+    const buffer = Buffer.alloc(before.size + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, null);
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    const after = await handle.stat();
+    if (length !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs)
+      throw new Error("Image changed while reading");
+    return buffer.subarray(0, length);
+  } catch (error) {
+    if (error instanceof RpcError && error.code === "session/attachment-invalid") throw error;
+    throw new RpcError(
+      "session/attachment-not-found",
+      "The referenced local image is unavailable.",
+    );
+  } finally {
+    await handle?.close();
   }
 }
 

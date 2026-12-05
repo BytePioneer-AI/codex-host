@@ -21,12 +21,14 @@ import { registerSkillLibrary } from "./skill-library.tsx";
 import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";
 import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
+import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
 import { RolesAction, type RolesActionFace } from "./roles/RolesIcon.tsx";
 import { RolesPage, type RolesPageFace } from "./roles/RolesPage.tsx";
 import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "./roles/locales.ts";
 import { GroupStore } from "./groups/store.ts";
 import { GroupChatPage, type GroupChatPageFace } from "./groups/GroupChatPage.tsx";
+import { openGroupWorkspaceFile } from "./groups/open-file.ts";
 import { GroupSidebarSection } from "./groups/GroupSidebarSection.tsx";
 import { GroupSidebarRowSlot, type GroupSidebarRowFace } from "./groups/GroupSidebarRow.tsx";
 import {
@@ -65,8 +67,10 @@ import {
   type VoiceFace,
   type VoiceInputFace,
 } from "./VoiceInput.tsx";
+import { VoiceSettingsRow } from "./VoiceSettingsRow.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
+import { chatFileMentions } from "./file-mentions.ts";
 import {
   DocumentDownload,
   DocumentDownloadAction,
@@ -198,6 +202,7 @@ export const inject = [
   "remote",
   "remote.session",
   "remote.commands",
+  "remote.workspaceFiles",
   "inputTriggers",
   "theme",
   "connection",
@@ -377,10 +382,12 @@ export function apply(ctx: ClientContext): void {
     });
   }
   ctx.provide("chatMessageEditing", sentMessageEditApi);
+  ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
   ctx.provide("chatHandoff", handoffApi);
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
+  ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
   ctx.inject(["conversation"], (scope) => {
     const screenshot = new DesktopScreenshot(
       desktopScreenshotApi.capture,
@@ -754,6 +761,30 @@ export function apply(ctx: ClientContext): void {
     const loadSessionSummary = (sessionId: SessionId): Promise<void> =>
       scope.sessions.loadSummary(sessionId);
     const loadMoreSessions = (): Promise<void> => scope.sessions.loadMore();
+    const openGroupFile: NonNullable<GroupChatPageFace["openFile"]> = (path, options) =>
+      openGroupWorkspaceFile(
+        {
+          getActiveRoom: () => {
+            const snap = groupStore.store.getSnapshot();
+            return snap.rooms.find((r) => r.roomId === snap.activeRoomId);
+          },
+          getSessionCwd: (sessionId) => scope.sessions.list.getSnapshot().byId[sessionId]?.cwd,
+          jumpToMemberThread: (roomId, threadId) => {
+            groupStore.jumpToMemberThread(roomId, threadId);
+          },
+          openNativeThread: (threadId) => {
+            scope.layout.selectPanel(null);
+            scope.uiWorkspace.openSession(threadId as SessionId);
+          },
+          workspaceFiles: scope.remote.workspaceFiles,
+          openWorkspacePath: scope.remote.session.openWorkspacePath,
+          getSidebarRight: () => scope.get("sidebarRight"),
+          isNavigationCancelled: () => scope.layout.panelInfo.getSnapshot().activePanelId !== null,
+          subscribeNavigation: (listener) => scope.layout.panelInfo.subscribe(listener),
+        },
+        path,
+        options,
+      );
 
     scope.slots.inject("main", () =>
       scope.slots.register(
@@ -763,6 +794,9 @@ export function apply(ctx: ClientContext): void {
           locale: GROUPS_NS,
           inject: (): GroupChatPageFace => ({
             groupStore,
+            sessions: scope.sessions,
+            panelInfo: scope.layout.panelInfo,
+            groupPanelId: GROUP_CHAT_PANEL_ID,
             sessionsList: scope.sessions.list,
             sessionStatus: scope.uiSession.sessionStatus,
             workspacesList: scope.workspaces.list,
@@ -772,6 +806,8 @@ export function apply(ctx: ClientContext): void {
             searchSessions: searchLocalSessions,
             loadSessionSummary,
             loadMoreSessions,
+            supportsMemberSidebarVisibility: true,
+            openFile: openGroupFile,
           }),
         },
         GroupChatPage,
@@ -1075,6 +1111,17 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
       },
       NotificationsRow,
+    ),
+  );
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "codexhost.voice",
+        order: 21,
+        locale: NS,
+      },
+      VoiceSettingsRow,
     ),
   );
   const codexDesktopBridge = getCodexDesktopBridge();

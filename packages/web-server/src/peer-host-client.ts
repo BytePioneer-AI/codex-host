@@ -24,10 +24,12 @@ import {
 } from "./peer-outbound-proxy.ts";
 import { peerRequestError, readPeerJson } from "./peer-request-error.ts";
 import { RpcError } from "./transport.ts";
+import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
 
 export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}`;
+type PeerRoleAvatarPath = `/role-avatars/custom/${string}`;
 
 export interface PeerFetchInit {
   method?: string;
@@ -69,13 +71,31 @@ function isRawBodyInit(body: BodyInit | object): body is BodyInit {
   );
 }
 
+function peerChRpcTimeoutMs(
+  path: PeerFetchPath | PeerRoleAvatarPath,
+  body: BodyInit | object | undefined,
+): number | undefined {
+  if (path !== "/api/ch/v1/rpc" || !body || typeof body !== "object" || isRawBodyInit(body)) {
+    return undefined;
+  }
+  const method = "method" in body && typeof body.method === "string" ? body.method : undefined;
+  if (!method) return undefined;
+  const params = "params" in body ? body.params : undefined;
+  return (
+    c.harnessInstallationRequestTimeoutMs(method, params) ?? c.hostExtensionRequestTimeoutMs(method)
+  );
+}
+
 export async function peerFetch(
   record: PeerRecord,
-  path: PeerFetchPath,
+  path: PeerFetchPath | PeerRoleAvatarPath,
   init: PeerFetchInit = {},
 ): Promise<Response> {
   if (!record.enabled) throw new RpcError("remote/offline", "Remote peer is disabled");
-  const requestTimeoutMs = init.timeoutMs ?? (path.startsWith("/api/ch/v1/") ? 60_000 : 8_000);
+  const requestTimeoutMs =
+    init.timeoutMs ??
+    peerChRpcTimeoutMs(path, init.body) ??
+    (path.startsWith("/api/ch/v1/") ? 60_000 : 8_000);
   const handshake = new AbortController();
   const timer = init.stream ? setTimeout(() => handshake.abort(), init.timeoutMs ?? 8_000) : null;
   const headers = new Headers(init.headers);
@@ -121,7 +141,12 @@ export async function peerFetch(
         : { resolvedAddresses: init.resolvedAddresses }),
     };
     const res = await peerOutboundFetch(targetOrigin + path, requestInit);
-    if (res.ok || (res.status === 304 && headers.has("if-none-match"))) return res;
+    if (
+      path.startsWith("/role-avatars/custom/") ||
+      res.ok ||
+      (res.status === 304 && headers.has("if-none-match"))
+    )
+      return res;
     const failure = await res
       .json()
       .then((payload: unknown) => {
@@ -586,7 +611,17 @@ export class PeerHostClient {
     };
   }
 
-  private fetch(path: PeerFetchPath, method = "GET", body?: unknown, streamSignal?: AbortSignal) {
+  fetchRoleAvatar(filename: string): Promise<Response> | undefined {
+    if (this.state !== "connected" || !CUSTOM_ROLE_AVATAR_FILE.test(filename)) return;
+    return this.fetch(`/role-avatars/custom/${encodeURIComponent(filename)}`);
+  }
+
+  private fetch(
+    path: PeerFetchPath | PeerRoleAvatarPath,
+    method = "GET",
+    body?: unknown,
+    streamSignal?: AbortSignal,
+  ) {
     return peerFetch(this.record, path, {
       method,
       ...(body === undefined ? {} : { body: body as BodyInit | object }),

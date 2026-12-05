@@ -31,6 +31,7 @@ export function mountRendererComposerIndicators(composer: Element): RendererComp
   let anchor: HTMLElement | null = null;
   let contentKey = "";
   let tip: HTMLElement | null = null;
+  let observingResize = false;
 
   // Native `title` tooltips appear only after a multi-second delay, so show our own immediately.
   const hideTip = (): void => {
@@ -122,17 +123,30 @@ export function mountRendererComposerIndicators(composer: Element): RendererComp
     if (root.hidden === visible) root.hidden = !visible;
     const display = visible ? "inline-flex" : "none";
     if (root.style.display !== display) root.style.display = display;
-    // This optional chip gives up its width before public controls and never shows a clipped clock.
-    const visibility = root.scrollWidth > root.clientWidth ? "hidden" : "visible";
-    if (root.style.visibility !== visibility) root.style.visibility = visibility;
     const pending = indicators.some(({ expiresAtUnix }) => expiresAtUnix > now);
     if (!pending && timer !== undefined) {
       clearInterval(timer);
       timer = undefined;
     }
+    if (!visible) {
+      if (observingResize) {
+        if (typeof observer.unobserve === "function") observer.unobserve(root);
+        observingResize = false;
+      }
+      return;
+    }
+    if (!observingResize) {
+      observer.observe(root);
+      observingResize = true;
+    }
+    // This optional chip gives up its width before public controls and never shows a clipped clock.
+    const visibility = root.scrollWidth > root.clientWidth ? "hidden" : "visible";
+    if (root.style.visibility !== visibility) root.style.visibility = visibility;
   };
-  const observer = new ResizeObserver(refresh);
-  observer.observe(root);
+  const observer = new ResizeObserver(() => {
+    if (!observingResize) return;
+    refresh();
+  });
   refresh();
   return {
     root,

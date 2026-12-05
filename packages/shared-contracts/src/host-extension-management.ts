@@ -77,6 +77,7 @@ export const hostExtensionCatalogEntrySchema = z
       backend: z.int().positive().optional(),
     }),
     downloadUrl: downloadUrl.refine((url) => url.startsWith("https://"), "Expected HTTPS"),
+    downloads7d: z.number().int().min(0).optional(),
     featured: z.boolean().optional(),
     featuredOrder: z.int().nonnegative().optional(),
     changelog: z.array(hostExtensionChangelogEntrySchema).max(20).optional(),
@@ -207,8 +208,26 @@ const rasterDataUrlSchema = (maxBytes: number) =>
     .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/u);
 const desktopConflict = { desktopConflictWith: hostExtensionIdSchema.optional() };
 const backendState = z.enum(["none", "inactive", "starting", "running", "failed"]);
+export const HOST_EXTENSION_OPERATION_ERROR_MAX_LENGTH = 512;
+export const hostExtensionOperationStatusSchema = z.discriminatedUnion("state", [
+  z.object({
+    state: z.literal("updating"),
+    targetVersion: z.string().trim().min(1).max(128).optional(),
+    startedAt: z.iso.datetime(),
+  }),
+  z.object({
+    state: z.literal("failed"),
+    targetVersion: z.string().trim().min(1).max(128).optional(),
+    startedAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+    error: z.string().min(1).max(HOST_EXTENSION_OPERATION_ERROR_MAX_LENGTH),
+    interruptedByShutdown: z.boolean().optional(),
+  }),
+]);
+export type HostExtensionOperationStatus = z.infer<typeof hostExtensionOperationStatusSchema>;
 export const hostExtensionListItemSchema = z.discriminatedUnion("state", [
-  hostExtensionInstallationSchema.extend({
+  z.object({
+    ...hostExtensionInstallationSchema.shape,
     state: z.literal("valid"),
     enabled: z.boolean(),
     ...desktopConflict,
@@ -219,15 +238,16 @@ export const hostExtensionListItemSchema = z.discriminatedUnion("state", [
       .optional(),
     backendState: backendState.optional(),
     backendError: z.string().optional(),
+    operation: hostExtensionOperationStatusSchema.optional(),
   }),
-  z.strictObject({
+  z.object({
     state: z.enum(["invalid", "incompatible"]),
     id: z.string().min(1),
     enabled: z.boolean(),
     error: z.string(),
   }),
 ]);
-export const hostExtensionsListResultSchema = z.strictObject({
+export const hostExtensionsListResultSchema = z.object({
   revision: hostExtensionRevisionSchema,
   configuration: hostExtensionConfigurationSchema,
   diagnostics: z.array(z.string()),
@@ -269,6 +289,13 @@ export const HOST_EXTENSIONS_RPC = {
 export const HOST_EXTENSION_MANAGEMENT_METHODS = Object.freeze(Object.values(HOST_EXTENSIONS_RPC));
 export type HostExtensionManagementMethod = (typeof HOST_EXTENSION_MANAGEMENT_METHODS)[number];
 const methods: ReadonlySet<string> = new Set(HOST_EXTENSION_MANAGEMENT_METHODS);
+export const HOST_EXTENSION_MUTATION_TIMEOUT_MS = 150_000;
+export function hostExtensionRequestTimeoutMs(method: string): number | undefined {
+  return method === HOST_EXTENSIONS_RPC.install || method === HOST_EXTENSIONS_RPC.update
+    ? HOST_EXTENSION_MUTATION_TIMEOUT_MS
+    : undefined;
+}
+
 export function isHostExtensionManagementMethod(
   method: string,
 ): method is HostExtensionManagementMethod {
@@ -278,7 +305,10 @@ export function isHostExtensionManagementMethod(
 const noParams = z.strictObject({});
 const expectedRevision = { expectedRevision: hostExtensionRevisionSchema };
 const selection = z.strictObject({ ...id, ...expectedRevision });
-const installationResult = hostExtensionInstallationSchema.extend({ replaced: z.boolean() });
+const installationResult = z.object({
+  ...hostExtensionInstallationSchema.shape,
+  replaced: z.boolean(),
+});
 const mutationResult = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal("saved"), configuration: hostExtensionConfigurationSchema }),
   z.strictObject({ state: z.literal("revision-conflict"), revision: hostExtensionRevisionSchema }),
@@ -312,7 +342,12 @@ export const hostExtensionSettingsSchema = z.strictObject({
 export type HostExtensionSettings = z.infer<typeof hostExtensionSettingsSchema>;
 
 export const hostExtensionsRpcSchemas = {
-  [HOST_EXTENSIONS_RPC.list]: { params: noParams, result: hostExtensionsListResultSchema },
+  [HOST_EXTENSIONS_RPC.list]: {
+    params: z.object({
+      includeOperations: z.boolean().optional(),
+    }),
+    result: hostExtensionsListResultSchema,
+  },
   [HOST_EXTENSIONS_RPC.snapshot]: { params: noParams, result: hostExtensionsSnapshotResultSchema },
   [HOST_EXTENSIONS_RPC.catalog]: {
     params: z.strictObject({
@@ -338,6 +373,7 @@ export const hostExtensionsRpcSchemas = {
       ...id,
       expectedDigest: active.digest,
       expectedActivationId: active.activationId.optional(),
+      expectedVersion: z.string().trim().min(1).max(128).optional(),
       source: hostExtensionInstallSourceSchema.optional(),
     }),
     result: installationResult,

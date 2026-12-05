@@ -173,6 +173,7 @@ export interface ExternalTurnProjectionHost {
   >;
   readonly steering: Pick<ExternalTurnSteering, "hasPending" | "terminal">;
   onTurnCompleted?(thread: ExternalThread, turn: JsonObject): void;
+  onThreadCompacted?(thread: ExternalThread): void;
   readonly queue: Pick<ExternalThreadQueue, "pause">;
   /** Turns started by an explicit /compact command, announced when compaction begins. */
   readonly manualCompactionTurns: WeakMap<ExternalThread, HostTurnId>;
@@ -401,6 +402,9 @@ export class ExternalTurnProjection {
         method: THREAD_MANUAL_COMPACTION_STARTED_METHOD,
         params: { threadId: thread.id, turnId: event.turnId },
       });
+    }
+    if (event.type === "item.completed" && event.snapshot.item.type === "contextCompaction") {
+      this.#host.onThreadCompacted?.(thread);
     }
     if (event.type === "item.completed" && projection.projector.completed) {
       const index = thread.turns.findIndex((turn) => turn.id === event.turnId);

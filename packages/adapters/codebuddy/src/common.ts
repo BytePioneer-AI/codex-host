@@ -31,6 +31,10 @@ export interface CodeBuddyRuntimeProfile {
   readonly historyCapabilities?: HarnessSessionCapabilities["history"];
   /** The product file is authoritative even when ACP omits its Models from the option rows. */
   readonly allowUnlistedModelSelection?: boolean;
+  /** Annotate native Model labels with ACP credit multipliers. */
+  readonly modelRates?: boolean;
+  /** Native automatic Thinking option, independent of the currently selected effort. */
+  readonly defaultThinkingOptionId?: string;
 }
 
 export const CODEBUDDY_RUNTIME_PROFILE: CodeBuddyRuntimeProfile = {

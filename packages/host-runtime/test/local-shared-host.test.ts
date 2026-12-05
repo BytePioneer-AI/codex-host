@@ -521,7 +521,7 @@ it("projects the shared owner's Turn state without forwarding owner subscription
           result.snapshot.revision > revision &&
           result.snapshot.nodes[child]?.status === status
         );
-      }, 1000);
+      });
       revision = threadTreeWatchResultSchema.parse(msg.params).snapshot.revision;
     };
     await web.request("turn/start", {

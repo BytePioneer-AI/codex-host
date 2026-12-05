@@ -1,5 +1,5 @@
 import type * as ChildProcess from "node:child_process";
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn as rawSpawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -34,8 +34,12 @@ const send = (value, written) => process.stdout.write(JSON.stringify({jsonrpc:'2
 const result = (id, value) => send({id, result:value});
 const update = (update, sessionId='native', written) => send({method:'session/update',params:{sessionId,update}}, written);
 let promptId;
+let orphanPid;
 const replies={};
-if (scenario === 'wait-term') setInterval(() => {}, 1000);
+if (scenario === 'wait-term' || scenario === 'orphan-hang') setInterval(() => {}, 1000);
+if (scenario === 'orphan-eof') {
+  process.stdin.on('end', () => process.exit(0));
+}
 readline.createInterface({input:process.stdin}).on('line', (line) => {
   const req=JSON.parse(line);
   if (!req.method) { replies[req.id] = req.result; return; }
@@ -48,7 +52,18 @@ readline.createInterface({input:process.stdin}).on('line', (line) => {
       setTimeout(() => process.stderr.write('super-secret-token\\n'), 10);
       return setTimeout(() => process.exit(9), 30);
     }
-    return result(req.id,{protocolVersion:1,agentCapabilities:{loadSession:true},_meta:{params:req.params,args:process.argv.slice(1),pid:process.pid}});
+    if (scenario === 'orphan-hang' || scenario === 'orphan-eof' || scenario === 'orphan-crash') {
+      const sub = require('node:child_process').spawn(
+        process.execPath,
+        ['-e', 'setInterval(() => {}, 1000)'],
+        { stdio: 'ignore' },
+      );
+      orphanPid = sub.pid;
+      if (scenario === 'orphan-crash') {
+        setTimeout(() => process.exit(1), 25);
+      }
+    }
+    return result(req.id,{protocolVersion:1,agentCapabilities:{loadSession:true},_meta:{params:req.params,args:process.argv.slice(1),pid:process.pid,orphanPid}});
   }
   if (req.method === 'session/new') {
     if (scenario === 'session-auth') return send({id:req.id,error:{code:-32000,message:'Credentials needed'}});
@@ -233,6 +248,57 @@ describe("native ACP stdio transport", () => {
     const child = fixture.children.at(-1);
     await value.close();
     expect(child?.signalCode).toBe("SIGTERM");
+  });
+  it.skipIf(process.platform === "win32")(
+    "spawns in an isolated POSIX process group and reaps orphan grandchildren on both hang and stdin EOF",
+    async () => {
+      for (const scenario of ["orphan-hang", "orphan-eof"] as const) {
+        const value = transport(scenario);
+        const initialized = await value.initialize();
+        expect(vi.mocked(rawSpawn).mock.calls.at(-1)?.[2]).toMatchObject({ detached: true });
+        const orphanPid = Number((initialized._meta as { orphanPid?: unknown })?.orphanPid);
+        expect(Number.isInteger(orphanPid) && orphanPid > 0).toBe(true);
+        expect(() => process.kill(orphanPid, 0)).not.toThrow();
+
+        await value.close();
+        expect(() => process.kill(orphanPid, 0)).toThrow(
+          expect.objectContaining({ code: "ESRCH" }),
+        );
+      }
+    },
+  );
+  it.skipIf(process.platform === "win32")(
+    "reaps orphan grandchildren when the child crashes before close() is called",
+    async () => {
+      const onFault = vi.fn();
+      const value = transport("orphan-crash", { onFault });
+      const initialized = await value.initialize();
+      const child = fixture.children.at(-1);
+      const orphanPid = Number((initialized._meta as { orphanPid?: unknown })?.orphanPid);
+      expect(Number.isInteger(orphanPid) && orphanPid > 0).toBe(true);
+      expect(() => process.kill(orphanPid, 0)).not.toThrow();
+
+      await vi.waitFor(() => expect(child?.exitCode).toBe(1));
+      await vi.waitFor(() => expect(onFault).toHaveBeenCalledOnce());
+      await value.close();
+      expect(() => process.kill(orphanPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    },
+  );
+  it("preserves non-detached child.kill behavior on Windows", async () => {
+    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const killSpy = vi.spyOn(process, "kill");
+    try {
+      const value = transport("wait-term");
+      await open(value);
+      expect(vi.mocked(rawSpawn).mock.calls.at(-1)?.[2]).toMatchObject({ detached: false });
+      const child = fixture.children.at(-1);
+      await value.close();
+      expect(child?.signalCode).toBe("SIGTERM");
+      expect(killSpy.mock.calls.some(([pid]) => typeof pid === "number" && pid < 0)).toBe(false);
+    } finally {
+      killSpy.mockRestore();
+      platformSpy.mockRestore();
+    }
   });
   it("initializes once with elicitation only and launches the correct flags", async () => {
     const value = transport("normal", { skipPermissions: true });

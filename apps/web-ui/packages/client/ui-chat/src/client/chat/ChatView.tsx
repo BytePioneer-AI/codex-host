@@ -90,6 +90,19 @@ function openFailureMessage(error: unknown, fallback: string): string {
   return message === "" ? fallback : message;
 }
 
+function parseAnnotatedNodeKey(answerKey: string | undefined): string | undefined {
+  if (answerKey === undefined) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(answerKey);
+    if (Array.isArray(parsed) && typeof parsed[0] === "string") {
+      return parsed[0];
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /**
  * Durable input identities suppress matching echoes in the same render.
  * The last input's Turn also distinguishes an empty opening control from
@@ -164,6 +177,7 @@ const ChatNodeList = memo(function ChatNodeList({
         key={item.requestId}
         submission={item}
         renderMessageImages={seatProps.renderMessageImages}
+        onOpenFile={seatProps.openFile}
         t={seatProps.t}
       />
     ) : (
@@ -171,6 +185,7 @@ const ChatNodeList = memo(function ChatNodeList({
         key={item.id}
         content={item.content}
         renderMessageImages={seatProps.renderMessageImages}
+        onOpenFile={seatProps.openFile}
         t={seatProps.t}
       />
     ),
@@ -507,15 +522,45 @@ export function ChatView({
   const annotationToReveal = useInput((state) =>
     state.responseAnnotations.find((annotation) => annotation.id === viewRequest?.focus),
   );
+  const revealNodeKey =
+    viewRequest?.view === "chat"
+      ? parseAnnotatedNodeKey(annotationToReveal?.anchor?.answerKey)
+      : undefined;
+  const [revealRetry, setRevealRetry] = useState(0);
+  const revealRetryRef = useRef<{ request: typeof viewRequest; attempts: number }>({
+    request: null,
+    attempts: 0,
+  });
   const { initialized, revealResponseAnnotation } = scroll;
   const handoffGateRef = useRef<HTMLDivElement>(null);
   const showHandoffDivider = !hasMore && handoffMeta != null;
   useNearViewport(handoffGateRef, showHandoffDivider);
   useLayoutEffect(() => {
     if (!initialized || viewRequest?.view !== "chat") return;
-    if (annotationToReveal !== undefined) revealResponseAnnotation(annotationToReveal);
+    if (annotationToReveal !== undefined) {
+      const landed = revealResponseAnnotation(annotationToReveal);
+      if (!landed && revealNodeKey !== undefined) {
+        if (revealRetryRef.current.request !== viewRequest) {
+          revealRetryRef.current = { request: viewRequest, attempts: 0 };
+        }
+        if (revealRetryRef.current.attempts < 2) {
+          revealRetryRef.current.attempts += 1;
+          setRevealRetry((count) => count + 1);
+          return;
+        }
+      }
+    }
+    revealRetryRef.current = { request: null, attempts: 0 };
     completeViewRequest();
-  }, [initialized, viewRequest, annotationToReveal, revealResponseAnnotation, completeViewRequest]);
+  }, [
+    initialized,
+    viewRequest,
+    annotationToReveal,
+    revealNodeKey,
+    revealRetry,
+    revealResponseAnnotation,
+    completeViewRequest,
+  ]);
 
   return (
     <div className={css.frame}>
@@ -581,6 +626,7 @@ export function ChatView({
                 entries={entries}
                 pendingInputs={pendingInputs}
                 lastInputTurn={lastInputTurn}
+                revealNodeKey={revealNodeKey}
                 nodeStore={nodeStore}
                 useChatGroup={useChatGroup}
                 useChatNode={useChatNode}
@@ -607,6 +653,7 @@ export function ChatView({
               <SentMessageRecovery
                 editing={messageEditing}
                 renderMessageImages={renderMessageImages}
+                onOpenFile={requestOpenFile}
                 t={t}
               />
             )}

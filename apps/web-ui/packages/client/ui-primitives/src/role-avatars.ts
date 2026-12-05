@@ -1,5 +1,9 @@
 /** Browser-side Role avatar addressing and the muted accent palette shared by every Role surface. */
-import type { RoleAccentColor, RoleAvatar } from "@codexhost/shared-contracts";
+import {
+  peerIdFromRemoteHostId,
+  type RoleAccentColor,
+  type RoleAvatar,
+} from "@codexhost/shared-contracts";
 
 /** Low-saturation swatch per Role accent; used only for hairline rings and ribbon tints. */
 export const ROLE_ACCENT_SWATCHES: Readonly<Record<RoleAccentColor, string>> = {
@@ -28,9 +32,14 @@ export function setRoleAvatarUrlResolver(
 /**
  * Resolve a Role avatar reference to the Web route that serves it.
  * @param avatar - `builtin:<id>`, `custom:<file>`, or `catalog:<file>` from the Role contract.
+ * @param hostId - The owning Host when resolving a Thread's avatar.
  * @returns a page-relative URL, matching the other same-origin Web routes.
  */
-export function roleAvatarUrl(avatar: RoleAvatar | string): string {
+export function roleAvatarUrl(avatar: RoleAvatar | string, hostId?: string): string {
+  const peerId = hostId === undefined ? undefined : peerIdFromRemoteHostId(hostId);
+  if (peerId !== undefined && avatar.startsWith("custom:")) {
+    return `role-avatars/peer/${encodeURIComponent(peerId)}/custom/${encodeURIComponent(avatar.slice("custom:".length))}`;
+  }
   const custom = roleAvatarUrlResolver?.(avatar);
   if (custom !== undefined) return custom;
   if (avatar.startsWith("builtin:"))
@@ -86,4 +95,15 @@ export function publishRoleAvatars(
  */
 export function knownRoleAvatar(slug: string): RoleAvatarIdentity | undefined {
   return known.get(slug);
+}
+
+/** Remote Threads show their owning Host's snapshot, not this page's Role registry. */
+export function sessionRoleAvatar(
+  sessionId: string,
+  snapshot: (RoleAvatarIdentity & { readonly slug: string }) | null | undefined,
+  draftRoleSlug?: string | null,
+): RoleAvatarIdentity | undefined {
+  if (sessionId.startsWith("web-remote:")) return snapshot ?? undefined;
+  if (snapshot) return knownRoleAvatar(snapshot.slug) ?? snapshot;
+  return draftRoleSlug ? knownRoleAvatar(draftRoleSlug) : undefined;
 }

@@ -4,9 +4,14 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
-import { ROLE_CATALOG_ASSET_BASE_URLS } from "@codexhost/shared-contracts";
+import {
+  ROLE_CATALOG_ASSET_BASE_URLS,
+  REMOTE_PEER_ID_PATTERN,
+  remotePeerHostId,
+} from "@codexhost/shared-contracts";
 
 export const CUSTOM_ROLE_AVATAR_FILE = /^[a-zA-Z0-9_-]{1,64}\.(png|jpg|jpeg|webp)$/u;
+export const PEER_ROLE_AVATAR_PREFIX = "/role-avatars/peer/";
 export const ROLE_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
 const ROLE_AVATAR_DIRECTORY = "role-avatars";
 const CATALOG_AVATAR_CACHE_SUBPATH = ["roles", "catalog-avatars"] as const;
@@ -81,6 +86,97 @@ function extensionMatchesDetected(filename: string, detected: "png" | "jpg" | "w
   if (detected === "png") return lower.endsWith(".png");
   if (detected === "webp") return lower.endsWith(".webp");
   return lower.endsWith(".jpg") || lower.endsWith(".jpeg");
+}
+
+export async function servePeerRoleAvatar(
+  request: IncomingMessage,
+  response: ServerResponse,
+  pathname: string,
+  peers: {
+    client(
+      hostId: string,
+    ): { fetchRoleAvatar(filename: string): Promise<Response> | undefined } | undefined;
+  },
+): Promise<void> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    response.writeHead(405, { allow: "GET, HEAD", "cache-control": "no-store" }).end();
+    return;
+  }
+  type PeerAvatarResult =
+    { ok: true; type: string; body: Buffer } | { ok: false; status: 404 | 503 };
+  const result: PeerAvatarResult = await (async (): Promise<PeerAvatarResult> => {
+    const [encodedPeerId, kind, encodedFilename, extra] = pathname
+      .slice(PEER_ROLE_AVATAR_PREFIX.length)
+      .split("/");
+    if (!encodedPeerId || kind !== "custom" || !encodedFilename || extra !== undefined)
+      return { ok: false, status: 404 };
+    let peerId: string;
+    let filename: string;
+    try {
+      peerId = decodeURIComponent(encodedPeerId);
+      filename = decodeURIComponent(encodedFilename);
+    } catch {
+      return { ok: false, status: 404 };
+    }
+    const match = CUSTOM_ROLE_AVATAR_FILE.exec(filename);
+    if (!REMOTE_PEER_ID_PATTERN.test(peerId) || !match?.[1]) return { ok: false, status: 404 };
+    const type = CONTENT_TYPES[match[1]];
+    if (!type) return { ok: false, status: 404 };
+    const client = peers.client(remotePeerHostId(peerId));
+    if (!client) return { ok: false, status: 404 };
+    const requestPromise = client.fetchRoleAvatar(filename);
+    if (!requestPromise) return { ok: false, status: 503 };
+    let upstream: Response;
+    try {
+      upstream = await requestPromise;
+    } catch {
+      return { ok: false, status: 503 };
+    }
+    if (!upstream.body) {
+      return { ok: false, status: upstream.status >= 500 ? 503 : 404 };
+    }
+    const reader = upstream.body.getReader();
+    try {
+      if (upstream.status >= 500) return { ok: false, status: 503 };
+      if (
+        upstream.status !== 200 ||
+        upstream.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== type
+      )
+        return { ok: false, status: 404 };
+      const chunks: Uint8Array[] = [];
+      let length = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        length += value.byteLength;
+        if (length > ROLE_AVATAR_MAX_BYTES) return { ok: false, status: 404 };
+        chunks.push(value);
+      }
+      const body = Buffer.concat(chunks, length);
+      const detected = imageExtension(body);
+      if (detected && extensionMatchesDetected(filename, detected)) {
+        return { ok: true, type, body };
+      }
+      return { ok: false, status: 404 };
+    } catch {
+      return { ok: false, status: 503 };
+    } finally {
+      void reader.cancel().catch(() => undefined);
+    }
+  })().catch((): PeerAvatarResult => ({ ok: false, status: 503 }));
+  if (!result.ok) {
+    response.writeHead(result.status, { "cache-control": "no-store" }).end();
+    return;
+  }
+  response
+    .writeHead(200, {
+      "Content-Type": result.type,
+      "Content-Length": result.body.length,
+      "Content-Security-Policy": "sandbox; default-src 'none'",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, max-age=86400",
+    })
+    .end(request.method === "HEAD" ? undefined : result.body);
 }
 
 export async function serveCatalogRoleAvatar(

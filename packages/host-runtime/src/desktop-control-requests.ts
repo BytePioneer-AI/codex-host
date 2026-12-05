@@ -11,6 +11,9 @@ import {
   WEB_OPEN_METHOD,
   CREDENTIAL_IMPORTS_METHOD,
   credentialImportsParamsSchema,
+  GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_STATUS_METHOD,
+  githubStarParamsSchema,
   HARNESS_DISPLAY_CAPABILITIES_METHOD,
   HARNESS_DISPLAY_GET_METHOD,
   HARNESS_DISPLAY_SET_METHOD,
@@ -54,6 +57,7 @@ import {
 
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
 import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
+import { githubStar } from "./github-star.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import type { RoleCatalogService } from "./role-catalog.js";
 import type { RoleStore } from "./role-store.js";
@@ -145,6 +149,23 @@ export class DesktopControlRequests {
       return true;
     }
     const method = request.method;
+    if (method === GITHUB_STAR_STATUS_METHOD || method === GITHUB_STAR_ADD_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        if (
+          !githubStarParamsSchema.safeParse(request.params === undefined ? {} : request.params)
+            .success
+        ) {
+          await this.#host.writeJson(rpcError(request, -32602, "GitHub Star params must be empty"));
+          return;
+        }
+        const result =
+          this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1"
+            ? { ghAvailable: false, starred: false }
+            : await (method === GITHUB_STAR_ADD_METHOD ? githubStar.star() : githubStar.status());
+        await this.#host.writeJson(rpcEnvelope(request, { result }));
+      });
+      return true;
+    }
     if (isHostExtensionManagementMethod(method)) {
       this.#host.dispatchReply(request, async () => {
         const reply = await handleHostExtensionRequest(
@@ -277,7 +298,9 @@ export class DesktopControlRequests {
             operations: [{ kind: "idleRelease", value: parsed.data }],
           });
           this.#host.applyHarnessPreferences(saved);
-          await this.#host.writeJson(rpcEnvelope(request, { result: parsed.data }));
+          await this.#host.writeJson(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(parsed.data) }),
+          );
         } catch (error) {
           await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
         }

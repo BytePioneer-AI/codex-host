@@ -117,6 +117,15 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "session";
       owner: SidebarRightTabMenuOwnerProps;
     };
+    /**
+     * Extra icon actions in the top-right pane's tab strip chrome, placed before
+     * the panel's fullscreen and collapse controls.
+     */
+    "sidebar.right.strip.action": {
+      kind: "list";
+      scope: "session";
+      owner: SidebarRightStripActionOwnerProps;
+    };
   }
 }
 
@@ -236,4 +245,11 @@ export interface SidebarRightGuideEntryOwnerProps {
   readonly kind: string;
   readonly title: string;
   readonly description?: string;
+}
+
+/** Owner share of one top-strip action button in the right Sidebar chrome. */
+export interface SidebarRightStripActionOwnerProps {
+  readonly activeTabKind: string | undefined;
+  readonly activeTabId: TabId | undefined;
+  readonly expanded: boolean;
 }

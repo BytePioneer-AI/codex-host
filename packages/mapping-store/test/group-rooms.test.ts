@@ -4,10 +4,12 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  LEGACY_MAX_GROUP_AGENT_HOPS,
   groupRoomSchema,
   harnessIdSchema,
   hostThreadIdSchema,
   nativeSessionRefSchema,
+  resolveGroupMaxAgentHops,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
@@ -169,21 +171,86 @@ describe("MappingStore Group Rooms", () => {
             joinedAtSeq: 0,
             lastDeliveredSeq: 0,
             lastRosterVersion: 0,
+            lastMemoryVersion: 0,
             createdAt: timestamp,
           },
         ],
       }),
     );
     await store.appendGroupMessage(sampleMessage(roomId, 1));
+    await store.writeGroupMemory(roomId, "# Shared Notes\nKeep interfaces stable.");
 
     await expect(store.deleteGroupRoom(roomId)).resolves.toBe(true);
     await expect(store.deleteGroupRoom(roomId)).resolves.toBe(false);
-    for (const suffix of [".json", ".messages.jsonl"]) {
+    for (const suffix of [".json", ".messages.jsonl", ".memory.md"]) {
       await expect(readFile(groupFile(`${roomId}${suffix}`))).rejects.toMatchObject({
         code: "ENOENT",
       });
     }
     expect(thread).not.toBeNull();
     await expect(store.getThread(threadId)).resolves.toEqual(thread);
+  });
+
+  it("persists unlimited and >20 hop limits with v0.34.0-compatible maxAgentHops on disk", async () => {
+    const unlimited = await store.saveGroupRoom(
+      sampleRoom({ maxAgentHops: 0, relayHopLimit: undefined }),
+    );
+    expect(unlimited).toMatchObject({
+      maxAgentHops: LEGACY_MAX_GROUP_AGENT_HOPS,
+      relayHopLimit: 0,
+    });
+    expect(resolveGroupMaxAgentHops(unlimited)).toBe(0);
+    expect(JSON.parse(await readFile(groupFile(`${unlimited.roomId}.json`), "utf8"))).toMatchObject(
+      {
+        maxAgentHops: LEGACY_MAX_GROUP_AGENT_HOPS,
+        relayHopLimit: 0,
+      },
+    );
+
+    const highCap = await store.saveGroupRoom(
+      sampleRoom({ maxAgentHops: 150, relayHopLimit: undefined }),
+    );
+    expect(highCap).toMatchObject({
+      maxAgentHops: LEGACY_MAX_GROUP_AGENT_HOPS,
+      relayHopLimit: 150,
+    });
+    expect(resolveGroupMaxAgentHops(highCap)).toBe(150);
+
+    // Unnormalized dev files on disk are also normalized on read.
+    const unnormalizedId = randomUUID();
+    await writeFile(
+      groupFile(`${unnormalizedId}.json`),
+      JSON.stringify({ ...sampleRoom({ roomId: unnormalizedId }), maxAgentHops: 0 }),
+    );
+    const loaded = await store.getGroupRoom(unnormalizedId);
+    expect(loaded).toMatchObject({
+      maxAgentHops: LEGACY_MAX_GROUP_AGENT_HOPS,
+      relayHopLimit: 0,
+    });
+    expect(resolveGroupMaxAgentHops(loaded!)).toBe(0);
+  });
+
+  it("persists, clears, and reloads shared room memory across restart", async () => {
+    const { roomId } = await store.saveGroupRoom(sampleRoom());
+    await expect(store.readGroupMemory(roomId)).resolves.toBe("");
+
+    await expect(store.writeGroupMemory(roomId, "# Goal\nShip v1\n")).resolves.toBe(
+      "# Goal\nShip v1\n",
+    );
+    expect(await readFile(groupFile(`${roomId}.memory.md`), "utf8")).toBe("# Goal\nShip v1\n");
+
+    await store.close();
+    store = new MappingStore({ directory });
+    await store.initialize();
+    await expect(store.readGroupMemory(roomId)).resolves.toBe("# Goal\nShip v1\n");
+
+    await expect(store.writeGroupMemory(roomId, "")).resolves.toBe("");
+    await expect(store.readGroupMemory(roomId)).resolves.toBe("");
+    await expect(readFile(groupFile(`${roomId}.memory.md`))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    const missingRoomId = randomUUID();
+    await expect(store.writeGroupMemory(missingRoomId, "orphan")).rejects.toThrow(/not found/u);
   });
 });

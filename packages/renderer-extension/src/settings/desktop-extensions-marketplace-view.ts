@@ -15,12 +15,16 @@ import {
   contentLocaleMessages,
   createEl,
   derivePlatformBadge,
+  formatHostExtensionOperationError,
   formatMessage,
   hasCatalogUpdate,
+  isHostExtensionCompatibleWithHost,
   parseSafeExtensionIconUrl,
+  rankHostExtensionCatalogEntries,
   selectFeaturedCatalogEntries,
   type DesktopExtensionContentLocale,
   type DesktopExtensionMutationAction,
+  type HostExtensionMarketplaceSortMode,
 } from "./desktop-extensions-shared.js";
 import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
@@ -34,6 +38,9 @@ export interface DesktopExtensionsMarketplaceViewOptions {
   readonly installedById: ReadonlyMap<string, HostExtensionListItem>;
   readonly isDefaultHome?: boolean | undefined;
   readonly selectedCategory?: DesktopExtensionCategory | null | undefined;
+  readonly sortMode?: HostExtensionMarketplaceSortMode | undefined;
+  readonly searchQuery?: string | undefined;
+  readonly applyDiversity?: boolean | undefined;
   readonly catalogIconLoader?: DesktopCatalogIconLoader | undefined;
   readonly canInstall: boolean;
   readonly pendingMutations: ReadonlyMap<string, DesktopExtensionMutationAction>;
@@ -91,6 +98,9 @@ export function renderDesktopExtensionsMarketplaceGrid(
     installedById,
     isDefaultHome = false,
     selectedCategory = null,
+    sortMode = "recommended",
+    searchQuery = "",
+    applyDiversity = false,
     catalogIconLoader,
     canInstall,
     pendingMutations,
@@ -116,7 +126,10 @@ export function renderDesktopExtensionsMarketplaceGrid(
           ? "installed"
           : "installed-disabled"
       : "available";
-    const entryAction = pendingMutations.get(entry.id) ?? null;
+    const hostOperation = installed?.state === "valid" ? installed.operation : undefined;
+    const isHostUpdating = hostOperation?.state === "updating";
+    const isHostUpdateFailed = hostOperation?.state === "failed";
+    const entryAction = pendingMutations.get(entry.id) ?? (isHostUpdating ? "update" : null);
     const isBusyCard = entryAction !== null;
     const controlsDisabled = isBusyCard || globalBusy;
 
@@ -142,7 +155,12 @@ export function renderDesktopExtensionsMarketplaceGrid(
         actionButton.append(createRendererSettingsIcon("arrow-up", 11));
       }
       actionButton.append(
-        createEl(document, "span", "", updatingThis ? copy.updating : copy.update),
+        createEl(
+          document,
+          "span",
+          "",
+          updatingThis ? copy.updating : isHostUpdateFailed ? copy.retryUpdate : copy.update,
+        ),
       );
       actionButton.setAttribute("aria-busy", String(updatingThis));
       actionButton.disabled = controlsDisabled || !canInstall;
@@ -217,9 +235,17 @@ export function renderDesktopExtensionsMarketplaceGrid(
           : entry.version,
       downloads: entry.downloads,
       trustTier: entry.trustTier,
-      statusDotOverride:
-        installState === "update" && installed && !installed.enabled
+      statusDotOverride: isHostUpdateFailed
+        ? { tone: "danger", label: copy.states.failed }
+        : installState === "update" && installed && !installed.enabled
           ? { tone: "neutral", label: copy.installedDisabledBadge }
+          : undefined,
+      attention:
+        hostOperation?.state === "failed"
+          ? {
+              tone: "danger",
+              text: formatHostExtensionOperationError(hostOperation, copy),
+            }
           : undefined,
       update:
         updateAvailable && installed?.state === "valid"
@@ -246,15 +272,24 @@ export function renderDesktopExtensionsMarketplaceGrid(
   };
 
   const hasExplicitFeatured = visibleEntries.some((entry) => entry.featured === true);
-  const showFeaturedSection = isDefaultHome && (hasExplicitFeatured || visibleEntries.length > 3);
+  const desktopCompatibleCount = visibleEntries.filter((entry) =>
+    isHostExtensionCompatibleWithHost(entry, "desktop"),
+  ).length;
+  const showFeaturedSection = isDefaultHome && (hasExplicitFeatured || desktopCompatibleCount > 3);
 
   const featuredEntries = showFeaturedSection
     ? selectFeaturedCatalogEntries(visibleEntries, 3)
     : [];
   const featuredIds = new Set(featuredEntries.map((entry) => entry.id));
-  const communityEntries = showFeaturedSection
+  const remainingEntries = showFeaturedSection
     ? visibleEntries.filter((entry) => !featuredIds.has(entry.id))
     : visibleEntries;
+  const communityEntries = rankHostExtensionCatalogEntries(remainingEntries, {
+    host: "desktop",
+    sortMode,
+    query: searchQuery,
+    applyDiversity: applyDiversity && !searchQuery && sortMode === "recommended",
+  });
 
   const sections = createEl(document, "div", "settings-extensions-sections");
   sections.setAttribute("aria-label", messages.pageLabels["desktop-extensions"]);

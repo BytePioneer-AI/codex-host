@@ -466,3 +466,249 @@ it("does not notify SessionSnapshot subscribers on assistant live-chunk frames w
     await session.dispose();
   }
 });
+
+it("skips redundant eventSource.replace on 0-delta resume opening while finishing openState and projections", async () => {
+  const cachedRecord = {
+    type: "event" as const,
+    event: {
+      seq: 0,
+      time: 1,
+      type: "user/message",
+      data: {
+        id: MessageId("m0"),
+        source: { kind: "user" },
+        content: [{ type: "text", text: "hi" }],
+      },
+    },
+  };
+  let followCalls = 0;
+  const session = new Session(
+    sessionId,
+    {
+      session: {
+        follow: async function* (_req: unknown, signal: AbortSignal) {
+          followCalls += 1;
+          yield {
+            type: "snapshot",
+            epoch: "epoch-1",
+            resumedAfter: 0,
+            cursor: 0,
+            records: [],
+            hasMore: false,
+            header: {
+              version: 4,
+              id: sessionId,
+              createdAt: 1,
+              cwd: "/tmp/ws",
+              isSeeded: false,
+              agentPreset: "standard",
+            },
+            projections: { asOfSeq: 0, values: { title: "Resumed Title" } },
+            assistantStream: { revision: 0 },
+          };
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) resolve();
+            else signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        },
+        events: vi.fn(),
+        prompt: vi.fn(),
+      },
+      $stream: ({ open }: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) => {
+        const controller = new AbortController();
+        return {
+          signal: controller.signal,
+          restart: () => {},
+          dispose: async () => {
+            controller.abort();
+          },
+          [Symbol.asyncIterator]: async function* () {
+            for await (const value of open(controller.signal)) {
+              yield { generation: 1, signal: controller.signal, value, accept: () => {} };
+            }
+          },
+        };
+      },
+    } as unknown as SessionRemotes,
+    {
+      projections: new ProjectionValueStore(),
+      cachedView: {
+        entries: [cachedRecord as never],
+        hasMore: false,
+        baseSeq: 0 as never,
+        projections: {},
+        journal: {
+          epoch: "epoch-1",
+          cursor: 0,
+          records: [cachedRecord as never],
+          hasMore: false,
+        },
+      },
+    },
+  );
+  try {
+    const revBefore = session.eventSource.getSnapshot().revision;
+    const eventListener = vi.fn();
+    const stop = session.eventSource.subscribe(eventListener);
+
+    await session.open();
+
+    expect(followCalls).toBe(1);
+    expect(session.getSnapshot().openState).toBe("open");
+    expect(session.projections.get("title")).toBe("Resumed Title");
+    // 0-delta resume must keep the pre-populated eventSource window untouched (no second replaceWindow).
+    expect(session.eventSource.getSnapshot().revision).toBe(revBefore);
+    expect(eventListener).not.toHaveBeenCalled();
+    stop();
+  } finally {
+    await session.dispose();
+  }
+});
+
+it("still replaces eventSource on 0-delta resume when transient assistant chunks remain from a prior attempt", async () => {
+  const cachedRecord = {
+    type: "event" as const,
+    event: {
+      seq: 0,
+      time: 1,
+      type: "user/message",
+      data: {
+        id: MessageId("m0"),
+        source: { kind: "user" },
+        content: [{ type: "text", text: "hi" }],
+      },
+    },
+  };
+  let attempt = 0;
+  let restartStream: (() => void) | undefined;
+  const session = new Session(
+    sessionId,
+    {
+      session: {
+        follow: async function* (_req: unknown, signal: AbortSignal) {
+          attempt += 1;
+          yield {
+            type: "snapshot",
+            epoch: "epoch-1",
+            resumedAfter: 0,
+            cursor: 0,
+            records: [],
+            hasMore: false,
+            header: {
+              version: 4,
+              id: sessionId,
+              createdAt: 1,
+              cwd: "/tmp/ws",
+              isSeeded: false,
+              agentPreset: "standard",
+            },
+            projections: { asOfSeq: 0, values: { title: "Transient Title" } },
+            assistantStream: { revision: attempt },
+          };
+          if (attempt === 1) {
+            yield {
+              type: "assistant-stream",
+              frame: {
+                type: "start",
+                revision: 2,
+                attemptId: "attempt-1",
+                startedAfterSeq: 0,
+                turn: 1,
+                step: 1,
+              },
+            };
+            yield {
+              type: "assistant-stream",
+              frame: {
+                type: "chunk",
+                revision: 3,
+                attemptId: "attempt-1",
+                index: 0,
+                time: 2,
+                chunk: { type: "text-delta", text: "partial" },
+              },
+            };
+          }
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) resolve();
+            else signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        },
+        events: vi.fn(),
+        prompt: vi.fn(),
+      },
+      $stream: ({ open }: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) => {
+        let controller = new AbortController();
+        let disposed = false;
+        let wake: (() => void) | undefined;
+        restartStream = () => {
+          controller.abort();
+          controller = new AbortController();
+          wake?.();
+        };
+        return {
+          get signal() {
+            return controller.signal;
+          },
+          restart: () => restartStream?.(),
+          dispose: async () => {
+            disposed = true;
+            controller.abort();
+            wake?.();
+          },
+          [Symbol.asyncIterator]: async function* () {
+            let generation = 0;
+            while (!disposed) {
+              generation += 1;
+              const current = controller;
+              for await (const value of open(current.signal)) {
+                yield { generation, signal: current.signal, value, accept: () => {} };
+              }
+              if (disposed) break;
+              if (current === controller) {
+                await new Promise<void>((resolve) => {
+                  wake = resolve;
+                });
+              }
+            }
+          },
+        };
+      },
+    } as unknown as SessionRemotes,
+    {
+      projections: new ProjectionValueStore(),
+      cachedView: {
+        entries: [cachedRecord as never],
+        hasMore: false,
+        baseSeq: 0 as never,
+        projections: {},
+        journal: {
+          epoch: "epoch-1",
+          cursor: 0,
+          records: [cachedRecord as never],
+          hasMore: false,
+        },
+      },
+    },
+  );
+  try {
+    await session.open();
+    // Wait until the live transient chunk from attempt-1 lands in eventSource.
+    await vi.waitFor(() => {
+      expect(session.eventSource.getSnapshot().entries.some((e) => e.type === "transient")).toBe(
+        true,
+      );
+    });
+    // Trigger a 0-delta resume with no activeAttempt: stale transient rows must be cleared.
+    restartStream?.();
+    await vi.waitFor(() => {
+      expect(attempt).toBe(2);
+      expect(session.eventSource.getSnapshot().entries.some((e) => e.type === "transient")).toBe(
+        false,
+      );
+    });
+    expect(session.eventSource.getSnapshot().entries).toHaveLength(1);
+  } finally {
+    await session.dispose();
+  }
+});

@@ -6,6 +6,11 @@
  * @module @deepseek-ai/dsh-client-web
  */
 
+import { installBrowserPolyfills } from "./browser-polyfills.ts";
+
+installBrowserPolyfills();
+
+export { installBrowserPolyfills } from "./browser-polyfills.ts";
 export { AppWebEntry, type BootSeams } from "./boot.ts";
 export type { PwaInstall } from "./pwa-install.ts";
 export { getStaticModules } from "./seed.ts";

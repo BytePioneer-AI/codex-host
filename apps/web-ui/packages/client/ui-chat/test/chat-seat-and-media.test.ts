@@ -8,8 +8,17 @@ import {
   type ImageLoader,
   type MessageImageLabels,
 } from "../../ui-attachment/src/MessageImage.tsx";
-import type { NodeKey } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type { GroupKey, NodeKey } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import { ChatGroupSeat } from "../src/client/chat/ChatGroupSeat.tsx";
 import { ChatNodeSeat } from "../src/client/chat/ChatNodeSeat.tsx";
+import {
+  isSearchableHiddenSupported,
+  setSearchableHiddenSupportedForTest,
+} from "../src/client/chat/searchable-hidden.ts";
+import { ChatNavigation } from "../src/client/chat/use-chat-navigation.ts";
+import { ChatReading } from "../src/client/chat/use-chat-reading.ts";
+import { ChatViewport } from "../src/client/chat/use-chat-viewport.ts";
+import { ScrollFollow } from "../src/client/chat/use-scroll-follow.ts";
 import type { ChatNode } from "../src/client/contract/chat-nodes.ts";
 import type { ChatViewSlotProps } from "../src/client/contract/slots.ts";
 import type { ChatNodeStore } from "../src/client/contract/snapshot.ts";
@@ -127,11 +136,24 @@ function createSeatFixture(count: number) {
 describe("chat seat empty observer and lazy image reads", () => {
   let mockIO: ReturnType<typeof installMockIO>;
 
+  let originalBeforeMatchDesc: PropertyDescriptor | undefined;
+
   beforeEach(() => {
+    originalBeforeMatchDesc = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "onbeforematch",
+    );
     mockIO = installMockIO();
   });
 
   afterEach(() => {
+    setSearchableHiddenSupportedForTest(undefined);
+    delete (document.body as { onbeforematch?: unknown }).onbeforematch;
+    if (originalBeforeMatchDesc !== undefined) {
+      Object.defineProperty(HTMLElement.prototype, "onbeforematch", originalBeforeMatchDesc);
+    } else {
+      delete (HTMLElement.prototype as { onbeforematch?: unknown }).onbeforematch;
+    }
     mockIO.restore();
     vi.restoreAllMocks();
   });
@@ -324,6 +346,534 @@ describe("chat seat empty observer and lazy image reads", () => {
         imgRoot.unmount();
       });
       scrollHost.remove();
+    }
+  });
+
+  it("lazy-mounts collapsed ChatGroupSeat and folded ChatNodeSeat when onbeforematch is unsupported, retains everOpened groups, and preserves beforematch when supported", async () => {
+    delete (document.body as { onbeforematch?: unknown }).onbeforematch;
+    delete (HTMLElement.prototype as { onbeforematch?: unknown }).onbeforematch;
+    expect(isSearchableHiddenSupported()).toBe(false);
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    const closedTurn = {
+      turn: 2,
+      status: "closed",
+      end: { seq: 10, data: { reason: { kind: "completed" }, finalAssistantStep: 2 } },
+      data: { get: () => undefined },
+    };
+    const memberKey = "tool-member-1" as NodeKey;
+    const standaloneMemberKey = "tool-member-2" as NodeKey;
+    const nodes = new Map<string, ChatNode>([
+      [
+        memberKey,
+        {
+          key: memberKey,
+          kind: "tool-call",
+          anchorSeq: 5,
+          location: { kind: "step", turn: closedTurn },
+          data: { root: { name: "bash" } },
+        } as unknown as ChatNode,
+      ],
+      [
+        standaloneMemberKey,
+        {
+          key: standaloneMemberKey,
+          kind: "tool-call",
+          anchorSeq: 6,
+          location: { kind: "step", turn: closedTurn },
+          data: { root: { name: "grep" } },
+        } as unknown as ChatNode,
+      ],
+    ]);
+    const processInfo = {
+      turn: 2,
+      turnStarted: true,
+      turnClosed: true,
+      hasInterleavedInput: false,
+      hasExternalProcess: true,
+      compactAnswer: false,
+      spec: { turn: 2, processStartSeq: 4, answerStep: 2, inlineReasoning: false },
+    };
+    const groupData = {
+      turn: 2,
+      closed: true,
+      summary: {
+        counts: [{ kind: "commands" as const, count: 1 }],
+        running: undefined,
+        runningDetail: undefined,
+        preparing: false,
+      },
+    };
+    const groupRecord = {
+      members: [{ kind: "node" as const, key: memberKey }],
+      data: groupData,
+    };
+
+    let turnOpen = false;
+    const setTurnProcessOpen = vi.fn((_turn: number, _step: number, open: boolean) => {
+      turnOpen = open;
+    });
+    const renderedKeys: string[] = [];
+
+    const makeProps = (isTurnOpen: boolean) => ({
+      nodeStore: {
+        get: (k: string) => nodes.get(k),
+        subscribe: () => () => {},
+        turnDataSource: () => ({ getSnapshot: () => [], subscribe: () => () => {} }),
+      } as unknown as ChatNodeStore,
+      useChatNode: (<T>(key: string, selector?: (node: ChatNode | undefined) => T) =>
+        selector ? selector(nodes.get(key)) : nodes.get(key)) as ChatViewSlotProps["useChatNode"],
+      useChatNodeProcess: (() => processInfo) as unknown as ChatViewSlotProps["useChatNodeProcess"],
+      usePresentation: (<T>(
+        selector: (policy: {
+          foldCompletedTurns: boolean;
+          stepGrouping: "history";
+          liveProcessDetail: boolean;
+        }) => T,
+      ) =>
+        selector({
+          foldCompletedTurns: true,
+          stepGrouping: "history",
+          liveProcessDetail: false,
+        })) as unknown as ChatViewSlotProps["usePresentation"],
+      useStore: (<T>(selector: (state: unknown) => T) =>
+        selector({
+          turnProcesses: isTurnOpen ? [{ turn: 2, answerStep: 2 }] : [],
+        })) as ChatViewSlotProps["useStore"],
+      actions: { setTurnProcessOpen } as unknown as ChatViewSlotProps["actions"],
+      cwd: "/workspace",
+      openFile: vi.fn(),
+      openSkill: vi.fn(),
+      inspectCall: vi.fn(),
+      forkAt: vi.fn(),
+      handoffAt: undefined,
+      loadTurnDiffs: undefined,
+      messageEditing: { draft: null } as unknown as ChatViewSlotProps["messageEditing"],
+      loadImage: vi.fn() as unknown as ChatViewSlotProps["loadImage"],
+      renderMessageImages: vi.fn(),
+      fileMentions: (() => undefined) as unknown as ChatViewSlotProps["fileMentions"],
+      renderSlot: ((_slot: string, owner: { node: ChatNode }) => {
+        renderedKeys.push(owner.node.key);
+        return createElement(
+          "div",
+          { "data-slot": "conversation.chat.node" },
+          createElement(
+            "button",
+            { type: "button", "data-member-btn": owner.node.key },
+            owner.node.key,
+          ),
+        );
+      }) as unknown as ChatViewSlotProps["renderSlot"],
+      t: ((key: string) => key) as ChatViewSlotProps["t"],
+    });
+
+    const useChatGroup = (<T>(
+      _key: GroupKey,
+      selector: (group: typeof groupRecord | undefined) => T,
+    ) => selector(groupRecord)) as unknown as ChatViewSlotProps["useChatGroup"];
+
+    try {
+      // 1. Unsupported onbeforematch: collapsed group + folded node seat mount 0 slot children.
+      await act(async () => {
+        root.render(
+          createElement(
+            Fragment,
+            null,
+            createElement(ChatGroupSeat, {
+              ...makeProps(true),
+              groupKey: "grp-1" as GroupKey,
+              useChatGroup,
+            }),
+            createElement(ChatNodeSeat, {
+              ...makeProps(false),
+              nodeKey: standaloneMemberKey,
+            }),
+          ),
+        );
+      });
+
+      const groupHeaderBtn = host.querySelector<HTMLButtonElement>("[data-step-process] button")!;
+      const bodyId = groupHeaderBtn.getAttribute("aria-controls")!;
+      const groupBody = host.querySelector<HTMLElement>(`[id="${CSS.escape(bodyId)}"]`)!;
+      const foldedSeat = host.querySelector<HTMLElement>(
+        `[data-chat-node-key="${standaloneMemberKey}"]`,
+      )!;
+
+      expect(groupHeaderBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(groupBody).not.toBeNull();
+      expect(groupBody.hasAttribute("hidden")).toBe(true);
+      expect(groupBody.children.length).toBe(0);
+      expect(foldedSeat.getAttribute("data-chat-flow-key")).toBe(standaloneMemberKey);
+      expect(foldedSeat.getAttribute("data-chat-anchor-key")).toBe(standaloneMemberKey);
+      expect(foldedSeat.getAttribute("data-chat-turn")).toBe("2");
+      expect(foldedSeat.getAttribute("data-turn-process-hidden")).toBe("true");
+      expect(foldedSeat.children.length).toBe(0);
+      expect(renderedKeys).toEqual([]);
+
+      // 2. Expand group -> mounts member; collapse -> everOpened retains DOM; re-open -> same DOM node.
+      await act(async () => {
+        groupHeaderBtn.click();
+      });
+      expect(groupHeaderBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(groupBody.hasAttribute("hidden")).toBe(false);
+      const mountedBtn = groupBody.querySelector<HTMLButtonElement>(
+        `[data-member-btn="${memberKey}"]`,
+      )!;
+      expect(mountedBtn).not.toBeNull();
+
+      await act(async () => {
+        groupHeaderBtn.click();
+      });
+      expect(groupHeaderBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(groupBody.hasAttribute("hidden")).toBe(true);
+      // everOpened keeps GroupMembers mounted inside the hidden body
+      expect(groupBody.querySelector(`[data-member-btn="${memberKey}"]`)).toBe(mountedBtn);
+
+      await act(async () => {
+        groupHeaderBtn.click();
+      });
+      expect(groupBody.querySelector(`[data-member-btn="${memberKey}"]`)).toBe(mountedBtn);
+
+      // 3. Supported onbeforematch (Chromium Web): mounts folded content immediately & reveals on beforematch.
+      await act(async () => {
+        root.unmount();
+      });
+      const webRoot = createRoot(host);
+      (document.body as { onbeforematch?: unknown }).onbeforematch = null;
+      expect(isSearchableHiddenSupported()).toBe(true);
+      renderedKeys.length = 0;
+      turnOpen = false;
+
+      await act(async () => {
+        const props = makeProps(false);
+        webRoot.render(
+          createElement(
+            Fragment,
+            null,
+            createElement(ChatGroupSeat, {
+              ...props,
+              groupKey: "grp-web" as GroupKey,
+              useChatGroup,
+            }),
+            createElement(ChatNodeSeat, {
+              ...props,
+              nodeKey: standaloneMemberKey,
+            }),
+          ),
+        );
+      });
+
+      const webSeat = host.querySelector<HTMLElement>(
+        `[data-chat-node-key="${standaloneMemberKey}"]`,
+      )!;
+      expect(webSeat.getAttribute("hidden")).toBe("until-found");
+      expect(webSeat.querySelector(`[data-member-btn="${standaloneMemberKey}"]`)).not.toBeNull();
+      const webGroupBody = host.querySelector<HTMLElement>("[data-step-process-body]")!;
+      expect(webGroupBody.querySelector(`[data-member-btn="${memberKey}"]`)).not.toBeNull();
+
+      await act(async () => {
+        webSeat.dispatchEvent(new Event("beforematch"));
+      });
+      expect(setTurnProcessOpen).toHaveBeenCalledWith(2, 2, true);
+
+      await act(async () => {
+        webRoot.unmount();
+      });
+    } finally {
+      host.remove();
+    }
+  });
+
+  it("preserves focus reveal(), unmounts non-focused seats on fold, and auto-expands lazy seats on annotation/turn navigation", async () => {
+    setSearchableHiddenSupportedForTest(false);
+
+    const scroller = document.createElement("div");
+    scroller.setAttribute("data-conversation-scroll", "");
+    const list = document.createElement("div");
+    const column = document.createElement("div");
+    list.appendChild(column);
+    scroller.appendChild(list);
+    document.body.appendChild(scroller);
+
+    let scrollTop = 0;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 500 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2000 });
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+    Object.defineProperty(scroller, "getBoundingClientRect", {
+      configurable: true,
+      value: () =>
+        ({ top: 0, bottom: 500, left: 0, right: 800, width: 800, height: 500 }) as DOMRect,
+    });
+
+    const closedTurn = {
+      turn: 1,
+      status: "closed",
+      end: { seq: 10, data: { reason: { kind: "completed" }, finalAssistantStep: 2 } },
+      data: { get: () => undefined },
+    };
+    const userKey = "user-1" as NodeKey;
+    const groupedAnswerKey = "step-1" as NodeKey;
+    const standaloneToolKey = "tool-1" as NodeKey;
+    const nodes = new Map<string, ChatNode>([
+      [
+        userKey,
+        {
+          key: userKey,
+          kind: "user",
+          anchorSeq: 1,
+          location: { kind: "turn", turn: closedTurn },
+          data: { seq: 1 },
+        } as unknown as ChatNode,
+      ],
+      [
+        groupedAnswerKey,
+        {
+          key: groupedAnswerKey,
+          kind: "assistant-step",
+          anchorSeq: 3,
+          location: { kind: "step", turn: closedTurn },
+          data: { step: 1 },
+        } as unknown as ChatNode,
+      ],
+      [
+        standaloneToolKey,
+        {
+          key: standaloneToolKey,
+          kind: "tool-call",
+          anchorSeq: 4,
+          location: { kind: "step", turn: closedTurn },
+          data: { root: { name: "bash" } },
+        } as unknown as ChatNode,
+      ],
+    ]);
+    const processInfo = {
+      turn: 1,
+      turnStarted: true,
+      turnClosed: true,
+      hasInterleavedInput: false,
+      hasExternalProcess: true,
+      compactAnswer: false,
+      spec: { turn: 1, processStartSeq: 2, answerStep: 2, inlineReasoning: false },
+    };
+    const groupRecord = {
+      members: [{ kind: "node" as const, key: groupedAnswerKey }],
+      data: {
+        turn: 1,
+        closed: true,
+        summary: {
+          counts: [{ kind: "thinking" as const, count: 1 }],
+          running: undefined,
+          runningDetail: undefined,
+          preparing: false,
+        },
+      },
+    };
+
+    let turnOpen = true;
+    const setTurnProcessOpen = vi.fn((_t: number, _s: number, open: boolean) => {
+      turnOpen = open;
+    });
+
+    const renderScene = (revealNodeKey?: string) => {
+      const seatProps = {
+        nodeStore: {
+          get: (k: string) => nodes.get(k),
+          subscribe: () => () => {},
+          turnDataSource: () => ({ getSnapshot: () => [], subscribe: () => () => {} }),
+        } as unknown as ChatNodeStore,
+        useChatNode: (<T>(key: string, selector?: (node: ChatNode | undefined) => T) =>
+          selector ? selector(nodes.get(key)) : nodes.get(key)) as ChatViewSlotProps["useChatNode"],
+        useChatNodeProcess: ((key: string) =>
+          key === userKey
+            ? undefined
+            : processInfo) as unknown as ChatViewSlotProps["useChatNodeProcess"],
+        usePresentation: (<T>(
+          selector: (policy: {
+            foldCompletedTurns: boolean;
+            stepGrouping: "history";
+            liveProcessDetail: boolean;
+          }) => T,
+        ) =>
+          selector({
+            foldCompletedTurns: true,
+            stepGrouping: "history",
+            liveProcessDetail: false,
+          })) as unknown as ChatViewSlotProps["usePresentation"],
+        useStore: (<T>(selector: (state: unknown) => T) =>
+          selector({
+            turnProcesses: turnOpen ? [{ turn: 1, answerStep: 2 }] : [],
+          })) as ChatViewSlotProps["useStore"],
+        actions: { setTurnProcessOpen } as unknown as ChatViewSlotProps["actions"],
+        cwd: "/workspace",
+        openFile: vi.fn(),
+        openSkill: vi.fn(),
+        inspectCall: vi.fn(),
+        forkAt: vi.fn(),
+        handoffAt: undefined,
+        loadTurnDiffs: undefined,
+        messageEditing: { draft: null } as unknown as ChatViewSlotProps["messageEditing"],
+        loadImage: vi.fn() as unknown as ChatViewSlotProps["loadImage"],
+        renderMessageImages: vi.fn(),
+        fileMentions: (() => undefined) as unknown as ChatViewSlotProps["fileMentions"],
+        renderSlot: ((_slot: string, owner: { node: ChatNode }) =>
+          createElement(
+            "div",
+            {
+              "data-slot": "conversation.chat.node",
+              "data-selection-answer":
+                owner.node.key === groupedAnswerKey
+                  ? JSON.stringify([groupedAnswerKey, null])
+                  : undefined,
+            },
+            createElement(
+              "button",
+              { type: "button", "data-focus-target": owner.node.key },
+              `Annotated text for ${owner.node.key}`,
+            ),
+          )) as unknown as ChatViewSlotProps["renderSlot"],
+        t: ((key: string) => key) as ChatViewSlotProps["t"],
+        revealNodeKey,
+      };
+      return createElement(
+        Fragment,
+        null,
+        createElement(ChatNodeSeat, { ...seatProps, nodeKey: userKey }),
+        createElement(ChatGroupSeat, {
+          ...seatProps,
+          groupKey: "grp-nav" as GroupKey,
+          useChatGroup: (<T>(_k: GroupKey, sel: (g: typeof groupRecord | undefined) => T) =>
+            sel(groupRecord)) as unknown as ChatViewSlotProps["useChatGroup"],
+        }),
+        createElement(ChatNodeSeat, { ...seatProps, nodeKey: standaloneToolKey }),
+      );
+    };
+
+    const root = createRoot(column);
+    try {
+      // 1. Focus inside open ChatNodeSeat when turn folds -> triggers reveal() without losing focus!
+      await act(async () => {
+        root.render(renderScene());
+      });
+      const focusBtn = column.querySelector<HTMLButtonElement>(
+        `[data-focus-target="${standaloneToolKey}"]`,
+      )!;
+      focusBtn.focus();
+      expect(document.activeElement).toBe(focusBtn);
+
+      turnOpen = false;
+      setTurnProcessOpen.mockClear();
+      await act(async () => {
+        root.render(renderScene());
+      });
+      expect(setTurnProcessOpen).toHaveBeenCalledWith(1, 2, true);
+      expect(document.activeElement).toBe(focusBtn);
+
+      // 2. Blur focus and fold -> standalone ChatNodeSeat unmounts its slot cleanly; group stays unmounted.
+      focusBtn.blur();
+      turnOpen = false;
+      await act(async () => {
+        root.render(renderScene());
+      });
+      const toolWrapper = column.querySelector<HTMLElement>(
+        `[data-chat-node-key="${standaloneToolKey}"]`,
+      )!;
+      expect(toolWrapper.children.length).toBe(0);
+      expect(column.querySelector(`[data-focus-target="${groupedAnswerKey}"]`)).toBeNull();
+
+      // 3. navigateToTurn lands cleanly on Turn 1 even while process seats are lazy-unmounted.
+      const userRow = column.querySelector<HTMLElement>(`[data-chat-node-key="${userKey}"]`)!;
+      Object.defineProperty(userRow, "getBoundingClientRect", {
+        configurable: true,
+        value: () =>
+          ({ top: 320, bottom: 380, left: 0, right: 800, width: 800, height: 60 }) as DOMRect,
+      });
+      const viewport = new ChatViewport();
+      viewport.attach(list, column);
+      viewport.updateTurns([
+        { turn: 1, anchorKey: userKey, preview: "User 1", anchor: { kind: "loaded" } } as never,
+      ]);
+      const reading = new ChatReading(
+        viewport,
+        { read: () => null, save: () => {} },
+        { initialized: true, followingTail: false, activeTurn: null },
+        () => {},
+        new ScrollFollow(false, 25),
+      );
+      const nav = new ChatNavigation(
+        viewport,
+        reading,
+        {
+          historyReady: true,
+          firstSeq: 1,
+          hasMore: false,
+          loadingOlder: false,
+          olderFailed: false,
+          loadOlder: () => {},
+          loadThrough: async () => {},
+        },
+        () => {},
+      );
+      nav.navigateToTurn({
+        turn: 1,
+        anchorKey: userKey,
+        preview: "User 1",
+        anchor: { kind: "loaded" },
+      } as never);
+      expect(scrollTop).toBe(296); // 320 - 24 offset
+
+      // 4. Annotation reveal targeting a lazy-unmounted member inside folded Turn + collapsed ChatGroupSeat
+      //    first triggers setTurnProcessOpen + expands ChatGroupSeat, mounting the annotated text!
+      setTurnProcessOpen.mockClear();
+      await act(async () => {
+        root.render(renderScene(groupedAnswerKey));
+      });
+      expect(setTurnProcessOpen).toHaveBeenCalledWith(1, 2, true);
+      await act(async () => {
+        root.render(renderScene(groupedAnswerKey));
+      });
+      const revealedTarget = column.querySelector<HTMLElement>(
+        `[data-focus-target="${groupedAnswerKey}"]`,
+      );
+      expect(revealedTarget).not.toBeNull();
+
+      // 5. Focus inside an expanded ChatGroupSeat when outerHidden flips true -> preserves focus and
+      //    calls revealOuter() instead of unmounting GroupMembers synchronously before useLayoutEffect;
+      //    after blur + fold, GroupMembers unmounts cleanly.
+      revealedTarget!.focus();
+      expect(document.activeElement).toBe(revealedTarget);
+
+      turnOpen = false;
+      setTurnProcessOpen.mockClear();
+      await act(async () => {
+        root.render(renderScene());
+      });
+      expect(setTurnProcessOpen).toHaveBeenCalledWith(1, 2, true);
+      expect(document.activeElement).toBe(revealedTarget);
+
+      revealedTarget!.blur();
+      turnOpen = false;
+      await act(async () => {
+        root.render(renderScene());
+      });
+      expect(column.querySelector("[data-step-process-content]")).toBeNull();
+
+      nav.dispose();
+      reading.dispose();
+      viewport.detach();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      scroller.remove();
     }
   });
 });

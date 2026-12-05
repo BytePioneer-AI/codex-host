@@ -19,6 +19,7 @@
     "packages/adapters/qoder",
     "packages/adapters/qoder-cn",
     "packages/adapters/kimi-code",
+    "packages/adapters/minimax-code",
     "packages/adapters/zcode",
     "packages/adapters/copilot",
     "packages/adapters/codex-usage"

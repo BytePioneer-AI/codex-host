@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BUILTIN_ROLE_AVATAR_IDS,
+  compareRoleDisplayOrder,
   formatRoleModel,
   harnessModelRefKey,
   parseRoleModelRef,
@@ -23,6 +24,34 @@ const input = {
 };
 
 describe("Role contracts", () => {
+  it("accepts only safe positive integer display orders and a clear on save", () => {
+    for (const displayOrder of [1, Number.MAX_SAFE_INTEGER, null]) {
+      expect(saveAgentRoleInputSchema.parse({ ...input, displayOrder }).displayOrder).toBe(
+        displayOrder,
+      );
+    }
+    for (const displayOrder of [0, -1, 1.5, "1", Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(saveAgentRoleInputSchema.safeParse({ ...input, displayOrder }).success).toBe(false);
+    }
+  });
+
+  it("sorts numbered roles by order and name without changing the incoming unnumbered order", () => {
+    const roles = [
+      { name: "Unnumbered B" },
+      { name: "B", displayOrder: 1 },
+      { name: "First alphabetically", displayOrder: 2 },
+      { name: "A", displayOrder: 1 },
+      { name: "Unnumbered A" },
+    ];
+    expect(roles.toSorted(compareRoleDisplayOrder).map(({ name }) => name)).toEqual([
+      "A",
+      "B",
+      "First alphabetically",
+      "Unnumbered B",
+      "Unnumbered A",
+    ]);
+  });
+
   it("shares the sixteen built-in IDs and rejects unsafe custom avatar paths", () => {
     expect(new Set(BUILTIN_ROLE_AVATAR_IDS).size).toBe(20);
     for (const id of BUILTIN_ROLE_AVATAR_IDS)

@@ -8,6 +8,17 @@ export const roleModelSchema = z
   .max(512)
   .refine((value) => !/\p{Cc}/u.test(value), "Role model must not contain control characters");
 export const roleAccentColorSchema = z.enum(["stone", "rose", "mist", "sage", "amber", "aqua"]);
+export const roleDisplayOrderSchema = z.number().int().positive();
+
+export function compareRoleDisplayOrder(
+  left: Pick<AgentRole, "displayOrder" | "name">,
+  right: Pick<AgentRole, "displayOrder" | "name">,
+): number {
+  if (left.displayOrder === right.displayOrder) {
+    return left.displayOrder === undefined ? 0 : left.name.localeCompare(right.name);
+  }
+  return (left.displayOrder ?? Infinity) - (right.displayOrder ?? Infinity);
+}
 export const BUILTIN_ROLE_AVATAR_IDS = [
   "pm-otter",
   "frontend-otter",
@@ -111,6 +122,7 @@ const roleIdentitySchema = z.object({
 export const threadRoleSnapshotSchema = roleIdentitySchema.readonly();
 export const agentRoleSchema = roleIdentitySchema.extend({
   description: z.string(),
+  displayOrder: roleDisplayOrderSchema.optional(),
   harnessId: harnessIdSchema,
   model: roleModelSchema.optional(),
   thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
@@ -119,7 +131,7 @@ export const agentRoleSchema = roleIdentitySchema.extend({
 });
 export const saveAgentRoleInputSchema = agentRoleSchema
   .omit({ updatedAt: true, avatar: true })
-  .extend({ avatar: saveRoleAvatarSchema })
+  .extend({ avatar: saveRoleAvatarSchema, displayOrder: roleDisplayOrderSchema.nullish() })
   .partial({ slug: true });
 
 export const ROLES_LIST_METHOD = "codexhost/roles/list";

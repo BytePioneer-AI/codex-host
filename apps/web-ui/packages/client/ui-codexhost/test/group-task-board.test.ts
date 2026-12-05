@@ -475,6 +475,66 @@ describe("task-artifacts helpers", () => {
     expect(sameFileRelativeAndAbs).toHaveLength(1);
     expect(sameFileRelativeAndAbs[0]?.source).toBe("task");
 
+    // POSIX filenames containing literal backslashes remain distinct from slash-separated paths,
+    // while Windows drive-prefixed paths still normalize separators for deduplication.
+    const posixBackslashDistinct = collectTaskDisplayArtifacts({
+      task: makeTask(11, {
+        artifacts: [
+          { path: "/workspace/demo/a\\b.png", label: "Literal Backslash", kind: "image" },
+          { path: "/workspace/demo/a/b.png", label: "Subdir File", kind: "image" },
+        ],
+      }),
+      room: localRoom,
+      baseUri: "http://127.0.0.1:4100/",
+      threadId: "thread-alice",
+      remoteProxySessionId: undefined,
+      cwd: "/workspace/demo",
+      allowLocalFileMedia: true,
+    });
+    expect(posixBackslashDistinct.map((item) => item.path)).toEqual([
+      "/workspace/demo/a\\b.png",
+      "/workspace/demo/a/b.png",
+    ]);
+
+    const windowsSeparatorDedupe = collectTaskDisplayArtifacts({
+      task: makeTask(11, {
+        artifacts: [
+          { path: "shots/a.png", label: "Win Relative", kind: "image", cwd: "C:\\workspace\\demo" },
+        ],
+      }),
+      sourceMessage: {
+        roomId: ROOM_ID,
+        seq: 12,
+        messageId: "msg-12",
+        senderType: "agent",
+        senderMemberId: ALICE_ID,
+        senderThreadId: "thread-alice",
+        content: "win absolute",
+        mentionedMemberIds: [],
+        hopCount: 0,
+        createdAt: "2026-12-01T10:00:00.000Z",
+        attachments: [
+          {
+            kind: "image",
+            attachmentId: "att-win-abs",
+            name: "a.png",
+            path: "C:/workspace/demo/shots/a.png",
+            bytes: 128,
+          },
+        ],
+      },
+      room: { ...localRoom, defaultCwd: "C:\\workspace\\demo" },
+      baseUri: "http://127.0.0.1:4100/",
+      threadId: "thread-alice",
+      remoteProxySessionId: undefined,
+      cwd: "C:\\workspace\\demo",
+      memberById,
+      cwdOfThread: () => "C:\\workspace\\demo",
+      allowLocalFileMedia: true,
+    });
+    expect(windowsSeparatorDedupe).toHaveLength(1);
+    expect(windowsSeparatorDedupe[0]?.source).toBe("task");
+
     // Remote room source message image uses remote proxy when filePreview is enabled, and omits URL when disabled.
     const remoteRoomWithPreview: GroupRoom = {
       ...localRoom,

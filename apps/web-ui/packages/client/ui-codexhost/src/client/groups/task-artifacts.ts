@@ -28,7 +28,9 @@ function isAbsoluteFilePath(rawPath: string): boolean {
 }
 
 function normalizeDedupeResolvedPath(rawPath: string): string {
-  return rawPath.replace(/\\/gu, "/").replace(/\/(?:\.\/)+/gu, "/");
+  const windowsStyle = /^[A-Za-z]:[/\\]/u.test(rawPath) || rawPath.startsWith("\\\\");
+  const separated = windowsStyle ? rawPath.replace(/\\/gu, "/") : rawPath;
+  return separated.replace(/\/(?:\.\/)+/gu, "/");
 }
 
 function artifactDedupeKey(

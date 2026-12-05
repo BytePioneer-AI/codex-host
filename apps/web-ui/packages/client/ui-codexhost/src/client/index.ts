@@ -44,6 +44,7 @@ import { en as groupsEn, zh as groupsZh, type GroupsLocaleKey } from "./groups/l
 import {
   desktopScreenshotApi,
   handoffApi,
+  isLocalWebAccess,
   queueMessageEditApi,
   sentMessageEditApi,
   turnDiffsApi,
@@ -996,21 +997,34 @@ export function apply(ctx: ClientContext): void {
         SettingsLauncher,
       ),
     );
-    scope.slots.inject("sidebar.primary.action", () =>
-      scope.slots.register(
-        {
-          name: "sidebar.primary.action",
-          id: "codexhost-remote-access",
-          order: 10,
-          label: () => t("remoteAccess"),
-          locale: NS,
-          inject: (): RemoteAccessActionFace => ({
-            openSection: (id) => scope.settingsNavigation.openSection(id),
-          }),
-        },
-        RemoteAccessAction,
-      ),
-    );
+    scope.effect(() => {
+      const controller = new AbortController();
+      let dispose: (() => void) | undefined;
+      void isLocalWebAccess(controller.signal)
+        .then((allowed) => {
+          if (controller.signal.aborted || !allowed) return;
+          dispose = scope.slots.inject("sidebar.primary.action", () =>
+            scope.slots.register(
+              {
+                name: "sidebar.primary.action",
+                id: "codexhost-remote-access",
+                order: 10,
+                label: () => t("remoteAccess"),
+                locale: NS,
+                inject: (): RemoteAccessActionFace => ({
+                  openSection: (id) => scope.settingsNavigation.openSection(id),
+                }),
+              },
+              RemoteAccessAction,
+            ),
+          );
+        })
+        .catch(() => undefined);
+      return () => {
+        controller.abort();
+        dispose?.();
+      };
+    }, "ui-codexhost: local remote access shortcut");
     scope.effect(
       () =>
         scope.settingsNavigation.registerSectionRedirect?.("codexhost-ui-extensions", () => {

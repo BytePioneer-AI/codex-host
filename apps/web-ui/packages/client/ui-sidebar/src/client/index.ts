@@ -9,12 +9,22 @@ import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 // Type-only: pulls the Session root standard-props merge.
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
+// Type-only: pulls the `settings.general.item` slot declaration.
+import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import type {
   SidebarNavigationEntry,
   SidebarPanelMetadata,
   SidebarRootInjected,
 } from "./contract/slots.ts";
 import { HeaderLeadingControls } from "./HeaderLeadingControls.tsx";
+import {
+  createNavigationVisibilityStore,
+  HIDDEN_ENTRIES_STORAGE_KEY,
+} from "./NavigationVisibility.tsx";
+import {
+  NavigationVisibilityRow,
+  type NavigationVisibilityRowInjected,
+} from "./NavigationVisibilityRow.tsx";
 import { SidebarRoot } from "./SidebarRoot.tsx";
 import { en, zh, type SidebarKey } from "./locales.ts";
 
@@ -93,6 +103,18 @@ export function apply(ctx: ClientContext): void {
   };
   const panels = mirrorEntries<SidebarPanelMetadata>("sidebar.panellist");
   const primaryActions = mirrorEntries<SidebarNavigationEntry>("sidebar.primary.action");
+  const visibility = createNavigationVisibilityStore();
+  ctx.effect(() => {
+    const onStorage = (event: StorageEvent): void => {
+      if (event.key === null || event.key === HIDDEN_ENTRIES_STORAGE_KEY) {
+        visibility.syncFromStorage();
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+    };
+  }, "ui-sidebar: navigation visibility storage sync");
 
   const injectProps = (): SidebarRootInjected => ({
     // The shell's New Session button rides the Workspace UI's shared action
@@ -110,12 +132,33 @@ export function apply(ctx: ClientContext): void {
           ?.track("sidebar_menu_click", { menu_name: id === "plugins" ? "plugin" : "cron" });
       ctx.layout.selectPanel(id);
     },
+    toggleHiddenEntry: visibility.toggle,
     hooks: {
       panels: panels.store,
       primaryActions: primaryActions.store,
+      hiddenEntries: visibility.store,
       shortcuts: ctx.shortcuts.catalog,
     },
   });
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "sidebar.navigation-visibility",
+        order: 27,
+        locale: NS,
+        inject: (): NavigationVisibilityRowInjected => ({
+          setEntryVisible: visibility.setVisible,
+          hooks: {
+            panels: panels.store,
+            primaryActions: primaryActions.store,
+            hiddenEntries: visibility.store,
+          },
+        }),
+      },
+      NavigationVisibilityRow,
+    ),
+  );
   ctx.slots.inject("sidebar", () =>
     ctx.slots.register(
       {

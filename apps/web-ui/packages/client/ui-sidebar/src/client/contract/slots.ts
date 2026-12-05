@@ -160,10 +160,13 @@ export type SidebarRootInjected = {
   toggleSidebar: () => void;
   /** Select the global panel addressed by a sidebar row. */
   selectPanel: (id: MainPanelId) => void;
+  /** Toggle whether one global navigation entry stays visible in the sidebar. */
+  toggleHiddenEntry: (id: string) => void;
   /** Private reactive sources bound to framework selector hooks. */
   hooks: {
     panels: ObservableSnapshot<readonly SidebarPanelMetadata[]>;
     primaryActions: ObservableSnapshot<readonly SidebarNavigationEntry[]>;
+    hiddenEntries: ObservableSnapshot<ReadonlySet<string>>;
     shortcuts: ObservableSnapshot<readonly ShortcutCatalogEntry[]>;
   };
 };

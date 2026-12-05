@@ -4,10 +4,10 @@
  * registrations, so their pages stay reachable from other entry points (the
  * plugin center, Settings); only the sidebar row is dropped.
  */
-import { useState } from "react";
-import { IconSettingsOutlineRegular, Menu, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import { useCallback, useEffect } from "react";
+import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import { Menu } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SidebarNavigationEntry } from "./contract/slots.ts";
-import css from "./SidebarRoot.module.css";
 
 /** localStorage key holding the JSON array of hidden entry ids. */
 export const HIDDEN_ENTRIES_STORAGE_KEY = "codexhost.sidebar.hiddenEntries";
@@ -22,78 +22,120 @@ function readHiddenEntries(): readonly string[] {
   }
 }
 
-/**
- * Persisted hidden-entry ids plus a toggle.
- * @returns the hidden id set and a function flipping one id.
- */
-export function useHiddenEntries(): [ReadonlySet<string>, (id: string) => void] {
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set(readHiddenEntries()));
-  const toggle = (id: string): void => {
-    setHidden((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(id)) next.add(id);
-      try {
-        window.localStorage.setItem(HIDDEN_ENTRIES_STORAGE_KEY, JSON.stringify([...next]));
-      } catch {
-        // Ignore storage errors in restricted environments.
-      }
-      return next;
-    });
-  };
-  return [hidden, toggle];
+function writeHiddenEntries(hidden: ReadonlySet<string>): void {
+  try {
+    window.localStorage.setItem(HIDDEN_ENTRIES_STORAGE_KEY, JSON.stringify([...hidden]));
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+/** Shared reactive store backing sidebar filtering, Settings rows, and desktop context menu. */
+export interface NavigationVisibilityStore {
+  readonly store: ObservableSnapshot<ReadonlySet<string>>;
+  toggle: (id: string) => void;
+  setVisible: (id: string, visible: boolean) => void;
+  syncFromStorage: () => void;
 }
 
 /**
- * Settings button beside the panel-group chevron: a checked menu of every
- * navigation entry; selecting a row flips its visibility and keeps the menu open.
+ * Create the browser-local store for hidden sidebar navigation entry ids.
+ * @returns reactive store and mutation helpers.
  */
-export function NavigationVisibilityMenu({
+export function createNavigationVisibilityStore(): NavigationVisibilityStore {
+  const store = createSnapshotStore<ReadonlySet<string>>(new Set(readHiddenEntries()));
+
+  const update = (next: Set<string>): void => {
+    if (setsEqual(store.getSnapshot(), next)) return;
+    writeHiddenEntries(next);
+    store.set(next);
+  };
+
+  return {
+    store,
+    toggle: (id) => {
+      const next = new Set(store.getSnapshot());
+      if (!next.delete(id)) next.add(id);
+      update(next);
+    },
+    setVisible: (id, visible) => {
+      const next = new Set(store.getSnapshot());
+      if (visible) next.delete(id);
+      else next.add(id);
+      update(next);
+    },
+    syncFromStorage: () => {
+      const next = new Set(readHiddenEntries());
+      if (!setsEqual(store.getSnapshot(), next)) {
+        store.set(next);
+      }
+    },
+  };
+}
+
+/**
+ * Desktop right-click menu anchored at the pointer coordinate: lists every
+ * registered global navigation entry with checkmarks and stays open while
+ * toggling. Dismisses on Escape, outside click, or non-menu scroll.
+ */
+export function NavigationVisibilityContextMenu({
+  point,
   entries,
   hidden,
   onToggle,
-  label,
+  onClose,
   heading,
 }: {
+  point: DOMRect | null;
   entries: readonly SidebarNavigationEntry[];
   hidden: ReadonlySet<string>;
   onToggle: (id: string) => void;
-  label: string;
+  onClose: () => void;
   heading: string;
 }) {
-  const [open, setOpen] = useState(false);
-  if (entries.length === 0) return null;
+  const open = point !== null && entries.length > 0;
+  const getAnchorRect = useCallback(() => point, [point]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onScroll = (event: Event): void => {
+      if (event.target instanceof Element && event.target.closest('[role="menu"]') !== null) {
+        return;
+      }
+      onClose();
+    };
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+
   return (
     <Menu
       open={open}
       portal
-      align="end"
-      phoneSidebarTitle={heading}
+      anchor={null}
+      align="start"
+      autoFocus
+      getAnchorRect={getAnchorRect}
       items={[
         { type: "label", id: "heading", text: heading },
-        ...entries.map(({ id, label: entryLabel }) => ({ id, label: entryLabel })),
+        ...entries.map(({ id, label }) => ({ id, label })),
       ]}
       selectedIds={entries.filter(({ id }) => !hidden.has(id)).map(({ id }) => id)}
       selection="check"
       onSelect={onToggle}
-      onClose={() => {
-        setOpen(false);
-      }}
-      anchor={
-        <Tooltip label={label} delayMs={350} side="right" disabled={open}>
-          <button
-            type="button"
-            className={css.panelToggleBtn}
-            aria-label={label}
-            aria-haspopup="menu"
-            aria-expanded={open}
-            onClick={() => {
-              setOpen((value) => !value);
-            }}
-          >
-            <IconSettingsOutlineRegular size={14} />
-          </button>
-        </Tooltip>
-      }
+      onClose={onClose}
     />
   );
 }

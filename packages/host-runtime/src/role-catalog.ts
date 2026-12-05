@@ -24,7 +24,8 @@ const CACHE_TTL_MS = 5 * 60 * 1_000;
 const STALE_FALLBACK_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
 const FETCH_TIMEOUT_MS = 8_000;
 const LIKES_FETCH_TIMEOUT_MS = 4_000;
-const LIKES_ATTACH_BUDGET_MS = 2_000;
+const LIKES_ATTACH_BUDGET_MS = 4_000;
+const LOCAL_LIKES_SCHEMA_VERSION = 2;
 const MAX_CATALOG_BYTES = 2 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 const CATALOG_CACHE_FILENAME = ".catalog-cache.json";
@@ -64,10 +65,15 @@ const diskCacheSchema = z.object({
   document: roleCatalogDocumentSchema,
 });
 
-const localLikesSchema = z.record(
+const localLikesRecordSchema = z.record(
   roleSlugSchema,
   z.number().int().min(0).max(ROLE_LIKES_MAX_PER_ROLE),
 );
+
+const localLikesFileSchema = z.object({
+  version: z.literal(LOCAL_LIKES_SCHEMA_VERSION),
+  likes: localLikesRecordSchema,
+});
 
 const remoteLikesResponseSchema = z.object({
   likes: z.record(z.string(), z.unknown()),
@@ -515,8 +521,8 @@ export class RoleCatalogService {
   async #readLocalLikes(): Promise<Record<string, number>> {
     try {
       const text = await readFile(this.#likesFile, "utf8");
-      const parsed = localLikesSchema.safeParse(JSON.parse(text));
-      return parsed.success ? parsed.data : {};
+      const parsed = localLikesFileSchema.safeParse(JSON.parse(text));
+      return parsed.success ? parsed.data.likes : {};
     } catch {
       return {};
     }
@@ -592,7 +598,10 @@ export class RoleCatalogService {
 
   async #writeLocalLikes(likes: Record<string, number>): Promise<void> {
     try {
-      await atomicWrite(this.#likesFile, `${JSON.stringify(likes, null, 2)}\n`);
+      await atomicWrite(
+        this.#likesFile,
+        `${JSON.stringify({ version: LOCAL_LIKES_SCHEMA_VERSION, likes }, null, 2)}\n`,
+      );
     } catch (error) {
       this.#diagnose(`Role likes cache write failed: ${errorMessage(error)}`);
     }

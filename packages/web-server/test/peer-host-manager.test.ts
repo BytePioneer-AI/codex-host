@@ -202,7 +202,7 @@ it("browses and creates folders and workspaces outside the peer home directory",
   });
   assert.ok(statSync(createdPath).isDirectory());
   await request("POST", "workspaces", { path: createdPath });
-  assert.ok(ws.byPath(realpathSync(createdPath)));
+  assert.ok(ws.byPath(realpathSync.native(createdPath)));
 
   if (process.platform !== "win32") {
     assert.ok(home.entries.some((entry) => entry.path === spacedDir));

@@ -12,6 +12,7 @@ const MEDIA_TYPES: Readonly<Record<string, string>> = {
   ".webm": "video/webm",
   ".ogv": "video/ogg",
   ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
 };
 
 /** Undefined means ignore the Range header; null means a valid but unsatisfiable range. */

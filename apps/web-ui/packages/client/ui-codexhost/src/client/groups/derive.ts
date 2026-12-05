@@ -243,97 +243,174 @@ export function parseGroupMemoryMaxKbInput(raw: string): number | null {
   return parsed;
 }
 
-export interface LatestMemoryMaxBytesQueue {
+export interface MemoryMaxBytesQueueObserver {
+  readonly onPendingChange: (pendingBytes: number | null) => void;
+  readonly onRollback: (error: unknown) => void;
+}
+
+export interface RoomMemoryMaxBytesCoordinator {
+  /** Bind the active UI observer for `roomId` and return any in-flight/queued target bytes. */
+  attach(roomId: string, observer: MemoryMaxBytesQueueObserver): number | null;
+  /** Detach the UI observer without cancelling already-accepted queued writes for `roomId`. */
+  detach(roomId: string, observer: MemoryMaxBytesQueueObserver): void;
   /** Submit a byte limit against the latest pending or saved room limit; serializes rapid edits. */
-  submit(nextBytes: number, savedBytes: number, apply: (bytes: number) => Promise<void>): boolean;
-  /** Advance the edit generation so an in-flight failure never overwrites newer user input. */
-  markEdited(): void;
-  /** Cancel tracking for prior room/session requests on room switch or unmount. */
-  reset(): void;
+  submit(
+    roomId: string,
+    nextBytes: number,
+    savedBytes: number,
+    apply: (bytes: number) => Promise<void>,
+    onDetachedError?: (error: unknown) => void,
+  ): boolean;
+  /** Advance the edit generation so an in-flight failure never overwrites newer unsubmitted input. */
+  markEdited(roomId: string): void;
+}
+
+interface PendingMemoryMaxBytesItem {
+  readonly targetBytes: number;
+  seq: number;
+  readonly apply: (bytes: number) => Promise<void>;
+  readonly onDetachedError: ((error: unknown) => void) | undefined;
+}
+
+interface RoomMemoryMaxBytesEntry {
+  observer: MemoryMaxBytesQueueObserver | null;
+  editSeq: number;
+  pending: PendingMemoryMaxBytesItem | null;
+  queued: PendingMemoryMaxBytesItem | null;
+  inFlight: boolean;
 }
 
 /**
- * Serialize per-room shared memory limit updates while preserving the latest user intent:
- * - Compares byte limits against `pending ?? savedBytes` so non-KiB room limits (e.g. 1500 B -> 1024 B)
- *   and rapid A -> B -> A submits while B is in-flight are never skipped.
- * - Tracks an edit/submit sequence so stale or superseded failures never roll back newer edits.
+ * Per-room coordinator for serializing shared memory limit updates:
+ * - Compares byte limits against `pending ?? savedBytes` so explicit KB submits override non-KiB limits
+ *   and rapid A -> B -> A submits while B is in-flight are serialized rather than skipped.
+ * - Re-associates failure ownership when the user explicitly re-submits the same in-flight/queued target.
+ * - Detaching on room switch or unmount unbinds UI callbacks without dropping accepted queued writes.
  */
-export function createLatestMemoryMaxBytesQueue(options: {
-  readonly onPendingChange: (pendingBytes: number | null) => void;
-  readonly onRollback: (error: unknown) => void;
-}): LatestMemoryMaxBytesQueue {
-  let resetEpoch = 0;
-  let editSeq = 0;
-  let pending: { readonly targetBytes: number; readonly seq: number } | null = null;
-  let queued: { readonly targetBytes: number; readonly seq: number } | null = null;
-  let inFlight = false;
-  let currentApply: ((bytes: number) => Promise<void>) | null = null;
+export function createRoomMemoryMaxBytesCoordinator(): RoomMemoryMaxBytesCoordinator {
+  const rooms = new Map<string, RoomMemoryMaxBytesEntry>();
+
+  const getOrCreate = (roomId: string): RoomMemoryMaxBytesEntry => {
+    let entry = rooms.get(roomId);
+    if (entry === undefined) {
+      entry = { observer: null, editSeq: 0, pending: null, queued: null, inFlight: false };
+      rooms.set(roomId, entry);
+    }
+    return entry;
+  };
+
+  const cleanupIfIdle = (roomId: string, entry: RoomMemoryMaxBytesEntry): void => {
+    if (
+      !entry.inFlight &&
+      entry.observer === null &&
+      entry.pending === null &&
+      entry.queued === null &&
+      rooms.get(roomId) === entry
+    ) {
+      rooms.delete(roomId);
+    }
+  };
 
   const drain = async (
-    initial: { readonly targetBytes: number; readonly seq: number },
-    epoch: number,
+    roomId: string,
+    entry: RoomMemoryMaxBytesEntry,
+    initial: PendingMemoryMaxBytesItem,
   ): Promise<void> => {
-    inFlight = true;
-    let active: { readonly targetBytes: number; readonly seq: number } | null = initial;
+    entry.inFlight = true;
+    let active: PendingMemoryMaxBytesItem | null = initial;
     try {
-      while (active !== null && epoch === resetEpoch) {
+      while (active !== null) {
         const item = active;
         active = null;
-        const apply = currentApply;
         try {
-          if (apply !== null) await apply(item.targetBytes);
+          await item.apply(item.targetBytes);
         } catch (error: unknown) {
-          if (epoch !== resetEpoch) return;
-          if (queued === null) {
-            pending = null;
-            options.onPendingChange(null);
-            if (editSeq === item.seq) {
-              options.onRollback(error);
+          if (entry.queued === null) {
+            entry.pending = null;
+            entry.observer?.onPendingChange(null);
+            if (entry.observer !== null) {
+              if (entry.editSeq === item.seq) {
+                entry.observer.onRollback(error);
+              }
+            } else {
+              item.onDetachedError?.(error);
             }
           }
         }
-        if (epoch !== resetEpoch) return;
-        if (queued !== null) {
-          active = queued;
-          queued = null;
-        } else if (pending?.seq === item.seq) {
-          pending = null;
-          options.onPendingChange(null);
+        if (entry.queued !== null) {
+          active = entry.queued;
+          entry.queued = null;
+        } else if (entry.pending === item) {
+          entry.pending = null;
+          entry.observer?.onPendingChange(null);
         }
       }
     } finally {
-      if (epoch === resetEpoch) inFlight = false;
+      entry.inFlight = false;
+      cleanupIfIdle(roomId, entry);
     }
   };
 
   return {
-    submit(nextBytes, savedBytes, apply) {
-      const effectiveTargetBytes = pending?.targetBytes ?? savedBytes;
-      if (nextBytes === effectiveTargetBytes) return false;
-      const next = { targetBytes: nextBytes, seq: ++editSeq };
-      pending = next;
-      currentApply = apply;
-      options.onPendingChange(nextBytes);
-      if (inFlight) {
-        queued = next;
+    attach(roomId, observer) {
+      const entry = getOrCreate(roomId);
+      entry.observer = observer;
+      return entry.pending?.targetBytes ?? null;
+    },
+    detach(roomId, observer) {
+      const entry = rooms.get(roomId);
+      if (entry === undefined) return;
+      if (entry.observer === observer) {
+        entry.observer = null;
+      }
+      cleanupIfIdle(roomId, entry);
+    },
+    submit(roomId, nextBytes, savedBytes, apply, onDetachedError) {
+      const existing = rooms.get(roomId);
+      if (existing?.pending !== null && existing?.pending !== undefined) {
+        if (nextBytes === existing.pending.targetBytes) {
+          // Explicit re-submission of the same in-flight/queued target re-owns rollback on failure.
+          existing.pending.seq = ++existing.editSeq;
+          return false;
+        }
+      } else if (nextBytes === savedBytes) {
+        return false;
+      }
+      const entry = existing ?? getOrCreate(roomId);
+      const next: PendingMemoryMaxBytesItem = {
+        targetBytes: nextBytes,
+        seq: ++entry.editSeq,
+        apply,
+        onDetachedError,
+      };
+      entry.pending = next;
+      entry.observer?.onPendingChange(nextBytes);
+      if (entry.inFlight) {
+        entry.queued = next;
         return true;
       }
-      void drain(next, resetEpoch);
+      void drain(roomId, entry, next);
       return true;
     },
-    markEdited() {
-      editSeq += 1;
-    },
-    reset() {
-      resetEpoch += 1;
-      editSeq += 1;
-      pending = null;
-      queued = null;
-      inFlight = false;
-      currentApply = null;
-      options.onPendingChange(null);
+    markEdited(roomId) {
+      const entry = rooms.get(roomId);
+      if (entry !== undefined) {
+        entry.editSeq += 1;
+      }
     },
   };
+}
+
+const memoryMaxBytesCoordinators = new WeakMap<object, RoomMemoryMaxBytesCoordinator>();
+
+/** Resolve the store-scoped per-room memory limit coordinator so queued writes survive navigation. */
+export function getRoomMemoryMaxBytesCoordinator(owner: object): RoomMemoryMaxBytesCoordinator {
+  let coordinator = memoryMaxBytesCoordinators.get(owner);
+  if (coordinator === undefined) {
+    coordinator = createRoomMemoryMaxBytesCoordinator();
+    memoryMaxBytesCoordinators.set(owner, coordinator);
+  }
+  return coordinator;
 }
 
 /** Clock time `HH:mm` for message bubbles. */

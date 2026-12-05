@@ -232,6 +232,10 @@ it("explains commands without a Host and rejects conflicting post input before c
     code: 0,
     output: expect.stringContaining("1–256 KiB"),
   });
+  expect(await cli({}, ["group", "memory", "update", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("16 KiB"),
+  });
   const clearWithContent = await cli({}, [
     "group",
     "memory",

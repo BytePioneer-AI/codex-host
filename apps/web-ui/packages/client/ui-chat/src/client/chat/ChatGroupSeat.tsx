@@ -221,12 +221,35 @@ const ChatGroupBody = memo(function ChatGroupBody({
   if (open && !everOpened) {
     setEverOpened(true);
   }
-  const shouldMountMembers =
-    (!outerHidden && (!grouped || open || everOpened)) || isSearchableHiddenSupported();
+  const searchableHidden = isSearchableHiddenSupported();
+  const desiredMounted = !outerHidden && (!grouped || open || everOpened);
+  const [mountedWhileVisible, setMountedWhileVisible] = useState(desiredMounted);
+  if (desiredMounted && !mountedWhileVisible) {
+    setMountedWhileVisible(true);
+  }
+  const shouldMountMembers = desiredMounted || searchableHidden || mountedWhileVisible;
   const reveal = useCallback(() => {
     setOpen(true);
   }, [setOpen]);
   const bodyRef = useSearchableHidden(grouped && !open, reveal);
+  useLayoutEffect(() => {
+    if (desiredMounted || !mountedWhileVisible || searchableHidden) return;
+    const element = bodyRef.current;
+    if (element === null || !element.contains(element.ownerDocument.activeElement)) {
+      setMountedWhileVisible(false);
+      return;
+    }
+    const handleFocusOut = (event: FocusEvent): void => {
+      const next = event.relatedTarget;
+      if (!(next instanceof Node) || !element.contains(next)) {
+        setMountedWhileVisible(false);
+      }
+    };
+    element.addEventListener("focusout", handleFocusOut);
+    return () => {
+      element.removeEventListener("focusout", handleFocusOut);
+    };
+  }, [bodyRef, desiredMounted, mountedWhileVisible, searchableHidden]);
   const contentRef = useRef<HTMLDivElement>(null);
   const bodyId = useId();
   const { edges, events, initialize } = useProcessScroll(bodyRef, contentRef, open, grouped);

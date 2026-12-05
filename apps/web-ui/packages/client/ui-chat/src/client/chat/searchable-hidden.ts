@@ -9,12 +9,6 @@ function detectSearchableHiddenSupport(): boolean {
 }
 
 /**
- * Runtime snapshot of whether the current DOM supports `hidden="until-found"` (`onbeforematch`).
- * Chromium-based browsers return `true` (preserving `Cmd+F` auto-reveal); macOS 15 WKWebView returns `false`.
- */
-export const SEARCHABLE_HIDDEN_SUPPORTED: boolean = detectSearchableHiddenSupport();
-
-/**
  * Override `isSearchableHiddenSupported()` in unit tests; pass `undefined` to restore DOM capability detection.
  */
 export function setSearchableHiddenSupportedForTest(supported: boolean | undefined): void {

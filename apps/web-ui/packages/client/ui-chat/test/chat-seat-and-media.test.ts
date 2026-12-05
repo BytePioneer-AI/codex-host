@@ -845,6 +845,27 @@ describe("chat seat empty observer and lazy image reads", () => {
       );
       expect(revealedTarget).not.toBeNull();
 
+      // 5. Focus inside an expanded ChatGroupSeat when outerHidden flips true -> preserves focus and
+      //    calls revealOuter() instead of unmounting GroupMembers synchronously before useLayoutEffect;
+      //    after blur + fold, GroupMembers unmounts cleanly.
+      revealedTarget!.focus();
+      expect(document.activeElement).toBe(revealedTarget);
+
+      turnOpen = false;
+      setTurnProcessOpen.mockClear();
+      await act(async () => {
+        root.render(renderScene());
+      });
+      expect(setTurnProcessOpen).toHaveBeenCalledWith(1, 2, true);
+      expect(document.activeElement).toBe(revealedTarget);
+
+      revealedTarget!.blur();
+      turnOpen = false;
+      await act(async () => {
+        root.render(renderScene());
+      });
+      expect(column.querySelector("[data-step-process-content]")).toBeNull();
+
       nav.dispose();
       reading.dispose();
       viewport.detach();

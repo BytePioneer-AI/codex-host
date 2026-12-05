@@ -585,8 +585,13 @@ function computeThumbnailDimensions(
 ): { readonly width: number; readonly height: number } | undefined {
   if (naturalWidth <= targetMax && naturalHeight <= targetMax) return undefined;
   if (naturalWidth >= naturalHeight) {
-    const width = Math.min(naturalWidth, targetMax);
-    const height = Math.max(1, Math.round((naturalHeight * width) / naturalWidth));
+    let width = Math.min(naturalWidth, targetMax);
+    let height = Math.max(1, Math.round((naturalHeight * width) / naturalWidth));
+    const minCroppedHeight = Math.min(naturalHeight, Math.max(1, Math.round(targetMax / 4)));
+    if (height < minCroppedHeight) {
+      height = minCroppedHeight;
+      width = Math.max(1, Math.round((naturalWidth * height) / naturalHeight));
+    }
     return width < naturalWidth || height < naturalHeight ? { width, height } : undefined;
   }
   let height = Math.min(naturalHeight, targetMax);

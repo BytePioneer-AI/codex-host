@@ -1103,4 +1103,83 @@ describe("HistoricalImageCache", () => {
     expect(createdBlobs[2]?.size).toBe(largeBytes.byteLength);
     expect(createdBlobs[2]?.type).toBe("image/png");
   });
+
+  it("applies symmetric minimum cropped height protection for ultra-wide panoramas (> 4:1)", async () => {
+    const harness = createHarness();
+    const bitmapOptionsLog: Array<ImageBitmapOptions | undefined> = [];
+    const drawnSizes: Array<{ width: number; height: number }> = [];
+
+    const createImageBitmapMock = vi.fn(
+      async (_source: ImageBitmapSource, opts?: ImageBitmapOptions) => {
+        bitmapOptionsLog.push(opts);
+        const w = opts?.resizeWidth ?? 4000;
+        const h = Math.round((400 * w) / 4000);
+        return {
+          width: w,
+          height: h,
+          close: vi.fn(),
+        } as unknown as ImageBitmap;
+      },
+    );
+    class CaptureOffscreenCanvas {
+      constructor(
+        readonly width: number,
+        readonly height: number,
+      ) {}
+      getContext(kind: string) {
+        if (kind !== "2d") return null;
+        return {
+          drawImage: (_img: unknown, _x: number, _y: number, width: number, height: number) => {
+            drawnSizes.push({ width, height });
+          },
+        };
+      }
+      async convertToBlob(): Promise<Blob> {
+        return new Blob([new Uint8Array(96)], { type: "image/webp" });
+      }
+    }
+
+    vi.stubGlobal("devicePixelRatio", 2); // targetMax = 480 -> minCroppedHeight = 120
+    vi.stubGlobal("createImageBitmap", createImageBitmapMock);
+    vi.stubGlobal("OffscreenCanvas", CaptureOffscreenCanvas);
+
+    cleanups.push(() => {
+      vi.unstubAllGlobals();
+      harness.dispose();
+      harness.restoreUrls();
+    });
+
+    const panoBytes = new Uint8Array(128_000);
+    harness.mountSession(
+      "sess-pano",
+      vi.fn(async (attachmentId: AttachmentId) => ({
+        ok: true as const,
+        value: {
+          attachment: makeRef(attachmentId, {
+            mediaType: "image/png",
+            bytes: panoBytes.byteLength,
+            width: 4000,
+            height: 400,
+          }),
+          data: panoBytes,
+        },
+      })),
+    );
+
+    const panoRef = makeRef("pano-wide", {
+      mediaType: "image/png",
+      bytes: panoBytes.byteLength,
+      width: 4000,
+      height: 400,
+    });
+    await harness.cache.resolve("sess-pano" as SessionId, panoRef);
+
+    // 4000x400 (10:1) keeps height >= targetMax / 4 (120px) -> 1200x120 instead of blurry 480x48.
+    expect(bitmapOptionsLog[0]).toEqual({ resizeWidth: 1200, resizeQuality: "medium" });
+    expect(drawnSizes).toEqual([{ width: 1200, height: 120 }]);
+    expect(harness.cache.peekDimensions("sess-pano" as SessionId, panoRef)).toEqual({
+      width: 4000,
+      height: 400,
+    });
+  });
 });

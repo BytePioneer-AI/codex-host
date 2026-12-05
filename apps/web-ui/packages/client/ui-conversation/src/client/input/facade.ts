@@ -212,6 +212,14 @@ export class SessionInputShell implements SessionInput {
   get isDisposed(): boolean {
     return this.disposed;
   }
+  /**
+   * Draft generation: advances when the draft is sent, replaced, or released,
+   * so an async insertion started against an earlier draft can tell it is stale.
+   */
+  get draftGeneration(): number {
+    return this.generation;
+  }
+  private generation = 0;
   /** The public provide-channel action face (one stable identity per session). */
   readonly actions: InputActions = {
     captureInsertion: (placement) => {
@@ -422,6 +430,7 @@ export class SessionInputShell implements SessionInput {
    * @param text - plain text or the complete semantic document.
    */
   setDraft(text: DraftInput): void {
+    this.generation += 1;
     const draft = resolveDraftInput(text);
     if (draft.references.length === 0) this.draftEditor.setDraft(draft.text);
     else this.draftEditor.restoreDraft(draft.text, draft.references);
@@ -1176,6 +1185,7 @@ export class SessionInputShell implements SessionInput {
    * @returns attachment ids the scope disposer must release.
    */
   dispose(): readonly DraftAttachmentId[] {
+    this.generation += 1;
     if (this.disposed) return [];
     this.flushDraftPersistence();
     this.persistDraft = undefined;
@@ -1307,6 +1317,7 @@ export class SessionInputShell implements SessionInput {
    * undo history so sent content cannot resurrect.
    */
   private commitDraft(retainSuffixOf: string | null): void {
+    this.generation += 1;
     this.draftEditor.clearCommittedDraft((clip) => {
       if (retainSuffixOf !== null && clip !== retainSuffixOf && clip.startsWith(retainSuffixOf)) {
         return retainSuffixOf.length;

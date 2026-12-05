@@ -52,7 +52,7 @@ import {
 import { formatLiveActivityPhrase, formatWorkDuration } from "./live-activity.ts";
 import type { GroupLiveMemberEntry } from "./live-observer.ts";
 import { groupMarkdownLabels } from "./locales.ts";
-import { GroupFileOpenTimeoutError } from "./open-file.ts";
+import { GroupFileOpenTimeoutError, GroupSidebarUnavailableError } from "./open-file.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -257,6 +257,23 @@ export function GroupTimeline({
     },
     [showToast, t],
   );
+  const openImageLightbox = useCallback(
+    (path: string, effectiveCwd: string, threadId?: string): boolean => {
+      if (!isInlinePreviewableImagePath(path)) return false;
+      const imageUrl = resolveGroupFileImageUrl({
+        baseUri: typeof document === "undefined" ? undefined : document.baseURI,
+        room,
+        senderThreadId: threadId,
+        remoteProxySessionId,
+        cwd: effectiveCwd,
+        rawPath: path,
+      });
+      if (imageUrl === undefined) return false;
+      setPreviewImage({ url: imageUrl, name: fileNameOfPath(path) });
+      return true;
+    },
+    [room, remoteProxySessionId],
+  );
   const invokeOpenFile = useCallback(
     (path: string, options?: GroupOpenFileOptions) => {
       if (!isSafeGroupFilePath(path)) {
@@ -275,32 +292,35 @@ export function GroupTimeline({
             threadId: options?.threadId ?? defaultMemberThreadId,
             cwd: effectiveCwd,
           }),
-        ).catch(reportOpenFileFailure);
+        ).catch((error: unknown) => {
+          if (
+            !effectiveExternal &&
+            !effectiveReveal &&
+            error instanceof GroupSidebarUnavailableError &&
+            openImageLightbox(path, effectiveCwd, options?.threadId)
+          ) {
+            return;
+          }
+          reportOpenFileFailure(error);
+        });
         return;
       }
-      if (!effectiveExternal && !effectiveReveal && isInlinePreviewableImagePath(path)) {
-        const imageUrl = resolveGroupFileImageUrl({
-          baseUri: typeof document === "undefined" ? undefined : document.baseURI,
-          room,
-          senderThreadId: options?.threadId,
-          remoteProxySessionId,
-          cwd: effectiveCwd,
-          rawPath: path,
-        });
-        if (imageUrl !== undefined) {
-          setPreviewImage({ url: imageUrl, name: fileNameOfPath(path) });
-          return;
-        }
+      if (
+        !effectiveExternal &&
+        !effectiveReveal &&
+        openImageLightbox(path, effectiveCwd, options?.threadId)
+      ) {
+        return;
       }
       if (!canOpenFiles) return;
       copyText(path, t("markdown.fileOpen.copiedFallback"));
     },
     [
-      room,
+      room.defaultCwd,
       effectiveHideLocalFileActions,
-      remoteProxySessionId,
       canOpenFiles,
       onOpenFile,
+      openImageLightbox,
       copyText,
       defaultMemberThreadId,
       reportOpenFileFailure,

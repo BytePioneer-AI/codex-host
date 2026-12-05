@@ -31,6 +31,31 @@ export class GroupFileOpenTimeoutError extends Error {
   }
 }
 
+export class GroupSidebarUnavailableError extends Error {
+  readonly code = "group/sidebar-unavailable";
+
+  constructor(message = "Right sidebar is unavailable.") {
+    super(message);
+    this.name = "GroupSidebarUnavailableError";
+  }
+}
+
+let latestGroupSidebarRequestSeq = 0;
+const groupSidebarRequestListeners = new Set<() => void>();
+
+function beginGroupSidebarRequest(): number {
+  latestGroupSidebarRequestSeq += 1;
+  for (const listener of groupSidebarRequestListeners) listener();
+  return latestGroupSidebarRequestSeq;
+}
+
+function subscribeGroupSidebarRequest(listener: () => void): () => void {
+  groupSidebarRequestListeners.add(listener);
+  return () => {
+    groupSidebarRequestListeners.delete(listener);
+  };
+}
+
 /**
  * Pick the backing Session for a Group Room's right workspace sidebar.
  * Prefers an explicitly requested member thread (when still in the room), then a non-removed
@@ -163,14 +188,26 @@ export async function openGroupWorkspaceSidebar(
   const sidebar = deps.getSidebarRight();
   if (sidebar === undefined) return;
 
-  const preferred = deps.getCurrentSidebarSessionId?.(room.roomId);
+  const preferred = mode === "files" ? undefined : deps.getCurrentSidebarSessionId?.(room.roomId);
   const sessionId = resolveGroupWorkspaceSessionId(room, deps.getSessionCwd, preferred);
   if (sessionId === undefined) return;
 
   const startRoomId = room.roomId;
+  const requestSeq = beginGroupSidebarRequest();
+  const isSuperseded = (): boolean => requestSeq !== latestGroupSidebarRequestSeq;
   const readySource = sidebar.ready ?? sidebar.mounted;
   const isCancelled = (): boolean =>
-    Boolean(deps.isNavigationCancelled?.()) || deps.getActiveRoom()?.roomId !== startRoomId;
+    isSuperseded() ||
+    Boolean(deps.isNavigationCancelled?.()) ||
+    deps.getActiveRoom()?.roomId !== startRoomId;
+  const subscribeCancel = (listener: () => void): (() => void) => {
+    const unsubNav = deps.subscribeNavigation?.(listener);
+    const unsubReq = subscribeGroupSidebarRequest(listener);
+    return () => {
+      unsubNav?.();
+      unsubReq();
+    };
+  };
 
   if (readySource.getSnapshot() !== sessionId) {
     if (deps.ensureSessionSummary !== undefined) {
@@ -188,7 +225,7 @@ export async function openGroupWorkspaceSidebar(
       deps.mountTimeoutMs ?? 2000,
       {
         isCancelled,
-        subscribeCancel: deps.subscribeNavigation,
+        subscribeCancel,
       },
     );
     if (mountResult !== "mounted" || readySource.getSnapshot() !== sessionId || isCancelled()) {
@@ -213,7 +250,11 @@ export async function openGroupWorkspaceSidebar(
   const soleGuideTab =
     existingTabs.length === 1 && existingTabs[0]?.kind === "guide" ? existingTabs[0] : undefined;
   const directory =
-    room.remote !== undefined ? undefined : (deps.getSessionCwd(sessionId) ?? room.defaultCwd);
+    room.remote !== undefined
+      ? undefined
+      : mode === "files"
+        ? room.defaultCwd
+        : (deps.getSessionCwd(sessionId) ?? room.defaultCwd);
   sidebar.openTabIn(sessionId, "files", {
     ...(directory !== undefined ? { params: { directory } } : {}),
     ...(soleGuideTab !== undefined ? { replaceTab: soleGuideTab.id } : {}),
@@ -272,15 +313,26 @@ export async function openGroupWorkspaceFile(
 
   const sidebar = deps.getSidebarRight();
   if (sidebar === undefined) {
-    throw new Error("Right sidebar is unavailable.");
+    throw new GroupSidebarUnavailableError();
   }
 
   const startRoomId = room?.roomId;
   const inPlace = deps.selectGroupSidebarSession !== undefined;
+  const requestSeq = beginGroupSidebarRequest();
+  const isSuperseded = (): boolean => requestSeq !== latestGroupSidebarRequestSeq;
   const readySource = sidebar.ready ?? sidebar.mounted;
   const isCancelled = (): boolean =>
+    isSuperseded() ||
     Boolean(deps.isNavigationCancelled?.()) ||
     (inPlace && startRoomId !== undefined && deps.getActiveRoom()?.roomId !== startRoomId);
+  const subscribeCancel = (listener: () => void): (() => void) => {
+    const unsubNav = deps.subscribeNavigation?.(listener);
+    const unsubReq = subscribeGroupSidebarRequest(listener);
+    return () => {
+      unsubNav?.();
+      unsubReq();
+    };
+  };
 
   const statPromise = deps.workspaceFiles.stat(sessionId, path);
   if (inPlace) {
@@ -290,6 +342,7 @@ export async function openGroupWorkspaceFile(
           await deps.ensureSessionSummary(sessionId);
         } catch (error) {
           void statPromise.catch(() => undefined);
+          if (isCancelled()) return;
           throw error;
         }
         if (isCancelled()) {
@@ -311,10 +364,10 @@ export async function openGroupWorkspaceFile(
     statPromise,
     waitForSidebarMounted(readySource, sessionId, deps.mountTimeoutMs ?? 2000, {
       isCancelled,
-      subscribeCancel: deps.subscribeNavigation,
+      subscribeCancel,
     }),
   ]);
-  if (mountResult === "cancelled") return;
+  if (mountResult === "cancelled" || isCancelled()) return;
   if (mountResult === "timeout") {
     throw new GroupFileOpenTimeoutError();
   }

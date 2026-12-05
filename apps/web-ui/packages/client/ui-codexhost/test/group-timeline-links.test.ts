@@ -16,6 +16,7 @@ import { en as groupsEn, type GroupsLocaleKey } from "../src/client/groups/local
 import { GroupTimeline, resolveGroupFileImageUrl } from "../src/client/groups/GroupTimeline.tsx";
 import {
   GroupFileOpenTimeoutError,
+  GroupSidebarUnavailableError,
   openGroupWorkspaceFile,
   openGroupWorkspaceSidebar,
   resolveGroupWorkspaceSessionId,
@@ -988,10 +989,79 @@ describe("openGroupWorkspaceFile", () => {
     expect(toggleExpanded).toHaveBeenCalledTimes(2);
     expect(openTabIn).not.toHaveBeenCalled();
 
-    // Explicit "files" mode always focuses/opens the Files tree tab.
+    // Explicit "files" mode always focuses/opens the Files tree at room.defaultCwd.
     await openGroupWorkspaceSidebar(deps, "files");
     expect(openTabIn).toHaveBeenCalledWith(sessionId, "files", {
-      params: { directory: "/workspace/member-a" },
+      params: { directory: "/workspace/default" },
+    });
+
+    // When a worktree member was previously preferred, explicit "files" mode returns to room.defaultCwd.
+    const wtSessionId = "thread-worktree" as SessionId;
+    const defaultSessionId = "thread-default" as SessionId;
+    const multiMemberRoom = makeRoom({
+      defaultCwd: "/workspace/default",
+      members: [
+        {
+          memberId: "m-wt",
+          threadId: wtSessionId,
+          handle: "wt",
+          displayName: "Worktree",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        },
+        {
+          memberId: "m-default",
+          threadId: defaultSessionId,
+          handle: "main",
+          displayName: "Main",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        },
+      ],
+    });
+    const multiCwds: Record<string, string> = {
+      [wtSessionId]: "/workspace/feature-wt",
+      [defaultSessionId]: "/workspace/default",
+    };
+    const multiMounted = createSnapshotStore<SessionId | undefined>(wtSessionId);
+    const multiReady = createSnapshotStore<SessionId | undefined>(wtSessionId);
+    const multiSelect = vi.fn((_roomId: string | undefined, target: SessionId) => {
+      multiMounted.set(target);
+      multiReady.set(target);
+    });
+    const multiOpenTabIn = vi.fn();
+    await openGroupWorkspaceSidebar(
+      {
+        getActiveRoom: () => multiMemberRoom,
+        getSessionCwd: (id) => multiCwds[id],
+        selectGroupSidebarSession: multiSelect,
+        getCurrentSidebarSessionId: () => wtSessionId,
+        getSidebarRight: () => ({
+          mounted: multiMounted,
+          ready: multiReady,
+          openTabIn: multiOpenTabIn,
+          openResourceIn: vi.fn(),
+          isExpanded: () => true,
+          toggleExpanded: vi.fn(),
+          tabsIn: () => [],
+        }),
+        isNavigationCancelled: () => false,
+      },
+      "files",
+    );
+    expect(multiSelect).toHaveBeenCalledWith("room-1", defaultSessionId);
+    expect(multiOpenTabIn).toHaveBeenCalledWith(defaultSessionId, "files", {
+      params: { directory: "/workspace/default" },
     });
   });
 
@@ -1032,7 +1102,7 @@ describe("openGroupWorkspaceFile", () => {
         }),
         isNavigationCancelled: () => false,
       },
-      "files",
+      "toggle",
     );
 
     expect(calls).toEqual([`loadSummary:${sessionId}`, `select:${sessionId}`]);
@@ -1095,5 +1165,120 @@ describe("openGroupWorkspaceFile", () => {
       `dsh-resource://file/session/${hiddenWorktreeId}/notes.md`,
       undefined,
     );
+  });
+
+  it("drops a stale in-place file open when a newer preview completes while the earlier summary is loading", async () => {
+    const memberA = "thread-member-a" as SessionId;
+    const memberB = "thread-member-b" as SessionId;
+    const room = makeRoom({
+      defaultCwd: "/workspace/default",
+      members: [
+        {
+          memberId: "m-a",
+          threadId: memberA,
+          handle: "alpha",
+          displayName: "Alpha",
+          harnessId: "codex",
+          status: "active",
+          showInSidebar: false,
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        },
+        {
+          memberId: "m-b",
+          threadId: memberB,
+          handle: "beta",
+          displayName: "Beta",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        },
+      ],
+    });
+    const cwds: Record<string, string | undefined> = {
+      [memberB]: "/workspace/beta",
+    };
+    const mounted = createSnapshotStore<SessionId | undefined>(undefined);
+    const ready = createSnapshotStore<SessionId | undefined>(undefined);
+    const selected: SessionId[] = [];
+    const openResourceIn = vi.fn();
+    let resolveSummaryA!: () => void;
+
+    const baseDeps = {
+      getActiveRoom: () => room,
+      getSessionCwd: (id: SessionId) => cwds[id],
+      ensureSessionSummary: async (target: SessionId) => {
+        if (target === memberA) {
+          await new Promise<void>((resolve) => {
+            resolveSummaryA = () => {
+              cwds[memberA] = "/workspace/alpha";
+              resolve();
+            };
+          });
+        }
+      },
+      selectGroupSidebarSession: (_roomId: string | undefined, target: SessionId) => {
+        selected.push(target);
+        mounted.set(target);
+        ready.set(target);
+      },
+      jumpToMemberThread: vi.fn(),
+      openNativeThread: vi.fn(),
+      workspaceFiles: {
+        stat: async (sid: SessionId, rel: string) =>
+          regularFile(`${cwds[sid] ?? "/workspace/default"}/${rel}`),
+      },
+      openWorkspacePath: vi.fn(),
+      getSidebarRight: () => ({ mounted, ready, openTabIn: vi.fn(), openResourceIn }),
+      isNavigationCancelled: () => false,
+    };
+
+    // Start opening member A's file (blocks on summary load).
+    const openA = openGroupWorkspaceFile(baseDeps, "a.md", { threadId: memberA });
+    // Before A's summary returns, user opens member B's file in the same room.
+    await openGroupWorkspaceFile(baseDeps, "b.md", { threadId: memberB });
+    expect(selected).toEqual([memberB]);
+    expect(openResourceIn).toHaveBeenCalledTimes(1);
+    expect(openResourceIn).toHaveBeenCalledWith(
+      memberB,
+      `dsh-resource://file/session/${memberB}/b.md`,
+      undefined,
+    );
+
+    // Late summary resolution for A must NOT switch sidebar back to A or open A's file.
+    resolveSummaryA();
+    await openA;
+    expect(selected).toEqual([memberB]);
+    expect(openResourceIn).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws GroupSidebarUnavailableError when right sidebar service is unavailable", async () => {
+    const room = makeRoom({ defaultCwd: "/workspace/default" });
+    await expect(
+      openGroupWorkspaceFile(
+        {
+          getActiveRoom: () => room,
+          getSessionCwd: () => "/workspace/default",
+          selectGroupSidebarSession: vi.fn(),
+          jumpToMemberThread: vi.fn(),
+          openNativeThread: vi.fn(),
+          workspaceFiles: {
+            stat: async () => regularFile("/workspace/default/shot.png"),
+          },
+          openWorkspacePath: vi.fn(),
+          getSidebarRight: () => undefined,
+          isNavigationCancelled: () => false,
+        },
+        "shot.png",
+        { threadId: sessionId },
+      ),
+    ).rejects.toBeInstanceOf(GroupSidebarUnavailableError);
   });
 });

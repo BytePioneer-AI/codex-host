@@ -286,19 +286,41 @@ describe("GroupImageLightbox modal focus management", () => {
       });
       expect(onClose).toHaveBeenCalledTimes(0);
 
-      // Media failure renders alert + retry button; retrying remounts the video element.
+      // Media failure while focus is on the close button leaves focus on the close button.
+      const closeButton = dialog!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Close preview"]',
+      );
+      expect(closeButton).not.toBeNull();
+      closeButton!.focus();
+      expect(document.activeElement).toBe(closeButton);
+
       act(() => {
         video!.dispatchEvent(new Event("error"));
       });
       const alert = dialog!.querySelector<HTMLElement>('[role="alert"]');
       expect(alert?.textContent).toContain("Video preview unavailable");
+      expect(document.activeElement).toBe(closeButton);
+
+      // Activating retry while retry button holds focus moves focus to the remounted video element.
       const retryButton = alert?.querySelector<HTMLButtonElement>("button");
       expect(retryButton).not.toBeNull();
+      retryButton!.focus();
+      expect(document.activeElement).toBe(retryButton);
       act(() => {
         retryButton!.click();
       });
-      expect(dialog!.querySelector("video")).not.toBeNull();
+      const remountedVideo = dialog!.querySelector<HTMLVideoElement>("video");
+      expect(remountedVideo).not.toBeNull();
       expect(dialog!.querySelector('[role="alert"]')).toBeNull();
+      expect(document.activeElement).toBe(remountedVideo);
+
+      // Media failure while the video holds focus hands focus to the retry button instead of losing it to body.
+      act(() => {
+        remountedVideo!.dispatchEvent(new Event("error"));
+      });
+      const nextRetryButton = dialog!.querySelector<HTMLButtonElement>('[role="alert"] button');
+      expect(nextRetryButton).not.toBeNull();
+      expect(document.activeElement).toBe(nextRetryButton);
 
       // Closing unmounts and releases media playback.
       renderMediaLightbox(null, onClose);

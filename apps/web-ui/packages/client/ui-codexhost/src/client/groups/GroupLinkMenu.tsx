@@ -54,6 +54,20 @@ export interface GroupMediaLightboxLabels {
   readonly videoPreview: (name: string) => string;
 }
 
+function deepActiveElement(doc: Document): Element | null {
+  let active: Element | null = doc.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+function containsFocusedElement(container: HTMLElement | null): boolean {
+  if (container === null) return false;
+  const active = deepActiveElement(container.ownerDocument);
+  return active !== null && container.contains(active);
+}
+
 function LightboxVideoPlayer({
   url,
   name,
@@ -65,7 +79,11 @@ function LightboxVideoPlayer({
 }): ReactNode {
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
   const [retryNonce, setRetryNonce] = useState(0);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const errorRef = useRef<HTMLDivElement | null>(null);
+  const retryButtonRef = useRef<HTMLButtonElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const pendingFocusRef = useRef<"retry" | "video" | null>(null);
 
   useEffect(() => {
     const element = videoRef.current;
@@ -77,7 +95,24 @@ function LightboxVideoPlayer({
     };
   }, [url, retryNonce]);
 
+  useLayoutEffect(() => {
+    const target = pendingFocusRef.current;
+    if (target === null) return;
+    pendingFocusRef.current = null;
+    if (target === "retry" && status === "failed") {
+      retryButtonRef.current?.focus({ preventScroll: true });
+    } else if (target === "video" && status !== "failed") {
+      videoRef.current?.focus({ preventScroll: true });
+    }
+  }, [status, retryNonce]);
+
+  const handleVideoError = (): void => {
+    pendingFocusRef.current = containsFocusedElement(stageRef.current) ? "retry" : null;
+    setStatus("failed");
+  };
+
   const handleRetry = (): void => {
+    pendingFocusRef.current = containsFocusedElement(errorRef.current) ? "video" : null;
     setStatus("loading");
     setRetryNonce((prev) => prev + 1);
   };
@@ -85,13 +120,19 @@ function LightboxVideoPlayer({
   if (status === "failed") {
     return (
       <div
+        ref={errorRef}
         className={css.mediaLightboxError}
         role="alert"
         data-group-video-lightbox-error=""
         onClick={(event) => event.stopPropagation()}
       >
         <p className={css.mediaLightboxErrorText}>{labels.videoFailed}</p>
-        <button type="button" className={css.mediaLightboxRetryBtn} onClick={handleRetry}>
+        <button
+          ref={retryButtonRef}
+          type="button"
+          className={css.mediaLightboxRetryBtn}
+          onClick={handleRetry}
+        >
           {labels.videoRetry}
         </button>
       </div>
@@ -100,6 +141,7 @@ function LightboxVideoPlayer({
 
   return (
     <div
+      ref={stageRef}
       className={css.mediaLightboxStage}
       data-group-video-lightbox=""
       onClick={(event) => event.stopPropagation()}
@@ -124,7 +166,7 @@ function LightboxVideoPlayer({
         onClick={(event) => event.stopPropagation()}
         onLoadedMetadata={() => setStatus("ready")}
         onCanPlay={() => setStatus("ready")}
-        onError={() => setStatus("failed")}
+        onError={handleVideoError}
       />
       <div className={css.mediaLightboxCaption} title={name}>
         {name}
@@ -146,8 +188,12 @@ export function GroupMediaLightbox({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const returnFocusTargetRef = useRef<HTMLElement | null>(null);
   const pointerDownOnBackdropRef = useRef<boolean | null>(null);
-  returnFocusTargetRef.current = media?.returnFocusTarget ?? null;
   const open = media !== null;
+  const returnFocusTarget = media?.returnFocusTarget ?? null;
+
+  useLayoutEffect(() => {
+    returnFocusTargetRef.current = returnFocusTarget;
+  }, [returnFocusTarget]);
 
   const handleModalClose = useCallback(() => {
     const doc = dialogRef.current?.ownerDocument;

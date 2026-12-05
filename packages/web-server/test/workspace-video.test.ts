@@ -239,20 +239,7 @@ test("workspace media resolves uncached local sessions via ensureLocalWorkspaceR
   );
   const headers = { authorization: `Bearer ${url.searchParams.get("token")}` };
 
-  // Directly request media without priming sessions via session/list first.
-  const media = new URL(
-    `/api/workspace-file/media?${new URLSearchParams({
-      sessionId: "uncached-group-member",
-      path: "walkthrough.mp4",
-    })}`,
-    url,
-  );
-  const res = await fetch(media, { headers: { ...headers, range: "bytes=0-3" } });
-  assert.equal(res.status, 206);
-  assert.equal(res.headers.get("content-type"), "video/mp4");
-  assert.equal(res.headers.get("content-range"), `bytes 0-3/${bytes.byteLength}`);
-  assert.equal(await res.text(), "lazy");
-
+  // Unsafe paths must be rejected before warming the uncached session via Host `thread/read`.
   for (const unsafe of [
     "\\\\server\\share\\clip.mp4",
     "//server/share/clip.mp4",
@@ -268,4 +255,32 @@ test("workspace media resolves uncached local sessions via ensureLocalWorkspaceR
     );
     assert.equal((await fetch(bad, { headers })).status, 404, unsafe);
   }
+  assert.deepEqual(
+    host.requests.filter(
+      (entry) =>
+        entry.method === "thread/read" && entry.params.threadId === "uncached-group-member",
+    ),
+    [],
+  );
+
+  // Directly request valid media without priming sessions via session/list first.
+  const media = new URL(
+    `/api/workspace-file/media?${new URLSearchParams({
+      sessionId: "uncached-group-member",
+      path: "walkthrough.mp4",
+    })}`,
+    url,
+  );
+  const res = await fetch(media, { headers: { ...headers, range: "bytes=0-3" } });
+  assert.equal(res.status, 206);
+  assert.equal(res.headers.get("content-type"), "video/mp4");
+  assert.equal(res.headers.get("content-range"), `bytes 0-3/${bytes.byteLength}`);
+  assert.equal(await res.text(), "lazy");
+  assert.equal(
+    host.requests.filter(
+      (entry) =>
+        entry.method === "thread/read" && entry.params.threadId === "uncached-group-member",
+    ).length,
+    1,
+  );
 });

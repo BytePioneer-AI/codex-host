@@ -171,7 +171,9 @@ function parseGitMaybeBool(raw: string | undefined): boolean | undefined {
   const lower = raw.toLowerCase();
   if (lower === "true" || lower === "yes" || lower === "on") return true;
   if (lower === "false" || lower === "no" || lower === "off") return false;
-  const match = /^([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([kmgKMG])?$/u.exec(raw);
+  const match = raw.match(
+    /^[ \t\n\v\f\r]*([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([kmgKMG])?$/u,
+  );
   if (!match) return undefined;
   const [, sign, digits, unit] = match;
   let value: bigint;

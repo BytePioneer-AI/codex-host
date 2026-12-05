@@ -2979,7 +2979,23 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
       dev: dir === mountPrefix || dir.startsWith(`${mountPrefix}${path.sep}`) ? 2 : 1,
     });
     expect(await findEnclosingDotGit(mountedChildDir, {}, crossDeviceStat)).toBeUndefined();
-    for (const falsy of ["", "0", "0k", "0x0", "-0", "false", "no", "off", "2g", "08", "abc"]) {
+    for (const falsy of [
+      "",
+      "0",
+      " 0",
+      "0k",
+      "0x0",
+      "-0",
+      "false",
+      "no",
+      "off",
+      " true",
+      "1 ",
+      "   ",
+      "2g",
+      "08",
+      "abc",
+    ]) {
       expect(
         await findEnclosingDotGit(
           mountedChildDir,
@@ -2988,7 +3004,19 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
         ),
       ).toBeUndefined();
     }
-    for (const truthy of ["1", "1k", "1m", "0x1", "0x1k", "-2g", "true", "yes", "on"]) {
+    for (const truthy of [
+      "1",
+      " 1",
+      "\t1k",
+      "1k",
+      "1m",
+      "0x1",
+      "0x1k",
+      "-2g",
+      "true",
+      "yes",
+      "on",
+    ]) {
       expect(
         await findEnclosingDotGit(
           mountedChildDir,
@@ -3001,6 +3029,29 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
     expect(await findEnclosingDotGit(mountedChildDir, {}, async () => ({ dev: 1 }))).toBe(
       brokenDir,
     );
+
+    // Leading C whitespace before numeric GIT_DISCOVERY_ACROSS_FILESYSTEM values is accepted by Git and must still allow auto-init on a clean non-Git folder.
+    const leadingSpaceDir = path.join(baseTmp, "leading-space-env");
+    mkdirSync(leadingSpaceDir);
+    const savedAcross = process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM;
+    process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM = " 1k";
+    try {
+      const { room: leadingSpaceRoom } = await host.create({
+        title: "Leading Space Env Room",
+        defaultCwd: leadingSpaceDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "spacesafe", worktree: true }],
+      });
+      expect(createdCwds.at(-1)).toBe(
+        path.join(
+          baseTmp,
+          "leading-space-env.worktrees",
+          `codexhost-group-${leadingSpaceRoom.members[0]!.memberId}`,
+        ),
+      );
+    } finally {
+      if (savedAcross === undefined) delete process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM;
+      else process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM = savedAcross;
+    }
 
     // Missing directory must not be created automatically.
     const missingDir = path.join(baseTmp, "does-not-exist");

@@ -249,6 +249,8 @@ export interface MemoryMaxBytesQueueObserver {
 }
 
 export interface RoomMemoryMaxBytesCoordinator {
+  /** Return the current in-flight or queued target bytes for `roomId`, if any. */
+  getPendingBytes(roomId: string): number | null;
   /** Bind the active UI observer for `roomId` and return any in-flight/queued target bytes. */
   attach(roomId: string, observer: MemoryMaxBytesQueueObserver): number | null;
   /** Detach the UI observer without cancelling already-accepted queued writes for `roomId`. */
@@ -352,9 +354,16 @@ export function createRoomMemoryMaxBytesCoordinator(): RoomMemoryMaxBytesCoordin
   };
 
   return {
+    getPendingBytes(roomId) {
+      return rooms.get(roomId)?.pending?.targetBytes ?? null;
+    },
     attach(roomId, observer) {
       const entry = getOrCreate(roomId);
       entry.observer = observer;
+      if (entry.pending !== null) {
+        // Re-attaching restores the pending target into the input, so re-own failure rollback.
+        entry.pending.seq = ++entry.editSeq;
+      }
       return entry.pending?.targetBytes ?? null;
     },
     detach(roomId, observer) {

@@ -395,12 +395,57 @@ describe("createRoomMemoryMaxBytesCoordinator", () => {
     await flush();
     expect(navCalls).toEqual([16_384, 32_768]);
     // Re-attaching before the queued write finishes surfaces the in-flight target immediately.
+    expect(coordinator.getPendingBytes(roomId)).toBe(32_768);
     expect(coordinator.attach(roomId, observer)).toBe(32_768);
     coordinator.detach(roomId, observer);
     rejectAfterNav(new Error("background save failed"));
     await flush();
     expect(rollbacks).toEqual(["resubmitted failure"]);
     expect(detachedErrors).toEqual(["background save failed"]);
+
+    // 7. Typing an unsubmitted draft, leaving, and re-attaching restores pending ownership so failure rolls back;
+    //    typing again after re-attach still suppresses rollback.
+    let resolveFirstReattach!: () => void;
+    let rejectQueuedReattach!: (err: Error) => void;
+    const reattachCalls: number[] = [];
+    const applyReattach = (bytes: number): Promise<void> => {
+      reattachCalls.push(bytes);
+      return new Promise<void>((resolve, reject) => {
+        if (reattachCalls.length === 1) resolveFirstReattach = resolve;
+        else rejectQueuedReattach = reject;
+      });
+    };
+    expect(coordinator.attach(roomId, observer)).toBeNull();
+    expect(coordinator.submit(roomId, 16_384, 4_096, applyReattach)).toBe(true);
+    expect(coordinator.submit(roomId, 32_768, 4_096, applyReattach)).toBe(true);
+    // Unsubmitted edit to 64 before leaving.
+    coordinator.markEdited(roomId);
+    coordinator.detach(roomId, observer);
+    // Re-attach restores pending 32 and re-associates failure ownership.
+    expect(coordinator.attach(roomId, observer)).toBe(32_768);
+    resolveFirstReattach();
+    await flush();
+    rejectQueuedReattach(new Error("reattached save failed"));
+    await flush();
+    expect(rollbacks).toEqual(["resubmitted failure", "reattached save failed"]);
+    expect(coordinator.getPendingBytes(roomId)).toBeNull();
+
+    // New edit AFTER re-attach still protects the new draft from rollback.
+    let rejectAfterReattachEdit!: (err: Error) => void;
+    expect(
+      coordinator.submit(
+        roomId,
+        16_384,
+        4_096,
+        () => new Promise<void>((_, reject) => (rejectAfterReattachEdit = reject)),
+      ),
+    ).toBe(true);
+    coordinator.detach(roomId, observer);
+    expect(coordinator.attach(roomId, observer)).toBe(16_384);
+    coordinator.markEdited(roomId);
+    rejectAfterReattachEdit(new Error("edited after reattach"));
+    await flush();
+    expect(rollbacks).toEqual(["resubmitted failure", "reattached save failed"]);
   });
 });
 

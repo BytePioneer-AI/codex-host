@@ -125,12 +125,20 @@ export function GroupChatHeader({
   const [nameDraft, setNameDraft] = useState(room.title);
   const [hopsDraft, setHopsDraft] = useState(String(effectiveMaxAgentHops));
   const [hopsError, setHopsError] = useState<string | null>(null);
-  const [memoryMaxKbDraft, setMemoryMaxKbDraft] = useState(String(effectiveMemoryMaxKb));
+  const memoryCoordinator = getRoomMemoryMaxBytesCoordinator(groupStore);
+  const [memoryMaxKbDraft, setMemoryMaxKbDraft] = useState(() =>
+    String(
+      groupMemoryMaxBytesToKb(
+        memoryCoordinator.getPendingBytes(room.roomId) ?? effectiveMemoryMaxBytes,
+      ),
+    ),
+  );
   const [memoryMaxKbError, setMemoryMaxKbError] = useState<string | null>(null);
-  const [pendingMemoryMaxBytes, setPendingMemoryMaxBytes] = useState<number | null>(null);
+  const [pendingMemoryMaxBytes, setPendingMemoryMaxBytes] = useState<number | null>(() =>
+    memoryCoordinator.getPendingBytes(room.roomId),
+  );
   const memoryMaxKbDirtyRef = useRef(false);
   const effectiveMemoryMaxKbRef = useRef(effectiveMemoryMaxKb);
-  const memoryCoordinator = getRoomMemoryMaxBytesCoordinator(groupStore);
   const activeRoomIdRef = useRef(room.roomId);
   activeRoomIdRef.current = room.roomId;
   const hopsInputId = useId();
@@ -207,9 +215,17 @@ export function GroupChatHeader({
   }, [memoryCoordinator, room.roomId]);
 
   useEffect(() => {
-    if (pendingMemoryMaxBytes !== null || memoryMaxKbDirtyRef.current) return;
+    if (memoryCoordinator.getPendingBytes(room.roomId) !== null || memoryMaxKbDirtyRef.current) {
+      return;
+    }
     setMemoryMaxKbDraft(String(effectiveMemoryMaxKb));
-  }, [room.roomId, effectiveMemoryMaxBytes, effectiveMemoryMaxKb, pendingMemoryMaxBytes]);
+  }, [
+    memoryCoordinator,
+    room.roomId,
+    effectiveMemoryMaxBytes,
+    effectiveMemoryMaxKb,
+    pendingMemoryMaxBytes,
+  ]);
 
   useEffect(() => {
     setMemberNamesOpen(false);
@@ -346,7 +362,8 @@ export function GroupChatHeader({
     const parsedKb = parseGroupMemoryMaxKbInput(memoryMaxKbDraft);
     memoryMaxKbDirtyRef.current = false;
     if (parsedKb === null) {
-      const fallbackBytes = pendingMemoryMaxBytes ?? effectiveMemoryMaxBytes;
+      const fallbackBytes =
+        memoryCoordinator.getPendingBytes(room.roomId) ?? effectiveMemoryMaxBytes;
       setMemoryMaxKbDraft(String(groupMemoryMaxBytesToKb(fallbackBytes)));
       setMemoryMaxKbError(null);
       return;
@@ -502,7 +519,11 @@ export function GroupChatHeader({
               setHopsError(null);
               memoryMaxKbDirtyRef.current = false;
               setMemoryMaxKbDraft(
-                String(groupMemoryMaxBytesToKb(pendingMemoryMaxBytes ?? effectiveMemoryMaxBytes)),
+                String(
+                  groupMemoryMaxBytesToKb(
+                    memoryCoordinator.getPendingBytes(room.roomId) ?? effectiveMemoryMaxBytes,
+                  ),
+                ),
               );
               setMemoryMaxKbError(null);
             }}

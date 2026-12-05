@@ -316,6 +316,12 @@ export type DirectoryPickingInjected = {
 /** Component-side view of the picking share: the bound occupancy selector hook. */
 export type DirectoryPickingHooks = PropsHooks<DirectoryPickingInjected["hooks"]>;
 
+/** Optional modifier intent when opening a sidebar session row. */
+export interface SessionOpenOptions {
+  /** Open the session side-by-side in a right split pane when eligible (Alt/Option+Click). */
+  readonly split?: boolean;
+}
+
 /**
  * Browser-private injected share (arrives via the register inject factory).
  * Data reads use the global framework hooks; these are the Host actions the
@@ -359,8 +365,8 @@ export type WorkspaceBrowserInjected = {
   startSession: (workspaceId?: WorkspaceId) => void;
   /** Copy the source Host's exact directory path without opening its Workspace or Session. */
   copyWorkingDirectory: (cwd: string) => void;
-  /** Open a real Session. */
-  open: (sessionId: SessionId) => void;
+  /** Open a real Session, optionally in a side-by-side split pane when Alt/Option-clicked. */
+  open: (sessionId: SessionId, options?: SessionOpenOptions) => void;
   /** Acknowledge unread completion reminders for the given Sessions without opening them. */
   markCompletionsRead?: ((sessionIds: Iterable<SessionId>) => void) | undefined;
   /**

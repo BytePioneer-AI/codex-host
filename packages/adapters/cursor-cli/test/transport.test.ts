@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CursorTransport, type CursorCallbacks } from "../src/transport.js";
 import { CursorAdapter } from "../src/adapter.js";
+import { cursorSnapshot } from "../src/projection.js";
 
 const state = vi.hoisted(() => ({ scenario: "normal", arguments: [] as string[][] }));
 vi.mock("../src/command.js", () => ({
@@ -76,6 +77,37 @@ describe("Cursor ACP process boundary", () => {
     await native.close();
     await native.close();
     await expect(native.prompt("closed", callbacks)).rejects.toThrow();
+  });
+  it("keeps replay and live updates in wire order and routes the native command catalog separately", async () => {
+    state.scenario = "routing";
+    const native = transport();
+    const sessionId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    await native.open(sessionId);
+    await native.configure("mode", "plan");
+
+    const history = [
+      { id: "first-record", text: "first" },
+      { id: "second-record", text: "second" },
+    ];
+    expect(native.replay).toHaveLength(3);
+    expect(cursorSnapshot(sessionId, history, native.replay).turns).toMatchObject([
+      { nativeTurnRef: { nativeTurnKey: "first-record" }, items: [] },
+      {
+        nativeTurnRef: { nativeTurnKey: "second-record" },
+        items: [{ item: { type: "agentMessage", text: "replayed answer" } }],
+      },
+    ]);
+    expect(native.availableCommands.map(({ name }) => name)).toEqual(["review"]);
+
+    const updates: Parameters<CursorCallbacks["update"]>[0][] = [];
+    expect(
+      await native.prompt("synthetic", { ...callbacks, update: (event) => updates.push(event) }),
+    ).toEqual({ stopReason: "end_turn" });
+    expect(updates.map(({ update }) => update)).toEqual([
+      { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "live answer" } },
+    ]);
+    expect(native.availableCommands.map(({ name }) => name)).toEqual(["copy-request-id"]);
+    expect(native.replay).toHaveLength(3);
   });
   it("settles prompt when the owned process exits", async () => {
     state.scenario = "exit";

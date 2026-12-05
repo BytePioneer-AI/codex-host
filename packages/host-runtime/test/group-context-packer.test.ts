@@ -400,3 +400,31 @@ it("reserves budget for superseded-by-self note before allocating long room memo
   expect(packed.context).toContain(GROUP_NO_REPLY_MARKER);
   expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
 });
+
+it("clips oversized senderName in overall-budget fallback when long memory fills available headroom", () => {
+  const self = groupMember("a", {
+    displayName: "A",
+    lastRosterVersion: 1,
+    lastMemoryVersion: 1,
+  });
+  const other = groupMember("b", { displayName: "B" });
+  const room = groupRoom([self, other], { memoryVersion: 2 });
+  const messages = [
+    groupMessage(room.roomId, 5, "Important update ".repeat(300), {
+      senderType: "agent",
+      senderMemberId: other.memberId,
+      senderHandle: "b",
+      senderName: "&".repeat(900),
+      senderThreadId: other.threadId,
+    }),
+  ];
+  const packed = packGroupContextWithImages(room, self, messages, {
+    memory: { version: 2, content: "&".repeat(4096) },
+    includeMemory: true,
+  });
+  expect(packed.unreadMessageCount).toBe(1);
+  expect(packed.packedMessageCount).toBe(1);
+  expect(packed.context).toContain('<msg seq="5"');
+  expect(packed.context).toContain("[truncated]");
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+});

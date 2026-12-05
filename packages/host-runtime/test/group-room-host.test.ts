@@ -3157,7 +3157,8 @@ it("drops pre-stop claimed human wakes on THREAD_BUSY and re-checks relay budget
     });
 
     // Alpha mentions both Beta (was pending before await, claimed during await) and Gamma (new).
-    // With 1/2 budget left, at most 1 new wake may be enqueued, never 2.
+    // With 1/2 budget left and 2 newly requested wakes after await, #publish must trip the breaker:
+    // pause the room, append the wake-limit system notice, and wake nobody silently.
     const secondCli = await host.postFromCli(
       {
         roomId: room.roomId,
@@ -3166,7 +3167,13 @@ it("drops pre-stop claimed human wakes on THREAD_BUSY and re-checks relay budget
       [],
       a!.threadId,
     );
-    expect(secondCli.awakenedMemberIds.length).toBeLessThanOrEqual(1);
+    expect(secondCli.awakenedMemberIds).toEqual([]);
+    expect(secondCli.room.relayPaused).toBe(true);
+    const msgsAfterMidAwaitBreak = (await host.read({ roomId: room.roomId })).messages;
+    expect(msgsAfterMidAwaitBreak.at(-1)).toMatchObject({
+      senderType: "system",
+      content: expect.stringContaining("2-wake limit for this round"),
+    });
     activeTurns.delete(a!.threadId);
     host.turnCompleted(a!.threadId, aTurn.turnId, () => GROUP_NO_REPLY_MARKER);
   } finally {

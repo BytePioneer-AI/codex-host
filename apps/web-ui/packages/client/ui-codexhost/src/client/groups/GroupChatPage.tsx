@@ -392,14 +392,28 @@ export function GroupChatPage({
           const roomAtStart = room.roomId;
           const targetsToCancel = liveTargets
             .filter((target) => !stoppingMemberIds.has(target.member.memberId))
-            .map((target) => ({
-              memberId: target.member.memberId,
-              threadId: target.member.threadId,
-              stopToken: liveObserver.getMemberStopToken(
+            .map((target) => {
+              const stopToken = liveObserver.getMemberStopToken(
                 target.member.memberId,
                 target.member.threadId,
-              ),
-            }));
+              );
+              const probedTurnPromise =
+                stopToken?.turnKey != null
+                  ? Promise.resolve(null)
+                  : sessions
+                      .using(
+                        target.member.threadId as SessionId,
+                        { source: "groupLivePreview" },
+                        (ref) => inspectSessionLatestTurn(ref),
+                      )
+                      .catch(() => null);
+              return {
+                memberId: target.member.memberId,
+                threadId: target.member.threadId,
+                stopToken,
+                probedTurnPromise,
+              };
+            });
           if (targetsToCancel.length > 0) {
             setStoppingMemberIds((prev) => {
               const next = new Set(prev);
@@ -408,11 +422,26 @@ export function GroupChatPage({
             });
           }
           // Pause room relays and clear queued wakes before cancelling active turns so queued
-          // members cannot immediately launch as active turns settle.
+          // members cannot immediately launch as active turns settle. Simultaneously probe turn
+          // identity for any targets not yet retained by liveObserver (e.g. >6 active members or
+          // pre-history clicks).
           let preCancelTimer: number | undefined;
           const stopRoomPromise = groupStore.stopRoom(roomAtStart).catch(() => undefined);
+          const allProbesPromise = Promise.all(
+            targetsToCancel.map((target) => target.probedTurnPromise),
+          );
+          const probedByMember = new Map<
+            string,
+            { readonly turnKey: string; readonly closed: boolean } | null
+          >();
+          void allProbesPromise.then((results) => {
+            results.forEach((info, index) => {
+              const target = targetsToCancel[index];
+              if (target) probedByMember.set(target.memberId, info);
+            });
+          });
           void Promise.race([
-            stopRoomPromise,
+            Promise.all([stopRoomPromise, allProbesPromise]),
             new Promise<void>((resolve) => {
               preCancelTimer = window.setTimeout(resolve, STOP_ROOM_PRE_CANCEL_BUDGET_MS);
             }),
@@ -425,11 +454,25 @@ export function GroupChatPage({
             })
             .then(() => {
               for (const target of targetsToCancel) {
+                const probed = probedByMember.get(target.memberId) ?? null;
+                const probedClosedAtClick =
+                  target.stopToken?.turnKey == null && probed?.closed === true;
+                const capturedTurnKey =
+                  target.stopToken?.turnKey ??
+                  (probed !== null && !probed.closed ? probed.turnKey : null);
+                const effectiveToken: GroupLiveStopToken | null =
+                  target.stopToken !== null
+                    ? capturedTurnKey !== null && target.stopToken.turnKey === null
+                      ? { ...target.stopToken, turnKey: capturedTurnKey }
+                      : target.stopToken
+                    : null;
+
                 if (mountedRoomIdRef.current === roomAtStart) {
                   const currentTarget = latestLiveTargetsRef.current.find(
                     (item) => item.member.memberId === target.memberId,
                   );
                   const stillSameTarget =
+                    !probedClosedAtClick &&
                     currentTarget !== undefined &&
                     currentTarget.member.threadId === target.threadId &&
                     (target.stopToken === null ||
@@ -443,18 +486,21 @@ export function GroupChatPage({
                     });
                     continue;
                   }
-                  handleStopMember(target.memberId, target.threadId, target.stopToken);
+                  handleStopMember(target.memberId, target.threadId, effectiveToken);
                 } else {
-                  const expectedTurnKey = target.stopToken?.turnKey ?? null;
-                  if (!expectedTurnKey) continue;
+                  if (probedClosedAtClick) continue;
                   void sessions
                     .using(target.threadId as SessionId, { source: "groupLivePreview" }, (ref) => {
                       const latestTurn = inspectSessionLatestTurn(ref);
-                      if (
-                        latestTurn === null ||
-                        latestTurn.closed ||
-                        latestTurn.turnKey !== expectedTurnKey
-                      ) {
+                      if (capturedTurnKey !== null) {
+                        if (
+                          latestTurn === null ||
+                          latestTurn.closed ||
+                          latestTurn.turnKey !== capturedTurnKey
+                        ) {
+                          return { ok: false as const };
+                        }
+                      } else if (latestTurn !== null && latestTurn.closed) {
                         return { ok: false as const };
                       }
                       return ref.binding.session.cancel();

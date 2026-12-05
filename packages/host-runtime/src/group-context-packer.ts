@@ -184,37 +184,60 @@ function perMessageTruncationSuffix(room: GroupRoom, seq: number): string {
   return `\n… [truncated; run "$CODEXHOST_CLI_PATH" group read ${escape(room.roomId)} --from ${seq} --to ${seq} --format text]`;
 }
 
+function serializeTruncatedMessageForBudget(
+  msg: GroupMessage,
+  body: string,
+  maxBytes: number,
+  truncation: string,
+): string | null {
+  let [open, close] = messageParts(msg);
+  let budget = maxBytes - bytes(open) - bytes(close) - bytes(truncation);
+  if (budget < 0) {
+    const rawFrom = msg.senderName || msg.senderHandle || "user";
+    const clippedFrom = `${truncateAttributeValue(rawFrom, MAX_TRUNCATED_FROM_BYTES)}…`;
+    [open, close] = messageParts(msg, clippedFrom);
+    budget = maxBytes - bytes(open) - bytes(close) - bytes(truncation);
+  }
+  if (budget < 0) {
+    [open, close] = messageParts(msg, "…");
+    budget = maxBytes - bytes(open) - bytes(close) - bytes(truncation);
+  }
+  if (budget < 0) return null;
+  return `${open}${truncateEscaped(body, budget)}${truncation}${close}`;
+}
+
 function serializeUnreadMessage(
   room: GroupRoom,
   msg: GroupMessage,
   body: string,
 ): { readonly serialized: string; readonly truncated: boolean } {
-  let [open, close] = messageParts(msg);
+  const [open, close] = messageParts(msg);
   const full = `${open}${escape(body)}${close}`;
   if (bytes(full) <= GROUP_SINGLE_MESSAGE_MAX_BYTES) {
     return { serialized: full, truncated: false };
   }
-  let truncation = perMessageTruncationSuffix(room, msg.seq);
-  let budget = GROUP_SINGLE_MESSAGE_MAX_BYTES - bytes(open) - bytes(close) - bytes(truncation);
-  if (budget <= 0) {
-    const rawFrom = msg.senderName || msg.senderHandle || "user";
-    const clippedFrom = `${truncateAttributeValue(rawFrom, MAX_TRUNCATED_FROM_BYTES)}…`;
-    [open, close] = messageParts(msg, clippedFrom);
-    budget = GROUP_SINGLE_MESSAGE_MAX_BYTES - bytes(open) - bytes(close) - bytes(truncation);
+  const preferredTruncation = perMessageTruncationSuffix(room, msg.seq);
+  const withPreferred = serializeTruncatedMessageForBudget(
+    msg,
+    body,
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+    preferredTruncation,
+  );
+  if (withPreferred !== null) {
+    return { serialized: withPreferred, truncated: true };
   }
-  if (budget < 0) {
-    truncation = "\n… [truncated]";
-    budget = GROUP_SINGLE_MESSAGE_MAX_BYTES - bytes(open) - bytes(close) - bytes(truncation);
+  const withCompact = serializeTruncatedMessageForBudget(
+    msg,
+    body,
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+    "\n… [truncated]",
+  );
+  if (withCompact !== null) {
+    return { serialized: withCompact, truncated: true };
   }
-  if (budget < 0) {
-    [open, close] = messageParts(msg, "…");
-    budget = Math.max(
-      0,
-      GROUP_SINGLE_MESSAGE_MAX_BYTES - bytes(open) - bytes(close) - bytes(truncation),
-    );
-  }
+  const [fallbackOpen, fallbackClose] = messageParts(msg, "…");
   return {
-    serialized: `${open}${truncateEscaped(body, budget)}${truncation}${close}`,
+    serialized: `${fallbackOpen}… [truncated]${fallbackClose}`,
     truncated: true,
   };
 }
@@ -240,7 +263,13 @@ export function packGroupContextWithImages(
   member: GroupMember,
   messages: readonly GroupMessage[],
   options?: PackGroupContextOptions,
-): { context: string; imagePaths: string[]; memoryDelivered: boolean; packedMessageCount: number } {
+): {
+  context: string;
+  imagePaths: string[];
+  memoryDelivered: boolean;
+  packedMessageCount: number;
+  unreadMessageCount: number;
+} {
   const isFirstWake = member.lastRosterVersion === 0;
   const includeRules = isFirstWake || options?.forceRules === true;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
@@ -306,7 +335,6 @@ export function packGroupContextWithImages(
   for (let index = unread.length - 1; index >= 0; index--) {
     const msg = unread[index]!;
     const body = formatMessageBody(msg);
-    const [open, close] = messageParts(msg);
     const { serialized } = serializeUnreadMessage(room, msg, body);
     const needed =
       bytes(serialized) + (index > 0 ? bytes(omission(room, unread[index - 1]!.seq)) : 0);
@@ -318,10 +346,15 @@ export function packGroupContextWithImages(
     }
     omittedThrough = msg.seq;
     if (!packed.length) {
-      const truncation = "… [truncated]";
-      const budget = remaining - bytes(omission(room, msg.seq)) - bytes(open + close + truncation);
-      if (budget >= 0) {
-        packed.push(`${open}${truncateEscaped(body, budget)}${truncation}${close}`);
+      const fallbackBudget = remaining - bytes(omission(room, msg.seq));
+      const fallbackSerialized = serializeTruncatedMessageForBudget(
+        msg,
+        body,
+        fallbackBudget,
+        "… [truncated]",
+      );
+      if (fallbackSerialized !== null) {
+        packed.push(fallbackSerialized);
         packedMessages.push(msg);
       }
     }
@@ -344,7 +377,13 @@ export function packGroupContextWithImages(
     imagePaths.unshift(...messagePaths);
     if (imagePaths.length >= MAX_GROUP_TURN_IMAGES) break;
   }
-  return { context, imagePaths, memoryDelivered, packedMessageCount: packedMessages.length };
+  return {
+    context,
+    imagePaths,
+    memoryDelivered,
+    packedMessageCount: packedMessages.length,
+    unreadMessageCount: unread.length,
+  };
 }
 
 export function packGroupContext(

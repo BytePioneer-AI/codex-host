@@ -504,13 +504,22 @@ export class GroupLiveObserver {
     };
   }
 
-  /** Check whether a previously captured stop token still matches the member's active turn. */
+  /**
+   * Check whether a previously captured stop token still matches the member's active turn.
+   * When clicked before initial history arrived (`turnKey === null`), loading that first open
+   * turn (`turnEpoch <= 1` and not closed) is treated as initial observation rather than replacement.
+   */
   isMemberStopTokenCurrent(token: GroupLiveStopToken | null): boolean {
     if (this.disposed || token === null || this.roomId !== token.roomId) return false;
     const slot = this.slots.get(token.memberId);
     if (slot === undefined || !slot.activeTarget) return false;
     if (slot.threadId !== token.threadId) return false;
     if (slot.generation !== token.slotGeneration) return false;
+    const latestTurn = inspectSessionLatestTurn(slot.ref);
+    if (slot.activity.turnClosed || latestTurn?.closed === true) return false;
+    if (token.turnKey === null) {
+      return slot.turnEpoch <= 1;
+    }
     if (slot.turnEpoch !== token.turnEpoch) return false;
     if (slot.lastObservedTurnKey !== token.turnKey) return false;
     return true;

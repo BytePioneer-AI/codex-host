@@ -1149,4 +1149,38 @@ describe("GroupLiveObserver", () => {
 
     observer.dispose();
   });
+
+  it("treats initial open-turn observation as current for pre-history stop tokens until turn replacement", () => {
+    const fake = createFakeSessions();
+    const observer = new GroupLiveObserver(fake.sessions, {
+      graceMs: 2_500,
+      throttleMs: 0,
+      now: () => 96_000,
+    });
+    const alice = makeMember("m-alice", "t-alice", "Alice");
+
+    // User clicks Stop All before initial history arrives -> token has turnKey: null, turnEpoch: 0.
+    observer.sync({
+      active: true,
+      roomId: "room-1",
+      targets: [{ member: alice, status: "running" }],
+      messages: [],
+    });
+    const preHistoryToken = observer.getMemberStopToken("m-alice", "t-alice");
+    expect(preHistoryToken?.turnKey).toBeNull();
+    expect(observer.isMemberStopTokenCurrent(preHistoryToken)).toBe(true);
+
+    // Same open turn's initial history arrives while stopRoom is in flight -> still current!
+    const source = fake.sources.get("t-alice")!;
+    source.append(durable("turn/start", { turn: 1 }, 96_100));
+    expect(observer.isMemberStopTokenCurrent(preHistoryToken)).toBe(true);
+
+    // Once that turn ends (or a second turn starts), preHistoryToken is no longer current.
+    source.append(durable("turn/end", { turn: 1, reason: "completed" }, 96_200));
+    expect(observer.isMemberStopTokenCurrent(preHistoryToken)).toBe(false);
+    source.append(durable("turn/start", { turn: 2 }, 96_300));
+    expect(observer.isMemberStopTokenCurrent(preHistoryToken)).toBe(false);
+
+    observer.dispose();
+  });
 });

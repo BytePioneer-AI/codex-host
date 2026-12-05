@@ -1103,33 +1103,36 @@ export class GroupRoomHost {
         hopCount: hop,
       });
     }
-    const saved = await this.#save(room);
+    let saved = await this.#save(room);
     if (breaker) {
       this.#interruptRelays(room.roomId);
     }
     if (!relayAllowed || breaker) targets = [];
     // Re-evaluate pending membership synchronously after all awaits so the charged budget
     // matches the exact set of newly enqueued wakes even if a queued wake was claimed mid-await.
+    // If a mid-await claim pushed newly requested wakes past maxAgentHops, trip the same breaker
+    // transition (pause room, interrupt relays, and append the limit notice) instead of dropping
+    // targets silently.
     if (sender && targets.length > 0 && maxAgentHops > 0) {
       const currentUsed = this.#relayBudgets.get(budgetKey) ?? 0;
       const remainingBudget = Math.max(0, maxAgentHops - currentUsed);
-      const coalescedTargets: GroupMember[] = [];
-      const actualNewTargets: GroupMember[] = [];
-      for (const member of targets) {
-        if (this.#pending.get(member.threadId)?.has(roomMemberKey(room.roomId, member.memberId))) {
-          coalescedTargets.push(member);
-        } else {
-          actualNewTargets.push(member);
-        }
-      }
-      const allowedNewTargets = actualNewTargets.slice(0, remainingBudget);
-      const allowedIds = new Set([
-        ...coalescedTargets.map((m) => m.memberId),
-        ...allowedNewTargets.map((m) => m.memberId),
-      ]);
-      targets = targets.filter((m) => allowedIds.has(m.memberId));
-      if (allowedNewTargets.length > 0) {
-        this.#recordRelayBudget(budgetKey, currentUsed + allowedNewTargets.length);
+      const actualNewTargets = targets.filter(
+        (member) =>
+          !this.#pending.get(member.threadId)?.has(roomMemberKey(room.roomId, member.memberId)),
+      );
+      if (actualNewTargets.length > remainingBudget) {
+        targets = [];
+        this.#interruptRelays(room.roomId);
+        room.relayPaused = true;
+        await this.#append(room, {
+          senderType: "system",
+          content: `Automatic relay reached the ${maxAgentHops}-wake limit for this round (${currentUsed} used, ${actualNewTargets.length} requested). Waiting for human input.`,
+          mentionedMemberIds: [],
+          hopCount: hop,
+        });
+        saved = await this.#save(room);
+      } else if (actualNewTargets.length > 0) {
+        this.#recordRelayBudget(budgetKey, currentUsed + actualNewTargets.length);
       }
     }
     const sameFlightRoomAndMember =
@@ -1351,7 +1354,7 @@ export class GroupRoomHost {
           ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
         });
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
-        if (packed.packedMessageCount === 0 && !needsMetadataSync) {
+        if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
           wakes.delete(key);
           return null;
         }

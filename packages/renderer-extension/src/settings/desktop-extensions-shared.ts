@@ -1,10 +1,15 @@
 import {
+  HOST_EXTENSION_FEATURED_LIMIT,
+  HOST_EXTENSION_MARKETPLACE_SORT_MODES,
   compareExtensionVersions,
   hostExtensionCapabilities,
   hostExtensionGitHubSourceSchema,
   hostExtensionTargets,
+  isHostExtensionCompatibleWithHost,
+  rankHostExtensionCatalogEntries,
   resolveDesktopExtensionSlots,
   resolveLocalizedExtensionText,
+  selectFeaturedHostExtensions,
   type DesktopExtensionCategory,
   type DesktopExtensionSlot,
   type DesktopExtensionStatus,
@@ -13,6 +18,7 @@ import {
   type HostExtensionCatalogEntry,
   type HostExtensionInstallSource,
   type HostExtensionListItem,
+  type HostExtensionMarketplaceSortMode,
   type HostExtensionOperationStatus,
   type HostExtensionTarget,
   type HostExtensionsListResult,
@@ -93,6 +99,16 @@ export const CAPABILITY_FILTER_ORDER: readonly ExtensionCapabilityFilter[] = [
   "desktop",
   "backend",
 ];
+
+export const SORT_MODE_ORDER: readonly HostExtensionMarketplaceSortMode[] =
+  HOST_EXTENSION_MARKETPLACE_SORT_MODES;
+
+export {
+  isHostExtensionCompatibleWithHost,
+  rankHostExtensionCatalogEntries,
+  selectFeaturedHostExtensions,
+  type HostExtensionMarketplaceSortMode,
+};
 
 const SAFE_SCREENSHOT_DATA_URL_PATTERN =
   /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/u;
@@ -218,6 +234,22 @@ export function capabilityFilterLabel(
   }
 }
 
+export function sortModeLabel(
+  mode: HostExtensionMarketplaceSortMode,
+  copy: DesktopExtensionsMessages,
+): string {
+  switch (mode) {
+    case "recommended":
+      return copy.sortRecommended;
+    case "downloads":
+      return copy.sortDownloads;
+    case "newest":
+      return copy.sortNewest;
+    case "updated":
+      return copy.sortUpdated;
+  }
+}
+
 export function resolveExtensionIconCategory(
   categories: readonly DesktopExtensionCategory[] | undefined,
 ): DesktopExtensionCategory {
@@ -323,50 +355,16 @@ export function createExtensionIconElement(options: CreateExtensionIconOptions):
   return container;
 }
 
-function compareCatalogEntriesByRank(
-  left: HostExtensionCatalogEntry,
-  right: HostExtensionCatalogEntry,
-): number {
-  const officialDelta =
-    Number(right.trustTier === "official") - Number(left.trustTier === "official");
-  if (officialDelta !== 0) return officialDelta;
-  const downloadsDelta = (right.downloads ?? 0) - (left.downloads ?? 0);
-  if (downloadsDelta !== 0) return downloadsDelta;
-  const iconDelta = Number(Boolean(right.icon)) - Number(Boolean(left.icon));
-  if (iconDelta !== 0) return iconDelta;
-  const crossPlatformDelta =
-    Number(right.targets.includes("web") && right.targets.includes("desktop")) -
-    Number(left.targets.includes("web") && left.targets.includes("desktop"));
-  if (crossPlatformDelta !== 0) return crossPlatformDelta;
-  const starsDelta = (right.stars ?? 0) - (left.stars ?? 0);
-  if (starsDelta !== 0) return starsDelta;
-  return left.id.localeCompare(right.id, "en");
-}
-
-const MAX_EXPLICIT_FEATURED_ENTRIES = 12;
-
 /**
- * Pick curated entries for the Featured showcase section on the Marketplace home.
- * Matches CH Web semantics: explicit `featured: true` entries win (ordered by ascending
- * `featuredOrder`, then rank tie-breaker, up to 12); otherwise falls back to top-`limit`.
+ * Pick curated entries for the Featured showcase section on the Desktop Marketplace home.
+ * Delegates to the shared host-aware ranking engine: preserves all Desktop-compatible explicit
+ * `featured: true` entries, or falls back to the top `limit` entries when none are curated.
  */
 export function selectFeaturedCatalogEntries(
   entries: readonly HostExtensionCatalogEntry[],
-  limit = 3,
+  limit = HOST_EXTENSION_FEATURED_LIMIT,
 ): readonly HostExtensionCatalogEntry[] {
-  const explicit = entries.filter((entry) => entry.featured === true);
-  if (explicit.length > 0) {
-    return [...explicit]
-      .sort((left, right) => {
-        const leftOrder = left.featuredOrder ?? Number.POSITIVE_INFINITY;
-        const rightOrder = right.featuredOrder ?? Number.POSITIVE_INFINITY;
-        if (leftOrder !== rightOrder) return leftOrder - rightOrder;
-        return compareCatalogEntriesByRank(left, right);
-      })
-      .slice(0, MAX_EXPLICIT_FEATURED_ENTRIES);
-  }
-  if (entries.length <= limit) return [...entries].sort(compareCatalogEntriesByRank);
-  return [...entries].sort(compareCatalogEntriesByRank).slice(0, limit);
+  return selectFeaturedHostExtensions(entries, { host: "desktop", limit });
 }
 
 export function formatMessage(template: string, values: Readonly<Record<string, string>>): string {

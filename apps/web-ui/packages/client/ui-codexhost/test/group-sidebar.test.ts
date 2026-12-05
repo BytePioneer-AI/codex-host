@@ -1,19 +1,43 @@
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
+import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import {
+  GROUP_REQUEST_TIMEOUT_MS,
+  GroupRequestError,
+  groupsApi,
+  setGroupRpcTransport,
+} from "../src/client/groups/api.ts";
+import {
+  canAccessGroupSharedMemory,
+  canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
+  createRoomMemoryMaxBytesCoordinator,
   deriveSidebarGroupRooms,
+  groupMemoryMaxBytesToKb,
   isGroupMemberVisibleInSidebar,
   parseGroupMaxAgentHopsInput,
+  parseGroupMemoryMaxKbInput,
+  resolveGroupEditorWorktreeState,
 } from "../src/client/groups/derive.ts";
+import { GroupSidebarSection } from "../src/client/groups/GroupSidebarSection.tsx";
+import {
+  en as groupsEn,
+  zh as groupsZh,
+  type GroupsLocaleKey,
+} from "../src/client/groups/locales.ts";
+import {
+  INITIAL_GROUP_LOAD_RETRY_DELAY_MS,
+  startGroupListRecovery,
+} from "../src/client/groups/recovery.ts";
 import {
   resolveSessionGroupPrefixRoom,
   SessionGroupPrefix,
 } from "../src/client/groups/SessionGroupPrefix.tsx";
-import { GroupStore } from "../src/client/groups/store.ts";
+import { GroupStore, mergeRoomSnapshot } from "../src/client/groups/store.ts";
 
 function makeRoom(
   roomId: string,
@@ -40,6 +64,7 @@ function makeRoom(
     createdAt: "2026-06-01T10:00:00.000Z",
     updatedAt: "2026-06-01T10:05:00.000Z",
     lastSeq: 1,
+    memoryVersion: 0,
     members: members.map((member) => ({
       memberId: member.memberId,
       threadId: member.threadId,
@@ -51,6 +76,7 @@ function makeRoom(
       joinedAtSeq: 0,
       lastDeliveredSeq: 1,
       lastRosterVersion: 1,
+      lastMemoryVersion: 0,
       createdAt: "2026-06-01T10:00:00.000Z",
     })),
     ...overrides,
@@ -207,6 +233,50 @@ describe("deriveSidebarGroupRooms", () => {
       ),
     ).toBe(false);
   });
+
+  it("gates shared room memory on remote peer capability while enabling local rooms", () => {
+    expect(canAccessGroupSharedMemory({})).toBe(true);
+    expect(
+      canAccessGroupSharedMemory({
+        remote: {
+          hostId: "remote-peer:p1",
+          displayName: "Peer",
+          sharedMemory: true,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      canAccessGroupSharedMemory({
+        remote: {
+          hostId: "remote-peer:v34",
+          displayName: "Legacy v0.34.0 Peer",
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("gates configurable memoryMaxBytes on dedicated remote capability so v0.35.x peers hide the setting", () => {
+    expect(canConfigureGroupSharedMemoryMaxBytes({})).toBe(true);
+    expect(
+      canConfigureGroupSharedMemoryMaxBytes({
+        remote: {
+          hostId: "remote-peer:new",
+          displayName: "New Peer",
+          sharedMemory: true,
+          sharedMemoryMaxBytes: true,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      canConfigureGroupSharedMemoryMaxBytes({
+        remote: {
+          hostId: "remote-peer:v35",
+          displayName: "v0.35.1 Peer",
+          sharedMemory: true,
+        },
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("parseGroupMaxAgentHopsInput", () => {
@@ -219,5 +289,763 @@ describe("parseGroupMaxAgentHopsInput", () => {
     for (const invalid of ["-1", "-0", "0.5", "1.5", "201", "1e2", "", "   ", "0a", "abc"]) {
       expect(parseGroupMaxAgentHopsInput(invalid)).toBeNull();
     }
+  });
+});
+
+describe("parseGroupMemoryMaxKbInput & groupMemoryMaxBytesToKb", () => {
+  it("accepts integer KB values in 1..256 and rejects zero, negatives, decimals, and out-of-range strings", () => {
+    expect(parseGroupMemoryMaxKbInput("1")).toBe(1);
+    expect(parseGroupMemoryMaxKbInput("4")).toBe(4);
+    expect(parseGroupMemoryMaxKbInput(" 16 ")).toBe(16);
+    expect(parseGroupMemoryMaxKbInput("256")).toBe(256);
+    for (const invalid of ["0", "-1", "257", "4.5", "1e2", "", "   ", "16kb", "abc"]) {
+      expect(parseGroupMemoryMaxKbInput(invalid)).toBeNull();
+    }
+  });
+
+  it("converts byte limits to rounded and clamped integer KB values", () => {
+    expect(groupMemoryMaxBytesToKb(1_024)).toBe(1);
+    expect(groupMemoryMaxBytesToKb(4_096)).toBe(4);
+    expect(groupMemoryMaxBytesToKb(16_384)).toBe(16);
+    expect(groupMemoryMaxBytesToKb(262_144)).toBe(256);
+    expect(groupMemoryMaxBytesToKb(5_000)).toBe(5);
+    expect(groupMemoryMaxBytesToKb(512)).toBe(1);
+    expect(groupMemoryMaxBytesToKb(500_000)).toBe(256);
+  });
+});
+
+describe("createRoomMemoryMaxBytesCoordinator", () => {
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 8; i += 1) {
+      await Promise.resolve();
+    }
+  };
+
+  it("overrides non-KiB byte limits, serializes A -> B -> A, re-associates same-target resubmits, and drains queued writes across detach", async () => {
+    const roomId = "room-1";
+    const pendingHistory: Array<number | null> = [];
+    const rollbacks: string[] = [];
+    const detachedErrors: string[] = [];
+    const coordinator = createRoomMemoryMaxBytesCoordinator();
+    const observer = {
+      onPendingChange: (next: number | null) => pendingHistory.push(next),
+      onRollback: (err: unknown) =>
+        rollbacks.push(err instanceof Error ? err.message : String(err)),
+    };
+    expect(coordinator.attach(roomId, observer)).toBeNull();
+
+    // 1. Non-KiB byte limit (1500 B displays as 1 KB): explicit 1 KB (1024 B) still submits.
+    const submittedBytes: number[] = [];
+    expect(
+      coordinator.submit(roomId, 1_024, 1_500, async (bytes) => {
+        submittedBytes.push(bytes);
+      }),
+    ).toBe(true);
+    await flush();
+    expect(submittedBytes).toEqual([1_024]);
+    expect(pendingHistory).toEqual([1_024, null]);
+
+    // 2. Rapid 4 KB -> 16 KB -> 4 KB while 16 KB is still in-flight serializes 4 KB next.
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    const calls: number[] = [];
+    const applySerial = (bytes: number): Promise<void> => {
+      calls.push(bytes);
+      return new Promise<void>((resolve) => {
+        if (calls.length === 1) resolveFirst = resolve;
+        else resolveSecond = resolve;
+      });
+    };
+    expect(coordinator.submit(roomId, 16_384, 4_096, applySerial)).toBe(true);
+    expect(coordinator.submit(roomId, 4_096, 4_096, applySerial)).toBe(true);
+    expect(calls).toEqual([16_384]);
+    resolveFirst();
+    await flush();
+    expect(calls).toEqual([16_384, 4_096]);
+    resolveSecond();
+    await flush();
+    expect(rollbacks).toEqual([]);
+
+    // 3. Stale failure when a newer submit is queued must not roll back or drop the newer submit.
+    let rejectStale!: (err: Error) => void;
+    let resolveNewer!: () => void;
+    const raceCalls: number[] = [];
+    const applyRace = (bytes: number): Promise<void> => {
+      raceCalls.push(bytes);
+      return new Promise<void>((resolve, reject) => {
+        if (raceCalls.length === 1) rejectStale = reject;
+        else resolveNewer = resolve;
+      });
+    };
+    expect(coordinator.submit(roomId, 16_384, 4_096, applyRace)).toBe(true);
+    expect(coordinator.submit(roomId, 32_768, 4_096, applyRace)).toBe(true);
+    rejectStale(new Error("stale failure"));
+    await flush();
+    expect(rollbacks).toEqual([]);
+    expect(raceCalls).toEqual([16_384, 32_768]);
+    resolveNewer();
+    await flush();
+    expect(rollbacks).toEqual([]);
+
+    // 4. Unsubmitted typing during in-flight request suppresses rollback on failure.
+    let rejectDuringEdit!: (err: Error) => void;
+    expect(
+      coordinator.submit(
+        roomId,
+        16_384,
+        4_096,
+        () => new Promise<void>((_, reject) => (rejectDuringEdit = reject)),
+      ),
+    ).toBe(true);
+    coordinator.markEdited(roomId);
+    rejectDuringEdit(new Error("superseded by typing"));
+    await flush();
+    expect(rollbacks).toEqual([]);
+
+    // 5. Editing to 32 then back to 16 and explicitly re-submitting re-associates failure ownership.
+    let rejectResubmitted!: (err: Error) => void;
+    expect(
+      coordinator.submit(
+        roomId,
+        16_384,
+        4_096,
+        () => new Promise<void>((_, reject) => (rejectResubmitted = reject)),
+      ),
+    ).toBe(true);
+    coordinator.markEdited(roomId);
+    expect(coordinator.submit(roomId, 16_384, 4_096, async () => {})).toBe(false);
+    rejectResubmitted(new Error("resubmitted failure"));
+    await flush();
+    expect(rollbacks).toEqual(["resubmitted failure"]);
+
+    // 6. Detaching on room switch/unmount still drains queued writes and reports detached failures.
+    let resolveBeforeNav!: () => void;
+    let rejectAfterNav!: (err: Error) => void;
+    const navCalls: number[] = [];
+    const applyNav = (bytes: number): Promise<void> => {
+      navCalls.push(bytes);
+      return new Promise<void>((resolve, reject) => {
+        if (navCalls.length === 1) resolveBeforeNav = resolve;
+        else rejectAfterNav = reject;
+      });
+    };
+    const onDetachedError = (err: unknown) =>
+      detachedErrors.push(err instanceof Error ? err.message : String(err));
+    expect(coordinator.submit(roomId, 16_384, 4_096, applyNav, onDetachedError)).toBe(true);
+    expect(coordinator.submit(roomId, 32_768, 4_096, applyNav, onDetachedError)).toBe(true);
+    coordinator.detach(roomId, observer);
+    resolveBeforeNav();
+    await flush();
+    expect(navCalls).toEqual([16_384, 32_768]);
+    // Re-attaching before the queued write finishes surfaces the in-flight target immediately.
+    expect(coordinator.getPendingBytes(roomId)).toBe(32_768);
+    expect(coordinator.attach(roomId, observer)).toBe(32_768);
+    coordinator.detach(roomId, observer);
+    rejectAfterNav(new Error("background save failed"));
+    await flush();
+    expect(rollbacks).toEqual(["resubmitted failure"]);
+    expect(detachedErrors).toEqual(["background save failed"]);
+
+    // 7. Typing an unsubmitted draft, leaving, and re-attaching restores pending ownership so failure rolls back;
+    //    typing again after re-attach still suppresses rollback.
+    let resolveFirstReattach!: () => void;
+    let rejectQueuedReattach!: (err: Error) => void;
+    const reattachCalls: number[] = [];
+    const applyReattach = (bytes: number): Promise<void> => {
+      reattachCalls.push(bytes);
+      return new Promise<void>((resolve, reject) => {
+        if (reattachCalls.length === 1) resolveFirstReattach = resolve;
+        else rejectQueuedReattach = reject;
+      });
+    };
+    expect(coordinator.attach(roomId, observer)).toBeNull();
+    expect(coordinator.submit(roomId, 16_384, 4_096, applyReattach)).toBe(true);
+    expect(coordinator.submit(roomId, 32_768, 4_096, applyReattach)).toBe(true);
+    // Unsubmitted edit to 64 before leaving.
+    coordinator.markEdited(roomId);
+    coordinator.detach(roomId, observer);
+    // Re-attach restores pending 32 and re-associates failure ownership.
+    expect(coordinator.attach(roomId, observer)).toBe(32_768);
+    resolveFirstReattach();
+    await flush();
+    rejectQueuedReattach(new Error("reattached save failed"));
+    await flush();
+    expect(rollbacks).toEqual(["resubmitted failure", "reattached save failed"]);
+    expect(coordinator.getPendingBytes(roomId)).toBeNull();
+
+    // New edit AFTER re-attach still protects the new draft from rollback.
+    let rejectAfterReattachEdit!: (err: Error) => void;
+    expect(
+      coordinator.submit(
+        roomId,
+        16_384,
+        4_096,
+        () => new Promise<void>((_, reject) => (rejectAfterReattachEdit = reject)),
+      ),
+    ).toBe(true);
+    coordinator.detach(roomId, observer);
+    expect(coordinator.attach(roomId, observer)).toBe(16_384);
+    coordinator.markEdited(roomId);
+    rejectAfterReattachEdit(new Error("edited after reattach"));
+    await flush();
+    expect(rollbacks).toEqual(["resubmitted failure", "reattached save failed"]);
+
+    // 8. Discarding an invalid/unsubmitted draft via reassociatePending restores rollback ownership,
+    //    while another markEdited afterwards suppresses rollback again.
+    let rejectAfterRestore!: (err: Error) => void;
+    expect(
+      coordinator.submit(
+        roomId,
+        16_384,
+        4_096,
+        () => new Promise<void>((_, reject) => (rejectAfterRestore = reject)),
+      ),
+    ).toBe(true);
+    coordinator.markEdited(roomId);
+    expect(coordinator.reassociatePending(roomId)).toBe(16_384);
+    rejectAfterRestore(new Error("failed after draft discarded"));
+    await flush();
+    expect(rollbacks).toEqual([
+      "resubmitted failure",
+      "reattached save failed",
+      "failed after draft discarded",
+    ]);
+    expect(coordinator.reassociatePending(roomId)).toBeNull();
+  });
+});
+
+describe("mergeRoomSnapshot", () => {
+  it("preserves newer core room progress while still adopting higher memoryVersion from late responses", () => {
+    const newerCore = makeRoom("room-1", "Ops", [{ memberId: "m1", threadId: "t1" }], {
+      lastSeq: 10,
+      rosterVersion: 3,
+      humanEpoch: 2,
+      memoryVersion: 1,
+      updatedAt: "2026-06-01T10:10:00.000Z",
+    });
+    const staleMemoryResponse = makeRoom("room-1", "Ops", [{ memberId: "m1", threadId: "t1" }], {
+      lastSeq: 8,
+      rosterVersion: 2,
+      humanEpoch: 2,
+      memoryVersion: 2,
+      updatedAt: "2026-06-01T10:11:00.000Z",
+    });
+
+    const merged = mergeRoomSnapshot(newerCore, staleMemoryResponse);
+    expect(merged.lastSeq).toBe(10);
+    expect(merged.rosterVersion).toBe(3);
+    expect(merged.memoryVersion).toBe(2);
+    expect(merged.updatedAt).toBe("2026-06-01T10:11:00.000Z");
+
+    const newerCoreOlderMemory = makeRoom("room-1", "Ops", [{ memberId: "m1", threadId: "t1" }], {
+      lastSeq: 12,
+      rosterVersion: 3,
+      humanEpoch: 2,
+      memoryVersion: 1,
+      updatedAt: "2026-06-01T10:12:00.000Z",
+    });
+    const merged2 = mergeRoomSnapshot(merged, newerCoreOlderMemory);
+    expect(merged2.lastSeq).toBe(12);
+    expect(merged2.memoryVersion).toBe(2);
+  });
+});
+
+describe("resolveGroupEditorWorktreeState", () => {
+  it("distinguishes non-Git, empty unborn repo, unresolvable HEAD with history, committed repo, checking/error fallback, projectless, and legacy remote peers", () => {
+    // Projectless auto-allocated directory
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "idle",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "projectless" });
+
+    // Inspection loading vs failed/idle on local cwd distinguish active checking from failed verification
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/local-dir",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "loading",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "checking" });
+    for (const status of ["error", "idle"] as const) {
+      expect(
+        resolveGroupEditorWorktreeState({
+          effectiveCwd: "/tmp/local-dir",
+          hasWorktreeMember: true,
+          inspection: {
+            status,
+            isGitRepo: false,
+            hasCommits: false,
+            hasHeadCommit: false,
+            autoInitGitSupported: true,
+          },
+        }),
+      ).toEqual({ canUseWorktree: true, noticeKind: "check-failed" });
+    }
+
+    // Non-Git directory
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/non-git",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "no-git" });
+
+    // Empty unborn Git repository (zero commits anywhere)
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/empty-repo",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: true,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "no-commits" });
+
+    // Existing-history repository with unresolvable HEAD (e.g. unborn orphan branch)
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/orphan-branch-repo",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: true,
+          hasCommits: true,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "head-unresolved" });
+
+    // Committed repository with resolvable HEAD needs no notice
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/committed-repo",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: true,
+          hasCommits: true,
+          hasHeadCommit: true,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: null });
+
+    // Legacy remote peer without autoInitGitSupported on non-Git path disables worktree
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/srv/non-git",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: false,
+        },
+      }),
+    ).toEqual({ canUseWorktree: false, noticeKind: null });
+  });
+});
+
+function createTranslator(dict: Record<GroupsLocaleKey, string>) {
+  return (key: GroupsLocaleKey, params?: Record<string, string | number>): string => {
+    let text = dict[key];
+    if (params) {
+      for (const [param, value] of Object.entries(params)) {
+        text = text.replaceAll(`{${param}}`, String(value));
+      }
+    }
+    return text;
+  };
+}
+
+describe("groups mobile visibility, timeout, recovery, and remote failures", () => {
+  afterEach(() => {
+    setGroupRpcTransport(undefined);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("points hidden toast copy to Settings → Appearance in both locales", () => {
+    expect(groupsEn["section.hiddenToast"]).toContain("Settings → Appearance");
+    expect(groupsEn["section.hiddenToast"]).not.toContain("General");
+    expect(groupsZh["section.hiddenToast"]).toContain("设置 → 外观");
+    expect(groupsZh["section.hiddenToast"]).not.toContain("通用");
+  });
+
+  it("applies the 15s timeout only to read-only group RPCs and never aborts non-idempotent writes", async () => {
+    vi.useFakeTimers();
+    const calls: Array<{ url: string; signal: AbortSignal | undefined }> = [];
+    const pendingResolvers: Array<(res: Response) => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: unknown, init?: RequestInit) => {
+        calls.push({ url: String(input), signal: init?.signal ?? undefined });
+        return new Promise<Response>((resolve, reject) => {
+          pendingResolvers.push(resolve);
+          init?.signal?.addEventListener("abort", () => {
+            reject(new Error("aborted"));
+          });
+        });
+      }),
+    );
+
+    const readCases: Array<() => Promise<unknown>> = [
+      () => groupsApi.list({}),
+      () => groupsApi.get({ roomId: "11111111-1111-4111-8111-111111111111" }),
+      () => groupsApi.readMessages({ roomId: "11111111-1111-4111-8111-111111111111" }),
+      () => groupsApi.readMemory({ roomId: "11111111-1111-4111-8111-111111111111" }),
+      () => groupsApi.inspectCwd({ cwd: "/workspace/demo" }),
+    ];
+
+    for (const invokeRead of readCases) {
+      const idx = calls.length;
+      const pending = invokeRead();
+      const rejection = expect(pending).rejects.toSatisfy(
+        (err: unknown) => err instanceof GroupRequestError && err.code === "timeout",
+      );
+      await vi.advanceTimersByTimeAsync(GROUP_REQUEST_TIMEOUT_MS);
+      await rejection;
+      expect(calls[idx]?.signal?.aborted).toBe(true);
+    }
+
+    // Write RPCs must not attach a timeout abort signal and must survive past GROUP_REQUEST_TIMEOUT_MS.
+    const writeStartIdx = calls.length;
+    const createdRoom = makeRoom("room-created", "Created", []);
+    const pendingCreate = groupsApi.create({ defaultCwd: "/workspace/demo", members: [] });
+    const pendingPost = groupsApi.postMessage({
+      roomId: "11111111-1111-4111-8111-111111111111",
+      content: "hello",
+    });
+    const pendingAddMember = groupsApi.addMember({
+      roomId: "11111111-1111-4111-8111-111111111111",
+      member: { kind: "harness", harnessId: "claude-code" },
+    });
+    const pendingUpdate = groupsApi.update({
+      roomId: "11111111-1111-4111-8111-111111111111",
+      title: "Renamed",
+    });
+
+    await vi.advanceTimersByTimeAsync(GROUP_REQUEST_TIMEOUT_MS * 2);
+
+    for (let i = writeStartIdx; i < calls.length; i += 1) {
+      expect(calls[i]?.signal).toBeUndefined();
+    }
+
+    const okJson = (value: unknown) =>
+      ({
+        ok: true,
+        status: 200,
+        json: async () => ({ result: { ok: true, value } }),
+      }) as Response;
+    pendingResolvers[writeStartIdx]?.(okJson({ room: createdRoom }));
+    pendingResolvers[writeStartIdx + 1]?.(okJson({ room: createdRoom, awakenedMemberIds: [] }));
+    pendingResolvers[writeStartIdx + 2]?.(okJson({ room: createdRoom }));
+    pendingResolvers[writeStartIdx + 3]?.(okJson({ room: createdRoom }));
+
+    await expect(pendingCreate).resolves.toEqual({ room: createdRoom });
+    await expect(pendingPost).resolves.toEqual({ room: createdRoom, awakenedMemberIds: [] });
+    await expect(pendingAddMember).resolves.toEqual({ room: createdRoom });
+    await expect(pendingUpdate).resolves.toEqual({ room: createdRoom });
+  });
+
+  it("tracks loading, failedHostIds, and upsertRoom recovery in GroupStore and sidebarStatus", async () => {
+    const room = makeRoom("room-1", "Local Room", [{ memberId: "m1", threadId: "t1" }]);
+    const createdRoom = makeRoom("room-2", "Created Room", [{ memberId: "m2", threadId: "t2" }]);
+    let callCount = 0;
+    let resolveLoadingList: ((value: unknown) => void) | undefined;
+    setGroupRpcTransport(async (method) => {
+      if (method === "codexhost/groups/create") {
+        return { room: createdRoom } as never;
+      }
+      callCount += 1;
+      if (callCount === 1) {
+        return await new Promise((resolve) => {
+          resolveLoadingList = resolve;
+        });
+      }
+      if (callCount === 2) {
+        throw new Error("temporary offline");
+      }
+      return { rooms: [room] } as never;
+    });
+
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => false,
+      markMemberSessionsRead: () => {},
+    });
+
+    const firstRefresh = store.refreshRooms();
+    expect(store.sidebarStatus.getSnapshot()).toEqual({
+      loading: true,
+      listError: false,
+      failedHostIds: [],
+    });
+    resolveLoadingList?.({ rooms: [room], failedHostIds: ["remote-peer:peer-a"] });
+    await firstRefresh;
+
+    expect(store.store.getSnapshot().failedHostIds).toEqual(["remote-peer:peer-a"]);
+    expect(store.sidebarStatus.getSnapshot()).toEqual({
+      loading: false,
+      listError: false,
+      failedHostIds: ["remote-peer:peer-a"],
+    });
+
+    // When list refresh fails and a room is created via upsertRoom, sidebarStatus clears listError.
+    await expect(store.refreshRooms()).rejects.toThrow("temporary offline");
+    expect(store.sidebarStatus.getSnapshot()).toEqual({
+      loading: false,
+      listError: true,
+      failedHostIds: ["remote-peer:peer-a"],
+    });
+
+    await store.createRoom({ defaultCwd: "/workspace/demo", members: [] });
+    expect(store.store.getSnapshot().listStatus).toBe("ready");
+    expect(store.store.getSnapshot().listError).toBeNull();
+    expect(store.sidebarStatus.getSnapshot()).toEqual({
+      loading: false,
+      listError: false,
+      failedHostIds: ["remote-peer:peer-a"],
+    });
+
+    await store.refreshRooms();
+    expect(store.store.getSnapshot().failedHostIds).toEqual([]);
+    expect(store.sidebarStatus.getSnapshot()).toEqual({
+      loading: false,
+      listError: false,
+      failedHostIds: [],
+    });
+  });
+
+  it("retries initial load failure, recovers on foreground/online, and stops after dispose", async () => {
+    vi.useFakeTimers();
+    let listAttempt = 0;
+    const room = makeRoom("room-1", "Recovered Room", [{ memberId: "m1", threadId: "t1" }]);
+    setGroupRpcTransport(async () => {
+      listAttempt += 1;
+      if (listAttempt === 1) throw new Error("vpn cold start");
+      if (listAttempt === 2) {
+        return { rooms: [room], failedHostIds: ["remote-peer:peer-b"] } as never;
+      }
+      return { rooms: [room] } as never;
+    });
+
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => false,
+      markMemberSessionsRead: () => {},
+    });
+
+    let prefAttempt = 0;
+    const docListeners = new Map<string, Set<EventListener>>();
+    const winListeners = new Map<string, Set<EventListener>>();
+    const fakeDoc = {
+      visibilityState: "hidden" as DocumentVisibilityState,
+      addEventListener: (type: string, fn: EventListener) => {
+        const set = docListeners.get(type) ?? new Set<EventListener>();
+        set.add(fn);
+        docListeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        docListeners.get(type)?.delete(fn);
+      },
+    };
+    const fakeWin = {
+      addEventListener: (type: string, fn: EventListener) => {
+        const set = winListeners.get(type) ?? new Set<EventListener>();
+        set.add(fn);
+        winListeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        winListeners.get(type)?.delete(fn);
+      },
+    };
+
+    const handle = startGroupListRecovery({
+      groupStore: store,
+      fetchPreferences: async () => {
+        prefAttempt += 1;
+        if (prefAttempt === 1) throw new Error("prefs unavailable");
+        return { showGroupChatsInSidebar: true };
+      },
+      doc: fakeDoc,
+      win: fakeWin,
+      nav: { onLine: true },
+    });
+
+    // Flush initial load & preference rejection
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listAttempt).toBe(1);
+    expect(prefAttempt).toBe(1);
+    expect(store.store.getSnapshot().listStatus).toBe("error");
+
+    // Delayed startup retry fires after 2_500ms and succeeds with a failed remote peer
+    await vi.advanceTimersByTimeAsync(INITIAL_GROUP_LOAD_RETRY_DELAY_MS);
+    expect(listAttempt).toBe(2);
+    expect(store.store.getSnapshot().listStatus).toBe("ready");
+    expect(store.store.getSnapshot().failedHostIds).toEqual(["remote-peer:peer-b"]);
+
+    // Returning to foreground retries failed remote host AND unsynced preferences
+    fakeDoc.visibilityState = "visible";
+    for (const fn of docListeners.get("visibilitychange") ?? []) fn({} as Event);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listAttempt).toBe(3);
+    expect(prefAttempt).toBe(2);
+    expect(store.store.getSnapshot().failedHostIds).toEqual([]);
+
+    // Once healthy and preferences synced, online event does not trigger redundant calls
+    for (const fn of winListeners.get("online") ?? []) fn({} as Event);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listAttempt).toBe(3);
+    expect(prefAttempt).toBe(2);
+
+    // After dispose, listeners are removed
+    handle.dispose();
+    expect(docListeners.get("visibilitychange")?.size ?? 0).toBe(0);
+    expect(winListeners.get("online")?.size ?? 0).toBe(0);
+  });
+
+  it("renders collapsed retry action, loading hint, scoped remote error banner, and touch-hidden eye button", () => {
+    vi.stubGlobal("document", { body: {} });
+    const sessionsList = createSnapshotStore({ phase: "ready" as const, ids: [], byId: {} });
+    const sessionStatus = createSnapshotStore(new Map());
+    const usePanelInfo = <T>(selector: (info: { activePanelId: string | null }) => T): T =>
+      selector({ activePanelId: null });
+    const t = createTranslator(groupsZh);
+
+    // 1. Collapsed + list error -> heading retry button is visible
+    const errorStore = makeGroupStore([], true);
+    errorStore.store.update((draft) => {
+      draft.listStatus = "error";
+      draft.listError = "timeout";
+    });
+    const collapsedErrorHtml = renderToStaticMarkup(
+      createElement(GroupSidebarSection, {
+        expanded: false,
+        onToggle: () => {},
+        rowKey: "section:groups",
+        groupStore: errorStore,
+        sessionsList,
+        sessionStatus,
+        groupPanelId: "codexhost-group-chat" as never,
+        usePanelInfo: usePanelInfo as never,
+        t: t as never,
+      }),
+    );
+    expect(collapsedErrorHtml).toContain('data-group-retry-action=""');
+    expect(collapsedErrorHtml).toContain("重试");
+    expect(collapsedErrorHtml).toContain('data-group-hide-action=""');
+
+    // 2. Expanded + loading + empty -> loading hint instead of blank space
+    const loadingStore = makeGroupStore([], true);
+    loadingStore.store.update((draft) => {
+      draft.listStatus = "loading";
+    });
+    const loadingHtml = renderToStaticMarkup(
+      createElement(GroupSidebarSection, {
+        expanded: true,
+        onToggle: () => {},
+        rowKey: "section:groups",
+        groupStore: loadingStore,
+        sessionsList,
+        sessionStatus,
+        groupPanelId: "codexhost-group-chat" as never,
+        usePanelInfo: usePanelInfo as never,
+        t: t as never,
+      }),
+    );
+    expect(loadingHtml).toContain('data-group-loading=""');
+    expect(loadingHtml).toContain("正在加载群聊");
+
+    // 3. Remote peer failure shown only when in scope, with plain non-technical copy
+    const remoteErrStore = makeGroupStore([], true);
+    remoteErrStore.store.update((draft) => {
+      draft.listStatus = "ready";
+      draft.failedHostIds = ["remote-peer:peer-alpha"];
+    });
+    const scopedRemoteHtml = renderToStaticMarkup(
+      createElement(GroupSidebarSection, {
+        expanded: true,
+        onToggle: () => {},
+        rowKey: "section:groups",
+        scopedRemoteHostIds: ["remote-peer:peer-alpha"],
+        allowCreate: false,
+        groupStore: remoteErrStore,
+        sessionsList,
+        sessionStatus,
+        groupPanelId: "codexhost-group-chat" as never,
+        usePanelInfo: usePanelInfo as never,
+        t: t as never,
+      }),
+    );
+    expect(scopedRemoteHtml).toContain('data-group-remote-error=""');
+    expect(scopedRemoteHtml).toContain("远程设备的群聊暂时无法加载");
+    expect(scopedRemoteHtml).not.toContain("remote-peer:peer-alpha");
+
+    const localOnlyHtml = renderToStaticMarkup(
+      createElement(GroupSidebarSection, {
+        expanded: true,
+        onToggle: () => {},
+        rowKey: "section:groups",
+        scopedRemoteHostIds: [],
+        groupStore: remoteErrStore,
+        sessionsList,
+        sessionStatus,
+        groupPanelId: "codexhost-group-chat" as never,
+        usePanelInfo: usePanelInfo as never,
+        t: t as never,
+      }),
+    );
+    expect(localOnlyHtml).not.toContain('data-group-remote-error=""');
+
+    // 4. Touch / phone drawer CSS hides the eye button and gives headingRetryButton a 44px touch target
+    const cssText = readFileSync(
+      new URL("../src/client/groups/GroupSidebar.module.css", import.meta.url),
+      "utf8",
+    );
+    expect(cssText).toMatch(
+      /@media\s*\(hover:\s*none\),\s*\(pointer:\s*coarse\)[\s\S]*?\.hideButton\s*\{\s*display:\s*none;/,
+    );
+    expect(cssText).toMatch(
+      /:global\(\[data-phone-drawer\]\)\s*\.hideButton\s*\{\s*display:\s*none;/,
+    );
+    expect(cssText).toMatch(
+      /@media\s*\(hover:\s*none\),\s*\(pointer:\s*coarse\)[\s\S]*?\.headingRetryButton\s*\{[\s\S]*?min-width:\s*44px;[\s\S]*?height:\s*44px;/,
+    );
+    expect(cssText).toMatch(
+      /:global\(\[data-phone-drawer\]\)\s*\.headingRetryButton\s*\{[\s\S]*?min-width:\s*44px;[\s\S]*?height:\s*44px;/,
+    );
   });
 });

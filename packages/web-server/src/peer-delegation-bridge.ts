@@ -89,6 +89,7 @@ const BRIDGE_CLIENT_SAFE_MESSAGES: Readonly<Record<string, string>> = {
   UNAUTHORIZED: "Peer delegation request is unauthorized",
   CURSOR_EXPIRED: "Cursor expired on remote Peer",
   QUESTION_NOT_PENDING: "Question is no longer pending on remote Peer",
+  CONFLICT: "Version conflict on remote Peer",
   INTERNAL_ERROR: "Peer delegation operation failed",
 };
 

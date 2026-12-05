@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 
 /** Maximum visible height (px) of a collapsed user message bubble body (~10 lines). */
@@ -37,6 +37,27 @@ function findScrollContainer(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
+interface SharedBubbleResizeCoordinator {
+  readonly observer: ResizeObserver;
+  readonly listeners: WeakMap<Element, () => void>;
+}
+
+const bubbleResizeCoordinators = new WeakMap<Document, SharedBubbleResizeCoordinator>();
+
+function sharedBubbleResizeCoordinator(doc: Document): SharedBubbleResizeCoordinator {
+  const existing = bubbleResizeCoordinators.get(doc);
+  if (existing !== undefined) return existing;
+  const listeners = new WeakMap<Element, () => void>();
+  const observer = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      listeners.get(entry.target)?.();
+    }
+  });
+  const created: SharedBubbleResizeCoordinator = { observer, listeners };
+  bubbleResizeCoordinators.set(doc, created);
+  return created;
+}
+
 export interface UserBubbleCollapseState {
   readonly bubbleRef: RefObject<HTMLDivElement | null>;
   readonly contentRef: RefObject<HTMLDivElement | null>;
@@ -66,7 +87,7 @@ export function useUserBubbleCollapse(
   const [collapsible, setCollapsible] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState(false);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!enabled) {
       setCollapsible(false);
       return;
@@ -76,18 +97,22 @@ export function useUserBubbleCollapse(
 
     const measure = () => {
       const height = contentEl.scrollHeight;
-      setCollapsible((current) => nextUserBubbleCollapsible(height, current === true));
+      setCollapsible((current) => {
+        const next = nextUserBubbleCollapsible(height, current === true);
+        return current === next ? current : next;
+      });
     };
 
-    measure();
-
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
+    if (typeof ResizeObserver === "undefined") {
       measure();
-    });
-    observer.observe(contentEl);
+      return;
+    }
+    const coordinator = sharedBubbleResizeCoordinator(contentEl.ownerDocument);
+    coordinator.listeners.set(contentEl, measure);
+    coordinator.observer.observe(contentEl);
     return () => {
-      observer.disconnect();
+      coordinator.listeners.delete(contentEl);
+      coordinator.observer.unobserve(contentEl);
     };
   }, [enabled, contentKey]);
 

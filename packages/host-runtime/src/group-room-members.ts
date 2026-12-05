@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import {
   groupRoomSchema,
   hostThreadIdSchema,
@@ -126,7 +127,15 @@ export async function planGroupMember(
       startWithDelegationWorktree(
         {
           cwd: room.defaultCwd,
-          ...(input.worktree ? { branch: `codexhost-group-${memberId}` } : {}),
+          ...(input.worktree
+            ? {
+                branch: `codexhost-group-${memberId}`,
+                autoInitGit: true,
+                ...(room.projectlessWorkspace
+                  ? { ceilingDirectory: path.dirname(room.defaultCwd) }
+                  : {}),
+              }
+            : {}),
         },
         (cwd) =>
           threads.createThread({
@@ -168,6 +177,7 @@ export async function planGroupMember(
     lastDeliveredSeq:
       input.kind === "existing" && input.includeRecentHistory !== false ? 0 : room.lastSeq,
     lastRosterVersion: 0,
+    lastMemoryVersion: 0,
     createdAt: new Date().toISOString(),
   };
   return { member, ...(start ? { start } : {}) };

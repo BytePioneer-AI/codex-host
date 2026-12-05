@@ -16,6 +16,7 @@
  */
 import type { LexicalEditor } from "lexical";
 import {
+  $createRangeSelectionFromDom,
   $getSelection,
   $isRangeSelection,
   $isTextNode,
@@ -24,6 +25,7 @@ import {
   KEY_ARROW_LEFT_COMMAND,
   KEY_ARROW_RIGHT_COMMAND,
   KEY_ARROW_UP_COMMAND,
+  KEY_DOWN_COMMAND,
   KEY_ENTER_COMMAND,
   KEY_ESCAPE_COMMAND,
   KEY_SPACE_COMMAND,
@@ -33,6 +35,9 @@ import {
 import { mergeRegister } from "@lexical/utils";
 import { hasCoarsePrimaryPointer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArbitrateKey, ArbitrateOutcome } from "../../contract/draft-editor.ts";
+import type { DroppedDirectories } from "../../contract/slots.ts";
+import { clipboardFiles } from "../file-intake.ts";
+import { $composerLayout, $detectOffsetOfPoint } from "./projection.ts";
 
 /** The bar-supplied behavior behind each intercepted gesture. */
 export interface ComposerKeymapHandlers {
@@ -42,6 +47,8 @@ export interface ComposerKeymapHandlers {
   space(): boolean;
   /** Dismiss the popupSelect shell (Escape layering: an open overlay closes first). */
   dismissPopup(): void;
+  /** Replace the draft with an adjacent recalled prompt when recall applies; true = the arrow is consumed. */
+  recallHistory(direction: "older" | "newer"): boolean;
   /** Whether Enter may submit right now (locked/busy states refuse). */
   canSubmit(): boolean;
   /** Plain Enter submits; exactly Ctrl+Enter or Cmd+Enter selects accelerated delivery. */
@@ -51,7 +58,7 @@ export interface ComposerKeymapHandlers {
    * @param files - browser files in clipboard order.
    * @param directories - known directory members; absent when no entry identifies a directory.
    */
-  intakeFiles(files: readonly File[], directories?: ReadonlySet<File>): void;
+  intakeFiles(files: readonly File[], directories?: DroppedDirectories): void;
   /** Pasted plain text (sanitized insertion through the shell). */
   pasteText(text: string): void;
 }
@@ -61,6 +68,60 @@ function isComposingEvent(event: KeyboardEvent, recentlyComposing: () => boolean
   // keyCode 229 is the legacy IME-composition signal engines emit without isComposing.
   // oxlint-disable-next-line typescript/no-deprecated
   return event.isComposing || event.keyCode === 229 || recentlyComposing();
+}
+
+function isApplePlatform(): boolean {
+  return typeof navigator !== "undefined" && /Mac|iPod|iPhone|iPad/.test(navigator.platform);
+}
+
+/**
+ * Whether the collapsed browser caret sits at the end of the draft. Must run
+ * inside an editor update. The DOM selection is mapped directly because
+ * Lexical's own selection lags a native caret move until the next
+ * selectionchange.
+ */
+function $caretAtDraftEnd(editor: LexicalEditor): boolean {
+  const domSelection = editor.getRootElement()?.ownerDocument.getSelection() ?? null;
+  if (domSelection === null || domSelection.rangeCount === 0 || !domSelection.isCollapsed)
+    return false;
+  const point = $createRangeSelectionFromDom(domSelection, editor)?.focus;
+  if (point === undefined) return false;
+  const layout = $composerLayout();
+  return $detectOffsetOfPoint(layout, point) === layout.detectLength;
+}
+
+/**
+ * Move the caret to the start or end of its visual line for Home or End, with
+ * Shift extending the selection. Apple key bindings map Home and End to
+ * scrolling the document, which in the composer scrolls the conversation
+ * instead of moving the caret; other platforms already move to the line
+ * boundary.
+ */
+function moveToLineBoundary(
+  editor: LexicalEditor,
+  event: KeyboardEvent,
+  recentlyComposing: () => boolean,
+): boolean {
+  if (event.key !== "Home" && event.key !== "End") return false;
+  if (
+    !isApplePlatform() ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    isComposingEvent(event, recentlyComposing)
+  )
+    return false;
+  const root = editor.getRootElement();
+  if (root === null) return false;
+  const selection = root.ownerDocument.getSelection();
+  if (selection === null) return false;
+  event.preventDefault();
+  selection.modify(
+    event.shiftKey ? "extend" : "move",
+    event.key === "Home" ? "backward" : "forward",
+    "lineboundary",
+  );
+  return true;
 }
 
 /**
@@ -106,6 +167,27 @@ export function registerComposerKeymap(
       return false;
     };
 
+  // An unmodified arrow the menu passes may recall prompts only with
+  // the caret at the draft end; the handler decides whether recall applies.
+  const history =
+    (key: "up" | "down") =>
+    (event: KeyboardEvent | null): boolean => {
+      if (arrow(key)(event)) return true;
+      if (
+        event === null ||
+        isComposingEvent(event, recentlyComposing) ||
+        event.shiftKey ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey
+      )
+        return false;
+      if (!$caretAtDraftEnd(editor)) return false;
+      if (!handlers.recallHistory(key === "up" ? "older" : "newer")) return false;
+      event.preventDefault();
+      return true;
+    };
+
   return mergeRegister(
     editor.registerRootListener((root, prevRoot) => {
       prevRoot?.removeEventListener("compositionstart", onCompositionStart);
@@ -118,9 +200,14 @@ export function registerComposerKeymap(
       root?.addEventListener("compositionend", onCompositionEnd);
       syncComposition();
     }),
+    editor.registerCommand(
+      KEY_DOWN_COMMAND,
+      (event) => moveToLineBoundary(editor, event, recentlyComposing),
+      COMMAND_PRIORITY_CRITICAL,
+    ),
     editor.registerUpdateListener(syncComposition),
-    editor.registerCommand(KEY_ARROW_UP_COMMAND, arrow("up"), COMMAND_PRIORITY_CRITICAL),
-    editor.registerCommand(KEY_ARROW_DOWN_COMMAND, arrow("down"), COMMAND_PRIORITY_CRITICAL),
+    editor.registerCommand(KEY_ARROW_UP_COMMAND, history("up"), COMMAND_PRIORITY_CRITICAL),
+    editor.registerCommand(KEY_ARROW_DOWN_COMMAND, history("down"), COMMAND_PRIORITY_CRITICAL),
     editor.registerCommand(
       KEY_ARROW_RIGHT_COMMAND,
       (event) => {
@@ -233,20 +320,7 @@ export function registerComposerKeymap(
         // deliver clipboardData on plain events.
         const clipboardData = (event as ClipboardEvent).clipboardData ?? null;
         if (clipboardData === null) return false;
-        const files: File[] = [];
-        const directories = new Set<File>();
-        for (const item of clipboardData.items) {
-          if (item.kind !== "file") continue;
-          const file = item.getAsFile();
-          if (file === null) continue;
-          files.push(file);
-          if (
-            typeof item.webkitGetAsEntry === "function" &&
-            item.webkitGetAsEntry()?.isDirectory === true
-          ) {
-            directories.add(file);
-          }
-        }
+        const { files, directories } = clipboardFiles(clipboardData);
         if (files.length > 0)
           handlers.intakeFiles(files, directories.size === 0 ? undefined : directories);
         const text = clipboardData.getData("text/plain");

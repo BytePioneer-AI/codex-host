@@ -370,6 +370,7 @@ CodexHost 的本地 Host 作为唯一真相源常驻运行，你可以按场景�
   <a href="https://moonshotai.github.io/kimi-code/"><img alt="Kimi Code" src="../imgs/badge-kimi.svg" /></a>
   <a href="https://zcode.z.ai/"><img alt="ZCode" src="../imgs/badge-zcode.svg" /></a>
   <a href="../harnesses/copilot/copilot-harness-integration.md"><img alt="GitHub Copilot" src="https://img.shields.io/badge/Copilot-181717?logo=githubcopilot&logoColor=white" /></a>
+  <a href="../harnesses/doubao/doubao-harness-integration.md"><img alt="Doubao" src="https://img.shields.io/badge/Doubao-3C6CF0" /></a>
 </p>
 
 <p align="center">
@@ -387,7 +388,7 @@ CodexHost 的本地 Host 作为唯一真相源常驻运行，你可以按场景�
   <tr>
     <td>
       <strong>微信交流群</strong><br />
-      <sub>扫码添加微信（备注「CodexHost」）拉你进交流群，也欢迎直接提 <a href="https://github.com/BytePioneer-AI/codex-host/issues">GitHub Issue</a>：</sub>
+      <sub>扫码加入微信交流群，也可添加个人微信 <code>a28417416</code>（备注「CodexHost」）拉群，或直接提 <a href="https://github.com/BytePioneer-AI/codex-host/issues">GitHub Issue</a>：</sub>
       <ul>
         <li><sub>安装配置、远程连机与多 Agent 使用交流</sub></li>
         <li><sub>新 Agent 适配需求、功能建议与开发讨论</sub></li>
@@ -395,7 +396,7 @@ CodexHost 的本地 Host 作为唯一真相源常驻运行，你可以按场景�
       </ul>
     </td>
     <td align="center">
-      <img width="200" alt="微信二维码" src="../imgs/wechat-contact-qrcode.jpg" />
+      <img width="200" alt="微信交流群二维码" src="../imgs/wechat-group-qrcode.jpg" />
     </td>
   </tr>
 </table>

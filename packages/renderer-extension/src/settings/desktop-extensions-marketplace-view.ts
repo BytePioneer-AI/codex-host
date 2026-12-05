@@ -19,9 +19,11 @@ import {
   formatMessage,
   hasCatalogUpdate,
   parseSafeExtensionIconUrl,
+  rankHostExtensionCatalogEntries,
   selectFeaturedCatalogEntries,
   type DesktopExtensionContentLocale,
   type DesktopExtensionMutationAction,
+  type HostExtensionMarketplaceSortMode,
 } from "./desktop-extensions-shared.js";
 import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
@@ -35,6 +37,9 @@ export interface DesktopExtensionsMarketplaceViewOptions {
   readonly installedById: ReadonlyMap<string, HostExtensionListItem>;
   readonly isDefaultHome?: boolean | undefined;
   readonly selectedCategory?: DesktopExtensionCategory | null | undefined;
+  readonly sortMode?: HostExtensionMarketplaceSortMode | undefined;
+  readonly searchQuery?: string | undefined;
+  readonly applyDiversity?: boolean | undefined;
   readonly catalogIconLoader?: DesktopCatalogIconLoader | undefined;
   readonly canInstall: boolean;
   readonly pendingMutations: ReadonlyMap<string, DesktopExtensionMutationAction>;
@@ -92,6 +97,9 @@ export function renderDesktopExtensionsMarketplaceGrid(
     installedById,
     isDefaultHome = false,
     selectedCategory = null,
+    sortMode = "recommended",
+    searchQuery = "",
+    applyDiversity = false,
     catalogIconLoader,
     canInstall,
     pendingMutations,
@@ -269,9 +277,15 @@ export function renderDesktopExtensionsMarketplaceGrid(
     ? selectFeaturedCatalogEntries(visibleEntries, 3)
     : [];
   const featuredIds = new Set(featuredEntries.map((entry) => entry.id));
-  const communityEntries = showFeaturedSection
+  const remainingEntries = showFeaturedSection
     ? visibleEntries.filter((entry) => !featuredIds.has(entry.id))
     : visibleEntries;
+  const communityEntries = rankHostExtensionCatalogEntries(remainingEntries, {
+    host: "desktop",
+    sortMode,
+    query: searchQuery,
+    applyDiversity: applyDiversity && !searchQuery && sortMode === "recommended",
+  });
 
   const sections = createEl(document, "div", "settings-extensions-sections");
   sections.setAttribute("aria-label", messages.pageLabels["desktop-extensions"]);

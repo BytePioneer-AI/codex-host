@@ -643,7 +643,9 @@ export const queueDockEntry = {
                     throw new Error("queue dock: structured queue editing unavailable");
                   const imageBlobs =
                     target.images.length > 0
-                      ? await prefetchQueueImageBlobs(target.images, loadImage)
+                      ? await prefetchQueueImageBlobs(target.images, (attachment) =>
+                          ctx.uiConversation.originalImageUrl(sessionId, attachment),
+                        )
                       : new Map<string, PrefetchedQueueImage>();
                   if (shell.isDisposed)
                     throw new Error("queue dock: session composer closed before editing");

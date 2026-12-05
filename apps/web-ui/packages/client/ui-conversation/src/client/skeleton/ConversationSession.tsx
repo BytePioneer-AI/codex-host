@@ -248,6 +248,7 @@ export function ConversationSessionHeader({
         {hideChrome && <div className={css.titleCenter}>{titleNavigation}</div>}
         <div className={css.headerCorner} data-conversation-header-corner="">
           <span className={css.phoneTrailingAction}>{trailingAction}</span>
+          {renderSlot("conversation.session.header.corner", {})}
           {split.isSplit && split.onClosePane !== undefined && (
             <Tooltip label={t("split.closePane")} side="bottom" delayMs={400}>
               <Button
@@ -264,7 +265,6 @@ export function ConversationSessionHeader({
               </Button>
             </Tooltip>
           )}
-          {(!split.isSplit || split.isLast) && renderSlot("conversation.session.header.corner", {})}
         </div>
       </div>
       {showTabs && (

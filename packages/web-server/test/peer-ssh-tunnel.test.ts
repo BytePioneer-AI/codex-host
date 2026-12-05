@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -16,7 +17,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { it, type TestContext } from "node:test";
-import type { ChildProcess } from "node:child_process";
 import * as c from "@codexhost/shared-contracts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { AccessAuth, CredentialConnections } from "../src/auth.ts";
@@ -24,6 +24,9 @@ import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerHostPolicyError, PeerHostStore } from "../src/peer-host-store.ts";
 import { peerOutboundFetch } from "../src/peer-outbound-proxy.ts";
 import {
+  appendRemoteSshAuthorizedKey,
+  generateDedicatedSshKey,
+  resolveEffectiveSshTarget,
   buildRemoteHandshakeCommand,
   buildRemoteInstallCommand,
   buildSshBaseArgs,
@@ -127,6 +130,71 @@ async function startFakePeerHttpServer(
   const port = (server.address() as AddressInfo).port;
   return { port, origin: `http://127.0.0.1:${String(port)}` };
 }
+
+it("generates a private dedicated key and refuses malformed public keys before invoking SSH", async (t) => {
+  if (process.platform === "win32") return t.skip("requires OpenSSH key generation");
+  const keysDir = mkdtempSync(join(tmpdir(), "ssh-pairing-key-"));
+  t.after(() => rmSync(keysDir, { recursive: true, force: true }));
+  const { keyPath, publicKey } = await generateDedicatedSshKey({ keyId: "dedicated", keysDir });
+  assert.equal(statSync(keyPath).mode & 0o777, 0o600);
+  assert.match(publicKey, /^ssh-ed25519 /u);
+  for (const key of [
+    `${publicKey}\nssh-rsa second-key`,
+    `${publicKey}\tcontrol`,
+    "ssh-ed25519 AAAA forged",
+    publicKey.replace(/^ssh-ed25519/u, "ssh-rsa"),
+  ]) {
+    await assert.rejects(
+      () =>
+        appendRemoteSshAuthorizedKey({ host: "example.test", authMode: "auto" }, key, {
+          spawnImpl: () => {
+            throw new Error("invalid key reached the SSH process");
+          },
+        }),
+      /single OpenSSH ed25519 public key/u,
+    );
+  }
+});
+
+it("validates the resolved SSH hostname rather than the user-facing alias", async () => {
+  const config: c.RemotePeerSshConfig = {
+    host: "remote-alias",
+    authMode: "auto",
+    remoteDataDir: "/srv/host",
+  };
+  const output =
+    (host: string): SshSpawnFn =>
+    () =>
+      createFakeChild((child) => {
+        child.stdout.end(`hostname ${host}\nport 2222\nuser operator\n`);
+        child.exitCode = 0;
+        child.emit("close", 0, null);
+      });
+  for (const host of ["localhost.", "127.0.0.8", "::1", "::ffff:127.0.0.1"]) {
+    await assert.rejects(
+      () => resolveEffectiveSshTarget(config, { spawnImpl: output(host) }),
+      /Loopback/u,
+    );
+  }
+  assert.deepEqual(
+    await resolveEffectiveSshTarget(config, { spawnImpl: output("UPPER.example.test") }),
+    {
+      host: "upper.example.test",
+      port: 2222,
+      user: "operator",
+      remoteDataDir: "/srv/host",
+    },
+  );
+  assert.equal(
+    (
+      await resolveEffectiveSshTarget(config, {
+        spawnImpl: output("127.0.0.8"),
+        allowLoopback: true,
+      })
+    ).host,
+    "127.0.0.8",
+  );
+});
 
 it("parses SSH handshake JSON through .bashrc banner noise and classifies missing/outdated codexhost", async () => {
   const noisyStdout = [
@@ -393,13 +461,6 @@ it("allows managed SSH loopback port directly while still blocking all other loo
   assert.equal(persistedRaw.includes("127.0.0.1"), false);
   assert.equal(persistedRaw.includes("ssh://mlops@gpu.internal:2222"), true);
   assert.ok(createdKeyPath && existsSync(createdKeyPath));
-
-  // syncMesh skips SSH peers.
-  const mesh = await rpc.dispatch(c.REMOTE_PEERS_METHODS.syncMesh, { args: {} }, localAuth);
-  assert.equal(mesh.ok, true);
-  if (mesh.ok) {
-    assert.deepEqual(mesh.value, { results: [] });
-  }
 
   // Removing the SSH peer terminates the tunnel process and removes dedicated key files.
   const removed = await rpc.dispatch(

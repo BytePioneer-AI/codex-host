@@ -6,6 +6,8 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -15,19 +17,24 @@ import { dirname, join, parse, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import {
   DELEGATION_HOST_HARNESSES_METHOD,
   DELEGATION_REMOTE_HOSTS_METHOD,
   REMOTE_PEERS_METHODS as methods,
   remotePeerHostId,
   remotePeerIntroduceResultSchema,
+  remotePeerEnableRelayResultSchema,
+  remotePeerSshPrepareResultSchema,
   remotePeerListDirsResultSchema,
+  remotePeerManifestSchema,
   remotePeerPairingReportSchema,
   remotePeerSummarySchema,
   remotePeerTestResultSchema,
   type RemotePeerAddParams,
   type RemotePeerIntroduceParams,
   type RemotePeerPairingReport,
+  type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { AccessAuth, CredentialConnections } from "../src/auth.ts";
@@ -37,12 +44,16 @@ import {
   PeerHostStore,
   type PeerDnsLookup,
 } from "../src/peer-host-store.ts";
-import { PeerHostManager, createCompositeRemoteCall } from "../src/peer-host-manager.ts";
+import {
+  PeerHostManager,
+  createCompositeRemoteCall,
+  type PeerHostManagerOptions,
+} from "../src/peer-host-manager.ts";
 import { peerFetch } from "../src/peer-host-client.ts";
 import { remoteWorkspaceGroups } from "../src/remote-workspaces.ts";
 import { PeerEndpointError, peerEndpoint, resolveServerVersion } from "../src/peer-manifest.ts";
 import { peerPairingEnabled, servePeerPairing } from "../src/peer-pairing-http.ts";
-import { resolvePeerSelfOrigin } from "../src/peer-pairing.ts";
+import { collectPeerShareOrigins, resolvePeerSelfOrigin } from "../src/peer-pairing.ts";
 import {
   translateThreadLinksForPeer,
   translateThreadLinksFromPeer,
@@ -576,6 +587,136 @@ it("aborts and reconnects a half-open silent event stream after streamIdleTimeou
     streamConnections >= 2,
     `expected reconnect after idle timeout, got ${streamConnections}`,
   );
+});
+
+it("keeps an active event stream online across transient manifest refresh failures and disconnects on auth-error", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-manifest-refresh-"));
+  const token = "refresh-secret";
+  const epoch = randomUUID();
+  let streamConnections = 0;
+  let firstStreamClosed = false;
+  let manifestRequests = 0;
+  let manifestMode: "ok" | "fail-once" | "updated" | "unauthorized" = "ok";
+  const openStreams: ServerResponse[] = [];
+  const heartbeatTimers: NodeJS.Timeout[] = [];
+  const server = createServer((req, res) => {
+    if (req.headers.authorization !== "Bearer " + token) {
+      res.writeHead(401).end();
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === "/api/peer/v1/manifest") {
+      manifestRequests += 1;
+      if (manifestMode === "fail-once") {
+        manifestMode = "ok";
+        res.writeHead(503).end(JSON.stringify({ error: "temporary overload" }));
+        return;
+      }
+      if (manifestMode === "unauthorized") {
+        res.writeHead(401).end();
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          version: "1",
+          epoch,
+          platform: process.platform,
+          hostname: "refresh-peer",
+          homeDir: root,
+          projects:
+            manifestMode === "updated"
+              ? [{ id: "p1", name: "Repo", path: root, threadIds: [] }]
+              : [],
+        }),
+      );
+      return;
+    }
+    if (url.pathname === "/api/ch/v1/events") {
+      streamConnections += 1;
+      openStreams.push(res);
+      if (streamConnections === 1) {
+        res.on("close", () => {
+          firstStreamClosed = true;
+        });
+      }
+      res.writeHead(200);
+      res.write(
+        JSON.stringify({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: true }) +
+          "\n",
+      );
+      const timer = setInterval(() => {
+        if (!res.destroyed && !res.writableEnded) res.write("\n");
+      }, 20);
+      timer.unref();
+      heartbeatTimers.push(timer);
+      res.on("close", () => clearInterval(timer));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const store = new PeerHostStore(new DataDir(root));
+  const manager = new PeerHostManager(store, async () => [], new EventHub(root), {
+    allowLoopback: true,
+    streamIdleTimeoutMs: 5_000,
+    manifestRefreshIntervalMs: 30,
+  });
+  t.after(() => {
+    for (const timer of heartbeatTimers) clearInterval(timer);
+    manager.close();
+    for (const s of openStreams) s.destroy();
+    server.closeAllConnections();
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const rpc = new RpcRegistry();
+  manager.register(rpc);
+  const added = await rpc.dispatch(
+    methods.add,
+    { args: { connectionUrl: `${origin}/#token=${token}` } },
+    { local: true, credential: "local", release() {} },
+  );
+  assert.equal(added.ok, true);
+  const hostId = (added.value as { peer: { hostId: string } }).peer.hostId;
+  const peerClient = manager.client(hostId);
+  assert.ok(peerClient);
+
+  for (let i = 0; i < 60 && peerClient.state !== "connected"; i++) {
+    await sleep(25);
+  }
+  assert.equal(peerClient.state, "connected");
+  assert.equal(streamConnections, 1);
+
+  // Trigger a transient manifest failure while the event stream stays healthy.
+  const beforeFail = manifestRequests;
+  manifestMode = "fail-once";
+  for (let i = 0; i < 60 && manifestRequests <= beforeFail; i++) {
+    await sleep(20);
+  }
+  await sleep(60);
+  assert.equal(streamConnections, 1);
+  assert.equal(firstStreamClosed, false);
+  assert.equal(peerClient.state, "connected");
+  assert.equal(peerClient.isStreamOnline, true);
+
+  // Subsequent successful background refresh updates manifest projects without dropping the stream.
+  manifestMode = "updated";
+  for (let i = 0; i < 60 && (peerClient.manifest?.projects.length ?? 0) !== 1; i++) {
+    await sleep(20);
+  }
+  assert.equal(peerClient.manifest?.projects.length, 1);
+  assert.equal(streamConnections, 1);
+  assert.equal(firstStreamClosed, false);
+
+  // Deterministic auth rejection during background refresh must terminate the stream and enter auth-error.
+  manifestMode = "unauthorized";
+  for (let i = 0; i < 80 && !(firstStreamClosed && peerClient.state === "auth-error"); i++) {
+    await sleep(25);
+  }
+  assert.equal(firstStreamClosed, true);
+  assert.equal(peerClient.state, "auth-error");
 });
 
 it("starts new Codex & external threads without bogus thread/resume and retains pre-materialized IDs", async (t) => {
@@ -1858,6 +1999,11 @@ async function pairingNode(
     allowLoopback?: boolean;
     dnsLookup?: PeerDnsLookup;
     extraTokens?: string[];
+    sshRuntime?: PeerHostManagerOptions["sshRuntime"];
+    relayPoll?: PeerHostManagerOptions["relayPoll"];
+    legacySshPairing?: boolean;
+    relaySet?: (args: Record<string, unknown>) => void;
+    shareUrls?: () => WebNetworkAccessUrl[];
     resolveSelfShare?: (
       origin: string,
       token: string,
@@ -1879,6 +2025,8 @@ async function pairingNode(
   const epoch = randomUUID();
   const manager = new PeerHostManager(store, async () => [origin], new EventHub(root), {
     allowLoopback: options.allowLoopback ?? true,
+    ...(options.sshRuntime === undefined ? {} : { sshRuntime: options.sshRuntime }),
+    ...(options.relayPoll === undefined ? {} : { relayPoll: options.relayPoll }),
     ...(options.dnsLookup === undefined ? {} : { dnsLookup: options.dnsLookup }),
     ...(options.nodeId === undefined ? {} : { localNodeId: options.nodeId }),
     resolveSelfShare: async (preferredOrigin) => {
@@ -1890,8 +2038,10 @@ async function pairingNode(
     },
   });
   manager.register(rpc);
+  if (options.relaySet) rpc.register("codexhost/relaySet", options.relaySet);
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", origin);
+    let requestAuth;
     const extraAuthorized =
       options.extraTokens?.some((extra) => req.headers.authorization === `Bearer ${extra}`) ??
       false;
@@ -1902,6 +2052,17 @@ async function pairingNode(
         res.writeHead(403).end();
         return;
       }
+      requestAuth = admission.auth;
+    }
+    if (url.pathname === "/api/codexhost/relaySet" && options.relaySet) {
+      let body = "";
+      for await (const chunk of req) body += String(chunk);
+      res.writeHead(200).end(await rpc.handleHttp(body, requestAuth));
+      return;
+    }
+    if (url.pathname === "/api/peer/v1/peers/ssh-prepare") {
+      await servePeerPairing(req, res, manager, "peers/ssh-prepare", requestAuth?.credential);
+      return;
     }
     if (url.pathname === "/api/peer/v1/peers") {
       if (options.introductionFailure) {
@@ -1914,15 +2075,23 @@ async function pairingNode(
         req.on("data", (chunk: Buffer) => chunks.push(chunk));
         req.on("end", () => options.onIntroduceBody?.(Buffer.concat(chunks).toString("utf8")));
       }
-      await servePeerPairing(req, res, manager);
+      await servePeerPairing(req, res, manager, "peers", requestAuth?.credential);
       return;
     }
     if (url.pathname === "/api/peer/v1/manifest") {
-      const manifest = await peerEndpoint("GET", url, {}, ws, rpc, epoch, "1", {
-        peerPairing: peerPairingEnabled(),
-        nodeId: manager.selfNodeId(),
-        peerNodes: manager.peerNodes(),
-      });
+      const manifest = remotePeerManifestSchema.parse(
+        await peerEndpoint("GET", url, {}, ws, rpc, epoch, "1", {
+          peerPairing: peerPairingEnabled(),
+          nodeId: manager.selfNodeId(),
+          peerNodes: manager.peerNodes(),
+          ...(options.shareUrls === undefined
+            ? {}
+            : {
+                getShareOrigins: async () => collectPeerShareOrigins(options.shareUrls?.() ?? []),
+              }),
+        }),
+      );
+      if (options.legacySshPairing) delete manifest.capabilities?.sshPeerPairing;
       res.writeHead(200).end(JSON.stringify(manifest));
       return;
     }
@@ -1970,6 +2139,444 @@ async function pairingNode(
     },
   };
 }
+
+it("advertises only normalized, deduplicated network origins in priority order", async (t) => {
+  const node = await pairingNode(t, "Shares", {
+    shareUrls: () => [
+      { kind: "lan", url: "http://192.168.1.8:4400/?token=test-secret" },
+      { kind: "tailscale-https", url: "https://private.example.test" },
+      { kind: "tailscale-funnel", url: "https://funnel.example.test/path" },
+      { kind: "relay", url: "https://relay.example.test" },
+      { kind: "public", url: "https://PUBLIC.example.test:443/share?token=test-secret#hidden" },
+      { kind: "lan", url: "https://public.example.test" },
+      { kind: "lan", url: "http://[::ffff:127.0.0.1]:4400" },
+      { kind: "lan", url: "http://localhost:4400" },
+      { kind: "public", url: "ssh://test.example.test" },
+    ],
+  });
+  const res = await fetch(`${node.connection.origin}/api/peer/v1/manifest`, {
+    headers: { authorization: `Bearer ${node.connection.token}` },
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(remotePeerManifestSchema.parse(await res.json()).shareOrigins, [
+    { kind: "public", origin: "https://public.example.test" },
+    { kind: "relay", origin: "https://relay.example.test" },
+    { kind: "tailscale-funnel", origin: "https://funnel.example.test" },
+    { kind: "tailscale-https", origin: "https://private.example.test" },
+    { kind: "lan", origin: "http://192.168.1.8:4400" },
+  ]);
+});
+
+for (const sshChannel of [undefined, "relay", "lan"] as const) {
+  it(`forms a mesh with an SSH peer (channel: ${sshChannel ?? "none"})`, async (t) => {
+    const dnsLookup: PeerDnsLookup = async () => [{ address: "127.0.0.1", family: 4 }];
+    const address = (host: string) =>
+      `http://${host}.example.test:${new URL(b.connection.origin).port}`;
+    const b = await pairingNode(t, "SSH", {
+      nodeId: "node-ssh",
+      dnsLookup,
+      ...(sshChannel === undefined
+        ? {}
+        : {
+            shareUrls: (): WebNetworkAccessUrl[] => [
+              { kind: "lan", url: address("lan") },
+              { kind: "relay", url: address("relay") },
+            ],
+          }),
+    });
+    const a = await pairingNode(t, "Local", {
+      nodeId: "node-local",
+      sshRuntime: {
+        handshakeImpl: async () => ({
+          ok: true,
+          latencyMs: 0,
+          handshake: {
+            port: Number(new URL(b.connection.origin).port),
+            token: b.connection.token,
+            nodeId: "node-ssh",
+          },
+        }),
+        allocatePortImpl: async () => Number(new URL(b.connection.origin).port),
+        spawnImpl: () =>
+          spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }),
+        waitForReadyImpl: async () => true,
+      },
+    });
+    const c = await pairingNode(t, "HTTP", { nodeId: "node-http", dnsLookup });
+    const added = await a.rpc.dispatch(
+      methods.addSsh,
+      {
+        args: { host: "ssh.example.test", name: "SSH", installAuthorizedKey: false },
+      },
+      pairingAuth,
+    );
+    assert.ok(added.ok, JSON.stringify(added));
+    const sshPeer = remotePeerSummarySchema.parse((added.value as { peer: unknown }).peer);
+    assert.deepEqual(
+      sshPeer.shareOrigins?.map(({ kind }) => kind),
+      sshChannel ? ["relay", "lan"] : undefined,
+    );
+    const { peer: httpPeer } = await a.add(c.connection);
+    const mesh = await a.rpc.dispatch(
+      methods.syncMesh,
+      {
+        args: {
+          ...(sshChannel === "lan" ? { peerOrigins: { [sshPeer.peerId]: address("lan") } } : {}),
+        },
+      },
+      pairingAuth,
+    );
+    assert.ok(mesh.ok, JSON.stringify(mesh));
+    const { results } = remotePeerPairingReportSchema.parse(mesh.value);
+    const inbound = results.find(
+      ({ targetPeerId, introducedHost }) =>
+        targetPeerId === httpPeer.peerId && introducedHost === sshPeer.peerId,
+    );
+    assert.equal(inbound?.status, sshChannel ? "added" : "skipped");
+    if (!sshChannel)
+      assert.match(inbound?.error ?? "", /SSH host has no shareable network address/u);
+    assert.equal(results.filter(({ status }) => status === "added").length, sshChannel ? 4 : 3);
+    assert.deepEqual(
+      b.store
+        .load()
+        .map(({ origin }) => origin)
+        .sort(),
+      [a.connection.origin, c.connection.origin].sort(),
+    );
+    assert.deepEqual(
+      c.store
+        .load()
+        .map(({ origin }) => origin)
+        .sort(),
+      [a.connection.origin, ...(sshChannel ? [address(sshChannel)] : [])].sort(),
+    );
+  });
+}
+
+it("authorizes a receiver's dedicated SSH key and persists only its local identity", async (t) => {
+  if (process.platform === "win32") return t.skip("requires OpenSSH key generation");
+  const c = await pairingNode(t, "SSH", { nodeId: "node-ssh" });
+  const port = Number(new URL(c.connection.origin).port);
+  const handshake = {
+    ok: true as const,
+    latencyMs: 0,
+    handshake: { port, token: c.connection.token, nodeId: "node-ssh" },
+  };
+  const sshProcess = () =>
+    spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const authorized: string[] = [];
+  const a = await pairingNode(t, "Hub", {
+    nodeId: "node-hub",
+    sshRuntime: {
+      handshakeImpl: async () => handshake,
+      allocatePortImpl: async () => port,
+      waitForReadyImpl: async () => true,
+      spawnImpl: (_binary, args) => {
+        if (args.includes("-G")) {
+          assert.equal(args.at(-1), "gpu-alias");
+          return spawn(process.execPath, [
+            "-e",
+            `console.log(${JSON.stringify("hostname gpu.example.test\nport 2222\nuser operator")})`,
+          ]);
+        }
+        if (args.at(-1)?.includes("authorized_keys")) {
+          const command = args.at(-1)!;
+          assert.ok(args.includes("BatchMode=yes"));
+          assert.ok(command.includes('grep -qxF "$KEY"'));
+          const capture = spawn(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"]);
+          let key = "";
+          capture.stdout.on("data", (chunk) => {
+            key += String(chunk);
+          });
+          capture.on("close", () => authorized.push(key.trim()));
+          return capture;
+        }
+        return sshProcess();
+      },
+    },
+  });
+  const b = await pairingNode(t, "Receiver", {
+    nodeId: "node-receiver",
+    dnsLookup: async () => [{ address: "127.0.0.1", family: 4 }],
+    sshRuntime: {
+      handshakeImpl: async (config, options) => {
+        assert.equal(config.host, "gpu.example.test");
+        assert.equal(config.user, "operator");
+        assert.equal(config.port, 2222);
+        assert.equal(options?.interactive, false);
+        assert.ok(config.identityFile);
+        assert.deepEqual(authorized, [readFileSync(`${config.identityFile}.pub`, "utf8").trim()]);
+        assert.match(readFileSync(config.identityFile, "utf8"), /BEGIN OPENSSH PRIVATE KEY/u);
+        return handshake;
+      },
+      allocatePortImpl: async () => port,
+      waitForReadyImpl: async () => true,
+      spawnImpl: (binary, args, options) =>
+        args.includes("-L") ? sshProcess() : spawn(binary, args, options),
+    },
+  });
+  const added = await a.rpc.dispatch(
+    methods.addSsh,
+    { args: { host: "gpu-alias", installAuthorizedKey: false } },
+    pairingAuth,
+  );
+  assert.ok(added.ok, JSON.stringify(added));
+  const sshPeer = remotePeerSummarySchema.parse((added.value as { peer: unknown }).peer);
+  const { peer: target } = await a.add(b.connection);
+  assert.equal(target.supportsSshPeerPairing, true);
+  const { peer: legacy } = await a.add(
+    (await pairingNode(t, "Legacy", { nodeId: "legacy", legacySshPairing: true })).connection,
+  );
+  assert.equal(legacy.supportsSshPeerPairing, false);
+  for (const [mode, receiver, status] of [
+    ["outbound-only", target, "skipped"],
+    ["ssh", legacy, "failed"],
+    ["ssh", target, "added"],
+    ["ssh", target, "existing"],
+  ] as const) {
+    const reply = await a.rpc.dispatch(
+      methods.syncMesh,
+      {
+        args: {
+          peerIds: [receiver.peerId, sshPeer.peerId],
+          includeSelf: false,
+          peerModes: { [sshPeer.peerId]: mode },
+        },
+      },
+      pairingAuth,
+    );
+    assert.ok(reply.ok, JSON.stringify(reply));
+    const steps = remotePeerPairingReportSchema.parse(reply.value).results;
+    const inbound = steps.find(({ introducedHost }) => introducedHost === sshPeer.peerId);
+    assert.equal(inbound?.status, status);
+    if (status === "skipped") assert.match(inbound?.error ?? "", /outbound-only/u);
+    if (status === "failed")
+      assert.match(inbound?.error ?? "", /does not support SSH auto-pairing/u);
+    if (status === "skipped" || status === "failed") assert.deepEqual(authorized, []);
+    const outbound = steps.find(({ targetPeerId }) => targetPeerId === sshPeer.peerId);
+    assert.ok(outbound?.status === "added" || outbound?.status === "existing");
+  }
+  const [record] = b.store.load();
+  assert.equal(record?.origin, "ssh://operator@gpu.example.test:2222");
+  assert.equal(record?.transportKind, "ssh");
+  assert.equal(record?.ssh?.identityFile, record?.sshKeyPath);
+  assert.equal(record?.nodeId, "node-ssh");
+  assert.equal(authorized.length, 1);
+  assert.match(authorized[0] ?? "", /^ssh-ed25519 [A-Za-z0-9+/]+ /u);
+});
+
+it("binds prepared keys to the exact SSH target, consumes them once, and cleans up on failure or shutdown", async (t) => {
+  if (process.platform === "win32") return t.skip("requires OpenSSH key generation");
+  const receiver = await pairingNode(t, "Receiver", {
+    nodeId: "receiver",
+    allowLoopback: false,
+    dnsLookup: async () => [{ address: "192.0.2.1", family: 4 }],
+    sshRuntime: {
+      handshakeImpl: async () => ({
+        ok: false,
+        codexhostInstalled: false,
+        errorCode: "remote/ssh-failed",
+        error: "sensitive diagnostic",
+        latencyMs: 1,
+      }),
+    },
+  });
+  const dir = receiver.store.dataDir.path("ssh-keys");
+  const input = { ssh: { host: "gpu.example.test", user: "operator" }, expectedNodeId: "node-ssh" };
+  const prepare = (body: unknown) =>
+    fetch(`${receiver.connection.origin}/api/peer/v1/peers/ssh-prepare`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${receiver.connection.token}` },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await prepare({ ...input, ssh: { host: "127.0.0.2" } })).status, 400);
+  const response = await prepare(input);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  const prepared = remotePeerSshPrepareResultSchema.parse(body);
+  assert.deepEqual(Object.keys(body).sort(), ["keyId", "publicKey", "status"]);
+  assert.ok(prepared.keyId);
+  assert.deepEqual(readdirSync(dir).sort(), [prepared.keyId, `${prepared.keyId}.pub`].sort());
+  const introduction = { transportKind: "ssh" as const, keyId: prepared.keyId, ...input };
+  await assert.rejects(
+    receiver.manager.introducePeer(introduction, undefined, "unrelated-credential"),
+    /bound/u,
+  );
+  assert.equal(
+    (await receiver.introduce({ ...introduction, ssh: { ...input.ssh, port: 2223 } })).status,
+    400,
+  );
+  const failed = await receiver.introduce(introduction);
+  assert.equal(failed.status, 422);
+  assert.match(await failed.text(), /reachability.*Relay/u);
+  assert.equal((await receiver.introduce(introduction)).status, 400);
+  assert.deepEqual(readdirSync(dir), []);
+  assert.deepEqual(receiver.store.load(), []);
+  assert.equal((await prepare(input)).status, 200);
+  receiver.manager.close();
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+it("expires an unused SSH preparation and removes both key files", async (t) => {
+  if (process.platform === "win32") return t.skip("requires OpenSSH key generation");
+  const receiver = await pairingNode(t, "Receiver", { nodeId: "receiver" });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const input = { ssh: { host: "gpu.example.test" }, expectedNodeId: "node-ssh" };
+  const prepared = await receiver.manager.prepareSshPeer(input);
+  assert.ok(prepared.keyId);
+  t.mock.timers.tick(120_001);
+  assert.deepEqual(readdirSync(receiver.store.dataDir.path("ssh-keys")), []);
+  await assert.rejects(
+    receiver.manager.introducePeer({ ...input, transportKind: "ssh", keyId: prepared.keyId }),
+    /expired/u,
+  );
+});
+
+it("enables official Relay over the existing SSH tunnel and uses the refreshed advertised address", async (t) => {
+  let polls = 0;
+  let enabling = false;
+  const relayOrigin = () => `http://relay.example.test:${new URL(c.connection.origin).port}`;
+  const c = await pairingNode(t, "SSH", {
+    nodeId: "node-ssh",
+    relaySet(args) {
+      assert.deepEqual(args, { enabled: true, kind: "official" });
+      enabling = true;
+    },
+    shareUrls: () => (enabling && ++polls >= 2 ? [{ kind: "relay", url: relayOrigin() }] : []),
+  });
+  const port = Number(new URL(c.connection.origin).port);
+  const a = await pairingNode(t, "Hub", {
+    nodeId: "node-hub",
+    relayPoll: { intervalMs: 5, timeoutMs: 1000 },
+    sshRuntime: {
+      handshakeImpl: async () => ({
+        ok: true,
+        latencyMs: 0,
+        handshake: { port, token: c.connection.token, nodeId: "node-ssh" },
+      }),
+      allocatePortImpl: async () => port,
+      waitForReadyImpl: async () => true,
+      spawnImpl: () =>
+        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }),
+    },
+  });
+  const b = await pairingNode(t, "Address", {
+    nodeId: "node-address",
+    dnsLookup: async () => [{ address: "127.0.0.1", family: 4 }],
+  });
+  const added = await a.rpc.dispatch(
+    methods.addSsh,
+    { args: { host: "gpu", installAuthorizedKey: false } },
+    pairingAuth,
+  );
+  assert.ok(added.ok, JSON.stringify(added));
+  const peer = remotePeerSummarySchema.parse((added.value as { peer: unknown }).peer);
+  await a.add(b.connection);
+  const denied = await a.rpc.dispatch(
+    methods.enableRelay,
+    { args: { peerId: peer.peerId } },
+    { ...pairingAuth, local: false },
+  );
+  assert.equal(denied.ok ? "allowed" : denied.error.code, "auth/local-required");
+  assert.deepEqual(peer.shareOrigins, []);
+  const enabled = await a.rpc.dispatch(
+    methods.enableRelay,
+    { args: { peerId: peer.peerId } },
+    pairingAuth,
+  );
+  assert.ok(enabled.ok, JSON.stringify(enabled));
+  const result = remotePeerEnableRelayResultSchema.parse(enabled.value);
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.relayOrigin, relayOrigin());
+  assert.deepEqual(result.peer.shareOrigins, [{ kind: "relay", origin: relayOrigin() }]);
+  const mesh = await a.rpc.dispatch(
+    methods.syncMesh,
+    { args: { includeSelf: false, peerModes: { [peer.peerId]: "address" } } },
+    pairingAuth,
+  );
+  assert.ok(mesh.ok);
+  assert.deepEqual(
+    remotePeerPairingReportSchema.parse(mesh.value).results.map(({ status }) => status),
+    ["added", "added"],
+  );
+  assert.deepEqual(
+    b.store.load().map(({ origin }) => origin),
+    [relayOrigin()],
+  );
+  assert.deepEqual(
+    c.store.load().map(({ origin }) => origin),
+    [b.connection.origin],
+  );
+});
+
+it("refuses enableRelay without mutating a legacy peer that omits shareOrigins", async (t) => {
+  let relaySetCalls = 0;
+  const legacy = await pairingNode(t, "Legacy", {
+    nodeId: "node-legacy",
+    relaySet() {
+      relaySetCalls += 1;
+    },
+  });
+  const hub = await pairingNode(t, "Hub", {
+    nodeId: "node-hub",
+    relayPoll: { intervalMs: 5, timeoutMs: 200 },
+  });
+  const { peer } = await hub.add(legacy.connection);
+  await hub.manager.waitForInitialConnection(peer.hostId);
+  assert.equal(peer.shareOrigins, undefined);
+  const reply = await hub.rpc.dispatch(
+    methods.enableRelay,
+    { args: { peerId: peer.peerId } },
+    pairingAuth,
+  );
+  assert.ok(reply.ok, JSON.stringify(reply));
+  const result = remotePeerEnableRelayResultSchema.parse(reply.value);
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /needs an update/u);
+  assert.equal(relaySetCalls, 0);
+});
+
+it("uses only advertised or configured addresses for HTTP peer overrides", async (t) => {
+  const advertised = () => `http://alternate.example.test:${new URL(b.connection.origin).port}`;
+  const b = await pairingNode(t, "B", {
+    nodeId: "node-b",
+    shareUrls: () => [{ kind: "lan", url: advertised() }],
+  });
+  const a = await pairingNode(t, "A", { nodeId: "node-a" });
+  const c = await pairingNode(t, "C", {
+    nodeId: "node-c",
+    dnsLookup: async () => [{ address: "127.0.0.1", family: 4 }],
+  });
+  const { peer } = await a.add(b.connection);
+  await a.add(c.connection);
+  const arbitrary = "https://unadvertised.example.test";
+  for (const origin of [arbitrary, advertised()]) {
+    const reply = await a.rpc.dispatch(
+      methods.syncMesh,
+      {
+        args: {
+          includeSelf: false,
+          peerOrigins: { [peer.peerId]: origin },
+        },
+      },
+      pairingAuth,
+    );
+    assert.ok(reply.ok, JSON.stringify(reply));
+    const step = remotePeerPairingReportSchema
+      .parse(reply.value)
+      .results.find(({ introducedHost }) => introducedHost === peer.peerId);
+    assert.equal(step?.status, origin === arbitrary ? "failed" : "added");
+    if (origin === arbitrary) {
+      assert.match(step?.error ?? "", /not a shareable address/u);
+      assert.ok(!step?.error?.includes(arbitrary));
+      assert.deepEqual(c.store.load(), []);
+    }
+  }
+  assert.deepEqual(
+    c.store.load().map(({ origin }) => origin),
+    [advertised()],
+  );
+});
 
 it("pairs two Hosts on add, forms a three-Host mesh, and immediately translates links with the refreshed manifests", async (t) => {
   const a = await pairingNode(t, "A", { nodeId: "node-a" });

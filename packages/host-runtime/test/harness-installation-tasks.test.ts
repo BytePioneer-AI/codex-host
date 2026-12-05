@@ -1,6 +1,11 @@
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
+import {
+  HARNESS_INSTALLATION_CHECK_TTL_MS,
+  handleHarnessInstallation,
+  invalidateHarnessInstallationCache,
+} from "../src/harness-installation.js";
 import { HarnessInstallationTasks } from "../src/harness-installation-tasks.js";
 
 const state = {
@@ -78,6 +83,108 @@ describe("Harness installation background tasks", () => {
       vi.advanceTimersByTime(16 * 60_000);
       expect(() => tasks.status({ taskId: task.taskId })).toThrow("unavailable");
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caches installation checks within TTL, deduplicates concurrent checks, and invalidates on mutating actions", async () => {
+    vi.useFakeTimers();
+    try {
+      invalidateHarnessInstallationCache();
+      let currentVersion = "1.0.0";
+      const inFlightCheck = Promise.withResolvers<typeof state>();
+      let firstCall = true;
+      const adapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("pi")), {
+        installation: vi.fn(async (action: "check" | "update") => {
+          if (action === "update") {
+            currentVersion = "1.1.0";
+            return {
+              currentVersion,
+              latestVersion: "1.1.0",
+              updateAvailable: false,
+              canUpdate: true,
+            };
+          }
+          if (firstCall) {
+            firstCall = false;
+            return inFlightCheck.promise;
+          }
+          return {
+            currentVersion,
+            latestVersion: "1.1.0",
+            updateAvailable: currentVersion !== "1.1.0",
+            canUpdate: true,
+          };
+        }),
+      });
+      const adapters = new Map([["pi", adapter]]);
+
+      // Concurrent checks share one in-flight call.
+      const c1 = handleHarnessInstallation({ harnessId: "pi", action: "check" }, adapters);
+      const c2 = handleHarnessInstallation({ harnessId: "pi", action: "check" }, adapters);
+      expect(adapter.installation).toHaveBeenCalledTimes(1);
+      inFlightCheck.resolve({
+        currentVersion: "1.0.0",
+        latestVersion: "1.1.0",
+        updateAvailable: true,
+        canUpdate: true,
+      });
+      const [r1, r2] = await Promise.all([c1, c2]);
+      expect(r1.updateAvailable).toBe(true);
+      expect(r2).toEqual(r1);
+
+      // Subsequent check within 5m TTL hits cache without re-running discovery.
+      vi.advanceTimersByTime(HARNESS_INSTALLATION_CHECK_TTL_MS - 1_000);
+      const cached = await handleHarnessInstallation(
+        { harnessId: "pi", action: "check" },
+        adapters,
+      );
+      expect(cached).toEqual(r1);
+      expect(adapter.installation).toHaveBeenCalledTimes(1);
+
+      // Mutating `update` immediately invalidates the cached check entry.
+      const updated = await handleHarnessInstallation(
+        { harnessId: "pi", action: "update" },
+        adapters,
+      );
+      expect(updated.currentVersion).toBe("1.1.0");
+      expect(adapter.installation).toHaveBeenCalledTimes(2);
+
+      const postUpdateCheck = await handleHarnessInstallation(
+        { harnessId: "pi", action: "check" },
+        adapters,
+      );
+      expect(postUpdateCheck.currentVersion).toBe("1.1.0");
+      expect(postUpdateCheck.updateAvailable).toBe(false);
+      expect(adapter.installation).toHaveBeenCalledTimes(3);
+
+      // Advancing past TTL expires the cached check.
+      vi.advanceTimersByTime(HARNESS_INSTALLATION_CHECK_TTL_MS + 1);
+      await handleHarnessInstallation({ harnessId: "pi", action: "check" }, adapters);
+      expect(adapter.installation).toHaveBeenCalledTimes(4);
+
+      // Global invalidation prevents a stale in-flight check from repopulating the cache.
+      invalidateHarnessInstallationCache();
+      const staleInFlight = Promise.withResolvers<typeof state>();
+      adapter.installation.mockImplementationOnce(async () => staleInFlight.promise);
+      const staleCheck = handleHarnessInstallation({ harnessId: "pi", action: "check" }, adapters);
+      expect(adapter.installation).toHaveBeenCalledTimes(5);
+      invalidateHarnessInstallationCache();
+      staleInFlight.resolve({
+        currentVersion: "0.9.0",
+        latestVersion: "1.1.0",
+        updateAvailable: true,
+        canUpdate: true,
+      });
+      await staleCheck;
+      const freshAfterGlobalInvalidation = await handleHarnessInstallation(
+        { harnessId: "pi", action: "check" },
+        adapters,
+      );
+      expect(freshAfterGlobalInvalidation.currentVersion).toBe("1.1.0");
+      expect(adapter.installation).toHaveBeenCalledTimes(6);
+    } finally {
+      invalidateHarnessInstallationCache();
       vi.useRealTimers();
     }
   });

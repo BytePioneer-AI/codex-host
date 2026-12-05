@@ -423,8 +423,6 @@ export function RemotePeersPanel({
   };
 
   const hasEnabledPeers = view.kind === "ready" && view.peers.some((peer) => peer.enabled);
-  const hasPairableEnabledPeers =
-    view.kind === "ready" && view.peers.some((peer) => peer.enabled && !isSshPeer(peer));
 
   return (
     <div className={css.panel} data-remote-peers-panel>
@@ -451,7 +449,7 @@ export function RemotePeersPanel({
               )}
             </button>
           </Tooltip>
-          {hasPairableEnabledPeers && (
+          {hasEnabledPeers && (
             <Button
               variant="outline"
               size="sm"
@@ -523,10 +521,7 @@ export function RemotePeersPanel({
             const sshPeer = isSshPeer(peer);
             const connected = peer.enabled && peer.state === "connected";
             const canQuickPairBack =
-              !sshPeer &&
-              connected &&
-              peer.supportsPeerPairing !== false &&
-              peer.pairedBack !== true;
+              connected && peer.supportsPeerPairing !== false && peer.pairedBack !== true;
             const menuOpen = openMenuPeerId === peer.peerId;
             const toggleLabel = t(
               peer.enabled ? "remotePeers.action.disable" : "remotePeers.action.enable",
@@ -602,7 +597,7 @@ export function RemotePeersPanel({
                           {t(TRANSPORT_LABEL[peer.transportKind])}
                         </span>
                       )}
-                      {!sshPeer && connected && peer.pairedBack === true && (
+                      {connected && peer.pairedBack === true && (
                         <Tooltip
                           label={t("remotePeers.pairedBack.tooltip")}
                           side="top"
@@ -812,9 +807,21 @@ export function RemotePeersPanel({
       {syncMeshOpen && view.kind === "ready" && (
         <SyncMeshModal
           peers={view.peers}
+          {...(view.localPlatform ? { localPlatform: view.localPlatform } : {})}
           t={t}
           onClose={() => setSyncMeshOpen(false)}
           onOpenShareTab={openShareTab}
+          onPeerUpdated={(updated) => {
+            const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
+              peers.map((item) => (item.peerId === updated.peerId ? updated : item));
+            updateCachedPeers(replacePeer);
+            setView((current) =>
+              current.kind === "ready"
+                ? { ...current, peers: replacePeer(current.peers) }
+                : current,
+            );
+            dispatchRemotePeersUpdated({ source: selfEventSource });
+          }}
           onSynced={async (report) => {
             highlightPairingChanges(report);
             await loadPeers("background", true);

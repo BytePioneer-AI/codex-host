@@ -1443,6 +1443,16 @@ export class MappingStore {
     return this.#groupRooms.readMessages(roomId, options);
   }
 
+  async readGroupMemory(roomId: string): Promise<string> {
+    this.#requireInitialized();
+    return this.#groupRooms.readMemory(roomId);
+  }
+
+  async writeGroupMemory(roomId: string, content: string): Promise<string> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#groupRooms.writeMemory(roomId, content));
+  }
+
   /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */
   async listThreadHandoffs(): Promise<StoredThreadHandoffV1[]> {
     this.#requireInitialized();

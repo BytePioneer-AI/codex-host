@@ -41,6 +41,61 @@ interface PromptChain {
   responded: boolean;
 }
 
+function signalProcessGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
+  const pid = child.pid;
+  if (!pid) return;
+  if (process.platform === "win32") {
+    try {
+      child.kill(signal);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "ESRCH" && code !== "EPERM") throw error;
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ESRCH") return;
+    // macOS can reject a negative-PID signal with EPERM while the group leader is exiting.
+    try {
+      child.kill(signal);
+    } catch (fallback) {
+      const code = (fallback as NodeJS.ErrnoException)?.code;
+      if (code !== "ESRCH" && code !== "EPERM") throw fallback;
+    }
+  }
+}
+
+function hasProcessGroupMembers(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code !== "ESRCH";
+  }
+}
+
+async function sweepPosixProcessGroup(pid: number, timeoutMs: number): Promise<void> {
+  if (process.platform === "win32" || !hasProcessGroupMembers(pid)) return;
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ESRCH") return;
+  }
+  const deadline = Date.now() + Math.max(10, Math.min(200, Math.floor(timeoutMs / 2)));
+  while (hasProcessGroupMembers(pid) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  if (!hasProcessGroupMembers(pid)) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code !== "ESRCH" && code !== "EPERM") throw error;
+  }
+}
+
 export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
   readonly skipPermissions: boolean;
   #child: ChildProcessWithoutNullStreams | null = null;
@@ -56,6 +111,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
   #pendingEvents: AntigravityAcpEvent[] = [];
   #closed = false;
   #closing: Promise<void> | null = null;
+  #groupSweep: Promise<void> | null = null;
   #stderrRaw = "";
   get #stderr(): string {
     return sanitizeDiagnosticTail(this.#stderrRaw);
@@ -103,6 +159,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
       const child = spawn(invocation.command, invocation.arguments, {
         cwd: this.options.cwd,
         env: this.options.environment ?? process.env,
+        detached: process.platform !== "win32",
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
@@ -120,15 +177,20 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
           ),
         ),
       );
-      child.on("exit", (code, signal) =>
+      child.on("exit", (code, signal) => {
+        // Sweep immediately on unexpected exit so orphan grandchildren cannot survive
+        // and the group PID is reaped once before the OS can recycle it.
+        void this.#sweepProcessGroupOnce(child.pid, this.options.closeTimeoutMs ?? 2000).catch(
+          () => {},
+        );
         this.#fault(
           new AntigravityTransportError(
             "processExited",
             `Antigravity ACP exited (code ${code}, signal ${signal})`,
             { diagnostic: this.#stderr },
           ),
-        ),
-      );
+        );
+      });
       child.stdin.on("error", (error) => this.#fault(this.#error(error)));
       const stream = ndJsonStream(
         Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
@@ -448,6 +510,11 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
     return (this.#closing = this.#shutdown());
   }
 
+  #sweepProcessGroupOnce(pid: number | undefined, timeoutMs: number): Promise<void> {
+    if (!pid) return Promise.resolve();
+    return (this.#groupSweep ??= sweepPosixProcessGroup(pid, timeoutMs));
+  }
+
   async #shutdown(): Promise<void> {
     // End stdin without sending session/close: in agy ACP, session/close
     // force-cancels any background tasks and subagents owned by the conversation.
@@ -456,18 +523,29 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
     this.#opening = null;
     this.#sessionHandler = null;
     const child = this.#child;
-    if (child && child.exitCode === null && child.signalCode === null && child.pid) {
-      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-      const timeout = this.options.closeTimeoutMs ?? 2000;
-      const term = setTimeout(() => child.kill("SIGTERM"), Math.max(1, timeout / 2));
-      const kill = setTimeout(() => child.kill("SIGKILL"), Math.max(2, timeout));
-      child.stdin.end();
-      try {
-        await exited;
-      } finally {
-        clearTimeout(term);
-        clearTimeout(kill);
+    const pid = child?.pid;
+    const timeout = this.options.closeTimeoutMs ?? 2000;
+    if (child && pid) {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+        const signalSafely = (signal: NodeJS.Signals): void => {
+          try {
+            signalProcessGroup(child, signal);
+          } catch {
+            // Shutdown timers must not throw uncaught exceptions if signaling fails.
+          }
+        };
+        const term = setTimeout(() => signalSafely("SIGTERM"), Math.max(1, timeout / 2));
+        const kill = setTimeout(() => signalSafely("SIGKILL"), Math.max(2, timeout));
+        child.stdin.end();
+        try {
+          await exited;
+        } finally {
+          clearTimeout(term);
+          clearTimeout(kill);
+        }
       }
+      await this.#sweepProcessGroupOnce(pid, timeout);
     }
     this.#connection = null;
     this.#child = null;

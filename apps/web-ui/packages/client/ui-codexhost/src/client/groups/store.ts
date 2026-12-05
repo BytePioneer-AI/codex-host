@@ -5,14 +5,20 @@
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
+import type {
+  SidebarGroupListStatus,
+  SidebarGroupRoomItem,
+} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type {
   GroupMessage,
   GroupRoom,
   GroupsAddMemberParams,
   GroupsCreateParams,
   GroupsPostMessageParams,
+  GroupsReadMemoryResult,
   GroupsUpdateMemberParams,
+  GroupsUpdateMemoryParams,
+  GroupsUpdateMemoryResult,
   GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 import { groupsApi } from "./api.ts";
@@ -76,6 +82,7 @@ export interface GroupStoreState {
   readonly rooms: readonly GroupRoom[];
   readonly listStatus: "idle" | "loading" | "ready" | "error";
   readonly listError: string | null;
+  readonly failedHostIds: readonly string[];
   readonly activeRoomId: string | null;
   readonly lastReadSeqByRoom: Readonly<Record<string, number>>;
   readonly messagesByRoom: Readonly<Record<string, readonly GroupMessage[]>>;
@@ -92,10 +99,12 @@ export interface GroupStoreState {
   readonly createModalOpen: boolean;
   readonly renameRoomId: string | null;
   readonly deleteRoomId: string | null;
-  /** Whether Group Chats are shown in the sidebar (togglable from sidebar or Settings -> General). */
+  /** Whether Group Chats are shown in the sidebar (togglable from sidebar or Settings -> Appearance). */
   readonly showInSidebar: boolean;
   /** Monotonic sequence for the one-shot "Hidden, re-enable in Settings" toast. */
   readonly hideToastSeq: number | null;
+  /** Shell-overlay notice toast that survives main-panel unmount (e.g. thread jumps). */
+  readonly noticeToast: { readonly seq: number; readonly text: string } | null;
 }
 
 function sortRooms(rooms: readonly GroupRoom[]): GroupRoom[] {
@@ -114,6 +123,34 @@ function mergeMessages(
   for (const msg of existing ?? []) bySeq.set(msg.seq, msg);
   for (const msg of incoming) bySeq.set(msg.seq, msg);
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
+
+export function mergeRoomSnapshot(existing: GroupRoom | undefined, incoming: GroupRoom): GroupRoom {
+  if (existing === undefined) return incoming;
+  const incomingOlderCore =
+    incoming.lastSeq < existing.lastSeq ||
+    incoming.rosterVersion < existing.rosterVersion ||
+    incoming.humanEpoch < existing.humanEpoch;
+  if (incomingOlderCore) {
+    if (incoming.memoryVersion > existing.memoryVersion) {
+      return {
+        ...existing,
+        memoryVersion: incoming.memoryVersion,
+        updatedAt:
+          roomTimestampMs(incoming.updatedAt) > roomTimestampMs(existing.updatedAt)
+            ? incoming.updatedAt
+            : existing.updatedAt,
+      };
+    }
+    return existing;
+  }
+  if (incoming.memoryVersion < existing.memoryVersion) {
+    return {
+      ...incoming,
+      memoryVersion: existing.memoryVersion,
+    };
+  }
+  return incoming;
 }
 
 export interface GroupScrollState {
@@ -135,6 +172,7 @@ export class GroupStore {
     rooms: [],
     listStatus: "idle",
     listError: null,
+    failedHostIds: [],
     activeRoomId: null,
     lastReadSeqByRoom: readPersistedLastReadSeq(),
     messagesByRoom: {},
@@ -150,11 +188,18 @@ export class GroupStore {
     deleteRoomId: null,
     showInSidebar: readPersistedShowInSidebar(),
     hideToastSeq: null,
+    noticeToast: null,
   });
 
   readonly sidebarRooms: SnapshotStore<readonly SidebarGroupRoomItem[]> = createSnapshotStore<
     readonly SidebarGroupRoomItem[]
   >([]);
+  readonly sidebarStatus: SnapshotStore<SidebarGroupListStatus> =
+    createSnapshotStore<SidebarGroupListStatus>({
+      loading: false,
+      listError: false,
+      failedHostIds: [],
+    });
 
   private listInflight: Promise<readonly GroupRoom[]> | undefined;
   private listStale = false;
@@ -162,6 +207,7 @@ export class GroupStore {
   private roomStale = new Set<string>();
   private messageWindowGen = new Map<string, number>();
   private hideToastCounter = 0;
+  private noticeToastCounter = 0;
   /** Per-room reading scroll memory so revisiting a group restores where the reader left off. */
   private scrollStateByRoom = new Map<string, GroupScrollState>();
   /** Member Thread IDs currently expected to complete a group-triggered Turn, mapped to expiry timestamp. */
@@ -193,10 +239,11 @@ export class GroupStore {
       if (draft.listStatus !== "ready") draft.listStatus = "loading";
       draft.listError = null;
     });
+    this.syncSidebarStatus();
     const op = groupsApi
       .list({})
-      .then(({ rooms }) => {
-        this.replaceRooms(rooms);
+      .then(({ rooms, failedHostIds }) => {
+        this.replaceRooms(rooms, failedHostIds ?? []);
         return this.store.getSnapshot().rooms;
       })
       .catch((error: unknown) => {
@@ -204,6 +251,7 @@ export class GroupStore {
           draft.listStatus = "error";
           draft.listError = error instanceof Error ? error.message : String(error);
         });
+        this.syncSidebarStatus();
         throw error;
       })
       .finally(() => {
@@ -396,6 +444,16 @@ export class GroupStore {
     return room;
   }
 
+  readMemory(roomId: string): Promise<GroupsReadMemoryResult> {
+    return groupsApi.readMemory({ roomId });
+  }
+
+  async updateMemory(params: GroupsUpdateMemoryParams): Promise<GroupsUpdateMemoryResult> {
+    const result = await groupsApi.updateMemory(params);
+    this.upsertRoom(result.room);
+    return result;
+  }
+
   async deleteRoom(roomId: string): Promise<void> {
     await groupsApi.delete({ roomId });
     const wasActive = this.store.getSnapshot().activeRoomId === roomId;
@@ -571,6 +629,7 @@ export class GroupStore {
       });
     }
     this.syncSidebarRooms(this.store.getSnapshot().rooms, visible);
+    this.syncSidebarStatus(visible);
     if (!visible && this.callbacks.isGroupPanelActive()) {
       this.callbacks.closeGroupPanelIfActive();
     }
@@ -586,9 +645,41 @@ export class GroupStore {
     });
   }
 
+  /** Show a shell-level toast that stays visible even after jumping from Group Chat to a member Thread. */
+  showNotice(text: string): void {
+    this.noticeToastCounter += 1;
+    const seq = this.noticeToastCounter;
+    this.store.update((draft) => {
+      draft.noticeToast = { seq, text };
+    });
+  }
+
+  clearNotice(seq?: number): void {
+    const current = this.store.getSnapshot().noticeToast;
+    if (current === null) return;
+    if (seq !== undefined && current.seq !== seq) return;
+    this.store.update((draft) => {
+      draft.noticeToast = null;
+    });
+  }
+
   private syncSidebarRooms(rooms: readonly GroupRoom[], showInSidebar?: boolean): void {
     const visible = showInSidebar ?? this.store.getSnapshot().showInSidebar;
     this.sidebarRooms.set(visible ? deriveSidebarGroupRooms(rooms) : []);
+  }
+
+  private syncSidebarStatus(showInSidebar?: boolean): void {
+    const snap = this.store.getSnapshot();
+    const visible = showInSidebar ?? snap.showInSidebar;
+    this.sidebarStatus.set(
+      visible
+        ? {
+            loading: snap.listStatus === "loading",
+            listError: snap.listStatus === "error",
+            failedHostIds: snap.failedHostIds,
+          }
+        : { loading: false, listError: false, failedHostIds: [] },
+    );
   }
 
   /** Realtime push handler for `codexhost/groups/changed`. */
@@ -656,7 +747,7 @@ export class GroupStore {
     }
   }
 
-  private replaceRooms(rooms: readonly GroupRoom[]): void {
+  private replaceRooms(rooms: readonly GroupRoom[], failedHostIds: readonly string[] = []): void {
     const prevRooms = this.store.getSnapshot().rooms;
     this.trackGroupMemberActivity(prevRooms, rooms);
     const sorted = sortRooms(rooms);
@@ -673,6 +764,7 @@ export class GroupStore {
       draft.rooms = sorted;
       draft.listStatus = "ready";
       draft.listError = null;
+      draft.failedHostIds = [...failedHostIds];
       if (nextLastRead !== null) draft.lastReadSeqByRoom = nextLastRead;
       if (
         draft.returnToGroupRoomId !== null &&
@@ -684,26 +776,35 @@ export class GroupStore {
     });
     if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
     this.syncSidebarRooms(sorted);
+    this.syncSidebarStatus();
   }
 
   private upsertRoom(room: GroupRoom): void {
     const current = this.store.getSnapshot().rooms;
-    this.trackGroupMemberActivity(current, [room]);
-    const next = sortRooms([...current.filter((item) => item.roomId !== room.roomId), room]);
+    const existing = current.find((item) => item.roomId === room.roomId);
+    const merged = mergeRoomSnapshot(existing, room);
+    this.trackGroupMemberActivity(current, [merged]);
+    const next = sortRooms([...current.filter((item) => item.roomId !== merged.roomId), merged]);
     const prevLastRead = this.store.getSnapshot().lastReadSeqByRoom;
-    const recorded = prevLastRead[room.roomId];
+    const recorded = prevLastRead[merged.roomId];
     const shouldAdvanceRead =
-      recorded === undefined || (this.isViewingRoom(room.roomId) && recorded < room.lastSeq);
+      recorded === undefined || (this.isViewingRoom(merged.roomId) && recorded < merged.lastSeq);
     const nextLastRead = shouldAdvanceRead
-      ? { ...prevLastRead, [room.roomId]: room.lastSeq }
+      ? { ...prevLastRead, [merged.roomId]: merged.lastSeq }
       : null;
+    let statusChanged = false;
     this.store.update((draft) => {
       draft.rooms = next;
-      if (draft.listStatus !== "ready") draft.listStatus = "ready";
+      if (draft.listStatus !== "ready") {
+        draft.listStatus = "ready";
+        draft.listError = null;
+        statusChanged = true;
+      }
       if (nextLastRead !== null) draft.lastReadSeqByRoom = nextLastRead;
     });
     if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
     this.syncSidebarRooms(next);
+    if (statusChanged) this.syncSidebarStatus();
   }
 
   private removeRoomLocal(roomId: string): void {

@@ -36,10 +36,36 @@ export interface DshWebServicesOptions {
   readonly threadWorkspace: (sessionId: string) => string | undefined;
   /** File access root for a local Thread or a workspace-bound draft. */
   readonly fileWorkspace?: (sessionId: string) => string | undefined;
+  /** Lazily warm a Host-confirmed local Thread workspace before DSH reads its files. */
+  readonly ensureFileWorkspace?: (
+    sessionId: string,
+    signal?: AbortSignal,
+  ) => Promise<string | undefined>;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function workspaceFileScopeIdFromBody(method: string, parsed: unknown): string | undefined {
+  if (!method.startsWith("workspaceFiles/") && !method.startsWith("officeToPdf/")) return undefined;
+  if (!isPlainObject(parsed)) return undefined;
+  const payload = isPlainObject(parsed.payload) ? parsed.payload : undefined;
+  const args = payload && isPlainObject(payload.args) ? payload.args : undefined;
+  return typeof args?.workspaceFileScopeId === "string" && args.workspaceFileScopeId.length > 0
+    ? args.workspaceFileScopeId
+    : undefined;
 }
 
 export class DshWebServices {
-  private constructor(private readonly backend: DshWebBackend) {}
+  private constructor(
+    private readonly backend: DshWebBackend,
+    private readonly fileWorkspace?: (sessionId: string) => string | undefined,
+    private readonly ensureFileWorkspace?: (
+      sessionId: string,
+      signal?: AbortSignal,
+    ) => Promise<string | undefined>,
+  ) {}
 
   /**
    * Mount the DSH services used by the right Sidebar.
@@ -47,7 +73,11 @@ export class DshWebServices {
    * @returns the forwarding facade.
    */
   static async open(options: DshWebServicesOptions): Promise<DshWebServices> {
-    return new DshWebServices(await createDshWebBackend(options));
+    return new DshWebServices(
+      await createDshWebBackend(options),
+      options.fileWorkspace,
+      options.ensureFileWorkspace,
+    );
   }
 
   /**
@@ -62,22 +92,39 @@ export class DshWebServices {
     body: string,
     response: ServerResponse,
   ): Promise<boolean> {
-    let method: unknown;
+    let parsed: unknown;
     try {
-      method = (JSON.parse(body) as { method?: unknown }).method;
+      parsed = JSON.parse(body);
     } catch {
       return false;
     }
+    const method = isPlainObject(parsed) ? parsed.method : undefined;
     if (typeof method !== "string" || !this.backend.handles(method)) return false;
     // A browser that navigates away must cancel the DSH read or conversion it
     // started instead of leaving it running to completion.
     const lifetime = new AbortController();
     const abort = (): void => {
-      lifetime.abort(new Error("Web request closed"));
+      if (!response.writableEnded) lifetime.abort(new Error("Web request closed"));
     };
-    request.once("close", abort);
+    const abortRequestClose = (): void => {
+      if (!request.complete) abort();
+    };
+    request.once("close", abortRequestClose);
     response.once("close", abort);
     try {
+      const scopeId = workspaceFileScopeIdFromBody(method, parsed);
+      if (
+        scopeId !== undefined &&
+        this.ensureFileWorkspace !== undefined &&
+        this.fileWorkspace?.(scopeId) === undefined
+      ) {
+        try {
+          await this.ensureFileWorkspace(scopeId, lifetime.signal);
+        } catch {
+          // Fall through so DSH returns its standard structured error response.
+        }
+        if (lifetime.signal.aborted || response.destroyed) return true;
+      }
       const url = new URL(request.url ?? "/", "http://localhost");
       const answered = await this.backend.fetch(
         new Request(url, {
@@ -102,7 +149,7 @@ export class DshWebServices {
       response.writeHead(answered.status, headers).end(bytes);
       return true;
     } finally {
-      request.off("close", abort);
+      request.off("close", abortRequestClose);
       response.off("close", abort);
     }
   }
@@ -120,6 +167,24 @@ export class DshWebServices {
     sink.onClose(() => lifetime.abort(new Error("Remote stream closed")));
     void (async () => {
       try {
+        const scopeId =
+          endpoint.startsWith("workspaceFiles/") &&
+          typeof args.workspaceFileScopeId === "string" &&
+          args.workspaceFileScopeId.length > 0
+            ? args.workspaceFileScopeId
+            : undefined;
+        if (
+          scopeId !== undefined &&
+          this.ensureFileWorkspace !== undefined &&
+          this.fileWorkspace?.(scopeId) === undefined
+        ) {
+          try {
+            await this.ensureFileWorkspace(scopeId, lifetime.signal);
+          } catch {
+            // Fall through so DSH fails the stream with its standard error code.
+          }
+          if (sink.closed || lifetime.signal.aborted) return;
+        }
         const source = await this.backend.openStream(endpoint, args, lifetime.signal, sink.input);
         for await (const value of source) {
           if (sink.closed || lifetime.signal.aborted) break;

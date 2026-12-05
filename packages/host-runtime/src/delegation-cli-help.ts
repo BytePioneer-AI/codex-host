@@ -14,6 +14,10 @@ Read public messages in ascending sequence order. Ranges are inclusive. With no 
 Post a public message as the calling member Thread, or as a human from the local CLI. With --notice (non-agent callers only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
   "group member rebind": `usage: codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId> [--redeliver-from <seq>] [--note <text>] [--format text|json|compact]
 Bind an existing non-removed member seat to another native Thread while preserving memberId, handle, displayName, Role, and joinedAtSeq. Requires dispatch scope (forbidden for managed member sessions). With --redeliver-from <seq>, replay public messages from <seq> and enqueue one wake for the new Thread; the previous Thread is not deleted or archived.`,
+  "group memory read": `usage: codexhost group memory read <roomId> [--format text|json|compact]
+Read the shared room memory document (Markdown/plain text, per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB) and its current memoryVersion. Readable by room members, local CLI, and read-scope external clients.`,
+  "group memory update": `usage: codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>] [--format text|json|compact]
+Replace or clear the shared room memory document (per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB). Pass --expected-version <n> for optimistic concurrency control (returns CONFLICT on version mismatch). Updated memory is automatically injected into every member harness on its next wake or after context compaction; if it exceeds the 16 KiB group context budget, a truncated snippet with a "group memory read" hint is injected so harnesses can read the full document. Use --content-file - for stdin.`,
 
   "host list": `codexhost host list [--format json|compact|text]
 List paired remote Peer Hosts (remote-peer:<id>) with online status, delegation support, and known workspace paths. Peer tokens and raw URLs are never exposed.`,
@@ -27,7 +31,7 @@ Read a file explicitly linked in the latest final report, inside the Thread work
 Register a named external client for HTTP/MCP or a separate CLI identity. Normal same-user CLI calls authenticate automatically and do not need registration. Prints the client token once; it is not stored in a readable form and cannot be shown again.
 The client sets CODEXHOST_CLIENT_TOKEN (or CODEXHOST_CLIENT_TOKEN_FILE) and then uses the same delegate, thread and harness commands, or the MCP endpoint, against the external client listener (127.0.0.1:4398 unless CODEXHOST_EXTERNAL_CLIENT_PORT says otherwise).
 Names use lowercase letters, digits and hyphens; local-cli is reserved.
---scope read allows host info, project list, harness list and inspect, thread read, file, wait, list and watches, group list and read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, and group post and member rebind; a read client gets FORBIDDEN for those.`,
+--scope read allows host info, project list, harness list and inspect, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, and group post, member rebind and memory update; a read client gets FORBIDDEN for those.`,
   "client set": `codexhost client set <name> --scope read|dispatch
 Change a client's scope. Takes effect on its next request; the token stays the same.`,
   events: `codexhost events [--after <id>] [--limit <n>] [--follow true|false]
@@ -125,7 +129,7 @@ Compact output keeps task links, Harness, status, title, workspace, parent, mode
 export type DelegationCliCommand = keyof typeof COMMAND_HELP;
 
 const COMMON_HELP = `Thread references accept a bare ID or codex://threads/<id>.
-Options accept --name <value> or --name=<value>. --task, --task-name, --message, and --note take the next argument verbatim, even when it is empty or starts with --.
+Options accept --name <value> or --name=<value>. --task, --task-name, --message, --content, and --note take the next argument verbatim, even when it is empty or starts with --.
 --format json is the compatible full JSON output (default); --format compact returns concise JSON using task links instead of internal IDs.
 --format text returns readable key/value lines with unescaped Thread bodies and at least the compact fields. It is not supported by client or events commands; unsupported commands return an explicit error. Errors remain JSON on stderr in every format.
 Success is written to stdout; errors {"error":{"code":"...","message":"...","details":{...}}} go to stderr with exit code 1. Exit code 0 means the command succeeded, not that the delegated task succeeded.
@@ -133,7 +137,7 @@ read/wait are non-consuming. Native Codex callers need local Runtime access; RUN
 Native Codex shell commands also need the Host-provided CODEXHOST_* environment variables. If shell_environment_policy filters them, prefer inherit = "all" with ignore_default_excludes = true and a narrow include_only containing "CODEXHOST_RUNTIME_ENDPOINT" and "CODEXHOST_RUNTIME_TOKEN" plus the variables required by the platform and invoked tools. Avoid unconstrained inherit = "all", which forwards unrelated ambient variables.`;
 
 const COMMAND_TAIL = `Thread references accept a bare ID or codex://threads/<id>.
-Options accept --name <value> or --name=<value>. --task, --task-name, --message, and --note take the next argument verbatim, even when it is empty or starts with --.
+Options accept --name <value> or --name=<value>. --task, --task-name, --message, --content, and --note take the next argument verbatim, even when it is empty or starts with --.
 Output formats, errors and environment requirements: codexhost delegate --help.`;
 
 export const DELEGATION_HELP = `usage:
@@ -158,6 +162,8 @@ export const DELEGATION_HELP = `usage:
   codexhost group read <roomId>
   codexhost group post <roomId> [--notice] (--message <text> | --message-file <path|->)
   codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId>
+  codexhost group memory read <roomId>
+  codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
   codexhost client add|list|set|remove
   codexhost events
 
@@ -199,11 +205,11 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
   }
   if (
     group === "group" &&
-    command === "member" &&
+    (command === "member" || command === "memory") &&
     (!subcommand || subcommand === "--help" || subcommand === "-h" || subcommand === "help")
   ) {
     const usages = Object.entries(COMMAND_HELP)
-      .filter(([name]) => name.startsWith("group member "))
+      .filter(([name]) => name.startsWith(`group ${command} `))
       .map(([, help]) => help.split("\n")[0]);
     return `${usages.join("\n")}\n\n${COMMAND_TAIL}\n`;
   }

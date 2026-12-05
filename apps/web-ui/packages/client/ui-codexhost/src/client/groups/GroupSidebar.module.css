@@ -26,6 +26,7 @@
 
 .heading:focus-visible,
 .addButton:focus-visible,
+.headingRetryButton:focus-visible,
 .row:focus-visible,
 .menuTrigger:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -87,16 +88,92 @@
   pointer-events: auto;
 }
 
-@media (hover: none) {
+@media (hover: none), (pointer: coarse) {
   .addButton {
     opacity: 1;
     pointer-events: auto;
+  }
+
+  .hideButton {
+    display: none;
   }
 }
 
 .addButton:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.headingRetryButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.headingRetryButton:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent);
+}
+
+.loadingHint {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  margin: 2px 4px 4px;
+  padding: 0 8px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12.5px;
+}
+
+.remoteErrorBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 2px 4px 4px;
+  padding: 6px 8px;
+  border: 1px dashed color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent);
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 6%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.remoteErrorText {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.remoteErrorRetry {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent);
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.remoteErrorRetry:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
 }
 
 .rows {
@@ -349,6 +426,12 @@
     height: 44px;
   }
 
+  .headingRetryButton {
+    min-width: 44px;
+    height: 44px;
+    padding: 0 10px;
+  }
+
   .row {
     min-height: 42px;
   }
@@ -372,6 +455,18 @@
 :global([data-phone-drawer]) .addButton {
   width: 44px;
   height: 44px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+:global([data-phone-drawer]) .hideButton {
+  display: none;
+}
+
+:global([data-phone-drawer]) .headingRetryButton {
+  min-width: 44px;
+  height: 44px;
+  padding: 0 10px;
 }
 
 :global([data-phone-drawer]) .row {

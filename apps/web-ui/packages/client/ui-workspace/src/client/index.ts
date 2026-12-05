@@ -130,11 +130,13 @@ export type {
   RowToast,
   ReferenceSessionInjected,
   SessionDraftReference,
+  SessionOpenOptions,
   SessionRenameTarget,
   SessionRowOwnerProps,
   UseMenuOpenState,
   WorkspaceBrowserInjected,
   SessionRowScheduleOwnerProps,
+  SidebarGroupListStatus,
   SidebarGroupRoomItem,
   SidebarGroupRowOwnerProps,
   SidebarGroupSectionOwnerProps,
@@ -254,7 +256,28 @@ export function apply(ctx: Context): void {
     subscribe: (listener) => ctx.on("connection/reset", listener),
   };
   const pickerFlowSource = flowSource("conversation.hero.workspace.directoryFlow");
-  const openSession: WorkspaceBrowserInjected["open"] = (sessionId) => {
+  const openSession: WorkspaceBrowserInjected["open"] = (sessionId, options) => {
+    if (options?.split === true) {
+      const conversation = ctx.get("conversation");
+      const maxPanes = conversation?.splitMaxPanes?.getSnapshot() ?? 1;
+      const session = sessions.list.getSnapshot().byId[sessionId];
+      const archived = workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
+      const alreadyVisible =
+        (session?.retainedBy.mainView ?? 0) > 0 ||
+        ((session?.retainedBy as { readonly splitPane?: number } | undefined)?.splitPane ?? 0) > 0;
+      if (
+        conversation?.openSessionInSplit !== undefined &&
+        maxPanes >= 2 &&
+        !archived &&
+        session !== undefined &&
+        !session.blank &&
+        !alreadyVisible
+      ) {
+        ctx.layout.selectPanel(null);
+        conversation.openSessionInSplit(sessionId, "split-right");
+        return;
+      }
+    }
     uiWorkspace.openSession(sessionId);
   };
   // Registry-global sets as Sets, rebuilt only when the Workspace snapshot changes.
@@ -573,6 +596,12 @@ export function apply(ctx: Context): void {
       uiWorkspace.startSession(workspaceId);
     },
     open: openSession,
+    prewarmSession: (sessionId) => {
+      uiWorkspace.prewarmSession(sessionId);
+    },
+    cancelPrewarmSession: () => {
+      uiWorkspace.cancelPrewarmSession();
+    },
     copyWorkingDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);
@@ -632,6 +661,7 @@ export function apply(ctx: Context): void {
       nativeThreads: nativeThreadIds,
       movingSectionSessions: sectionMoveCoordinator.movingSessionIds,
       groupRooms: uiWorkspace.groupRooms,
+      groupListStatus: uiWorkspace.groupListStatus,
     },
   });
   const pickerInjected = (): WorkspacePickerInjected => ({

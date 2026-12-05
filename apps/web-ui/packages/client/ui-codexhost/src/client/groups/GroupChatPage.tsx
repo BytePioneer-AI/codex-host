@@ -18,7 +18,7 @@ import { GroupChatHeader } from "./GroupChatHeader.tsx";
 import { GroupComposer, type GroupComposerSendPayload } from "./GroupComposer.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
-import { GroupTimeline } from "./GroupTimeline.tsx";
+import { GroupTimeline, type GroupOpenFileHandler } from "./GroupTimeline.tsx";
 import { GroupLiveObserver, type GroupLiveObserverTarget } from "./live-observer.ts";
 import { GroupWidthControls } from "./GroupWidthControls.tsx";
 import type { GroupStore } from "./store.ts";
@@ -44,6 +44,10 @@ export interface GroupChatPageFace {
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
   readonly loadMoreSessions?: (() => Promise<void>) | undefined;
   readonly supportsMemberSidebarVisibility?: boolean | undefined;
+  readonly openFile?: GroupOpenFileHandler | undefined;
+  readonly workspaceSidebarExpanded?: HostObservable<boolean> | undefined;
+  readonly openWorkspaceSidebar?: ((mode?: "toggle" | "files") => Promise<void> | void) | undefined;
+  readonly hideLocalFileActions?: boolean | undefined;
 }
 
 export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroups">;
@@ -66,6 +70,10 @@ export function GroupChatPage({
   loadSessionSummary,
   loadMoreSessions,
   supportsMemberSidebarVisibility,
+  openFile,
+  workspaceSidebarExpanded,
+  openWorkspaceSidebar,
+  hideLocalFileActions,
   t,
 }: GroupChatPageProps): ReactNode {
   const state = useSyncExternalStore(
@@ -87,6 +95,10 @@ export function GroupChatPage({
   const currentPanelId = useSyncExternalStore(
     (fn) => (panelInfo ? panelInfo.subscribe(fn) : noopUnsubscribe),
     () => (panelInfo ? panelInfo.getSnapshot().activePanelId : null),
+  );
+  const isWorkspaceSidebarExpanded = useSyncExternalStore(
+    (fn) => (workspaceSidebarExpanded ? workspaceSidebarExpanded.subscribe(fn) : noopUnsubscribe),
+    () => (workspaceSidebarExpanded ? workspaceSidebarExpanded.getSnapshot() : false),
   );
   const isPanelActive =
     panelInfo === undefined || groupPanelId === undefined || currentPanelId === groupPanelId;
@@ -371,6 +383,9 @@ export function GroupChatPage({
   const allTargetsStopping =
     liveTargets.length > 0 &&
     liveTargets.every((target) => stoppingMemberIds.has(target.member.memberId));
+
+  const cwdOfThread = (threadId: string): string | undefined =>
+    sessionList.byId[threadId as SessionId]?.cwd;
   return (
     <div className={css.page} data-group-chat-page={room.roomId}>
       <GroupChatHeader
@@ -380,6 +395,21 @@ export function GroupChatPage({
         groupStore={groupStore}
         onOpenAddMember={() => setAddMemberOpen(true)}
         supportsMemberSidebarVisibility={supportsMemberSidebarVisibility}
+        workspaceSidebarExpanded={isWorkspaceSidebarExpanded}
+        onToggleWorkspaceSidebar={
+          openWorkspaceSidebar === undefined
+            ? undefined
+            : () => {
+                void Promise.resolve(openWorkspaceSidebar("toggle")).catch(() => undefined);
+              }
+        }
+        onOpenWorkspaceFiles={
+          openWorkspaceSidebar === undefined
+            ? undefined
+            : () => {
+                void Promise.resolve(openWorkspaceSidebar("files")).catch(() => undefined);
+              }
+        }
         t={t}
       />
 
@@ -437,6 +467,7 @@ export function GroupChatPage({
             loadingOlder={loadingOlder}
             liveEntries={liveEntries}
             harnessLabelOf={harnessLabelOf}
+            cwdOfThread={cwdOfThread}
             groupStore={groupStore}
             onLoadEarlier={() => {
               void groupStore.loadOlderMessages(room.roomId).catch(() => undefined);
@@ -446,6 +477,8 @@ export function GroupChatPage({
             stoppingMemberIds={stoppingMemberIds}
             onReply={(msg) => setReplyTarget(msg)}
             onFollowingTailChange={setFollowingTail}
+            onOpenFile={openFile}
+            hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
             t={t}
           />
         )}

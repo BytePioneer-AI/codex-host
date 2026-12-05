@@ -9,8 +9,13 @@ const DEFAULT_STALE_DAYS = 7;
 const DEFAULT_RELEASE_THRESHOLD = 6;
 const MS_PER_DAY = 86_400_000;
 const DEFAULT_STATE_PATH = path.resolve(".codexhost/loop/state.json");
+const OPEN_PR_LIMIT = 100;
+const OPEN_ISSUE_LIMIT = 100;
+const TERMINAL_PR_STATUSES = new Set(["merged", "closed", "reverted"]);
+const TERMINAL_ISSUE_STATUSES = new Set(["closed"]);
 
 const SKIP_LABELS = new Set(["暂缓", "on-hold", "automation:ignore"]);
+const SKIP_ISSUE_NUMBERS = new Set([43]);
 const MAINTAINER_LOGINS = new Set(["iruriQ", "BytePioneer-AI"]);
 const REGULAR_CONTRIBUTOR_MERGED_THRESHOLD = 5;
 const FEATURE_ONLY_LABELS = new Set(["enhancement", "类型:功能请求", "haha😆"]);
@@ -133,6 +138,65 @@ function saveState(statePath, state) {
   fs.writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
 }
 
+function archivePathForState(statePath) {
+  return path.join(path.dirname(statePath), "archive.jsonl");
+}
+
+function appendArchiveRecord(statePath, record) {
+  const archivePath = archivePathForState(statePath);
+  fs.mkdirSync(path.dirname(archivePath), { recursive: true });
+  fs.appendFileSync(archivePath, `${JSON.stringify(record)}\n`, "utf8");
+}
+
+function pruneCompletedState(
+  state,
+  statePath,
+  openPrNumbers,
+  openIssueNumbers,
+  prListComplete,
+  issueListComplete,
+  nowIso,
+) {
+  let archivedPrCount = 0;
+  let archivedIssueCount = 0;
+
+  for (const [num, entry] of Object.entries(state.prs)) {
+    const isTerminal = TERMINAL_PR_STATUSES.has(entry?.status);
+    const noLongerOpen = prListComplete && !openPrNumbers.has(Number(num));
+    if (!isTerminal && !noLongerOpen) continue;
+    appendArchiveRecord(statePath, {
+      archivedAt: nowIso,
+      kind: "pr",
+      number: Number(num),
+      archiveReason: isTerminal ? `status:${entry.status}` : "no-longer-open",
+      ...entry,
+    });
+    delete state.prs[num];
+    archivedPrCount += 1;
+  }
+
+  for (const [num, entry] of Object.entries(state.issues)) {
+    const isTerminal = TERMINAL_ISSUE_STATUSES.has(entry?.status);
+    const noLongerOpen = issueListComplete && !openIssueNumbers.has(Number(num));
+    if (!isTerminal && !noLongerOpen) continue;
+    appendArchiveRecord(statePath, {
+      archivedAt: nowIso,
+      kind: "issue",
+      number: Number(num),
+      archiveReason: isTerminal ? `status:${entry.status}` : "no-longer-open",
+      ...entry,
+    });
+    delete state.issues[num];
+    archivedIssueCount += 1;
+  }
+
+  if (archivedPrCount > 0 || archivedIssueCount > 0) {
+    saveState(statePath, state);
+  }
+
+  return { archivedPrCount, archivedIssueCount };
+}
+
 function appendDailyLog(logDir, line) {
   fs.mkdirSync(logDir, { recursive: true });
   const now = new Date();
@@ -248,11 +312,11 @@ function handlePending(args) {
     "--state",
     "open",
     "--limit",
-    "50",
+    String(OPEN_PR_LIMIT),
     "--json",
     "number,title,author,url,headRefOid,additions,deletions",
   ]);
-  const openIssues = fetchOpenIssuesWithLastComment(100);
+  const openIssues = fetchOpenIssuesWithLastComment(OPEN_ISSUE_LIMIT);
   const { pendingPrs, pendingIssues } = collectPendingUserDecisions(state, openPrs, openIssues);
   console.log(
     JSON.stringify(
@@ -575,21 +639,33 @@ function handleMarkPr(args) {
   const state = loadState(args.statePath);
   const existing = state.prs[args.markPr] ?? {};
   const nextRounds = (existing.rounds ?? 0) + (args.roundInc ? 1 : 0);
-  state.prs[args.markPr] = {
+  const nowIso = new Date().toISOString();
+  const entry = {
     reviewedSha: args.sha,
     status: args.status,
     rounds: nextRounds,
-    lastCheckedAt: new Date().toISOString(),
+    lastCheckedAt: nowIso,
     note: args.note,
   };
+  const archived = TERMINAL_PR_STATUSES.has(args.status);
+  if (archived) {
+    delete state.prs[args.markPr];
+    appendArchiveRecord(args.statePath, {
+      archivedAt: nowIso,
+      kind: "pr",
+      number: Number(args.markPr),
+      archiveReason: `status:${args.status}`,
+      ...entry,
+    });
+  } else {
+    state.prs[args.markPr] = entry;
+  }
   saveState(args.statePath, state);
   appendDailyLog(
     path.dirname(args.statePath),
     `PR #${args.markPr} (${args.sha.slice(0, 7)}) -> ${args.status}${args.note ? `: ${args.note}` : ""}`,
   );
-  console.log(
-    JSON.stringify({ ok: true, pr: args.markPr, state: state.prs[args.markPr] }, null, 2),
-  );
+  console.log(JSON.stringify({ ok: true, pr: args.markPr, archived, state: entry }, null, 2));
 }
 
 function handleMarkIssue(args) {
@@ -597,29 +673,38 @@ function handleMarkIssue(args) {
     throw new Error("--mark-issue requires --updated-at and --status");
   }
   const state = loadState(args.statePath);
-  state.issues[args.markIssue] = {
+  const nowIso = new Date().toISOString();
+  const entry = {
     updatedAt: args.updatedAt,
     status: args.status,
-    lastCheckedAt: new Date().toISOString(),
+    lastCheckedAt: nowIso,
     note: args.note,
   };
+  const archived = TERMINAL_ISSUE_STATUSES.has(args.status);
+  if (archived) {
+    delete state.issues[args.markIssue];
+    appendArchiveRecord(args.statePath, {
+      archivedAt: nowIso,
+      kind: "issue",
+      number: Number(args.markIssue),
+      archiveReason: `status:${args.status}`,
+      ...entry,
+    });
+  } else {
+    state.issues[args.markIssue] = entry;
+  }
   saveState(args.statePath, state);
   appendDailyLog(
     path.dirname(args.statePath),
     `Issue #${args.markIssue} -> ${args.status}${args.note ? `: ${args.note}` : ""}`,
   );
-  console.log(
-    JSON.stringify(
-      { ok: true, issue: args.markIssue, state: state.issues[args.markIssue] },
-      null,
-      2,
-    ),
-  );
+  console.log(JSON.stringify({ ok: true, issue: args.markIssue, archived, state: entry }, null, 2));
 }
 
 function runPreflight(args) {
   const state = loadState(args.statePath);
   const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
   const openPrs = runGhJson([
     "pr",
@@ -627,7 +712,7 @@ function runPreflight(args) {
     "--state",
     "open",
     "--limit",
-    "50",
+    String(OPEN_PR_LIMIT),
     "--json",
     "number,title,author,url,isDraft,labels,updatedAt,headRefName,baseRefName,headRefOid,additions,deletions,changedFiles,body",
   ]);
@@ -676,9 +761,17 @@ function runPreflight(args) {
   const skippedIssues = [];
   let openIssues = [];
   if (args.includeIssues) {
-    openIssues = fetchOpenIssuesWithLastComment(100);
+    openIssues = fetchOpenIssuesWithLastComment(OPEN_ISSUE_LIMIT);
 
     for (const issue of openIssues) {
+      if (SKIP_ISSUE_NUMBERS.has(issue.number)) {
+        skippedIssues.push({
+          number: issue.number,
+          title: issue.title,
+          reason: "ignored-issue",
+        });
+        continue;
+      }
       const labels = (issue.labels ?? []).map((l) => l.name);
       const skipLabel = labels.find((name) => SKIP_LABELS.has(name));
       if (skipLabel) {
@@ -751,11 +844,22 @@ function runPreflight(args) {
     });
   }
 
+  const openIssueNumbers = new Set(openIssues.map((issue) => issue.number));
+  const { archivedPrCount, archivedIssueCount } = pruneCompletedState(
+    state,
+    args.statePath,
+    prContext.openPrNumbers,
+    openIssueNumbers,
+    openPrs.length < OPEN_PR_LIMIT,
+    args.includeIssues && openIssues.length < OPEN_ISSUE_LIMIT,
+    nowIso,
+  );
+
   const releaseReminder = computeReleaseReminder(args.releaseThreshold);
   const { pendingPrs, pendingIssues } = collectPendingUserDecisions(state, openPrs, openIssues);
   const hasWork = actionablePrs.length > 0 || actionableIssues.length > 0;
   const output = {
-    checkedAt: new Date(nowMs).toISOString(),
+    checkedAt: nowIso,
     cooldownMinutes: args.cooldownMinutes,
     staleDays: args.staleDays,
     hasWork,
@@ -767,6 +871,8 @@ function runPreflight(args) {
       skippedIssueCount: skippedIssues.length,
       pendingUserPrCount: pendingPrs.length,
       pendingUserIssueCount: pendingIssues.length,
+      archivedPrCount,
+      archivedIssueCount,
     },
     actionablePrs,
     skippedPrs,

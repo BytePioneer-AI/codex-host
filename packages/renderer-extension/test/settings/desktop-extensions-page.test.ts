@@ -1671,6 +1671,165 @@ describe("Unified Host extensions settings page", () => {
     mounted.dispose();
   });
 
+  it("supports marketplace sort switching, host-aware featured filtering without 3-item cap, search relevance, and hides sort on Installed tab", async () => {
+    const entries = [
+      makeCatalogEntry({
+        id: "feat-web-only",
+        targets: ["web"],
+        apis: { web: 1 },
+        featured: true,
+        featuredOrder: 0,
+      }),
+      makeCatalogEntry({
+        id: "web-only-community",
+        targets: ["web"],
+        apis: { web: 1 },
+        downloads: 700,
+      }),
+      makeCatalogEntry({
+        id: "web-theme-with-page",
+        targets: ["desktop", "web"],
+        apis: { page: 1, web: 1 },
+        categories: ["appearance"],
+        downloads: 800,
+      }),
+      makeCatalogEntry({ id: "feat-1", featured: true, featuredOrder: 1, downloads: 500 }),
+      makeCatalogEntry({ id: "feat-2", featured: true, featuredOrder: 2, downloads: 400 }),
+      makeCatalogEntry({ id: "feat-3", featured: true, featuredOrder: 3, downloads: 300 }),
+      makeCatalogEntry({ id: "feat-4", featured: true, featuredOrder: 4, downloads: 200 }),
+      makeCatalogEntry({
+        id: "legacy-most-downloads",
+        name: { en: "Legacy Tool", "zh-CN": "老牌工具" },
+        details: { en: "Mentioning tabs in long notes", "zh-CN": "说明里顺带提到标签" },
+        downloads: 9000,
+        downloads7d: 1,
+        publishedAt: "2026-08-01T00:00:00.000Z",
+        updatedAt: "2026-08-05T00:00:00.000Z",
+      }),
+      makeCatalogEntry({
+        id: "fresh-tabs",
+        name: { en: "Tabs Bar", "zh-CN": "标签栏" },
+        downloads: 120,
+        downloads7d: 110,
+        publishedAt: "2026-12-03T00:00:00.000Z",
+        updatedAt: "2026-12-03T00:00:00.000Z",
+      }),
+      makeCatalogEntry({
+        id: "recently-updated-ext",
+        downloads: 80,
+        downloads7d: 20,
+        publishedAt: "2026-10-01T00:00:00.000Z",
+        updatedAt: "2026-12-04T11:00:00.000Z",
+      }),
+    ];
+
+    const mounted = mountPage("zh-CN", () => ({
+      listHostExtensions: vi.fn(async () => ({
+        revision: 1,
+        configuration: { revision: 1, enabled: [] },
+        diagnostics: [],
+        extensions: [],
+      })),
+      listHostExtensionCatalog: vi.fn(async () => sampleCatalog(entries)),
+    }));
+
+    await vi.waitFor(() =>
+      expect(
+        descendants(mounted.content).some((el) => el.dataset.marketSection === "featured"),
+      ).toBe(true),
+    );
+
+    // Featured preserves all explicit featured items regardless of host compatibility.
+    const featuredSection = must(
+      descendants(mounted.content).find((el) => el.dataset.marketSection === "featured"),
+    );
+    expect(
+      descendants(featuredSection)
+        .filter((el) => el.tagName === "article")
+        .map((el) => el.dataset.extensionId),
+    ).toEqual(["feat-web-only", "feat-1", "feat-2", "feat-3", "feat-4"]);
+
+    const communityIds = () => {
+      const community = must(
+        descendants(mounted.content).find((el) => el.dataset.marketSection === "community"),
+      );
+      return descendants(community)
+        .filter((el) => el.tagName === "article")
+        .map((el) => el.dataset.extensionId);
+    };
+
+    // Default recommended puts surging fresh-tabs ahead of stagnant legacy-most-downloads,
+    // and demotes desktop-incompatible entries to the end on Desktop.
+    const defaultCommunity = communityIds();
+    expect(defaultCommunity.indexOf("fresh-tabs")).toBeLessThan(
+      defaultCommunity.indexOf("legacy-most-downloads"),
+    );
+    expect(defaultCommunity.slice(-2)).toEqual(["web-theme-with-page", "web-only-community"]);
+
+    // Cross-platform page Web theme is demoted in ranking but NOT mislabeled as "仅 Web 端";
+    // pure Web-only entry keeps its "仅 Web 端" badge even inside Featured.
+    const webThemeCard = must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "article" && el.dataset.extensionId === "web-theme-with-page",
+      ),
+    );
+    const pureWebCard = must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "article" && el.dataset.extensionId === "feat-web-only",
+      ),
+    );
+    expect(textOf(webThemeCard)).not.toContain("仅 Web 端");
+    expect(textOf(pureWebCard)).toContain("仅 Web 端");
+
+    // Switch sort to Most installed: legacy-most-downloads moves to #1 and Featured section hides.
+    const sortButton = must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "button" && el.dataset.action === "sort-menu",
+      ),
+    );
+    const sortMenu = must(
+      descendants(mounted.content).find(
+        (el) => el.getAttribute("role") === "menu" && el.dataset.menu === "sort",
+      ),
+    );
+    sortButton.dispatch("click");
+    must(descendants(sortMenu).find((el) => el.dataset.sortOption === "downloads")).dispatch(
+      "click",
+    );
+    expect(descendants(mounted.content).some((el) => el.dataset.marketSection === "featured")).toBe(
+      false,
+    );
+    expect(communityIds()[0]).toBe("legacy-most-downloads");
+
+    // Switch sort to Recently updated: recently-updated-ext moves to #1.
+    sortButton.dispatch("click");
+    must(descendants(sortMenu).find((el) => el.dataset.sortOption === "updated")).dispatch("click");
+    expect(communityIds()[0]).toBe("recently-updated-ext");
+
+    // Search "tabs": title match ("fresh-tabs") ranks above details-only match ("legacy-most-downloads").
+    const searchInput = must(
+      descendants(mounted.content).find(
+        (el) => el.className === "settings-extensions__search-input",
+      ),
+    );
+    searchInput.value = "tabs";
+    searchInput.dispatch("input");
+    expect(communityIds()).toEqual(["fresh-tabs", "legacy-most-downloads"]);
+
+    // Switching to Installed tab hides the marketplace sort control.
+    const installedTab = must(
+      descendants(mounted.content).find(
+        (el) => el.tagName === "button" && el.dataset.nav === "installed",
+      ),
+    );
+    installedTab.dispatch("click");
+    const sortWrap = must(
+      descendants(mounted.content).find((el) => el.className === "settings-extensions__sort"),
+    );
+    expect(sortWrap.hidden).toBe(true);
+    mounted.dispose();
+  });
+
   it("projects Host-owned updating and shutdown-interrupted failure states across remounts", async () => {
     const baseTree = sampleList().extensions[0];
     if (!baseTree || baseTree.state !== "valid") throw new Error("Expected valid fixture");

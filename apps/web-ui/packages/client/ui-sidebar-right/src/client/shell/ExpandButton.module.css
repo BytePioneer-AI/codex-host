@@ -15,6 +15,11 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.active {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
 .button svg {
   width: 16px;
   height: 16px;

@@ -337,6 +337,10 @@ export function apply(ctx: Context): void {
               {
                 peek: (attachment: ImageAttachmentRef) =>
                   ctx.uiConversation.peekImageUrl(sessionId, attachment),
+                dimensions: (attachment: ImageAttachmentRef) =>
+                  ctx.uiConversation.peekImageDimensions(sessionId, attachment),
+                loadOriginal: (attachment: ImageAttachmentRef) =>
+                  ctx.uiConversation.originalImageUrl(sessionId, attachment),
               },
             ),
             chatScroll: {

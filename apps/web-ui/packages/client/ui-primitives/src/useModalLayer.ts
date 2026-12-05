@@ -5,7 +5,7 @@ import { observeComposition } from "./keyboard-composition.ts";
 import { focusWithoutRing } from "./focus.ts";
 
 /** Dialog and menu elements whose document order determines foreground shortcut ownership. */
-export const modalSelector = '[role="dialog"][aria-modal="true"], [role="menu"]';
+export const modalSelector = '[role="dialog"][aria-modal="true"], [role="menu"], [data-menu-popup]';
 
 const layers = new WeakMap<Document, { element: HTMLElement; close: () => void }[]>();
 
@@ -97,7 +97,7 @@ export function useModalLayer(
       if (event.key !== "Tab") return;
       // Portaled menus own their traversal while they contain focus.
       const active = deepActiveElement(document);
-      if (active?.closest('[role="menu"]')) return;
+      if (active?.closest('[role="menu"], [data-menu-popup]')) return;
       const items = [...element.querySelectorAll<HTMLElement>(focusable)].filter(
         (item) => !item.closest("[inert], [hidden]"),
       );

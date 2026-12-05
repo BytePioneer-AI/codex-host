@@ -1,10 +1,9 @@
-/** One transient, native drag target for the transcript or Composer reference insertion. */
-import { useEffect, useRef, useState } from "react";
+/** One transient, native drag target for Conversation thread-reference insertion. */
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { LexicalEditor } from "lexical";
 import { DRAGOVER_COMMAND, DROP_COMMAND } from "lexical";
 import { ReferenceIconRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ConversationContentProps } from "../contract/slots.ts";
-import { findComposerZoneElement, isEventInComposerZone } from "../split/composer-zone.ts";
 import {
   THREAD_REFERENCE_MIME,
   parseThreadReferenceDrag,
@@ -15,50 +14,41 @@ import {
 } from "../thread-reference.ts";
 import css from "./ThreadReferenceDropTarget.module.css";
 
-interface ComposerAnchorRect {
-  readonly top: number;
-  readonly left: number;
-  readonly width: number;
-  readonly height: number;
-}
-
 export function ThreadReferenceDropTarget({
   container,
+  containerRef,
   editor,
   useSessions,
   t,
-  composerOnly = false,
+  suppressed = false,
 }: {
   container: HTMLDivElement | null;
+  containerRef?: RefObject<HTMLDivElement | null> | undefined;
   editor: LexicalEditor | undefined;
   useSessions: ConversationContentProps["useSessions"];
   t: ConversationContentProps["t"];
-  /**
-   * When true (desktop main conversation where drag-to-split owns the transcript area),
-   * only drops over the Composer zone insert a thread reference; drops outside pass through
-   * untouched so split-pane drop zones handle them without conflict.
-   */
-  composerOnly?: boolean;
+  /** True while the parent split pane owns an active split drop preview. */
+  suppressed?: boolean;
 }) {
   const byId = useSessions((list) => list.byId);
   const catalog = useRef(byId);
   catalog.current = byId;
-  const composerOnlyRef = useRef(composerOnly);
-  composerOnlyRef.current = composerOnly;
   const [reference, setReference] = useState<ThreadReference | null>(null);
-  const [composerRect, setComposerRect] = useState<ComposerAnchorRect | null>(null);
 
   useEffect(() => {
-    if (container === null || editor === undefined) return;
+    if (suppressed) setReference(null);
+  }, [suppressed]);
+
+  useEffect(() => {
+    const resolvedContainer = container ?? containerRef?.current ?? null;
+    if (resolvedContainer === null || editor === undefined) return;
     let dragged: ThreadReference | undefined;
     const reset = () => {
       dragged = undefined;
       setReference(null);
-      setComposerRect(null);
     };
     const clearHover = () => {
       setReference(null);
-      setComposerRect(null);
     };
     const editable = () => editor.isEditable() && editor.getRootElement() !== null;
     const transferOf = (event: DragEvent) => {
@@ -80,30 +70,9 @@ export function ThreadReferenceDropTarget({
       return supported(parsed) ? parsed : undefined;
     };
     const insideContainer = (target: EventTarget | null) => {
-      if (!(target instanceof Node) || !container.contains(target)) return false;
+      if (!(target instanceof Node) || !resolvedContainer.contains(target)) return false;
       const element = target instanceof Element ? target : target.parentElement;
-      return element?.closest("[data-conversation-content]") === container;
-    };
-    const insideTarget = (event: DragEvent) => {
-      if (!insideContainer(event.target)) return false;
-      if (!composerOnlyRef.current) return true;
-      return isEventInComposerZone(event, container);
-    };
-    const measureComposerRect = (): ComposerAnchorRect | null => {
-      if (!composerOnlyRef.current) return null;
-      const composerEl =
-        container.querySelector<HTMLElement>("[data-composer-card]") ??
-        findComposerZoneElement(container);
-      if (composerEl === null) return null;
-      const containerBounds = container.getBoundingClientRect();
-      const bounds = composerEl.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0) return null;
-      return {
-        top: bounds.top - containerBounds.top,
-        left: bounds.left - containerBounds.left,
-        width: bounds.width,
-        height: bounds.height,
-      };
+      return element?.closest("[data-conversation-content]") === resolvedContainer;
     };
     const start = (event: DragEvent) => {
       reset();
@@ -116,7 +85,7 @@ export function ThreadReferenceDropTarget({
     };
     const over = (event: DragEvent) => {
       const transfer = transferOf(event);
-      if (transfer === null || !insideTarget(event)) {
+      if (transfer === null || !insideContainer(event.target)) {
         clearHover();
         return;
       }
@@ -130,23 +99,16 @@ export function ThreadReferenceDropTarget({
       }
       if (editor.dispatchCommand(DRAGOVER_COMMAND, event)) {
         setReference(candidate ?? null);
-        setComposerRect(measureComposerRect());
       }
     };
     const leave = (event: DragEvent) => {
-      if (event.relatedTarget instanceof Node && container.contains(event.relatedTarget)) {
-        if (composerOnlyRef.current) {
-          const composerEl = findComposerZoneElement(container);
-          if (composerEl === null || !composerEl.contains(event.relatedTarget)) {
-            clearHover();
-          }
-        }
+      if (event.relatedTarget instanceof Node && resolvedContainer.contains(event.relatedTarget)) {
         return;
       }
-      const bounds = container.getBoundingClientRect();
+      const bounds = resolvedContainer.getBoundingClientRect();
       if (
         event.relatedTarget !== null ||
-        event.target === container ||
+        event.target === resolvedContainer ||
         event.clientX <= bounds.left ||
         event.clientX >= bounds.right ||
         event.clientY <= bounds.top ||
@@ -156,7 +118,7 @@ export function ThreadReferenceDropTarget({
     };
     const drop = (event: DragEvent) => {
       const transfer = transferOf(event);
-      if (transfer !== null && insideTarget(event)) {
+      if (transfer !== null && insideContainer(event.target)) {
         const candidate = parseThreadReferenceDrag(transfer.getData(THREAD_REFERENCE_MIME));
         const matchesDragged =
           dragged === undefined ||
@@ -196,43 +158,18 @@ export function ThreadReferenceDropTarget({
       window.removeEventListener("blur", reset);
       window.removeEventListener("keydown", cancel, true);
     };
-  }, [container, editor]);
+  }, [container, containerRef, editor]);
 
-  if (reference === null) return null;
-
-  if (composerOnly && composerRect !== null) {
-    return (
-      <div
-        className={css.composerOverlay}
-        style={{
-          top: `${composerRect.top}px`,
-          left: `${composerRect.left}px`,
-          width: `${composerRect.width}px`,
-          height: `${composerRect.height}px`,
-        }}
-        data-thread-reference-drop="composer"
-        role="status"
-        aria-live="polite"
-      >
-        <div className={css.composerInvitation}>
-          <span className={css.composerHint}>{t("reference.dropTitle")}</span>
-          <span className={css.composerPreview} data-thread-reference-preview>
-            <ReferenceIconRegular kind="session" size={16} />
-            <span className={css.title}>{reference.title}</span>
-          </span>
-        </div>
-      </div>
-    );
-  }
+  if (suppressed || reference === null) return null;
 
   return (
     <div className={css.overlay} data-thread-reference-drop role="status" aria-live="polite">
       <div className={css.invitation}>
-        <div className={css.hint}>{t("reference.dropTitle")}</div>
-        <div className={css.preview} data-thread-reference-preview>
-          <ReferenceIconRegular kind="session" size={20} />
+        <span className={css.hint}>{t("reference.dropTitle")}</span>
+        <span className={css.preview} data-thread-reference-preview>
+          <ReferenceIconRegular kind="session" size={15} />
           <span className={css.title}>{reference.title}</span>
-        </div>
+        </span>
       </div>
     </div>
   );

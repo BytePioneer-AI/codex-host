@@ -72,7 +72,11 @@ import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
-import type { SidebarGroupRoomItem, WorkspaceBrowserProps } from "../contract/slots.ts";
+import type {
+  SessionOpenOptions,
+  SidebarGroupRoomItem,
+  WorkspaceBrowserProps,
+} from "../contract/slots.ts";
 import {
   ThreadSectionActions,
   type ThreadSectionManageRequest,
@@ -388,6 +392,8 @@ type SessionTreeProps = Pick<
     groupRooms: readonly SidebarGroupRoomItem[];
     /** Whether the local Group Chats section belongs in the active host scope. */
     showGroupsSection?: boolean;
+    /** Remote host IDs currently visible in scope (`undefined` means all remote hosts). */
+    scopedRemoteHostIds?: readonly string[] | undefined;
     shortcuts: readonly ShortcutCatalogEntry[];
     /** Always-mounted Session list snapshot. */
     list: SessionListState;
@@ -447,6 +453,8 @@ type SessionTreeProps = Pick<
     revealSessionId?: SessionId | undefined;
     /** Acknowledge that the chosen Session row has been revealed. */
     onSessionRevealed: (sessionId: SessionId) => void;
+    /** Optimistic Frame-0 selected session ID painted before next-rAF openSession runs. */
+    pendingSelectedId?: SessionId | undefined;
     /** Whether the host/workspace scope filter is actively narrowing visible rows. */
     hostScopeFiltered?: boolean;
     /** Whether the effective host scope is narrowed to one specific remote host. */
@@ -491,6 +499,7 @@ function SessionTree({
   list,
   groupRooms,
   showGroupsSection = true,
+  scopedRemoteHostIds,
   useSessionStatus,
   startSession,
   copyWorkingDirectory,
@@ -538,6 +547,7 @@ function SessionTree({
   onSessionRevealed,
   shortcuts,
   loadMoreSessions,
+  pendingSelectedId,
   hostScopeFiltered = false,
   singleRemoteHostScoped = false,
   onResetHostScope,
@@ -546,9 +556,11 @@ function SessionTree({
   const phoneSidebar = usePhoneSidebar();
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
   const statuses = useSessionStatus((s) => s);
-  const current = panelActive
-    ? undefined
-    : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
+  const current =
+    pendingSelectedId ??
+    (panelActive
+      ? undefined
+      : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id);
   // A tree shown in a descendant's Workspace still belongs to its root's own group.
   const ownWorkspaces = useMemo(
     () =>
@@ -1517,6 +1529,7 @@ function SessionTree({
             roomIds: recentGroupRooms.map((room) => room.roomId),
             showHost: !singleRemoteHostScoped,
             allowCreate: !singleRemoteHostScoped,
+            scopedRemoteHostIds,
           })}
         <NativeSections
           sections={nativeLayout}
@@ -1698,6 +1711,7 @@ function FlatList({
   list,
   groupRooms,
   showGroupsSection = true,
+  scopedRemoteHostIds,
   sessionIds,
   rowState,
   nativeSections,
@@ -1724,6 +1738,7 @@ function FlatList({
   onSessionRevealed,
   renderSlot,
   loadMoreSessions,
+  pendingSelectedId,
   hostScopeFiltered = false,
   singleRemoteHostScoped = false,
   onResetHostScope,
@@ -1751,10 +1766,12 @@ function FlatList({
   | "manageThreadSection"
   | "onLeaveArchivedOnly"
   | "loadMoreSessions"
+  | "pendingSelectedId"
   | "hostScopeFiltered"
   | "singleRemoteHostScoped"
   | "onResetHostScope"
   | "showGroupsSection"
+  | "scopedRemoteHostIds"
   | "t"
 > &
   ScrollBinding & {
@@ -1852,9 +1869,11 @@ function FlatList({
     },
   });
   useNativeDragAcceptance(drag !== null);
-  const currentId = panelActive
-    ? undefined
-    : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
+  const currentId =
+    pendingSelectedId ??
+    (panelActive
+      ? undefined
+      : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id);
   const visible = sidebarWindow(rows, limit, currentId, revealSessionId, { keepPinned: false });
   const hasOverflow =
     sidebarWindow(rows, SIDEBAR_PAGE_ROWS, currentId, revealSessionId, { keepPinned: false })
@@ -1962,6 +1981,7 @@ function FlatList({
             roomIds: recentGroupRooms.map((room) => room.roomId),
             showHost: !singleRemoteHostScoped,
             allowCreate: !singleRemoteHostScoped,
+            scopedRemoteHostIds,
           })}
         <NativeSections
           sections={nativeLayout}
@@ -2323,6 +2343,7 @@ function WorkspaceBrowserContent({
   useNativeThreads,
   useMovingSectionSessions,
   useGroupRooms,
+  useGroupListStatus,
   requestSearch,
   requestAddWorkspace,
   closeAddWorkspace,
@@ -2343,6 +2364,7 @@ function WorkspaceBrowserContent({
   const statuses = useSessionStatus((s) => s);
   const nativeThreadIds = useNativeThreads((ids) => ids);
   const groupRooms = useGroupRooms((rooms) => rooms);
+  const groupListStatus = useGroupListStatus((status) => status);
   const finePointer = useFinePointer();
   // Ordering remains live while the rail or search replaces the list body.
   const list = useSessions((state) => state);
@@ -2384,23 +2406,119 @@ function WorkspaceBrowserContent({
   const threadView = useThreadTreeView();
   const sectionExpansion = useStore((s) => s.sectionExpansion);
   const sessionOrderByAccount = useStore((s) => s.sessionOrderByAccount);
-  // Archived sessions are not openable: the row stays visible under the
-  // filter but a click explains instead of navigating.
-  const guardedOpen = (sessionId: SessionId): void => {
-    if (archivedSessionIds.includes(sessionId)) {
-      notifyArchivedNotOpenable();
+  const mainSessionId = Object.values(list.byId).find(
+    (session) => (session.retainedBy.mainView ?? 0) > 0,
+  )?.id;
+  const [pendingSelected, setPendingSelected] = useState<
+    { readonly id: SessionId; readonly token: number } | undefined
+  >(undefined);
+  const pendingTokenRef = useRef(0);
+  const pendingOpenFrameRef = useRef<number | null>(null);
+  const lastDispatchedOpenIdRef = useRef<SessionId | undefined>(undefined);
+  const cancelPendingOpen = useCallback(() => {
+    if (pendingOpenFrameRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pendingOpenFrameRef.current);
+      pendingOpenFrameRef.current = null;
+    }
+  }, []);
+  const pendingSelectedId =
+    pendingSelected !== undefined &&
+    !(mainSessionId === pendingSelected.id && !panelActive) &&
+    !archivedSessionIds.includes(pendingSelected.id)
+      ? pendingSelected.id
+      : undefined;
+  const prevMainSessionRef = useRef(mainSessionId);
+  const prevPanelActiveRef = useRef(panelActive);
+  useEffect(() => {
+    const prevMain = prevMainSessionRef.current;
+    const prevPanelActive = prevPanelActiveRef.current;
+    prevMainSessionRef.current = mainSessionId;
+    prevPanelActiveRef.current = panelActive;
+    if (pendingSelected === undefined) return;
+    if (mainSessionId === pendingSelected.id && !panelActive) {
+      if (lastDispatchedOpenIdRef.current === pendingSelected.id) {
+        lastDispatchedOpenIdRef.current = undefined;
+      }
+      setPendingSelected((current) => (current === pendingSelected ? undefined : current));
       return;
     }
-    threadView.selectSidebarRow(sessionId);
-    open(sessionId);
-  };
+    if (archivedSessionIds.includes(pendingSelected.id) || (!prevPanelActive && panelActive)) {
+      cancelPendingOpen();
+      setPendingSelected((current) => (current === pendingSelected ? undefined : current));
+      return;
+    }
+    if (prevMain !== mainSessionId && mainSessionId !== pendingSelected.id) {
+      const isStaleDispatchedSettling =
+        pendingOpenFrameRef.current !== null && mainSessionId === lastDispatchedOpenIdRef.current;
+      if (!isStaleDispatchedSettling) {
+        cancelPendingOpen();
+        setPendingSelected((current) => (current === pendingSelected ? undefined : current));
+      }
+    }
+  }, [archivedSessionIds, cancelPendingOpen, mainSessionId, panelActive, pendingSelected]);
+  useEffect(() => () => cancelPendingOpen(), [cancelPendingOpen]);
+  useEffect(() => {
+    if (pendingSelected === undefined) return;
+    const timer = window.setTimeout(() => {
+      cancelPendingOpen();
+      setPendingSelected((current) => (current === pendingSelected ? undefined : current));
+    }, 2_000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [cancelPendingOpen, pendingSelected]);
+  const guardedStartSession = useCallback(
+    (workspaceId?: WorkspaceId): void => {
+      cancelPendingOpen();
+      lastDispatchedOpenIdRef.current = undefined;
+      setPendingSelected(undefined);
+      startSession(workspaceId);
+    },
+    [cancelPendingOpen, startSession],
+  );
+  // Archived sessions are not openable: the row stays visible under the
+  // filter but a click explains instead of navigating.
+  const guardedOpen = useCallback(
+    (sessionId: SessionId, options?: SessionOpenOptions): void => {
+      if (archivedSessionIds.includes(sessionId)) {
+        notifyArchivedNotOpenable();
+        return;
+      }
+      threadView.selectSidebarRow(sessionId);
+      if (
+        options?.split === true ||
+        typeof requestAnimationFrame !== "function" ||
+        (sessionId === mainSessionId && !panelActive)
+      ) {
+        cancelPendingOpen();
+        lastDispatchedOpenIdRef.current = undefined;
+        setPendingSelected(undefined);
+        open(sessionId, options);
+        return;
+      }
+      cancelPendingOpen();
+      const token = ++pendingTokenRef.current;
+      setPendingSelected({ id: sessionId, token });
+      pendingOpenFrameRef.current = requestAnimationFrame(() => {
+        pendingOpenFrameRef.current = null;
+        lastDispatchedOpenIdRef.current = sessionId;
+        open(sessionId, options);
+      });
+    },
+    [
+      archivedSessionIds,
+      cancelPendingOpen,
+      mainSessionId,
+      notifyArchivedNotOpenable,
+      open,
+      panelActive,
+      threadView,
+    ],
+  );
   const leaveArchivedOnly = (): void => {
     actions.setArchivedFilter("default");
   };
   const workspaceReady = workspacePhase === "ready" && workspaceStreamState !== "loading";
-  const mainSessionId = Object.values(list.byId).find(
-    (session) => (session.retainedBy.mainView ?? 0) > 0,
-  )?.id;
   const currentBlank =
     mainSessionId !== undefined && list.byId[mainSessionId]?.blank === true
       ? mainSessionId
@@ -2764,9 +2882,42 @@ function WorkspaceBrowserContent({
     localPaginationInScope,
     scopedWorkspaces,
   ]);
+  const scopedRemoteHostIds = useMemo<readonly string[] | undefined>(() => {
+    if (!hasRemote || !hostScopeFiltered) return undefined;
+    const selectedHost = effectiveHostScopeFilter.selectedHost;
+    if (selectedHost !== "all") {
+      return selectedHost === "local" ? [] : [selectedHost];
+    }
+    const visibleRemoteHosts = new Set<string>();
+    for (const workspace of orderedWorkspaces) {
+      const hostId = workspace.remote?.hostId;
+      if (hostId === undefined) continue;
+      const hostScope = effectiveHostScopeFilter.perHost[hostId];
+      if (hostScope?.mode === "selected") {
+        if (scopedWorkspaces.some((item) => item.remote?.hostId === hostId)) {
+          visibleRemoteHosts.add(hostId);
+        }
+      } else {
+        visibleRemoteHosts.add(hostId);
+      }
+    }
+    return [...visibleRemoteHosts];
+  }, [hasRemote, hostScopeFiltered, effectiveHostScopeFilter, orderedWorkspaces, scopedWorkspaces]);
+  const scopedFailedRemoteHostIds = useMemo(() => {
+    if (groupListStatus.failedHostIds.length === 0) return [];
+    if (scopedRemoteHostIds === undefined) return groupListStatus.failedHostIds;
+    return groupListStatus.failedHostIds.filter((hostId) => scopedRemoteHostIds.includes(hostId));
+  }, [groupListStatus.failedHostIds, scopedRemoteHostIds]);
   const showGroupsSection = singleRemoteHostScoped
-    ? scopedGroupRooms.length > 0
-    : localPaginationInScope || scopedGroupRooms.length > 0;
+    ? scopedGroupRooms.length > 0 ||
+      groupListStatus.loading ||
+      groupListStatus.listError ||
+      scopedFailedRemoteHostIds.length > 0
+    : localPaginationInScope ||
+      scopedGroupRooms.length > 0 ||
+      groupListStatus.loading ||
+      groupListStatus.listError ||
+      scopedFailedRemoteHostIds.length > 0;
   const scopedSessionIds = useMemo<ReadonlySet<SessionId> | null>(() => {
     if (!hostScopeFiltered) return null;
     return new Set(
@@ -2906,7 +3057,7 @@ function WorkspaceBrowserContent({
     () => deriveActivityView(scopedList, rowState, statuses),
     [scopedList, rowState, statuses],
   );
-  const activityCurrentId = panelActive ? undefined : mainSessionId;
+  const activityCurrentId = pendingSelectedId ?? (panelActive ? undefined : mainSessionId);
   const markAllActivityRead = useCallback(
     (sessionIds: readonly SessionId[]): void => {
       if (sessionIds.length === 0) return;
@@ -2928,7 +3079,7 @@ function WorkspaceBrowserContent({
   };
   const composingRef = useRef(false);
 
-  const openSearchResult = (sessionId: SessionId): void => {
+  const openSearchResult = (sessionId: SessionId, options?: SessionOpenOptions): void => {
     if (archivedSessionIds.includes(sessionId)) {
       notifyArchivedNotOpenable();
       return;
@@ -2957,8 +3108,11 @@ function WorkspaceBrowserContent({
     setRevealSessionId(sessionId);
     setQuery("");
     setSearchExpanded(false);
+    cancelPendingOpen();
+    lastDispatchedOpenIdRef.current = undefined;
+    setPendingSelected(undefined);
     threadView.reveal(sessionId);
-    open(sessionId);
+    open(sessionId, options);
   };
   const acknowledgeSessionReveal = (sessionId: SessionId): void => {
     const node = scrollRef.current;
@@ -3459,7 +3613,7 @@ function WorkspaceBrowserContent({
           side="right"
           onPick={(workspaceId) => {
             closeAddWorkspace();
-            startSession(workspaceId);
+            guardedStartSession(workspaceId);
           }}
           onClose={() => {
             closeAddWorkspace();
@@ -3548,6 +3702,7 @@ function WorkspaceBrowserContent({
               list={scopedList}
               groupRooms={scopedGroupRooms}
               showGroupsSection={showGroupsSection}
+              scopedRemoteHostIds={scopedRemoteHostIds}
               sessionIds={scopedFlatSessionIds}
               rowState={rowState}
               nativeSections={scopedNativeSections}
@@ -3561,6 +3716,7 @@ function WorkspaceBrowserContent({
               animationResetKey={animationResetKey}
               useSessionStatus={useSessionStatus}
               open={guardedOpen}
+              pendingSelectedId={pendingSelectedId}
               onSessionRenameRequest={requestSessionRename}
               renderSlot={renderSlot}
               setSessionOrder={saveSessionOrder}
@@ -3585,6 +3741,7 @@ function WorkspaceBrowserContent({
               list={scopedList}
               groupRooms={scopedGroupRooms}
               showGroupsSection={showGroupsSection}
+              scopedRemoteHostIds={scopedRemoteHostIds}
               shortcuts={shortcuts}
               useSessionStatus={useSessionStatus}
               onSessionRenameRequest={requestSessionRename}
@@ -3612,9 +3769,10 @@ function WorkspaceBrowserContent({
               finePointer={finePointer && canManageThreadSections}
               manageThreadSection={manageThreadSection}
               onLeaveArchivedOnly={leaveArchivedOnly}
-              startSession={startSession}
+              startSession={guardedStartSession}
               copyWorkingDirectory={copyWorkingDirectory}
               open={guardedOpen}
+              pendingSelectedId={pendingSelectedId}
               insertWorkspaceBefore={insertWorkspaceBefore}
               moveWorkspaceToSection={moveWorkspaceToSection}
               revealSessionId={revealSessionId}

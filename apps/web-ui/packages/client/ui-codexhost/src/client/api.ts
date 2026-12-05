@@ -1,10 +1,21 @@
 /** Thin client for the CodexHost server's `codexhost/*` RPC methods. */
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
+  DROPPED_FOLDER_RESOLVE_METHOD,
+  droppedFolderResolveParamsSchema,
+  droppedFolderResolveResultSchema,
+  type DroppedFolderResolveParams,
+  codexAccountListResultSchema,
+  codexAccountUsageResultSchema,
   DELEGATION_HOST_HARNESSES_METHOD,
   DELEGATION_REMOTE_HOSTS_METHOD,
   delegationHostHarnessesResultSchema,
   delegationRemoteHostsResultSchema,
+  HARNESS_INSTALLATION_METHOD,
+  harnessAccountInspectResultSchema,
+  harnessAccountSourceListResultSchema,
+  harnessInstallationStateSchema,
+  harnessPluginListResultSchema,
   harnessSessionImportResultSchema,
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
@@ -13,6 +24,7 @@ import {
   releaseAnnouncementGetParamsSchema,
   releaseAnnouncementGetResultSchema,
   remotePeerCreateDirResultSchema,
+  remotePeerEnableRelayResultSchema,
   remotePeerListDirsResultSchema,
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
@@ -38,6 +50,7 @@ import {
   type RemotePeerAddParams,
   type RemotePeerCreateWorkspaceParams,
   type RemotePeerDeleteWorkspaceParams,
+  type RemotePeerEnableRelayParams,
   type RemotePeerPairingReport,
   type RemotePeerRenameWorkspaceParams,
   type RemotePeerSyncMeshParams,
@@ -111,12 +124,17 @@ async function call<T>(method: string, args: Record<string, unknown>): Promise<T
   return envelope.result.value;
 }
 
-export async function checkHostUpdate(signal: AbortSignal) {
+async function callHostRpc(
+  method: string,
+  params: Record<string, unknown>,
+  signal: AbortSignal,
+  failureMessage: string,
+): Promise<unknown> {
   const response = await fetch("api/ch/v1/rpc", {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ method: "codexhost/update/check", params: {} }),
+    body: JSON.stringify({ method, params }),
     signal,
   });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
@@ -124,9 +142,66 @@ export async function checkHostUpdate(signal: AbortSignal) {
     result?: unknown;
     error?: { message?: string };
   };
-  if (reply.error) throw new Error(reply.error.message ?? "Update check failed");
-  return updateCheckResultSchema.parse(reply.result);
+  if (reply.error) throw new Error(reply.error.message ?? failureMessage);
+  return reply.result;
 }
+
+export async function checkHostUpdate(signal: AbortSignal) {
+  return updateCheckResultSchema.parse(
+    await callHostRpc("codexhost/update/check", {}, signal, "Update check failed"),
+  );
+}
+
+export const opsStripApi = {
+  listCodexAccounts: async (signal: AbortSignal) =>
+    codexAccountListResultSchema.parse(
+      await callHostRpc("codexhost/account/list", {}, signal, "Codex account list failed"),
+    ),
+  refreshCodexAccounts: async (signal: AbortSignal) =>
+    codexAccountListResultSchema.parse(
+      await callHostRpc("codexhost/account/refresh", {}, signal, "Codex account refresh failed"),
+    ),
+  inspectCodexAccountUsage: async (accountId: string, signal: AbortSignal, refresh?: boolean) =>
+    codexAccountUsageResultSchema.parse(
+      await callHostRpc(
+        "codexhost/account/usage/inspect",
+        refresh ? { accountId, refresh: true } : { accountId },
+        signal,
+        "Codex account usage inspect failed",
+      ),
+    ),
+  listHarnessAccountSources: async (signal: AbortSignal) =>
+    harnessAccountSourceListResultSchema.parse(
+      await callHostRpc(
+        "codexhost/harness/accounts/sources",
+        {},
+        signal,
+        "Harness account sources failed",
+      ),
+    ),
+  inspectHarnessAccount: async (harnessId: string, signal: AbortSignal, refresh?: boolean) =>
+    harnessAccountInspectResultSchema.parse(
+      await callHostRpc(
+        "codexhost/harness/accounts/inspect",
+        refresh ? { harnessId, refresh: true } : { harnessId },
+        signal,
+        "Harness account inspect failed",
+      ),
+    ),
+  listHarnessPlugins: async (signal: AbortSignal) =>
+    harnessPluginListResultSchema.parse(
+      await callHostRpc("codexhost/harness/plugins/list", {}, signal, "Harness plugin list failed"),
+    ),
+  checkHarnessInstallation: async (harnessId: string, signal: AbortSignal) =>
+    harnessInstallationStateSchema.parse(
+      await callHostRpc(
+        HARNESS_INSTALLATION_METHOD,
+        { harnessId, action: "check" },
+        signal,
+        "Harness installation check failed",
+      ),
+    ),
+};
 
 export async function getReleaseAnnouncement(
   signal: AbortSignal,
@@ -525,6 +600,16 @@ export const queueMessageEditApi = {
   },
 };
 
+/** Locate a folder dropped onto the composer on the Host running this Web server. */
+export const droppedFolderApi = {
+  resolve: async (request: DroppedFolderResolveParams) =>
+    droppedFolderResolveResultSchema.parse(
+      await call<unknown>(DROPPED_FOLDER_RESOLVE_METHOD, {
+        request: droppedFolderResolveParamsSchema.parse(request),
+      }),
+    ),
+};
+
 export const skillLibraryApi = {
   list: async (sessionId: string) =>
     skillsListResultSchema.parse(await call<unknown>("codexhost/skills/list", { sessionId })),
@@ -581,6 +666,10 @@ export const remotePeersApi = {
     remotePeerTestResultSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.test, input)),
   syncMesh: async (input: RemotePeerSyncMeshParams) =>
     remotePeerPairingReportSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.syncMesh, input)),
+  enableRelay: async (input: RemotePeerEnableRelayParams) =>
+    remotePeerEnableRelayResultSchema.parse(
+      await call<unknown>(REMOTE_PEERS_METHODS.enableRelay, input),
+    ),
   listSshConfigHosts: async () =>
     parseSshListConfigHostsResult(await call<unknown>(REMOTE_PEER_SSH_METHODS.listConfigHosts, {})),
   testSsh: async (input: RemotePeerSshConnectParams) =>

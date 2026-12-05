@@ -5,7 +5,7 @@
  * composited during fast scrolling or streaming, so blur on the whole
  * transcript grows graphics memory with the rows scrolled past.
  */
-import { useLayoutEffect, type RefObject } from "react";
+import { useEffect, type RefObject } from "react";
 
 const NEAR_VIEWPORT_ATTRIBUTE = "data-chat-near-viewport";
 const DEFAULT_MARGIN_PX = 440;
@@ -58,26 +58,14 @@ function observerFor(scrollport: Element, marginPx: number): ScrollportObserverE
   return created;
 }
 
-function isRowNearScrollport(row: Element, scrollport: Element, marginPx: number): boolean {
-  const scrollHeight = scrollport.clientHeight;
-  if (scrollHeight <= 0) {
-    // Non-layout environments (e.g. JSDOM) report 0px; stay marked until IO reports.
-    return true;
-  }
-  const scrollRect = scrollport.getBoundingClientRect();
-  const rowRect = row.getBoundingClientRect();
-  if (scrollRect.height <= 0 && rowRect.height <= 0) {
-    return true;
-  }
-  return rowRect.bottom >= scrollRect.top - marginPx && rowRect.top <= scrollRect.bottom + marginPx;
-}
-
 /**
  * Keep the near-viewport mark on one mounted top-level row current.
- * Synchronously checks layout bounds before paint so visible rows render with
- * blur on their first frame (no flash) while offscreen rows never allocate
- * initial backdrop-filter backing stores. Unmounted or hidden row shells drop
- * the mark and skip observer registration.
+ * Registers the row with one shared scrollport `IntersectionObserver` inside
+ * `useEffect` so switching threads never interleaves synchronous
+ * `getBoundingClientRect()` reads with sibling DOM mutations (`hidden`,
+ * `data-chat-empty`). Offscreen rows stay unmarked and never allocate initial
+ * `backdrop-filter` backing stores; visible rows receive the mark on the
+ * observer's initial batch delivery.
  *
  * Process-group members carry no mark: their group is the row, and the
  * group's capped body would clip their own observation. A transcript outside
@@ -86,7 +74,7 @@ function isRowNearScrollport(row: Element, scrollport: Element, marginPx: number
  * @param active - whether the Seat's content is currently mounted and visible.
  */
 export function useNearViewport(ref: RefObject<Element | null>, active: boolean): void {
-  useLayoutEffect(() => {
+  useEffect(() => {
     const row = ref.current;
     if (row === null) return;
     if (!active || row.matches("[data-chat-flow-key] *")) {
@@ -98,12 +86,11 @@ export function useNearViewport(ref: RefObject<Element | null>, active: boolean)
       row.setAttribute(NEAR_VIEWPORT_ATTRIBUTE, "");
       return;
     }
-    const marginPx = computeNearViewportMarginPx(scrollport.clientHeight);
-    const shared = observerFor(scrollport, marginPx);
-    row.toggleAttribute(
-      NEAR_VIEWPORT_ATTRIBUTE,
-      isRowNearScrollport(row, scrollport, shared.marginPx),
-    );
+    const existing = observers.get(scrollport);
+    const shared =
+      existing !== undefined && existing.observedCount > 0
+        ? existing
+        : observerFor(scrollport, computeNearViewportMarginPx(scrollport.clientHeight));
     shared.observedRows.add(row);
     shared.observedCount += 1;
     shared.observer.observe(row);

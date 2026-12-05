@@ -3140,11 +3140,13 @@ it("guards stale cross-epoch catalog pages, preserves supplemented parents acros
     async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
       const input = body as Record<string, unknown>;
       if (route === "snapshot") {
-        if (input.truncateToolOutput !== true) {
+        const isViewSnapshot = Array.isArray(input.knownTurns);
+        if (isViewSnapshot) {
+          assert.equal(input.truncateToolOutput, true);
           snapshotCalls++;
           onSnapshotStart?.(String(input.threadId));
         }
-        if (holdSnapshot && input.truncateToolOutput !== true) {
+        if (holdSnapshot && isViewSnapshot) {
           const gate = holdSnapshot;
           holdSnapshot = undefined;
           await gate.promise;
@@ -4607,12 +4609,14 @@ it("does not revive zombie peer interaction cards when peer disconnects or reset
         const input = body as Record<string, unknown>;
         if (route === "respond") return { resolved: true } as T;
         if (route === "snapshot") {
+          const isBackgroundProbe =
+            input.truncateToolOutput === true && !Array.isArray(input.knownTurns);
           return {
             cursor: { epoch, sequence: 10 },
             thread: { ...row, turns: [] },
             turnsPage: { data: row.turns, nextCursor: null },
             configuration: { native: {} },
-            interactions: input.truncateToolOutput === true ? [] : pendingInteractions,
+            interactions: isBackgroundProbe ? [] : pendingInteractions,
           } as T;
         }
         const method = String(input.method);
@@ -4791,12 +4795,14 @@ it("recovers pending peer interactions on reconnect/reset even when a pre-discon
         const input = body as Record<string, unknown>;
         if (route === "respond") return { resolved: true } as T;
         if (route === "snapshot") {
+          const isBackgroundProbe =
+            input.truncateToolOutput === true && !Array.isArray(input.knownTurns);
           return {
             cursor: { epoch, sequence: 10 },
             thread: { ...row, turns: [] },
             turnsPage: { data: row.turns, nextCursor: null },
             configuration: { native: {} },
-            interactions: input.truncateToolOutput === true ? [] : pendingInteractions,
+            interactions: isBackgroundProbe ? [] : pendingInteractions,
           } as T;
         }
         const method = String(input.method);
@@ -5019,7 +5025,7 @@ it("does not reuse a pre-disconnect ChThreadHistory snapshot refresh across same
         const input = body as Record<string, unknown>;
         if (route === "respond") return { resolved: true } as T;
         if (route === "snapshot") {
-          if (input.truncateToolOutput === true) {
+          if (input.truncateToolOutput === true && !Array.isArray(input.knownTurns)) {
             return {
               cursor: { epoch, sequence: 10 },
               thread: { ...row, turns: [] },
@@ -6535,4 +6541,135 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
   peerPresent = false;
   await remote.refresh();
   assert.deepEqual(workspaces.pinnedSessionIds(), ["local-1"]);
+});
+
+it("restores nativeConnection projection on an open Peer thread view after reconnect without manual retry", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-peer-native-connection-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const peerHostId = "remote-peer:peer-reconnect";
+  const epoch = "11111111-1111-4111-8111-111111111111";
+  let peerOnline = true;
+  const listeners = new Set<(update: HostClientUpdate) => void>();
+  const threadRow = {
+    id: "t-1",
+    cwd: "/remote/repo",
+    name: "Reconnect Thread",
+    modelProvider: "openai",
+    createdAt: 100,
+    updatedAt: 200,
+    status: { type: "idle" as const },
+  };
+  const transport: PeerChTransport = {
+    async post<T>(route, body) {
+      if (route === "snapshot") {
+        return {
+          cursor: { epoch, sequence: 1 },
+          thread: { ...threadRow, turns: [] },
+          turnsPage: { data: [], nextCursor: null },
+          configuration: {},
+          queue: { items: [], pausedReason: null },
+          interactions: [],
+        } as T;
+      }
+      if (route !== "rpc") throw new Error(`Unexpected peer route: ${route}`);
+      const { method } = body as { method: string };
+      if (method === "codexhost/thread/catalog/read") {
+        return {
+          threads: [{ ...threadRow, turns: [] }],
+          ownership: [{ threadId: threadRow.id, owner: "codex" }],
+          officialCursor: { live: null },
+          archivedThreadIds: [],
+        } as T;
+      }
+      if (method === "codexhost/thread/pins/list") return { threadIds: [] } as T;
+      if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+      if (method === "codexhost/thread/usage/inspect") return { usage: null } as T;
+      if (method === "codexhost/thread/inspect") {
+        return { owner: "codex", available: true } as T;
+      }
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] } as T;
+      throw new Error(`Unexpected peer rpc: ${method}`);
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => listeners.delete(listener);
+    },
+    manifest: () => ({
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "peer-box",
+      epoch,
+      projects: [{ id: "p1", name: "Repo", path: "/remote/repo", threadIds: ["t-1"] }],
+    }),
+  };
+
+  const workspaces = new Workspaces(new DataDir(dir), dir, true);
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  workspaces.register(rpc, streams);
+
+  const peerProvider: RemotePeerProvider = {
+    source: () => undefined,
+    client: (h) =>
+      h === peerHostId ? ({ state: peerOnline ? "connected" : "offline" } as never) : undefined,
+  };
+  const source = new PeerThreadSource({
+    hostId: peerHostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => remote.hostsChanged(peerHostId),
+    onThreadChanged: (tid) => peerProvider.onThreadChanged?.(peerHostId, tid),
+    onConnection: (online) => peerProvider.onConnection?.(peerHostId, online),
+    onReset: (e, full) => peerProvider.onReset?.(peerHostId, e, full),
+  });
+  peerProvider.source = (h) => (h === peerHostId ? source : undefined);
+
+  const remote = new RemoteSessions(
+    new EventHub("remote-peer-native-connection"),
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId: peerHostId,
+            online: peerOnline,
+            epoch,
+            displayName: "Peer Box",
+            projects: [{ id: "p1", name: "Repo", path: "/remote/repo", threadIds: ["t-1"] }],
+          },
+        ];
+      }
+      throw new Error(`Unexpected op: ${op.kind}`);
+    },
+    workspaces,
+    peerProvider,
+  );
+  remote.install(rpc, streams);
+  t.after(() => {
+    remote.close();
+    source.close();
+  });
+
+  await remote.refresh();
+  const sid = remoteSessionId(peerHostId, "t-1");
+  const view = await remote.read(sid);
+  assert.deepEqual(view.log.projections.nativeConnection, { state: "connected" });
+
+  // Peer temporarily drops offline: open thread view enters reconnecting with offline notice.
+  peerOnline = false;
+  for (const listener of listeners) listener({ type: "connection", online: false });
+  assert.deepEqual(view.log.projections.nativeConnection, {
+    state: "reconnecting",
+    message: "Remote peer offline; check its connection.",
+  });
+
+  // Peer automatically reconnects and refreshes catalog without calling remote.read(sid).
+  peerOnline = true;
+  for (const listener of listeners) {
+    listener({ type: "connection", online: true });
+    listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+  }
+  await remote.refresh();
+  assert.deepEqual(view.log.projections.nativeConnection, { state: "connected" });
 });

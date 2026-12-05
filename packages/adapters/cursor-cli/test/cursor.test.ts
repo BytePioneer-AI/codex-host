@@ -153,13 +153,15 @@ describe("Cursor native configuration", () => {
       vi.spyOn(CursorTransport.prototype, "open").mockImplementation(async function (
         this: CursorTransport,
       ) {
-        this.replay = native.turns.map((turn) => ({
-          sessionId: info.sessionId,
-          update: {
-            sessionUpdate: "user_message_chunk",
-            content: { type: "text", text: turn.text },
-          },
-        }));
+        vi.spyOn(this, "replay", "get").mockReturnValue(
+          native.turns.map((turn) => ({
+            sessionId: info.sessionId,
+            update: {
+              sessionUpdate: "user_message_chunk",
+              content: { type: "text", text: turn.text },
+            },
+          })),
+        );
         return info;
       });
       try {
@@ -700,7 +702,7 @@ describe("Cursor interactions", () => {
       questions: [{ id: "q", prompt: "Which?", options: [{ id: "a", label: "A" }] }],
     });
     expect(outputs.filter((x) => x.kind === "interaction")).toHaveLength(2);
-    interactions.cancel();
+    interactions.cancelAll();
     expect(await plan).toEqual({ outcome: { outcome: "cancelled" } });
     expect(await question).toEqual({ outcome: { outcome: "cancelled" } });
   });

@@ -39,6 +39,13 @@ import {
 export type NativeClientReply =
   { result: JsonValue } | { error: { code: number; message: string } };
 
+export interface NativeSnapshotExtras {
+  readonly includeQueue?: boolean | undefined;
+  readonly handoff?: Promise<ThreadHandoffMetadata | undefined> | undefined;
+  readonly roleSnapshot?: Promise<ThreadRoleSnapshot | undefined> | undefined;
+  readonly clientIdForTurn?: ((turnId: string) => string | undefined) | undefined;
+}
+
 export interface NativeClientChannelDependencies {
   readonly events: ClientChannelEvents;
   readonly asyncQuestions?: NativeAsyncQuestions;
@@ -620,7 +627,11 @@ export class NativeClientChannel {
     return this.#request(method, params);
   }
 
-  async #request(method: string, params: JsonObject): Promise<NativeClientReply> {
+  async #request(
+    method: string,
+    params: JsonObject,
+    options?: { onRetry?: () => void },
+  ): Promise<NativeClientReply> {
     const threadId = threadIdFromParams(params);
     if (method === "codexhost/thread/collaboration-mode/select") {
       if (!threadId || (params.mode !== "plan" && params.mode !== "default"))
@@ -683,7 +694,7 @@ export class NativeClientChannel {
         method === "thread/queue/add" ||
         method === "thread/queue/start" ||
         method === "codexhost/thread/queue/send-now");
-    if (!sending) return this.#dispatchRequest(method, params);
+    if (!sending) return this.#dispatchRequest(method, params, options);
     const pending = this.#unconfirmedModes.get(threadId);
     if (
       pending &&
@@ -702,7 +713,7 @@ export class NativeClientChannel {
       };
     this.#sending.set(threadId, (this.#sending.get(threadId) ?? 0) + 1);
     try {
-      return await this.#dispatchRequest(method, params);
+      return await this.#dispatchRequest(method, params, options);
     } finally {
       const remaining = (this.#sending.get(threadId) ?? 1) - 1;
       if (remaining) this.#sending.set(threadId, remaining);
@@ -710,7 +721,11 @@ export class NativeClientChannel {
     }
   }
 
-  async #dispatchRequest(method: string, params: JsonObject): Promise<NativeClientReply> {
+  async #dispatchRequest(
+    method: string,
+    params: JsonObject,
+    options?: { onRetry?: () => void },
+  ): Promise<NativeClientReply> {
     const generation = this.#generationToken;
     const stale = (): NativeClientReply => ({
       error: {
@@ -831,6 +846,7 @@ export class NativeClientChannel {
     // read errors within one bounded window; persistent errors and writes stay intact.
     for (const delayMs of [50, 100, 200, 400]) {
       if (!shouldRetryMaterialization(reply)) break;
+      options?.onRetry?.();
       await delay(delayMs);
       if (generation !== this.#generationToken) return stale();
       reply = await this.#host.request(method, params);
@@ -1071,7 +1087,11 @@ export class NativeClientChannel {
       .concat(this.#asyncQuestions.interactions(threadId, prefix));
   }
 
-  async snapshot(threadId: string, options: ClientSnapshotOptions): Promise<ClientThreadSnapshot> {
+  async snapshot(
+    threadId: string,
+    options: ClientSnapshotOptions,
+    extras?: NativeSnapshotExtras,
+  ): Promise<ClientThreadSnapshot> {
     const refreshing = this.#host.refreshBeforeRequest?.();
     if (refreshing) {
       await refreshing.catch(() => {
@@ -1126,7 +1146,49 @@ export class NativeClientChannel {
             this.observeResponse("thread/resume", params, resumed);
         }
       }
-      const read = await this.#request("thread/read", { threadId, includeTurns: false });
+      const applyHistory = this.#asyncQuestions.captureHistory(threadId);
+      let readRetrying = false;
+      let readFailed = false;
+      const readPromise = this.#request(
+        "thread/read",
+        { threadId, includeTurns: false },
+        {
+          onRetry: () => {
+            readRetrying = true;
+          },
+        },
+      ).then((reply) => {
+        if ("error" in reply) readFailed = true;
+        return reply;
+      });
+      readPromise.catch(() => {});
+      // Yield two microtasks so a fast empty-rollout retry or immediate thread/read
+      // failure defers sibling RPCs until metadata materializes, while real IPC
+      // round-trips still dispatch thread/turns/list and thread/queue/list in parallel.
+      await Promise.resolve();
+      await Promise.resolve();
+      if (readRetrying || readFailed) {
+        const read = await readPromise;
+        assertGeneration();
+        if ("error" in read)
+          throw new ClientChannelRequestError(read.error.code, read.error.message);
+      }
+      const [read, turnsReply, queueReply, handoff, roleSnapshot] = await Promise.all([
+        readPromise,
+        this.#request("thread/turns/list", {
+          threadId,
+          limit: 5,
+          sortDirection: "desc",
+          itemsView: "full",
+        }),
+        extras?.includeQueue
+          ? nativeSendError
+            ? Promise.resolve<NativeClientReply>({ result: { data: [] } })
+            : this.#request("thread/queue/list", { threadId })
+          : Promise.resolve<NativeClientReply | undefined>(undefined),
+        extras?.handoff ?? Promise.resolve(undefined),
+        extras?.roleSnapshot ?? Promise.resolve(undefined),
+      ]);
       assertGeneration();
       if ("error" in read) throw new ClientChannelRequestError(read.error.code, read.error.message);
       const thread = resultThread(read);
@@ -1134,16 +1196,10 @@ export class NativeClientChannel {
         throw new Error("Native Codex did not return the requested Thread");
       if (typeof thread.modelProvider !== "string" || thread.modelProvider.length === 0)
         throw new Error("Native Codex Thread has no modelProvider");
-      const applyHistory = this.#asyncQuestions.captureHistory(threadId);
-      const turnsReply = await this.#request("thread/turns/list", {
-        threadId,
-        limit: 5,
-        sortDirection: "desc",
-        itemsView: "full",
-      });
-      assertGeneration();
       if ("error" in turnsReply)
         throw new ClientChannelRequestError(turnsReply.error.code, turnsReply.error.message);
+      if (queueReply && "error" in queueReply)
+        throw new ClientChannelRequestError(queueReply.error.code, queueReply.error.message);
       const turnsResult = resultObject(turnsReply) ?? {};
       const data = Array.isArray(turnsResult.data) ? turnsResult.data : [];
       applyHistory(data);
@@ -1152,6 +1208,26 @@ export class NativeClientChannel {
         nextCursor: typeof turnsResult.nextCursor === "string" ? turnsResult.nextCursor : null,
       };
       const activeTurnId = data.map(turnIdFromPage).find((id): id is string => id !== undefined);
+      let queueSnapshot: ClientThreadSnapshot["queue"];
+      if (extras?.includeQueue && queueReply && "result" in queueReply) {
+        const items =
+          isRecord(queueReply.result) && Array.isArray(queueReply.result.data)
+            ? queueReply.result.data.map((item) =>
+                isRecord(item)
+                  ? { ...item, clientUserMessageId: item.clientUserMessageId ?? item.id }
+                  : item,
+              )
+            : [];
+        const latestTurn = data[0];
+        const latestStatus = isRecord(latestTurn) ? latestTurn.status : undefined;
+        const pausedReason =
+          items.length > 0 &&
+          !activeTurnId &&
+          (latestStatus === "interrupted" || latestStatus === "failed")
+            ? latestStatus
+            : null;
+        queueSnapshot = { items, pausedReason } as ClientThreadSnapshot["queue"];
+      }
       const configuration = this.#configuration.get(threadId);
       const nativeInteractionError = this.#interactionErrors.get(threadId);
       const pendingMode = this.#unconfirmedModes.get(threadId);
@@ -1162,6 +1238,7 @@ export class NativeClientChannel {
         thread: {
           ...thread,
           turns: [],
+          ...(roleSnapshot ? { roleSnapshot } : {}),
           ...(nativeSendError ? { nativeSendError } : {}),
           ...(nativeInteractionError ? { nativeInteractionError } : {}),
         },
@@ -1174,8 +1251,17 @@ export class NativeClientChannel {
               ? undefined
               : this.#collaborationModes.get(threadId),
         },
+        ...(queueSnapshot ? { queue: queueSnapshot } : {}),
         interactions: this.interactions(threadId),
+        ...(handoff ? { handoff } : {}),
       });
+      if (extras?.clientIdForTurn) {
+        for (const turn of snapshot.turnsPage.data) {
+          const clientId = extras.clientIdForTurn(turn.id);
+          const user = turn.items.find((item) => item.type === "userMessage");
+          if (clientId && user && typeof user.clientId !== "string") user.clientId = clientId;
+        }
+      }
       assertGeneration();
       if (publishRecoveredMode) this.#unconfirmedModes.delete(threadId);
       // The first Turn creates the rollout that resume needs to verify the mode.

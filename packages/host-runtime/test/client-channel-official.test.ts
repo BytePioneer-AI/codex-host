@@ -1309,3 +1309,123 @@ it("routes thread/revert for official Codex threads through ClientChannelHost", 
     undefined,
   );
 });
+
+it("dispatches thread/read, thread/turns/list, and thread/queue/list in parallel during snapshot", async () => {
+  const arrived = new Set<string>();
+  const barrier = Promise.withResolvers<void>();
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => {},
+    async request(method, params): Promise<NativeClientReply> {
+      if (method === "thread/resume") {
+        return {
+          result: {
+            thread: {
+              id: String(params.threadId),
+              cwd: "/tmp/ws",
+              modelProvider: "openai",
+              createdAt: 1,
+              updatedAt: 1,
+              status: { type: "idle" },
+              turns: [],
+            },
+            model: "gpt-5.4",
+            collaborationMode: null,
+          },
+        };
+      }
+      if (
+        method === "thread/read" ||
+        method === "thread/turns/list" ||
+        method === "thread/queue/list"
+      ) {
+        arrived.add(method);
+        if (arrived.size === 3) barrier.resolve();
+        // If these three requests ran serially, waiting on the 3-way barrier would stall.
+        await Promise.race([
+          barrier.promise,
+          new Promise<never>((_, reject) =>
+            setTimeout(
+              () =>
+                reject(new Error(`Snapshot requests were not parallel: ${[...arrived].join(",")}`)),
+              500,
+            ),
+          ),
+        ]);
+        if (method === "thread/read") {
+          return {
+            result: {
+              thread: {
+                id: String(params.threadId),
+                cwd: "/tmp/ws",
+                modelProvider: "openai",
+                createdAt: 1,
+                updatedAt: 1,
+                status: { type: "idle" },
+                turns: [],
+              },
+            },
+          };
+        }
+        if (method === "thread/turns/list") return { result: { data: [], nextCursor: null } };
+        return {
+          result: {
+            data: [
+              {
+                id: "q-1",
+                input: [{ type: "text", text: "queued" }],
+                presentationInput: null,
+              },
+            ],
+          },
+        };
+      }
+      return { error: { code: -32601, message: `Unexpected ${method}` } };
+    },
+  });
+
+  const snapshot = await channel.snapshot("parallel-thread", {}, { includeQueue: true });
+  expect(arrived).toEqual(new Set(["thread/read", "thread/turns/list", "thread/queue/list"]));
+  expect(snapshot.queue?.items).toHaveLength(1);
+  expect(snapshot.queue?.items[0]?.clientUserMessageId).toBe("q-1");
+});
+
+it("does not emit unhandledRejection when handoff or roleSnapshot rejects after early snapshot failure", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const events = new ClientChannelEvents();
+    const host = new ClientChannelHost({
+      events,
+      locateExternalThread: async () => ({ kind: "official" }),
+      loadedThread: () => undefined,
+      readThreadHandoff: () =>
+        new Promise((_, reject) => setTimeout(() => reject(new Error("handoff boom")), 5)),
+      readThreadRoleSnapshot: () =>
+        new Promise((_, reject) => setTimeout(() => reject(new Error("role boom")), 5)),
+      environment: () => ({}),
+      request: async () => ({ error: { code: -32601, message: "unused" } }),
+      notify: () => {},
+      onNativeResponse: () => {},
+      native: {
+        events,
+        respond: async () => {},
+        request: async (method: string) => {
+          if (method === "thread/resume") {
+            return { error: { code: -32600, message: "resume failed early" } };
+          }
+          return { error: { code: -32601, message: `Unexpected ${method}` } };
+        },
+      },
+    } as never);
+
+    await expect(host.clientSnapshot("early-fail-thread")).rejects.toThrow("resume failed early");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});

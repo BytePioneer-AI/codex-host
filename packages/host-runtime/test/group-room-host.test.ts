@@ -2649,7 +2649,7 @@ it("manages shared group task board CRUD, assignee validation, incremental <boar
   );
   expect(initial).toMatchObject({ roomId, boardVersion: 0, tasks: [] });
 
-  // Create task #1 assigned to @alice with human assistance flag.
+  // Create task #1 assigned to @alice with human assistance flag, detail summary, and artifacts.
   const created = groupsCreateTaskResultSchema.parse(
     await call(GROUPS_CREATE_TASK_METHOD, {
       roomId,
@@ -2658,6 +2658,12 @@ it("manages shared group task board CRUD, assignee validation, incremental <boar
       assigneeMemberId: alice!.memberId,
       needsHuman: true,
       progressNote: "Waiting on prod logs",
+      detail: "## Summary\nInvestigating exponential backoff jitter.",
+      artifacts: [
+        { path: "shots/retry.png", label: "Retry chart" },
+        { path: "clips/repro.mp4" },
+        { path: "shots/retry.png", label: "Duplicate ignored" },
+      ],
       sourceMessageSeq: 1,
     }),
   );
@@ -2673,9 +2679,29 @@ it("manages shared group task board CRUD, assignee validation, incremental <boar
     assignedByType: "user",
     assigneeMemberId: alice!.memberId,
     progressNote: "Waiting on prod logs",
+    detail: "## Summary\nInvestigating exponential backoff jitter.",
+    artifacts: [
+      { path: "shots/retry.png", label: "Retry chart", kind: "image" },
+      { path: "clips/repro.mp4", kind: "video" },
+    ],
     sourceMessageSeq: 1,
   });
   expect(events).toContainEqual(expect.objectContaining({ type: "groups-changed", roomId }));
+
+  // Reject unsafe artifact paths (e.g. javascript:, data:, file:, control chars).
+  for (const unsafePath of [
+    "javascript:alert(1)",
+    "data:image/png;base64,abc",
+    "file:///etc/passwd",
+    "bad\npath.png",
+  ]) {
+    const badArtifact = await fixture.host.handleClientRequest(GROUPS_CREATE_TASK_METHOD, {
+      roomId,
+      title: "Unsafe artifact",
+      artifacts: [{ path: unsafePath }],
+    });
+    expect("error" in badArtifact, unsafePath).toBe(true);
+  }
 
   // Reject invalid / removed assigneeMemberId.
   await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: bob!.memberId });
@@ -2696,7 +2722,7 @@ it("manages shared group task board CRUD, assignee validation, incremental <boar
   if (!snap.ok) throw new Error(snap.error.message);
   expect(snap.value.turns[0]?.input[0]?.text).toContain('<board version="1">');
   expect(snap.value.turns[0]?.input[0]?.text).toContain(
-    "#1 [in_progress|needs_human] @alice &lt;- user: Fix retry backoff — Waiting on prod logs [msg #1]",
+    "#1 [in_progress|needs_human] @alice &lt;- user: Fix retry backoff — Waiting on prod logs [msg #1] [detail, 2 artifacts]",
   );
   const afterT1 = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
   expect(afterT1.members.find((m) => m.memberId === alice!.memberId)?.lastBoardVersion).toBe(1);
@@ -2711,7 +2737,7 @@ it("manages shared group task board CRUD, assignee validation, incremental <boar
   if (!snap.ok) throw new Error(snap.error.message);
   expect(snap.value.turns[1]?.input[0]?.text).not.toContain("<board");
 
-  // Update task #1 to done, clear assignee and note -> boardVersion advances to 2 and completedAt is set.
+  // Update task #1 to done, clear assignee, note, detail, and artifacts -> boardVersion advances to 2 and completedAt is set.
   const updated = groupsUpdateTaskResultSchema.parse(
     await call(GROUPS_UPDATE_TASK_METHOD, {
       roomId,
@@ -2720,6 +2746,8 @@ it("manages shared group task board CRUD, assignee validation, incremental <boar
       needsHuman: false,
       assigneeMemberId: null,
       progressNote: null,
+      detail: null,
+      artifacts: null,
       sourceMessageSeq: null,
     }),
   );
@@ -2729,6 +2757,8 @@ it("manages shared group task board CRUD, assignee validation, incremental <boar
   expect(updated.task.completedAt).toEqual(expect.any(String));
   expect(updated.task.assigneeMemberId).toBeUndefined();
   expect(updated.task.progressNote).toBeUndefined();
+  expect(updated.task.detail).toBeUndefined();
+  expect(updated.task.artifacts).toBeUndefined();
   expect(updated.task.sourceMessageSeq).toBeUndefined();
 
   // Delete task #1 -> boardVersion advances to 3; repeating delete returns deleted=false without bumping version.

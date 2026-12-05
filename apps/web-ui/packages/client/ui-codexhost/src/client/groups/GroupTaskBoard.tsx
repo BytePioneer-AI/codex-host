@@ -1,11 +1,19 @@
 /** Right-hand collapsible shared Task Board for Multi-Harness Group Chat. */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import {
   GROUP_BOARD_MAX_TASKS,
   GROUP_TASK_NOTE_MAX_LENGTH,
   GROUP_TASK_TITLE_MAX_LENGTH,
   type GroupMember,
+  type GroupMessage,
   type GroupRoom,
   type GroupTask,
   type GroupTaskActorType,
@@ -14,20 +22,53 @@ import {
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   Button,
+  FileTypeIcon,
   IconCloseOutlineRegular,
+  IconDeliverDocRegular,
   IconEditOutlineRegular,
+  IconPlayOutlineRegular,
   IconPlusOutlineRegular,
   IconRefreshOutlineRegular,
   IconTrashOutlineRegular,
   IconWarningOutlineRegular,
   StateDot,
   Tooltip,
+  writeClipboard,
+  type MarkdownLinkMenuTarget,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import { formatGroupRelativeTime, roomTimestampMs, visibleRoomMembers } from "./derive.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
+import {
+  GroupImageLightbox,
+  GroupLinkMenu,
+  type GroupPreviewImageState,
+} from "./GroupLinkMenu.tsx";
+import {
+  fileNameOfPath,
+  isInlinePreviewableImagePath,
+  isSafeGroupFilePath,
+  resolveGroupFileImageUrl,
+  type GroupLinkMenuState,
+  type GroupOpenFileHandler,
+  type GroupOpenFileOptions,
+} from "./GroupMessageMarkdown.tsx";
+import {
+  GroupTaskDetailModal,
+  GroupTaskMediaLightbox,
+  type GroupPreviewMediaState,
+} from "./GroupTaskDetailModal.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import { groupMarkdownLabels } from "./locales.ts";
+import { GroupFileOpenTimeoutError } from "./open-file.ts";
 import type { GroupStore } from "./store.ts";
+import {
+  collectTaskDisplayArtifacts,
+  inferClientTaskArtifactKind,
+  resolveTaskEffectiveCwd,
+  resolveTaskMediaStreamUrl,
+  type TaskDisplayArtifact,
+} from "./task-artifacts.ts";
 import css from "./GroupChatPage.module.css";
 
 export type TaskBoardFilter = "all" | "needs_human" | "active" | "todo" | "done";
@@ -44,6 +85,7 @@ export interface GroupTaskBoardSummary {
 }
 
 const UNASSIGNED_VALUE = "__unassigned__";
+const CARD_QUICK_ARTIFACT_LIMIT = 3;
 
 const TASK_STATUS_VALUES: readonly GroupTaskStatus[] = [
   "todo",
@@ -52,6 +94,20 @@ const TASK_STATUS_VALUES: readonly GroupTaskStatus[] = [
   "done",
   "cancelled",
 ];
+
+function pointRect(x: number, y: number): DOMRect {
+  return {
+    x,
+    y,
+    top: y,
+    bottom: y,
+    left: x,
+    right: x,
+    width: 0,
+    height: 0,
+    toJSON: () => ({ x, y, top: y, bottom: y, left: x, right: x, width: 0, height: 0 }),
+  } as DOMRect;
+}
 
 function statusPriority(task: GroupTask): number {
   if (task.status === "done") return 4;
@@ -135,12 +191,69 @@ function resolveActorLabel(
   return t("board.actorAgent");
 }
 
+function summarizeDetailSnippet(detail: string): string {
+  const firstLine =
+    detail
+      .split(/\r?\n/u)
+      .map((line) => line.replace(/^[#>*\-\s`]+/u, "").trim())
+      .find((line) => line.length > 0) ?? detail.trim();
+  return firstLine.length > 90 ? `${firstLine.slice(0, 90)}…` : firstLine;
+}
+
+function QuickArtifactChip({
+  item,
+  onClick,
+  onContextMenu,
+}: {
+  readonly item: TaskDisplayArtifact;
+  readonly onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  readonly onContextMenu: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+}): ReactNode {
+  const [thumbFailed, setThumbFailed] = useState(false);
+
+  useEffect(() => {
+    setThumbFailed(false);
+  }, [item.imageUrl]);
+
+  return (
+    <button
+      type="button"
+      className={css.taskArtifactChip}
+      data-task-artifact-chip={item.kind}
+      title={`${item.label}\n${item.path}`}
+      onClick={onClick}
+      onContextMenu={onContextMenu}
+    >
+      {item.kind === "image" && item.imageUrl && !thumbFailed ? (
+        <img
+          src={item.imageUrl}
+          alt=""
+          className={css.taskArtifactChipThumb}
+          loading="lazy"
+          onError={() => setThumbFailed(true)}
+        />
+      ) : item.kind === "video" || item.kind === "audio" ? (
+        <span className={css.taskArtifactChipMediaIcon}>
+          <IconPlayOutlineRegular size={10} />
+        </span>
+      ) : (
+        <FileTypeIcon path={item.path} size={13} />
+      )}
+      <span className={css.taskArtifactChipLabel}>{item.label}</span>
+    </button>
+  );
+}
+
 export interface GroupTaskBoardProps {
   readonly room: GroupRoom;
   readonly tasks: readonly GroupTask[];
+  readonly messages?: readonly GroupMessage[] | undefined;
   readonly loading: boolean;
   readonly error: string | null;
   readonly groupStore: GroupStore;
+  readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
+  readonly onOpenFile?: GroupOpenFileHandler | undefined;
+  readonly hideLocalFileActions?: boolean | undefined;
   readonly onClose: () => void;
   readonly onFollowUpTask?: ((task: GroupTask, assignee: GroupMember) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
@@ -149,9 +262,13 @@ export interface GroupTaskBoardProps {
 export function GroupTaskBoard({
   room,
   tasks,
+  messages = [],
   loading,
   error,
   groupStore,
+  cwdOfThread,
+  onOpenFile,
+  hideLocalFileActions = false,
   onClose,
   onFollowUpTask,
   t,
@@ -169,6 +286,10 @@ export function GroupTaskBoard({
   const [noteDraft, setNoteDraft] = useState("");
   const [editingTitleTaskId, setEditingTitleTaskId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
+  const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
+  const [previewImage, setPreviewImage] = useState<GroupPreviewImageState | null>(null);
+  const [previewMedia, setPreviewMedia] = useState<GroupPreviewMediaState | null>(null);
+  const [linkMenu, setLinkMenu] = useState<GroupLinkMenuState | null>(null);
   const ime = useImeGuard(room.roomId);
 
   useEffect(() => {
@@ -181,6 +302,10 @@ export function GroupTaskBoard({
     setActionError(null);
     setEditingNoteTaskId(null);
     setEditingTitleTaskId(null);
+    setDetailTaskId(null);
+    setPreviewImage(null);
+    setPreviewMedia(null);
+    setLinkMenu(null);
   }, [room.roomId]);
 
   const members = useMemo(() => visibleRoomMembers(room), [room]);
@@ -188,11 +313,249 @@ export function GroupTaskBoard({
     () => new Map(room.members.map((member) => [member.memberId, member])),
     [room.members],
   );
+  const messageBySeq = useMemo(
+    () => new Map(messages.map((message) => [message.seq, message])),
+    [messages],
+  );
   const summary = useMemo(() => summarizeGroupTasks(tasks), [tasks]);
   const sortedTasks = useMemo(() => sortGroupTasks(tasks), [tasks]);
   const visibleTasks = useMemo(() => filterGroupTasks(sortedTasks, filter), [sortedTasks, filter]);
   const atLimit = tasks.length >= GROUP_BOARD_MAX_TASKS;
   const now = Date.now();
+  const baseUri = typeof document === "undefined" ? undefined : document.baseURI;
+
+  const isRemoteRoom = room.remote !== undefined;
+  const canOpenFiles = !isRemoteRoom || room.remote?.filePreview === true;
+  const effectiveHideLocalFileActions = hideLocalFileActions || isRemoteRoom;
+  const defaultMemberThreadId = useMemo(
+    () => room.members.find((m) => m.status !== "removed")?.threadId ?? room.members[0]?.threadId,
+    [room.members],
+  );
+  const remoteProxySessionId = isRemoteRoom ? defaultMemberThreadId : undefined;
+
+  const mdLabels = useMemo(() => groupMarkdownLabels(t), [t]);
+  const imageLabels = useMemo(
+    () => ({
+      open: t("markdown.image.open"),
+      loading: t("markdown.image.loading"),
+      failed: t("markdown.image.failed"),
+      dialog: t("markdown.image.dialog"),
+      close: t("markdown.image.close"),
+    }),
+    [t],
+  );
+  const expandCodeLabel = useCallback(
+    (count: number) => t("markdown.codeBlock.expand", { count }),
+    [t],
+  );
+  const collapseCodeLabel = t("markdown.codeBlock.collapse");
+
+  const showToast = useCallback(
+    (text: string) => {
+      groupStore.showNotice(text);
+    },
+    [groupStore],
+  );
+
+  const openExternalLink = useCallback((href: string) => {
+    window.open(href, "_blank", "noopener,noreferrer");
+  }, []);
+
+  const copyText = useCallback(
+    (value: string, successText?: string) => {
+      void writeClipboard(value).then((copied) => {
+        if (!copied) {
+          showToast(t("markdown.linkMenu.copyFailed"));
+        } else if (successText) {
+          showToast(successText);
+        }
+      });
+    },
+    [showToast, t],
+  );
+
+  const reportOpenFileFailure = useCallback(
+    (err: unknown) => {
+      if (err instanceof GroupFileOpenTimeoutError) {
+        showToast(t("markdown.fileOpen.sidebarTimeout"));
+        return;
+      }
+      const message = err instanceof Error && err.message ? err.message : String(err);
+      showToast(t("markdown.fileOpen.failed", { message }));
+    },
+    [showToast, t],
+  );
+
+  const invokeOpenFile = useCallback(
+    (path: string, options?: GroupOpenFileOptions) => {
+      if (!isSafeGroupFilePath(path)) {
+        showToast(t("markdown.fileOpen.invalidPath"));
+        return;
+      }
+      if (!canOpenFiles || onOpenFile === undefined) {
+        copyText(path, t("markdown.fileOpen.copiedFallback"));
+        return;
+      }
+      const effectiveThreadId = options?.threadId ?? defaultMemberThreadId;
+      const effectiveCwd = resolveTaskEffectiveCwd(
+        room,
+        options?.cwd ?? (effectiveThreadId ? cwdOfThread?.(effectiveThreadId) : undefined),
+      );
+      void Promise.resolve(
+        onOpenFile(path, {
+          ...options,
+          ...(effectiveThreadId !== undefined ? { threadId: effectiveThreadId } : {}),
+          ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
+        }),
+      ).catch(reportOpenFileFailure);
+    },
+    [
+      canOpenFiles,
+      copyText,
+      cwdOfThread,
+      defaultMemberThreadId,
+      onOpenFile,
+      reportOpenFileFailure,
+      room,
+      showToast,
+      t,
+    ],
+  );
+
+  const resolveTaskContext = useCallback(
+    (
+      task: GroupTask,
+    ): { readonly threadId: string | undefined; readonly cwd: string | undefined } => {
+      const assignee =
+        task.assigneeMemberId !== undefined ? memberById.get(task.assigneeMemberId) : undefined;
+      const sourceMsg =
+        task.sourceMessageSeq !== undefined ? messageBySeq.get(task.sourceMessageSeq) : undefined;
+      const threadId = assignee?.threadId ?? sourceMsg?.senderThreadId ?? defaultMemberThreadId;
+      const cwd = resolveTaskEffectiveCwd(room, threadId ? cwdOfThread?.(threadId) : undefined);
+      return { threadId, cwd };
+    },
+    [cwdOfThread, defaultMemberThreadId, memberById, messageBySeq, room],
+  );
+
+  const openTaskArtifact = useCallback(
+    (task: GroupTask, item: TaskDisplayArtifact, triggerEl: HTMLElement | null) => {
+      const ctx = resolveTaskContext(task);
+      if (item.kind === "image" && item.imageUrl) {
+        setPreviewImage({
+          url: item.imageUrl,
+          name: item.label,
+          returnFocusTarget: triggerEl,
+        });
+        return;
+      }
+      if ((item.kind === "video" || item.kind === "audio") && item.mediaUrl) {
+        setPreviewMedia({
+          kind: item.kind,
+          url: item.mediaUrl,
+          name: item.label,
+          path: item.path,
+          returnFocusTarget: triggerEl,
+        });
+        return;
+      }
+      invokeOpenFile(item.path, { threadId: ctx.threadId, cwd: ctx.cwd });
+    },
+    [invokeOpenFile, resolveTaskContext],
+  );
+
+  const openArtifactContextMenu = useCallback(
+    (task: GroupTask, item: TaskDisplayArtifact, event: ReactMouseEvent<HTMLElement>) => {
+      event.preventDefault();
+      const ctx = resolveTaskContext(task);
+      setLinkMenu({
+        target: {
+          kind: "file",
+          path: item.path,
+          label: item.label,
+          position: pointRect(event.clientX, event.clientY),
+        },
+        threadId: ctx.threadId,
+        cwd: ctx.cwd,
+      });
+    },
+    [resolveTaskContext],
+  );
+
+  const openDetailMarkdownFileLink = useCallback(
+    (path: string, options: GroupOpenFileOptions & { readonly trigger?: HTMLElement | null }) => {
+      if (!isSafeGroupFilePath(path)) {
+        showToast(t("markdown.fileOpen.invalidPath"));
+        return;
+      }
+      const effectiveThreadId = options.threadId ?? defaultMemberThreadId;
+      const effectiveCwd = resolveTaskEffectiveCwd(
+        room,
+        options.cwd ?? (effectiveThreadId ? cwdOfThread?.(effectiveThreadId) : undefined),
+      );
+      if (isInlinePreviewableImagePath(path)) {
+        const previewUrl = resolveGroupFileImageUrl({
+          baseUri,
+          room,
+          senderThreadId: effectiveThreadId,
+          remoteProxySessionId,
+          cwd: effectiveCwd,
+          rawPath: path,
+        });
+        if (previewUrl) {
+          setPreviewImage({
+            url: previewUrl,
+            name: fileNameOfPath(path),
+            returnFocusTarget: options.trigger ?? null,
+          });
+          return;
+        }
+      }
+      const kind = inferClientTaskArtifactKind(path);
+      if (kind === "video" || kind === "audio") {
+        const mediaUrl = resolveTaskMediaStreamUrl({
+          baseUri,
+          room,
+          threadId: effectiveThreadId,
+          cwd: effectiveCwd,
+          rawPath: path,
+        });
+        if (mediaUrl) {
+          setPreviewMedia({
+            kind,
+            url: mediaUrl,
+            name: fileNameOfPath(path),
+            path,
+            returnFocusTarget: options.trigger ?? null,
+          });
+          return;
+        }
+      }
+      invokeOpenFile(path, {
+        line: options.line,
+        external: options.external,
+        reveal: options.reveal,
+        threadId: effectiveThreadId,
+        cwd: effectiveCwd,
+      });
+    },
+    [
+      baseUri,
+      cwdOfThread,
+      defaultMemberThreadId,
+      invokeOpenFile,
+      remoteProxySessionId,
+      room,
+      showToast,
+      t,
+    ],
+  );
+
+  const openMarkdownContextMenu = useCallback(
+    (target: MarkdownLinkMenuTarget, threadId: string | undefined, cwd: string | undefined) => {
+      setLinkMenu({ target, threadId, cwd });
+    },
+    [],
+  );
 
   const statusOptions = useMemo(
     () =>
@@ -295,6 +658,85 @@ export function GroupTaskBoard({
       setEditingTitleTaskId(null);
     });
   };
+
+  const detailTask = useMemo(
+    () =>
+      detailTaskId !== null ? (tasks.find((item) => item.taskId === detailTaskId) ?? null) : null,
+    [detailTaskId, tasks],
+  );
+
+  useEffect(() => {
+    if (detailTaskId !== null && detailTask === null) {
+      setDetailTaskId(null);
+    }
+  }, [detailTask, detailTaskId]);
+
+  const detailContext = useMemo(() => {
+    if (detailTask === null) return null;
+    const assignee =
+      detailTask.assigneeMemberId !== undefined
+        ? memberById.get(detailTask.assigneeMemberId)
+        : undefined;
+    const assignerLabel = resolveActorLabel(
+      detailTask.assignedByType,
+      detailTask.assignedByMemberId,
+      memberById,
+      t,
+    );
+    const creatorLabel = resolveActorLabel(
+      detailTask.createdByType,
+      detailTask.createdByMemberId,
+      memberById,
+      t,
+    );
+    const sourceMessage =
+      detailTask.sourceMessageSeq !== undefined
+        ? messageBySeq.get(detailTask.sourceMessageSeq)
+        : undefined;
+    const ctx = resolveTaskContext(detailTask);
+    const displayArtifacts = collectTaskDisplayArtifacts({
+      task: detailTask,
+      sourceMessage,
+      room,
+      baseUri,
+      threadId: ctx.threadId,
+      remoteProxySessionId,
+      cwd: ctx.cwd,
+    });
+    const assigneeInMembers =
+      detailTask.assigneeMemberId !== undefined &&
+      members.some((m) => m.memberId === detailTask.assigneeMemberId);
+    const modalAssigneeOptions =
+      detailTask.assigneeMemberId !== undefined && assignee !== undefined && !assigneeInMembers
+        ? [...assigneeOptions, { value: assignee.memberId, label: assignee.displayName }]
+        : assigneeOptions;
+    const effectiveAssigneeValue =
+      detailTask.assigneeMemberId !== undefined && assignee !== undefined
+        ? detailTask.assigneeMemberId
+        : UNASSIGNED_VALUE;
+    return {
+      assignee,
+      assignerLabel,
+      creatorLabel,
+      sourceMessage,
+      displayArtifacts,
+      modalAssigneeOptions,
+      effectiveAssigneeValue,
+      threadId: ctx.threadId,
+      cwd: ctx.cwd,
+    };
+  }, [
+    assigneeOptions,
+    baseUri,
+    detailTask,
+    memberById,
+    members,
+    messageBySeq,
+    remoteProxySessionId,
+    resolveTaskContext,
+    room,
+    t,
+  ]);
 
   return (
     <aside
@@ -544,6 +986,25 @@ export function GroupTaskBoard({
               task.assigneeMemberId !== undefined && assignee !== undefined
                 ? task.assigneeMemberId
                 : UNASSIGNED_VALUE;
+            const sourceMessage =
+              task.sourceMessageSeq !== undefined
+                ? messageBySeq.get(task.sourceMessageSeq)
+                : undefined;
+            const taskCtx = resolveTaskContext(task);
+            const displayArtifacts = collectTaskDisplayArtifacts({
+              task,
+              sourceMessage,
+              room,
+              baseUri,
+              threadId: taskCtx.threadId,
+              remoteProxySessionId,
+              cwd: taskCtx.cwd,
+            });
+            const quickArtifacts = displayArtifacts.slice(0, CARD_QUICK_ARTIFACT_LIMIT);
+            const extraArtifactCount = Math.max(
+              0,
+              displayArtifacts.length - CARD_QUICK_ARTIFACT_LIMIT,
+            );
 
             return (
               <article
@@ -558,7 +1019,14 @@ export function GroupTaskBoard({
                 data-task-status={task.status}
               >
                 <div className={css.taskCardTop}>
-                  <span className={css.taskShortId}>#{task.shortId}</span>
+                  <button
+                    type="button"
+                    className={css.taskShortIdBtn}
+                    title={t("board.openDetail")}
+                    onClick={() => setDetailTaskId(task.taskId)}
+                  >
+                    #{task.shortId}
+                  </button>
                   <div className={css.taskStatusSelectWrap} data-task-status={task.status}>
                     <SelectField<GroupTaskStatus>
                       size="sm"
@@ -608,6 +1076,16 @@ export function GroupTaskBoard({
                     </Tooltip>
                   )}
                   <div className={css.taskCardTopSpacer} />
+                  <Tooltip label={t("board.openDetail")} side="top">
+                    <button
+                      type="button"
+                      className={css.taskCardIconBtn}
+                      aria-label={t("board.openDetail")}
+                      onClick={() => setDetailTaskId(task.taskId)}
+                    >
+                      <IconDeliverDocRegular size={12} />
+                    </button>
+                  </Tooltip>
                   <Tooltip label={t("board.titleEdit")} side="top">
                     <button
                       type="button"
@@ -642,7 +1120,7 @@ export function GroupTaskBoard({
                   </Tooltip>
                 </div>
 
-                {/* Title */}
+                {/* Clickable Title -> Detail Summary Modal */}
                 {isEditingTitle ? (
                   <div className={css.taskInlineEditRow}>
                     <input
@@ -674,16 +1152,15 @@ export function GroupTaskBoard({
                     </Button>
                   </div>
                 ) : (
-                  <div
-                    className={clsx(css.taskTitle, isTerminal && css.taskTitleDone)}
-                    onDoubleClick={() => {
-                      if (busy) return;
-                      setEditingTitleTaskId(task.taskId);
-                      setTitleDraft(task.title);
-                    }}
+                  <button
+                    type="button"
+                    className={clsx(css.taskTitleBtn, isTerminal && css.taskTitleDone)}
+                    title={t("board.openDetail")}
+                    data-task-open-detail={task.taskId}
+                    onClick={() => setDetailTaskId(task.taskId)}
                   >
                     {task.title}
-                  </div>
+                  </button>
                 )}
 
                 {/* Ownership & Delegation lineage */}
@@ -804,6 +1281,44 @@ export function GroupTaskBoard({
                   </button>
                 )}
 
+                {/* Compact detail summary snippet */}
+                {task.detail !== undefined && task.detail.trim().length > 0 && (
+                  <button
+                    type="button"
+                    className={css.taskDetailHintRow}
+                    title={t("board.openDetail")}
+                    onClick={() => setDetailTaskId(task.taskId)}
+                  >
+                    <IconDeliverDocRegular size={11} />
+                    <span className={css.taskDetailHintText}>
+                      {summarizeDetailSnippet(task.detail)}
+                    </span>
+                  </button>
+                )}
+
+                {/* Quick-open artifact chips (images, videos, audio, files) */}
+                {quickArtifacts.length > 0 && (
+                  <div className={css.taskArtifactChips} data-task-artifacts={task.taskId}>
+                    {quickArtifacts.map((item) => (
+                      <QuickArtifactChip
+                        key={item.id}
+                        item={item}
+                        onClick={(event) => openTaskArtifact(task, item, event.currentTarget)}
+                        onContextMenu={(event) => openArtifactContextMenu(task, item, event)}
+                      />
+                    ))}
+                    {extraArtifactCount > 0 && (
+                      <button
+                        type="button"
+                        className={css.taskArtifactMoreBtn}
+                        onClick={() => setDetailTaskId(task.taskId)}
+                      >
+                        {t("board.moreArtifacts", { count: String(extraArtifactCount) })}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {/* Meta & Quick Follow-up */}
                 <div className={css.taskCardFooter}>
                   <div className={css.taskMeta}>
@@ -843,6 +1358,96 @@ export function GroupTaskBoard({
           })
         )}
       </div>
+
+      {/* Task Detail Summary Modal */}
+      {detailTask !== null && detailContext !== null && (
+        <GroupTaskDetailModal
+          task={detailTask}
+          room={room}
+          assignee={detailContext.assignee}
+          assignerLabel={detailContext.assignerLabel}
+          creatorLabel={detailContext.creatorLabel}
+          sourceMessage={detailContext.sourceMessage}
+          displayArtifacts={detailContext.displayArtifacts}
+          statusOptions={statusOptions}
+          assigneeOptions={detailContext.modalAssigneeOptions}
+          unassignedValue={UNASSIGNED_VALUE}
+          effectiveAssigneeValue={detailContext.effectiveAssigneeValue}
+          busy={busyTaskIds.has(detailTask.taskId)}
+          canOpenFiles={canOpenFiles}
+          hideLocalFileActions={effectiveHideLocalFileActions}
+          threadId={detailContext.threadId}
+          remoteProxySessionId={remoteProxySessionId}
+          cwd={detailContext.cwd}
+          mdLabels={mdLabels}
+          imageLabels={imageLabels}
+          expandCodeLabel={expandCodeLabel}
+          collapseCodeLabel={collapseCodeLabel}
+          onClose={() => setDetailTaskId(null)}
+          onUpdateTask={async (patch) => {
+            await withTaskBusy(detailTask.taskId, async () => {
+              await groupStore.updateTask({
+                roomId: room.roomId,
+                taskId: detailTask.taskId,
+                ...patch,
+              });
+            });
+          }}
+          onDeleteTask={async () => {
+            await withTaskBusy(detailTask.taskId, async () => {
+              await groupStore.deleteTask({
+                roomId: room.roomId,
+                taskId: detailTask.taskId,
+              });
+              setDetailTaskId(null);
+            });
+          }}
+          onFollowUpTask={onFollowUpTask}
+          onOpenArtifact={(item, triggerEl) => openTaskArtifact(detailTask, item, triggerEl)}
+          onArtifactContextMenu={(item, event) => openArtifactContextMenu(detailTask, item, event)}
+          onOpenExternalLink={openExternalLink}
+          onOpenFileLink={openDetailMarkdownFileLink}
+          onOpenMarkdownContextMenu={openMarkdownContextMenu}
+          t={t}
+        />
+      )}
+
+      {/* Full-screen image lightbox */}
+      <GroupImageLightbox
+        image={previewImage}
+        closeLabel={t("markdown.image.close")}
+        onClose={() => setPreviewImage(null)}
+      />
+
+      {/* Inline video / audio lightbox */}
+      <GroupTaskMediaLightbox
+        media={previewMedia}
+        allowExternalOpen={
+          !effectiveHideLocalFileActions && canOpenFiles && onOpenFile !== undefined
+        }
+        onOpenExternal={(filePath) => {
+          invokeOpenFile(filePath, { external: true });
+        }}
+        onCopyPath={(filePath) => copyText(filePath, t("markdown.linkMenu.copied"))}
+        onClose={() => setPreviewMedia(null)}
+        t={t}
+      />
+
+      {/* File/link context menu */}
+      <GroupLinkMenu
+        linkMenu={linkMenu}
+        room={room}
+        remoteProxySessionId={remoteProxySessionId}
+        canOpenFiles={canOpenFiles}
+        hideLocalFileActions={effectiveHideLocalFileActions}
+        onOpenFile={onOpenFile}
+        onClose={() => setLinkMenu(null)}
+        onPreviewImage={setPreviewImage}
+        onOpenFileBypassLightbox={invokeOpenFile}
+        onOpenExternalLink={openExternalLink}
+        onCopyText={copyText}
+        t={t}
+      />
     </aside>
   );
 }

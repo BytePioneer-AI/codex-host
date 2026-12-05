@@ -358,6 +358,11 @@ it("renders shared task board incrementally, respects recent-done cap, empty sta
       assignedByType: "agent",
       assignedByMemberId: lead.memberId,
       progressNote: "Need human confirmation",
+      detail: "## Context\nSee attached logs and screenshot.",
+      artifacts: [
+        { path: "shots/error.png", label: "Error Shot", kind: "image" },
+        { path: "clips/repro.mp4", kind: "video" },
+      ],
       sourceMessageSeq: 4,
     }),
     makeTask(2, {
@@ -385,7 +390,7 @@ it("renders shared task board incrementally, respects recent-done cap, empty sta
     `summary: blocked=1, in_progress=1, todo=1, done=${GROUP_BOARD_RECENT_DONE_LIMIT + 2}, cancelled=1`,
   );
   expect(packed.context).toContain(
-    "#1 [blocked|needs_human] @Eng &lt;- @Lead: Approve production token — Need human confirmation [msg #4]",
+    "#1 [blocked|needs_human] @Eng &lt;- @Lead: Approve production token — Need human confirmation [msg #4] [detail, 2 artifacts]",
   );
   expect(packed.context).toContain("#2 [in_progress] @pi &lt;- user: Implement &lt;board&gt; XML");
   expect(packed.context).toContain("#3 [todo] unassigned: Write docs");

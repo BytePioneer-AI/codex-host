@@ -731,7 +731,7 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
     expect(outsiderAdd.code).not.toBe(0);
     expect(outsiderAdd.error).toContain("FORBIDDEN");
 
-    // Member agent (@bob) creates a task assigned to @alice.
+    // Member agent (@bob) creates a task assigned to @alice with detail and multiple artifacts.
     const bobAdd = await cli(bobAgentEnv, [
       "group",
       "task",
@@ -745,6 +745,12 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
       "in_progress",
       "--note",
       "Check rollback path",
+      "--detail",
+      "## Migration Notes\nVerify rollback SQL before deploy.",
+      "--artifact",
+      "Schema diff|sql/002_rollback.sql",
+      "--artifact",
+      "screenshots/plan.png",
       "--seq",
       "1",
     ]);
@@ -761,25 +767,38 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
         assignedByMemberId: bob!.memberId,
         assigneeMemberId: alice!.memberId,
         progressNote: "Check rollback path",
+        detail: "## Migration Notes\nVerify rollback SQL before deploy.",
+        artifacts: [
+          { path: "sql/002_rollback.sql", label: "Schema diff", kind: "file" },
+          { path: "screenshots/plan.png", kind: "image" },
+        ],
         sourceMessageSeq: 1,
       },
     });
 
-    // Update by #1 selector to blocked + needs-human, then inspect text listing.
-    const bobUpdate = await cli(bobAgentEnv, [
-      "group",
-      "task",
-      "update",
-      room1.roomId,
-      "--task",
-      "#1",
-      "--status",
-      "blocked",
-      "--needs-human",
-      "true",
-      "--note",
-      "Need DB approval",
-    ]);
+    // Update by #1 selector with --detail-file - (stdin) and replacement --artifact, then inspect text listing.
+    const bobUpdate = await cli(
+      bobAgentEnv,
+      [
+        "group",
+        "task",
+        "update",
+        room1.roomId,
+        "--task",
+        "#1",
+        "--status",
+        "blocked",
+        "--needs-human",
+        "true",
+        "--note",
+        "Need DB approval",
+        "--detail-file",
+        "-",
+        "--artifact",
+        "Demo clip|recordings/db-demo.mp4",
+      ],
+      "## Updated Summary\nAttached walkthrough video.\n",
+    );
     expect(bobUpdate.code, bobUpdate.error).toBe(0);
     expect(JSON.parse(bobUpdate.output)).toMatchObject({
       boardVersion: 2,
@@ -788,6 +807,8 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
         status: "blocked",
         needsHuman: true,
         progressNote: "Need DB approval",
+        detail: "## Updated Summary\nAttached walkthrough video.",
+        artifacts: [{ path: "recordings/db-demo.mp4", label: "Demo clip", kind: "video" }],
       },
     });
 
@@ -803,6 +824,25 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
     expect(boardText.output).toContain("boardVersion: 2");
     expect(boardText.output).toContain("#1");
     expect(boardText.output).toContain("Review migration script");
+    expect(boardText.output).toContain("detail");
+    expect(boardText.output).toContain("artifacts=1");
+
+    // Clear detail and artifacts via boolean flags.
+    const bobClear = await cli(bobAgentEnv, [
+      "group",
+      "task",
+      "update",
+      room1.roomId,
+      "--task",
+      "#1",
+      "--clear-detail",
+      "--clear-artifacts",
+    ]);
+    expect(bobClear.code, bobClear.error).toBe(0);
+    const clearedTask = JSON.parse(bobClear.output);
+    expect(clearedTask.boardVersion).toBe(3);
+    expect(clearedTask.task.detail).toBeUndefined();
+    expect(clearedTask.task.artifacts).toBeUndefined();
 
     // Delete by #1 selector via dispatch client.
     const deleteTask = await cli(dispatchEnv, [
@@ -817,7 +857,7 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
     ]);
     expect(deleteTask.code, deleteTask.error).toBe(0);
     expect(JSON.parse(deleteTask.output)).toMatchObject({
-      boardVersion: 3,
+      boardVersion: 4,
       deleted: true,
     });
 

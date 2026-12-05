@@ -577,6 +577,68 @@ describe("Group Chat contracts", () => {
         status: "archived",
       }).success,
     ).toBe(false);
+
+    // Detail & artifacts limits and nullable clears.
+    const sampleArtifacts = [
+      { path: "docs/report.md", label: "Report", kind: "file" as const },
+      { path: "screenshots/home.png", kind: "image" as const },
+      { path: "recordings/demo.mp4", label: "Demo clip", kind: "video" as const },
+      { path: "audio/clip.mp3", kind: "audio" as const },
+    ];
+    expect(
+      contracts.groupsCreateTaskParamsSchema.parse({
+        roomId,
+        title: "Verify detail & media",
+        detail: "## Summary\nAll checks passed.",
+        artifacts: sampleArtifacts,
+      }),
+    ).toMatchObject({
+      detail: "## Summary\nAll checks passed.",
+      artifacts: sampleArtifacts,
+    });
+    expect(
+      contracts.groupsUpdateTaskParamsSchema.parse({
+        roomId,
+        taskId,
+        detail: null,
+        artifacts: null,
+      }),
+    ).toEqual({ roomId, taskId, detail: null, artifacts: null });
+    expect(
+      contracts.groupsCreateTaskParamsSchema.safeParse({
+        roomId,
+        title: "Too long detail",
+        detail: "d".repeat(contracts.GROUP_TASK_DETAIL_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsCreateTaskParamsSchema.safeParse({
+        roomId,
+        title: "Too many artifacts",
+        artifacts: Array.from({ length: contracts.GROUP_TASK_MAX_ARTIFACTS + 1 }, (_, i) => ({
+          path: `file-${i}.png`,
+        })),
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsCreateTaskParamsSchema.safeParse({
+        roomId,
+        title: "Blank artifact path",
+        artifacts: [{ path: "   " }],
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsCreateTaskParamsSchema.safeParse({
+        roomId,
+        title: "Oversized artifact label",
+        artifacts: [
+          {
+            path: "a.png",
+            label: "l".repeat(contracts.GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH + 1),
+          },
+        ],
+      }).success,
+    ).toBe(false);
   });
 
   it("validates a groups-changed cursor with or without a room ID", () => {

@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GroupRoom, GroupTask } from "@codexhost/shared-contracts";
+import type { GroupMessage, GroupRoom, GroupTask } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { groupsApi } from "../src/client/groups/api.ts";
 import {
@@ -13,6 +13,12 @@ import {
 } from "../src/client/groups/GroupTaskBoard.tsx";
 import { en as groupsEn, zh as groupsZh } from "../src/client/groups/locales.ts";
 import { GroupStore } from "../src/client/groups/store.ts";
+import {
+  collectTaskDisplayArtifacts,
+  inferClientTaskArtifactKind,
+  parseTaskArtifactInput,
+  resolveTaskMediaStreamUrl,
+} from "../src/client/groups/task-artifacts.ts";
 
 const ROOM_ID = "11111111-1111-4111-8111-111111111111";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -272,6 +278,288 @@ describe("GroupTaskBoard DOM", () => {
     act(() => {
       root.unmount();
     });
+  });
+
+  it("opens detail modal, previews images/videos, opens files, and saves detail & artifacts", async () => {
+    const room = makeRoom({ boardVersion: 5 });
+    const store = makeGroupStore();
+    const onOpenFile = vi.fn();
+    const sourceMessage: GroupMessage = {
+      roomId: ROOM_ID,
+      seq: 2,
+      messageId: "msg-2",
+      senderType: "agent",
+      senderMemberId: BOB_ID,
+      senderHandle: "bob",
+      senderName: "Bob",
+      senderThreadId: "thread-bob",
+      content: "Attached screenshot and logs for verification.",
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: "2026-12-01T10:05:00.000Z",
+      attachments: [
+        {
+          kind: "image",
+          attachmentId: "att-shot-1",
+          name: "from-msg.png",
+          path: "shots/from-msg.png",
+          bytes: 512,
+        },
+        {
+          kind: "file",
+          attachmentId: "att-dup",
+          name: "report.md",
+          path: "docs/report.md",
+          bytes: 128,
+        },
+      ],
+    };
+
+    const task = makeTask(1, {
+      title: "Verify release bundle",
+      status: "in_progress",
+      assigneeMemberId: ALICE_ID,
+      sourceMessageSeq: 2,
+      detail: "## Release Checklist\n- Smoke test passed\n- Ready for human review",
+      artifacts: [
+        { path: "shots/home.png", label: "Home UI", kind: "image" },
+        { path: "clips/demo.mp4", label: "Walkthrough", kind: "video" },
+        { path: "docs/report.md", label: "QA Report", kind: "file" },
+        { path: "audio/voice.mp3", label: "Voice Note", kind: "audio" },
+      ],
+    });
+
+    const updateSpy = vi.spyOn(store, "updateTask").mockResolvedValue(task);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        createElement(GroupTaskBoard, {
+          room,
+          tasks: [task],
+          messages: [sourceMessage],
+          loading: false,
+          error: null,
+          groupStore: store,
+          cwdOfThread: () => "/workspace/demo",
+          onOpenFile,
+          onClose: () => {},
+          t: mockTranslate,
+        }),
+      );
+    });
+
+    // Card shows summary preview + 3 quick artifact chips + "+2" overflow badge (4 explicit + 1 unique msg attachment).
+    expect(container.textContent).toContain("Release Checklist");
+    const chips = container.querySelectorAll("button[data-task-artifact-chip]");
+    expect(chips).toHaveLength(3);
+    expect(container.textContent).toContain("board.moreArtifacts(count=2)");
+
+    // Clicking the video chip opens the inline media lightbox with a <video> element.
+    const videoChip = container.querySelector(
+      'button[data-task-artifact-chip="video"]',
+    ) as HTMLButtonElement | null;
+    expect(videoChip).not.toBeNull();
+    act(() => {
+      videoChip!.click();
+    });
+    const mediaLightbox = document.querySelector('[data-task-media-lightbox="video"]');
+    expect(mediaLightbox).not.toBeNull();
+    const videoEl = mediaLightbox?.querySelector("video");
+    expect(videoEl?.getAttribute("src")).toContain("/api/workspace-file/media");
+    expect(videoEl?.getAttribute("src")).toContain("clips%2Fdemo.mp4");
+    const closeMediaBtn = mediaLightbox?.querySelector(
+      'button[aria-label="close"]',
+    ) as HTMLButtonElement | null;
+    expect(closeMediaBtn).not.toBeNull();
+    act(() => {
+      closeMediaBtn!.click();
+    });
+    expect(document.querySelector('[data-task-media-lightbox="video"]')).toBeNull();
+
+    // Clicking the file chip invokes onOpenFile.
+    const fileChip = container.querySelector(
+      'button[data-task-artifact-chip="file"]',
+    ) as HTMLButtonElement | null;
+    expect(fileChip).not.toBeNull();
+    act(() => {
+      fileChip!.click();
+    });
+    expect(onOpenFile).toHaveBeenCalledTimes(1);
+    expect(onOpenFile.mock.calls[0]?.[0]).toBe("docs/report.md");
+
+    // Clicking the image chip opens the image lightbox.
+    const imageChip = container.querySelector(
+      'button[data-task-artifact-chip="image"]',
+    ) as HTMLButtonElement | null;
+    expect(imageChip).not.toBeNull();
+    act(() => {
+      imageChip!.click();
+    });
+    const imageLightbox = document.querySelector('div[role="dialog"][aria-label="Home UI"]');
+    expect(imageLightbox).not.toBeNull();
+    act(() => {
+      (imageLightbox as HTMLElement).click();
+    });
+
+    // Clicking the task title opens the detail modal showing markdown summary, all 5 artifacts, and source message excerpt.
+    const titleBtn = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "Verify release bundle",
+    );
+    expect(titleBtn).toBeDefined();
+    act(() => {
+      titleBtn!.click();
+    });
+    const detailMarkdown = document.querySelector('[data-task-detail-markdown="true"]');
+    expect(detailMarkdown).not.toBeNull();
+    expect(detailMarkdown?.textContent).toContain("Release Checklist");
+    const detailArtifacts = document.querySelectorAll(
+      '[data-task-detail-artifacts="true"] [data-artifact-kind]',
+    );
+    expect(detailArtifacts).toHaveLength(5);
+    expect(document.body.textContent).toContain("Attached screenshot and logs for verification.");
+
+    // Edit summary and save -> calls store.updateTask with updated detail.
+    const editSummaryBtn = [...document.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "board.detail.editSummary",
+    );
+    expect(editSummaryBtn).toBeDefined();
+    act(() => {
+      editSummaryBtn!.click();
+    });
+    const detailTextarea = document.querySelector(
+      'textarea[aria-label="board.detail.summaryTitle"]',
+    ) as HTMLTextAreaElement | null;
+    expect(detailTextarea).not.toBeNull();
+    const nativeSetter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )?.set;
+    act(() => {
+      nativeSetter?.call(detailTextarea, "## Updated\nReady to ship.");
+      detailTextarea!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const saveBtn = [...document.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "save",
+    );
+    expect(saveBtn).toBeDefined();
+    await act(async () => {
+      saveBtn!.click();
+      await Promise.resolve();
+    });
+    expect(updateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        roomId: ROOM_ID,
+        taskId: task.taskId,
+        detail: "## Updated\nReady to ship.",
+      }),
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+});
+
+describe("task-artifacts helpers", () => {
+  it("infers artifact kinds, parses pipe labels, rejects unsafe schemes, and merges/deduplicates artifacts", () => {
+    expect(inferClientTaskArtifactKind("shots/ui.PNG")).toBe("image");
+    expect(inferClientTaskArtifactKind("recordings/clip.mov")).toBe("video");
+    expect(inferClientTaskArtifactKind("voice/note.mp3")).toBe("audio");
+    expect(inferClientTaskArtifactKind("README.md")).toBe("file");
+
+    expect(parseTaskArtifactInput("Demo Clip | clips/demo.mp4")).toEqual({
+      path: "clips/demo.mp4",
+      label: "Demo Clip",
+      kind: "video",
+    });
+    expect(parseTaskArtifactInput("shots/a.png", "Cover")).toEqual({
+      path: "shots/a.png",
+      label: "Cover",
+      kind: "image",
+    });
+    expect(parseTaskArtifactInput("javascript:alert(1)")).toBeNull();
+    expect(parseTaskArtifactInput("file:///etc/passwd")).toBeNull();
+    expect(parseTaskArtifactInput("   ")).toBeNull();
+
+    const localRoom = makeRoom();
+    const mediaUrl = resolveTaskMediaStreamUrl({
+      baseUri: "http://127.0.0.1:4100/",
+      room: localRoom,
+      threadId: "thread-alice",
+      cwd: "/workspace/demo",
+      rawPath: "clips/demo.mp4",
+    });
+    expect(mediaUrl).toBe(
+      "http://127.0.0.1:4100/api/workspace-file/media?sessionId=thread-alice&path=%2Fworkspace%2Fdemo%2Fclips%2Fdemo.mp4",
+    );
+    expect(
+      resolveTaskMediaStreamUrl({
+        baseUri: "http://127.0.0.1:4100/",
+        room: {
+          ...localRoom,
+          remote: {
+            peerId: "peer-1",
+            peerName: "Peer",
+            remoteRoomId: ROOM_ID,
+            filePreview: true,
+          },
+        },
+        threadId: "thread-alice",
+        cwd: "/workspace/demo",
+        rawPath: "clips/demo.mp4",
+      }),
+    ).toBeUndefined();
+
+    const merged = collectTaskDisplayArtifacts({
+      task: makeTask(1, {
+        artifacts: [
+          { path: "shots/a.png", label: "Explicit Shot", kind: "image" },
+          { path: "clips/demo.mp4", kind: "video" },
+        ],
+      }),
+      sourceMessage: {
+        roomId: ROOM_ID,
+        seq: 3,
+        messageId: "msg-3",
+        senderType: "user",
+        content: "with files",
+        mentionedMemberIds: [],
+        hopCount: 0,
+        createdAt: "2026-12-01T10:00:00.000Z",
+        attachments: [
+          {
+            kind: "image",
+            attachmentId: "dup-1",
+            name: "a.png",
+            path: "shots/a.png",
+            bytes: 100,
+          },
+          {
+            kind: "file",
+            attachmentId: "att-2",
+            name: "walkthrough.mp4",
+            path: "clips/walkthrough.mp4",
+            bytes: 2048,
+          },
+        ],
+      },
+      room: localRoom,
+      baseUri: "http://127.0.0.1:4100/",
+      threadId: "thread-alice",
+      remoteProxySessionId: undefined,
+      cwd: "/workspace/demo",
+      allowLocalFileMedia: true,
+    });
+    expect(merged.map((item) => [item.source, item.kind, item.path, item.removable])).toEqual([
+      ["task", "image", "shots/a.png", true],
+      ["task", "video", "clips/demo.mp4", true],
+      ["message", "video", "clips/walkthrough.mp4", false],
+    ]);
+    expect(merged[2]?.mediaUrl).toContain("/api/workspace-file/media");
   });
 });
 

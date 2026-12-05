@@ -505,9 +505,13 @@ export function GroupChatPage({
             <GroupTaskBoard
               room={room}
               tasks={tasks}
+              messages={messages}
               loading={loadingTasks}
               error={tasksError}
               groupStore={groupStore}
+              cwdOfThread={cwdOfThread}
+              onOpenFile={openFile}
+              hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
               onClose={() => groupStore.setTaskBoardOpen(false)}
               onFollowUpTask={(task, assignee) => {
                 draftRequestSeqRef.current += 1;

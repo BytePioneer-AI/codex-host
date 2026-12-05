@@ -55,7 +55,7 @@ function rulesBlock(room: GroupRoom): string {
     `Avoid @mentioning teammates already marked working or queued in <activity> unless strictly necessary; refer to them without @ instead. ` +
     `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
     `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise, never store secrets). ` +
-    `Shared task board: run "$CODEXHOST_CLI_PATH" group task list|add|update ${room.roomId} to track ownership (who assigned to whom), blockers/human-assistance needed, and brief completion outcomes.\n`
+    `Shared task board: run "$CODEXHOST_CLI_PATH" group task list|add|update ${room.roomId} to track ownership (who assigned to whom), blockers/human-assistance needed, brief completion outcomes, and optional detail summaries or file/media artifacts.\n`
   );
 }
 
@@ -183,7 +183,15 @@ function boardBlock(
     const ownerPart = assigner ? `${assignee} <- ${assigner}` : assignee;
     const note = task.progressNote?.trim().replace(/\s+/gu, " ");
     const seqPart = task.sourceMessageSeq !== undefined ? ` [msg #${task.sourceMessageSeq}]` : "";
-    return `#${task.shortId} [${statusTag}] ${ownerPart}: ${task.title.trim()}${note ? ` — ${note}` : ""}${seqPart}`;
+    const metaTags: string[] = [];
+    if (task.detail?.trim()) metaTags.push("detail");
+    if (task.artifacts?.length) {
+      metaTags.push(
+        `${task.artifacts.length} ${task.artifacts.length === 1 ? "artifact" : "artifacts"}`,
+      );
+    }
+    const metaPart = metaTags.length > 0 ? ` [${metaTags.join(", ")}]` : "";
+    return `#${task.shortId} [${statusTag}] ${ownerPart}: ${task.title.trim()}${note ? ` — ${note}` : ""}${seqPart}${metaPart}`;
   };
 
   const lines: string[] = [summaryLine];

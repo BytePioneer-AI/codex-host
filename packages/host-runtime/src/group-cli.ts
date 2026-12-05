@@ -2,6 +2,10 @@ import type { Readable } from "node:stream";
 import {
   GROUP_MEMORY_MAX_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
+  GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH,
+  GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH,
+  GROUP_TASK_DETAIL_MAX_LENGTH,
+  GROUP_TASK_MAX_ARTIFACTS,
   GROUP_TASK_NOTE_MAX_LENGTH,
   GROUP_TASK_TITLE_MAX_LENGTH,
   groupCliListParamsSchema,
@@ -33,6 +37,7 @@ import {
   type GroupCliListEntry,
   type GroupMessage,
   type GroupTask,
+  type GroupTaskArtifact,
   type GroupsCreateTaskResult,
   type GroupsDeleteTaskResult,
   type GroupsListTasksResult,
@@ -342,8 +347,50 @@ function formatTaskLine(task: GroupTask): string {
   if (task.needsHuman) flags.push("NEEDS_HUMAN");
   const assignee = task.assigneeMemberId ? ` assignee=${task.assigneeMemberId}` : " unassigned";
   const seq = task.sourceMessageSeq !== undefined ? ` seq=#${task.sourceMessageSeq}` : "";
+  const extras: string[] = [];
+  if (task.detail) extras.push("detail");
+  if (task.artifacts?.length) extras.push(`artifacts=${task.artifacts.length}`);
+  const extraPart = extras.length > 0 ? ` ${extras.join(" ")}` : "";
   const note = task.progressNote ? ` — ${task.progressNote}` : "";
-  return `#${task.shortId} [${flags.join(", ")}] ${task.title} (${task.taskId}${assignee}${seq})${note}`;
+  return `#${task.shortId} [${flags.join(", ")}] ${task.title} (${task.taskId}${assignee}${seq}${extraPart})${note}`;
+}
+
+function parseTaskArtifactsOption(rawValues: readonly string[]): GroupTaskArtifact[] {
+  if (rawValues.length > GROUP_TASK_MAX_ARTIFACTS) {
+    throw invalid(`--artifact may be passed at most ${GROUP_TASK_MAX_ARTIFACTS} times`);
+  }
+  return rawValues.map((raw) => {
+    const pipeIndex = raw.indexOf("|");
+    let label: string | undefined;
+    let filePath: string;
+    if (pipeIndex > 0) {
+      const candidateLabel = raw.slice(0, pipeIndex).trim();
+      const candidatePath = raw.slice(pipeIndex + 1).trim();
+      if (candidateLabel && candidatePath) {
+        label = candidateLabel;
+        filePath = candidatePath;
+      } else {
+        filePath = raw.trim();
+      }
+    } else {
+      filePath = raw.trim();
+    }
+    if (!filePath) throw invalid("--artifact requires a non-empty file path");
+    if (filePath.length > GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH) {
+      throw invalid(
+        `--artifact path must be at most ${GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH} characters`,
+      );
+    }
+    if (label !== undefined && label.length > GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH) {
+      throw invalid(
+        `--artifact label must be at most ${GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH} characters`,
+      );
+    }
+    return {
+      path: filePath,
+      ...(label !== undefined ? { label } : {}),
+    };
+  });
 }
 
 function formatTaskList(result: GroupsListTasksResult): string {
@@ -588,7 +635,10 @@ export async function runGroupCli(input: {
         "Use group task list, group task add, group task update or group task delete; see group task --help",
       );
     }
-    const { positionals, options } = parseDelegationArguments(subArgs);
+    const { positionals, options, repeated } = parseDelegationArguments(
+      subArgs,
+      subcommand === "add" || subcommand === "update" ? ["--artifact"] : [],
+    );
     const roomId = groupRoomIdSchema.safeParse(positionals[0]);
     if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
     const format = parseFormat(options);
@@ -607,7 +657,17 @@ export async function runGroupCli(input: {
     if (subcommand === "add") {
       assertAllowedOptions(
         options,
-        new Set(["--title", "--status", "--assignee", "--needs-human", "--note", "--seq"]),
+        new Set([
+          "--title",
+          "--status",
+          "--assignee",
+          "--needs-human",
+          "--note",
+          "--detail",
+          "--detail-file",
+          "--artifact",
+          "--seq",
+        ]),
       );
       const rawTitle = options.get("--title")?.trim();
       if (!rawTitle) throw invalid("group task add requires --title");
@@ -628,6 +688,13 @@ export async function runGroupCli(input: {
       if (rawNote !== undefined && rawNote.trim().length > GROUP_TASK_NOTE_MAX_LENGTH) {
         throw invalid(`--note must be at most ${GROUP_TASK_NOTE_MAX_LENGTH} characters`);
       }
+      const rawDetail = await resolveCliTextInput(options, "--detail", input.stdin);
+      if (rawDetail !== undefined && rawDetail.trim().length > GROUP_TASK_DETAIL_MAX_LENGTH) {
+        throw invalid(`--detail must be at most ${GROUP_TASK_DETAIL_MAX_LENGTH} characters`);
+      }
+      const rawArtifacts = repeated.get("--artifact") ?? [];
+      const artifacts =
+        rawArtifacts.length > 0 ? parseTaskArtifactsOption(rawArtifacts) : undefined;
       const rawSeq = options.get("--seq");
       let sourceMessageSeq: number | undefined;
       if (rawSeq !== undefined) {
@@ -645,6 +712,8 @@ export async function runGroupCli(input: {
           ...(assignee ?? {}),
           ...(needsHuman !== undefined ? { needsHuman } : {}),
           ...(rawNote !== undefined ? { progressNote: rawNote } : {}),
+          ...(rawDetail !== undefined ? { detail: rawDetail } : {}),
+          ...(artifacts !== undefined ? { artifacts } : {}),
           ...(sourceMessageSeq !== undefined ? { sourceMessageSeq } : {}),
           ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
         }),
@@ -663,6 +732,11 @@ export async function runGroupCli(input: {
           "--needs-human",
           "--note",
           "--clear-note",
+          "--detail",
+          "--detail-file",
+          "--clear-detail",
+          "--artifact",
+          "--clear-artifacts",
           "--seq",
         ]),
       );
@@ -672,6 +746,17 @@ export async function runGroupCli(input: {
       const clearNote = parseBooleanFlag(options.get("--clear-note"), "--clear-note") ?? false;
       if (clearNote && options.has("--note")) {
         throw invalid("--clear-note cannot be combined with --note");
+      }
+      const clearDetail =
+        parseBooleanFlag(options.get("--clear-detail"), "--clear-detail") ?? false;
+      if (clearDetail && (options.has("--detail") || options.has("--detail-file"))) {
+        throw invalid("--clear-detail cannot be combined with --detail or --detail-file");
+      }
+      const clearArtifacts =
+        parseBooleanFlag(options.get("--clear-artifacts"), "--clear-artifacts") ?? false;
+      const rawArtifacts = repeated.get("--artifact") ?? [];
+      if (clearArtifacts && rawArtifacts.length > 0) {
+        throw invalid("--clear-artifacts cannot be combined with --artifact");
       }
       const rawTitle = options.get("--title");
       let title: string | undefined;
@@ -696,6 +781,14 @@ export async function runGroupCli(input: {
       if (rawNote !== undefined && rawNote.trim().length > GROUP_TASK_NOTE_MAX_LENGTH) {
         throw invalid(`--note must be at most ${GROUP_TASK_NOTE_MAX_LENGTH} characters`);
       }
+      const rawDetail = clearDetail
+        ? undefined
+        : await resolveCliTextInput(options, "--detail", input.stdin);
+      if (rawDetail !== undefined && rawDetail.trim().length > GROUP_TASK_DETAIL_MAX_LENGTH) {
+        throw invalid(`--detail must be at most ${GROUP_TASK_DETAIL_MAX_LENGTH} characters`);
+      }
+      const artifacts =
+        rawArtifacts.length > 0 ? parseTaskArtifactsOption(rawArtifacts) : undefined;
       const rawSeq = options.get("--seq");
       let sourceMessageSeq: number | null | undefined;
       if (rawSeq !== undefined) {
@@ -716,6 +809,10 @@ export async function runGroupCli(input: {
         needsHuman !== undefined ||
         clearNote ||
         rawNote !== undefined ||
+        clearDetail ||
+        rawDetail !== undefined ||
+        clearArtifacts ||
+        artifacts !== undefined ||
         sourceMessageSeq !== undefined;
       if (!hasMutation) {
         throw invalid("group task update requires at least one field to update");
@@ -733,6 +830,12 @@ export async function runGroupCli(input: {
             : rawNote !== undefined
               ? { progressNote: rawNote }
               : {}),
+          ...(clearDetail
+            ? { detail: null }
+            : rawDetail !== undefined
+              ? { detail: rawDetail }
+              : {}),
+          ...(clearArtifacts ? { artifacts: null } : artifacts !== undefined ? { artifacts } : {}),
           ...(sourceMessageSeq !== undefined ? { sourceMessageSeq } : {}),
           ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
         }),

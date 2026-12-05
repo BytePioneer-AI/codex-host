@@ -5,6 +5,10 @@ import {
   GROUP_BOARD_MAX_TASKS,
   GROUP_MEMORY_MAX_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
+  GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH,
+  GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH,
+  GROUP_TASK_DETAIL_MAX_LENGTH,
+  GROUP_TASK_MAX_ARTIFACTS,
   GROUP_TASK_NOTE_MAX_LENGTH,
   GROUP_TASK_TITLE_MAX_LENGTH,
   encodeGroupMaxAgentHops,
@@ -20,6 +24,8 @@ import {
   type GroupRoom,
   type GroupTask,
   type GroupTaskActorType,
+  type GroupTaskArtifact,
+  type GroupTaskArtifactKind,
   type GroupsAddMemberParams,
   type GroupsCreateParams,
   type GroupsCreateTaskParams,
@@ -110,6 +116,92 @@ const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMEN
 const roomMemberKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
 const roomThreadKey = (roomId: string, threadId: string) => `${roomId}\0${threadId}`;
 const wakeKey = (wake: Wake) => roomMemberKey(wake.roomId, wake.memberId);
+
+const TASK_ARTIFACT_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
+const TASK_ARTIFACT_VIDEO_EXTENSIONS = new Set([".mp4", ".m4v", ".mov", ".webm", ".ogv"]);
+const TASK_ARTIFACT_AUDIO_EXTENSIONS = new Set([".mp3"]);
+
+function inferTaskArtifactKind(filePath: string): GroupTaskArtifactKind {
+  const clean = filePath.split(/[?#]/u, 1)[0] ?? filePath;
+  const slashIndex = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  const base = slashIndex >= 0 ? clean.slice(slashIndex + 1) : clean;
+  const dotIndex = base.lastIndexOf(".");
+  if (dotIndex <= 0) return "file";
+  const ext = base.slice(dotIndex).toLowerCase();
+  if (TASK_ARTIFACT_IMAGE_EXTENSIONS.has(ext)) return "image";
+  if (TASK_ARTIFACT_VIDEO_EXTENSIONS.has(ext)) return "video";
+  if (TASK_ARTIFACT_AUDIO_EXTENSIONS.has(ext)) return "audio";
+  return "file";
+}
+
+function isSafeTaskArtifactPath(rawPath: string): boolean {
+  if (!rawPath || /[\u0000-\u001f\u007f]/u.test(rawPath)) return false;
+  if (rawPath.startsWith("//") || rawPath.startsWith("\\\\")) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(rawPath) && !/^[a-zA-Z]:[/\\]/u.test(rawPath)) {
+    return false;
+  }
+  return true;
+}
+
+function normalizeTaskArtifacts(
+  artifacts: readonly GroupTaskArtifact[] | undefined,
+): GroupTaskArtifact[] | undefined {
+  if (artifacts === undefined) return undefined;
+  if (artifacts.length > GROUP_TASK_MAX_ARTIFACTS) {
+    throw invalid(`Task supports at most ${GROUP_TASK_MAX_ARTIFACTS} artifacts`);
+  }
+  const seen = new Set<string>();
+  const normalized: GroupTaskArtifact[] = [];
+  for (const item of artifacts) {
+    const filePath = item.path.trim();
+    if (!filePath) throw invalid("Task artifact path is required");
+    if (filePath.length > GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH) {
+      throw invalid(
+        `Task artifact path must be at most ${GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH} characters`,
+      );
+    }
+    if (!isSafeTaskArtifactPath(filePath)) {
+      throw invalid("Task artifact path must be a valid workspace or local file path");
+    }
+    if (seen.has(filePath)) continue;
+    seen.add(filePath);
+    const label = item.label?.trim();
+    if (label !== undefined && label.length > GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH) {
+      throw invalid(
+        `Task artifact label must be at most ${GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH} characters`,
+      );
+    }
+    const kind = item.kind ?? inferTaskArtifactKind(filePath);
+    normalized.push({
+      path: filePath,
+      ...(label ? { label } : {}),
+      kind,
+    });
+  }
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+function taskArtifactsEqual(
+  a: readonly GroupTaskArtifact[] | undefined,
+  b: readonly GroupTaskArtifact[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    const left = a[index];
+    const right = b[index];
+    if (
+      !left ||
+      !right ||
+      left.path !== right.path ||
+      left.label !== right.label ||
+      left.kind !== right.kind
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export class GroupRoomHost {
   readonly #locks = new Map<string, Promise<unknown>>();
@@ -647,6 +739,11 @@ export class GroupRoomHost {
     if (progressNote !== undefined && progressNote.length > GROUP_TASK_NOTE_MAX_LENGTH) {
       throw invalid(`Task progress note must be at most ${GROUP_TASK_NOTE_MAX_LENGTH} characters`);
     }
+    const detail = input.detail?.trim();
+    if (detail !== undefined && detail.length > GROUP_TASK_DETAIL_MAX_LENGTH) {
+      throw invalid(`Task detail must be at most ${GROUP_TASK_DETAIL_MAX_LENGTH} characters`);
+    }
+    const artifacts = normalizeTaskArtifacts(input.artifacts);
     const board = await this.options.store.readGroupTasks(room.roomId);
     if (board.tasks.length >= GROUP_BOARD_MAX_TASKS) {
       throw invalid(`Group task board supports at most ${GROUP_BOARD_MAX_TASKS} tasks`);
@@ -675,6 +772,8 @@ export class GroupRoomHost {
           }
         : {}),
       ...(progressNote ? { progressNote } : {}),
+      ...(detail ? { detail } : {}),
+      ...(artifacts ? { artifacts } : {}),
       ...(input.sourceMessageSeq !== undefined ? { sourceMessageSeq: input.sourceMessageSeq } : {}),
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -782,6 +881,38 @@ export class GroupRoomHost {
       if (nextNote !== updated.progressNote) {
         if (nextNote === undefined) delete updated.progressNote;
         else updated.progressNote = nextNote;
+        changed = true;
+      }
+    }
+
+    if (input.detail === null) {
+      if (updated.detail !== undefined) {
+        delete updated.detail;
+        changed = true;
+      }
+    } else if (input.detail !== undefined) {
+      const trimmed = input.detail.trim();
+      if (trimmed.length > GROUP_TASK_DETAIL_MAX_LENGTH) {
+        throw invalid(`Task detail must be at most ${GROUP_TASK_DETAIL_MAX_LENGTH} characters`);
+      }
+      const nextDetail = trimmed.length > 0 ? trimmed : undefined;
+      if (nextDetail !== updated.detail) {
+        if (nextDetail === undefined) delete updated.detail;
+        else updated.detail = nextDetail;
+        changed = true;
+      }
+    }
+
+    if (input.artifacts === null) {
+      if (updated.artifacts !== undefined) {
+        delete updated.artifacts;
+        changed = true;
+      }
+    } else if (input.artifacts !== undefined) {
+      const nextArtifacts = normalizeTaskArtifacts(input.artifacts);
+      if (!taskArtifactsEqual(nextArtifacts, updated.artifacts)) {
+        if (nextArtifacts === undefined) delete updated.artifacts;
+        else updated.artifacts = nextArtifacts;
         changed = true;
       }
     }

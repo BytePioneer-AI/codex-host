@@ -7,6 +7,10 @@ export const GROUP_MEMORY_MAX_BYTES = 4_096;
 export const GROUP_BOARD_MAX_TASKS = 200;
 export const GROUP_TASK_TITLE_MAX_LENGTH = 200;
 export const GROUP_TASK_NOTE_MAX_LENGTH = 500;
+export const GROUP_TASK_DETAIL_MAX_LENGTH = 8_000;
+export const GROUP_TASK_MAX_ARTIFACTS = 12;
+export const GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH = 4_096;
+export const GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH = 120;
 export const GROUP_BOARD_RECENT_DONE_LIMIT = 5;
 export const GROUP_NO_REPLY_MARKER = "[[NO_REPLY]]";
 export const DEFAULT_GROUP_MAX_AGENT_HOPS = 10;
@@ -465,6 +469,32 @@ const groupTaskNoteSchema = z
     (value) => value.trim().length <= GROUP_TASK_NOTE_MAX_LENGTH,
     `Task progress note must be at most ${GROUP_TASK_NOTE_MAX_LENGTH} characters`,
   );
+const groupTaskDetailSchema = z
+  .string()
+  .refine(
+    (value) => value.trim().length <= GROUP_TASK_DETAIL_MAX_LENGTH,
+    `Task detail summary must be at most ${GROUP_TASK_DETAIL_MAX_LENGTH} characters`,
+  );
+
+export const groupTaskArtifactKindSchema = z.enum(["image", "video", "audio", "file"]);
+
+export const groupTaskArtifactSchema = z.object({
+  path: nonblankString.refine(
+    (value) => value.trim().length <= GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH,
+    `Artifact path must be at most ${GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH} characters`,
+  ),
+  label: nonblankString
+    .refine(
+      (value) => value.trim().length <= GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH,
+      `Artifact label must be at most ${GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH} characters`,
+    )
+    .optional(),
+  kind: groupTaskArtifactKindSchema.optional(),
+});
+
+export const groupTaskArtifactsSchema = z
+  .array(groupTaskArtifactSchema)
+  .max(GROUP_TASK_MAX_ARTIFACTS);
 
 export const groupTaskSchema = z.object({
   taskId: groupTaskIdSchema,
@@ -479,6 +509,8 @@ export const groupTaskSchema = z.object({
   assignedByMemberId: groupMemberIdSchema.optional(),
   assigneeMemberId: groupMemberIdSchema.optional(),
   progressNote: groupTaskNoteSchema.optional(),
+  detail: groupTaskDetailSchema.optional(),
+  artifacts: groupTaskArtifactsSchema.optional(),
   sourceMessageSeq: positiveInteger.optional(),
   createdAt: timestamp,
   updatedAt: timestamp,
@@ -505,6 +537,8 @@ export const groupsCreateTaskParamsSchema = z.strictObject({
   assigneeMemberId: groupMemberIdSchema.optional(),
   needsHuman: z.boolean().optional(),
   progressNote: groupTaskNoteSchema.optional(),
+  detail: groupTaskDetailSchema.optional(),
+  artifacts: groupTaskArtifactsSchema.optional(),
   sourceMessageSeq: positiveInteger.optional(),
 });
 export const groupsCreateTaskResultSchema = z.object({
@@ -521,6 +555,8 @@ export const groupsUpdateTaskParamsSchema = z.strictObject({
   assigneeMemberId: groupMemberIdSchema.nullable().optional(),
   needsHuman: z.boolean().optional(),
   progressNote: groupTaskNoteSchema.nullable().optional(),
+  detail: groupTaskDetailSchema.nullable().optional(),
+  artifacts: groupTaskArtifactsSchema.nullable().optional(),
   sourceMessageSeq: positiveInteger.nullable().optional(),
 });
 export const groupsUpdateTaskResultSchema = z.object({
@@ -627,6 +663,8 @@ export type GroupsUpdateMemoryResult = z.infer<typeof groupsUpdateMemoryResultSc
 export type GroupTaskId = z.infer<typeof groupTaskIdSchema>;
 export type GroupTaskStatus = z.infer<typeof groupTaskStatusSchema>;
 export type GroupTaskActorType = z.infer<typeof groupTaskActorTypeSchema>;
+export type GroupTaskArtifactKind = z.infer<typeof groupTaskArtifactKindSchema>;
+export type GroupTaskArtifact = z.infer<typeof groupTaskArtifactSchema>;
 export type GroupTask = z.infer<typeof groupTaskSchema>;
 export type GroupTaskBoardState = z.infer<typeof groupTaskBoardStateSchema>;
 export type GroupsListTasksParams = z.infer<typeof groupsListTasksParamsSchema>;

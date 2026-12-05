@@ -81,6 +81,7 @@ const rowInteractiveTarget = (target: EventTarget, row: Element | null): boolean
   );
 };
 
+const HOVER_PREWARM_DELAY_MS = 100;
 const EMPTY_MOVING_SECTION_SESSIONS: ReadonlySet<SessionId> = new Set();
 
 function useNoMovingSectionSessions<T>(selector: (snapshot: ReadonlySet<SessionId>) => T): T {
@@ -716,7 +717,14 @@ export const SessionNodeItem = memo(
     | "sidebar.session.row.hover"
   >) {
     const row = node;
-    const { expansion, toggle, markCompletionsRead, collapseStyle } = useThreadTreeView();
+    const {
+      expansion,
+      toggle,
+      markCompletionsRead,
+      collapseStyle,
+      prewarmSession,
+      cancelPrewarmSession,
+    } = useThreadTreeView();
     const childGroupId = useThreadChildGroup();
     const tree = node.tree;
     const depth = tree?.depth ?? 0;
@@ -757,7 +765,20 @@ export const SessionNodeItem = memo(
     // inverted order in the macOS desktop shell.
     const clickGuard = useRef(new InvertedClickGuard());
     const fallbackTimer = useRef<number | undefined>(undefined);
-    useEffect(() => () => window.clearTimeout(fallbackTimer.current), []);
+    const hoverPrewarmTimer = useRef<number | undefined>(undefined);
+    const clearHoverPrewarm = () => {
+      if (hoverPrewarmTimer.current !== undefined) {
+        window.clearTimeout(hoverPrewarmTimer.current);
+        hoverPrewarmTimer.current = undefined;
+      }
+    };
+    useEffect(
+      () => () => {
+        window.clearTimeout(fallbackTimer.current);
+        clearHoverPrewarm();
+      },
+      [],
+    );
     const activateRow = (split = false) => {
       if (dragged.current) return;
       if (!split && selected && !row.archived && node.tree?.descendantCount) {
@@ -823,13 +844,44 @@ export const SessionNodeItem = memo(
           }
         }}
         aria-description={row.archived ? t("toast.archivedNotOpenable") : undefined}
+        onPointerEnter={(e) => {
+          if (
+            e.pointerType !== "mouse" ||
+            e.buttons !== 0 ||
+            selected ||
+            row.archived ||
+            row.blank ||
+            menuOpen ||
+            drag?.active === true
+          ) {
+            return;
+          }
+          clearHoverPrewarm();
+          hoverPrewarmTimer.current = window.setTimeout(() => {
+            hoverPrewarmTimer.current = undefined;
+            if (!dragged.current) prewarmSession(node.id);
+          }, HOVER_PREWARM_DELAY_MS);
+        }}
         onPointerDown={(e) => {
           dragged.current = false;
+          clearHoverPrewarm();
           if (!e.isPrimary || e.button !== 0) return;
           if (rowInteractiveTarget(e.target, rowRef.current)) return;
           clickGuard.current.down(e.pointerId);
+          if (
+            !isSplitClickModifier(e) &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.shiftKey &&
+            !selected &&
+            !row.archived &&
+            !row.blank
+          ) {
+            prewarmSession(node.id);
+          }
         }}
         onPointerLeave={() => {
+          clearHoverPrewarm();
           // A press released outside the row (its pointerup lands elsewhere)
           // would otherwise leave `pendingDownId` set and swallow the next
           // inverted click on this row. Drop the pending pairing when the
@@ -871,10 +923,12 @@ export const SessionNodeItem = memo(
         onPointerCancel={() => {
           // Drags and touch scrolling dispatch pointercancel: drop any pending
           // pairing so the state machine cannot wedge.
+          clearHoverPrewarm();
           clickGuard.current.cancel();
           window.clearTimeout(fallbackTimer.current);
         }}
         onClick={(e) => {
+          clearHoverPrewarm();
           clickGuard.current.clicked();
           window.clearTimeout(fallbackTimer.current);
           activateRow(isSplitClickModifier(e));
@@ -885,6 +939,8 @@ export const SessionNodeItem = memo(
             ? undefined
             : (e) => {
                 dragged.current = true;
+                clearHoverPrewarm();
+                cancelPrewarmSession();
                 // A drag abandons the press: drop every pending pairing so the
                 // state machine cannot swallow the next inverted click.
                 clickGuard.current.cancel();

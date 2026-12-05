@@ -55,8 +55,9 @@ export interface QuotaFloatingOrbFace {
 
 type QuotaFloatingOrbProps = PropsLocale<"codexhostImport"> & QuotaFloatingOrbFace;
 
-const INITIAL_FETCH_DELAY_MS = 1_500;
+const INITIAL_FETCH_DELAY_MS = 2_500;
 const REFRESH_INTERVAL_MS = 12 * 60_000;
+const QUOTA_INSPECT_CONCURRENCY = 2;
 const RPC_TIMEOUT_MS = 12_000;
 const HOVER_RETREAT_DELAY_MS = 80;
 const DRAG_THRESHOLD_PX = 6;
@@ -66,30 +67,59 @@ function withTimeout(signal: AbortSignal): AbortSignal {
   return AbortSignal.any([signal, AbortSignal.timeout(RPC_TIMEOUT_MS)]);
 }
 
+function createConcurrencyGate(limit: number) {
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  const release = (): void => {
+    active -= 1;
+    const next = waiters.shift();
+    if (next) next();
+  };
+  return async <T,>(run: () => Promise<T>): Promise<T> => {
+    if (active >= limit) {
+      await new Promise<void>((resolve) => {
+        waiters.push(resolve);
+      });
+    }
+    active += 1;
+    try {
+      return await run();
+    } finally {
+      release();
+    }
+  };
+}
+
 async function fetchAccountQuotas(
   signal: AbortSignal,
   locale: string,
   labels: OpsQuotaPeriodLabels,
   refresh: boolean,
 ): Promise<AccountQuotaFetchOutcome> {
+  const gate = createConcurrencyGate(QUOTA_INSPECT_CONCURRENCY);
   const [codexSettled, sourcesSettled] = await Promise.allSettled([
     (async (): Promise<CodexAccountQuotaInput[]> => {
-      let list = refresh
-        ? await opsStripApi.refreshCodexAccounts(withTimeout(signal))
-        : await opsStripApi.listCodexAccounts(withTimeout(signal));
+      let list = await gate(() =>
+        refresh
+          ? opsStripApi.refreshCodexAccounts(withTimeout(signal))
+          : opsStripApi.listCodexAccounts(withTimeout(signal)),
+      );
       if (!signal.aborted && !refresh && list.accounts.length === 0) {
-        list = await opsStripApi.refreshCodexAccounts(withTimeout(signal));
+        list = await gate(() => opsStripApi.refreshCodexAccounts(withTimeout(signal)));
       }
       if (signal.aborted || list.accounts.length === 0) return [];
       const inspected = await Promise.allSettled(
-        list.accounts.map(async (account) => {
-          const usage = await opsStripApi.inspectCodexAccountUsage(
-            account.accountId,
-            withTimeout(signal),
-            refresh,
-          );
-          return { account, usage };
-        }),
+        list.accounts.map((account) =>
+          gate(async () => {
+            if (signal.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+            const usage = await opsStripApi.inspectCodexAccountUsage(
+              account.accountId,
+              withTimeout(signal),
+              refresh,
+            );
+            return { account, usage };
+          }),
+        ),
       );
       const values = inspected.flatMap((entry) =>
         entry.status === "fulfilled" ? [entry.value] : [],
@@ -98,11 +128,20 @@ async function fetchAccountQuotas(
       return values;
     })(),
     (async (): Promise<HarnessAccountInspectResult[]> => {
-      const { sources } = await opsStripApi.listHarnessAccountSources(withTimeout(signal));
+      const { sources } = await gate(() =>
+        opsStripApi.listHarnessAccountSources(withTimeout(signal)),
+      );
       if (signal.aborted || sources.length === 0) return [];
       const inspected = await Promise.allSettled(
         sources.map((source) =>
-          opsStripApi.inspectHarnessAccount(source.harnessId, withTimeout(signal), refresh),
+          gate(async () => {
+            if (signal.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+            return opsStripApi.inspectHarnessAccount(
+              source.harnessId,
+              withTimeout(signal),
+              refresh,
+            );
+          }),
         ),
       );
       const values = inspected.flatMap((entry) =>

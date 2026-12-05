@@ -453,6 +453,8 @@ type SessionTreeProps = Pick<
     revealSessionId?: SessionId | undefined;
     /** Acknowledge that the chosen Session row has been revealed. */
     onSessionRevealed: (sessionId: SessionId) => void;
+    /** Optimistic Frame-0 selected session ID painted before next-rAF openSession runs. */
+    pendingSelectedId?: SessionId | undefined;
     /** Whether the host/workspace scope filter is actively narrowing visible rows. */
     hostScopeFiltered?: boolean;
     /** Whether the effective host scope is narrowed to one specific remote host. */
@@ -545,6 +547,7 @@ function SessionTree({
   onSessionRevealed,
   shortcuts,
   loadMoreSessions,
+  pendingSelectedId,
   hostScopeFiltered = false,
   singleRemoteHostScoped = false,
   onResetHostScope,
@@ -553,9 +556,11 @@ function SessionTree({
   const phoneSidebar = usePhoneSidebar();
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
   const statuses = useSessionStatus((s) => s);
-  const current = panelActive
-    ? undefined
-    : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
+  const current =
+    pendingSelectedId ??
+    (panelActive
+      ? undefined
+      : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id);
   // A tree shown in a descendant's Workspace still belongs to its root's own group.
   const ownWorkspaces = useMemo(
     () =>
@@ -1733,6 +1738,7 @@ function FlatList({
   onSessionRevealed,
   renderSlot,
   loadMoreSessions,
+  pendingSelectedId,
   hostScopeFiltered = false,
   singleRemoteHostScoped = false,
   onResetHostScope,
@@ -1760,6 +1766,7 @@ function FlatList({
   | "manageThreadSection"
   | "onLeaveArchivedOnly"
   | "loadMoreSessions"
+  | "pendingSelectedId"
   | "hostScopeFiltered"
   | "singleRemoteHostScoped"
   | "onResetHostScope"
@@ -1862,9 +1869,11 @@ function FlatList({
     },
   });
   useNativeDragAcceptance(drag !== null);
-  const currentId = panelActive
-    ? undefined
-    : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
+  const currentId =
+    pendingSelectedId ??
+    (panelActive
+      ? undefined
+      : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id);
   const visible = sidebarWindow(rows, limit, currentId, revealSessionId, { keepPinned: false });
   const hasOverflow =
     sidebarWindow(rows, SIDEBAR_PAGE_ROWS, currentId, revealSessionId, { keepPinned: false })
@@ -2397,6 +2406,51 @@ function WorkspaceBrowserContent({
   const threadView = useThreadTreeView();
   const sectionExpansion = useStore((s) => s.sectionExpansion);
   const sessionOrderByAccount = useStore((s) => s.sessionOrderByAccount);
+  const mainSessionId = Object.values(list.byId).find(
+    (session) => (session.retainedBy.mainView ?? 0) > 0,
+  )?.id;
+  const [pendingSelectedId, setPendingSelectedId] = useState<SessionId | undefined>(undefined);
+  const pendingOpenFrameRef = useRef<number | null>(null);
+  const cancelPendingOpen = useCallback(() => {
+    if (pendingOpenFrameRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pendingOpenFrameRef.current);
+      pendingOpenFrameRef.current = null;
+    }
+  }, []);
+  const prevMainSessionRef = useRef(mainSessionId);
+  const prevPanelActiveRef = useRef(panelActive);
+  if (
+    pendingSelectedId !== undefined &&
+    ((mainSessionId === pendingSelectedId && !panelActive) ||
+      archivedSessionIds.includes(pendingSelectedId) ||
+      (prevMainSessionRef.current !== mainSessionId && mainSessionId !== pendingSelectedId) ||
+      (!prevPanelActiveRef.current && panelActive))
+  ) {
+    if (mainSessionId !== pendingSelectedId || panelActive) {
+      cancelPendingOpen();
+    }
+    setPendingSelectedId(undefined);
+  }
+  prevMainSessionRef.current = mainSessionId;
+  prevPanelActiveRef.current = panelActive;
+  useEffect(() => () => cancelPendingOpen(), [cancelPendingOpen]);
+  useEffect(() => {
+    if (pendingSelectedId === undefined || pendingOpenFrameRef.current !== null) return;
+    const timer = window.setTimeout(() => {
+      setPendingSelectedId((current) => (current === pendingSelectedId ? undefined : current));
+    }, 2_000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [pendingSelectedId, mainSessionId]);
+  const guardedStartSession = useCallback(
+    (workspaceId?: WorkspaceId): void => {
+      cancelPendingOpen();
+      setPendingSelectedId(undefined);
+      startSession(workspaceId);
+    },
+    [cancelPendingOpen, startSession],
+  );
   // Archived sessions are not openable: the row stays visible under the
   // filter but a click explains instead of navigating.
   const guardedOpen = useCallback(
@@ -2406,17 +2460,38 @@ function WorkspaceBrowserContent({
         return;
       }
       threadView.selectSidebarRow(sessionId);
-      open(sessionId, options);
+      if (
+        options?.split === true ||
+        typeof requestAnimationFrame !== "function" ||
+        (sessionId === mainSessionId && !panelActive && pendingSelectedId === undefined)
+      ) {
+        cancelPendingOpen();
+        setPendingSelectedId(undefined);
+        open(sessionId, options);
+        return;
+      }
+      cancelPendingOpen();
+      setPendingSelectedId(sessionId);
+      pendingOpenFrameRef.current = requestAnimationFrame(() => {
+        pendingOpenFrameRef.current = null;
+        open(sessionId, options);
+      });
     },
-    [archivedSessionIds, notifyArchivedNotOpenable, open, threadView],
+    [
+      archivedSessionIds,
+      cancelPendingOpen,
+      mainSessionId,
+      notifyArchivedNotOpenable,
+      open,
+      panelActive,
+      pendingSelectedId,
+      threadView,
+    ],
   );
   const leaveArchivedOnly = (): void => {
     actions.setArchivedFilter("default");
   };
   const workspaceReady = workspacePhase === "ready" && workspaceStreamState !== "loading";
-  const mainSessionId = Object.values(list.byId).find(
-    (session) => (session.retainedBy.mainView ?? 0) > 0,
-  )?.id;
   const currentBlank =
     mainSessionId !== undefined && list.byId[mainSessionId]?.blank === true
       ? mainSessionId
@@ -2955,7 +3030,7 @@ function WorkspaceBrowserContent({
     () => deriveActivityView(scopedList, rowState, statuses),
     [scopedList, rowState, statuses],
   );
-  const activityCurrentId = panelActive ? undefined : mainSessionId;
+  const activityCurrentId = pendingSelectedId ?? (panelActive ? undefined : mainSessionId);
   const markAllActivityRead = useCallback(
     (sessionIds: readonly SessionId[]): void => {
       if (sessionIds.length === 0) return;
@@ -3006,6 +3081,8 @@ function WorkspaceBrowserContent({
     setRevealSessionId(sessionId);
     setQuery("");
     setSearchExpanded(false);
+    cancelPendingOpen();
+    setPendingSelectedId(undefined);
     threadView.reveal(sessionId);
     open(sessionId, options);
   };
@@ -3508,7 +3585,7 @@ function WorkspaceBrowserContent({
           side="right"
           onPick={(workspaceId) => {
             closeAddWorkspace();
-            startSession(workspaceId);
+            guardedStartSession(workspaceId);
           }}
           onClose={() => {
             closeAddWorkspace();
@@ -3611,6 +3688,7 @@ function WorkspaceBrowserContent({
               animationResetKey={animationResetKey}
               useSessionStatus={useSessionStatus}
               open={guardedOpen}
+              pendingSelectedId={pendingSelectedId}
               onSessionRenameRequest={requestSessionRename}
               renderSlot={renderSlot}
               setSessionOrder={saveSessionOrder}
@@ -3663,9 +3741,10 @@ function WorkspaceBrowserContent({
               finePointer={finePointer && canManageThreadSections}
               manageThreadSection={manageThreadSection}
               onLeaveArchivedOnly={leaveArchivedOnly}
-              startSession={startSession}
+              startSession={guardedStartSession}
               copyWorkingDirectory={copyWorkingDirectory}
               open={guardedOpen}
+              pendingSelectedId={pendingSelectedId}
               insertWorkspaceBefore={insertWorkspaceBefore}
               moveWorkspaceToSection={moveWorkspaceToSection}
               revealSessionId={revealSessionId}

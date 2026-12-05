@@ -59,6 +59,7 @@ import {
 } from "./DesktopScreenshot.tsx";
 import { VoiceInput } from "./voice-input.ts";
 import {
+  refreshCachedVoiceStatus,
   VoiceActivity,
   VoiceInputButton,
   VoiceNotice,
@@ -466,6 +467,14 @@ export function apply(ctx: ClientContext): void {
       },
     });
     const tray = new VoiceTray();
+    void refreshCachedVoiceStatus();
+    scope.effect(
+      () =>
+        scope.on("connection/reset", () => {
+          void refreshCachedVoiceStatus({ force: true });
+        }),
+      "ui-codexhost: refresh voice status on reconnect",
+    );
     scope.effect(() => () => voice.dispose(), "ui-codexhost: release microphone");
     scope.slots.inject("conversation.input.right", () =>
       scope.slots.register(

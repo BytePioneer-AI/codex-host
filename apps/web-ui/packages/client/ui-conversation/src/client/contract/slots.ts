@@ -664,6 +664,8 @@ export interface ConversationContentInputProps {
 export interface ConversationWidthControlsInputProps {
   /** Mounted Conversation body measured and styled by the selected controls. */
   container: HTMLDivElement | null;
+  /** Optional ref to the Conversation body so Commit-1 layout effects avoid a state round-trip. */
+  containerRef?: RefObject<HTMLDivElement | null> | undefined;
   /** Current body phase; handles render only for an active transcript. */
   phase: ConversationContentInputProps["phase"];
 }

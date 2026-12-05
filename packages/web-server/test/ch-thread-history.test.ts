@@ -665,8 +665,35 @@ it("passes truncateToolOutput: true on realtime snapshots and reloads full tool 
   assert.equal((await view.readToolOutput(cmdRef)).text, `${fullCmdOutput}\n[exit code: 1]`);
   assert.equal((await view.readToolOutput(mcpRef)).text, fullMcpOutput);
 
-  // Scoped diff read reloads the full untruncated fileChange diff on demand.
+  // Scoped diff read reloads the full untruncated fileChange diff on demand,
+  // while Turn summary and projected tool/result meta already carry the full line/byte totals.
   const renderTurn = (cmdEvent.data as { turn: number }).turn;
+  const turnChanges = (
+    view.log.projections.codexhostTurnChanges as Record<
+      number,
+      Array<{ path: string; added: number; removed: number }>
+    >
+  )[renderTurn];
+  assert.equal(turnChanges?.length, 1);
+  assert.equal(turnChanges?.[0]?.path, "src/huge.ts");
+  assert.equal(turnChanges?.[0]?.added, 1200);
+  assert.equal(turnChanges?.[0]?.removed, 0);
+  const diffEvent = defined(
+    toolResults.find(
+      (event) =>
+        (event.data as { message?: { source?: { callId?: string } } }).message?.source?.callId ===
+        "diff-0",
+    ),
+  );
+  const inlineDiffMeta = (
+    diffEvent.data as {
+      meta?: { diffs?: Array<{ stats?: { added: number; removed: number; bytes: number } }> };
+    }
+  ).meta?.diffs?.[0];
+  assert.equal(inlineDiffMeta?.stats?.added, 1200);
+  assert.equal(inlineDiffMeta?.stats?.removed, 0);
+  assert.ok((inlineDiffMeta?.stats?.bytes ?? 0) > 64 * 1024);
+
   const diffs = await view.turnDiffsAsync(renderTurn, "src/huge.ts");
   assert.equal(diffs.length, 1);
   assert.equal(diffs[0]?.newText.split("\n").length, 1200);

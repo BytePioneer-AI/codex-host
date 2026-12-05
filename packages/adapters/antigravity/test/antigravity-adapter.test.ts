@@ -2686,6 +2686,72 @@ describe("ACP interaction round trips", () => {
     );
   });
 
+  it("refreshes detached tool TTL when the user responds to an interaction past the idle TTL", async () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { adapter, transports } = fixture();
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    const transport = await start(session, transports, "t1");
+    transport.handler?.onEvent({
+      type: "tool.call",
+      toolCallId: "detached-question",
+      name: "ask_question",
+      args: { questions: [{ question: "Proceed?" }] },
+      status: "in_progress",
+    });
+    const questionReply = required(transport.handler).onElicitation({
+      mode: "form",
+      sessionId: required(transport.sessionId),
+      toolCallId: "detached-question",
+      message: "Proceed?",
+      requestedSchema: {
+        type: "object",
+        required: ["answer"],
+        properties: {
+          answer: { type: "string", oneOf: [{ const: "yes", title: "Yes" }] },
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(outputs.filter((output) => output.kind === "interaction")).toHaveLength(1),
+    );
+    const interactionId = required(
+      outputs.find((output) => output.kind === "interaction")?.interaction.interactionId,
+    );
+    transport.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs, "t1");
+
+    // User waits longer than the 60-minute idle TTL before answering.
+    now += DETACHED_TOOL_CALL_IDLE_TTL_MS + 30 * 60_000;
+    expect(session.isActive).toBe(true);
+    expect(session.hasBackgroundWork?.()).toBe(true);
+
+    // Responding refreshes lastUpdatedAtMs so the resumed tool stays protected immediately.
+    expect(
+      await session.execute({
+        type: "interaction.respond",
+        interactionId,
+        response: { type: "question", answers: { answer: ["yes"] } },
+      }),
+    ).toEqual({ ok: true, value: { accepted: true } });
+    await expect(questionReply).resolves.toEqual({
+      action: "accept",
+      content: { answer: "yes" },
+    });
+    expect(session.isActive).toBe(true);
+    expect(session.hasBackgroundWork?.()).toBe(true);
+
+    // Still protected for < 60 min after responding, then expires after a full 60 min of silence.
+    now += 40 * 60_000;
+    expect(session.hasBackgroundWork?.()).toBe(true);
+    now += DETACHED_TOOL_CALL_IDLE_TTL_MS - 40 * 60_000;
+    expect(session.hasBackgroundWork?.()).toBe(false);
+
+    await session.close();
+  });
+
   it("keeps a prior Turn's detached question open and answerable when steering a later Turn", async () => {
     const { adapter, transports } = fixture();
     const { session, outputs } = await sessionOf(

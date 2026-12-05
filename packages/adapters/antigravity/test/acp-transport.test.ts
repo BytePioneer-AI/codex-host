@@ -52,13 +52,16 @@ readline.createInterface({input:process.stdin}).on('line', (line) => {
       setTimeout(() => process.stderr.write('super-secret-token\\n'), 10);
       return setTimeout(() => process.exit(9), 30);
     }
-    if (scenario === 'orphan-hang' || scenario === 'orphan-eof') {
+    if (scenario === 'orphan-hang' || scenario === 'orphan-eof' || scenario === 'orphan-crash') {
       const sub = require('node:child_process').spawn(
         process.execPath,
         ['-e', 'setInterval(() => {}, 1000)'],
         { stdio: 'ignore' },
       );
       orphanPid = sub.pid;
+      if (scenario === 'orphan-crash') {
+        setTimeout(() => process.exit(1), 25);
+      }
     }
     return result(req.id,{protocolVersion:1,agentCapabilities:{loadSession:true},_meta:{params:req.params,args:process.argv.slice(1),pid:process.pid,orphanPid}});
   }
@@ -262,6 +265,23 @@ describe("native ACP stdio transport", () => {
           expect.objectContaining({ code: "ESRCH" }),
         );
       }
+    },
+  );
+  it.skipIf(process.platform === "win32")(
+    "reaps orphan grandchildren when the child crashes before close() is called",
+    async () => {
+      const onFault = vi.fn();
+      const value = transport("orphan-crash", { onFault });
+      const initialized = await value.initialize();
+      const child = fixture.children.at(-1);
+      const orphanPid = Number((initialized._meta as { orphanPid?: unknown })?.orphanPid);
+      expect(Number.isInteger(orphanPid) && orphanPid > 0).toBe(true);
+      expect(() => process.kill(orphanPid, 0)).not.toThrow();
+
+      await vi.waitFor(() => expect(child?.exitCode).toBe(1));
+      await vi.waitFor(() => expect(onFault).toHaveBeenCalledOnce());
+      await value.close();
+      expect(() => process.kill(orphanPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
     },
   );
   it("preserves non-detached child.kill behavior on Windows", async () => {

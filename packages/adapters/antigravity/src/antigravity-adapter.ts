@@ -2068,6 +2068,10 @@ export class AntigravitySession implements HarnessSession {
     if (error) return { ok: false, error };
     const value = pending.respond(command);
     this.#pending.delete(command.interactionId);
+    if (pending.toolCallId !== undefined) {
+      const detached = pending.owner.detachedToolCallIds.get(pending.toolCallId);
+      if (detached) detached.lastUpdatedAtMs = Date.now();
+    }
     pending.resolve(value);
     this.#emit({
       type: "interaction.closed",

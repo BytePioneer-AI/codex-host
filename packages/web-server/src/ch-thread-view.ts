@@ -4,10 +4,12 @@ import {
   REASONING_TRANSCRIPT_COMMAND,
   WEB_ACTIVE_TURN_PROJECTION,
   clientItemTruncationSchema,
+  measureTruncatedDiffStats,
   webToolOutputPreviews,
   type THREAD_STEER_STRICT_TARGET_FIELD,
   type ClientFileOperation,
   type ClientItemTruncation,
+  type ClientTruncatedDiffStats,
   type ClientThreadImportSource,
   type ThreadRoleSnapshot,
   type ClientThreadSnapshot,
@@ -22,7 +24,7 @@ import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener } from "./session-log.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
-import { summarizeTurnDiffs } from "./ch-turn-changes.ts";
+import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
 import { RpcError } from "./transport.ts";
 import { localImagePath } from "./native-user-input.ts";
 import {
@@ -102,15 +104,39 @@ function fileChangeDiff(value: Record<string, unknown>): string {
   return "";
 }
 
-function hostFileChanges(value: unknown): HostFileChange[] {
+function truncatedDiffStatsByIndex(
+  truncation: ClientItemTruncation | undefined,
+): Map<number, ClientTruncatedDiffStats> | undefined {
+  if (!truncation) return undefined;
+  let byIndex: Map<number, ClientTruncatedDiffStats> | undefined;
+  for (const field of truncation.fields) {
+    if (
+      field.diffStats &&
+      field.path.length === 3 &&
+      field.path[0] === "changes" &&
+      typeof field.path[1] === "number" &&
+      (field.path[2] === "diff" || field.path[2] === "unifiedDiff")
+    ) {
+      byIndex ??= new Map();
+      byIndex.set(field.path[1], field.diffStats);
+    }
+  }
+  return byIndex;
+}
+
+function hostFileChanges(value: unknown, truncation?: ClientItemTruncation): HostFileChange[] {
   if (!Array.isArray(value)) return [];
+  const statsByIndex = truncatedDiffStatsByIndex(truncation);
   const changes: HostFileChange[] = [];
-  for (const candidate of value) {
+  for (let index = 0; index < value.length; index += 1) {
+    const candidate = value[index];
     if (!isRecord(candidate)) continue;
+    const truncatedStats = statsByIndex?.get(index);
     changes.push({
       path: typeof candidate.path === "string" ? candidate.path : "",
       kind: fileChangeKind(candidate.kind),
       unifiedDiff: fileChangeDiff(candidate),
+      ...(truncatedStats ? { truncatedStats } : {}),
     });
   }
   return changes;
@@ -246,7 +272,7 @@ function itemOf(
       return {
         type: "fileChange",
         itemId,
-        changes: hostFileChanges(item.changes),
+        changes: hostFileChanges(item.changes, itemTruncation(item)),
       };
     case "contextCompaction":
       return { type: "contextCompaction", itemId };
@@ -308,19 +334,35 @@ function truncateSnapshotValue(
   value: unknown,
   path: Array<string | number>,
   fields: ClientItemTruncation["fields"],
+  itemType: string,
+  parentRecord?: Record<string, unknown>,
 ): unknown {
   if (typeof value === "string") {
     if (value.length <= TOOL_OUTPUT_LIMIT) return value;
-    fields.push({ path, originalLength: value.length });
+    const isFileChangeDiff =
+      itemType === "fileChange" &&
+      path.length === 3 &&
+      path[0] === "changes" &&
+      typeof path[1] === "number" &&
+      (path[2] === "diff" || path[2] === "unifiedDiff");
+    fields.push({
+      path,
+      originalLength: value.length,
+      ...(isFileChangeDiff
+        ? { diffStats: measureTruncatedDiffStats(value, parentRecord?.kind) }
+        : {}),
+    });
     return previewToolText(value);
   }
   if (Array.isArray(value))
-    return value.map((entry, index) => truncateSnapshotValue(entry, [...path, index], fields));
+    return value.map((entry, index) =>
+      truncateSnapshotValue(entry, [...path, index], fields, itemType),
+    );
   if (isRecord(value))
     return Object.fromEntries(
       Object.entries(value).map(([key, entry]) => [
         key,
-        truncateSnapshotValue(entry, [...path, key], fields),
+        truncateSnapshotValue(entry, [...path, key], fields, itemType, value),
       ]),
     );
   return value;
@@ -342,7 +384,7 @@ function normalizeSnapshotItem(item: ChItem): {
   const fields: ClientItemTruncation["fields"] = [];
   const next: ChItem = { ...item };
   for (const key of keys) {
-    if (key in next) next[key] = truncateSnapshotValue(next[key], [key], fields);
+    if (key in next) next[key] = truncateSnapshotValue(next[key], [key], fields, item.type);
   }
   if (!fields.length) return { item, truncation: undefined };
   const truncation = { fields };
@@ -855,7 +897,11 @@ export class ChThreadView {
     this.ensureCurrent();
     const native = this.thread.turns.find((item) => this.turns.get(item.id)?.turn === turn);
     if (!native) throw new RpcError("session/diff-not-found", "This Turn is not loaded.");
-    const diffs = this.fileDiffs(native);
+    const diffs = this.fileDiffs(native).map(({ path: filePath, oldText, newText }) => ({
+      path: filePath,
+      oldText,
+      newText,
+    }));
     return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
   }
 
@@ -870,17 +916,27 @@ export class ChThreadView {
       const fresh = await this.loadTurn(native.id);
       this.ensureCurrent();
       if (fresh && fresh.id === native.id) {
-        const diffs = this.fileDiffs(fresh);
+        const diffs = this.fileDiffs(fresh).map(({ path: filePath, oldText, newText }) => ({
+          path: filePath,
+          oldText,
+          newText,
+        }));
         return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
       }
     }
-    const diffs = this.fileDiffs(native);
+    const diffs = this.fileDiffs(native).map(({ path: filePath, oldText, newText }) => ({
+      path: filePath,
+      oldText,
+      newText,
+    }));
     return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
   }
 
-  private fileDiffs(turn: ChTurn): WebFileDiff[] {
+  private fileDiffs(turn: ChTurn): SummarizableFileDiff[] {
     return turn.items.flatMap((item) =>
-      item.type === "fileChange" ? hostFileChanges(item.changes).map(diffTexts) : [],
+      item.type === "fileChange"
+        ? hostFileChanges(item.changes, itemTruncation(item)).map(diffTexts)
+        : [],
     );
   }
 

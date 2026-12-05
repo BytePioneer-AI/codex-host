@@ -45,7 +45,12 @@ function signalProcessGroup(child: ChildProcessWithoutNullStreams, signal: NodeJ
   const pid = child.pid;
   if (!pid) return;
   if (process.platform === "win32") {
-    child.kill(signal);
+    try {
+      child.kill(signal);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "ESRCH" && code !== "EPERM") throw error;
+    }
     return;
   }
   try {
@@ -56,7 +61,8 @@ function signalProcessGroup(child: ChildProcessWithoutNullStreams, signal: NodeJ
     try {
       child.kill(signal);
     } catch (fallback) {
-      if ((fallback as NodeJS.ErrnoException)?.code !== "ESRCH") throw fallback;
+      const code = (fallback as NodeJS.ErrnoException)?.code;
+      if (code !== "ESRCH" && code !== "EPERM") throw fallback;
     }
   }
 }
@@ -105,6 +111,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
   #pendingEvents: AntigravityAcpEvent[] = [];
   #closed = false;
   #closing: Promise<void> | null = null;
+  #groupSweep: Promise<void> | null = null;
   #stderrRaw = "";
   get #stderr(): string {
     return sanitizeDiagnosticTail(this.#stderrRaw);
@@ -170,15 +177,20 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
           ),
         ),
       );
-      child.on("exit", (code, signal) =>
+      child.on("exit", (code, signal) => {
+        // Sweep immediately on unexpected exit so orphan grandchildren cannot survive
+        // and the group PID is reaped once before the OS can recycle it.
+        void this.#sweepProcessGroupOnce(child.pid, this.options.closeTimeoutMs ?? 2000).catch(
+          () => {},
+        );
         this.#fault(
           new AntigravityTransportError(
             "processExited",
             `Antigravity ACP exited (code ${code}, signal ${signal})`,
             { diagnostic: this.#stderr },
           ),
-        ),
-      );
+        );
+      });
       child.stdin.on("error", (error) => this.#fault(this.#error(error)));
       const stream = ndJsonStream(
         Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
@@ -498,6 +510,11 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
     return (this.#closing = this.#shutdown());
   }
 
+  #sweepProcessGroupOnce(pid: number | undefined, timeoutMs: number): Promise<void> {
+    if (!pid) return Promise.resolve();
+    return (this.#groupSweep ??= sweepPosixProcessGroup(pid, timeoutMs));
+  }
+
   async #shutdown(): Promise<void> {
     // End stdin without sending session/close: in agy ACP, session/close
     // force-cancels any background tasks and subagents owned by the conversation.
@@ -508,18 +525,27 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
     const child = this.#child;
     const pid = child?.pid;
     const timeout = this.options.closeTimeoutMs ?? 2000;
-    if (child && child.exitCode === null && child.signalCode === null && pid) {
-      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-      const term = setTimeout(() => signalProcessGroup(child, "SIGTERM"), Math.max(1, timeout / 2));
-      const kill = setTimeout(() => signalProcessGroup(child, "SIGKILL"), Math.max(2, timeout));
-      child.stdin.end();
-      try {
-        await exited;
-      } finally {
-        clearTimeout(term);
-        clearTimeout(kill);
+    if (child && pid) {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+        const signalSafely = (signal: NodeJS.Signals): void => {
+          try {
+            signalProcessGroup(child, signal);
+          } catch {
+            // Shutdown timers must not throw uncaught exceptions if signaling fails.
+          }
+        };
+        const term = setTimeout(() => signalSafely("SIGTERM"), Math.max(1, timeout / 2));
+        const kill = setTimeout(() => signalSafely("SIGKILL"), Math.max(2, timeout));
+        child.stdin.end();
+        try {
+          await exited;
+        } finally {
+          clearTimeout(term);
+          clearTimeout(kill);
+        }
       }
-      await sweepPosixProcessGroup(pid, timeout);
+      await this.#sweepProcessGroupOnce(pid, timeout);
     }
     this.#connection = null;
     this.#child = null;

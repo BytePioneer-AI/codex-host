@@ -6,8 +6,10 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import {
   clientThreadSnapshotSchema,
+  measureTruncatedDiffStats,
   type ClientInteraction,
   type ClientChannelResponse,
+  type ClientItemTruncation,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
 } from "@codexhost/shared-contracts";
@@ -85,25 +87,46 @@ export class FakeChChannel extends FakeChHost {
     };
     const keys = outputFields[item.type];
     if (!keys || item.status === "inProgress") return item;
-    const fields: Array<{ path: Array<string | number>; originalLength: number }> = [];
+    const fields: ClientItemTruncation["fields"] = [];
     const shorten = (text: string): string => {
       let end = 8 * 1024;
       const code = text.charCodeAt(end - 1);
       if (code >= 0xd800 && code <= 0xdbff) end -= 1;
       return text.slice(0, end);
     };
-    const truncateValue = (value: unknown, path: Array<string | number>): unknown => {
+    const truncateValue = (
+      value: unknown,
+      path: Array<string | number>,
+      parentRecord?: Record<string, unknown>,
+    ): unknown => {
       if (typeof value === "string") {
         if (value.length <= 64 * 1024) return value;
-        fields.push({ path, originalLength: value.length });
+        const isFileChangeDiff =
+          item.type === "fileChange" &&
+          path.length === 3 &&
+          path[0] === "changes" &&
+          typeof path[1] === "number" &&
+          (path[2] === "diff" || path[2] === "unifiedDiff");
+        fields.push({
+          path,
+          originalLength: value.length,
+          ...(isFileChangeDiff
+            ? { diffStats: measureTruncatedDiffStats(value, parentRecord?.kind) }
+            : {}),
+        });
         return shorten(value);
       }
       if (Array.isArray(value))
         return value.map((entry, index) => truncateValue(entry, [...path, index]));
-      if (value && typeof value === "object")
+      if (value && typeof value === "object") {
+        const record = value as Record<string, unknown>;
         return Object.fromEntries(
-          Object.entries(value).map(([key, entry]) => [key, truncateValue(entry, [...path, key])]),
+          Object.entries(record).map(([key, entry]) => [
+            key,
+            truncateValue(entry, [...path, key], record),
+          ]),
         );
+      }
       return value;
     };
     const next = { ...item };

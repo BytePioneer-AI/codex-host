@@ -1701,6 +1701,10 @@ export class AppServerHost {
                 listForThread: (threadId, callerThreadId) =>
                   this.#groups.listForThread(threadId, callerThreadId),
                 read: (input) => this.#groups.read(input),
+                readMemoryFromCli: (input, callerThreadId) =>
+                  this.#groups.readMemoryFromCli(input, callerThreadId),
+                updateMemoryFromCli: (input, callerThreadId) =>
+                  this.#groups.updateMemoryFromCli(input, callerThreadId),
                 postFromCli: (input, handles, threadId) =>
                   this.#groups.postFromCli(input, handles, threadId),
                 rebindMemberFromCli: (input) => this.#groups.rebindMemberFromCli(input),
@@ -1791,6 +1795,9 @@ export class AppServerHost {
       hasRunningSubagents: (parentThreadId) => this.#hasRunningSubagents(parentThreadId),
       publishExternalQueue: (threadId) => this.#publishExternalQueue(threadId),
       startNextQueuedExternalTurn: (thread) => this.#startNextQueuedExternalTurn(thread),
+      onThreadCompacted: (thread) => {
+        this.#groups.threadCompacted(thread.id);
+      },
       onTurnCompleted: (thread, turn) => {
         if (typeof turn.id === "string")
           this.#groups.turnCompleted(thread.id, turn.id, () =>
@@ -3690,6 +3697,15 @@ export class AppServerHost {
       this.#activeOfficialTurns.delete(params.threadId);
       this.#signalActiveWorkChanged();
       return;
+    }
+    if (
+      typeof params.threadId === "string" &&
+      (value.method === "thread/compacted" ||
+        (value.method === "item/completed" &&
+          isRecord(params.item) &&
+          params.item.type === "contextCompaction"))
+    ) {
+      this.#groups.threadCompacted(params.threadId);
     }
     if (value.method === "turn/started" && typeof params.threadId === "string") {
       const turn = isRecord(params.turn) ? params.turn : null;

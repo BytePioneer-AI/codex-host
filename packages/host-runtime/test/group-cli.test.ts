@@ -108,13 +108,13 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
       CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, alice!.threadId),
       CODEXHOST_THREAD_ID: bob!.threadId, // A bound token, not the environment claim, supplies identity.
     };
-    const member = await cli(
+    const memberWhileBusy = await cli(
       managed,
       ["group", "post", roomId, "--to", "@bob", "--message-file", "-"],
       "Update\n@all (ignored for agents)\n",
     );
-    expect(member.code, member.error).toBe(0);
-    expect(JSON.parse(member.output)).toMatchObject({
+    expect(memberWhileBusy.code, memberWhileBusy.error).toBe(0);
+    expect(JSON.parse(memberWhileBusy.output)).toMatchObject({
       message: {
         senderType: "agent",
         senderHandle: "alice",
@@ -122,6 +122,35 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
         sourceTurnId: expect.any(String),
         mentionedMemberIds: [bob!.memberId],
         content: "Update\n@all (ignored for agents)",
+      },
+      room: { humanEpoch: 1 },
+      // Explicit @mention queues for busy-turn coalescing rather than silently dropping.
+      awakenedMemberIds: [bob!.memberId],
+    });
+    // Complete @bob's initial room turn so @bob becomes idle, then verify @alice can wake @bob.
+    fixture.adapter.sessions[1]!.appendText("bob done");
+    fixture.adapter.sessions[1]!.succeedTurn();
+    await vi.waitFor(async () => {
+      const current = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in current) throw new Error(current.error.message);
+      expect(groupsGetResultSchema.parse(current.result).room?.lastSeq).toBe(3);
+    });
+    const member = await cli(managed, [
+      "group",
+      "post",
+      roomId,
+      "--to",
+      "@bob",
+      "--message",
+      "Follow-up when idle",
+    ]);
+    expect(member.code, member.error).toBe(0);
+    expect(JSON.parse(member.output)).toMatchObject({
+      message: {
+        senderType: "agent",
+        senderHandle: "alice",
+        mentionedMemberIds: [bob!.memberId],
+        content: "Follow-up when idle",
       },
       room: { humanEpoch: 1 },
       awakenedMemberIds: [bob!.memberId],
@@ -181,6 +210,29 @@ it("explains commands without a Host and rejects conflicting post input before c
     code: 0,
     output: expect.stringContaining("--notice"),
   });
+  expect(await cli({}, ["group", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("codexhost group memory read"),
+  });
+  expect(await cli({}, ["group", "memory", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("codexhost group memory update"),
+  });
+  expect(await cli({}, ["group", "memory", "update", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("--expected-version"),
+  });
+  const clearWithContent = await cli({}, [
+    "group",
+    "memory",
+    "update",
+    "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+    "--clear",
+    "--content",
+    "conflict",
+  ]);
+  expect(clearWithContent.code).not.toBe(0);
+  expect(clearWithContent.error).toContain("--clear cannot be combined");
   const invalid = await cli({}, [
     "group",
     "post",
@@ -494,6 +546,142 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
         lastRosterVersion: 0,
       },
     });
+
+    // Shared room memory CLI: read/dispatch/agent scoping, optimistic locking, stdin, and --clear.
+    const initialMem = await cli(readEnv, ["group", "memory", "read", room1.roomId]);
+    expect(initialMem.code, initialMem.error).toBe(0);
+    expect(JSON.parse(initialMem.output)).toMatchObject({
+      roomId: room1.roomId,
+      memoryVersion: 0,
+      content: "",
+    });
+
+    const readClientWrite = await cli(readEnv, [
+      "group",
+      "memory",
+      "update",
+      room1.roomId,
+      "--content",
+      "read client forbidden",
+    ]);
+    expect(readClientWrite.code).not.toBe(0);
+    expect(readClientWrite.error).toContain("FORBIDDEN");
+
+    // Non-member agent (@carol in room2) cannot read or update room1 memory.
+    const carolAgentEnv = {
+      ...environment,
+      CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, carol.threadId),
+    };
+    const outsiderRead = await cli(carolAgentEnv, ["group", "memory", "read", room1.roomId]);
+    expect(outsiderRead.code).not.toBe(0);
+    expect(outsiderRead.error).toContain("FORBIDDEN");
+
+    const outsiderUpdate = await cli(carolAgentEnv, [
+      "group",
+      "memory",
+      "update",
+      room1.roomId,
+      "--content",
+      "outsider write",
+    ]);
+    expect(outsiderUpdate.code).not.toBe(0);
+    expect(outsiderUpdate.error).toContain("FORBIDDEN");
+
+    // Room member agent (@bob) can update via stdin and read back in text format.
+    const bobAgentEnv = {
+      ...environment,
+      CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, bob!.threadId),
+    };
+    const bobWrite = await cli(
+      bobAgentEnv,
+      [
+        "group",
+        "memory",
+        "update",
+        room1.roomId,
+        "--content-file",
+        "-",
+        "--expected-version",
+        "0",
+        "--format",
+        "json",
+      ],
+      "# Decisions\n- Use shared room memory\n",
+    );
+    expect(bobWrite.code, bobWrite.error).toBe(0);
+    expect(JSON.parse(bobWrite.output)).toMatchObject({
+      memoryVersion: 1,
+      content: "# Decisions\n- Use shared room memory",
+    });
+
+    // Stale expected-version returns CONFLICT.
+    const conflictWrite = await cli(dispatchEnv, [
+      "group",
+      "memory",
+      "update",
+      room1.roomId,
+      "--content",
+      "stale",
+      "--expected-version",
+      "0",
+    ]);
+    expect(conflictWrite.code).not.toBe(0);
+    expect(conflictWrite.error).toContain("CONFLICT");
+
+    const bobReadText = await cli(bobAgentEnv, [
+      "group",
+      "memory",
+      "read",
+      room1.roomId,
+      "--format",
+      "text",
+    ]);
+    expect(bobReadText.code, bobReadText.error).toBe(0);
+    expect(bobReadText.output).toContain(`roomId: ${room1.roomId}`);
+    expect(bobReadText.output).toContain("memoryVersion: 1");
+    expect(bobReadText.output).toContain("# Decisions");
+
+    // Clear with --clear and expected-version=1.
+    const cleared = await cli(dispatchEnv, [
+      "group",
+      "memory",
+      "update",
+      room1.roomId,
+      "--clear",
+      "--expected-version",
+      "1",
+      "--format",
+      "compact",
+    ]);
+    expect(cleared.code, cleared.error).toBe(0);
+    expect(JSON.parse(cleared.output)).toMatchObject({
+      memoryVersion: 2,
+      content: "",
+    });
+
+    // Muted room member (@bob) can still read memory, but cannot update it.
+    const muteBob = await fixture.host.handleClientRequest("codexhost/groups/member/update", {
+      roomId: room1.roomId,
+      memberId: bob!.memberId,
+      status: "muted",
+    });
+    if ("error" in muteBob) throw new Error(muteBob.error.message);
+
+    const mutedRead = await cli(bobAgentEnv, ["group", "memory", "read", room1.roomId]);
+    expect(mutedRead.code, mutedRead.error).toBe(0);
+
+    const mutedWrite = await cli(bobAgentEnv, [
+      "group",
+      "memory",
+      "update",
+      room1.roomId,
+      "--content",
+      "muted should not write",
+    ]);
+    expect(mutedWrite.code).not.toBe(0);
+    expect(mutedWrite.error).toContain("FORBIDDEN");
   } finally {
     await local?.close();
     await internal.close();
@@ -505,6 +693,8 @@ it("rejects unbound shared runtime token posting when multiple native Codex Thre
   const api = {
     listForThread: vi.fn(),
     read: vi.fn(),
+    readMemoryFromCli: vi.fn(),
+    updateMemoryFromCli: vi.fn(),
     postFromCli: vi.fn(),
     rebindMemberFromCli: vi.fn(),
     activeNativeThreadIds: () => ["native-1", "native-2"],

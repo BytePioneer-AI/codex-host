@@ -60,6 +60,7 @@ export interface PeerEndpointOptions {
   peerPairing?: boolean;
   extensionUpdateTracking?: boolean;
   groupMemberSidebarVisibility?: boolean;
+  groupSharedMemory?: boolean;
   nodeId?: string | undefined;
   peerNodes?: Record<string, string> | undefined;
 }
@@ -84,6 +85,7 @@ export async function peerEndpoint(
       ...(options?.peerPairing ? { peerPairing: 1 } : {}),
       ...(options?.extensionUpdateTracking ? { extensionUpdateTracking: 1 } : {}),
       ...(options?.groupMemberSidebarVisibility ? { groupMemberSidebarVisibility: 1 } : {}),
+      ...(options?.groupSharedMemory ? { groupSharedMemory: 1 } : {}),
     };
     return c.remotePeerManifestSchema.parse({
       version,

@@ -1,9 +1,27 @@
 import {
   GROUP_CONTEXT_MAX_BYTES,
+  GROUP_NO_REPLY_MARKER,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
+
+export interface GroupMemberActivity {
+  readonly memberId: string;
+  readonly state: "working" | "queued";
+}
+
+export interface GroupContextMemory {
+  readonly version: number;
+  readonly content: string;
+}
+
+export interface PackGroupContextOptions {
+  readonly memory?: GroupContextMemory | undefined;
+  readonly includeMemory?: boolean | undefined;
+  readonly forceRules?: boolean | undefined;
+  readonly activities?: readonly GroupMemberActivity[] | undefined;
+}
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 const escape = (text: string) =>
@@ -21,17 +39,78 @@ function omission(room: GroupRoom, seq: number | string): string {
   return `<![CDATA[Earlier messages (seq 1..${seq}) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from 1 --to ${seq} --format text to inspect.]]>\n`;
 }
 
+function rulesBlock(room: GroupRoom): string {
+  return (
+    `Public group chat: reply directly to the group. Write @Name to wake a teammate. ` +
+    `Everyone you @mention in one message starts immediately in parallel. For ordered steps (such as fix then review), only @mention the person who should act now, and write later teammates' names without @. ` +
+    `Avoid @mentioning teammates already marked working or queued in <activity> unless strictly necessary; refer to them without @ instead. ` +
+    `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
+    `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise, never store secrets).\n`
+  );
+}
+
+function activityBlock(
+  room: GroupRoom,
+  selfMemberId: string | undefined,
+  activities: readonly GroupMemberActivity[] | undefined,
+): string {
+  if (!activities?.length) return "";
+  const byId = new Map(
+    room.members.filter((m) => m.status !== "removed").map((m) => [m.memberId, m.displayName]),
+  );
+  const items: string[] = [];
+  for (const entry of activities) {
+    if (entry.memberId === selfMemberId) continue;
+    const name = byId.get(entry.memberId);
+    if (!name) continue;
+    items.push(`@${name} (${entry.state})`);
+  }
+  if (!items.length) return "";
+  return `<activity>${escape(`busy: ${items.join(", ")}`)}</activity>\n`;
+}
+
+function memoryBlock(
+  room: GroupRoom,
+  memory: GroupContextMemory | undefined,
+  includeMemory: boolean,
+  maxBytes: number,
+): string {
+  if (!includeMemory || !memory) return "";
+  const trimmed = memory.content.trim();
+  if (!trimmed) {
+    if (memory.version <= 0) return "";
+    const cleared = `<memory version="${memory.version}" cleared="true"/>\n`;
+    return bytes(cleared) <= maxBytes ? cleared : "";
+  }
+  const open = `<memory version="${memory.version}">\n`;
+  const close = "\n</memory>\n";
+  const full = `${open}${escape(trimmed)}${close}`;
+  if (bytes(full) <= maxBytes) return full;
+  const truncation = `\n… [truncated; run "$CODEXHOST_CLI_PATH" group memory read ${room.roomId} --format text]`;
+  let budget = maxBytes - bytes(open) - bytes(close) - bytes(truncation);
+  if (budget <= 0) return "";
+  let excerpt = "";
+  for (const point of trimmed) {
+    const escaped = escape(point);
+    budget -= bytes(escaped);
+    if (budget < 0) break;
+    excerpt += escaped;
+  }
+  return `${open}${excerpt}${truncation}${close}`;
+}
+
 function header(
   room: GroupRoom,
-  self: Pick<GroupMember, "displayName">,
+  self: Pick<GroupMember, "displayName"> & { memberId?: string },
   includeRules: boolean,
   includeRoster: boolean,
+  activities?: readonly GroupMemberActivity[],
 ): string {
   let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", `@${self.displayName}`)}>\n`;
   if (includeRules) {
-    result +=
-      "Public group chat: reply directly to the group. Write @Name to wake a teammate. Everyone you @mention in one message starts immediately in parallel. For ordered steps (such as fix then review), only @mention the person who should act now, and write later teammates' names without @.\n";
+    result += rulesBlock(room);
   }
+  result += activityBlock(room, self.memberId, activities);
   if (!includeRoster) return result;
   result += "<roster>\n";
   for (const member of room.members) {
@@ -48,7 +127,7 @@ function header(
 // Leave room for an omission index and the XML envelope even with a full roster.
 export function groupRosterFits(room: GroupRoom): boolean {
   const activeMembers = room.members.filter((member) => member.status !== "removed");
-  const candidates: Array<Pick<GroupMember, "displayName">> =
+  const candidates: Array<Pick<GroupMember, "displayName"> & { memberId?: string }> =
     activeMembers.length > 0 ? activeMembers : [{ displayName: "member" }];
   let maxHeaderBytes = 0;
   for (const self of candidates) {
@@ -74,6 +153,7 @@ function messageParts(message: GroupMessage) {
 }
 
 const MAX_GROUP_TURN_IMAGES = 8;
+const MIN_MESSAGES_BUDGET_BYTES = 512;
 
 function formatMessageBody(message: GroupMessage): string {
   const parts: string[] = [];
@@ -92,11 +172,45 @@ export function packGroupContextWithImages(
   room: GroupRoom,
   member: GroupMember,
   messages: readonly GroupMessage[],
-): { context: string; imagePaths: string[] } {
+  options?: PackGroupContextOptions,
+): { context: string; imagePaths: string[]; memoryDelivered: boolean } {
   const isFirstWake = member.lastRosterVersion === 0;
+  const includeRules = isFirstWake || options?.forceRules === true;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
-  const prefix = header(room, member, isFirstWake, rosterChanged);
-  const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - bytes("<messages>\n") - bytes(suffix);
+  const envelopeOverhead = bytes("<messages>\n") + bytes(suffix);
+  const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER));
+  const basePrefixWithoutActivity = header(room, member, includeRules, rosterChanged);
+  const basePrefixWithActivity = options?.activities?.length
+    ? header(room, member, includeRules, rosterChanged, options.activities)
+    : basePrefixWithoutActivity;
+  const basePrefix =
+    bytes(basePrefixWithActivity) +
+      envelopeOverhead +
+      omissionOverhead +
+      MIN_MESSAGES_BUDGET_BYTES <=
+    GROUP_CONTEXT_MAX_BYTES
+      ? basePrefixWithActivity
+      : basePrefixWithoutActivity;
+  const includeMemory =
+    options?.includeMemory ??
+    (options?.memory !== undefined &&
+      (isFirstWake || member.lastMemoryVersion !== room.memoryVersion));
+  const maxMemoryBudget = Math.max(
+    0,
+    GROUP_CONTEXT_MAX_BYTES -
+      bytes(basePrefix) -
+      envelopeOverhead -
+      omissionOverhead -
+      MIN_MESSAGES_BUDGET_BYTES,
+  );
+  const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMemoryBudget);
+  const memoryExpected =
+    includeMemory &&
+    options?.memory !== undefined &&
+    (options.memory.content.trim().length > 0 || options.memory.version > 0);
+  const memoryDelivered = !memoryExpected || memorySection.length > 0;
+  const prefix = `${basePrefix}${memorySection}`;
+  const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
   const unread = messages.filter(
     (msg) =>
       msg.seq > member.lastDeliveredSeq &&
@@ -155,13 +269,14 @@ export function packGroupContextWithImages(
     imagePaths.unshift(...messagePaths);
     if (imagePaths.length >= MAX_GROUP_TURN_IMAGES) break;
   }
-  return { context, imagePaths };
+  return { context, imagePaths, memoryDelivered };
 }
 
 export function packGroupContext(
   room: GroupRoom,
   member: GroupMember,
   messages: readonly GroupMessage[],
+  options?: PackGroupContextOptions,
 ): string {
-  return packGroupContextWithImages(room, member, messages).context;
+  return packGroupContextWithImages(room, member, messages, options).context;
 }

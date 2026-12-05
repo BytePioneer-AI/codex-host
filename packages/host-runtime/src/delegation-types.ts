@@ -539,6 +539,8 @@ export type DelegationControlErrorCode =
   | "QUESTION_NOT_PENDING"
   /** The recipient Thread's pending mailbox reached its message or size limit. */
   | "MAILBOX_FULL"
+  /** Optimistic concurrency conflict (e.g. stale expectedVersion when updating shared memory). */
+  | "CONFLICT"
   | "INTERNAL_ERROR";
 
 export class DelegationControlError extends Error {

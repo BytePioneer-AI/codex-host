@@ -29,6 +29,7 @@ import {
   IconPinOutlineRegular,
   IconPlusOutlineRegular,
   IconSettingsOutlineRegular,
+  IconSparkleRegular,
   IconTrashOutlineRegular,
   IconWarningOutlineRegular,
   Menu,
@@ -40,6 +41,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import {
+  canAccessGroupSharedMemory,
   canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
   isGroupMemberVisibleInSidebar,
@@ -47,6 +49,7 @@ import {
   visibleRoomMembers,
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
   applyPendingReplyPolicy,
@@ -144,6 +147,7 @@ export function GroupChatHeader({
       setJumpHint(translateRef.current("composer.policyUpdateFailed", { message: msg }));
     },
   });
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const settingsIme = useImeGuard(
     `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
   );
@@ -162,9 +166,12 @@ export function GroupChatHeader({
     setMemberNameError(null);
     policyQueueRef.current?.reset();
     setHopsError(null);
+    setMemoryOpen(false);
   }, [room.roomId]);
 
   useEffect(() => () => policyQueueRef.current?.reset(), []);
+
+  const sharedMemorySupported = canAccessGroupSharedMemory(room);
 
   const members = visibleRoomMembers(room);
   const displayRoom = useMemo(
@@ -367,6 +374,30 @@ export function GroupChatHeader({
         </div>
 
         <div className={css.headerActions}>
+          {sharedMemorySupported && (
+            <Tooltip
+              label={t("header.memoryTooltip", { version: String(room.memoryVersion) })}
+              side="bottom"
+            >
+              <button
+                type="button"
+                className={clsx(
+                  css.headerActionBtn,
+                  room.memoryVersion > 0 && css.headerMemoryActiveBtn,
+                )}
+                aria-label={t("header.memory")}
+                data-group-memory-btn
+                onClick={() => setMemoryOpen(true)}
+              >
+                <IconSparkleRegular size={13} />
+                <span className={css.actionBtnLabel}>{t("header.memory")}</span>
+                {room.memoryVersion > 0 && (
+                  <span className={css.memoryVersionPill}>v{room.memoryVersion}</span>
+                )}
+              </button>
+            </Tooltip>
+          )}
+
           {room.remote === undefined && (
             <Tooltip label={t("header.addMember")} side="bottom">
               <button
@@ -925,6 +956,18 @@ export function GroupChatHeader({
           </div>
         )}
       </Modal>
+
+      {sharedMemorySupported && (
+        <GroupMemoryModal
+          open={memoryOpen}
+          roomId={room.roomId}
+          roomMemoryVersion={room.memoryVersion}
+          groupStore={groupStore}
+          onClose={() => setMemoryOpen(false)}
+          onNotify={setJumpHint}
+          t={t}
+        />
+      )}
 
       {jumpHint !== null && <Toast text={jumpHint} onDone={() => setJumpHint(null)} />}
     </header>

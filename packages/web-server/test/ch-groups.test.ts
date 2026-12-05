@@ -10,10 +10,13 @@ import {
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUP_MEMORY_MAX_BYTES,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
@@ -41,6 +44,7 @@ const MEMBER: GroupMember = {
   joinedAtSeq: 0,
   lastDeliveredSeq: 0,
   lastRosterVersion: 1,
+  lastMemoryVersion: 0,
   createdAt: TIMESTAMP,
 };
 
@@ -54,6 +58,7 @@ const ROOM: GroupRoom = {
   lastSeq: 1,
   lastSpeakerMemberId: MEMBER_ID,
   rosterVersion: 1,
+  memoryVersion: 0,
   humanEpoch: 1,
   relayPaused: false,
   pinned: false,
@@ -84,10 +89,12 @@ const ALL_GROUP_METHODS = [
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
 ] as const;
 
-it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events on writes", async () => {
+it("proxies all Group Chat RPCs, validates schemas, and emits change events on writes", async () => {
   const forwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
   const emitted: Array<{ event: string; args: unknown[] }> = [];
   const responses: Record<string, unknown> = {
@@ -107,6 +114,18 @@ it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events o
       awakenedMemberIds: [MEMBER_ID],
     },
     [GROUPS_READ_MESSAGES_METHOD]: { roomId: ROOM_ID, messages: [MESSAGE], totalSeq: 1 },
+    [GROUPS_READ_MEMORY_METHOD]: {
+      roomId: ROOM_ID,
+      memoryVersion: 1,
+      content: "# Decisions\nKeep contracts strict.",
+      updatedAt: TIMESTAMP,
+    },
+    [GROUPS_UPDATE_MEMORY_METHOD]: {
+      room: { ...ROOM, memoryVersion: 2 },
+      memoryVersion: 2,
+      content: "# Decisions\nUpdated.",
+      updatedAt: TIMESTAMP,
+    },
     [GROUPS_INSPECT_CWD_METHOD]: { isGitRepo: true },
   };
   const rpc = new RpcRegistry();
@@ -175,6 +194,16 @@ it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events o
       writes: false,
     },
     {
+      method: GROUPS_READ_MEMORY_METHOD,
+      args: { roomId: ROOM_ID },
+      writes: false,
+    },
+    {
+      method: GROUPS_UPDATE_MEMORY_METHOD,
+      args: { roomId: ROOM_ID, content: "# Decisions\nUpdated.", expectedVersion: 1 },
+      writes: true,
+    },
+    {
       method: GROUPS_INSPECT_CWD_METHOD,
       args: { cwd: "/tmp/project" },
       writes: false,
@@ -200,7 +229,7 @@ it("proxies all 10 Group Chat RPCs, validates schemas, and emits change events o
     forwarded.map(({ method }) => method),
     ALL_GROUP_METHODS,
   );
-  assert.equal(forwarded.length, 11);
+  assert.equal(forwarded.length, ALL_GROUP_METHODS.length);
 });
 
 it("rejects invalid Group Chat RPC params with groups/invalid before calling Host", async () => {
@@ -237,6 +266,11 @@ it("rejects invalid Group Chat RPC params with groups/invalid before calling Hos
     { method: GROUPS_REMOVE_MEMBER_METHOD, args: { roomId: ROOM_ID, memberId: "bad-id" } },
     { method: GROUPS_POST_MESSAGE_METHOD, args: { roomId: ROOM_ID, content: "   " } },
     { method: GROUPS_READ_MESSAGES_METHOD, args: { roomId: ROOM_ID, limit: 0 } },
+    { method: GROUPS_READ_MEMORY_METHOD, args: { roomId: "bad-room" } },
+    {
+      method: GROUPS_UPDATE_MEMORY_METHOD,
+      args: { roomId: ROOM_ID, content: "x".repeat(GROUP_MEMORY_MAX_BYTES + 1) },
+    },
     { method: GROUPS_INSPECT_CWD_METHOD, args: { cwd: "   " } },
   ];
 
@@ -407,6 +441,7 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     },
     filePreview: true,
     memberSidebarVisibility: true,
+    sharedMemory: true,
     host: {
       request: async <T>(method: string, params: Record<string, unknown>) => {
         remoteCalls.push({ method, params });
@@ -430,6 +465,22 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
             room: remoteRoom,
             message: remoteMessage,
             awakenedMemberIds: [MEMBER_ID],
+          } as T;
+        }
+        if (method === GROUPS_READ_MEMORY_METHOD) {
+          return {
+            roomId: REMOTE_ROOM_ID,
+            memoryVersion: 1,
+            content: "remote shared notes",
+            updatedAt: TIMESTAMP,
+          } as T;
+        }
+        if (method === GROUPS_UPDATE_MEMORY_METHOD) {
+          return {
+            room: { ...remoteRoom, memoryVersion: 2 },
+            memoryVersion: 2,
+            content: "updated remote notes",
+            updatedAt: TIMESTAMP,
           } as T;
         }
         if (method === GROUPS_DELETE_METHOD) return { deleted: true } as T;
@@ -485,6 +536,7 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     color: "blue",
     filePreview: true,
     memberSidebarVisibility: true,
+    sharedMemory: true,
   });
   assert.equal(listed[1]?.roomId, ROOM_ID);
   assert.equal(listed[1]?.remote, undefined);
@@ -521,6 +573,31 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     args: { roomId: PROJECTED_ROOM_ID, content: "hello remote" },
   });
   assert.ok(postResult.ok);
+  assert.deepEqual(emitted.at(-1), {
+    event: GROUPS_CHANGED_EVENT,
+    args: [{ roomId: PROJECTED_ROOM_ID }],
+  });
+
+  const remoteMemRead = await rpc.dispatch(GROUPS_READ_MEMORY_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID },
+  });
+  assert.ok(remoteMemRead.ok);
+  assert.deepEqual(remoteMemRead.value, {
+    roomId: PROJECTED_ROOM_ID,
+    memoryVersion: 1,
+    content: "remote shared notes",
+    updatedAt: TIMESTAMP,
+  });
+  assert.deepEqual(remoteCalls.at(-1), {
+    method: GROUPS_READ_MEMORY_METHOD,
+    params: { roomId: REMOTE_ROOM_ID },
+  });
+
+  const remoteMemUpdate = await rpc.dispatch(GROUPS_UPDATE_MEMORY_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, content: "updated remote notes", expectedVersion: 1 },
+  });
+  assert.ok(remoteMemUpdate.ok);
+  assert.equal((remoteMemUpdate.value as { room: GroupRoom }).room.roomId, PROJECTED_ROOM_ID);
   assert.deepEqual(emitted.at(-1), {
     event: GROUPS_CHANGED_EVENT,
     args: [{ roomId: PROJECTED_ROOM_ID }],
@@ -661,6 +738,29 @@ it("blocks showInSidebar updates to legacy v0.34.0 remote peers without capabili
   assert.ok(listResult.ok);
   const listed = (listResult.value as { rooms: GroupRoom[] }).rooms;
   assert.equal(listed[0]?.remote?.memberSidebarVisibility, undefined);
+  assert.equal(listed[0]?.remote?.sharedMemory, undefined);
+
+  const blockedMemoryRead = await rpc.dispatch(GROUPS_READ_MEMORY_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID },
+  });
+  assert.equal(blockedMemoryRead.ok, false);
+  if (!blockedMemoryRead.ok) {
+    assert.equal(blockedMemoryRead.error.code, "groups/unsupported");
+  }
+  const blockedMemoryUpdate = await rpc.dispatch(GROUPS_UPDATE_MEMORY_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, content: "legacy peer" },
+  });
+  assert.equal(blockedMemoryUpdate.ok, false);
+  if (!blockedMemoryUpdate.ok) {
+    assert.equal(blockedMemoryUpdate.error.code, "groups/unsupported");
+  }
+  assert.equal(
+    remoteCalls.some(
+      (call) =>
+        call.method === GROUPS_READ_MEMORY_METHOD || call.method === GROUPS_UPDATE_MEMORY_METHOD,
+    ),
+    false,
+  );
 
   const blocked = await rpc.dispatch(GROUPS_UPDATE_MEMBER_METHOD, {
     args: { roomId: PROJECTED_ROOM_ID, memberId: MEMBER_ID, showInSidebar: false },

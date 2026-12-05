@@ -133,6 +133,11 @@ export function canToggleMemberSidebarVisibility(
   );
 }
 
+/** Whether shared room memory read/update RPCs are supported for this room. */
+export function canAccessGroupSharedMemory(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.sharedMemory === true;
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGroupRoomItem[] {
   return rooms.map((room) => {

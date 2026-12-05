@@ -1,5 +1,6 @@
 import type { Readable } from "node:stream";
 import {
+  GROUP_MEMORY_MAX_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
   groupCliListParamsSchema,
   groupCliListResultSchema,
@@ -9,13 +10,20 @@ import {
   groupRoomIdSchema,
   groupsPostMessageParamsSchema,
   groupsPostMessageResultSchema,
+  groupsReadMemoryParamsSchema,
+  groupsReadMemoryResultSchema,
   groupsReadMessagesParamsSchema,
   groupsReadMessagesResultSchema,
   groupsRebindMemberResultSchema,
+  groupsUpdateMemoryParamsSchema,
+  groupsUpdateMemoryResultSchema,
+  groupUtf8ByteLength,
   hostThreadIdSchema,
   type GroupCliListEntry,
   type GroupMessage,
+  type GroupsReadMemoryResult,
   type GroupsRebindMemberResult,
+  type GroupsUpdateMemoryResult,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { parseDelegationArguments, parseDelegationTurnRange } from "./delegation-cli-options.js";
@@ -27,9 +35,16 @@ export const GROUP_CLI_LIST = "/v1/group/list";
 export const GROUP_CLI_READ = "/v1/group/read";
 export const GROUP_CLI_POST = "/v1/group/post";
 export const GROUP_CLI_MEMBER_REBIND = "/v1/group/member/rebind";
+export const GROUP_CLI_MEMORY_READ = "/v1/group/memory/read";
+export const GROUP_CLI_MEMORY_UPDATE = "/v1/group/memory/update";
 export type GroupCliApi = Pick<
   GroupRoomHost,
-  "listForThread" | "read" | "postFromCli" | "rebindMemberFromCli"
+  | "listForThread"
+  | "read"
+  | "readMemoryFromCli"
+  | "updateMemoryFromCli"
+  | "postFromCli"
+  | "rebindMemberFromCli"
 > & {
   activeNativeThreadIds(): readonly string[];
 };
@@ -51,7 +66,7 @@ function resolveAgentThreadId(
   api: Pick<GroupCliApi, "activeNativeThreadIds">,
   auth: Extract<DelegationCallerAuthContext, { kind: "agent" }>,
   callerThreadId: unknown,
-  action: "list" | "post",
+  action: "list" | "post" | "memoryRead" | "memoryUpdate",
 ): string {
   let threadId = auth.boundThreadId;
   if (!threadId && typeof callerThreadId === "string") {
@@ -61,7 +76,9 @@ function resolveAgentThreadId(
         "FORBIDDEN",
         action === "post"
           ? "Multiple native Codex Threads are active; reply normally in your turn instead of calling group post"
-          : "Multiple native Codex Threads are active; group list requires an unambiguous Thread identity",
+          : action === "list"
+            ? "Multiple native Codex Threads are active; group list requires an unambiguous Thread identity"
+            : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
       );
     }
     if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
@@ -73,7 +90,9 @@ function resolveAgentThreadId(
       "FORBIDDEN",
       action === "post"
         ? "Group posting from a managed session requires an active Thread identity"
-        : "Group listing from a managed session requires an active Thread identity",
+        : action === "list"
+          ? "Group listing from a managed session requires an active Thread identity"
+          : "Group memory access from a managed session requires an active Thread identity",
     );
   }
   return threadId;
@@ -109,6 +128,30 @@ export function routeGroupCliRequest(
       throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member rebind parameters");
     }
     return api.rebindMemberFromCli(parsed.data);
+  }
+  if (route === GROUP_CLI_MEMORY_READ) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsReadMemoryParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group memory read parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memoryRead")
+        : undefined;
+    return api.readMemoryFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMORY_UPDATE) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsUpdateMemoryParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group memory update parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memoryUpdate")
+        : undefined;
+    return api.updateMemoryFromCli(parsed.data, agentThreadId);
   }
   if (route !== GROUP_CLI_POST) {
     throw invalid("Unknown group route");
@@ -152,6 +195,16 @@ function formatRoomEntry(entry: GroupCliListEntry): string {
 function formatRebind(result: GroupsRebindMemberResult): string {
   const { member, previousThreadId, awakened, room } = result;
   return `Rebound @${member.handle} [${member.memberId}] in ${room.roomId}: ${previousThreadId} -> ${member.threadId} (${member.harnessId}, rosterVersion=${room.rosterVersion}, lastDeliveredSeq=${member.lastDeliveredSeq}, awakened=${awakened})`;
+}
+
+function formatMemoryRead(result: GroupsReadMemoryResult): string {
+  const header = `roomId: ${result.roomId}\nmemoryVersion: ${result.memoryVersion}\nupdatedAt: ${result.updatedAt}\n---`;
+  return result.content.trim().length > 0 ? `${header}\n${result.content}` : `${header}\n(empty)`;
+}
+
+function formatMemoryUpdate(result: GroupsUpdateMemoryResult): string {
+  const byteCount = groupUtf8ByteLength(result.content);
+  return `Updated memory for ${result.room.roomId} (memoryVersion=${result.memoryVersion}, bytes=${byteCount})`;
 }
 
 function parseFormat(options: ReadonlyMap<string, string>): "json" | "compact" | "text" {
@@ -248,10 +301,79 @@ export async function runGroupCli(input: {
     return renderOutput(format, result, formatRebind(result));
   }
 
+  if (input.command === "memory") {
+    const [subcommand, ...subArgs] = input.arguments;
+    if (subcommand !== "read" && subcommand !== "update") {
+      throw invalid("Use group memory read or group memory update; see group memory --help");
+    }
+    const { positionals, options } = parseDelegationArguments(subArgs);
+    const roomId = groupRoomIdSchema.safeParse(positionals[0]);
+    if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
+    const format = parseFormat(options);
+    if (subcommand === "read") {
+      assertAllowedOptions(options, new Set());
+      const result = groupsReadMemoryResultSchema.parse(
+        await input.request(GROUP_CLI_MEMORY_READ, {
+          roomId: roomId.data,
+          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+        }),
+      );
+      return renderOutput(format, result, formatMemoryRead(result));
+    }
+    assertAllowedOptions(
+      options,
+      new Set(["--content", "--content-file", "--clear", "--expected-version"]),
+    );
+    const rawClear = options.get("--clear");
+    if (rawClear !== undefined && rawClear !== "true" && rawClear !== "false") {
+      throw invalid("--clear must be true or false");
+    }
+    const clear = rawClear === "true";
+    if (clear && (options.has("--content") || options.has("--content-file"))) {
+      throw invalid("--clear cannot be combined with --content or --content-file");
+    }
+    let content: string;
+    if (clear) {
+      content = "";
+    } else {
+      const resolved = await resolveCliTextInput(options, "--content", input.stdin);
+      if (resolved === undefined) {
+        throw invalid("group memory update requires --content, --content-file, or --clear");
+      }
+      if (!resolved.trim()) {
+        throw invalid("Memory content is empty; pass --clear to clear shared room memory");
+      }
+      content = resolved;
+    }
+    if (groupUtf8ByteLength(content) > GROUP_MEMORY_MAX_BYTES) {
+      throw invalid(`Shared room memory must be at most ${GROUP_MEMORY_MAX_BYTES} UTF-8 bytes`);
+    }
+    const rawExpectedVersion = options.get("--expected-version");
+    let expectedVersion: number | undefined;
+    if (rawExpectedVersion !== undefined) {
+      const parsedVersion = /^[0-9]+$/u.test(rawExpectedVersion)
+        ? Number(rawExpectedVersion)
+        : Number.NaN;
+      if (!Number.isSafeInteger(parsedVersion) || parsedVersion < 0) {
+        throw invalid("--expected-version must be a non-negative integer");
+      }
+      expectedVersion = parsedVersion;
+    }
+    const result = groupsUpdateMemoryResultSchema.parse(
+      await input.request(GROUP_CLI_MEMORY_UPDATE, {
+        roomId: roomId.data,
+        content,
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+      }),
+    );
+    return renderOutput(format, result, formatMemoryUpdate(result));
+  }
+
   const post = input.command === "post";
   if (!post && input.command !== "read")
     throw invalid(
-      "Use group list, group read, group post or group member rebind; see group --help",
+      "Use group list, group read, group post, group member rebind or group memory; see group --help",
     );
   const { positionals, options, repeated } = parseDelegationArguments(
     input.arguments,

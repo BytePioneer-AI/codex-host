@@ -15,6 +15,7 @@ const member = {
   joinedAtSeq: 0,
   lastDeliveredSeq: 0,
   lastRosterVersion: 0,
+  lastMemoryVersion: 0,
   createdAt,
 };
 const room = {
@@ -26,6 +27,7 @@ const room = {
   maxAgentHops: 10,
   lastSeq: 1,
   rosterVersion: 1,
+  memoryVersion: 0,
   humanEpoch: 1,
   relayPaused: false,
   pinned: false,
@@ -77,8 +79,22 @@ describe("Group Chat contracts", () => {
   });
 
   it("provides room defaults and lets removed members' handles be reused", () => {
-    const { unmentionedPolicy, allowAgentMentions, maxAgentHops, ...withoutDefaults } = room;
-    expect(contracts.groupRoomSummarySchema.parse(withoutDefaults)).toEqual(room);
+    const {
+      unmentionedPolicy,
+      allowAgentMentions,
+      maxAgentHops,
+      memoryVersion,
+      ...withoutDefaults
+    } = room;
+    const { lastMemoryVersion, ...memberWithoutDefault } = member;
+    expect(
+      contracts.groupRoomSummarySchema.parse({
+        ...withoutDefaults,
+        members: [memberWithoutDefault],
+      }),
+    ).toEqual(room);
+    expect(memoryVersion).toBe(0);
+    expect(lastMemoryVersion).toBe(0);
     const duplicate = { ...member, memberId: "e6b27a12-47ef-49cc-8781-dd2d6164b877" };
     expect(
       contracts.groupRoomSchema.safeParse({ ...room, members: [member, duplicate] }).success,
@@ -249,6 +265,27 @@ describe("Group Chat contracts", () => {
       { roomId, messages: [message], totalSeq: 1 },
     ],
     [
+      "memory/read",
+      contracts.GROUPS_READ_MEMORY_METHOD,
+      contracts.groupsReadMemoryParamsSchema,
+      { roomId },
+      contracts.groupsReadMemoryResultSchema,
+      { roomId, memoryVersion: 2, content: "# Decisions\nUse UTF-8", updatedAt: createdAt },
+    ],
+    [
+      "memory/update",
+      contracts.GROUPS_UPDATE_MEMORY_METHOD,
+      contracts.groupsUpdateMemoryParamsSchema,
+      { roomId, content: "# Decisions\nUse UTF-8", expectedVersion: 1 },
+      contracts.groupsUpdateMemoryResultSchema,
+      {
+        room,
+        memoryVersion: 2,
+        content: "# Decisions\nUse UTF-8",
+        updatedAt: createdAt,
+      },
+    ],
+    [
       "cwd/inspect",
       contracts.GROUPS_INSPECT_CWD_METHOD,
       contracts.groupsInspectCwdParamsSchema,
@@ -398,6 +435,44 @@ describe("Group Chat contracts", () => {
     ]) {
       expect(contracts.groupsPostMessageParamsSchema.safeParse(badNotice).success).toBe(false);
     }
+  });
+
+  it("validates shared room memory byte limits and no-reply markers", () => {
+    const exactBytes = "a".repeat(contracts.GROUP_MEMORY_MAX_BYTES);
+    expect(contracts.groupsUpdateMemoryParamsSchema.parse({ roomId, content: exactBytes })).toEqual(
+      { roomId, content: exactBytes },
+    );
+    expect(
+      contracts.groupsUpdateMemoryParamsSchema.safeParse({
+        roomId,
+        content: `${exactBytes}x`,
+      }).success,
+    ).toBe(false);
+    // Multibyte CJK characters are counted by UTF-8 byte length (3 bytes each).
+    const cjkTooLong = "中".repeat(Math.floor(contracts.GROUP_MEMORY_MAX_BYTES / 3) + 1);
+    expect(contracts.groupUtf8ByteLength(cjkTooLong)).toBeGreaterThan(
+      contracts.GROUP_MEMORY_MAX_BYTES,
+    );
+    expect(
+      contracts.groupsUpdateMemoryParamsSchema.safeParse({ roomId, content: cjkTooLong }).success,
+    ).toBe(false);
+    // Empty string clears shared memory.
+    expect(
+      contracts.groupsUpdateMemoryParamsSchema.parse({ roomId, content: "", expectedVersion: 0 }),
+    ).toEqual({ roomId, content: "", expectedVersion: 0 });
+    expect(
+      contracts.groupsUpdateMemoryParamsSchema.safeParse({
+        roomId,
+        content: "ok",
+        expectedVersion: -1,
+      }).success,
+    ).toBe(false);
+
+    expect(contracts.isGroupNoReply(contracts.GROUP_NO_REPLY_MARKER)).toBe(true);
+    expect(contracts.isGroupNoReply(`  ${contracts.GROUP_NO_REPLY_MARKER}\n`)).toBe(true);
+    expect(contracts.isGroupNoReply(`\`${contracts.GROUP_NO_REPLY_MARKER}\``)).toBe(true);
+    expect(contracts.isGroupNoReply(`${contracts.GROUP_NO_REPLY_MARKER} extra`)).toBe(false);
+    expect(contracts.isGroupNoReply("Done")).toBe(false);
   });
 
   it("validates a groups-changed cursor with or without a room ID", () => {

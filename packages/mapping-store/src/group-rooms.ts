@@ -104,7 +104,23 @@ export class GroupRooms {
       },
     );
     await rm(this.messageFile(roomId), { force: true });
+    await rm(this.memoryFile(roomId), { force: true });
     return deleted;
+  }
+
+  async readMemory(roomId: string): Promise<string> {
+    return (await readText(this.memoryFile(roomId))) ?? "";
+  }
+
+  async writeMemory(roomId: string, content: string): Promise<string> {
+    if (!(await this.get(roomId))) throw new Error(`Group Room not found: ${roomId}`);
+    const file = this.memoryFile(roomId);
+    if (content.length === 0) {
+      await rm(file, { force: true });
+      return "";
+    }
+    await atomicWrite(file, content);
+    return content;
   }
 
   async appendMessage(message: GroupMessage): Promise<GroupMessage> {
@@ -162,5 +178,9 @@ export class GroupRooms {
 
   private messageFile(roomId: string): string {
     return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.messages.jsonl`);
+  }
+
+  private memoryFile(roomId: string): string {
+    return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.memory.md`);
   }
 }

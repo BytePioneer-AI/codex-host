@@ -466,7 +466,7 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
             >
               {withLeadingGlyph(
                 <LinkIconMedium kind={classifyLinkPath(value)} className={css.linkIcon} />,
-                [mention.label],
+                [value],
               )}
             </button>
           </code>

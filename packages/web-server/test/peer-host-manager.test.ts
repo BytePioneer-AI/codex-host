@@ -589,6 +589,136 @@ it("aborts and reconnects a half-open silent event stream after streamIdleTimeou
   );
 });
 
+it("keeps an active event stream online across transient manifest refresh failures and disconnects on auth-error", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-manifest-refresh-"));
+  const token = "refresh-secret";
+  const epoch = randomUUID();
+  let streamConnections = 0;
+  let firstStreamClosed = false;
+  let manifestRequests = 0;
+  let manifestMode: "ok" | "fail-once" | "updated" | "unauthorized" = "ok";
+  const openStreams: ServerResponse[] = [];
+  const heartbeatTimers: NodeJS.Timeout[] = [];
+  const server = createServer((req, res) => {
+    if (req.headers.authorization !== "Bearer " + token) {
+      res.writeHead(401).end();
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === "/api/peer/v1/manifest") {
+      manifestRequests += 1;
+      if (manifestMode === "fail-once") {
+        manifestMode = "ok";
+        res.writeHead(503).end(JSON.stringify({ error: "temporary overload" }));
+        return;
+      }
+      if (manifestMode === "unauthorized") {
+        res.writeHead(401).end();
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          version: "1",
+          epoch,
+          platform: process.platform,
+          hostname: "refresh-peer",
+          homeDir: root,
+          projects:
+            manifestMode === "updated"
+              ? [{ id: "p1", name: "Repo", path: root, threadIds: [] }]
+              : [],
+        }),
+      );
+      return;
+    }
+    if (url.pathname === "/api/ch/v1/events") {
+      streamConnections += 1;
+      openStreams.push(res);
+      if (streamConnections === 1) {
+        res.on("close", () => {
+          firstStreamClosed = true;
+        });
+      }
+      res.writeHead(200);
+      res.write(
+        JSON.stringify({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: true }) +
+          "\n",
+      );
+      const timer = setInterval(() => {
+        if (!res.destroyed && !res.writableEnded) res.write("\n");
+      }, 20);
+      timer.unref();
+      heartbeatTimers.push(timer);
+      res.on("close", () => clearInterval(timer));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const store = new PeerHostStore(new DataDir(root));
+  const manager = new PeerHostManager(store, async () => [], new EventHub(root), {
+    allowLoopback: true,
+    streamIdleTimeoutMs: 5_000,
+    manifestRefreshIntervalMs: 30,
+  });
+  t.after(() => {
+    for (const timer of heartbeatTimers) clearInterval(timer);
+    manager.close();
+    for (const s of openStreams) s.destroy();
+    server.closeAllConnections();
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const rpc = new RpcRegistry();
+  manager.register(rpc);
+  const added = await rpc.dispatch(
+    methods.add,
+    { args: { connectionUrl: `${origin}/#token=${token}` } },
+    { local: true, credential: "local", release() {} },
+  );
+  assert.equal(added.ok, true);
+  const hostId = (added.value as { peer: { hostId: string } }).peer.hostId;
+  const peerClient = manager.client(hostId);
+  assert.ok(peerClient);
+
+  for (let i = 0; i < 60 && peerClient.state !== "connected"; i++) {
+    await sleep(25);
+  }
+  assert.equal(peerClient.state, "connected");
+  assert.equal(streamConnections, 1);
+
+  // Trigger a transient manifest failure while the event stream stays healthy.
+  const beforeFail = manifestRequests;
+  manifestMode = "fail-once";
+  for (let i = 0; i < 60 && manifestRequests <= beforeFail; i++) {
+    await sleep(20);
+  }
+  await sleep(60);
+  assert.equal(streamConnections, 1);
+  assert.equal(firstStreamClosed, false);
+  assert.equal(peerClient.state, "connected");
+  assert.equal(peerClient.isStreamOnline, true);
+
+  // Subsequent successful background refresh updates manifest projects without dropping the stream.
+  manifestMode = "updated";
+  for (let i = 0; i < 60 && (peerClient.manifest?.projects.length ?? 0) !== 1; i++) {
+    await sleep(20);
+  }
+  assert.equal(peerClient.manifest?.projects.length, 1);
+  assert.equal(streamConnections, 1);
+  assert.equal(firstStreamClosed, false);
+
+  // Deterministic auth rejection during background refresh must terminate the stream and enter auth-error.
+  manifestMode = "unauthorized";
+  for (let i = 0; i < 80 && !(firstStreamClosed && peerClient.state === "auth-error"); i++) {
+    await sleep(25);
+  }
+  assert.equal(firstStreamClosed, true);
+  assert.equal(peerClient.state, "auth-error");
+});
+
 it("starts new Codex & external threads without bogus thread/resume and retains pre-materialized IDs", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "peer-start-prompt-"));
   const token = "start-secret";

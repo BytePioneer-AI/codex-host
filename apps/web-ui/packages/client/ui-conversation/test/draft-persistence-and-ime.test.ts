@@ -184,6 +184,25 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
     }
   });
 
+  it("advances the draft generation when a draft is sent, replaced, or released", async () => {
+    const { shell } = createShell();
+    shell.setDraft("参考资料在文件夹");
+    const dropped = shell.draftGeneration;
+    // Insertions into the same draft keep its generation, so a late folder chip still lands.
+    expect(shell.addFiles([], [])).toBe(true);
+    expect(shell.draftGeneration).toBe(dropped);
+    // Sending the draft makes a folder lookup started against it stale.
+    shell.actions.submit();
+    await Promise.resolve();
+    expect(shell.draftGeneration).toBeGreaterThan(dropped);
+    const sent = shell.draftGeneration;
+    shell.setDraft("");
+    expect(shell.draftGeneration).toBeGreaterThan(sent);
+    const cleared = shell.draftGeneration;
+    shell.dispose();
+    expect(shell.draftGeneration).toBeGreaterThan(cleared);
+  });
+
   it("retains the session across async plain-text and adjudicated submissions until settlement", async () => {
     let activeRetains = 0;
     let minRetainsDuringChain = Number.POSITIVE_INFINITY;

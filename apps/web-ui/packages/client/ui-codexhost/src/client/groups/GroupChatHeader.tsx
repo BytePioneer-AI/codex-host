@@ -10,8 +10,12 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
+  GROUP_MEMORY_BYTES_PER_KB,
+  GROUP_MEMORY_MAX_KB,
+  GROUP_MEMORY_MIN_KB,
   MAX_GROUP_AGENT_HOPS,
   resolveGroupMaxAgentHops,
+  resolveGroupMemoryMaxBytes,
   resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
@@ -25,6 +29,7 @@ import {
   IconChevronDownOutlineRegular,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
+  IconPanelLeftOutlineRegular,
   IconPinFillRegular,
   IconPinOutlineRegular,
   IconPlusOutlineRegular,
@@ -42,11 +47,16 @@ import {
 import { SelectField } from "../SelectField.tsx";
 import {
   canAccessGroupSharedMemory,
+  canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
+  getRoomMemoryMaxBytesCoordinator,
+  groupMemoryMaxBytesToKb,
   isGroupMemberVisibleInSidebar,
   parseGroupMaxAgentHopsInput,
+  parseGroupMemoryMaxKbInput,
   visibleRoomMembers,
+  type MemoryMaxBytesQueueObserver,
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
@@ -69,6 +79,9 @@ export interface GroupChatHeaderProps {
   readonly groupStore: GroupStore;
   readonly onOpenAddMember: () => void;
   readonly supportsMemberSidebarVisibility?: boolean | undefined;
+  readonly workspaceSidebarExpanded?: boolean | undefined;
+  readonly onToggleWorkspaceSidebar?: (() => void) | undefined;
+  readonly onOpenWorkspaceFiles?: (() => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -108,17 +121,40 @@ export function GroupChatHeader({
   groupStore,
   onOpenAddMember,
   supportsMemberSidebarVisibility = false,
+  workspaceSidebarExpanded = false,
+  onToggleWorkspaceSidebar,
+  onOpenWorkspaceFiles,
   t,
 }: GroupChatHeaderProps): ReactNode {
   const effectiveMaxAgentHops = resolveGroupMaxAgentHops(room);
+  const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
+  const effectiveMemoryMaxKb = groupMemoryMaxBytesToKb(effectiveMemoryMaxBytes);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsOpenRef = useRef(settingsOpen);
+  settingsOpenRef.current = settingsOpen;
   const [nameDraft, setNameDraft] = useState(room.title);
   const [hopsDraft, setHopsDraft] = useState(String(effectiveMaxAgentHops));
   const [hopsError, setHopsError] = useState<string | null>(null);
+  const memoryCoordinator = getRoomMemoryMaxBytesCoordinator(groupStore);
+  const [memoryMaxKbDraft, setMemoryMaxKbDraft] = useState(() =>
+    String(
+      groupMemoryMaxBytesToKb(
+        memoryCoordinator.getPendingBytes(room.roomId) ?? effectiveMemoryMaxBytes,
+      ),
+    ),
+  );
+  const [memoryMaxKbError, setMemoryMaxKbError] = useState<string | null>(null);
+  const [pendingMemoryMaxBytes, setPendingMemoryMaxBytes] = useState<number | null>(() =>
+    memoryCoordinator.getPendingBytes(room.roomId),
+  );
+  const memoryMaxKbDirtyRef = useRef(false);
+  const effectiveMemoryMaxKbRef = useRef(effectiveMemoryMaxKb);
   const activeRoomIdRef = useRef(room.roomId);
   activeRoomIdRef.current = room.roomId;
   const hopsInputId = useId();
   const hopsHintId = `${hopsInputId}-hint`;
+  const memoryMaxKbInputId = useId();
+  const memoryMaxKbHintId = `${memoryMaxKbInputId}-hint`;
   const [memberNamesOpen, setMemberNamesOpen] = useState(false);
   const [memberNameDrafts, setMemberNameDrafts] = useState<Record<string, string>>({});
   const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
@@ -160,6 +196,52 @@ export function GroupChatHeader({
   }, [room.title, effectiveMaxAgentHops]);
 
   useEffect(() => {
+    effectiveMemoryMaxKbRef.current = effectiveMemoryMaxKb;
+  }, [effectiveMemoryMaxKb]);
+
+  useEffect(() => {
+    const observer: MemoryMaxBytesQueueObserver = {
+      onPendingChange: (nextBytes) => setPendingMemoryMaxBytes(nextBytes),
+      onRollback: (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        memoryMaxKbDirtyRef.current = false;
+        setMemoryMaxKbDraft(String(effectiveMemoryMaxKbRef.current));
+        setMemoryMaxKbError(msg);
+        if (!settingsOpenRef.current) {
+          groupStore.showNotice(msg);
+        }
+      },
+    };
+    const activePending = memoryCoordinator.attach(room.roomId, observer);
+    setPendingMemoryMaxBytes(activePending);
+    memoryMaxKbDirtyRef.current = false;
+    setMemoryMaxKbDraft(
+      String(
+        activePending !== null
+          ? groupMemoryMaxBytesToKb(activePending)
+          : effectiveMemoryMaxKbRef.current,
+      ),
+    );
+    setMemoryMaxKbError(null);
+    return () => {
+      memoryCoordinator.detach(room.roomId, observer);
+    };
+  }, [groupStore, memoryCoordinator, room.roomId]);
+
+  useEffect(() => {
+    if (memoryCoordinator.getPendingBytes(room.roomId) !== null || memoryMaxKbDirtyRef.current) {
+      return;
+    }
+    setMemoryMaxKbDraft(String(effectiveMemoryMaxKb));
+  }, [
+    memoryCoordinator,
+    room.roomId,
+    effectiveMemoryMaxBytes,
+    effectiveMemoryMaxKb,
+    pendingMemoryMaxBytes,
+  ]);
+
+  useEffect(() => {
     setMemberNamesOpen(false);
     setMemberNameDrafts({});
     setTogglingVisibilityIds(new Set());
@@ -172,6 +254,11 @@ export function GroupChatHeader({
   useEffect(() => () => policyQueueRef.current?.reset(), []);
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
+  const sharedMemoryMaxBytesSupported = canConfigureGroupSharedMemoryMaxBytes(room);
+  const canOpenWorkspaceSidebar =
+    onToggleWorkspaceSidebar !== undefined &&
+    room.members.length > 0 &&
+    (room.remote === undefined || room.remote.filePreview === true);
 
   const members = visibleRoomMembers(room);
   const displayRoom = useMemo(
@@ -288,6 +375,37 @@ export function GroupChatHeader({
     }
   };
 
+  const commitMemoryMaxKb = (explicit = false): void => {
+    if (!sharedMemoryMaxBytesSupported) return;
+    const wasDirty = memoryMaxKbDirtyRef.current;
+    if (!wasDirty && !explicit) return;
+    const parsedKb = parseGroupMemoryMaxKbInput(memoryMaxKbDraft);
+    memoryMaxKbDirtyRef.current = false;
+    if (parsedKb === null) {
+      const fallbackBytes =
+        memoryCoordinator.reassociatePending(room.roomId) ?? effectiveMemoryMaxBytes;
+      setMemoryMaxKbDraft(String(groupMemoryMaxBytesToKb(fallbackBytes)));
+      setMemoryMaxKbError(null);
+      return;
+    }
+    setMemoryMaxKbDraft(String(parsedKb));
+    setMemoryMaxKbError(null);
+    const nextBytes = parsedKb * GROUP_MEMORY_BYTES_PER_KB;
+    const targetRoomId = room.roomId;
+    memoryCoordinator.submit(
+      targetRoomId,
+      nextBytes,
+      effectiveMemoryMaxBytes,
+      async (bytes) => {
+        await groupStore.updateRoom({ roomId: targetRoomId, memoryMaxBytes: bytes });
+      },
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        groupStore.showNotice(msg);
+      },
+    );
+  };
+
   const startEditMember = (member: GroupMember): void => {
     setOpenMemberMenuId(null);
     setEditingMember(member);
@@ -349,12 +467,24 @@ export function GroupChatHeader({
                 <span className={css.remoteHostPillName}>{room.remote.displayName}</span>
               </span>
             )}
-            <span
-              className={css.workspacePill}
-              title={t("header.workspace", { name: room.defaultCwd })}
-            >
-              {workspaceName}
-            </span>
+            {canOpenWorkspaceSidebar && onOpenWorkspaceFiles !== undefined ? (
+              <Tooltip label={t("header.workspace", { name: room.defaultCwd })} side="bottom">
+                <button
+                  type="button"
+                  className={clsx(css.workspacePill, css.workspacePillBtn)}
+                  onClick={onOpenWorkspaceFiles}
+                >
+                  {workspaceName}
+                </button>
+              </Tooltip>
+            ) : (
+              <span
+                className={css.workspacePill}
+                title={t("header.workspace", { name: room.defaultCwd })}
+              >
+                {workspaceName}
+              </span>
+            )}
             {room.relayPaused && (
               <Tooltip label={t("header.resumeRelay")} side="bottom">
                 <button
@@ -415,10 +545,20 @@ export function GroupChatHeader({
           <Menu
             open={settingsOpen}
             onClose={() => {
+              settingsOpenRef.current = false;
               setSettingsOpen(false);
               setMemberNamesOpen(false);
               setMemberNameError(null);
               setHopsError(null);
+              memoryMaxKbDirtyRef.current = false;
+              setMemoryMaxKbDraft(
+                String(
+                  groupMemoryMaxBytesToKb(
+                    memoryCoordinator.reassociatePending(room.roomId) ?? effectiveMemoryMaxBytes,
+                  ),
+                ),
+              );
+              setMemoryMaxKbError(null);
             }}
             align="end"
             portal
@@ -563,6 +703,54 @@ export function GroupChatHeader({
                       <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
                     </div>
                   ) : null}
+                </>
+              )}
+
+              {sharedMemorySupported && sharedMemoryMaxBytesSupported && (
+                <>
+                  <div className={css.settingsHopsRow}>
+                    <div>
+                      <label className={css.settingsLabel} htmlFor={memoryMaxKbInputId}>
+                        {t("settings.memoryMaxKb")}
+                      </label>
+                      <div className={css.settingsHopsHint} id={memoryMaxKbHintId}>
+                        {t("settings.memoryMaxKb.hint")}
+                      </div>
+                    </div>
+                    <input
+                      id={memoryMaxKbInputId}
+                      aria-describedby={memoryMaxKbHintId}
+                      type="number"
+                      min={GROUP_MEMORY_MIN_KB}
+                      max={GROUP_MEMORY_MAX_KB}
+                      step={1}
+                      className={css.hopsInput}
+                      value={memoryMaxKbDraft}
+                      onChange={(e) => {
+                        memoryMaxKbDirtyRef.current = true;
+                        memoryCoordinator.markEdited(room.roomId);
+                        setMemoryMaxKbDraft(e.target.value);
+                        setMemoryMaxKbError(null);
+                      }}
+                      onCompositionStart={settingsIme.onCompositionStart}
+                      onCompositionEnd={settingsIme.onCompositionEnd}
+                      onBlur={() => {
+                        settingsIme.onBlur();
+                        commitMemoryMaxKb(false);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !settingsIme.isComposing(e)) {
+                          e.preventDefault();
+                          commitMemoryMaxKb(true);
+                        }
+                      }}
+                    />
+                  </div>
+                  {memoryMaxKbError !== null && (
+                    <div className={css.settingsMemberError} role="alert">
+                      {memoryMaxKbError}
+                    </div>
+                  )}
                 </>
               )}
 
@@ -723,6 +911,37 @@ export function GroupChatHeader({
               </div>
             </div>
           </Menu>
+
+          {canOpenWorkspaceSidebar && (
+            <Tooltip
+              label={t(
+                workspaceSidebarExpanded
+                  ? "header.workspaceCloseTooltip"
+                  : "header.workspaceOpenTooltip",
+              )}
+              side="bottom"
+              align="end"
+            >
+              <button
+                type="button"
+                className={clsx(
+                  css.headerActionBtn,
+                  workspaceSidebarExpanded && css.headerMemoryActiveBtn,
+                )}
+                aria-label={t(
+                  workspaceSidebarExpanded
+                    ? "header.workspaceCloseTooltip"
+                    : "header.workspaceOpenTooltip",
+                )}
+                aria-pressed={workspaceSidebarExpanded}
+                data-group-workspace-btn
+                onClick={onToggleWorkspaceSidebar}
+              >
+                <IconPanelLeftOutlineRegular size={14} className={css.workspaceSidebarIcon} />
+                <span className={css.actionBtnLabel}>{t("header.workspaceButton")}</span>
+              </button>
+            </Tooltip>
+          )}
         </div>
       </div>
 
@@ -962,6 +1181,7 @@ export function GroupChatHeader({
           open={memoryOpen}
           roomId={room.roomId}
           roomMemoryVersion={room.memoryVersion}
+          roomMemoryMaxBytes={effectiveMemoryMaxBytes}
           groupStore={groupStore}
           onClose={() => setMemoryOpen(false)}
           onNotify={setJumpHint}

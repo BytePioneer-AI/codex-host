@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import path from "node:path";
 import type { MappingStore } from "@codexhost/mapping-store";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
@@ -8,6 +9,7 @@ import {
   groupUtf8ByteLength,
   isGroupNoReply,
   resolveGroupMaxAgentHops,
+  resolveGroupMemoryMaxBytes,
   type GroupCliListEntry,
   type GroupCliListMember,
   type GroupCliListResult,
@@ -34,7 +36,7 @@ import {
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
-import { isGitWorkingTree } from "./delegation-worktree.js";
+import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import {
@@ -458,8 +460,9 @@ export class GroupRoomHost {
     room: GroupRoom,
     input: Pick<GroupsUpdateMemoryParams, "content" | "expectedVersion">,
   ): Promise<GroupsUpdateMemoryResult> {
-    if (groupUtf8ByteLength(input.content) > GROUP_MEMORY_MAX_BYTES) {
-      throw invalid(`Shared room memory must be at most ${GROUP_MEMORY_MAX_BYTES} UTF-8 bytes`);
+    const maxBytes = resolveGroupMemoryMaxBytes(room);
+    if (groupUtf8ByteLength(input.content) > maxBytes) {
+      throw invalid(`Shared room memory must be at most ${maxBytes} UTF-8 bytes`);
     }
     const { room: reconciled, content: previousContent } = await this.#reconcileMemoryLocked(room);
     if (input.expectedVersion !== undefined && reconciled.memoryVersion !== input.expectedVersion) {
@@ -553,8 +556,24 @@ export class GroupRoomHost {
     });
   }
 
-  async inspectCwd({ cwd }: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
-    return { isGitRepo: await isGitWorkingTree(cwd) };
+  async inspectCwd({ cwd, roomId }: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
+    let ceilingDirectory: string | undefined;
+    if (roomId !== undefined) {
+      const room = await this.options.store.getGroupRoom(roomId);
+      if (room?.projectlessWorkspace && path.resolve(cwd) === path.resolve(room.defaultCwd)) {
+        ceilingDirectory = path.dirname(room.defaultCwd);
+      }
+    }
+    const [inspection, autoInitGitSupported] = await Promise.all([
+      inspectGitWorkingTree(cwd, { ceilingDirectory }),
+      canAutoInitGitDirectory(cwd, { ceilingDirectory }),
+    ]);
+    return {
+      isGitRepo: inspection.isGitRepo,
+      hasCommits: inspection.hasCommits,
+      hasHeadCommit: inspection.hasHeadCommit,
+      autoInitGitSupported,
+    };
   }
 
   async create(input: GroupsCreateParams) {
@@ -568,6 +587,9 @@ export class GroupRoomHost {
       lastSeq: 0,
       rosterVersion: 1,
       memoryVersion: 0,
+      ...(input.memoryMaxBytes !== undefined && input.memoryMaxBytes !== GROUP_MEMORY_MAX_BYTES
+        ? { memoryMaxBytes: input.memoryMaxBytes }
+        : {}),
       humanEpoch: 0,
       relayPaused: false,
       pinned: false,
@@ -658,6 +680,10 @@ export class GroupRoomHost {
         room.maxAgentHops = encoded.maxAgentHops;
         if (encoded.relayHopLimit === undefined) delete room.relayHopLimit;
         else room.relayHopLimit = encoded.relayHopLimit;
+      }
+      if (patch.memoryMaxBytes !== undefined) {
+        if (patch.memoryMaxBytes === GROUP_MEMORY_MAX_BYTES) delete room.memoryMaxBytes;
+        else room.memoryMaxBytes = patch.memoryMaxBytes;
       }
       if (patch.pinned !== undefined) room.pinned = patch.pinned;
       if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;

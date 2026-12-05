@@ -128,6 +128,7 @@ export type {
   ComposerBarInjected,
   ComposerBarOwnerProps,
   ComposerBarProps,
+  DroppedDirectories,
   ComposerChainProps,
   ConversationHeaderActionOwnerProps,
   ConversationHeaderCornerOwnerProps,

@@ -60,6 +60,10 @@
 }
 
 .bubbleCollapsible {
+  /* Shared toggle height keeps a collapsed bubble's outer box at 240px
+     (10 top + (220 - H) content + 4 gap + H toggle + 6 bottom) across initial
+     and settled renders. */
+  --dsh-bubble-toggle-height: max(26px, calc(26px + var(--dsh-content-font-delta-secondary, 0px)));
   padding-bottom: 6px;
 }
 
@@ -72,6 +76,10 @@
   overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
   mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
+}
+
+.bubbleCollapsible .bubbleContentCollapsed {
+  max-height: calc(220px - var(--dsh-bubble-toggle-height));
 }
 
 .bubbleToggleRow {
@@ -92,7 +100,9 @@
   justify-content: center;
   gap: 4px;
   width: 100%;
+  height: var(--dsh-bubble-toggle-height);
   min-height: 26px;
+  box-sizing: border-box;
   padding: 3px 10px;
   border: 0;
   border-radius: var(--dsw-radius-md, 8px);

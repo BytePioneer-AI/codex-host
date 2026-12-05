@@ -12,6 +12,7 @@ export * from "./host-extension-ranking.js";
 export * from "./thread-archive-confirm.js";
 export * from "./voice.js";
 export * from "./skills.js";
+export * from "./dropped-folders.js";
 export * from "./skill-reference.js";
 export * from "./web-access-tokens.js";
 export * from "./delegation-read.js";

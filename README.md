@@ -384,7 +384,7 @@ Native **Codex** plus **19+ preinstalled coding agents** connected through offic
 
 ## 微信交流群
 
-- **微信交流群**：扫码添加微信（备注「CodexHost」）拉你进交流群。
+- **微信交流群**：扫码加入微信交流群；也可添加个人微信 `a28417416`（备注「CodexHost」）拉你进群。
 - **GitHub**: Report bugs or request new agent adapters via [Issues](https://github.com/BytePioneer-AI/codex-host/issues), and share workflows or ideas in [Discussions](https://github.com/BytePioneer-AI/codex-host/discussions).
 
 <details>
@@ -393,7 +393,7 @@ Native **Codex** plus **19+ preinstalled coding agents** connected through offic
 <br />
 
 <p align="center">
-  <img width="210" alt="WeChat Group QR Code" src="docs/imgs/wechat-contact-qrcode.jpg" />
+  <img width="210" alt="WeChat Group QR Code" src="docs/imgs/wechat-group-qrcode.jpg" />
 </p>
 
 </details>

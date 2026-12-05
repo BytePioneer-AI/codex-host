@@ -242,7 +242,10 @@ const roomEdits = {
 };
 
 export const groupsListParamsSchema = z.strictObject({});
-export const groupsListResultSchema = z.object({ rooms: z.array(groupRoomSchema) });
+export const groupsListResultSchema = z.object({
+  rooms: z.array(groupRoomSchema),
+  failedHostIds: z.array(z.string()).optional(),
+});
 export const groupsGetParamsSchema = z.strictObject({
   ...roomIdentity,
   limit: positiveInteger.optional(),

@@ -237,6 +237,167 @@ function installPromiseWithResolvers(target: GlobalTarget): void {
   });
 }
 
+function installPromiseTry(target: GlobalTarget): void {
+  const PromiseCtor = target.Promise as
+    | (PromiseConstructor & {
+        try?: <T, Args extends readonly unknown[]>(
+          fn: (...args: Args) => T | PromiseLike<T>,
+          ...args: Args
+        ) => Promise<T>;
+      })
+    | undefined;
+  if (typeof PromiseCtor !== "function" || typeof PromiseCtor.try === "function") {
+    return;
+  }
+
+  function promiseTry<T, Args extends readonly unknown[]>(
+    this: PromiseConstructor,
+    fn: (...args: Args) => T | PromiseLike<T>,
+    ...args: Args
+  ): Promise<T> {
+    if (typeof this !== "function") {
+      throw new TypeError("Promise.try called on non-constructor");
+    }
+    return new this<T>((resolve) => {
+      resolve(fn(...args));
+    });
+  }
+
+  Object.defineProperty(PromiseCtor, "try", {
+    value: promiseTry,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function installObjectGroupBy(target: GlobalTarget): void {
+  const ObjectCtor = target.Object as
+    | (ObjectConstructor & {
+        groupBy?: <K extends PropertyKey, T>(
+          items: Iterable<T>,
+          callbackFn: (item: T, index: number) => K,
+        ) => Partial<Record<K, T[]>>;
+      })
+    | undefined;
+  if (typeof ObjectCtor !== "function" || typeof ObjectCtor.groupBy === "function") {
+    return;
+  }
+
+  function groupBy<K extends PropertyKey, T>(
+    items: Iterable<T>,
+    callbackFn: (item: T, index: number) => K,
+  ): Partial<Record<K, T[]>> {
+    if (typeof callbackFn !== "function") {
+      throw new TypeError("Object.groupBy callback must be a function");
+    }
+    const result = Object.create(null) as Record<PropertyKey, T[]>;
+    let index = 0;
+    for (const item of items) {
+      const key = callbackFn(item, index++);
+      let group = result[key];
+      if (group === undefined) {
+        group = [];
+        result[key] = group;
+      }
+      group.push(item);
+    }
+    return result as Partial<Record<K, T[]>>;
+  }
+
+  Object.defineProperty(ObjectCtor, "groupBy", {
+    value: groupBy,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function installMapGroupBy(target: GlobalTarget): void {
+  const MapCtor = target.Map as
+    | (MapConstructor & {
+        groupBy?: <K, T>(
+          items: Iterable<T>,
+          callbackFn: (item: T, index: number) => K,
+        ) => Map<K, T[]>;
+      })
+    | undefined;
+  if (typeof MapCtor !== "function" || typeof MapCtor.groupBy === "function") {
+    return;
+  }
+
+  function groupBy<K, T>(
+    items: Iterable<T>,
+    callbackFn: (item: T, index: number) => K,
+  ): Map<K, T[]> {
+    if (typeof callbackFn !== "function") {
+      throw new TypeError("Map.groupBy callback must be a function");
+    }
+    const result = new MapCtor<K, T[]>();
+    let index = 0;
+    for (const item of items) {
+      const key = callbackFn(item, index++);
+      let group = result.get(key);
+      if (group === undefined) {
+        group = [];
+        result.set(key, group);
+      }
+      group.push(item);
+    }
+    return result;
+  }
+
+  Object.defineProperty(MapCtor, "groupBy", {
+    value: groupBy,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function installUrlStaticHelpers(target: GlobalTarget): void {
+  const URLCtor = target.URL as
+    | (typeof URL & {
+        canParse?: (url: string | URL, base?: string | URL) => boolean;
+        parse?: (url: string | URL, base?: string | URL) => URL | null;
+      })
+    | undefined;
+  if (typeof URLCtor !== "function") {
+    return;
+  }
+
+  if (typeof URLCtor.canParse !== "function") {
+    function canParse(url: string | URL, base?: string | URL): boolean {
+      try {
+        if (base !== undefined) new URLCtor(url, base);
+        else new URLCtor(url);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    Object.defineProperty(URLCtor, "canParse", {
+      value: canParse,
+      configurable: true,
+      writable: true,
+    });
+  }
+
+  if (typeof URLCtor.parse !== "function") {
+    function parse(url: string | URL, base?: string | URL): URL | null {
+      try {
+        return base !== undefined ? new URLCtor(url, base) : new URLCtor(url);
+      } catch {
+        return null;
+      }
+    }
+
+    Object.defineProperty(URLCtor, "parse", {
+      value: parse,
+      configurable: true,
+      writable: true,
+    });
+  }
+}
+
 function installArrayToSorted(target: GlobalTarget): void {
   const ArrayCtor = target.Array;
   if (typeof ArrayCtor !== "function" || typeof ArrayCtor.prototype.toSorted === "function") {
@@ -269,5 +430,9 @@ export function installBrowserPolyfills(target: GlobalTarget = globalThis): void
   installAbortSignalAny(target);
   installAbortSignalTimeout(target);
   installPromiseWithResolvers(target);
+  installPromiseTry(target);
+  installObjectGroupBy(target);
+  installMapGroupBy(target);
+  installUrlStaticHelpers(target);
   installArrayToSorted(target);
 }

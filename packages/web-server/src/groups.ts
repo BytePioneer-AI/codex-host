@@ -46,8 +46,11 @@ import {
 } from "@codexhost/shared-contracts";
 import type { z } from "zod";
 import type { ChHostClient } from "./ch-host-client.ts";
+import { REMOTE_GROUPS_LIST_TIMEOUT_MS } from "./peer-host-client.ts";
 import { remoteSessionId, remoteSessionIdentity } from "./remote-sessions.ts";
 import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
+
+export { REMOTE_GROUPS_LIST_TIMEOUT_MS };
 
 const REMOTE_GROUP_PREFIX = "remote:";
 
@@ -142,17 +145,24 @@ function roomUpdatedAtMs(room: GroupRoom): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+export interface WebGroupsOptions {
+  readonly remoteListTimeoutMs?: number;
+}
+
 /** Multi-Harness Group Chat aggregator across the local shared Host and connected remote Peers. */
 export class WebGroups {
   private readonly unsubscribe: (() => void) | undefined;
   private readonly unsubscribeRemote: (() => void) | undefined;
+  private readonly remoteListTimeoutMs: number;
   private closed = false;
 
   constructor(
     private readonly host: GroupHostClient,
     private readonly events: Pick<EventHub, "emit">,
     private readonly remotePeers?: RemoteGroupPeerSource,
+    options?: WebGroupsOptions,
   ) {
+    this.remoteListTimeoutMs = options?.remoteListTimeoutMs ?? REMOTE_GROUPS_LIST_TIMEOUT_MS;
     this.unsubscribe = host.realtime?.subscribe((event) => {
       if (this.closed) return;
       if (event.type === "groups-changed") {
@@ -189,6 +199,25 @@ export class WebGroups {
     return { peer, nativeRoomId: remote.roomId };
   }
 
+  private async requestRemoteGroupsList(peer: RemoteGroupPeer): Promise<unknown> {
+    const timeoutMs = this.remoteListTimeoutMs;
+    const requestPromise = peer.host.request(GROUPS_LIST_METHOD, {}, timeoutMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new RpcError("remote/timeout", "Remote peer groups list timed out."));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([requestPromise, timeoutPromise]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      // Suppress late rejections if the underlying transport rejects after our race timed out.
+      void requestPromise.catch(() => undefined);
+    }
+  }
+
   register(rpc: RpcRegistry): void {
     const parseOrThrow = <P extends z.ZodType>(schema: P, args: unknown): z.infer<P> => {
       const parsed = schema.safeParse(args);
@@ -203,14 +232,14 @@ export class WebGroups {
       );
       const onlinePeers = (this.remotePeers?.peers() ?? []).filter((peer) => peer.online);
       if (onlinePeers.length === 0) return localResult;
+      const failedHostIds: string[] = [];
       const remoteBatches = await Promise.all(
         onlinePeers.map(async (peer) => {
           try {
-            const parsed = groupsListResultSchema.parse(
-              await peer.host.request(GROUPS_LIST_METHOD, {}),
-            );
+            const parsed = groupsListResultSchema.parse(await this.requestRemoteGroupsList(peer));
             return parsed.rooms.map((room) => projectRemoteRoom(peer, room));
           } catch {
+            failedHostIds.push(peer.hostId);
             return [] as GroupRoom[];
           }
         }),
@@ -218,7 +247,7 @@ export class WebGroups {
       const rooms = [...localResult.rooms, ...remoteBatches.flat()].sort(
         (a, b) => roomUpdatedAtMs(b) - roomUpdatedAtMs(a),
       );
-      return { rooms };
+      return failedHostIds.length > 0 ? { rooms, failedHostIds } : { rooms };
     });
 
     rpc.register(GROUPS_GET_METHOD, async (args) => {

@@ -26,6 +26,7 @@ import { RolesPage, type RolesPageFace } from "./roles/RolesPage.tsx";
 import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "./roles/locales.ts";
 import { GroupStore } from "./groups/store.ts";
+import { startGroupListRecovery } from "./groups/recovery.ts";
 import { GroupChatPage, type GroupChatPageFace } from "./groups/GroupChatPage.tsx";
 import { openGroupWorkspaceFile } from "./groups/open-file.ts";
 import { GroupSidebarSection } from "./groups/GroupSidebarSection.tsx";
@@ -633,23 +634,12 @@ export function apply(ctx: ClientContext): void {
         }).catch(() => undefined);
       },
     });
-    const syncShowGroupsFromHost = (): void => {
-      try {
-        void callCodexHostPreference<{ showGroupChatsInSidebar?: unknown }>("get", {})
-          .then((prefs) => {
-            if (typeof prefs?.showGroupChatsInSidebar === "boolean") {
-              groupStore.setShowInSidebar(prefs.showGroupChatsInSidebar, { fromSync: true });
-            }
-          })
-          .catch(() => undefined);
-      } catch {
-        // Never allow preference sync failures to block Group Chat slot registration.
-      }
-    };
-    syncShowGroupsFromHost();
-    void groupStore.loadRooms().catch(() => {
-      /* surfaced on the Group Chat page when opened */
+    const recovery = startGroupListRecovery({
+      groupStore,
+      fetchPreferences: () =>
+        callCodexHostPreference<{ showGroupChatsInSidebar?: unknown }>("get", {}),
     });
+    scope.effect(() => () => recovery.dispose(), "ui-codexhost: group list recovery");
     scope.effect(
       () =>
         scope.layout.panelInfo.subscribe(() => {
@@ -677,20 +667,21 @@ export function apply(ctx: ClientContext): void {
     scope.effect(
       () =>
         scope.remote.$on("codexhost/preferences-changed", () => {
-          syncShowGroupsFromHost();
+          recovery.syncPreferences();
         }),
       "ui-codexhost: sync group sidebar visibility preference",
     );
     scope.effect(
       () =>
         scope.on("connection/reset", () => {
-          syncShowGroupsFromHost();
+          recovery.syncPreferences();
           void groupStore.refreshRooms().catch(() => undefined);
         }),
       "ui-codexhost: refresh groups on reconnect",
     );
     scope.effect(
-      () => scope.uiWorkspace.setGroupSidebarSource(groupStore.sidebarRooms),
+      () =>
+        scope.uiWorkspace.setGroupSidebarSource(groupStore.sidebarRooms, groupStore.sidebarStatus),
       "ui-codexhost: bind group sidebar source",
     );
     scope.effect(

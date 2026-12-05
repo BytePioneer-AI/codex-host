@@ -1,5 +1,13 @@
 const LOCAL_ACCESS_RETRY_BASE_MS = 1_000;
 const LOCAL_ACCESS_RETRY_MAX_MS = 30_000;
+/**
+ * Automatic probes per round, including the first immediate probe.
+ * A transient result arms another timer only while the count is below this cap,
+ * so one round schedules at most four retries. After the fifth transient result,
+ * timer polling stops. `online` or a visible tab starts a new round and resets
+ * the attempt count and backoff.
+ */
+const LOCAL_ACCESS_MAX_PROBE_ATTEMPTS = 5;
 
 export type LocalWebAccessProbe = "allowed" | "denied" | "transient";
 
@@ -46,8 +54,12 @@ export async function probeLocalWebAccess(signal: AbortSignal): Promise<LocalWeb
 
 /**
  * Register the shortcut once local access is confirmed. Transient failures back
- * off. A definitive deny does not poll; coming online or returning to the tab
- * re-checks, because collapsing the sidebar does not re-run this effect.
+ * off from 1s to 30s, for at most `LOCAL_ACCESS_MAX_PROBE_ATTEMPTS` probes in a
+ * round (the first probe plus scheduled retries). After that cap, timer polling
+ * stops until an `online` event or a visible `visibilitychange` starts a fresh
+ * round. A definitive deny does not poll. Coming online or returning to the tab
+ * re-checks, because collapsing the sidebar does not re-run this effect. After a
+ * successful registration the online and visibility listeners are removed.
  * @param register - inject the shortcut. Called at most once.
  * @returns dispose timers, listeners, the abort controller, and the injection.
  */
@@ -58,6 +70,8 @@ export function watchLocalRemoteAccessShortcut(register: () => () => void): () =
   let stopped = false;
   let generation = 0;
   let retryDelay = LOCAL_ACCESS_RETRY_BASE_MS;
+  let probeAttempts = 0;
+  let recheckListening = false;
 
   const clearRetry = (): void => {
     if (retryTimer === undefined) return;
@@ -75,9 +89,17 @@ export function watchLocalRemoteAccessShortcut(register: () => () => void): () =
     }, delay);
   };
 
+  const detachRecheckListeners = (): void => {
+    if (!recheckListening) return;
+    recheckListening = false;
+    window.removeEventListener("online", onOnline);
+    document.removeEventListener("visibilitychange", onVisibility);
+  };
+
   const probe = (): void => {
     if (stopped || controller.signal.aborted || disposeRegistration !== undefined) return;
     const current = ++generation;
+    const attemptsUsed = ++probeAttempts;
     void probeLocalWebAccess(controller.signal)
       .then((result) => {
         if (
@@ -91,16 +113,19 @@ export function watchLocalRemoteAccessShortcut(register: () => () => void): () =
         if (result === "allowed") {
           clearRetry();
           disposeRegistration = register();
+          detachRecheckListeners();
           return;
         }
         if (result === "denied") {
           retryDelay = LOCAL_ACCESS_RETRY_BASE_MS;
           return;
         }
+        if (attemptsUsed >= LOCAL_ACCESS_MAX_PROBE_ATTEMPTS) return;
         scheduleRetry();
       })
       .catch(() => {
         if (stopped || controller.signal.aborted || current !== generation) return;
+        if (attemptsUsed >= LOCAL_ACCESS_MAX_PROBE_ATTEMPTS) return;
         scheduleRetry();
       });
   };
@@ -108,6 +133,7 @@ export function watchLocalRemoteAccessShortcut(register: () => () => void): () =
   const recheck = (): void => {
     if (stopped || disposeRegistration !== undefined) return;
     retryDelay = LOCAL_ACCESS_RETRY_BASE_MS;
+    probeAttempts = 0;
     clearRetry();
     probe();
   };
@@ -121,6 +147,7 @@ export function watchLocalRemoteAccessShortcut(register: () => () => void): () =
 
   window.addEventListener("online", onOnline);
   document.addEventListener("visibilitychange", onVisibility);
+  recheckListening = true;
   probe();
 
   return () => {
@@ -128,8 +155,7 @@ export function watchLocalRemoteAccessShortcut(register: () => () => void): () =
     generation += 1;
     clearRetry();
     controller.abort();
-    window.removeEventListener("online", onOnline);
-    document.removeEventListener("visibilitychange", onVisibility);
+    detachRecheckListeners();
     disposeRegistration?.();
   };
 }

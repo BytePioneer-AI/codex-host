@@ -6,7 +6,7 @@
 
 - **共享契约**（`packages/shared-contracts/src/thread-handoff.ts`）：
   - Host RPC：`codexhost/thread/handoff`（`THREAD_HANDOFF_METHOD`），参数为 `sourceThreadId`、可选 `lastTurnId`、`targetHarnessId`、可选 `targetModel`（原始模型 ID 或 `harnessModelRefKey`）、可选 `targetThinkingOptionId`、可选 `rebindGroupMembers`（默认 `true`）与可选 `expectedGroupMember`（`{ roomId, memberId }`，用于群内发起交接时前置校验目标座位尚未切换至其他 Thread）。
-  - 返回 `{ threadId, handoff, reboundGroups?, groupRebindFailures? }`，其中 `handoff`（`ThreadHandoffMetadata`）记录来源与目标 Harness/Model、总轮数、交接点轮次号、携带轮次列表、省略轮次数、`<handoff_context>` 预览文本与创建时间；当源 Thread 属于群聊的非移出成员且未关闭 `rebindGroupMembers` 时，Host 先在构建交接包前拒绝仍有进行中 Turn 或座位已变更的请求，创建目标 Thread 后再自动将对应群成员座位重绑至目标 Thread（保留身份、角色、`showInSidebar` 与未读游标，迁移旧 Thread 上待处理唤醒至目标 Thread，并在 `reboundGroups` / `groupRebindFailures` 中显式返回成功与失败房间）。
+  - 返回 `{ threadId, handoff, reboundGroups?, groupRebindFailures? }`，其中 `handoff`（`ThreadHandoffMetadata`）记录来源与目标 Harness/Model、总轮数、交接点轮次号、携带轮次列表、省略轮次数、`<handoff_context>` 预览文本与创建时间；当源 Thread 属于群聊的非移出成员且未关闭 `rebindGroupMembers` 时，Host 先在构建交接包前拒绝仍有进行中 Turn 或座位已变更的请求，创建目标 Thread 后再自动将对应群成员座位重绑至目标 Thread（保留身份、角色、`showInSidebar` 与未读游标，迁移旧 Thread 上待处理唤醒至目标 Thread，并在 `reboundGroups` / `groupRebindFailures` 中显式返回成功与失败房间）。为兼容 `v0.35.1` 等以 `.strict()` 解析 `{ threadId, handoff }` 的旧版客户端，当请求同时省略 `rebindGroupMembers` 与 `expectedGroupMember` 时，Host 仍默认执行群席位重绑并广播 `GROUPS_CHANGED_EVENT`，但响应仅返回 `{ threadId, handoff }`；新版 Web 前端始终显式传递 `rebindGroupMembers` 以获取完整重绑结果。
   - `codexhost/thread/inspect` 与 `ClientThreadSnapshot` 均携带可选 `handoff` 字段；Web 端投影键为 `codexhostHandoff`（`WEB_HANDOFF_PROJECTION`）。
 - **元数据持久化**（`packages/mapping-store/src/thread-handoffs.ts`）：
   - 以目标 `targetThreadId` 为键写入 `<store>/handoffs/handoffs.json`，官方 Codex 与外部 Harness 目标统一保存。

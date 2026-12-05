@@ -160,7 +160,7 @@ export function GroupChatHeader({
   const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
-  const [handoffMemberId, setHandoffMemberId] = useState<string | null>(null);
+  const [handoffMemberSnapshot, setHandoffMemberSnapshot] = useState<GroupMember | null>(null);
   const handoffOpSeqRef = useRef(0);
   const activeHandoffOpRef = useRef<{
     readonly id: number;
@@ -199,7 +199,7 @@ export function GroupChatHeader({
     policyQueueRef.current?.reset();
     setHopsError(null);
     setMemoryOpen(false);
-    setHandoffMemberId(null);
+    setHandoffMemberSnapshot(null);
     activeHandoffOpRef.current = null;
   }, [room.roomId]);
 
@@ -369,10 +369,11 @@ export function GroupChatHeader({
 
   const handoffMember = useMemo(
     () =>
-      handoffMemberId === null
+      handoffMemberSnapshot === null
         ? null
-        : (members.find((candidate) => candidate.memberId === handoffMemberId) ?? null),
-    [handoffMemberId, members],
+        : (members.find((candidate) => candidate.memberId === handoffMemberSnapshot.memberId) ??
+          handoffMemberSnapshot),
+    [handoffMemberSnapshot, members],
   );
 
   const otherHandoffGroupTargets = useMemo(() => {
@@ -386,7 +387,7 @@ export function GroupChatHeader({
 
   const closeHandoffModalFor = (targetRoomId: string, targetMemberId: string): void => {
     if (activeRoomIdRef.current !== targetRoomId) return;
-    setHandoffMemberId((prev) => (prev === targetMemberId ? null : prev));
+    setHandoffMemberSnapshot((prev) => (prev?.memberId === targetMemberId ? null : prev));
     if (
       activeHandoffOpRef.current?.roomId === targetRoomId &&
       activeHandoffOpRef.current.memberId === targetMemberId
@@ -896,7 +897,7 @@ export function GroupChatHeader({
                     onSelect={() => {
                       setOpenMemberMenuId(null);
                       activeHandoffOpRef.current = null;
-                      setHandoffMemberId(member.memberId);
+                      setHandoffMemberSnapshot(member);
                     }}
                   >
                     {t("member.handoff")}

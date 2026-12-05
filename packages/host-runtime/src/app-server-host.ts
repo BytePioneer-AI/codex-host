@@ -7936,6 +7936,12 @@ export class AppServerHost {
     const shouldRebindGroups =
       parsed.data.rebindGroupMembers !== false &&
       !this.#options.sharedThreads?.options.delegateCreates;
+    // Older clients (<= v0.35.1) parse `codexhost/thread/handoff` results with `.strict()`,
+    // accepting only `{ threadId, handoff }`. Still rebind group seats by default and emit
+    // `GROUPS_CHANGED_EVENT`, but only include the new result fields when the caller opted in
+    // via the new request parameters.
+    const clientSupportsGroupRebindResult =
+      parsed.data.rebindGroupMembers !== undefined || parsed.data.expectedGroupMember !== undefined;
     let releaseGroupHandoffGuard: () => void = () => {};
     if (
       !this.#options.sharedThreads?.options.delegateCreates &&
@@ -7988,7 +7994,10 @@ export class AppServerHost {
             },
             expectedGroupMember: parsed.data.expectedGroupMember,
           });
-          if (rebindOutcome.reboundGroups.length > 0 || rebindOutcome.failures.length > 0) {
+          if (
+            clientSupportsGroupRebindResult &&
+            (rebindOutcome.reboundGroups.length > 0 || rebindOutcome.failures.length > 0)
+          ) {
             result = {
               ...execution.result,
               ...(rebindOutcome.reboundGroups.length > 0
@@ -7998,25 +8007,35 @@ export class AppServerHost {
                 ? { groupRebindFailures: rebindOutcome.failures }
                 : {}),
             };
+          } else if (!clientSupportsGroupRebindResult && rebindOutcome.failures.length > 0) {
+            for (const failure of rebindOutcome.failures) {
+              this.#diagnose(
+                new Error(
+                  `Group member rebind failed after handoff${failure.roomId ? ` (${failure.roomId})` : ""}: ${failure.message}`,
+                ),
+              );
+            }
           }
         } catch (error) {
           this.#diagnose(error);
-          const rawMessage = error instanceof Error ? error.message : String(error);
-          result = {
-            ...execution.result,
-            groupRebindFailures: [
-              {
-                ...(parsed.data.expectedGroupMember
-                  ? {
-                      roomId: parsed.data.expectedGroupMember.roomId,
-                      memberId: parsed.data.expectedGroupMember.memberId,
-                    }
-                  : {}),
-                message:
-                  rawMessage.trim() || "Failed to update group member binding after handoff.",
-              },
-            ],
-          };
+          if (clientSupportsGroupRebindResult) {
+            const rawMessage = error instanceof Error ? error.message : String(error);
+            result = {
+              ...execution.result,
+              groupRebindFailures: [
+                {
+                  ...(parsed.data.expectedGroupMember
+                    ? {
+                        roomId: parsed.data.expectedGroupMember.roomId,
+                        memberId: parsed.data.expectedGroupMember.memberId,
+                      }
+                    : {}),
+                  message:
+                    rawMessage.trim() || "Failed to update group member binding after handoff.",
+                },
+              ],
+            };
+          }
         }
       }
     } finally {

@@ -175,4 +175,71 @@ describe("GroupStore handoff state protection", () => {
       bindings: [],
     });
   });
+
+  it("preserves failedHostIds alongside newer rebound seats when stale list responses finish after handoff", async () => {
+    const preHandoffRoom = makeRoom();
+    const postHandoffRoom = makeRoom({
+      rosterVersion: 3,
+      updatedAt: "2026-06-01T10:06:00.000Z",
+      members: [
+        {
+          ...preHandoffRoom.members[0]!,
+          threadId: "thread-new",
+          harnessId: "claude-code",
+        },
+      ],
+    });
+
+    let resolveStaleList!: (value: { rooms: GroupRoom[]; failedHostIds?: string[] }) => void;
+    let resolveFollowUpList!: (value: { rooms: GroupRoom[]; failedHostIds?: string[] }) => void;
+    let listCalls = 0;
+    vi.spyOn(groupsApi, "list").mockImplementation(() => {
+      listCalls++;
+      if (listCalls === 1) {
+        return new Promise((resolve) => {
+          resolveStaleList = resolve;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveFollowUpList = resolve;
+      });
+    });
+
+    const store = createStore();
+    store.store.update((draft) => {
+      draft.rooms = [preHandoffRoom];
+      draft.listStatus = "ready";
+    });
+
+    const staleListRefresh = store.refreshRooms();
+    store.handleThreadHandoff(
+      "thread-old",
+      "thread-new",
+      [
+        {
+          roomId: preHandoffRoom.roomId,
+          roomTitle: preHandoffRoom.title,
+          memberId: "member-1",
+          displayName: "Worker",
+        },
+      ],
+      "claude-code",
+    );
+
+    // Stale list response arrives with failedHostIds: replaceRoomsPreservingNewer must keep the
+    // rebound seat AND propagate failedHostIds to both store and sidebarStatus.
+    resolveStaleList({ rooms: [preHandoffRoom], failedHostIds: ["remote-1"] });
+    await staleListRefresh;
+
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.threadId).toBe("thread-new");
+    expect(store.store.getSnapshot().failedHostIds).toEqual(["remote-1"]);
+    expect(store.sidebarStatus.getSnapshot().failedHostIds).toEqual(["remote-1"]);
+
+    // Follow-up refresh settles cleanly once remote-1 recovers.
+    await vi.waitFor(() => expect(listCalls).toBe(2));
+    resolveFollowUpList({ rooms: [postHandoffRoom], failedHostIds: [] });
+    await vi.waitFor(() => expect(store.store.getSnapshot().failedHostIds).toEqual([]));
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.threadId).toBe("thread-new");
+    expect(store.sidebarStatus.getSnapshot().failedHostIds).toEqual([]);
+  });
 });

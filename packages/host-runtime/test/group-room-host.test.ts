@@ -2723,13 +2723,14 @@ it("auto-rebinds group members on cross-harness handoff, delivers role + handoff
   expect(afterDetached.members[0]?.threadId).toBe(worker.threadId);
   expect(afterDetached.members[0]?.harnessId).toBe("pi");
 
-  // Default handoff auto-rebinds WorkerW's group seat to the new claude-code Thread.
+  // Hand off with rebindGroupMembers: true auto-rebinds WorkerW's group seat to the new claude-code Thread.
   const events: ClientChannelEvent[] = [];
   fixture.host.clientEvents.subscribe((event) => events.push(event));
   const handedOff = threadHandoffResultSchema.parse(
     await call(THREAD_HANDOFF_METHOD, {
       sourceThreadId: worker.threadId,
       targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
     }),
   );
   expect(handedOff.threadId).not.toBe(worker.threadId);
@@ -2833,6 +2834,7 @@ it("auto-rebinds a group member handed off to official Codex and lets the Codex 
   const handoffPending = call(THREAD_HANDOFF_METHOD, {
     sourceThreadId: arch.threadId,
     targetHarnessId: "codex",
+    rebindGroupMembers: true,
   });
   const startParams = await nativeReply("thread/start", {
     thread: { id: "codex-handoff-seat", cwd: "/synthetic", name: "Arch" },
@@ -3287,4 +3289,94 @@ it("does not rebind a replacement seat in expectedGroupMember's room and pauses 
   } finally {
     host.close();
   }
+});
+
+it("keeps v0.35.1 strict result compatibility when legacy handoff callers omit group rebind params", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const fixture = createFixture({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const call = async (method: string, params: JsonObject = {}) => {
+    const response = await fixture.host.handleClientRequest(method, params);
+    if ("error" in response) throw new Error(response.error.message);
+    return response.result;
+  };
+  const post = async (roomId: string, content: string) =>
+    groupsPostMessageResultSchema.parse(
+      await call(GROUPS_POST_MESSAGE_METHOD, { roomId, content }),
+    );
+  const read = async (roomId: string) =>
+    groupsReadMessagesResultSchema.parse(await call(GROUPS_READ_MESSAGES_METHOD, { roomId }))
+      .messages;
+  const started = async (threadId: string) => {
+    const event = await fixture.collector.waitFor((message) => {
+      const params = messageParams(message);
+      return message.method === "turn/started" && params.threadId === threadId;
+    });
+    return String((messageParams(event).turn as JsonObject).id);
+  };
+
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Legacy Compat Squad",
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", displayName: "WorkerW" }],
+    }),
+  ).room;
+  const worker = room.members[0]!;
+
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} init`);
+  const turn1 = await started(worker.threadId);
+  piAdapter.sessions[0]!.appendText("ready");
+  piAdapter.sessions[0]!.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn1));
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  // 1) Failure path: legacy caller omits both rebindGroupMembers and expectedGroupMember.
+  //    Host must not leak `groupRebindFailures` into the response.
+  const saveSpy = vi
+    .spyOn(fixture.mappingStore, "saveGroupRoom")
+    .mockRejectedValueOnce(new Error("simulated disk failure"));
+  const legacyFailedRaw = (await call(THREAD_HANDOFF_METHOD, {
+    sourceThreadId: worker.threadId,
+    targetHarnessId: "claude-code",
+  })) as Record<string, unknown>;
+  saveSpy.mockRestore();
+
+  expect(Object.keys(legacyFailedRaw).sort()).toEqual(["handoff", "threadId"]);
+  const legacyFailed = threadHandoffResultSchema.parse(legacyFailedRaw);
+  expect(legacyFailed.reboundGroups).toBeUndefined();
+  expect(legacyFailed.groupRebindFailures).toBeUndefined();
+  expect(await fixture.mappingStore.getThread(legacyFailed.threadId)).not.toBeNull();
+
+  // Seat remained on worker.threadId because save failed; now test normal legacy auto-rebind.
+  const events: ClientChannelEvent[] = [];
+  fixture.host.clientEvents.subscribe((event) => events.push(event));
+  const legacyOkRaw = (await call(THREAD_HANDOFF_METHOD, {
+    sourceThreadId: worker.threadId,
+    targetHarnessId: "claude-code",
+  })) as Record<string, unknown>;
+
+  // Response strictly contains only { threadId, handoff } for v0.35.1 `.strict()` parsers,
+  // while the server still rebinds the group seat and emits GROUPS_CHANGED_EVENT.
+  expect(Object.keys(legacyOkRaw).sort()).toEqual(["handoff", "threadId"]);
+  const legacyOk = threadHandoffResultSchema.parse(legacyOkRaw);
+  expect(legacyOk.threadId).not.toBe(worker.threadId);
+  expect(legacyOk.reboundGroups).toBeUndefined();
+  expect(legacyOk.groupRebindFailures).toBeUndefined();
+  expect(events).toContainEqual(
+    expect.objectContaining({ type: "groups-changed", roomId: room.roomId }),
+  );
+  const updatedRoom = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  ).room!;
+  expect(updatedRoom.members[0]?.threadId).toBe(legacyOk.threadId);
+  expect(updatedRoom.members[0]?.harnessId).toBe("claude-code");
 });

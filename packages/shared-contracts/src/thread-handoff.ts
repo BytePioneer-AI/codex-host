@@ -37,26 +37,22 @@ export const threadHandoffParamsSchema = z
 
 export type ThreadHandoffParams = z.infer<typeof threadHandoffParamsSchema>;
 
-export const threadHandoffReboundGroupSchema = z
-  .object({
-    roomId: nonBlankTextSchema.max(128),
-    roomTitle: nonBlankTextSchema,
-    memberId: nonBlankTextSchema.max(128),
-    displayName: nonBlankTextSchema,
-  })
-  .strict();
+export const threadHandoffReboundGroupSchema = z.object({
+  roomId: nonBlankTextSchema.max(128),
+  roomTitle: nonBlankTextSchema,
+  memberId: nonBlankTextSchema.max(128),
+  displayName: nonBlankTextSchema,
+});
 
 export type ThreadHandoffReboundGroup = z.infer<typeof threadHandoffReboundGroupSchema>;
 
-export const threadHandoffGroupRebindFailureSchema = z
-  .object({
-    roomId: nonBlankTextSchema.max(128).optional(),
-    roomTitle: nonBlankTextSchema.optional(),
-    memberId: nonBlankTextSchema.max(128).optional(),
-    displayName: nonBlankTextSchema.optional(),
-    message: nonBlankTextSchema,
-  })
-  .strict();
+export const threadHandoffGroupRebindFailureSchema = z.object({
+  roomId: nonBlankTextSchema.max(128).optional(),
+  roomTitle: nonBlankTextSchema.optional(),
+  memberId: nonBlankTextSchema.max(128).optional(),
+  displayName: nonBlankTextSchema.optional(),
+  message: nonBlankTextSchema,
+});
 
 export type ThreadHandoffGroupRebindFailure = z.infer<typeof threadHandoffGroupRebindFailureSchema>;
 

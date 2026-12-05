@@ -7,9 +7,9 @@
 | Harness ID | `minimax-code` |
 | 原生接口与传输方式 | 官方 `mcode acp`，ACP v1 经标准输入输出 |
 | 已验证的原生版本 | `0.7.1`，Windows，隔离数据根和 loopback Provider |
-| 交付范围 | 独立 ESM 用户插件 |
+| 交付范围 | Codexhost 主发行包预装插件；原生 CLI 单独安装 |
 | 参考插件 | Cursor CLI 的插件构建与 ACP 交互，Kimi Code 的账本落盘等待，Kiro CLI 的进程管理 |
-| 最后验证 | 2026-12-04，Windows，Node.js `24.14.1` |
+| CLI 兼容范围 | `0.7.x` 正式版（不低于 `0.7.1`）；握手及数据结构单独验证 |
 
 ## 能力
 
@@ -21,11 +21,11 @@
 | A4 | 创建 Session | 必做 | P0 | 支持 | `src/session.ts`、`src/acp-transport.ts` | 原生 `session/new`，Fixture 覆盖预热后首次 Prompt | 一个 Session 一个子进程 |
 | A5 | 执行 Turn | 必做 | P0 | 支持 | `src/session.ts`、`src/history.ts` | 真实 loopback 文本、edit、审批和提问成功。无可关联输出或关联冲突时 Fixture 返回 `protocolError` | 原生提问继续通过快照提供，见 B10 |
 | A6 | 取消 | 必做 | P0 | 支持 | `src/session.ts` | 原生流式输出中取消，收到一次 `cancelled`。同一 ACP Session 的下一 Prompt 成功，具有独立 Ref，事件只含下一 Turn 的输出 | Fixture 覆盖取消时缺少关联证据并省略 Ref |
-| A7 | 只读快照 | 必做 | P0 | 支持 | `src/history.ts` | 真实即时及重新加载后的快照一致。WAL Fixture 验证冷读前后目录清单一致 | 冷数据库无 sidecar 时使用 immutable 读。有已验证的活动 WAL/SHM 时使用 SQLite 只读连接。可见的 sidecar 过渡状态拒绝读 |
+| A7 | 只读快照 | 必做 | P0 | 支持 | `src/history.ts` | 真实即时及重新加载后的快照一致。WAL Fixture 验证冷读前后目录清单一致 | 冷数据库无 sidecar 时使用 immutable 读。有已验证的活动 WAL/SHM 时使用 SQLite 只读连接。只有 `-wal` 时也按普通只读方式打开 |
 | A8 | 持久身份 + resume | 必做 | P0 | 支持 | `src/history.ts`、`src/session.ts` | 原生实时、冷读和恢复 Ref 一致。Fixture 覆盖竞争写入、压缩后历史和抑制回放 | |
 | A9 | 错误与并发 | 必做 | P0 | 支持 | `src/native.ts`、`src/session.ts` | 原生 loopback HTTP 错误保留 `nativeFailure`。实机流式输出期间重叠开始返回 `sessionBusy`，关闭后开始返回 `invalidState`。Fixture 覆盖重复响应及不确定身份 | 未穷举原生迟到更新与取消的所有交错 |
 | A10 | 关闭 | 必做 | P0 | 支持 | `src/session.ts`、`src/acp-transport.ts` | 真实 Loader 关闭并重新打开插件，随后原生恢复 | |
-| B1 | 切换 Model | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | 隔离的 Anthropic 格式 `magpie` Provider 通过真实 Loader 枚举 `custom_provider:magpie/auto~MiniMax-M4`，原生确认从 `custom_provider:magpie/auto~MiniMax-M3.1-Flash` 切换到该 Model | 连接页使用 `provider list --json`，Session 使用 ACP 广告。隔离 ACP 检查中，M4 和 M3.1-Flash 拒绝空变体并确认 Thinking，M3 确认两种变体。`magpie` 验证未发起 Prompt，未验证认证网关推理 |
+| B1 | 切换 Model | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | 隔离的 Anthropic 格式 `magpie` Provider 通过真实 Loader 枚举 `custom_provider:magpie/auto~MiniMax-M4`，原生确认从 `custom_provider:magpie/auto~MiniMax-M3.1-Flash` 切换到该 Model | 连接页和 Session 都使用 ACP 广告。隔离 ACP 检查中，M4 和 M3.1-Flash 拒绝空变体并确认 Thinking，M3 确认两种变体。`magpie` 验证未发起 Prompt，未验证认证网关推理 |
 | B2 | 切换 Thinking | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | 真实 Loader 启动官方 CLI 后，隔离 `magpie` Provider 的 Model 广告 `low` 和 `high`。插件发出切换请求并收到 `high` 生效回执 | 仅在原生广告该选项时启用 |
 | B3 | 权限模式 | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | 真实 `default`→`auto`→`default` 往返及原生确认 | 当前 ACP 子进程作用域 |
 | B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 不支持 | `src/adapter.ts` | | 不发布无人值守策略 |
@@ -51,8 +51,8 @@
 | C7 | 全局用量统计 | 可选 | P2 | 不适用 | | | |
 | C8 | 账号额度 | 可选 | P2 | 不适用 | | | |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | `scripts/build-user-plugin.mjs` | 构建独立 `manifest.json`、`plugin.mjs` 并通过真实 Loader 加载 | |
-| D2 | 预装清单 | 预装时必做 | P1 | 不适用 | | | |
-| D3 | 加载测试 | 预装时必做 | P1 | 支持 | 真实 Loader 临时目录探针 | 禁用、启用但无 CLI、配置官方 CLI 三个状态 | 用户插件验证 |
+| D2 | 预装清单 | 预装时必做 | P1 | 支持 | `scripts/release/harness-plugins.json` | TypeScript 构建打包预装插件 | |
+| D3 | 加载测试 | 预装时必做 | P1 | 支持 | `packages/host-runtime/test/installed-harness-plugins.test.ts` | Host 从预装目录加载插件 | |
 | D4 | 文档 | 预装时必做 | P1 | 支持 | `docs/harnesses/minimax-code/minimax-code-harness-integration.md` | 操作方式及限制 | |
 | D5 | 其他 | 可选 | P2 | 不适用 | | | |
 
@@ -70,8 +70,7 @@ MiniMax Code `0.7.1` 可能在提问 Turn 完成前把答复留在原生队列�
 
 | 层次 | 命令或方式 | 结果 |
 | --- | --- | --- |
-| Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/minimax-code/test/adapter.test.ts` | 12 个通过，覆盖 Session 命令目录、原生命令和 Skill 执行、会话用量及既有行为 |
+| Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/minimax-code` | 覆盖 ACP 版本与配置、可用性缓存、进程关闭、SQLite WAL、历史身份、命令与 Skill、用量及子会话只读历史 |
 | 类型及边界 | `npx tsc -b packages/adapters/minimax-code`、`node tools/check-boundaries.mjs` | 均通过 |
-| 独立构建 | `node packages/adapters/minimax-code/scripts/build-user-plugin.mjs <临时输出目录>` | 成功。外部包只包含已打包的 SDK、`diff` 和 `zod` |
-| 插件加载 | `.scratch/mcode-research/probe-adapter-loopback.mjs`，真实 Host Loader，临时插件根 | 禁用不注册。启用但无 CLI 返回 `notInstalled`。配置官方 `mcode.cmd` 后可以检查、创建、关闭和恢复 |
+| 预装构建与加载 | `npm run build:typescript`、`npx vitest run --config tests/vitest.config.js packages/host-runtime/test/installed-harness-plugins.test.ts` | 构建预装插件并验证 Host 加载 |
 | 真实原生验收 | `0.7.1`、Windows、隔离数据根、本地 HTTP loopback | 验证文本、精确身份、恢复、权限模式与 Model 切换、edit、原生失败和取消。早期组合探测的取消请求未到 loopback，独立流式探测随后验证取消、重叠开始和关闭后开始。分次探测验证真实 shell 审批、冷读与恢复的 edit patch，以及立即作答后的独立 Turn。提问 `44b61cee-78b8-4645-b5db-0297bcc48f43` 与继续 `turn_d4e72991-21a6-425d-8b38-8d632dc76ec2` 的 Ref 跨冷读和恢复一致。Model 和 Thinking 切换通过隔离配置接口验证。认证网关推理、Desktop 和多成员端到端委派尚未验收 |

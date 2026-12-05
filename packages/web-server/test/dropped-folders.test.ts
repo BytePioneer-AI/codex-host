@@ -133,6 +133,47 @@ it("names a folder only on a strong, fully searched match", async (t) => {
   );
 });
 
+it("stays undecided when the search could not reach every candidate", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "dropped-folders-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const signal = new AbortController().signal;
+  // A cut-short index with no match is not proof the folder is absent.
+  const cut = await resolveDroppedFolder(
+    { name: "Nowhere", children: ["a.md"], complete: true },
+    signal,
+    { home: () => join(home, "none"), index: async () => ({ paths: [], complete: false }) },
+  );
+  assert.deepEqual(cut, { status: "ambiguous", candidates: [] });
+  // Without an index, a nearby match does not win while deeper folders were never scanned.
+  await tree(home, { "Downloads/Deep": ["a.md"], "x1/x2/x3/x4/x5/Deep": ["a.md"] });
+  const deep = await resolveDroppedFolder(
+    { name: "Deep", children: ["a.md"], complete: true },
+    signal,
+    { home: () => home, index: async () => undefined },
+  );
+  assert.equal(deep.status, "ambiguous");
+  // A candidate too large to read could be the dropped one, so a sampled match elsewhere does not win.
+  await tree(home, { "other/Assets": ["f0", "f1"] });
+  await mkdir(join(home, "big/Assets"), { recursive: true });
+  await Promise.all(
+    Array.from({ length: 4097 }, (_, index) =>
+      writeFile(join(home, "big/Assets", `f${String(index)}`), ""),
+    ),
+  );
+  const sampled = await resolveDroppedFolder(
+    { name: "Assets", children: ["f0", "f1"], complete: false },
+    signal,
+    {
+      home: () => join(home, "none"),
+      index: async () => ({
+        paths: [join(home, "big/Assets"), join(home, "other/Assets")],
+        complete: true,
+      }),
+    },
+  );
+  assert.equal(sampled.status, "ambiguous");
+});
+
 it("answers only browsers on the Host and rejects malformed descriptions", async () => {
   const rpc = new RpcRegistry();
   registerDroppedFolders(rpc, () => undefined);

@@ -437,7 +437,7 @@ export const InputBar = memo(function InputBar({
         showToast(t("attachment.unavailable"));
         return;
       }
-      const rejected = ((): string | null | Promise<string | null> => {
+      const rejected = ((): string | null | Promise<string | null | undefined> => {
         if (
           imagesOnly &&
           files.some(
@@ -474,7 +474,8 @@ export const InputBar = memo(function InputBar({
         void rejected.then(
           (message) => {
             // A Session shown since the drop is not told about another Session's folders.
-            if (shownSessionRef.current !== dropSession) return;
+            // undefined: the draft was sent or replaced meanwhile; nothing landed.
+            if (message === undefined || shownSessionRef.current !== dropSession) return;
             if (message !== null) showToast(message);
             else setIntakeFocusSeq((seq) => seq + 1);
           },

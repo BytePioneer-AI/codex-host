@@ -622,13 +622,14 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   /**
    * Locate dropped folders on the Host and add them to the draft of the
    * Session they were dropped on, even if another Session is shown by then.
-   * @returns the first problem to report, or null when every folder landed.
+   * @returns the first problem to report, null when every folder landed, or
+   *   undefined when the draft was sent or replaced meanwhile and the result was dropped.
    */
   const resolveDroppedFolders = async (
     sessionId: SessionId,
     lookups: readonly { file: File; entry: FileSystemDirectoryEntry }[],
     resolution: NonNullable<Context["droppedFolderResolution"]>,
-  ): Promise<string | null> => {
+  ): Promise<string | null | undefined> => {
     const origin = inputHub.shell(sessionId);
     const generation = origin.draftGeneration;
     // One lookup at a time: each may start a Host index query and directory reads.
@@ -652,7 +653,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       sessions.binding(sessionId) === undefined ||
       inputHub.shell(sessionId) !== origin
     )
-      return null;
+      return undefined;
     const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd;
     const inserts: ReferenceInsert[] = [];
     let problem: string | null = null;

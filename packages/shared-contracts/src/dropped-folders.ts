@@ -40,8 +40,11 @@ export const droppedFolderResolveResultSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("resolved"), path: z.string().min(1) }),
   z.object({
     status: z.literal("ambiguous"),
-    /** Folders that may be the dropped one; the Host could not single one out. */
-    candidates: z.array(z.string().min(1)).min(1).max(DROPPED_FOLDER_MAX_CANDIDATES),
+    /**
+     * Folders that may be the dropped one; the Host could not single one out.
+     * Empty when the search ended before reaching any match.
+     */
+    candidates: z.array(z.string().min(1)).max(DROPPED_FOLDER_MAX_CANDIDATES),
   }),
   z.object({ status: z.literal("not-found") }),
   /** The browser is not on the Host machine, or the session's files live on another Host. */

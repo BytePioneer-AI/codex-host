@@ -586,13 +586,14 @@ export interface ComposerBarInjected {
    * instead of uploads; `directories` maps the members the drop source
    * identified as directories to their entries. Without a shell path, a
    * folder is located on the Host by `droppedFolderResolution`, so the
-   * result may settle later.
+   * result may settle later; it settles to undefined when the lookup outlived
+   * its draft and was dropped.
    */
   addFiles:
     | ((
         files: readonly File[],
         directories?: DroppedDirectories,
-      ) => string | null | Promise<string | null>)
+      ) => string | null | Promise<string | null | undefined>)
     | undefined;
   removeAttachment: ((id: DraftAttachmentId) => void) | undefined;
   resolveDraftAttachments:

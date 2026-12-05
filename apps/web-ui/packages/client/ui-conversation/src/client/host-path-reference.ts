@@ -5,7 +5,7 @@
  * and absolute path.
  */
 import { formatFileMention } from "@deepseek-ai/dsh-file-reference/grammar";
-import { relativizeToCwd, workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
+import { relativizeToCwd } from "@deepseek-ai/dsh-util-workspace-path";
 import type { ReferenceInsert } from "./contract/draft-editor.ts";
 
 /**
@@ -13,9 +13,18 @@ import type { ReferenceInsert } from "./contract/draft-editor.ts";
  * a Windows path; on macOS and Linux it can end a real file name.
  */
 function trimSeparators(path: string): string {
-  const windows = /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(path);
-  const trimmed = path.replace(windows ? /[/\\]+$/u : /\/+$/u, "");
+  const trimmed = path.replace(isWindowsPath(path) ? /[/\\]+$/u : /\/+$/u, "");
   return trimmed === "" || /^[A-Za-z]:$/u.test(trimmed) ? path : trimmed;
+}
+
+function isWindowsPath(path: string): boolean {
+  return /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(path);
+}
+
+/** Last path segment, splitting on `\` only in a Windows path. */
+function nameOf(path: string): string {
+  const trimmed = trimSeparators(path);
+  return trimmed.split(isWindowsPath(trimmed) ? /[/\\]/u : "/").pop() || trimmed;
 }
 
 /** Input-trigger source name owning these chips; its codec is {@link serializeHostPathReference}. */
@@ -45,7 +54,7 @@ export function hostPathReferenceInsert(
   return {
     source: HOST_PATH_REFERENCE_SOURCE,
     ref: folder ? `${absolute}/` : absolute,
-    label: workspaceTitleOf(absolute) || absolute,
+    label: nameOf(absolute),
     appearance: folder ? "folder" : "file",
     clipboardText: mention,
   };
@@ -59,7 +68,7 @@ export function hostPathReferenceInsert(
  */
 export function serializeHostPathReference(ref: string): string {
   if (!ref.endsWith("/")) return formatFileMention({ path: ref, kind: "file" }, false) ?? ref;
-  const name = workspaceTitleOf(trimSeparators(ref)) || ref;
+  const name = nameOf(ref);
   // JSON quoting keeps backticks and unusual characters from breaking the code span.
   const quoted = /[`\u0000-\u001f\u007f]/u.test(ref) ? JSON.stringify(ref) : `\`${ref}\``;
   return `${name} (${quoted})`;

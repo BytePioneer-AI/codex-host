@@ -102,7 +102,9 @@ export async function resolveDroppedFolder(
       seen.add(real);
       verified += 1;
       const match = await verify(candidate, want);
-      if (match) matches.push(match);
+      // A candidate too large to read could be the dropped folder; it leaves the search undecided.
+      if (match === "unverifiable") incomplete = true;
+      else if (match) matches.push(match);
     }
   };
 
@@ -148,9 +150,9 @@ function nearby(folder: Folder, home: string): string[] {
 /**
  * Accept a folder only when every name the page saw exists in it; an empty
  * description matches only an empty folder. Reads at most
- * MAX_CANDIDATE_ENTRIES entries.
+ * MAX_CANDIDATE_ENTRIES entries; a larger folder is "unverifiable", not a mismatch.
  */
-async function verify(path: string, folder: Folder): Promise<Match | undefined> {
+async function verify(path: string, folder: Folder): Promise<Match | "unverifiable" | undefined> {
   let directory;
   try {
     directory = await opendir(path);
@@ -161,7 +163,7 @@ async function verify(path: string, folder: Folder): Promise<Match | undefined> 
   let counted = 0;
   try {
     for await (const entry of directory) {
-      if (present.size >= MAX_CANDIDATE_ENTRIES) return undefined;
+      if (present.size >= MAX_CANDIDATE_ENTRIES) return "unverifiable";
       const name = nfc(entry.name);
       present.add(name);
       if (!METADATA_ENTRIES.has(name)) counted += 1;
@@ -206,12 +208,13 @@ export function decide(
       b.mtimeMs - a.mtimeMs,
   );
   const [best, second] = ranked;
-  if (!best) return { status: "not-found" };
   const ambiguous = {
     status: "ambiguous",
     candidates: ranked.slice(0, DROPPED_FOLDER_MAX_CANDIDATES).map((match) => match.path),
   } as const;
+  // An unfinished search cannot rule out a folder it never reached, matched or not.
   if (search.incomplete) return ambiguous;
+  if (!best) return { status: "not-found" };
   const strong = (match: Match) => match.exact || match.mtimeMatch || search.partialRead;
   if (!strong(best)) return ambiguous;
   if (
@@ -255,8 +258,8 @@ async function scanHome(
     }
     level = next;
   }
-  // The depth bound is the scan's scope, not a cut-short search.
-  return { found, complete: true };
+  // Folders left below the depth bound were never reached, so the scan is complete only if none remain.
+  return { found, complete: level.length === 0 };
 }
 
 const platformSearch: DroppedFolderSearch = {

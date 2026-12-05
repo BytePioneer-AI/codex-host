@@ -30,6 +30,11 @@ describe("host path references", () => {
     expect(hostPathReferenceInsert("/tmp/report\\", "folder", undefined)?.ref).toBe(
       "/tmp/report\\/",
     );
+    // A backslash inside a macOS/Linux name stays part of the name the chip and the agent see.
+    const posix = hostPathReferenceInsert("/tmp/a\\b", "folder", undefined);
+    expect(posix?.label).toBe("a\\b");
+    expect(serializeHostPathReference(posix!.ref)).toBe("a\\b (`/tmp/a\\b/`)");
+    expect(hostPathReferenceInsert("C:\\work\\app", "folder", undefined)?.label).toBe("app");
     expect(hostPathReferenceInsert("C:\\work\\app\\", "folder", undefined)?.ref).toBe(
       "C:\\work\\app/",
     );

@@ -23,7 +23,7 @@ import {
   formatLiveActivityPhrase,
   formatWorkDuration,
 } from "../src/client/groups/live-activity.ts";
-import { GroupLiveObserver } from "../src/client/groups/live-observer.ts";
+import { GroupLiveObserver, inspectSessionLatestTurn } from "../src/client/groups/live-observer.ts";
 import {
   en as groupsEn,
   zh as groupsZh,
@@ -1107,5 +1107,126 @@ describe("GroupLiveObserver", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("detects stale stop tokens when a turn ends or is replaced before async cancel runs", async () => {
+    const fake = createFakeSessions();
+    const observer = new GroupLiveObserver(fake.sessions, {
+      graceMs: 2_500,
+      throttleMs: 0,
+      now: () => 95_000,
+    });
+    const alice = makeMember("m-alice", "t-alice", "Alice");
+
+    observer.sync({
+      active: true,
+      roomId: "room-1",
+      targets: [{ member: alice, status: "running" }],
+      messages: [],
+    });
+    const source = fake.sources.get("t-alice")!;
+    source.append(durable("turn/start", { turn: 1 }, 95_100));
+    const token = observer.getMemberStopToken("m-alice", "t-alice");
+    expect(token?.turnKey).toMatch(/^\d+:1$/);
+    expect(observer.isMemberStopTokenCurrent(token)).toBe(true);
+
+    // While turn 1 is open, inspectSessionLatestTurn matches token.turnKey and closed === false.
+    const ref = fake.sessions.retain("t-alice" as SessionId, { source: "groupLivePreview" });
+    try {
+      expect(inspectSessionLatestTurn(ref)).toEqual({ turnKey: token!.turnKey, closed: false });
+
+      // Turn 1 ends and Turn 2 starts on the same shared thread (e.g. from another room).
+      source.append(durable("turn/end", { turn: 1, reason: "completed" }, 95_200));
+      expect(inspectSessionLatestTurn(ref)).toEqual({ turnKey: token!.turnKey, closed: true });
+      source.append(durable("turn/start", { turn: 2 }, 95_300));
+      expect(observer.isMemberStopTokenCurrent(token)).toBe(false);
+      const latest = inspectSessionLatestTurn(ref);
+      expect(latest?.turnKey).not.toBe(token?.turnKey);
+      expect(latest?.closed).toBe(false);
+    } finally {
+      ref.release();
+    }
+
+    observer.dispose();
+  });
+
+  it("treats initial open-turn observation as current for pre-history stop tokens until turn replacement", () => {
+    const fake = createFakeSessions();
+    const observer = new GroupLiveObserver(fake.sessions, {
+      graceMs: 2_500,
+      throttleMs: 0,
+      now: () => 96_000,
+    });
+    const alice = makeMember("m-alice", "t-alice", "Alice");
+
+    // User clicks Stop All before initial history arrives -> token has turnKey: null, turnEpoch: 0.
+    observer.sync({
+      active: true,
+      roomId: "room-1",
+      targets: [{ member: alice, status: "running" }],
+      messages: [],
+    });
+    const preHistoryToken = observer.getMemberStopToken("m-alice", "t-alice");
+    expect(preHistoryToken?.turnKey).toBeNull();
+    expect(observer.isMemberStopTokenCurrent(preHistoryToken)).toBe(true);
+
+    // Same open turn's initial history arrives while stopRoom is in flight -> still current!
+    const source = fake.sources.get("t-alice")!;
+    source.append(durable("turn/start", { turn: 1 }, 96_100));
+    expect(observer.isMemberStopTokenCurrent(preHistoryToken)).toBe(true);
+
+    // Re-acquiring the consistent observer token captures the matching turnEpoch (1) so suppressGrace succeeds.
+    const refreshedToken = observer.getMemberStopToken("m-alice", "t-alice");
+    expect(refreshedToken?.turnKey).toMatch(/^\d+:1$/);
+    expect(refreshedToken?.turnEpoch).toBe(1);
+    expect(observer.suppressGrace("m-alice", refreshedToken!)).toBe(true);
+
+    // Once that turn ends (or a second turn starts), preHistoryToken is no longer current.
+    source.append(durable("turn/end", { turn: 1, reason: "completed" }, 96_200));
+    expect(observer.isMemberStopTokenCurrent(preHistoryToken)).toBe(false);
+    source.append(durable("turn/start", { turn: 2 }, 96_300));
+    expect(observer.isMemberStopTokenCurrent(preHistoryToken)).toBe(false);
+
+    observer.dispose();
+  });
+
+  it("keeps stop token current when a CLI group message settles the preview of the same still-open turn", () => {
+    const fake = createFakeSessions();
+    const observer = new GroupLiveObserver(fake.sessions, {
+      graceMs: 2_500,
+      throttleMs: 0,
+      now: () => 97_000,
+    });
+    const alice = makeMember("m-alice", "t-alice", "Alice");
+    const target = { member: alice, status: "running" as const };
+
+    observer.sync({ active: true, roomId: "room-1", targets: [target], messages: [] });
+    const source = fake.sources.get("t-alice")!;
+    source.append(durable("turn/start", { turn: 1 }, 97_100));
+    source.append(liveChunk({ type: "text-delta", index: 0, text: "Working on task…" }));
+
+    const stopToken = observer.getMemberStopToken("m-alice", "t-alice");
+    expect(stopToken?.turnKey).toMatch(/^\d+:1$/);
+    expect(observer.isMemberStopTokenCurrent(stopToken)).toBe(true);
+
+    // While stopRoom is in flight, the same open turn posts a CLI message that hides the duplicate preview.
+    const cliMsg: GroupMessage = {
+      ...makeAgentMessage("m-alice", 5, "Progress update via CLI"),
+      createdAt: new Date(97_200).toISOString(),
+    };
+    observer.sync({ active: true, roomId: "room-1", targets: [target], messages: [cliMsg] });
+    expect(observer.getSnapshot().entries).toHaveLength(0);
+
+    // Turn 1 is still open -> stopToken must remain current and suppressGrace must still match!
+    expect(observer.isMemberStopTokenCurrent(stopToken)).toBe(true);
+    expect(observer.suppressGrace("m-alice", stopToken!)).toBe(true);
+
+    // Once Turn 1 actually ends and Turn 2 starts, the old token becomes stale.
+    source.append(durable("turn/end", { turn: 1, reason: "completed" }, 97_300));
+    expect(observer.isMemberStopTokenCurrent(stopToken)).toBe(false);
+    source.append(durable("turn/start", { turn: 2 }, 97_400));
+    expect(observer.isMemberStopTokenCurrent(stopToken)).toBe(false);
+
+    observer.dispose();
   });
 });

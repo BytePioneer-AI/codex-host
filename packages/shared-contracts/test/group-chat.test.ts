@@ -209,6 +209,14 @@ describe("Group Chat contracts", () => {
       { room },
     ],
     [
+      "stop",
+      contracts.GROUPS_STOP_METHOD,
+      contracts.groupsStopParamsSchema,
+      { roomId },
+      contracts.groupsStopResultSchema,
+      { room: { ...room, relayPaused: true }, clearedPendingMemberIds: [memberId] },
+    ],
+    [
       "delete",
       contracts.GROUPS_DELETE_METHOD,
       contracts.groupsDeleteParamsSchema,
@@ -519,8 +527,48 @@ describe("Group Chat contracts", () => {
     expect(contracts.isGroupNoReply(contracts.GROUP_NO_REPLY_MARKER)).toBe(true);
     expect(contracts.isGroupNoReply(`  ${contracts.GROUP_NO_REPLY_MARKER}\n`)).toBe(true);
     expect(contracts.isGroupNoReply(`\`${contracts.GROUP_NO_REPLY_MARKER}\``)).toBe(true);
+    expect(contracts.isGroupNoReply(`\`\`\`\n${contracts.GROUP_NO_REPLY_MARKER}\n\`\`\``)).toBe(
+      true,
+    );
+    expect(
+      contracts.isGroupNoReply(`\`\`\`text\n  ${contracts.GROUP_NO_REPLY_MARKER}  \n\`\`\``),
+    ).toBe(true);
+    expect(contracts.isGroupNoReply(`**${contracts.GROUP_NO_REPLY_MARKER}**`)).toBe(true);
+    expect(contracts.isGroupNoReply(`"${contracts.GROUP_NO_REPLY_MARKER}"`)).toBe(true);
+    expect(contracts.isGroupNoReply(`${contracts.GROUP_NO_REPLY_MARKER}.`)).toBe(true);
+    expect(contracts.isGroupNoReply(`${contracts.GROUP_NO_REPLY_MARKER}。`)).toBe(true);
     expect(contracts.isGroupNoReply(`${contracts.GROUP_NO_REPLY_MARKER} extra`)).toBe(false);
     expect(contracts.isGroupNoReply("Done")).toBe(false);
+
+    expect(contracts.hasGroupNoReplyDirective(contracts.GROUP_NO_REPLY_MARKER)).toBe(true);
+    expect(
+      contracts.hasGroupNoReplyDirective(
+        `Waiting on @architect before taking action.\n${contracts.GROUP_NO_REPLY_MARKER}`,
+      ),
+    ).toBe(true);
+    expect(
+      contracts.hasGroupNoReplyDirective(`No action needed (${contracts.GROUP_NO_REPLY_MARKER}).`),
+    ).toBe(true);
+    expect(contracts.hasGroupNoReplyDirective(`状态：${contracts.GROUP_NO_REPLY_MARKER}`)).toBe(
+      true,
+    );
+    expect(contracts.hasGroupNoReplyDirective(`status:${contracts.GROUP_NO_REPLY_MARKER}`)).toBe(
+      true,
+    );
+    expect(contracts.hasGroupNoReplyDirective(`（${contracts.GROUP_NO_REPLY_MARKER}）`)).toBe(true);
+    expect(
+      contracts.hasGroupNoReplyDirective(`Use \`${contracts.GROUP_NO_REPLY_MARKER}\` when silent.`),
+    ).toBe(false);
+    expect(contracts.hasGroupNoReplyDirective(`\`状态：${contracts.GROUP_NO_REPLY_MARKER}\``)).toBe(
+      false,
+    );
+    expect(contracts.hasGroupNoReplyDirective(`foo${contracts.GROUP_NO_REPLY_MARKER}`)).toBe(false);
+    expect(
+      contracts.hasGroupNoReplyDirective(
+        `\`\`\`\n${contracts.GROUP_NO_REPLY_MARKER} example\n\`\`\`\nPlease @reviewer check this.`,
+      ),
+    ).toBe(false);
+    expect(contracts.hasGroupNoReplyDirective("Done")).toBe(false);
   });
 
   it("validates a groups-changed cursor with or without a room ID", () => {

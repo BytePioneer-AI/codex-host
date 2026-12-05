@@ -11,6 +11,7 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -25,6 +26,7 @@ import {
   groupsReadMessagesParamsSchema,
   groupsRebindMemberParamsSchema,
   groupsRemoveMemberParamsSchema,
+  groupsStopParamsSchema,
   groupsUpdateMemberParamsSchema,
   groupsUpdateMemoryParamsSchema,
   groupsUpdateParamsSchema,
@@ -40,6 +42,7 @@ export type GroupRoomRpc = Pick<
   | "get"
   | "create"
   | "update"
+  | "stop"
   | "delete"
   | "addMember"
   | "removeMember"
@@ -73,6 +76,7 @@ const handlers = {
   [GROUPS_UPDATE_METHOD]: endpoint(groupsUpdateParamsSchema, (groups, params) =>
     groups.update(params),
   ),
+  [GROUPS_STOP_METHOD]: endpoint(groupsStopParamsSchema, (groups, params) => groups.stop(params)),
   [GROUPS_DELETE_METHOD]: endpoint(groupsDeleteParamsSchema, (groups, params) =>
     groups.delete(params),
   ),

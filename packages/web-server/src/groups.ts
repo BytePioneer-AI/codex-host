@@ -11,6 +11,7 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -36,6 +37,8 @@ import {
   groupsRebindMemberResultSchema,
   groupsRemoveMemberParamsSchema,
   groupsRemoveMemberResultSchema,
+  groupsStopParamsSchema,
+  groupsStopResultSchema,
   groupsUpdateMemberParamsSchema,
   groupsUpdateMemberResultSchema,
   groupsUpdateMemoryParamsSchema,
@@ -148,6 +151,36 @@ function projectRemoteMessage(hostId: string, message: GroupMessage): GroupMessa
 function roomUpdatedAtMs(room: GroupRoom): number {
   const parsed = Date.parse(room.updatedAt);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function isUnsupportedGroupMethodError(error: unknown): boolean {
+  if (typeof error === "object" && error !== null) {
+    const record = error as { code?: unknown; details?: unknown };
+    const code = record.code;
+    if (
+      code === -32601 ||
+      code === "rpc/method-not-found" ||
+      code === "gateway/not-found" ||
+      code === "host/method-unavailable"
+    ) {
+      return true;
+    }
+    if (typeof record.details === "object" && record.details !== null) {
+      const details = record.details as { hostCode?: unknown; code?: unknown };
+      if (
+        details.hostCode === -32601 ||
+        details.hostCode === "gateway/not-found" ||
+        details.code === "gateway/not-found" ||
+        details.code === "rpc/method-not-found"
+      ) {
+        return true;
+      }
+    }
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /unknown group room method|method is not available|method not found|no handler for/iu.test(
+    message,
+  );
 }
 
 export interface WebGroupsOptions {
@@ -300,6 +333,36 @@ export class WebGroups {
       const result = groupsUpdateResultSchema.parse(raw);
       const projected =
         peer === undefined ? result : { room: projectRemoteRoom(peer, result.room) };
+      this.emitChanged(projected.room.roomId);
+      return projected;
+    });
+
+    rpc.register(GROUPS_STOP_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsStopParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const targetHost = peer?.host ?? this.host;
+      let result: z.infer<typeof groupsStopResultSchema>;
+      try {
+        const raw = await targetHost.request(GROUPS_STOP_METHOD, { roomId: nativeRoomId });
+        result = groupsStopResultSchema.parse(raw);
+      } catch (error) {
+        if (!isUnsupportedGroupMethodError(error)) throw error;
+        // Legacy hosts without `codexhost/groups/stop` fall back to pausing automatic relays.
+        const fallback = groupsUpdateResultSchema.parse(
+          await targetHost.request(GROUPS_UPDATE_METHOD, {
+            roomId: nativeRoomId,
+            relayPaused: true,
+          }),
+        );
+        result = { room: fallback.room, clearedPendingMemberIds: [] };
+      }
+      const projected =
+        peer === undefined
+          ? result
+          : {
+              room: projectRemoteRoom(peer, result.room),
+              clearedPendingMemberIds: result.clearedPendingMemberIds,
+            };
       this.emitChanged(projected.room.roomId);
       return projected;
     });

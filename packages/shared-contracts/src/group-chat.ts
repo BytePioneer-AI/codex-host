@@ -3,6 +3,7 @@ import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./age
 import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } from "./ids.js";
 
 export const GROUP_CONTEXT_MAX_BYTES = 16_384;
+export const GROUP_SINGLE_MESSAGE_MAX_BYTES = 4_096;
 export const GROUP_MEMORY_BYTES_PER_KB = 1_024;
 export const GROUP_MEMORY_MIN_BYTES = GROUP_MEMORY_BYTES_PER_KB;
 export const GROUP_MEMORY_MAX_BYTES = 4 * GROUP_MEMORY_BYTES_PER_KB;
@@ -48,16 +49,47 @@ export function groupUtf8ByteLength(text: string): number {
 
 /** True when an Agent explicitly emits the protocol silence marker and nothing else. */
 export function isGroupNoReply(text: string): boolean {
-  const trimmed = text.trim();
-  if (trimmed === GROUP_NO_REPLY_MARKER) return true;
-  if (
-    trimmed.length === GROUP_NO_REPLY_MARKER.length + 2 &&
-    trimmed.startsWith("`") &&
-    trimmed.endsWith("`")
-  ) {
-    return trimmed.slice(1, -1) === GROUP_NO_REPLY_MARKER;
+  let candidate = text.trim();
+  if (!candidate) return false;
+  // Unwrap a single fenced code block (e.g. ```\n[[NO_REPLY]]\n``` or ```text\n[[NO_REPLY]]\n```).
+  const fenced = /^(`{3,}|~{3,})[^\n]*\r?\n([\s\S]*?)\r?\n\1$/u.exec(candidate);
+  if (fenced) {
+    candidate = (fenced[2] ?? "").trim();
   }
-  return false;
+  // Unwrap matching lightweight formatting wrappers (backticks, quotes, bold/italic).
+  for (let pass = 0; pass < 3; pass++) {
+    const prev = candidate;
+    if (candidate.startsWith("**") && candidate.endsWith("**") && candidate.length > 4) {
+      candidate = candidate.slice(2, -2).trim();
+    } else if (candidate.startsWith("__") && candidate.endsWith("__") && candidate.length > 4) {
+      candidate = candidate.slice(2, -2).trim();
+    } else if (
+      candidate.length > 2 &&
+      ((candidate.startsWith("`") && candidate.endsWith("`")) ||
+        (candidate.startsWith('"') && candidate.endsWith('"')) ||
+        (candidate.startsWith("'") && candidate.endsWith("'")) ||
+        (candidate.startsWith("*") && candidate.endsWith("*")) ||
+        (candidate.startsWith("_") && candidate.endsWith("_")))
+    ) {
+      candidate = candidate.slice(1, -1).trim();
+    }
+    if (candidate === prev) break;
+  }
+  candidate = candidate.replace(/[.。!！]+$/u, "").trim();
+  return candidate === GROUP_NO_REPLY_MARKER;
+}
+
+const GROUP_NO_REPLY_DIRECTIVE_PATTERN =
+  /(?:^|[\s([{"'`*_:;,\-—（【「『“‘：；，、])\[\[NO_REPLY\]\](?:$|[\s)\]}"'`*_.,!?;:。！？；：，、）】」』”’])/u;
+
+/**
+ * True when Agent prose (outside Markdown code) includes the standalone `[[NO_REPLY]]` marker,
+ * signaling that the reply must not trigger downstream agent relays even if short prose accompanied it.
+ */
+export function hasGroupNoReplyDirective(text: string): boolean {
+  if (isGroupNoReply(text)) return true;
+  const prose = maskGroupMentionCode(text);
+  return GROUP_NO_REPLY_DIRECTIVE_PATTERN.test(prose);
 }
 
 export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8,512}$/u);
@@ -229,6 +261,7 @@ export const GROUPS_LIST_METHOD = "codexhost/groups/list";
 export const GROUPS_GET_METHOD = "codexhost/groups/get";
 export const GROUPS_CREATE_METHOD = "codexhost/groups/create";
 export const GROUPS_UPDATE_METHOD = "codexhost/groups/update";
+export const GROUPS_STOP_METHOD = "codexhost/groups/stop";
 export const GROUPS_DELETE_METHOD = "codexhost/groups/delete";
 export const GROUPS_ADD_MEMBER_METHOD = "codexhost/groups/member/add";
 export const GROUPS_UPDATE_MEMBER_METHOD = "codexhost/groups/member/update";
@@ -295,6 +328,11 @@ export const groupsUpdateParamsSchema = z
     }
   });
 export const groupsUpdateResultSchema = groupsCreateResultSchema;
+export const groupsStopParamsSchema = z.strictObject(roomIdentity);
+export const groupsStopResultSchema = z.object({
+  room: groupRoomSchema,
+  clearedPendingMemberIds: z.array(groupMemberIdSchema),
+});
 export const groupsDeleteParamsSchema = z.strictObject(roomIdentity);
 export const groupsDeleteResultSchema = z.object({ deleted: z.boolean() });
 export const groupsAddMemberParamsSchema = z.strictObject({
@@ -520,6 +558,8 @@ export type GroupsCreateParams = z.infer<typeof groupsCreateParamsSchema>;
 export type GroupsCreateResult = z.infer<typeof groupsCreateResultSchema>;
 export type GroupsUpdateParams = z.infer<typeof groupsUpdateParamsSchema>;
 export type GroupsUpdateResult = z.infer<typeof groupsUpdateResultSchema>;
+export type GroupsStopParams = z.infer<typeof groupsStopParamsSchema>;
+export type GroupsStopResult = z.infer<typeof groupsStopResultSchema>;
 export type GroupsDeleteParams = z.infer<typeof groupsDeleteParamsSchema>;
 export type GroupsDeleteResult = z.infer<typeof groupsDeleteResultSchema>;
 export type GroupsAddMemberParams = z.infer<typeof groupsAddMemberParamsSchema>;

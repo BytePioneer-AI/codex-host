@@ -1,4 +1,9 @@
-import { GROUP_CONTEXT_MAX_BYTES, parseGroupContextMessage } from "@codexhost/shared-contracts";
+import {
+  GROUP_CONTEXT_MAX_BYTES,
+  GROUP_NO_REPLY_MARKER,
+  GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  parseGroupContextMessage,
+} from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
 import {
   groupRosterFits,
@@ -42,8 +47,9 @@ it("packs only unread public messages from other Threads and includes rules and 
   );
   expect(context).not.toMatch(/version=|mention=|harnessId=|threadId=|status=|self=/u);
   expect(context).toContain(
-    '<msg seq="4" from="@other" sender_type="agent">&lt;answer&gt; &amp; more</msg>',
+    '<msg seq="4" from="other" sender_type="agent">&lt;answer&gt; &amp; more</msg>',
   );
+  expect(context).toContain('you="pi"');
   expect(context).not.toMatch(/removed|already read|own output|tool_call_id|reasoning_signature/u);
 
   const followUp = packGroupContext(room, { ...self, lastRosterVersion: 1 }, messages);
@@ -64,11 +70,11 @@ it("parses slim and legacy group wake envelopes cleanly for Thread display", () 
   ]);
   expect(parseGroupContextMessage(slim)).toEqual({
     roomTitle: 'Design & "QA"',
-    you: "@pi",
+    you: "pi",
     hasOmittedEarlier: false,
     messages: [
       { seq: 1, from: "user", senderType: "user", content: "first &lt;raw&gt;" },
-      { seq: 2, from: "@reviewer", senderType: "agent", content: "@pi please check" },
+      { seq: 2, from: "reviewer", senderType: "agent", content: "@pi please check" },
     ],
   });
 
@@ -98,28 +104,45 @@ it("parses slim and legacy group wake envelopes cleanly for Thread display", () 
 it("keeps the newest messages under the UTF-8 budget and indexes omitted history", () => {
   const self = groupMember("pi");
   const room = groupRoom([self]);
-  const messages = ["一".repeat(5_000), "🌙".repeat(2_000), "latest"].map((text, i) =>
-    groupMessage(room.roomId, i + 1, text),
-  );
+  // Each message stays within GROUP_SINGLE_MESSAGE_MAX_BYTES, while 6 combined exceed GROUP_CONTEXT_MAX_BYTES.
+  const messages = [
+    "一".repeat(1_200),
+    "二".repeat(1_200),
+    "三".repeat(1_200),
+    "四".repeat(1_200),
+    "🌙".repeat(900),
+    "latest",
+  ].map((text, i) => groupMessage(room.roomId, i + 1, text));
   const context = packGroupContext(room, self, messages);
   expect(Buffer.byteLength(context)).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
   expect(context).toContain(
     `Earlier messages (seq 1..1) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from 1 --to 1 --format text`,
   );
   expect(context).not.toContain('<msg seq="1"');
-  expect(context).toContain("🌙".repeat(2_000));
+  expect(context).toContain("🌙".repeat(900));
   expect(context).toContain("latest</msg>");
 });
 
-it("truncates a single oversized latest message without splitting a UTF-8 character or XML escape", () => {
+it("truncates oversized individual messages with a pull hint without splitting UTF-8 or XML escapes", () => {
   const self = groupMember("pi");
   const room = groupRoom([self]);
-  const context = packGroupContext(room, self, [
-    groupMessage(room.roomId, 99, "🌙<&".repeat(5_000)),
+  const packed = packGroupContextWithImages(room, self, [
+    groupMessage(room.roomId, 98, "🌙<&".repeat(5_000)),
+    groupMessage(room.roomId, 99, "short follow-up"),
   ]);
+  const context = packed.context;
+  expect(packed.packedMessageCount).toBe(2);
   expect(Buffer.byteLength(context)).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
-  expect(context).toContain("seq 1..99) omitted");
-  expect(context).toMatch(/🌙&lt;&amp;(?:🌙(?:&lt;)?)?… \[truncated\]<\/msg>/u);
+  expect(context).toContain(
+    `… [truncated; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from 98 --to 98 --format text]</msg>`,
+  );
+  expect(context).toContain('<msg seq="99" from="user" sender_type="user">short follow-up</msg>');
+  const msg98Match = /<msg seq="98"[^>]*>[\s\S]*?<\/msg>\n/u.exec(context);
+  expect(msg98Match).not.toBeNull();
+  expect(Buffer.byteLength(msg98Match![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(msg98Match![0]).toMatch(/🌙&lt;&amp;(?:🌙(?:&lt;)?)?\n… \[truncated;/u);
   expect(context).not.toContain("�");
 });
 
@@ -185,8 +208,9 @@ it("keeps attachment order within each message when selecting the latest images 
 it("renders teammate activity, shared room memory, cleared memory, truncation, and forceRules", () => {
   const self = groupMember("pi", { lastRosterVersion: 1, lastMemoryVersion: 1 });
   const eng = groupMember("eng", { displayName: "Engineer" });
+  const rev = groupMember("rev", { displayName: "Reviewer" });
   const qa = groupMember("qa", { displayName: "QA & Ops" });
-  const room = groupRoom([self, eng, qa], { memoryVersion: 2 });
+  const room = groupRoom([self, eng, rev, qa], { memoryVersion: 2 });
   const messages = [groupMessage(room.roomId, 1, "check status")];
 
   const withMemoryAndActivity = packGroupContextWithImages(room, self, messages, {
@@ -194,22 +218,28 @@ it("renders teammate activity, shared room memory, cleared memory, truncation, a
     activities: [
       { memberId: self.memberId, state: "working" },
       { memberId: eng.memberId, state: "working" },
+      { memberId: rev.memberId, state: "blocked" },
       { memberId: qa.memberId, state: "queued" },
     ],
+    supersededBySelfSeq: 5,
   });
+  expect(withMemoryAndActivity.packedMessageCount).toBe(1);
   expect(withMemoryAndActivity.context).not.toContain("Public group chat:");
   expect(withMemoryAndActivity.context).not.toContain("<roster>");
   expect(withMemoryAndActivity.context).toContain(
-    "<activity>busy: @Engineer (working), @QA &amp; Ops (queued)</activity>",
+    "<activity>busy: Engineer (working), Reviewer (blocked), QA &amp; Ops (queued)</activity>",
   );
-  expect(withMemoryAndActivity.context).not.toContain("@pi (working)");
+  expect(withMemoryAndActivity.context).not.toContain("pi (working)");
+  expect(withMemoryAndActivity.context).toContain(
+    `<note>These messages arrived before your latest reply (seq 5). If your reply already covers them, output only ${GROUP_NO_REPLY_MARKER}.</note>`,
+  );
   expect(withMemoryAndActivity.context).toContain(
     '<memory version="2">\n# Decisions\nUse &lt;strict&gt; &amp; fast API\n</memory>',
   );
   // Envelope parser still extracts the message cleanly when activity & memory tags are present.
   expect(parseGroupContextMessage(withMemoryAndActivity.context)).toMatchObject({
     roomTitle: room.title,
-    you: "@pi",
+    you: "pi",
     messages: [{ seq: 1, from: "user", senderType: "user", content: "check status" }],
   });
 
@@ -314,4 +344,144 @@ it("gracefully omits <activity> instead of throwing when a near-full roster leav
   });
   expect(deliveredLater.memoryDelivered).toBe(true);
   expect(deliveredLater.context).toContain('<memory version="2">\n# Durable notes\n</memory>');
+});
+
+it("keeps single unread messages within 4 KiB even when senderName expands past the cap", () => {
+  const self = groupMember("a", { displayName: "A", lastRosterVersion: 1 });
+  const other = groupMember("b", { displayName: "B" });
+  const room = groupRoom([self, other]);
+  const hugeSenderName = "&".repeat(900); // 4,500 bytes when XML-escaped
+  const longBody = "payload-line ".repeat(500);
+  const messages = [
+    groupMessage(room.roomId, 1, longBody, {
+      senderType: "agent",
+      senderMemberId: other.memberId,
+      senderHandle: "b",
+      senderName: hugeSenderName,
+      senderThreadId: other.threadId,
+    }),
+  ];
+  const packed = packGroupContextWithImages(room, self, messages);
+  const msgMatch = packed.context.match(/<msg seq="1"[\s\S]*?<\/msg>\n/);
+  expect(msgMatch).not.toBeNull();
+  expect(Buffer.byteLength(msgMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(msgMatch![0]).toContain("[truncated");
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+});
+
+it("reserves budget for superseded-by-self note before allocating long room memory", () => {
+  const self = groupMember("a", {
+    displayName: "A",
+    lastRosterVersion: 1,
+    lastMemoryVersion: 2,
+  });
+  const other = groupMember("b", { displayName: "B" });
+  const room = groupRoom([self, other], { memoryVersion: 3 });
+  const messages = [
+    groupMessage(room.roomId, 2, "Earlier question", {
+      senderType: "agent",
+      senderMemberId: other.memberId,
+      senderHandle: "b",
+      senderName: "B",
+      senderThreadId: other.threadId,
+      hopCount: 1,
+    }),
+  ];
+  const packed = packGroupContextWithImages(room, self, messages, {
+    memory: { version: 3, content: "durable-note ".repeat(3000) },
+    includeMemory: true,
+    supersededBySelfSeq: 3,
+  });
+  expect(packed.memoryDelivered).toBe(true);
+  expect(packed.context).toContain('<memory version="3">');
+  expect(packed.context).toContain("arrived before your latest reply (seq 3)");
+  expect(packed.context).toContain(GROUP_NO_REPLY_MARKER);
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+});
+
+it("clips oversized senderName in overall-budget fallback when long memory fills available headroom", () => {
+  const self = groupMember("a", {
+    displayName: "A",
+    lastRosterVersion: 1,
+    lastMemoryVersion: 1,
+  });
+  const other = groupMember("b", { displayName: "B" });
+  const room = groupRoom([self, other], { memoryVersion: 2 });
+  const messages = [
+    groupMessage(room.roomId, 5, "Important update ".repeat(300), {
+      senderType: "agent",
+      senderMemberId: other.memberId,
+      senderHandle: "b",
+      senderName: "&".repeat(900),
+      senderThreadId: other.threadId,
+    }),
+  ];
+  const packed = packGroupContextWithImages(room, self, messages, {
+    memory: { version: 2, content: "&".repeat(4096) },
+    includeMemory: true,
+  });
+  expect(packed.unreadMessageCount).toBe(1);
+  expect(packed.packedMessageCount).toBe(1);
+  expect(packed.context).toContain('<msg seq="5"');
+  expect(packed.context).toContain("[truncated");
+  expect(packed.context).toContain(`group read ${room.roomId} --from 5 --to 5 --format text`);
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+});
+
+it("preserves attachment lines and hints --format json when truncating oversized messages with attachments", () => {
+  const self = groupMember("a", { displayName: "A", lastRosterVersion: 1 });
+  const other = groupMember("b", { displayName: "B" });
+  const room = groupRoom([self, other]);
+  const longText = "detailed-log-line ".repeat(400); // > 7 KiB
+  const messages = [
+    groupMessage(room.roomId, 9, longText, {
+      senderType: "user",
+      attachments: [
+        {
+          attachmentId: "web-file:att-file-1/report.pdf",
+          kind: "file",
+          name: "report.pdf",
+          path: "/tmp/uploads/report.pdf",
+          bytes: 2048,
+        },
+        {
+          attachmentId: "web-img:att-img-1/screen.png",
+          kind: "image",
+          name: "screen.png",
+          path: "/tmp/uploads/screen.png",
+          bytes: 512,
+        },
+      ],
+    }),
+  ];
+  const packed = packGroupContextWithImages(room, self, messages);
+  const msgMatch = packed.context.match(/<msg seq="9"[\s\S]*?<\/msg>\n/);
+  expect(msgMatch).not.toBeNull();
+  expect(Buffer.byteLength(msgMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(msgMatch![0]).toContain(`group read ${room.roomId} --from 9 --to 9 --format json`);
+  expect(msgMatch![0]).toContain(
+    "[file: report.pdf path=&quot;/tmp/uploads/report.pdf&quot; bytes=&quot;2048&quot;]",
+  );
+  expect(msgMatch![0]).toContain("[image: screen.png path=&quot;/tmp/uploads/screen.png&quot;]");
+  expect(packed.imagePaths).toEqual(["/tmp/uploads/screen.png"]);
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+
+  // Also verify overall-budget fallback retains the targeted --format json hint and attachment path.
+  const tightRoom = groupRoom([self, other], { memoryVersion: 2 });
+  const tightPacked = packGroupContextWithImages(tightRoom, self, messages, {
+    memory: { version: 2, content: "M".repeat(15_000) },
+    includeMemory: true,
+  });
+  expect(tightPacked.packedMessageCount).toBe(1);
+  expect(tightPacked.context).toContain(
+    `group read ${tightRoom.roomId} --from 9 --to 9 --format json`,
+  );
+  expect(tightPacked.context).toContain("report.pdf");
+  expect(Buffer.byteLength(tightPacked.context, "utf8")).toBeLessThanOrEqual(
+    GROUP_CONTEXT_MAX_BYTES,
+  );
 });

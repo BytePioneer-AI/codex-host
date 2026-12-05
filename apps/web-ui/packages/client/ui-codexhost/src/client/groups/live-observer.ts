@@ -193,6 +193,22 @@ function latestSeqOf(messages: readonly GroupMessage[]): number {
   return max;
 }
 
+export interface SessionLatestTurnInfo {
+  readonly turnKey: string;
+  readonly closed: boolean;
+}
+
+/** Read the latest turn identity and completion status from a live SessionReference. */
+export function inspectSessionLatestTurn(
+  ref: SessionReference | null,
+): SessionLatestTurnInfo | null {
+  const entries = readEventEntries(ref);
+  if (entries === null) return null;
+  const latest = inspectLatestTurn(entries);
+  if (latest === null) return null;
+  return { turnKey: latest.turnKey, closed: latest.closed };
+}
+
 function readEventEntries(ref: SessionReference | null): readonly SessionEventLikeEntry[] | null {
   if (ref === null) return null;
   try {
@@ -364,7 +380,9 @@ export class GroupLiveObserver {
               slot.suppressGrace = false;
               slot.hasSeenOpenTurn = false;
               slot.lastOpenActivity = null;
-              slot.turnEpoch += 1;
+              if (turnInfo.closed) {
+                slot.turnEpoch += 1;
+              }
               slot.settledTurnKey = turnInfo.turnKey;
               slot.settledHidden = slot.pendingKind === undefined;
               messageSettledCurrentTurn = true;
@@ -486,6 +504,27 @@ export class GroupLiveObserver {
       turnKey: slot.lastObservedTurnKey,
       turnEpoch: slot.turnEpoch,
     };
+  }
+
+  /**
+   * Check whether a previously captured stop token still matches the member's active turn.
+   * When clicked before initial history arrived (`turnKey === null`), loading that first open
+   * turn (`turnEpoch <= 1` and not closed) is treated as initial observation rather than replacement.
+   */
+  isMemberStopTokenCurrent(token: GroupLiveStopToken | null): boolean {
+    if (this.disposed || token === null || this.roomId !== token.roomId) return false;
+    const slot = this.slots.get(token.memberId);
+    if (slot === undefined || !slot.activeTarget) return false;
+    if (slot.threadId !== token.threadId) return false;
+    if (slot.generation !== token.slotGeneration) return false;
+    const latestTurn = inspectSessionLatestTurn(slot.ref);
+    if (slot.activity.turnClosed || latestTurn?.closed === true) return false;
+    if (token.turnKey === null) {
+      return slot.turnEpoch <= 1;
+    }
+    if (slot.turnEpoch !== token.turnEpoch) return false;
+    if (slot.lastObservedTurnKey !== token.turnKey) return false;
+    return true;
   }
 
   /** Bypass post-turn streaming grace when the user explicitly stops a member Turn. */

@@ -2979,34 +2979,24 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
       dev: dir === mountPrefix || dir.startsWith(`${mountPrefix}${path.sep}`) ? 2 : 1,
     });
     expect(await findEnclosingDotGit(mountedChildDir, {}, crossDeviceStat)).toBeUndefined();
-    expect(
-      await findEnclosingDotGit(
-        mountedChildDir,
-        { GIT_DISCOVERY_ACROSS_FILESYSTEM: "0" },
-        crossDeviceStat,
-      ),
-    ).toBeUndefined();
-    expect(
-      await findEnclosingDotGit(
-        mountedChildDir,
-        { GIT_DISCOVERY_ACROSS_FILESYSTEM: "false" },
-        crossDeviceStat,
-      ),
-    ).toBeUndefined();
-    expect(
-      await findEnclosingDotGit(
-        mountedChildDir,
-        { GIT_DISCOVERY_ACROSS_FILESYSTEM: "1" },
-        crossDeviceStat,
-      ),
-    ).toBe(brokenDir);
-    expect(
-      await findEnclosingDotGit(
-        mountedChildDir,
-        { GIT_DISCOVERY_ACROSS_FILESYSTEM: "true" },
-        crossDeviceStat,
-      ),
-    ).toBe(brokenDir);
+    for (const falsy of ["", "0", "0k", "0x0", "-0", "false", "no", "off", "2g", "08", "abc"]) {
+      expect(
+        await findEnclosingDotGit(
+          mountedChildDir,
+          { GIT_DISCOVERY_ACROSS_FILESYSTEM: falsy },
+          crossDeviceStat,
+        ),
+      ).toBeUndefined();
+    }
+    for (const truthy of ["1", "1k", "1m", "0x1", "0x1k", "-2g", "true", "yes", "on"]) {
+      expect(
+        await findEnclosingDotGit(
+          mountedChildDir,
+          { GIT_DISCOVERY_ACROSS_FILESYSTEM: truthy },
+          crossDeviceStat,
+        ),
+      ).toBe(brokenDir);
+    }
     // Same-filesystem ancestor detection remains active without GIT_DISCOVERY_ACROSS_FILESYSTEM.
     expect(await findEnclosingDotGit(mountedChildDir, {}, async () => ({ dev: 1 }))).toBe(
       brokenDir,

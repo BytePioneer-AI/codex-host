@@ -153,23 +153,39 @@ async function resolveCeilingSet(env?: NodeJS.ProcessEnv): Promise<Set<string>> 
   return ceilings;
 }
 
-function parseGitEnvBool(raw: string | undefined): boolean {
-  if (!raw) return false;
-  const normalized = raw.trim().toLowerCase();
-  if (
-    normalized === "" ||
-    normalized === "0" ||
-    normalized === "false" ||
-    normalized === "no" ||
-    normalized === "off"
-  ) {
-    return false;
+const INT32_MIN = -2_147_483_648n;
+const INT32_MAX = 2_147_483_647n;
+const GIT_INT_UNITS: Record<string, bigint> = {
+  k: 1024n,
+  m: 1024n * 1024n,
+  g: 1024n * 1024n * 1024n,
+};
+
+/**
+ * Match Git's `git_parse_maybe_bool()` / `git_parse_int()` rules: keywords (`true`/`yes`/`on`,
+ * `false`/`no`/`off`, empty string) plus signed decimal/octal/hex 32-bit integers with optional
+ * `k`/`m`/`g` binary unit suffixes. Returns `undefined` on values Git rejects as bad booleans.
+ */
+function parseGitMaybeBool(raw: string | undefined): boolean | undefined {
+  if (raw === undefined || raw === "") return false;
+  const lower = raw.toLowerCase();
+  if (lower === "true" || lower === "yes" || lower === "on") return true;
+  if (lower === "false" || lower === "no" || lower === "off") return false;
+  const match = /^([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([kmgKMG])?$/u.exec(raw);
+  if (!match) return undefined;
+  const [, sign, digits, unit] = match;
+  let value: bigint;
+  if (digits!.startsWith("0x") || digits!.startsWith("0X")) {
+    value = BigInt(digits!);
+  } else if (digits!.startsWith("0") && digits!.length > 1) {
+    value = BigInt(`0o${digits!.slice(1)}`);
+  } else {
+    value = BigInt(digits!);
   }
-  if (normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on") {
-    return true;
-  }
-  const numeric = Number(normalized);
-  return Number.isInteger(numeric) && numeric !== 0;
+  if (sign === "-") value = -value;
+  if (unit) value *= GIT_INT_UNITS[unit.toLowerCase()]!;
+  if (value < INT32_MIN || value > INT32_MAX) return undefined;
+  return value !== 0n;
 }
 
 /**
@@ -184,11 +200,11 @@ export async function findEnclosingDotGit(
   statDir: (dir: string) => Promise<{ dev: number | bigint }> = stat,
 ): Promise<string | undefined> {
   const ceilings = await resolveCeilingSet(env);
-  const acrossFilesystem = parseGitEnvBool(
+  const acrossRaw =
     env !== undefined
       ? env.GIT_DISCOVERY_ACROSS_FILESYSTEM
-      : process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM,
-  );
+      : process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM;
+  const acrossFilesystem = parseGitMaybeBool(acrossRaw) === true;
   let current = await realpath(cwd).catch(() => path.resolve(cwd));
   const initialDev = acrossFilesystem
     ? undefined
@@ -295,6 +311,13 @@ async function ensureWorktreeRepository(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         throw invalid(`Git is not available to initialize worktree repository: ${cwd}`);
+      }
+      const acrossRaw =
+        env !== undefined
+          ? env.GIT_DISCOVERY_ACROSS_FILESYSTEM
+          : process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM;
+      if (parseGitMaybeBool(acrossRaw) === undefined) {
+        throw invalid(`Invalid GIT_DISCOVERY_ACROSS_FILESYSTEM value: ${acrossRaw}`);
       }
       const isBare = await git(cwd, ["rev-parse", "--is-bare-repository"], { env }).catch(() => "");
       if (isBare === "true") {

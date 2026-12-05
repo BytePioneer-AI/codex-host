@@ -134,77 +134,114 @@ function WidthHandle(props: {
   );
 }
 
+/** Write `--dsh-conversation-column-width` and `--dsh-chat-user-width` onto the Conversation body. */
+export function publishConversationWidths(body: HTMLDivElement, column = body.offsetWidth): void {
+  // The axis registers these inputs without inheritance, so they belong on the body that derives from them.
+  const nextColumn = `${column}px`;
+  if (body.style.getPropertyValue("--dsh-conversation-column-width") !== nextColumn) {
+    body.style.setProperty("--dsh-conversation-column-width", nextColumn);
+  }
+  const preference = readWidthPreference();
+  if (preference === null) {
+    if (body.style.getPropertyValue("--dsh-chat-user-width") !== "") {
+      body.style.removeProperty("--dsh-chat-user-width");
+    }
+  } else {
+    const nextUser = `${resolveContentWidth(column, preference)}px`;
+    if (body.style.getPropertyValue("--dsh-chat-user-width") !== nextUser) {
+      body.style.setProperty("--dsh-chat-user-width", nextUser);
+    }
+  }
+}
+
 /**
  * Install the main Conversation width axis and render its drag handles.
  * @param props - Mounted Conversation body and current presentation phase.
  * @returns two active-phase width handles, or no controls outside the active phase.
  */
-export function ConversationWidthControls({ container, phase }: ConversationWidthControlsProps) {
-  const publishWidths = useCallback((container: HTMLDivElement, column: number): void => {
-    // The axis registers these inputs without inheritance, so they belong on the body that derives from them.
-    container.style.setProperty("--dsh-conversation-column-width", `${column}px`);
-    const preference = readWidthPreference();
-    if (preference === null) container.style.removeProperty("--dsh-chat-user-width");
-    else
-      container.style.setProperty(
-        "--dsh-chat-user-width",
-        `${resolveContentWidth(column, preference)}px`,
-      );
+export function ConversationWidthControls({
+  container,
+  containerRef,
+  phase,
+}: ConversationWidthControlsProps) {
+  const probeRef = useRef<HTMLSpanElement | null>(null);
+  const resolveBody = useCallback((): HTMLDivElement | null => {
+    if (container !== null) return container;
+    if (containerRef?.current !== null && containerRef?.current !== undefined) {
+      return containerRef.current;
+    }
+    const parent = probeRef.current?.parentElement;
+    return parent instanceof HTMLDivElement ? parent : null;
+  }, [container, containerRef]);
+
+  const publishWidths = useCallback((body: HTMLDivElement, column: number): void => {
+    publishConversationWidths(body, column);
   }, []);
 
   useLayoutEffect(() => {
-    if (container === null) return;
+    const body = resolveBody();
+    if (body === null) return;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const sizes = entry.borderBoxSize;
         if (sizes !== undefined && sizes.length > 0) {
-          for (const size of sizes) publishWidths(container, Math.round(size.inlineSize));
+          for (const size of sizes) publishWidths(body, Math.round(size.inlineSize));
         } else {
-          publishWidths(container, container.offsetWidth);
+          publishWidths(body, body.offsetWidth);
         }
       }
     });
-    observer.observe(container, { box: "border-box" });
-    publishWidths(container, container.offsetWidth);
+    observer.observe(body, { box: "border-box" });
+    publishWidths(body, body.offsetWidth);
     return () => {
       observer.disconnect();
     };
-  }, [container, publishWidths]);
+  }, [resolveBody, publishWidths]);
 
   const onStart = useCallback((): number => {
-    if (container === null) return 680;
-    return resolveContentWidth(container.offsetWidth, readWidthPreference());
-  }, [container]);
+    const body = resolveBody();
+    if (body === null) return 680;
+    return resolveContentWidth(body.offsetWidth, readWidthPreference());
+  }, [resolveBody]);
   const onDrag = useCallback(
     (width: number): void => {
-      if (container === null) return;
-      container.style.setProperty(
+      const body = resolveBody();
+      if (body === null) return;
+      body.style.setProperty(
         "--dsh-chat-user-width",
-        `${resolveContentWidth(container.offsetWidth, width)}px`,
+        `${resolveContentWidth(body.offsetWidth, width)}px`,
       );
     },
-    [container],
+    [resolveBody],
   );
   const onCommit = useCallback(
     (width: number): void => {
-      if (container === null) return;
-      localStorage.setItem(WIDTH_PREF_KEY, `${resolveContentWidth(container.offsetWidth, width)}`);
+      const body = resolveBody();
+      if (body === null) return;
+      localStorage.setItem(WIDTH_PREF_KEY, `${resolveContentWidth(body.offsetWidth, width)}`);
     },
-    [container],
+    [resolveBody],
   );
   const onEnd = useCallback((): void => {
-    if (container !== null) publishWidths(container, container.offsetWidth);
-  }, [container, publishWidths]);
+    const body = resolveBody();
+    if (body !== null) publishWidths(body, body.offsetWidth);
+  }, [resolveBody, publishWidths]);
 
-  if (container === null || phase !== "active") return null;
-  return (["left", "right"] as const).map((side) => (
-    <WidthHandle
-      key={side}
-      side={side}
-      onStart={onStart}
-      onDrag={onDrag}
-      onCommit={onCommit}
-      onEnd={onEnd}
-    />
-  ));
+  const probe = container === null ? <span ref={probeRef} hidden /> : null;
+  if (phase !== "active" || (container === null && containerRef === undefined)) return probe;
+  return (
+    <>
+      {probe}
+      {(["left", "right"] as const).map((side) => (
+        <WidthHandle
+          key={side}
+          side={side}
+          onStart={onStart}
+          onDrag={onDrag}
+          onCommit={onCommit}
+          onEnd={onEnd}
+        />
+      ))}
+    </>
+  );
 }

@@ -42,11 +42,13 @@ import {
   type SshSetupStepState,
 } from "./RemotePeerSshForm.tsx";
 import {
+  DEFAULT_SSH_USER,
   formatPeerEndpointDisplay,
   isSshCodexhostInstallRequired,
   isSshCodexhostOutdatedCode,
   isSshPeer,
   parseSshHostInput,
+  resolveSshUser,
   type RemotePeerSshConfigHost,
   type RemotePeerSshConnectParams,
   type RemotePeerSshTestResult,
@@ -136,7 +138,7 @@ export function AddPeerModal({
   const [sshConfigHosts, setSshConfigHosts] = useState<RemotePeerSshConfigHost[]>([]);
   const [sshSelectedConfigAlias, setSshSelectedConfigAlias] = useState("");
   const [sshHost, setSshHost] = useState("");
-  const [sshUser, setSshUser] = useState("");
+  const [sshUser, setSshUser] = useState(DEFAULT_SSH_USER);
   const [sshPort, setSshPort] = useState("22");
   const [sshIdentityFile, setSshIdentityFile] = useState("");
   const [sshPassword, setSshPassword] = useState("");
@@ -260,7 +262,7 @@ export function AddPeerModal({
     if (parsed.host && parsed.host !== sshHost.trim()) {
       setSshHost(parsed.host);
     }
-    if (parsed.user && !sshUser.trim()) {
+    if (parsed.user && (sshUser.trim() === "" || sshUser.trim() === DEFAULT_SSH_USER)) {
       setSshUser(parsed.user);
     }
     if (parsed.port !== undefined && (sshPort.trim() === "" || sshPort.trim() === "22")) {
@@ -275,7 +277,7 @@ export function AddPeerModal({
     if (!resolvedHost) {
       return { ok: false, message: t("remotePeers.ssh.error.hostRequired") };
     }
-    const resolvedUser = sshUser.trim() || parsed.user;
+    const resolvedUser = resolveSshUser(sshUser, parsed.user);
     const trimmedPort = sshPort.trim();
     let resolvedPort: number | undefined = parsed.port;
     if (trimmedPort !== "") {
@@ -692,7 +694,7 @@ export function AddPeerModal({
   const sshSetupTargetSummary = (() => {
     const parsed = parseSshHostInput(sshHost);
     const resolvedHost = parsed.host.trim() || sshHost.trim();
-    const resolvedUser = sshUser.trim() || parsed.user;
+    const resolvedUser = resolveSshUser(sshUser, parsed.user);
     const trimmedPort = sshPort.trim();
     const portSuffix = trimmedPort && trimmedPort !== "22" ? `:${trimmedPort}` : "";
     const endpoint = resolvedUser

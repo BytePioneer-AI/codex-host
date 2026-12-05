@@ -30,6 +30,7 @@ import {
   IconChevronDownOutlineRegular,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
+  IconPanelLeftOutlineRegular,
   IconPinFillRegular,
   IconPinOutlineRegular,
   IconPlusOutlineRegular,
@@ -80,6 +81,9 @@ export interface GroupChatHeaderProps {
   readonly groupStore: GroupStore;
   readonly onOpenAddMember: () => void;
   readonly supportsMemberSidebarVisibility?: boolean | undefined;
+  readonly workspaceSidebarExpanded?: boolean | undefined;
+  readonly onToggleWorkspaceSidebar?: (() => void) | undefined;
+  readonly onOpenWorkspaceFiles?: (() => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -119,6 +123,9 @@ export function GroupChatHeader({
   groupStore,
   onOpenAddMember,
   supportsMemberSidebarVisibility = false,
+  workspaceSidebarExpanded = false,
+  onToggleWorkspaceSidebar,
+  onOpenWorkspaceFiles,
   t,
 }: GroupChatHeaderProps): ReactNode {
   const effectiveMaxAgentHops = resolveGroupMaxAgentHops(room);
@@ -290,6 +297,10 @@ export function GroupChatHeader({
   const selectLeader = (nextLeaderId: string | null): void => {
     groupStore.selectRoomLeader(room.roomId, nextLeaderId);
   };
+  const canOpenWorkspaceSidebar =
+    onToggleWorkspaceSidebar !== undefined &&
+    room.members.length > 0 &&
+    (room.remote === undefined || room.remote.filePreview === true);
 
   const members = visibleRoomMembers(room);
   const effectiveLeaderMember =
@@ -502,12 +513,24 @@ export function GroupChatHeader({
                 <span className={css.remoteHostPillName}>{room.remote.displayName}</span>
               </span>
             )}
-            <span
-              className={css.workspacePill}
-              title={t("header.workspace", { name: room.defaultCwd })}
-            >
-              {workspaceName}
-            </span>
+            {canOpenWorkspaceSidebar && onOpenWorkspaceFiles !== undefined ? (
+              <Tooltip label={t("header.workspace", { name: room.defaultCwd })} side="bottom">
+                <button
+                  type="button"
+                  className={clsx(css.workspacePill, css.workspacePillBtn)}
+                  onClick={onOpenWorkspaceFiles}
+                >
+                  {workspaceName}
+                </button>
+              </Tooltip>
+            ) : (
+              <span
+                className={css.workspacePill}
+                title={t("header.workspace", { name: room.defaultCwd })}
+              >
+                {workspaceName}
+              </span>
+            )}
             {room.relayPaused && (
               <Tooltip label={t("header.resumeRelay")} side="bottom">
                 <button
@@ -987,6 +1010,37 @@ export function GroupChatHeader({
               </div>
             </div>
           </Menu>
+
+          {canOpenWorkspaceSidebar && (
+            <Tooltip
+              label={t(
+                workspaceSidebarExpanded
+                  ? "header.workspaceCloseTooltip"
+                  : "header.workspaceOpenTooltip",
+              )}
+              side="bottom"
+              align="end"
+            >
+              <button
+                type="button"
+                className={clsx(
+                  css.headerActionBtn,
+                  workspaceSidebarExpanded && css.headerMemoryActiveBtn,
+                )}
+                aria-label={t(
+                  workspaceSidebarExpanded
+                    ? "header.workspaceCloseTooltip"
+                    : "header.workspaceOpenTooltip",
+                )}
+                aria-pressed={workspaceSidebarExpanded}
+                data-group-workspace-btn
+                onClick={onToggleWorkspaceSidebar}
+              >
+                <IconPanelLeftOutlineRegular size={14} className={css.workspaceSidebarIcon} />
+                <span className={css.actionBtnLabel}>{t("header.workspaceButton")}</span>
+              </button>
+            </Tooltip>
+          )}
         </div>
       </div>
 

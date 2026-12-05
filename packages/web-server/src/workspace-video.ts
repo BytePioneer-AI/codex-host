@@ -34,10 +34,11 @@ export async function serveWorkspaceMedia(
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,
-  workspace: (sessionId: string) => string | undefined,
+  workspace: (sessionId: string) => string | undefined | Promise<string | undefined>,
 ): Promise<void> {
   response.setHeader("Cache-Control", "private, no-store");
-  const root = workspace(url.searchParams.get("sessionId") ?? "");
+  const root = await workspace(url.searchParams.get("sessionId") ?? "");
+  if (response.destroyed || response.writableEnded) return;
   const path = url.searchParams.get("path");
   if (!root || !path || path.includes("\0")) {
     response.writeHead(404).end();

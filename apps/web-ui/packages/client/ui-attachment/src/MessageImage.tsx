@@ -49,25 +49,6 @@ function sharedImageObserverFor(root: Element | null): SharedImageObserver {
   return created;
 }
 
-function isFrameNearViewport(frame: HTMLElement, scrollport: Element | null): boolean {
-  if (scrollport === null) {
-    const viewHeight = typeof window !== "undefined" ? window.innerHeight : 0;
-    if (viewHeight <= 0) return true;
-    const rect = frame.getBoundingClientRect();
-    if (rect.height <= 0 && rect.width <= 0) return true;
-    return rect.bottom >= -IMAGE_LOAD_MARGIN_PX && rect.top <= viewHeight + IMAGE_LOAD_MARGIN_PX;
-  }
-  if (scrollport.clientHeight <= 0) return true;
-  const rootRect = scrollport.getBoundingClientRect();
-  const rect = frame.getBoundingClientRect();
-  if (rootRect.height <= 0 && rect.height <= 0) return true;
-  if (rootRect.height > 0 && rect.width <= 0 && rect.height <= 0) return false;
-  return (
-    rect.bottom >= rootRect.top - IMAGE_LOAD_MARGIN_PX &&
-    rect.top <= rootRect.bottom + IMAGE_LOAD_MARGIN_PX
-  );
-}
-
 /** Scoped handle for a full-resolution original image URL opened in the lightbox. */
 export interface OriginalImageLease {
   readonly url: string;
@@ -245,10 +226,6 @@ export function MessageImage({
     const frame = frameRef.current;
     if (frame === null) return;
     const scrollport = frame.closest("[data-conversation-scroll]");
-    if (isFrameNearViewport(frame, scrollport)) {
-      setNearViewport(true);
-      return;
-    }
     const shared = sharedImageObserverFor(scrollport);
     shared.callbacks.set(frame, () => {
       setNearViewport(true);

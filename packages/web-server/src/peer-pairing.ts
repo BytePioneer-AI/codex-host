@@ -1,10 +1,11 @@
 import type * as c from "@codexhost/shared-contracts";
 import type { PeerHostClient } from "./peer-host-client.ts";
-import { parsePeerUrl } from "./peer-host-store.ts";
+import { isSshPeerRecord, parsePeerUrl } from "./peer-host-store.ts";
 
-export type ResolvePeerSelfShare = (
-  preferredOrigin?: string,
-) => Promise<{ origin: string; token: string; name: string } | { error: string }>;
+type PeerShare = { origin: string; token: string; name: string };
+type PairingIssue = { error: string; status?: "failed" | "skipped" };
+
+export type ResolvePeerSelfShare = (preferredOrigin?: string) => Promise<PeerShare | PairingIssue>;
 
 const SELF_ORIGIN_KINDS = [
   "public",
@@ -14,21 +15,30 @@ const SELF_ORIGIN_KINDS = [
   "lan",
 ] as const;
 
+export function collectPeerShareOrigins(
+  urls: readonly c.WebNetworkAccessUrl[],
+): c.RemotePeerShareOrigin[] {
+  const origins = new Map<string, c.RemotePeerShareOrigin>();
+  for (const kind of SELF_ORIGIN_KINDS) {
+    for (const entry of urls) {
+      if (entry.kind !== kind) continue;
+      try {
+        const { origin } = parsePeerUrl(entry.url);
+        if (!origins.has(origin)) origins.set(origin, { origin, kind });
+      } catch {
+        // Ignore invalid or non-shareable URLs.
+      }
+    }
+  }
+  return [...origins.values()];
+}
+
 export function resolvePeerSelfOrigin(
   urls: readonly c.WebNetworkAccessUrl[],
   preferredOrigin: string | undefined,
   loopbackFallback?: string,
 ): { origin: string } | { error: string } {
-  const origins = SELF_ORIGIN_KINDS.flatMap((kind) =>
-    urls.flatMap((entry) => {
-      if (entry.kind !== kind) return [];
-      try {
-        return [parsePeerUrl(entry.url).origin];
-      } catch {
-        return [];
-      }
-    }),
-  );
+  const origins = collectPeerShareOrigins(urls).map(({ origin }) => origin);
   if (origins.length === 0 && loopbackFallback !== undefined) origins.push(loopbackFallback);
   if (preferredOrigin !== undefined) {
     try {
@@ -43,6 +53,35 @@ export function resolvePeerSelfOrigin(
   return origin === undefined
     ? { error: "This Host has no shareable network address" }
     : { origin };
+}
+
+function resolveIntroducedPeerShare(
+  peer: PeerHostClient,
+  preferredOrigin: string | undefined,
+): PeerShare | PairingIssue {
+  const { origin, token, name } = peer.record;
+  const candidates = peer.manifest?.shareOrigins ?? [];
+  const ssh = isSshPeerRecord(peer.record);
+  if (preferredOrigin !== undefined) {
+    if (
+      (!ssh && preferredOrigin === origin) ||
+      candidates.some((c) => c.origin === preferredOrigin)
+    ) {
+      return { origin: preferredOrigin, token, name };
+    }
+    return {
+      error: "The requested address is not a shareable address of the introduced Host",
+    };
+  }
+  if (!ssh) return { origin, token, name };
+  const advertised = candidates[0];
+  return advertised
+    ? { origin: advertised.origin, token, name }
+    : {
+        status: "skipped",
+        error:
+          "SSH host has no shareable network address (enable Relay, Tailscale, Public URL, or LAN access on that host to allow incoming connections)",
+      };
 }
 
 const PAIRING_CONCURRENCY = 8;
@@ -66,9 +105,10 @@ const SENSITIVE_ERROR_PATTERNS = [
   /\bbearer\s+\S+/iu,
   /[#?&]token=[^&\s#]+/iu,
   /\bhttps?:\/\/[^/\s@]+:[^/\s@]+@/iu,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/iu,
 ];
 
-function sanitizePairingError(error: string, secrets: ReadonlySet<string>): string {
+export function sanitizePairingError(error: string, secrets: ReadonlySet<string>): string {
   if (SENSITIVE_ERROR_PATTERNS.some((pattern) => pattern.test(error))) {
     return PAIRING_REDACTED_ERROR;
   }
@@ -85,20 +125,107 @@ function sanitizePairingError(error: string, secrets: ReadonlySet<string>): stri
   return error.slice(0, 1000);
 }
 
-export async function syncPeerMesh(options: {
-  targets: PeerHostClient[];
-  /** On add, only form links involving the new peer; never re-pair existing peers to each other. */
-  anchor?: PeerHostClient | undefined;
-  includeSelf: boolean;
-  includeMesh: boolean;
-  selfOrigin: string | undefined;
-  localNodeId: string | undefined;
-  resolveSelfShare: ResolvePeerSelfShare | undefined;
-  isActivePeer: (peer: PeerHostClient) => boolean;
-  peerTokens: () => string[];
-  changed: (target: PeerHostClient) => void;
-}): Promise<c.RemotePeerPairingReport> {
-  const { targets, anchor } = options;
+type SshPairingOptions = {
+  peerModes: c.RemotePeerSyncMeshParams["peerModes"];
+  resolveSshTarget: (
+    peer: PeerHostClient,
+    ssh: c.RemotePeerSshConfig,
+  ) => Promise<c.RemotePeerIntroducedSshTarget>;
+  authorizeSshKey: (
+    peer: PeerHostClient,
+    ssh: c.RemotePeerSshConfig,
+    publicKey: string,
+  ) => Promise<void>;
+  signal: AbortSignal | undefined;
+};
+
+function sshIntroducer(
+  options: SshPairingOptions & {
+    isActivePeer: (peer: PeerHostClient) => boolean;
+  },
+) {
+  const resolvedTargets = new Map<PeerHostClient, Promise<c.RemotePeerIntroducedSshTarget>>();
+  const authorizations = new Map<PeerHostClient, Promise<void>>();
+  return async (
+    target: PeerHostClient,
+    introduced: PeerHostClient,
+  ): Promise<c.RemotePeerPairingStatus> => {
+    const record = introduced.record;
+    if (!isSshPeerRecord(record) || !record.ssh)
+      throw new Error("SSH auto-pairing requires an SSH peer");
+    if (target.manifest?.capabilities?.sshPeerPairing !== 1) {
+      throw new Error(
+        "Remote peer does not support SSH auto-pairing. Upgrade it or use an address connection.",
+      );
+    }
+    const assertActive = () => {
+      options.signal?.throwIfAborted();
+      if (
+        !options.isActivePeer(target) ||
+        !options.isActivePeer(introduced) ||
+        introduced.record !== record
+      ) {
+        throw new Error("Remote peer changed during SSH auto-pairing");
+      }
+    };
+    let resolution = resolvedTargets.get(introduced);
+    if (!resolution) {
+      resolution = options.resolveSshTarget(introduced, record.ssh);
+      resolvedTargets.set(introduced, resolution);
+    }
+    const ssh = await resolution;
+    assertActive();
+    const expectedNodeId = introduced.manifest?.nodeId ?? record.nodeId;
+    const prepared = await target.prepareSshIntroduce({ ssh, expectedNodeId }, options.signal);
+    if (prepared.status === "existing") return "existing";
+    if (!prepared.publicKey || !prepared.keyId)
+      throw new Error("Remote peer returned an invalid SSH preparation result");
+    const { ssh: config } = record;
+    const { publicKey } = prepared;
+    // Serialize writes to each host so two appends cannot race in authorized_keys.
+    const authorize = (authorizations.get(introduced) ?? Promise.resolve())
+      .catch(() => {})
+      .then(() => {
+        assertActive();
+        return options.authorizeSshKey(introduced, config, publicKey);
+      });
+    authorizations.set(introduced, authorize);
+    await authorize;
+    assertActive();
+    return (
+      await target.introduce(
+        {
+          transportKind: "ssh",
+          ssh,
+          keyId: prepared.keyId,
+          expectedNodeId,
+          name: record.name,
+          color: record.color,
+        },
+        options.signal,
+      )
+    ).status;
+  };
+}
+
+export async function syncPeerMesh(
+  options: SshPairingOptions & {
+    targets: PeerHostClient[];
+    /** On add, only form links involving the new peer; never re-pair existing peers to each other. */
+    anchor?: PeerHostClient | undefined;
+    includeSelf: boolean;
+    includeMesh: boolean;
+    selfOrigin: string | undefined;
+    peerOrigins: c.RemotePeerSyncMeshParams["peerOrigins"];
+    localNodeId: string | undefined;
+    resolveSelfShare: ResolvePeerSelfShare | undefined;
+    isActivePeer: (peer: PeerHostClient) => boolean;
+    peerTokens: () => string[];
+    changed: (target: PeerHostClient) => void;
+  },
+): Promise<c.RemotePeerPairingReport> {
+  const { targets, anchor, peerOrigins, peerModes } = options;
+  const introduceSsh = sshIntroducer(options);
   const selfTargets = options.includeSelf ? (anchor ? [anchor] : targets) : [];
   const jobs: PairingJob[] = selfTargets.map((target) => ({ target, introduced: "local" }));
   if (options.includeMesh) {
@@ -159,11 +286,49 @@ export async function syncPeerMesh(options: {
           return;
         }
       }
-      const share = introduced === "local" ? selfShare : introduced.record;
+      const peerId = introducedRecord?.peerId;
+      const mode =
+        peerId !== undefined && peerModes && Object.hasOwn(peerModes, peerId)
+          ? peerModes[peerId]
+          : undefined;
+      if (mode === "outbound-only") {
+        results[i] = {
+          ...step,
+          status: "skipped",
+          error: "Host is set to outbound-only for this sync",
+        };
+        return;
+      }
+      if (mode === "ssh" && introduced !== "local") {
+        try {
+          const status = await introduceSsh(target, introduced);
+          results[i] = { ...step, status };
+          refreshed.add(target);
+        } catch (error) {
+          results[i] = {
+            ...step,
+            status: "failed",
+            error: sanitizePairingError(
+              error instanceof Error ? error.message : "SSH auto-pairing failed",
+              secrets,
+            ),
+          };
+        }
+        return;
+      }
+      const share =
+        introduced === "local"
+          ? selfShare
+          : resolveIntroducedPeerShare(
+              introduced,
+              peerOrigins && Object.hasOwn(peerOrigins, introduced.record.peerId)
+                ? peerOrigins[introduced.record.peerId]
+                : undefined,
+            );
       if (!share || "error" in share) {
         results[i] = {
           ...step,
-          status: "failed",
+          status: share?.status ?? "failed",
           error: sanitizePairingError(
             share?.error ?? "This Host has no shareable connection",
             secrets,
@@ -179,13 +344,16 @@ export async function syncPeerMesh(options: {
           : (introduced.manifest?.nodeId ?? introduced.record.nodeId);
       const color = introduced === "local" ? undefined : introduced.record.color;
       try {
-        const { status } = await target.introduce({
-          origin: share.origin,
-          token: share.token,
-          name: share.name,
-          ...(color !== undefined ? { color } : {}),
-          ...(nodeId !== undefined ? { expectedNodeId: nodeId } : {}),
-        });
+        const { status } = await target.introduce(
+          {
+            origin: share.origin,
+            token: share.token,
+            name: share.name,
+            ...(color !== undefined ? { color } : {}),
+            ...(nodeId !== undefined ? { expectedNodeId: nodeId } : {}),
+          },
+          options.signal,
+        );
         results[i] = { ...step, status };
         refreshed.add(target);
       } catch (error) {
@@ -201,8 +369,8 @@ export async function syncPeerMesh(options: {
 
   await inBatches([...refreshed], async (target) => {
     if (!options.isActivePeer(target)) return;
-    await target.probe().catch(() => undefined);
-    options.changed(target);
+    await target.probe(options.signal).catch(() => undefined);
+    if (options.isActivePeer(target)) options.changed(target);
   });
 
   for (const token of options.peerTokens()) secrets.add(token);

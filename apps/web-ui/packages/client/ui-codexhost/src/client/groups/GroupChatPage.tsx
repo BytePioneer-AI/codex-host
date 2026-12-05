@@ -45,6 +45,8 @@ export interface GroupChatPageFace {
   readonly loadMoreSessions?: (() => Promise<void>) | undefined;
   readonly supportsMemberSidebarVisibility?: boolean | undefined;
   readonly openFile?: GroupOpenFileHandler | undefined;
+  readonly workspaceSidebarExpanded?: HostObservable<boolean> | undefined;
+  readonly openWorkspaceSidebar?: ((mode?: "toggle" | "files") => Promise<void> | void) | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
 }
 
@@ -69,6 +71,8 @@ export function GroupChatPage({
   loadMoreSessions,
   supportsMemberSidebarVisibility,
   openFile,
+  workspaceSidebarExpanded,
+  openWorkspaceSidebar,
   hideLocalFileActions,
   t,
 }: GroupChatPageProps): ReactNode {
@@ -91,6 +95,10 @@ export function GroupChatPage({
   const currentPanelId = useSyncExternalStore(
     (fn) => (panelInfo ? panelInfo.subscribe(fn) : noopUnsubscribe),
     () => (panelInfo ? panelInfo.getSnapshot().activePanelId : null),
+  );
+  const isWorkspaceSidebarExpanded = useSyncExternalStore(
+    (fn) => (workspaceSidebarExpanded ? workspaceSidebarExpanded.subscribe(fn) : noopUnsubscribe),
+    () => (workspaceSidebarExpanded ? workspaceSidebarExpanded.getSnapshot() : false),
   );
   const isPanelActive =
     panelInfo === undefined || groupPanelId === undefined || currentPanelId === groupPanelId;
@@ -387,6 +395,21 @@ export function GroupChatPage({
         groupStore={groupStore}
         onOpenAddMember={() => setAddMemberOpen(true)}
         supportsMemberSidebarVisibility={supportsMemberSidebarVisibility}
+        workspaceSidebarExpanded={isWorkspaceSidebarExpanded}
+        onToggleWorkspaceSidebar={
+          openWorkspaceSidebar === undefined
+            ? undefined
+            : () => {
+                void Promise.resolve(openWorkspaceSidebar("toggle")).catch(() => undefined);
+              }
+        }
+        onOpenWorkspaceFiles={
+          openWorkspaceSidebar === undefined
+            ? undefined
+            : () => {
+                void Promise.resolve(openWorkspaceSidebar("files")).catch(() => undefined);
+              }
+        }
         t={t}
       />
 

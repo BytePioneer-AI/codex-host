@@ -28,6 +28,7 @@ export interface PeerRecord {
   transportKind?: RemotePeerTransportKind | undefined;
   ssh?: RemotePeerSshConfig | undefined;
   sshKeyPath?: string | undefined;
+  sshIntroduced?: true | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -43,6 +44,7 @@ const peerRecordSchema = z.object({
   transportKind: remotePeerTransportKindSchema.optional(),
   ssh: remotePeerSshConfigSchema.optional(),
   sshKeyPath: z.string().min(1).max(1024).optional(),
+  sshIntroduced: z.literal(true).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -93,6 +95,7 @@ function sanitizePeerRecordForPersistence(record: PeerRecord): PeerRecord {
     };
   }
   if (record.sshKeyPath !== undefined) persisted.sshKeyPath = record.sshKeyPath;
+  if (record.sshIntroduced) persisted.sshIntroduced = true;
   return persisted;
 }
 

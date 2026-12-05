@@ -6,6 +6,19 @@
   overflow: hidden;
 }
 
+.fallback {
+  min-width: 0;
+  margin: 16px 0;
+}
+
+.fallback:not(:last-child) {
+  margin-bottom: 11px;
+}
+
+.fallback > :global(.md-code-block) {
+  margin: 0;
+}
+
 .header {
   display: flex;
   align-items: center;

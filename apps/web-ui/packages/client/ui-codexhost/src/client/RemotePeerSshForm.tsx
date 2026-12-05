@@ -1,6 +1,7 @@
 /** SSH remote peer connection fields, test feedback, and focused remote setup view. */
 import { useId, useState, type ReactNode } from "react";
 import type { RemotePeerColor } from "@codexhost/shared-contracts";
+import { SelectField } from "@deepseek-ai/dsh-client-ui-primitives";
 import { CheckMarkIcon } from "./RemoteHostIcon.tsx";
 import type { RemotePeersTranslate } from "./RemotePeerPairing.tsx";
 import type { RemotePeerSshConfigHost, RemotePeerSshTestResult } from "./ssh-peer-contracts.ts";
@@ -308,32 +309,30 @@ export function RemotePeerSshForm({
           <label htmlFor={configSelectId} className={css.label}>
             {t("remotePeers.ssh.configHost")}
           </label>
-          <select
+          <SelectField
             id={configSelectId}
-            className={css.selfOriginSelect}
             value={selectedConfigAlias}
             disabled={disabled}
-            onChange={(event) => onSelectConfigHost(event.target.value)}
-          >
-            <option value="">{t("remotePeers.ssh.configHostPlaceholder")}</option>
-            {configHosts.map((entry) => {
-              const targetSummary = [
-                entry.user ? `${entry.user}@${entry.hostName ?? entry.alias}` : entry.hostName,
-                entry.port !== undefined && entry.port !== 22 ? `:${String(entry.port)}` : "",
-              ]
-                .filter(Boolean)
-                .join("");
-              const label =
-                targetSummary && targetSummary !== entry.alias
-                  ? `${entry.alias} (${targetSummary})`
-                  : entry.alias;
-              return (
-                <option key={entry.alias} value={entry.alias}>
-                  {label}
-                </option>
-              );
-            })}
-          </select>
+            options={[
+              { value: "", label: t("remotePeers.ssh.configHostPlaceholder") },
+              ...configHosts.map((entry) => {
+                const targetSummary = [
+                  entry.user ? `${entry.user}@${entry.hostName ?? entry.alias}` : entry.hostName,
+                  entry.port !== undefined && entry.port !== 22 ? `:${String(entry.port)}` : "",
+                ]
+                  .filter(Boolean)
+                  .join("");
+                return {
+                  value: entry.alias,
+                  label: entry.alias,
+                  ...(targetSummary && targetSummary !== entry.alias
+                    ? { description: targetSummary }
+                    : {}),
+                };
+              }),
+            ]}
+            onChange={onSelectConfigHost}
+          />
         </div>
       )}
 

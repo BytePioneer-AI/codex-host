@@ -20,7 +20,11 @@ import {
 } from "../contract/turn-process.ts";
 import { storedTurnProcessEntry } from "../stores.ts";
 import { useNearViewport } from "./near-viewport.ts";
-import { isSearchableHiddenSupported, useSearchableHidden } from "./searchable-hidden.ts";
+import {
+  isSearchableHiddenSupported,
+  useDeferredSearchableMount,
+  useSearchableHidden,
+} from "./searchable-hidden.ts";
 import { useTurnAnnotations } from "./turn-annotations.ts";
 import css from "./ChatView.module.css";
 
@@ -28,6 +32,8 @@ interface ChatNodeSeatProps extends Omit<ChatNodeOwnerProps, "responseAnnotation
   readonly nodeKey: string;
   /** Optional node key targeted by an active response-annotation jump so folded process seats auto-expand. */
   readonly revealNodeKey?: string | undefined;
+  /** True when an ancestor collapsed group already waited for deferred searchable hydration. */
+  readonly deferParentHydrated?: boolean | undefined;
   /** A replaced Builder must rebind keyed hooks even when references and keys survive. */
   readonly nodeStore: ChatNodeStore;
   readonly useChatNode: ChatViewSlotProps["useChatNode"];
@@ -249,6 +255,7 @@ function seatEmptyCoordinatorFor(doc: Document): SeatEmptyCoordinator | null {
 export const ChatNodeSeat = memo(function ChatNodeSeat({
   nodeKey,
   revealNodeKey,
+  deferParentHydrated,
   groupPart,
   nodeStore,
   useChatNode,
@@ -346,15 +353,20 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     processAnswer && foldable && processPresentation.compactAnswer && !processOpen;
   const processHidden = controllerInactive || (foldable && processMember && !processOpen);
   const searchableHidden = isSearchableHiddenSupported();
-  const [mountedWhileVisible, setMountedWhileVisible] = useState(!processHidden);
-  if (!processHidden && !mountedWhileVisible) {
-    setMountedWhileVisible(true);
-  }
-  const shouldRenderSlot = !processHidden || searchableHidden || mountedWhileVisible;
   const revealProcess = useCallback(() => {
     if (processMember) setOpen(true);
   }, [processMember, setOpen]);
   const wrapperRef = useSearchableHidden(processHidden, revealProcess);
+  const searchableReady = useDeferredSearchableMount(
+    processHidden,
+    wrapperRef,
+    deferParentHydrated === true,
+  );
+  const [mountedWhileVisible, setMountedWhileVisible] = useState(!processHidden);
+  if (!processHidden && !mountedWhileVisible) {
+    setMountedWhileVisible(true);
+  }
+  const shouldRenderSlot = !processHidden || searchableReady || mountedWhileVisible;
   useLayoutEffect(() => {
     if (revealNodeKey === nodeKey && foldable && !processOpen) {
       setOpen(true);

@@ -158,7 +158,7 @@ export interface RemoteWorkspaceDownloadDelegate {
 export async function issueWorkspaceDownloadTicket(
   response: ServerResponse,
   body: string,
-  workspace: (sessionId: string) => string | undefined,
+  workspace: (sessionId: string) => string | undefined | Promise<string | undefined>,
   tickets: WorkspaceDownloadTickets,
   owner?: string,
   remote?: RemoteWorkspaceDownloadDelegate,
@@ -181,7 +181,8 @@ export async function issueWorkspaceDownloadTicket(
   ) {
     return;
   }
-  const root = workspace(sessionId);
+  const root = await workspace(sessionId);
+  if (response.destroyed || response.writableEnded) return;
   if (!root || !path || CONTROL_CHAR_PATTERN.test(path) || UNC_OR_DEVICE_PATH_PATTERN.test(path)) {
     response.writeHead(404).end();
     return;
@@ -242,7 +243,7 @@ export async function downloadWorkspaceFile(
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,
-  workspace: (sessionId: string) => string | undefined,
+  workspace: (sessionId: string) => string | undefined | Promise<string | undefined>,
   grant?: WorkspaceDownloadGrant,
   remote?: RemoteWorkspaceDownloadDelegate,
 ): Promise<void> {
@@ -252,7 +253,8 @@ export async function downloadWorkspaceFile(
   }
   const sessionId = grant ? grant.sessionId : (url.searchParams.get("sessionId") ?? "");
   const path = grant ? grant.path : url.searchParams.get("path");
-  const root = workspace(sessionId);
+  const root = await workspace(sessionId);
+  if (response.destroyed || response.writableEnded) return;
   if (!root || !path || CONTROL_CHAR_PATTERN.test(path) || UNC_OR_DEVICE_PATH_PATTERN.test(path)) {
     response.writeHead(404).end();
     return;

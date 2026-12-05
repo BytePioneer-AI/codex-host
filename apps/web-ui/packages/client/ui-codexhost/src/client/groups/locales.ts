@@ -54,6 +54,9 @@ export const en = {
   "header.relayPausedBadge": "Relay paused",
   "header.settings": "Group settings",
   "header.workspace": "Workspace: {name}",
+  "header.workspaceButton": "Workspace",
+  "header.workspaceOpenTooltip": "Open workspace sidebar",
+  "header.workspaceCloseTooltip": "Collapse workspace sidebar",
   "memory.title": "Shared Room Memory",
   "memory.description":
     "Durable decisions, goals, and handoff notes shared across harnesses — re-injected automatically after updates or compaction.",
@@ -262,6 +265,18 @@ export const en = {
   "editor.setAsLeader": "Set as lead",
   "editor.leaderCurrent": "Leader: {name}",
   "editor.leaderPickHint": "Pick members below to assign a leader",
+  "editor.worktreeAutoInitProjectless":
+    "No workspace bound: Git will be auto-initialized with an empty commit in the auto-allocated directory.",
+  "editor.worktreeAutoInitChecking":
+    "Checking Git status: if this folder has no Git repository or commits yet, Git will be auto-initialized with an empty initial commit without touching existing files.",
+  "editor.worktreeAutoInitCheckFailed":
+    "Could not verify Git status: if this folder has no Git repository or commits yet, Git will be auto-initialized with an empty initial commit without touching existing files.",
+  "editor.worktreeAutoInitNoGit":
+    "This folder is not a Git repository yet: Git will be auto-initialized with an empty initial commit without touching existing files.",
+  "editor.worktreeAutoInitNoCommits":
+    "This Git repository has no commits yet: an empty initial commit will be created automatically without touching existing files.",
+  "editor.worktreeHeadUnresolved":
+    "Current HEAD cannot be resolved (for example, on an unborn orphan branch in a repository with existing commits). An initial commit is only created automatically when the repository has no commits at all—switch to a committed branch or create a commit first.",
   "editor.removeSelected": "Remove {name}",
   "editor.footerAutoName": "Auto-named from members if left blank",
   "editor.footerSelectedCount": "{count} selected",
@@ -374,6 +389,9 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "header.relayPausedBadge": "接力已暂停",
   "header.settings": "群设置",
   "header.workspace": "工作区：{name}",
+  "header.workspaceButton": "工作区",
+  "header.workspaceOpenTooltip": "打开工作区侧边栏",
+  "header.workspaceCloseTooltip": "收起工作区侧边栏",
   "memory.title": "群聊共享记忆",
   "memory.description": "跨 Harness 共享的决策、目标与交接状态，更新或上下文压缩后自动回注。",
   "memory.placeholder":
@@ -578,6 +596,18 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "editor.setAsLeader": "设为领队",
   "editor.leaderCurrent": "领队：{name}",
   "editor.leaderPickHint": "请先在下方选择成员",
+  "editor.worktreeAutoInitProjectless":
+    "未绑定工作区：将在自动分配的目录中自动初始化 Git（仅空初始提交）以创建独立 Worktree。",
+  "editor.worktreeAutoInitChecking":
+    "正在检测目录 Git 状态：若当前目录尚无 Git 仓库或整个仓库暂无提交，开启独立 Worktree 时将自动初始化并创建空初始提交（不修改或提交已有文件）。",
+  "editor.worktreeAutoInitCheckFailed":
+    "暂未能确认目录 Git 状态：若当前目录尚无 Git 仓库或整个仓库暂无提交，开启独立 Worktree 时将自动初始化并创建空初始提交（不修改或提交已有文件）。",
+  "editor.worktreeAutoInitNoGit":
+    "当前文件夹尚无 Git 仓库：将自动初始化并创建空初始提交（不修改或提交已有文件）。",
+  "editor.worktreeAutoInitNoCommits":
+    "当前 Git 仓库尚无提交：将自动创建空初始提交（不修改或提交已有文件）以创建 Worktree。",
+  "editor.worktreeHeadUnresolved":
+    "当前 HEAD 无法解析（例如已有提交历史的仓库正处于无提交的 orphan 分支）。仅当整个仓库没有任何提交时才会自动创建初始提交，请先切换分支或提交后再使用独立 Worktree。",
   "editor.removeSelected": "移除 {name}",
   "editor.footerAutoName": "未填群名时将自动按成员生成",
   "editor.footerSelectedCount": "已选 {count} 位成员",

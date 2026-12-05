@@ -14,6 +14,7 @@
       "default": "./lib/client.js"
     },
     "./thread-reference": "./src/client/thread-reference.ts",
+    "./host-path-reference": "./src/client/host-path-reference.ts",
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },

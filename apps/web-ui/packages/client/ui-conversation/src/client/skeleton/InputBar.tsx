@@ -35,7 +35,7 @@ import type {} from "@deepseek-ai/dsh-goal/client";
 // wire types: apiproxy's sessions contract declares it, and client-runtime's
 // api-remotes import already places it in every client program.
 import type { Translate } from "@deepseek-ai/dsh-client-ui-slots";
-import type { ComposerBarProps } from "../contract/slots.ts";
+import type { ComposerBarProps, DroppedDirectories } from "../contract/slots.ts";
 import type { DraftAttachmentId, DraftResponseAnnotation } from "../contract/input.ts";
 import { DraftEditor } from "../input/editor/DraftEditor.tsx";
 import { registerComposerKeymap } from "../input/editor/keymap.ts";
@@ -427,14 +427,17 @@ export const InputBar = memo(function InputBar({
   // refused as a whole batch, announced immediately, and never enters the
   // rail. Only images have projected size/count limits. Ordinary files upload
   // verbatim as soon as they are picked, without size/count/total quotas.
+  // Shown Session, read when a Host folder lookup settles after the user may have switched away.
+  const shownSessionRef = useRef(sessionId);
+  shownSessionRef.current = sessionId;
   const intakeFiles = useCallback(
-    (files: readonly File[], directories?: ReadonlySet<File>): void => {
+    (files: readonly File[], directories?: DroppedDirectories): void => {
       if (subagent !== null || addFiles === undefined || files.length === 0) return;
       if (!attachmentsEnabled) {
         showToast(t("attachment.unavailable"));
         return;
       }
-      const rejected = ((): string | null => {
+      const rejected = ((): string | null | Promise<string | null | undefined> => {
         if (
           imagesOnly &&
           files.some(
@@ -464,13 +467,43 @@ export const InputBar = memo(function InputBar({
         }
         return addFiles(files, directories);
       })();
+      if (rejected instanceof Promise) {
+        // Folders located on the Host land later; report what they settle to,
+        // and refocus only if the Session they were dropped on is still shown.
+        const dropSession = sessionId;
+        void rejected.then(
+          (message) => {
+            // A Session shown since the drop is not told about another Session's folders.
+            // undefined: the draft was sent or replaced meanwhile; nothing landed.
+            if (message === undefined || shownSessionRef.current !== dropSession) return;
+            if (message !== null) showToast(message);
+            // In a split view, refocus only while this pane still holds focus.
+            else if (splitFocusedRef.current) setIntakeFocusSeq((seq) => seq + 1);
+          },
+          (error: unknown) => {
+            if (shownSessionRef.current !== dropSession) return;
+            showToast(error instanceof Error ? error.message : String(error));
+          },
+        );
+        return;
+      }
       if (rejected !== null) {
         showToast(rejected);
         return;
       }
       setIntakeFocusSeq((seq) => seq + 1);
     },
-    [subagent, addFiles, attachmentsEnabled, imagesOnly, attachments, imageLimits, showToast, t],
+    [
+      subagent,
+      addFiles,
+      attachmentsEnabled,
+      imagesOnly,
+      attachments,
+      imageLimits,
+      showToast,
+      t,
+      sessionId,
+    ],
   );
 
   const canAcceptDrop =

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import path from "node:path";
 import type { MappingStore } from "@codexhost/mapping-store";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
@@ -35,7 +36,7 @@ import {
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
-import { isGitWorkingTree } from "./delegation-worktree.js";
+import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import {
@@ -555,8 +556,24 @@ export class GroupRoomHost {
     });
   }
 
-  async inspectCwd({ cwd }: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
-    return { isGitRepo: await isGitWorkingTree(cwd) };
+  async inspectCwd({ cwd, roomId }: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
+    let ceilingDirectory: string | undefined;
+    if (roomId !== undefined) {
+      const room = await this.options.store.getGroupRoom(roomId);
+      if (room?.projectlessWorkspace && path.resolve(cwd) === path.resolve(room.defaultCwd)) {
+        ceilingDirectory = path.dirname(room.defaultCwd);
+      }
+    }
+    const [inspection, autoInitGitSupported] = await Promise.all([
+      inspectGitWorkingTree(cwd, { ceilingDirectory }),
+      canAutoInitGitDirectory(cwd, { ceilingDirectory }),
+    ]);
+    return {
+      isGitRepo: inspection.isGitRepo,
+      hasCommits: inspection.hasCommits,
+      hasHeadCommit: inspection.hasHeadCommit,
+      autoInitGitSupported,
+    };
   }
 
   async create(input: GroupsCreateParams) {

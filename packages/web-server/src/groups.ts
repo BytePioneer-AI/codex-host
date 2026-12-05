@@ -481,6 +481,7 @@ export class WebGroups {
       const target = parsed.roomId !== undefined ? this.resolveTarget(parsed.roomId) : undefined;
       const raw = await (target?.peer?.host ?? this.host).request(GROUPS_INSPECT_CWD_METHOD, {
         cwd: parsed.cwd,
+        ...(target !== undefined ? { roomId: target.nativeRoomId } : {}),
       });
       return groupsInspectCwdResultSchema.parse(raw);
     });

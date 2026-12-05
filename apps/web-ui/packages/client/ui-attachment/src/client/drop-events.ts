@@ -1,20 +1,28 @@
 /** Document drag-and-drop listeners owned by one mounted attachment view. */
-import type { ComposerAttachmentsProps } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type {
+  ComposerAttachmentsProps,
+  DroppedDirectories,
+} from "@deepseek-ai/dsh-client-ui-conversation/client";
 
 /**
- * Members of a drop that are directories. The `File` a directory drop yields
- * is indistinguishable from an empty file, so the entry API is the only
- * source of that fact; browsers without it report no directories.
+ * Members of a drop that are directories, with their entries. The `File` a
+ * directory drop yields is indistinguishable from an empty file, so the entry
+ * API is the only source of that fact; browsers without it report no
+ * directories.
  */
-function droppedDirectories(dataTransfer: DataTransfer, files: readonly File[]): ReadonlySet<File> {
-  const directories = new Set<File>();
+function droppedDirectories(
+  dataTransfer: DataTransfer,
+  files: readonly File[],
+): DroppedDirectories {
+  const directories = new Map<File, FileSystemDirectoryEntry | undefined>();
   let fileIndex = 0;
   for (const item of dataTransfer.items) {
     if (item.kind !== "file") continue;
     const file = files[fileIndex++];
     if (typeof item.webkitGetAsEntry !== "function") continue;
-    if (item.webkitGetAsEntry()?.isDirectory !== true) continue;
-    if (file !== undefined) directories.add(file);
+    const entry = item.webkitGetAsEntry();
+    if (entry?.isDirectory !== true) continue;
+    if (file !== undefined) directories.set(file, entry as FileSystemDirectoryEntry);
   }
   return directories;
 }

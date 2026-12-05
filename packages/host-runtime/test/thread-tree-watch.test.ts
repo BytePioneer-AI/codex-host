@@ -12,7 +12,11 @@ import {
 } from "@codexhost/shared-contracts";
 import { expect, it, vi } from "vitest";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
-import { ThreadTreeWatch, limitTreeEdges } from "../src/thread-tree-watch.js";
+import {
+  ThreadTreeWatch,
+  limitTreeEdges,
+  projectDesktopTreeEdges,
+} from "../src/thread-tree-watch.js";
 
 it("detects native archives on a cold watch even when status arrived first", async () => {
   vi.useFakeTimers();
@@ -825,4 +829,256 @@ it("keeps the cooldown when the official backend stops right after a failed requ
     watch.close();
     vi.useRealTimers();
   }
+});
+
+it("remaps attached external and official Side Chat delegations only for Desktop watch while preserving Web edges", async () => {
+  const send = vi.fn<(message: JsonObject) => Promise<void>>(async () => {});
+  const readOfficial = vi.fn(async (id: string) => {
+    if (id === "official-side-chat") {
+      return {
+        result: {
+          thread: {
+            id,
+            attachedToThreadId: "official-main",
+            forkedFromId: "official-main",
+            status: { type: "idle" },
+          },
+        },
+      };
+    }
+    if (id === "official-main" || id === "official-plain-fork" || id === "codex-child") {
+      return {
+        result: {
+          thread: {
+            id,
+            ...(id === "official-plain-fork" ? { forkedFromId: "official-main" } : {}),
+            status: { type: "idle" },
+          },
+        },
+      };
+    }
+    return { error: { code: -32600, message: `Missing official thread ${id}` } };
+  });
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: {
+      readWithDelegations: async () => ({
+        parents: {
+          "codex-child": "ext-side-chat",
+          grandchild: "codex-child",
+          "deepseek-child": "official-side-chat",
+          "plain-fork-child": "official-plain-fork",
+          "orphan-child": "orphaned-side-chat",
+        },
+        delegations: {
+          "codex-child": { createdAtMs: 100 },
+          grandchild: { createdAtMs: 200 },
+          "deepseek-child": { createdAtMs: 300 },
+          "plain-fork-child": { createdAtMs: 400 },
+          "orphan-child": { createdAtMs: 500 },
+        },
+      }),
+    },
+    repository: {
+      listSummaries: async () => [
+        {
+          hostThreadId: hostThreadIdSchema.parse("ext-main"),
+          harnessId: harnessIdSchema.parse("antigravity"),
+          cwd: "/repo",
+          ephemeral: false,
+          historyMode: "paginated",
+          createdAtMs: 10,
+          updatedAtMs: 10,
+          archived: false,
+        },
+        {
+          hostThreadId: hostThreadIdSchema.parse("ext-side-chat"),
+          harnessId: harnessIdSchema.parse("antigravity"),
+          cwd: "/repo",
+          attachedToThreadId: hostThreadIdSchema.parse("ext-main"),
+          forkedFromId: hostThreadIdSchema.parse("ext-main"),
+          ephemeral: false,
+          historyMode: "paginated",
+          createdAtMs: 20,
+          updatedAtMs: 20,
+          archived: false,
+        },
+        {
+          hostThreadId: hostThreadIdSchema.parse("orphaned-side-chat"),
+          harnessId: harnessIdSchema.parse("antigravity"),
+          cwd: "/repo",
+          attachedToThreadId: hostThreadIdSchema.parse("deleted-main"),
+          ephemeral: false,
+          historyMode: "paginated",
+          createdAtMs: 25,
+          updatedAtMs: 25,
+          archived: false,
+        },
+        {
+          hostThreadId: hostThreadIdSchema.parse("deepseek-child"),
+          harnessId: harnessIdSchema.parse("deepseek"),
+          cwd: "/repo",
+          ephemeral: false,
+          historyMode: "paginated",
+          createdAtMs: 30,
+          updatedAtMs: 30,
+          archived: false,
+        },
+      ],
+    },
+    events: new ClientChannelEvents(),
+    localStatus: (id) => (id === "ext-main" || id === "deepseek-child" ? "idle" : undefined),
+    waiting: () => false,
+    readOfficial,
+    send,
+    diagnose: () => {},
+  });
+
+  try {
+    watch.officialReady();
+    await watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
+
+    const reply = send.mock.calls.find(([message]) => message.id === 1)?.[0];
+    const result = threadTreeWatchResultSchema.parse(reply?.result);
+    expect(result.snapshot.parents).toEqual({
+      "codex-child": "ext-main",
+      grandchild: "codex-child",
+      "deepseek-child": "official-main",
+      "plain-fork-child": "official-plain-fork",
+    });
+    expect(result.snapshot.delegations).toEqual({
+      "codex-child": { createdAtMs: 100 },
+      grandchild: { createdAtMs: 200 },
+      "deepseek-child": { createdAtMs: 300 },
+      "plain-fork-child": { createdAtMs: 400 },
+    });
+    expect(Object.keys(result.snapshot.nodes)).not.toContain("ext-side-chat");
+    expect(Object.keys(result.snapshot.nodes)).not.toContain("official-side-chat");
+    expect(Object.keys(result.snapshot.nodes)).not.toContain("orphaned-side-chat");
+
+    // Bounded 1-hop read confirms official-main once for official-side-chat; official-plain-fork does not trigger extra side-chat lookups.
+    expect(readOfficial).toHaveBeenCalledWith("official-main");
+    expect(readOfficial).toHaveBeenCalledWith("official-side-chat");
+
+    // Web (on-demand readSnapshot) retains the true attachment + delegation topology untouched.
+    const webSnapshot = threadTreeSnapshotSchema.parse(await watch.readSnapshot());
+    expect(webSnapshot.parents).toEqual({
+      "codex-child": "ext-side-chat",
+      grandchild: "codex-child",
+      "deepseek-child": "official-side-chat",
+      "plain-fork-child": "official-plain-fork",
+      "orphan-child": "orphaned-side-chat",
+    });
+    expect(webSnapshot.delegations).toHaveProperty("orphan-child", { createdAtMs: 500 });
+  } finally {
+    watch.close();
+  }
+});
+
+it("drops Desktop parent edges when attached Side Chats form a cycle or lack a confirmed source", async () => {
+  const send = vi.fn<(message: JsonObject) => Promise<void>>(async () => {});
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: {
+      readWithDelegations: async () => ({
+        parents: {
+          "cyclic-child": "cycle-a",
+          "missing-source-child": "missing-source-side-chat",
+        },
+        delegations: {
+          "cyclic-child": { createdAtMs: 10 },
+          "missing-source-child": { createdAtMs: 20 },
+        },
+      }),
+    },
+    repository: {
+      listSummaries: async () => [
+        {
+          hostThreadId: hostThreadIdSchema.parse("cycle-a"),
+          harnessId: harnessIdSchema.parse("antigravity"),
+          cwd: "/repo",
+          attachedToThreadId: hostThreadIdSchema.parse("cycle-b"),
+          ephemeral: false,
+          historyMode: "paginated",
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          archived: false,
+        },
+        {
+          hostThreadId: hostThreadIdSchema.parse("cycle-b"),
+          harnessId: harnessIdSchema.parse("antigravity"),
+          cwd: "/repo",
+          attachedToThreadId: hostThreadIdSchema.parse("cycle-a"),
+          ephemeral: false,
+          historyMode: "paginated",
+          createdAtMs: 2,
+          updatedAtMs: 2,
+          archived: false,
+        },
+        {
+          hostThreadId: hostThreadIdSchema.parse("missing-source-side-chat"),
+          harnessId: harnessIdSchema.parse("antigravity"),
+          cwd: "/repo",
+          attachedToThreadId: hostThreadIdSchema.parse("never-existed"),
+          ephemeral: false,
+          historyMode: "paginated",
+          createdAtMs: 3,
+          updatedAtMs: 3,
+          archived: false,
+        },
+      ],
+    },
+    events: new ClientChannelEvents(),
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      throw new Error(`Unavailable official thread ${id}`);
+    },
+    send,
+    diagnose: () => {},
+  });
+
+  try {
+    await watch.handle({ id: 2, method: THREAD_TREE_WATCH_METHOD, params: {} });
+    const reply = send.mock.calls.find(([message]) => message.id === 2)?.[0];
+    const result = threadTreeWatchResultSchema.parse(reply?.result);
+    expect(result.snapshot.parents).toEqual({});
+    expect(result.snapshot.delegations).toBeUndefined();
+    expect(Object.keys(result.snapshot.nodes)).toEqual([]);
+  } finally {
+    watch.close();
+  }
+});
+
+it("preserves deep un-remapped delegation chains while guarding remapped self-loops", () => {
+  const parents: Record<string, string> = {};
+  const delegations: Record<string, { createdAtMs: number }> = {};
+  for (let depth = 1; depth <= 20; depth += 1) {
+    const child = `hop-${depth}`;
+    parents[child] = `hop-${depth - 1}`;
+    delegations[child] = { createdAtMs: depth };
+  }
+  parents["self-loop-target"] = "loop-side-chat";
+  delegations["self-loop-target"] = { createdAtMs: 99 };
+
+  const projected = projectDesktopTreeEdges({
+    parents,
+    delegations,
+    external: new Map([
+      [
+        "loop-side-chat",
+        {
+          attachedToThreadId: hostThreadIdSchema.parse("self-loop-target"),
+        },
+      ],
+    ]),
+    official: new Map([["self-loop-target", {}]]),
+    read: new Set(),
+  });
+
+  expect(projected.parents["hop-20"]).toBe("hop-19");
+  expect(Object.keys(projected.parents)).toHaveLength(20);
+  expect(projected.delegations["hop-20"]).toEqual({ createdAtMs: 20 });
+  expect(projected.parents["self-loop-target"]).toBeUndefined();
+  expect(projected.delegations["self-loop-target"]).toBeUndefined();
 });

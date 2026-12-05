@@ -446,7 +446,7 @@ export class DevinSession implements HarnessSession {
           kind: "event",
           event: { type: "session.faulted", error: devinError(error) },
         });
-        void this.close();
+        void this.close().catch(() => {});
       }
     };
   }
@@ -544,7 +544,8 @@ export class DevinSession implements HarnessSession {
       }
       if (active.phase === "prompting") {
         const timer = setTimeout(() => {
-          if (this.#active === active && active.phase === "prompting") void this.transport.close();
+          if (this.#active === active && active.phase === "prompting")
+            void this.transport.close().catch(() => {});
         }, 5_000);
         void active.task.finally(() => clearTimeout(timer));
       }

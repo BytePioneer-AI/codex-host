@@ -18,7 +18,7 @@ import { PeerEndpointError, peerEndpoint, resolveServerVersion } from "./peer-ma
 import { servePeerAttachments } from "./peer-attachments-http.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
 import { peerPairingEnabled, servePeerPairing } from "./peer-pairing-http.ts";
-import { resolvePeerSelfOrigin } from "./peer-pairing.ts";
+import { collectPeerShareOrigins, resolvePeerSelfOrigin } from "./peer-pairing.ts";
 import { servePeerDelegation } from "./peer-delegation-http.ts";
 import { startPeerDelegationBridge } from "./peer-delegation-bridge.ts";
 import { attachPeerWatchNudge } from "./peer-watch-nudge.ts";
@@ -974,6 +974,8 @@ const server = createWebServer((request, response) => {
             groupSharedMemory: true,
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),
+            getShareOrigins: async () =>
+              collectPeerShareOrigins((await readNetworkAccess()).networkUrls).slice(0, 16),
           },
         );
         await sendPeerJson(200, result);

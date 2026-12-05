@@ -1,10 +1,11 @@
 import type * as c from "@codexhost/shared-contracts";
 import type { PeerHostClient } from "./peer-host-client.ts";
-import { parsePeerUrl } from "./peer-host-store.ts";
+import { isSshPeerRecord, parsePeerUrl } from "./peer-host-store.ts";
 
-export type ResolvePeerSelfShare = (
-  preferredOrigin?: string,
-) => Promise<{ origin: string; token: string; name: string } | { error: string }>;
+type PeerShare = { origin: string; token: string; name: string };
+type PairingIssue = { error: string; status?: "failed" | "skipped" };
+
+export type ResolvePeerSelfShare = (preferredOrigin?: string) => Promise<PeerShare | PairingIssue>;
 
 const SELF_ORIGIN_KINDS = [
   "public",
@@ -14,21 +15,30 @@ const SELF_ORIGIN_KINDS = [
   "lan",
 ] as const;
 
+export function collectPeerShareOrigins(
+  urls: readonly c.WebNetworkAccessUrl[],
+): c.RemotePeerShareOrigin[] {
+  const origins = new Map<string, c.RemotePeerShareOrigin>();
+  for (const kind of SELF_ORIGIN_KINDS) {
+    for (const entry of urls) {
+      if (entry.kind !== kind) continue;
+      try {
+        const { origin } = parsePeerUrl(entry.url);
+        if (!origins.has(origin)) origins.set(origin, { origin, kind });
+      } catch {
+        // Ignore invalid or non-shareable URLs.
+      }
+    }
+  }
+  return [...origins.values()];
+}
+
 export function resolvePeerSelfOrigin(
   urls: readonly c.WebNetworkAccessUrl[],
   preferredOrigin: string | undefined,
   loopbackFallback?: string,
 ): { origin: string } | { error: string } {
-  const origins = SELF_ORIGIN_KINDS.flatMap((kind) =>
-    urls.flatMap((entry) => {
-      if (entry.kind !== kind) return [];
-      try {
-        return [parsePeerUrl(entry.url).origin];
-      } catch {
-        return [];
-      }
-    }),
-  );
+  const origins = collectPeerShareOrigins(urls).map(({ origin }) => origin);
   if (origins.length === 0 && loopbackFallback !== undefined) origins.push(loopbackFallback);
   if (preferredOrigin !== undefined) {
     try {
@@ -43,6 +53,35 @@ export function resolvePeerSelfOrigin(
   return origin === undefined
     ? { error: "This Host has no shareable network address" }
     : { origin };
+}
+
+function resolveIntroducedPeerShare(
+  peer: PeerHostClient,
+  preferredOrigin: string | undefined,
+): PeerShare | PairingIssue {
+  const { origin, token, name } = peer.record;
+  const candidates = peer.manifest?.shareOrigins ?? [];
+  const ssh = isSshPeerRecord(peer.record);
+  if (preferredOrigin !== undefined) {
+    if (
+      (!ssh && preferredOrigin === origin) ||
+      candidates.some((c) => c.origin === preferredOrigin)
+    ) {
+      return { origin: preferredOrigin, token, name };
+    }
+    return {
+      error: "The requested address is not a shareable address of the introduced Host",
+    };
+  }
+  if (!ssh) return { origin, token, name };
+  const advertised = candidates[0];
+  return advertised
+    ? { origin: advertised.origin, token, name }
+    : {
+        status: "skipped",
+        error:
+          "SSH host has no shareable network address (enable Relay, Tailscale, Public URL, or LAN access on that host to allow incoming connections)",
+      };
 }
 
 const PAIRING_CONCURRENCY = 8;
@@ -92,13 +131,14 @@ export async function syncPeerMesh(options: {
   includeSelf: boolean;
   includeMesh: boolean;
   selfOrigin: string | undefined;
+  peerOrigins: c.RemotePeerSyncMeshParams["peerOrigins"];
   localNodeId: string | undefined;
   resolveSelfShare: ResolvePeerSelfShare | undefined;
   isActivePeer: (peer: PeerHostClient) => boolean;
   peerTokens: () => string[];
   changed: (target: PeerHostClient) => void;
 }): Promise<c.RemotePeerPairingReport> {
-  const { targets, anchor } = options;
+  const { targets, anchor, peerOrigins } = options;
   const selfTargets = options.includeSelf ? (anchor ? [anchor] : targets) : [];
   const jobs: PairingJob[] = selfTargets.map((target) => ({ target, introduced: "local" }));
   if (options.includeMesh) {
@@ -159,11 +199,19 @@ export async function syncPeerMesh(options: {
           return;
         }
       }
-      const share = introduced === "local" ? selfShare : introduced.record;
+      const share =
+        introduced === "local"
+          ? selfShare
+          : resolveIntroducedPeerShare(
+              introduced,
+              peerOrigins && Object.hasOwn(peerOrigins, introduced.record.peerId)
+                ? peerOrigins[introduced.record.peerId]
+                : undefined,
+            );
       if (!share || "error" in share) {
         results[i] = {
           ...step,
-          status: "failed",
+          status: share?.status ?? "failed",
           error: sanitizePairingError(
             share?.error ?? "This Host has no shareable connection",
             secrets,

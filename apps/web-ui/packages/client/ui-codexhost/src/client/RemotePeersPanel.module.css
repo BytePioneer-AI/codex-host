@@ -1604,6 +1604,36 @@
   min-width: 0;
 }
 
+.syncMeshHostList {
+  max-height: 240px;
+}
+
+.syncMeshHost {
+  padding-bottom: 5px;
+  min-width: 0;
+}
+
+.meshHostAddress {
+  margin: 0 6px 0 28px;
+  min-width: 0;
+}
+
+.meshHostAddress .selfOriginSelect {
+  height: 28px;
+}
+
+.meshHostAddress .selfOriginHost {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.outboundOnly {
+  display: block;
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-secondary);
+}
+
 .meshHostRow {
   display: flex;
   align-items: center;
@@ -1784,6 +1814,10 @@
   max-height: 216px;
   overflow-y: auto;
   min-width: 0;
+}
+
+.modalReportBox .pairingStepList {
+  max-height: 300px;
 }
 
 .pairingStepRow {

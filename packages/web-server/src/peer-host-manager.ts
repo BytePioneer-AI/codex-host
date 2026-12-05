@@ -595,22 +595,19 @@ export class PeerHostManager {
   }
 
   private syncMesh(params: c.RemotePeerSyncMeshParams, anchor?: PeerHostClient) {
-    if (anchor && isSshPeerRecord(anchor.record)) {
-      return Promise.resolve({ results: [] });
-    }
     const ids = params.peerIds === undefined ? undefined : new Set(params.peerIds);
     return syncPeerMesh({
       targets: [...this.clients.values()].filter(
         (client) =>
           client !== anchor &&
           client.record.enabled &&
-          !isSshPeerRecord(client.record) &&
           (ids === undefined || ids.has(client.record.peerId)),
       ),
       anchor,
       includeSelf: params.includeSelf !== false,
       includeMesh: params.includeMesh !== false,
       selfOrigin: params.selfOrigin,
+      peerOrigins: params.peerOrigins,
       localNodeId: this.localNodeId,
       resolveSelfShare: this.resolveSelfShare,
       isActivePeer: (client) =>

@@ -510,8 +510,17 @@ export class PeerHostClient {
           ...(this.record.sshKeyPath !== undefined ? { keyInstalled: true } : {}),
         }
       : undefined;
-    const { version, platform, hostname, homeDir, projects, nodeId, peerNodes, capabilities } =
-      this.manifest ?? {};
+    const {
+      version,
+      platform,
+      hostname,
+      homeDir,
+      projects,
+      nodeId,
+      peerNodes,
+      capabilities,
+      shareOrigins,
+    } = this.manifest ?? {};
     const pairedBack =
       this.rejectNodeId !== undefined && peerNodes !== undefined
         ? Object.values(peerNodes).includes(this.rejectNodeId)
@@ -528,6 +537,7 @@ export class PeerHostClient {
       ...(nodeId !== undefined ? { nodeId } : {}),
       state: this.state,
       ...(this.manifest ? { supportsPeerPairing: capabilities?.peerPairing === 1 } : {}),
+      ...(shareOrigins !== undefined ? { shareOrigins } : {}),
       ...(pairedBack === undefined ? {} : { pairedBack }),
       encrypted,
       transportKind,
@@ -680,6 +690,16 @@ export class PeerHostClient {
       );
       if (this.rejectNodeId !== undefined && manifest.nodeId === this.rejectNodeId) {
         throw Error(SELF_PAIR_ERROR);
+      }
+      // Only accept bare network origins before using advertisements in pairing or browser summaries.
+      if (manifest.shareOrigins !== undefined) {
+        manifest.shareOrigins = manifest.shareOrigins.filter(({ origin }) => {
+          try {
+            return parsePeerUrl(origin).origin === origin;
+          } catch {
+            return false;
+          }
+        });
       }
       this.probedAddresses = resolvedAddresses;
       this.manifest = manifest;
@@ -907,7 +927,9 @@ export class PeerHostClient {
     const result = c.remotePeerWorkspaceMutationResultSchema.parse(
       await (await this.fetch("/api/peer/v1/workspaces", method, params)).json(),
     );
-    this.manifest = result.manifest;
+    // Workspace mutation manifests do not advertise network access.
+    const shareOrigins = this.manifest?.shareOrigins;
+    this.manifest = { ...result.manifest, shareOrigins };
     this.changed(this.hostId);
     return result;
   }

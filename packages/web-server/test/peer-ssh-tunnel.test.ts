@@ -16,7 +16,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { it, type TestContext } from "node:test";
-import type { ChildProcess } from "node:child_process";
 import * as c from "@codexhost/shared-contracts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { AccessAuth, CredentialConnections } from "../src/auth.ts";
@@ -393,13 +392,6 @@ it("allows managed SSH loopback port directly while still blocking all other loo
   assert.equal(persistedRaw.includes("127.0.0.1"), false);
   assert.equal(persistedRaw.includes("ssh://mlops@gpu.internal:2222"), true);
   assert.ok(createdKeyPath && existsSync(createdKeyPath));
-
-  // syncMesh skips SSH peers.
-  const mesh = await rpc.dispatch(c.REMOTE_PEERS_METHODS.syncMesh, { args: {} }, localAuth);
-  assert.equal(mesh.ok, true);
-  if (mesh.ok) {
-    assert.deepEqual(mesh.value, { results: [] });
-  }
 
   // Removing the SSH peer terminates the tunnel process and removes dedicated key files.
   const removed = await rpc.dispatch(

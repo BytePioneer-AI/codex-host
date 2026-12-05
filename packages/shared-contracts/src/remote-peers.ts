@@ -105,6 +105,21 @@ export const remotePeerStateSchema = z.enum([
 ]);
 export type RemotePeerState = z.infer<typeof remotePeerStateSchema>;
 
+export const remotePeerShareOriginKindSchema = z.enum([
+  "public",
+  "relay",
+  "tailscale-funnel",
+  "tailscale-https",
+  "lan",
+]);
+export type RemotePeerShareOriginKind = z.infer<typeof remotePeerShareOriginKindSchema>;
+
+export const remotePeerShareOriginSchema = z.object({
+  origin: z.string().min(1).max(2048),
+  kind: remotePeerShareOriginKindSchema,
+});
+export type RemotePeerShareOrigin = z.infer<typeof remotePeerShareOriginSchema>;
+
 /** Browser-safe view of a configured remote peer; access tokens are never exposed. */
 export const remotePeerSummarySchema = z.object({
   peerId: remotePeerIdSchema,
@@ -114,6 +129,7 @@ export const remotePeerSummarySchema = z.object({
   color: remotePeerColorSchema.optional(),
   origin: z.string().min(1).max(2048),
   transportKind: remotePeerTransportKindSchema,
+  shareOrigins: z.array(remotePeerShareOriginSchema).max(16).optional(),
   ssh: remotePeerSshSummarySchema.optional(),
   encrypted: z.boolean(),
   enabled: z.boolean(),
@@ -204,6 +220,7 @@ export const remotePeerSyncMeshParamsSchema = z.object({
   includeSelf: z.boolean().optional(),
   includeMesh: z.boolean().optional(),
   selfOrigin: z.string().min(1).max(2048).optional(),
+  peerOrigins: z.record(remotePeerIdSchema, z.string().min(1).max(2048)).optional(),
 });
 export type RemotePeerSyncMeshParams = z.infer<typeof remotePeerSyncMeshParamsSchema>;
 
@@ -310,6 +327,7 @@ export const remotePeerManifestSchema = z.object({
     .refine((v) => Object.keys(v).length <= 128)
     .optional(),
   projects: z.array(remotePeerManifestProjectSchema),
+  shareOrigins: z.array(remotePeerShareOriginSchema).max(16).optional(),
   capabilities: remotePeerCapabilitiesSchema.optional(),
 });
 export type RemotePeerManifest = z.infer<typeof remotePeerManifestSchema>;

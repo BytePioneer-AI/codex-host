@@ -7,6 +7,7 @@ import {
   type RemotePeerPairingReport,
   type RemotePeerPairingStatus,
   type RemotePeerPairingStep,
+  type RemotePeerShareOriginKind,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
 import { accessTokenApi, remotePeersApi } from "./api.ts";
@@ -40,7 +41,7 @@ const SHAREABLE_KIND_ORDER = [
   "lan",
 ] as const;
 
-export type ShareableSelfOriginKind = (typeof SHAREABLE_KIND_ORDER)[number];
+export type ShareableSelfOriginKind = RemotePeerShareOriginKind;
 
 export interface ShareableSelfOrigin {
   origin: string;
@@ -48,13 +49,35 @@ export interface ShareableSelfOrigin {
   hostLabel: string;
 }
 
-const SELF_KIND_LABEL: Record<ShareableSelfOriginKind, Parameters<Translate>[0]> = {
+type ShareableOriginOption = Omit<ShareableSelfOrigin, "kind"> & {
+  kind: ShareableSelfOriginKind | "tailscale";
+};
+
+const ORIGIN_KIND_LABEL: Record<
+  Exclude<ShareableOriginOption["kind"], "relay">,
+  Parameters<Translate>[0]
+> = {
   public: "remotePeers.pairing.selfKind.public",
-  relay: "remotePeers.pairing.selfKind.relay",
   "tailscale-funnel": "remotePeers.pairing.selfKind.tailscaleFunnel",
   "tailscale-https": "remotePeers.pairing.selfKind.tailscaleHttps",
   lan: "remotePeers.pairing.selfKind.lan",
+  tailscale: "remotePeers.transport.tailscale",
 };
+
+function tryParseUrl(origin: string): URL | undefined {
+  try {
+    return new URL(origin);
+  } catch {
+    return undefined;
+  }
+}
+
+function shareOriginKindLabel(option: ShareableOriginOption): Parameters<Translate>[0] {
+  if (option.kind !== "relay") return ORIGIN_KIND_LABEL[option.kind];
+  return tryParseUrl(option.origin)?.hostname.endsWith(".r.chost.dev")
+    ? "remotePeers.pairing.selfKind.officialRelay"
+    : "remotePeers.pairing.selfKind.customRelay";
+}
 
 const PAIRING_STATUS_LABEL: Record<RemotePeerPairingStatus, Parameters<Translate>[0]> = {
   added: "remotePeers.pairing.status.added",
@@ -91,12 +114,7 @@ export function extractShareableSelfOrigins(
 }
 
 export function isMeshEligiblePeer(peer: RemotePeerSummaryWithSsh): boolean {
-  return (
-    peer.enabled &&
-    peer.state === "connected" &&
-    !isSshPeer(peer) &&
-    peer.supportsPeerPairing !== false
-  );
+  return peer.enabled && peer.state === "connected" && peer.supportsPeerPairing !== false;
 }
 
 export interface SelfShareOriginsState {
@@ -133,17 +151,53 @@ export function useShareableSelfOrigins(): SelfShareOriginsState {
   return state;
 }
 
+function peerShareOptions(peer: RemotePeerSummaryWithSsh): ShareableOriginOption[] {
+  const options = new Map<string, ShareableOriginOption>();
+  for (const { origin, kind } of peer.shareOrigins ?? []) {
+    const parsed = tryParseUrl(origin);
+    if (!parsed || options.has(origin)) continue;
+    options.set(origin, { origin, kind, hostLabel: parsed.host });
+  }
+  if (!isSshPeer(peer) && !options.has(peer.origin)) {
+    const parsed = tryParseUrl(peer.origin);
+    if (parsed) {
+      const { transportKind } = peer;
+      options.set(peer.origin, {
+        origin: peer.origin,
+        kind: transportKind === "ssh" || transportKind === "custom" ? "public" : transportKind,
+        hostLabel: parsed.host,
+      });
+    }
+  }
+  return [...options.values()];
+}
+
 export function SelfOriginPicker({
-  origins,
-  value,
-  onChange,
-  disabled,
   t,
+  ...props
 }: {
   origins: readonly ShareableSelfOrigin[];
   value: string | undefined;
   onChange: (origin: string) => void;
   disabled?: boolean;
+  t: Translate;
+}): ReactNode {
+  return <ShareOriginPicker {...props} label={t("remotePeers.pairing.selfAddress")} t={t} />;
+}
+
+function ShareOriginPicker({
+  origins,
+  value,
+  onChange,
+  disabled,
+  label,
+  t,
+}: {
+  origins: readonly ShareableOriginOption[];
+  value: string | undefined;
+  onChange: (origin: string) => void;
+  disabled?: boolean;
+  label?: string;
   t: Translate;
 }): ReactNode {
   const selectId = useId();
@@ -152,24 +206,33 @@ export function SelfOriginPicker({
   if (active === undefined) return null;
 
   if (origins.length === 1) {
-    return (
+    const address = (
+      <span className={css.selfOriginValue} title={active.origin}>
+        <span className={css.selfOriginKind}>{t(shareOriginKindLabel(active))}</span>
+        <span className={css.selfOriginHost}>{active.hostLabel}</span>
+      </span>
+    );
+    return label === undefined ? (
+      address
+    ) : (
       <div className={css.selfOriginRow}>
-        <span className={css.selfOriginLabel}>{t("remotePeers.pairing.selfAddress")}</span>
-        <span className={css.selfOriginValue} title={active.origin}>
-          <span className={css.selfOriginKind}>{t(SELF_KIND_LABEL[active.kind])}</span>
-          <span className={css.selfOriginHost}>{active.hostLabel}</span>
-        </span>
+        <span className={css.selfOriginLabel}>{label}</span>
+        {address}
       </div>
     );
   }
 
   return (
     <div className={css.selfOriginPicker}>
-      <label htmlFor={selectId} className={css.selfOriginLabel}>
-        {t("remotePeers.pairing.selfAddress")}
-      </label>
+      {label !== undefined && (
+        <label htmlFor={selectId} className={css.selfOriginLabel}>
+          {label}
+        </label>
+      )}
       <select
         id={selectId}
+        aria-label={label === undefined ? t("remotePeers.syncMesh.broadcastAddress") : undefined}
+        title={active.origin}
         className={css.selfOriginSelect}
         value={active.origin}
         disabled={disabled}
@@ -177,7 +240,7 @@ export function SelfOriginPicker({
       >
         {origins.map((item) => (
           <option key={item.origin} value={item.origin}>
-            {`${t(SELF_KIND_LABEL[item.kind])} · ${item.hostLabel}`}
+            {`${t(shareOriginKindLabel(item))} · ${item.hostLabel}`}
           </option>
         ))}
       </select>
@@ -197,6 +260,10 @@ function formatPairingReason(error: string | undefined, t: Translate): string | 
       return t("remotePeers.pairing.reason.noSelfShare");
     case "The requested address is not a shareable address of this Host":
       return t("remotePeers.pairing.reason.invalidSelfOrigin");
+    case "SSH host has no shareable network address (enable Relay, Tailscale, Public URL, or LAN access on that host to allow incoming connections)":
+      return t("remotePeers.syncMesh.outboundOnlyHint");
+    case "The requested address is not a shareable address of the introduced Host":
+      return t("remotePeers.pairing.reason.invalidPeerOrigin");
     case "Could not resolve this Host's shareable connection":
       return t("remotePeers.pairing.reason.selfShareFailed");
     default:
@@ -361,10 +428,7 @@ export function SyncMeshModal({
   onOpenShareTab: () => void;
   t: Translate;
 }): ReactNode {
-  const enabledPeers = useMemo(
-    () => peers.filter((peer) => peer.enabled && !isSshPeer(peer)),
-    [peers],
-  );
+  const enabledPeers = useMemo(() => peers.filter((peer) => peer.enabled), [peers]);
   const readyPeers = useMemo(
     () => enabledPeers.filter((peer) => isMeshEligiblePeer(peer)),
     [enabledPeers],
@@ -374,6 +438,9 @@ export function SyncMeshModal({
   const [selfInitDone, setSelfInitDone] = useState(false);
   const [selectedSelfOrigin, setSelectedSelfOrigin] = useState<string | undefined>(undefined);
   const [includeMesh, setIncludeMesh] = useState(true);
+  const [selectedPeerOrigins, setSelectedPeerOrigins] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
   const [selectedPeerIds, setSelectedPeerIds] = useState<ReadonlySet<string>>(
     () => new Set(readyPeers.map((peer) => peer.peerId)),
   );
@@ -397,6 +464,16 @@ export function SyncMeshModal({
   const allReadySelected = readyPeers.length > 0 && selectedReadyIds.length === readyPeers.length;
   const effectiveIncludeSelf = includeSelf && hasSelfShare;
   const effectiveIncludeMesh = includeMesh && selectedReadyIds.length >= 2;
+  const originsByPeerId = new Map(
+    readyPeers
+      .filter((peer) => selectedPeerIds.has(peer.peerId))
+      .map((peer) => {
+        const origins = peerShareOptions(peer);
+        const preferred = selectedPeerOrigins.get(peer.peerId);
+        const override = origins.find(({ origin }) => origin === preferred)?.origin;
+        return [peer.peerId, { origins, override }];
+      }),
+  );
   const canSync =
     !syncing && selectedReadyIds.length >= 1 && (effectiveIncludeSelf || effectiveIncludeMesh);
 
@@ -414,10 +491,18 @@ export function SyncMeshModal({
     setSyncing(true);
     setError(null);
     try {
+      const peerOriginEntries = effectiveIncludeMesh
+        ? [...originsByPeerId].flatMap(([id, { override }]) =>
+            override === undefined ? [] : [[id, override] as const],
+          )
+        : [];
       const result = await remotePeersApi.syncMesh({
         peerIds: selectedReadyIds,
         includeSelf: effectiveIncludeSelf,
         includeMesh: effectiveIncludeMesh,
+        ...(peerOriginEntries.length > 0
+          ? { peerOrigins: Object.fromEntries(peerOriginEntries) }
+          : {}),
         ...(effectiveIncludeSelf && effectiveSelfOrigin !== undefined
           ? { selfOrigin: effectiveSelfOrigin }
           : {}),
@@ -570,7 +655,7 @@ export function SyncMeshModal({
           {readyPeers.length === 0 ? (
             <p className={css.meshEmptyHint}>{t("remotePeers.syncMesh.noReadyHosts")}</p>
           ) : (
-            <div className={css.meshHostList}>
+            <div className={`${css.meshHostList} ${css.syncMeshHostList}`}>
               {enabledPeers.map((peer) => {
                 const eligible = isMeshEligiblePeer(peer);
                 const checked = eligible && selectedPeerIds.has(peer.peerId);
@@ -582,32 +667,57 @@ export function SyncMeshModal({
                       ? t("remotePeers.syncMesh.hostUnsupported")
                       : undefined;
 
+                const share = effectiveIncludeMesh ? originsByPeerId.get(peer.peerId) : undefined;
                 return (
-                  <label key={peer.peerId} className={css.meshHostRow} data-disabled={!eligible}>
-                    <input
-                      type="checkbox"
-                      className={css.projectCheckbox}
-                      checked={checked}
-                      disabled={syncing || !eligible}
-                      onChange={() => togglePeer(peer.peerId)}
-                    />
-                    <span
-                      className={css.colorDot}
-                      data-color={peerColor}
-                      data-state={peer.state}
-                      aria-hidden="true"
-                    />
-                    <span className={css.meshHostName}>{peer.name}</span>
-                    {unavailableReason !== undefined ? (
-                      <span className={css.meshHostStatus}>{unavailableReason}</span>
-                    ) : (
-                      <span className={css.meshHostMeta}>
-                        {peer.pairedBack === true
-                          ? t("remotePeers.pairedBack.badge")
-                          : t(TRANSPORT_LABEL[peer.transportKind])}
-                      </span>
+                  <div key={peer.peerId} className={css.syncMeshHost}>
+                    <label className={css.meshHostRow} data-disabled={!eligible}>
+                      <input
+                        type="checkbox"
+                        className={css.projectCheckbox}
+                        checked={checked}
+                        disabled={syncing || !eligible}
+                        onChange={() => togglePeer(peer.peerId)}
+                      />
+                      <span
+                        className={css.colorDot}
+                        data-color={peerColor}
+                        data-state={peer.state}
+                        aria-hidden="true"
+                      />
+                      <span className={css.meshHostName}>{peer.name}</span>
+                      {unavailableReason !== undefined ? (
+                        <span className={css.meshHostStatus}>{unavailableReason}</span>
+                      ) : (
+                        <span className={css.meshHostMeta}>
+                          {t(TRANSPORT_LABEL[peer.transportKind])}
+                        </span>
+                      )}
+                    </label>
+                    {share !== undefined && (
+                      <div className={css.meshHostAddress} role="group" aria-label={peer.name}>
+                        {share.origins.length === 0 ? (
+                          <span
+                            className={css.outboundOnly}
+                            title={t("remotePeers.syncMesh.outboundOnlyHint")}
+                          >
+                            {t("remotePeers.syncMesh.outboundOnly")}
+                          </span>
+                        ) : (
+                          <ShareOriginPicker
+                            origins={share.origins}
+                            value={share.override ?? (isSshPeer(peer) ? undefined : peer.origin)}
+                            onChange={(origin) =>
+                              setSelectedPeerOrigins((current) =>
+                                new Map(current).set(peer.peerId, origin),
+                              )
+                            }
+                            disabled={syncing}
+                            t={t}
+                          />
+                        )}
+                      </div>
                     )}
-                  </label>
+                  </div>
                 );
               })}
             </div>

@@ -14,6 +14,7 @@ import {
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -38,6 +39,8 @@ import {
   type GroupsReadMessagesResult,
   type GroupsRemoveMemberParams,
   type GroupsRemoveMemberResult,
+  type GroupsStopParams,
+  type GroupsStopResult,
   type GroupsUpdateMemberParams,
   type GroupsUpdateMemberResult,
   type GroupsUpdateMemoryParams,
@@ -268,6 +271,9 @@ export const groupsApi = {
   },
   update(params: GroupsUpdateParams): Promise<GroupsUpdateResult> {
     return groupCall<GroupsUpdateResult>(GROUPS_UPDATE_METHOD, params);
+  },
+  stop(params: GroupsStopParams): Promise<GroupsStopResult> {
+    return groupCall<GroupsStopResult>(GROUPS_STOP_METHOD, params);
   },
   delete(params: GroupsDeleteParams): Promise<GroupsDeleteResult> {
     return groupCall<GroupsDeleteResult>(GROUPS_DELETE_METHOD, params);

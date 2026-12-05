@@ -21,7 +21,7 @@ import type {
   GroupsUpdateMemoryResult,
   GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
-import { groupsApi } from "./api.ts";
+import { GroupRequestError, groupsApi } from "./api.ts";
 import { deriveSidebarGroupRooms, roomTimestampMs } from "./derive.ts";
 
 const MESSAGE_PAGE_LIMIT = 80;
@@ -442,6 +442,24 @@ export class GroupStore {
     const { room } = await groupsApi.update(params);
     this.upsertRoom(room);
     return room;
+  }
+
+  async stopRoom(roomId: string): Promise<GroupRoom> {
+    try {
+      const { room } = await groupsApi.stop({ roomId });
+      this.upsertRoom(room);
+      return room;
+    } catch (error) {
+      const unsupported =
+        (error instanceof GroupRequestError &&
+          (error.code === "rpc/method-not-found" ||
+            error.code === "http" ||
+            /not available|not found|unknown group room method/iu.test(error.message))) ||
+        (error instanceof Error &&
+          /not available|not found|unknown group room method/iu.test(error.message));
+      if (!unsupported) throw error;
+      return this.updateRoom({ roomId, relayPaused: true });
+    }
   }
 
   readMemory(roomId: string): Promise<GroupsReadMemoryResult> {

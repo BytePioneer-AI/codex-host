@@ -1623,6 +1623,11 @@ export class AppServerHost {
         maintenanceOperation(() => this.#startGroupTurn(id, context, claimWake, imagePaths)),
       activeTurn: (id) =>
         this.#externalRuntime.get(id)?.activeTurnId ?? this.#liveActiveOfficialTurnId(id),
+      isBlocked: (id) =>
+        [...this.#pendingDesktopApprovals.values()].some(({ thread }) => thread.id === id) ||
+        [...this.#pendingDesktopQuestions.values()].some(({ thread }) => thread.id === id) ||
+        this.#client.hasNativeInteractions(id) ||
+        this.#pendingDelegationQuestions(id).length > 0,
       changed: (roomId) => {
         this.clientEvents.groupsChanged(roomId);
         void this.#writer

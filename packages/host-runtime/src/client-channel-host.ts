@@ -248,6 +248,10 @@ export class ClientChannelHost {
     });
   }
 
+  hasNativeInteractions(threadId: string): boolean {
+    return (this.#native?.interactions(threadId)?.length ?? 0) > 0;
+  }
+
   nativeChannel(): NativeClientChannel {
     if (!this.#native) throw new Error("Native client channel is unavailable");
     return this.#native;

@@ -52,6 +52,7 @@ export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroup
 
 const noopUnsubscribe = (): void => {};
 const STOP_PENDING_TIMEOUT_MS = 8_000;
+const STOP_ROOM_PRE_CANCEL_BUDGET_MS = 500;
 
 export function GroupChatPage({
   groupStore,
@@ -365,11 +366,48 @@ export function GroupChatPage({
       ? undefined
       : (): void => {
           if (handleStopMember === undefined) return;
-          for (const target of liveTargets) {
-            if (!stoppingMemberIds.has(target.member.memberId)) {
-              handleStopMember(target.member.memberId, target.member.threadId);
-            }
+          const roomAtStart = room.roomId;
+          const targetsToCancel = liveTargets.filter(
+            (target) => !stoppingMemberIds.has(target.member.memberId),
+          );
+          if (targetsToCancel.length > 0) {
+            setStoppingMemberIds((prev) => {
+              const next = new Set(prev);
+              for (const target of targetsToCancel) next.add(target.member.memberId);
+              return next;
+            });
           }
+          // Pause room relays and clear queued wakes before cancelling active turns so queued
+          // members cannot immediately launch as active turns settle.
+          let preCancelTimer: number | undefined;
+          const stopRoomPromise = groupStore.stopRoom(roomAtStart).catch(() => undefined);
+          void Promise.race([
+            stopRoomPromise,
+            new Promise<void>((resolve) => {
+              preCancelTimer = window.setTimeout(resolve, STOP_ROOM_PRE_CANCEL_BUDGET_MS);
+            }),
+          ])
+            .finally(() => {
+              if (preCancelTimer !== undefined) {
+                window.clearTimeout(preCancelTimer);
+                preCancelTimer = undefined;
+              }
+            })
+            .then(() => {
+              for (const target of targetsToCancel) {
+                if (mountedRoomIdRef.current === roomAtStart) {
+                  handleStopMember(target.member.memberId, target.member.threadId);
+                } else {
+                  void sessions
+                    .using(
+                      target.member.threadId as SessionId,
+                      { source: "groupLivePreview" },
+                      (ref) => ref.binding.session.cancel(),
+                    )
+                    .catch(() => undefined);
+                }
+              }
+            });
         };
 
   const allTargetsStopping =

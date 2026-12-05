@@ -674,4 +674,55 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
       /:global\(\[data-phone-drawer\]\)\s*\.headingRetryButton\s*\{[\s\S]*?min-width:\s*44px;[\s\S]*?height:\s*44px;/,
     );
   });
+
+  it("stops a room via codexhost/groups/stop and falls back to relayPaused=true on legacy hosts", async () => {
+    const baseRoom = makeRoom("room-stop-1", "Stop Test", [{ memberId: "m-1", threadId: "t-1" }], {
+      relayPaused: false,
+    });
+    const makeStore = () =>
+      new GroupStore({
+        selectGroupPanel: () => {},
+        closeGroupPanelIfActive: () => {},
+        openNativeThread: () => {},
+        isGroupPanelActive: () => true,
+        markMemberSessionsRead: () => {},
+      });
+
+    const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+    setGroupRpcTransport(async <T>(method: string, args: Record<string, unknown>) => {
+      calls.push({ method, args });
+      if (method === "codexhost/groups/stop") {
+        return {
+          room: { ...baseRoom, relayPaused: true },
+          clearedPendingMemberIds: ["m-1"],
+        } as T;
+      }
+      throw new Error(`unexpected method ${method}`);
+    });
+    const store = makeStore();
+    const stopped = await store.stopRoom(baseRoom.roomId);
+    expect(stopped.relayPaused).toBe(true);
+    expect(store.store.getSnapshot().rooms[0]?.relayPaused).toBe(true);
+    expect(calls).toEqual([{ method: "codexhost/groups/stop", args: { roomId: baseRoom.roomId } }]);
+
+    // Legacy host without codexhost/groups/stop falls back to codexhost/groups/update { relayPaused: true }.
+    const fallbackCalls: Array<{ method: string; args: Record<string, unknown> }> = [];
+    setGroupRpcTransport(async <T>(method: string, args: Record<string, unknown>) => {
+      fallbackCalls.push({ method, args });
+      if (method === "codexhost/groups/stop") {
+        throw new GroupRequestError("Client method is not available", "rpc/method-not-found");
+      }
+      if (method === "codexhost/groups/update") {
+        return { room: { ...baseRoom, relayPaused: true } } as T;
+      }
+      throw new Error(`unexpected method ${method}`);
+    });
+    const legacyStore = makeStore();
+    const fallbackRoom = await legacyStore.stopRoom(baseRoom.roomId);
+    expect(fallbackRoom.relayPaused).toBe(true);
+    expect(fallbackCalls).toEqual([
+      { method: "codexhost/groups/stop", args: { roomId: baseRoom.roomId } },
+      { method: "codexhost/groups/update", args: { roomId: baseRoom.roomId, relayPaused: true } },
+    ]);
+  });
 });

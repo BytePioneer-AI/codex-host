@@ -14,6 +14,7 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -30,6 +31,7 @@ import {
   groupsReadMemoryResultSchema,
   groupsReadMessagesResultSchema,
   groupsRebindMemberResultSchema,
+  groupsStopResultSchema,
   groupsUpdateMemberResultSchema,
   groupsUpdateMemoryResultSchema,
   groupsUpdateResultSchema,
@@ -1414,7 +1416,7 @@ it("queues explicit agent-to-agent mentions to busy teammates via busy-turn coal
   const cSnap = await fixture.adapter.sessions[2]!.readSnapshot();
   if (!cSnap.ok) throw new Error(cSnap.error.message);
   expect(cSnap.value.turns[0]?.input[0]?.text).toContain(
-    `<activity>busy: @${b!.displayName} (working)</activity>`,
+    `<activity>busy: ${b!.displayName} (working)</activity>`,
   );
 
   // Finish @b's active turn: @b MUST receive the coalesced follow-up turn rather than silently dropping the mentions.
@@ -2617,6 +2619,375 @@ it("retries full memory reconciliation and never injects unreconciled content un
     expect(deliveredContexts[2]).toContain("Public group chat:");
     expect(deliveredContexts[2]).toContain('<memory version="2">\nOrphaned v2 content\n</memory>');
     expect((await host.get({ roomId })).room!.members[0]?.lastMemoryVersion).toBe(2);
+  } finally {
+    host.close();
+  }
+});
+
+it("stops a room by pausing relays, clearing both hop-0 and hop>0 pending wakes, and blocking in-flight relays", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [a, b, c],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "a" },
+    { kind: "harness", harnessId: "pi", handle: "b" },
+    { kind: "harness", harnessId: "pi", handle: "c" },
+  ]);
+
+  // Put @b and @c in active private turns so both human (hop-0) and agent (hop-1) wakes queue.
+  const busyB = await startPiTurn(fixture, b!.threadId);
+  expect(await started(b!.threadId)).toBe(busyB);
+  const busyC = await startPiTurn(fixture, c!.threadId, 3);
+  expect(await started(c!.threadId)).toBe(busyC);
+
+  // Queue a hop-0 human wake on @b and a hop-1 agent relay on @c while both are busy.
+  await post(roomId, `${formatGroupMemberMentionLink("b", b!.memberId)} queued human task`);
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} relay to c`);
+  const aFirstTurn = await started(a!.threadId);
+  await answer(
+    aFirstTurn,
+    0,
+    `${formatGroupMemberMentionLink("c", c!.memberId)} queued agent relay`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toContain("queued agent relay"),
+  );
+
+  // Start another in-flight turn on @a, then stop the room: clears both hop-0 (@b) and hop-1 (@c).
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} work in flight`);
+  const aTurn = await started(a!.threadId, aFirstTurn);
+  const stopResult = groupsStopResultSchema.parse(await call(GROUPS_STOP_METHOD, { roomId }));
+  expect(stopResult.room.relayPaused).toBe(true);
+  expect(new Set(stopResult.clearedPendingMemberIds)).toEqual(new Set([b!.memberId, c!.memberId]));
+
+  // Even if @a finishes after stop and mentions @c, its pre-stop relay must be blocked.
+  await answer(
+    aTurn,
+    0,
+    `${formatGroupMemberMentionLink("c", c!.memberId)} stale relay after stop`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toContain("stale relay after stop"),
+  );
+
+  // Finish private turns on @b and @c: neither queued hop-0 wake nor pre-stop relay launches.
+  await answer(busyB, 1, "private b done");
+  await answer(busyC, 2, "private c done");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+
+  const bSnap = await fixture.adapter.sessions[1]!.readSnapshot();
+  const cSnap = await fixture.adapter.sessions[2]!.readSnapshot();
+  if (!bSnap.ok || !cSnap.ok) throw new Error("Failed reading snapshots");
+  expect(bSnap.value.turns).toHaveLength(1);
+  expect(cSnap.value.turns).toHaveLength(1);
+
+  // Next human message cleanly resumes the room.
+  const resumed = await post(
+    roomId,
+    `${formatGroupMemberMentionLink("b", b!.memberId)} fresh task`,
+  );
+  expect(resumed.room.relayPaused).toBe(false);
+  const bFreshTurn = await started(b!.threadId, busyB);
+  await answer(bFreshTurn, 1, "fresh task done");
+});
+
+it("enforces custom maxAgentHops as a per-epoch total relay wake budget to curb fan-out amplification", async () => {
+  const { create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [a, b, c, d],
+  } = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "a" },
+      { kind: "harness", harnessId: "pi", handle: "b" },
+      { kind: "harness", harnessId: "pi", handle: "c" },
+      { kind: "harness", harnessId: "pi", handle: "d" },
+    ],
+    { maxAgentHops: 3 },
+  );
+
+  // Human kicks off @a (hop 0). @a fans out to @b and @c (2 wakes used out of 3).
+  await post(roomId, `${formatGroupMemberMentionLink("a", a!.memberId)} start fan-out`);
+  const aTurn = await started(a!.threadId);
+  await answer(
+    aTurn,
+    0,
+    `${formatGroupMemberMentionLink("b", b!.memberId)} ${formatGroupMemberMentionLink("c", c!.memberId)} split work`,
+  );
+  const bTurn = await started(b!.threadId);
+  const cTurn = await started(c!.threadId);
+
+  // @b (hop 1 < 3) tries to fan out to @a and @d (+2 new wakes -> 2 + 2 = 4 > 3): trips budget breaker!
+  await answer(
+    bTurn,
+    1,
+    `${formatGroupMemberMentionLink("a", a!.memberId)} ${formatGroupMemberMentionLink("d", d!.memberId)} fan-out again`,
+  );
+  await vi.waitFor(async () => {
+    const messages = await read(roomId);
+    expect(messages.at(-1)).toMatchObject({
+      senderType: "system",
+      content: expect.stringContaining("3-wake limit"),
+    });
+  });
+
+  // @c finishes after the breaker tripped and tries to mention @d: must stay blocked.
+  await answer(cTurn, 2, `${formatGroupMemberMentionLink("d", d!.memberId)} late relay`);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const messages = await read(roomId);
+  expect(messages.some((m) => m.senderMemberId === d!.memberId)).toBe(false);
+});
+
+it("suppresses relays to blocked teammates, skips zero-unread wakes, and warns on superseded busy wakes", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const blockedThreads = new Set<string>();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    isBlocked: (threadId) => blockedThreads.has(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+        { kind: "harness", harnessId: "pi", handle: "c", displayName: "Gamma" },
+      ],
+    });
+    const [a, b, c] = room.members;
+
+    // 1. Mark Beta as blocked (pending approval/question): Alpha sees (blocked) and cannot auto-wake Beta.
+    blockedThreads.add(b!.threadId);
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} ${formatGroupMemberMentionLink("Gamma", c!.memberId)} start`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    const aFirst = delivered.find((d) => d.threadId === a!.threadId)!;
+    const cFirst = delivered.find((d) => d.threadId === c!.threadId)!;
+    expect(aFirst.context).toContain("<activity>busy: Beta (blocked), Gamma (");
+
+    // Alpha mentions blocked Beta and working Gamma: Beta is suppressed, Gamma queues.
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(
+      a!.threadId,
+      aFirst.turnId,
+      () =>
+        `${formatGroupMemberMentionLink("Beta", b!.memberId)} ${formatGroupMemberMentionLink("Gamma", c!.memberId)} check in`,
+    );
+    await vi.waitFor(async () =>
+      expect(
+        (await host.read({ roomId: room.roomId })).messages.some((m) => m.senderHandle === "a"),
+      ).toBe(true),
+    );
+    expect(delivered.some((d) => d.threadId === b!.threadId)).toBe(false);
+
+    // 2. Gamma finishes its initial turn (publishing seq after Alpha's mention). Gamma's queued
+    // follow-up wakes with the superseded-by-self-reply note so it can cleanly emit [[NO_REPLY]].
+    activeTurns.delete(c!.threadId);
+    host.turnCompleted(c!.threadId, cFirst.turnId, () => "Gamma already handled it");
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === c!.threadId)).toHaveLength(2),
+    );
+    const cSecond = delivered.filter((d) => d.threadId === c!.threadId)[1]!;
+    expect(cSecond.context).toContain(
+      `These messages arrived before your latest reply (seq 3). If your reply already covers them, output only ${GROUP_NO_REPLY_MARKER}.`,
+    );
+
+    // 3. Complete cSecond silently with a fenced/punctuated [[NO_REPLY]] and ensure Beta stays unwoken.
+    activeTurns.delete(c!.threadId);
+    host.turnCompleted(
+      c!.threadId,
+      cSecond.turnId,
+      () => `\`\`\`\n${GROUP_NO_REPLY_MARKER}.\n\`\`\``,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // 4. Zero-Unread & Already-Delivered Guard:
+    // Queue a hop-1 relay to busy Alpha, then simulate Alpha already having received that seq
+    // before draining -> #drain skips startTurn with zero extra turns.
+    activeTurns.set(a!.threadId, "private-busy-alpha");
+    blockedThreads.delete(b!.threadId);
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Gamma", c!.memberId)} ping alpha`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === c!.threadId)).toHaveLength(3),
+    );
+    const cThird = delivered.filter((d) => d.threadId === c!.threadId)[2]!;
+    activeTurns.delete(c!.threadId);
+    host.turnCompleted(
+      c!.threadId,
+      cThird.turnId,
+      () => `${formatGroupMemberMentionLink("Alpha", a!.memberId)} already delivered check`,
+    );
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toContain(
+        "already delivered check",
+      ),
+    );
+    const snapshotBeforeDrain = (await host.get({ roomId: room.roomId })).room!;
+    const alphaEntry = snapshotBeforeDrain.members.find((m) => m.memberId === a!.memberId)!;
+    alphaEntry.lastDeliveredSeq = snapshotBeforeDrain.lastSeq;
+    await fixture.mappingStore.saveGroupRoom(snapshotBeforeDrain);
+    const deliveredBeforeSkip = delivered.length;
+    activeTurns.delete(a!.threadId);
+    host.threadIdle(a!.threadId);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(delivered.length).toBe(deliveredBeforeSkip);
+
+    // 5. No-reply directive in prose suppresses downstream @mention relay without dropping the post.
+    const postRes = await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} status`,
+    });
+    expect(postRes.awakenedMemberIds).toEqual([a!.memberId]);
+    await vi.waitFor(() => expect(delivered.length).toBe(deliveredBeforeSkip + 1));
+    const aRead = delivered.at(-1)!;
+    activeTurns.delete(a!.threadId);
+    const beforeDirective = delivered.length;
+    host.turnCompleted(
+      a!.threadId,
+      aRead.turnId,
+      () =>
+        `Holding off for ${formatGroupMemberMentionLink("Gamma", c!.memberId)}.\n${GROUP_NO_REPLY_MARKER}`,
+    );
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toContain(
+        GROUP_NO_REPLY_MARKER,
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(delivered.length).toBe(beforeDirective);
+  } finally {
+    host.close();
+  }
+});
+
+it("deduplicates CLI group post and final turn completion within the same turn", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-cli-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-cli-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+      ],
+    });
+    const [a, b] = room.members;
+
+    // Case 1: Same content posted via CLI and returned at turn completion -> only one post, one wake.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} hand off to Beta`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const aTurn1 = delivered[0]!;
+    await host.postFromCli(
+      { roomId: room.roomId, content: "@Beta please review PR 1" },
+      ["b"],
+      a!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    const bTurn1 = delivered[1]!;
+
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, aTurn1.turnId, () => "@Beta please review PR 1");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const afterSameText = (await host.read({ roomId: room.roomId })).messages;
+    expect(afterSameText.filter((m) => m.senderHandle === "a")).toHaveLength(1);
+    // Finish bTurn1: no queued duplicate wake for Beta.
+    activeTurns.delete(b!.threadId);
+    host.turnCompleted(b!.threadId, bTurn1.turnId, () => GROUP_NO_REPLY_MARKER);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(delivered.filter((d) => d.threadId === b!.threadId)).toHaveLength(1);
+
+    // Case 2: Different final wrap-up text mentioning the same teammate already woken via CLI ->
+    // posts the wrap-up note but suppresses duplicate wake to Beta.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} second handoff`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === a!.threadId)).toHaveLength(2),
+    );
+    const aTurn2 = delivered.filter((d) => d.threadId === a!.threadId)[1]!;
+    await host.postFromCli(
+      { roomId: room.roomId, content: "@Beta please check commit 2" },
+      ["b"],
+      a!.threadId,
+    );
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === b!.threadId)).toHaveLength(2),
+    );
+    const bTurn2 = delivered.filter((d) => d.threadId === b!.threadId)[1]!;
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(
+      a!.threadId,
+      aTurn2.turnId,
+      () => `Done — I already handed this off to @Beta in the group.`,
+    );
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toContain(
+        "already handed this off",
+      ),
+    );
+    // Finish bTurn2: Beta must NOT receive a 3rd turn from Alpha's wrap-up summary.
+    activeTurns.delete(b!.threadId);
+    host.turnCompleted(b!.threadId, bTurn2.turnId, () => GROUP_NO_REPLY_MARKER);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(delivered.filter((d) => d.threadId === b!.threadId)).toHaveLength(2);
   } finally {
     host.close();
   }

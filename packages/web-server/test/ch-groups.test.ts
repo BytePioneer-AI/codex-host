@@ -16,6 +16,7 @@ import {
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -88,6 +89,7 @@ const ALL_GROUP_METHODS = [
   GROUPS_GET_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_STOP_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -108,6 +110,10 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     [GROUPS_CREATE_METHOD]: { room: ROOM },
     [GROUPS_UPDATE_METHOD]: {
       room: { ...ROOM, title: "Updated Room", pinned: true, maxAgentHops: 20, relayHopLimit: 0 },
+    },
+    [GROUPS_STOP_METHOD]: {
+      room: { ...ROOM, relayPaused: true },
+      clearedPendingMemberIds: [MEMBER_ID],
     },
     [GROUPS_DELETE_METHOD]: { deleted: true },
     [GROUPS_ADD_MEMBER_METHOD]: { room: ROOM, member: MEMBER },
@@ -172,6 +178,7 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
       },
       writes: true,
     },
+    { method: GROUPS_STOP_METHOD, args: { roomId: ROOM_ID }, writes: true },
     { method: GROUPS_DELETE_METHOD, args: { roomId: ROOM_ID }, writes: true },
     {
       method: GROUPS_ADD_MEMBER_METHOD,
@@ -256,6 +263,7 @@ it("rejects invalid Group Chat RPC params with groups/invalid before calling Hos
     { method: GROUPS_GET_METHOD, args: { roomId: "not-a-uuid" } },
     { method: GROUPS_CREATE_METHOD, args: { defaultCwd: "   ", members: [] } },
     { method: GROUPS_UPDATE_METHOD, args: { roomId: ROOM_ID, maxAgentHops: 201 } },
+    { method: GROUPS_STOP_METHOD, args: { roomId: "not-a-uuid" } },
     { method: GROUPS_DELETE_METHOD, args: {} },
     {
       method: GROUPS_ADD_MEMBER_METHOD,
@@ -940,5 +948,68 @@ it("times out a hanging remote peer within the server list budget and returns he
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(hangingRpcAborted, true);
 
+  groups.close();
+});
+
+it("falls back to pausing relays when a legacy remote peer does not implement codexhost/groups/stop", async () => {
+  const HOST_ID = "peer-legacy-stop";
+  const REMOTE_ROOM_ID = "99999999-9999-4999-8999-999999999999";
+  const PROJECTED_ID = remoteGroupRoomId(HOST_ID, REMOTE_ROOM_ID);
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const emitted: Array<{ event: string; args: unknown[] }> = [];
+
+  const legacyPeer = {
+    hostId: HOST_ID,
+    displayName: "legacy",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        calls.push({ method, params });
+        if (method === GROUPS_STOP_METHOD) {
+          throw Object.assign(new Error("Unknown Group Room method"), { code: -32601 });
+        }
+        if (method === GROUPS_UPDATE_METHOD) {
+          return { room: { ...ROOM, roomId: REMOTE_ROOM_ID, relayPaused: true } } as T;
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async () => {
+        throw new Error("unexpected local call");
+      },
+    },
+    { emit: (event: string, ...args: unknown[]) => void emitted.push({ event, args }) },
+    {
+      peers: () => [legacyPeer],
+      peer: (hostId) => (hostId === HOST_ID ? legacyPeer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  const res = await rpc.dispatch(GROUPS_STOP_METHOD, { args: { roomId: PROJECTED_ID } });
+  assert.equal(res.ok, true, res.ok ? undefined : res.error.message);
+  if (res.ok) {
+    assert.deepEqual(res.value, {
+      room: {
+        ...ROOM,
+        roomId: PROJECTED_ID,
+        relayPaused: true,
+        members: [{ ...MEMBER, threadId: remoteSessionId(HOST_ID, MEMBER.threadId) }],
+        remote: { hostId: HOST_ID, displayName: "legacy", state: "connected" },
+      },
+      clearedPendingMemberIds: [],
+    });
+  }
+  assert.deepEqual(calls, [
+    { method: GROUPS_STOP_METHOD, params: { roomId: REMOTE_ROOM_ID } },
+    { method: GROUPS_UPDATE_METHOD, params: { roomId: REMOTE_ROOM_ID, relayPaused: true } },
+  ]);
+  assert.deepEqual(emitted, [{ event: GROUPS_CHANGED_EVENT, args: [{ roomId: PROJECTED_ID }] }]);
   groups.close();
 });

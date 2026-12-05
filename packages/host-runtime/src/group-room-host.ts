@@ -6,8 +6,10 @@ import {
   GROUP_NOTICE_MAX_LENGTH,
   encodeGroupMaxAgentHops,
   groupUtf8ByteLength,
+  hasGroupNoReplyDirective,
   isGroupNoReply,
   resolveGroupMaxAgentHops,
+  stripGroupMentionLinks,
   type GroupCliListEntry,
   type GroupCliListMember,
   type GroupCliListResult,
@@ -27,6 +29,8 @@ import {
   type GroupsRebindMemberParams,
   type GroupsRebindMemberResult,
   type GroupsRemoveMemberParams,
+  type GroupsStopParams,
+  type GroupsStopResult,
   type GroupsUpdateMemberParams,
   type GroupsUpdateMemoryParams,
   type GroupsUpdateMemoryResult,
@@ -69,6 +73,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
     imagePaths?: readonly string[],
   ): Promise<string | null>;
   activeTurn(threadId: string): string | null | undefined;
+  isBlocked?: (threadId: string) => boolean;
   changed(roomId: string): void;
   diagnose(error: unknown): void;
 }
@@ -78,6 +83,7 @@ interface Wake {
   epoch: number;
   hop: number;
   relayGeneration: number;
+  triggerSeq?: number | undefined;
 }
 type FinalText = () => string | undefined | Promise<string | undefined>;
 interface Flight {
@@ -87,14 +93,25 @@ interface Flight {
   turnId?: string;
   early: Map<string, FinalText>;
   completing?: boolean;
+  cliPostedContents: string[];
+  cliAwakenedMemberIds: Set<string>;
+}
+interface PublishOptions {
+  readonly viaCli?: boolean;
+  readonly suppressMemberIds?: ReadonlySet<string>;
 }
 
+const MAX_RELAY_BUDGET_ENTRIES = 512;
 const now = () => new Date().toISOString();
 const sha256Hex = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 const roomMemberKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
 const roomThreadKey = (roomId: string, threadId: string) => `${roomId}\0${threadId}`;
+const relayBudgetKey = (roomId: string, relayGeneration: number, epoch: number) =>
+  `${roomId}:${relayGeneration}:${epoch}`;
 const wakeKey = (wake: Wake) => roomMemberKey(wake.roomId, wake.memberId);
+const normalizeComparableGroupText = (text: string) =>
+  stripGroupMentionLinks(text).trim().replace(/\s+/gu, " ");
 
 export class GroupRoomHost {
   readonly #locks = new Map<string, Promise<unknown>>();
@@ -103,6 +120,7 @@ export class GroupRoomHost {
   readonly #pumps = new Set<string>();
   readonly #nudged = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
+  readonly #relayBudgets = new Map<string, number>();
   readonly #memberBindingGenerations = new Map<string, number>();
   readonly #roomIndexRevisions = new Map<string, number>();
   readonly #compactedRoomThreads = new Map<string, number>();
@@ -124,6 +142,7 @@ export class GroupRoomHost {
     this.#pending.clear();
     this.#flights.clear();
     this.#relayGenerations.clear();
+    this.#relayBudgets.clear();
     this.#memberBindingGenerations.clear();
     this.#roomIndexRevisions.clear();
     this.#compactedRoomThreads.clear();
@@ -302,9 +321,27 @@ export class GroupRoomHost {
     return this.#relayGenerations.get(roomId) ?? 0;
   }
 
+  #purgeRoomRelayBudgets(roomId: string): void {
+    const prefix = `${roomId}:`;
+    for (const key of this.#relayBudgets.keys()) {
+      if (key.startsWith(prefix)) this.#relayBudgets.delete(key);
+    }
+  }
+
+  #recordRelayBudget(key: string, used: number): void {
+    this.#relayBudgets.delete(key);
+    this.#relayBudgets.set(key, used);
+    while (this.#relayBudgets.size > MAX_RELAY_BUDGET_ENTRIES) {
+      const oldest = this.#relayBudgets.keys().next().value;
+      if (oldest === undefined) break;
+      this.#relayBudgets.delete(oldest);
+    }
+  }
+
   #interruptRelays(roomId: string): number {
     const next = this.#relayGeneration(roomId) + 1;
     this.#relayGenerations.set(roomId, next);
+    this.#purgeRoomRelayBudgets(roomId);
     for (const [threadId, wakes] of this.#pending) {
       for (const [key, wake] of wakes) {
         if (wake.roomId !== roomId) continue;
@@ -679,12 +716,32 @@ export class GroupRoomHost {
     });
   }
 
+  stop({ roomId }: GroupsStopParams): Promise<GroupsStopResult> {
+    return this.#lock(roomId, async () => {
+      const room = await this.#room(roomId);
+      const clearedMemberIds = new Set<string>();
+      this.#relayGenerations.set(roomId, this.#relayGeneration(roomId) + 1);
+      this.#purgeRoomRelayBudgets(roomId);
+      this.#clearPending(roomId, (wake) => {
+        clearedMemberIds.add(wake.memberId);
+        return true;
+      });
+      room.relayPaused = true;
+      const saved = await this.#save(room);
+      return {
+        room: saved,
+        clearedPendingMemberIds: [...clearedMemberIds],
+      };
+    });
+  }
+
   delete({ roomId }: { roomId: string }) {
     return this.#lock(roomId, async () => {
       const deleted = await this.options.store.deleteGroupRoom(roomId);
       this.#roomIndexRevisions.set(roomId, ++this.#nextRoomIndexRevision);
       this.#clearPending(roomId, () => true);
       this.#relayGenerations.delete(roomId);
+      this.#purgeRoomRelayBudgets(roomId);
       this.#purgeRoomBindingGenerations(roomId);
       this.#purgeRoomCompaction(roomId);
       if (deleted) this.options.changed(roomId);
@@ -869,6 +926,8 @@ export class GroupRoomHost {
         },
         member,
         member ? this.#flights.get(member.threadId) : undefined,
+        undefined,
+        { viaCli: true },
       );
     });
   }
@@ -920,6 +979,7 @@ export class GroupRoomHost {
     sender?: GroupMember,
     flight?: Flight,
     sourceTurnId?: string,
+    publishOptions?: PublishOptions,
   ) {
     const senderType = sender ? "agent" : "user";
     const content = sender
@@ -948,6 +1008,16 @@ export class GroupRoomHost {
               ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
               : [];
     }
+    if (sender) {
+      if (hasGroupNoReplyDirective(content)) {
+        targets = [];
+      } else {
+        const suppressed = publishOptions?.suppressMemberIds;
+        targets = targets.filter(
+          (m) => !suppressed?.has(m.memberId) && !this.options.isBlocked?.(m.threadId),
+        );
+      }
+    }
     const activeTurn = sender ? this.options.activeTurn(sender.threadId) : undefined;
     const matchingFlight =
       flight?.turnId && (sourceTurnId ?? activeTurn) === flight.turnId ? flight : undefined;
@@ -971,9 +1041,25 @@ export class GroupRoomHost {
           ? wake.roomId === room.roomId && wake.memberId === sender.memberId
           : !flight && Boolean(activeTurn)));
     const maxAgentHops = resolveGroupMaxAgentHops(room);
-    const breaker = Boolean(
+    const budgetKey = relayBudgetKey(room.roomId, relayGeneration, epoch);
+    const usedRelays = sender ? (this.#relayBudgets.get(budgetKey) ?? 0) : 0;
+    const newRelayTargets = sender
+      ? targets.filter(
+          (m) => !this.#pending.get(m.threadId)?.has(roomMemberKey(room.roomId, m.memberId)),
+        )
+      : targets;
+    const hopLimitHit = Boolean(
       sender && relayAllowed && targets.length && maxAgentHops > 0 && hop >= maxAgentHops,
     );
+    const budgetLimitHit = Boolean(
+      sender &&
+      relayAllowed &&
+      !hopLimitHit &&
+      newRelayTargets.length > 0 &&
+      maxAgentHops > 0 &&
+      usedRelays + newRelayTargets.length > maxAgentHops,
+    );
+    const breaker = hopLimitHit || budgetLimitHit;
     const message = await this.#append(room, {
       senderType,
       content,
@@ -1002,7 +1088,9 @@ export class GroupRoomHost {
       room.relayPaused = true;
       await this.#append(room, {
         senderType: "system",
-        content: `Automatic relay reached the ${maxAgentHops}-hop limit. Waiting for human input.`,
+        content: hopLimitHit
+          ? `Automatic relay reached the ${maxAgentHops}-hop limit. Waiting for human input.`
+          : `Automatic relay reached the ${maxAgentHops}-wake limit for this round (${usedRelays} used, ${newRelayTargets.length} requested). Waiting for human input.`,
         mentionedMemberIds: [],
         hopCount: hop,
       });
@@ -1012,6 +1100,15 @@ export class GroupRoomHost {
       this.#interruptRelays(room.roomId);
     }
     if (!relayAllowed || breaker) targets = [];
+    if (sender && targets.length > 0 && newRelayTargets.length > 0 && maxAgentHops > 0) {
+      this.#recordRelayBudget(budgetKey, usedRelays + newRelayTargets.length);
+    }
+    if (publishOptions?.viaCli && matchingFlight !== undefined) {
+      matchingFlight.cliPostedContents.push(normalizeComparableGroupText(content));
+      for (const member of targets) {
+        matchingFlight.cliAwakenedMemberIds.add(member.memberId);
+      }
+    }
     for (const member of targets)
       this.#enqueue(member.threadId, {
         roomId: room.roomId,
@@ -1019,6 +1116,7 @@ export class GroupRoomHost {
         epoch,
         hop: sender ? hop + 1 : 0,
         relayGeneration,
+        triggerSeq: message.seq,
       });
     return { room: saved, message, awakenedMemberIds: targets.map((m) => m.memberId) };
   }
@@ -1027,6 +1125,10 @@ export class GroupRoomHost {
     const activities: GroupMemberActivity[] = [];
     for (const member of room.members) {
       if (member.status === "removed") continue;
+      if (this.options.isBlocked?.(member.threadId)) {
+        activities.push({ memberId: member.memberId, state: "blocked" });
+        continue;
+      }
       if (this.#flights.has(member.threadId) || this.options.activeTurn(member.threadId)) {
         activities.push({ memberId: member.memberId, state: "working" });
         continue;
@@ -1056,8 +1158,22 @@ export class GroupRoomHost {
     const wakes = this.#pending.get(threadId) ?? new Map<string, Wake>();
     const key = wakeKey(wake);
     const old = wakes.get(key);
-    if (!old || this.#preferWake(wake, old)) {
+    if (!old) {
       wakes.set(key, wake);
+    } else {
+      const winner = this.#preferWake(wake, old) ? wake : old;
+      const mergedTriggerSeq =
+        winner.triggerSeq === undefined
+          ? undefined
+          : old.triggerSeq === undefined
+            ? wake.triggerSeq
+            : wake.triggerSeq === undefined
+              ? old.triggerSeq
+              : Math.max(old.triggerSeq, wake.triggerSeq);
+      wakes.set(key, {
+        ...winner,
+        ...(mergedTriggerSeq !== undefined ? { triggerSeq: mergedTriggerSeq } : {}),
+      });
     }
     this.#pending.set(threadId, wakes);
   }
@@ -1123,6 +1239,18 @@ export class GroupRoomHost {
           return null;
         }
         const { room, member } = target;
+        if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
+          wakes.delete(key);
+          return null;
+        }
+        if (
+          wake.hop > 0 &&
+          wake.triggerSeq !== undefined &&
+          member.lastDeliveredSeq >= wake.triggerSeq
+        ) {
+          wakes.delete(key);
+          return null;
+        }
         await this.#pendingCompactionSync;
         if (!this.#compactionIndexLoaded && this.#unresolvedCompactions.size > 0) {
           await this.#ensureCompactionIndex();
@@ -1133,6 +1261,24 @@ export class GroupRoomHost {
         const { messages } = await this.options.store.readGroupMessages(wake.roomId, {
           fromSeq: member.lastDeliveredSeq + 1,
         });
+        let latestSelfSeq = 0;
+        let latestUnreadOtherSeq = 0;
+        for (const msg of messages) {
+          if (msg.senderType === "system") continue;
+          if (msg.senderThreadId === member.threadId) {
+            if (msg.seq > latestSelfSeq) latestSelfSeq = msg.seq;
+          } else if (msg.seq > latestUnreadOtherSeq) {
+            latestUnreadOtherSeq = msg.seq;
+          }
+        }
+        const supersededBySelfSeq =
+          wake.hop > 0 &&
+          wake.triggerSeq !== undefined &&
+          latestSelfSeq > 0 &&
+          latestUnreadOtherSeq > 0 &&
+          latestUnreadOtherSeq < latestSelfSeq
+            ? latestSelfSeq
+            : undefined;
         let activeRoom = room;
         let activeMember = member;
         let memoryContent: string | undefined;
@@ -1169,7 +1315,13 @@ export class GroupRoomHost {
           includeMemory,
           forceRules: compacted,
           activities: this.#roomActivities(activeRoom),
+          ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
         });
+        const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
+        if (packed.packedMessageCount === 0 && !needsMetadataSync) {
+          wakes.delete(key);
+          return null;
+        }
         const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
         return {
           room: activeRoom,
@@ -1191,6 +1343,8 @@ export class GroupRoomHost {
         bindingGeneration: prepared.bindingGeneration,
         startedAtMs: performance.now(),
         early: new Map(),
+        cliPostedContents: [],
+        cliAwakenedMemberIds: new Set(),
       };
       this.#flights.set(threadId, flight);
       // Claim only at the native send boundary. New posts can cancel or coalesce until then.
@@ -1300,6 +1454,12 @@ export class GroupRoomHost {
     const { roomId, memberId } = flight.wake;
     const content = await finalText();
     if (this.#closed || !content?.trim() || isGroupNoReply(content)) return;
+    if (
+      flight.cliPostedContents.length > 0 &&
+      flight.cliPostedContents.includes(normalizeComparableGroupText(content))
+    ) {
+      return;
+    }
     await this.#lock(roomId, async () => {
       if (this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration) {
         return;
@@ -1308,7 +1468,18 @@ export class GroupRoomHost {
       const sender = room?.members.find(
         (m) => m.memberId === memberId && m.threadId === threadId && m.status !== "removed",
       );
-      if (room && sender) await this.#publish(room, { roomId, content }, sender, flight, turnId);
+      if (room && sender) {
+        await this.#publish(
+          room,
+          { roomId, content },
+          sender,
+          flight,
+          turnId,
+          flight.cliAwakenedMemberIds.size > 0
+            ? { suppressMemberIds: flight.cliAwakenedMemberIds }
+            : undefined,
+        );
+      }
     });
   }
 }

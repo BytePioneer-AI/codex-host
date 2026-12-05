@@ -853,6 +853,7 @@
 }
 
 .leaderPickBtn {
+  position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -869,15 +870,36 @@
   font-family: inherit;
   white-space: nowrap;
   cursor: pointer;
+  user-select: none;
   transition:
     background-color 130ms ease,
     border-color 130ms ease,
-    color 130ms ease;
+    color 130ms ease,
+    box-shadow 130ms ease;
 }
 
 .leaderPickBtn:hover {
   background: var(--ge-surface-control-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.leaderPickBtn:has(.leaderRadioInput:focus-visible) {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
+}
+
+.leaderPickBtn:has(.leaderRadioInput:disabled) {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.leaderRadioInput {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  pointer-events: none;
 }
 
 .leaderPickBtnActive {

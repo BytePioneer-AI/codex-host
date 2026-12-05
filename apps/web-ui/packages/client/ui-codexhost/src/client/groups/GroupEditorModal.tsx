@@ -1,6 +1,7 @@
 /** Create Group Chat & Add Members modal with flat metadata strip and two-column member picker. */
 import {
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -208,6 +209,7 @@ export function GroupEditorModal({
   const [selected, setSelected] = useState<DraftMember[]>([]);
   const [leaderModeEnabled, setLeaderModeEnabled] = useState(false);
   const [leaderDraftKey, setLeaderDraftKey] = useState<string | null>(null);
+  const leaderRadioGroupName = useId();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [existingVisibleLimit, setExistingVisibleLimit] = useState(60);
@@ -1265,14 +1267,18 @@ export function GroupEditorModal({
                       )}
 
                       {mode === "create" && leaderModeEnabled && (
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={isLeader}
+                        <label
                           className={clsx(css.leaderPickBtn, isLeader && css.leaderPickBtnActive)}
                           data-group-leader-pick={item.key}
-                          onClick={() => setLeaderDraftKey(item.key)}
                         >
+                          <input
+                            type="radio"
+                            name={leaderRadioGroupName}
+                            className={css.leaderRadioInput}
+                            checked={isLeader}
+                            disabled={submitting}
+                            onChange={() => setLeaderDraftKey(item.key)}
+                          />
                           <span
                             className={clsx(
                               css.leaderRadioDot,
@@ -1283,7 +1289,7 @@ export function GroupEditorModal({
                           <span>
                             {isLeader ? t("editor.leaderBadge") : t("editor.setAsLeader")}
                           </span>
-                        </button>
+                        </label>
                       )}
 
                       <button

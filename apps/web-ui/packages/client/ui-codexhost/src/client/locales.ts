@@ -1195,7 +1195,7 @@ export const en = {
   "opsStrip.refresh": "Refresh status",
   "opsStrip.manageAccounts": "Accounts",
   "opsStrip.balance": "Balance",
-  "opsStrip.orbDragHint": "Drag vertically along edge",
+  "opsStrip.orbDragHint": "Drag anywhere · snap to edges",
   "opsStrip.orbHide": "Hide orb",
   "opsStrip.cliTooltip": "{count} CLI updates · {detail}",
   "opsStrip.cliUpdatesAria": "{count} CLI updates available: {detail}",
@@ -1204,7 +1204,7 @@ export const en = {
   "opsStrip.cliMute": "Don't remind",
   "opsStrip.pref.orbTitle": "Account quota orb",
   "opsStrip.pref.orbDescription":
-    "Show a half-tucked floating quota orb on the right edge of the window.",
+    "Show a floating account quota orb you can drag anywhere or tuck along any window edge.",
   "opsStrip.pref.cliTitle": "CLI update reminders",
   "opsStrip.pref.cliDescription":
     "Show a subtle indicator next to Settings when Harness CLI updates are available.",
@@ -2323,7 +2323,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "opsStrip.refresh": "刷新状态",
   "opsStrip.manageAccounts": "管理账号",
   "opsStrip.balance": "余额",
-  "opsStrip.orbDragHint": "可沿右侧边缘上下拖动",
+  "opsStrip.orbDragHint": "可自由拖动，贴边自动半收起",
   "opsStrip.orbHide": "隐藏悬浮球",
   "opsStrip.cliTooltip": "{count} 个 CLI 可更新 · {detail}",
   "opsStrip.cliUpdatesAria": "{count} 个 CLI 可更新：{detail}",
@@ -2331,7 +2331,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "opsStrip.manageUpdates": "前往更新",
   "opsStrip.cliMute": "不再提醒",
   "opsStrip.pref.orbTitle": "账号额度悬浮球",
-  "opsStrip.pref.orbDescription": "在窗口右侧边缘半隐藏显示账号额度微球，悬停滑出查看。",
+  "opsStrip.pref.orbDescription": "在窗口中显示账号额度悬浮球，可自由拖动或贴靠四边半隐藏收起。",
   "opsStrip.pref.cliTitle": "CLI 更新提醒",
   "opsStrip.pref.cliDescription": "有可用的 Harness CLI 更新时，在侧边栏「设置」右侧显示轻量提示。",
 };

@@ -103,5 +103,5 @@ SSH 维持远端原生单账号，不传输本地凭据。
 - `packages/host-runtime/src/harness-accounts.ts`：公共只读账号聚合与校验。
 - `packages/shared-contracts/src/harness-accounts.ts`：浏览器安全的只读快照与请求契约。
 - `packages/renderer-extension/src/settings/accounts.css`：明暗主题及窄窗口布局。
-- `apps/web-ui/packages/client/ui-codexhost/src/client/QuotaFloatingOrb.tsx`：独立 Web 右侧边缘账号额度悬浮球、弹窗与刷新控制。
+- `apps/web-ui/packages/client/ui-codexhost/src/client/QuotaFloatingOrb.tsx`：独立 Web 可自由拖动与四边吸附半收起的账号额度悬浮球、统一展开列表、弹窗与刷新控制。
 - `packages/renderer-extension/test/settings/`：设置页及额度单元测试。

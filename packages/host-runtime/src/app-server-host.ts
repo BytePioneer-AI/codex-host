@@ -8690,6 +8690,12 @@ export class AppServerHost {
     try {
       const stored = await this.#repository.find(thread.id);
       await this.#drainPendingAutonomousOutputs(thread);
+      const handoffPreview =
+        beforeGroupStart &&
+        (stored?.releasedInjectedTexts ?? 0) === 0 &&
+        (stored?.pendingInjectedText?.length ?? 0) > 0
+          ? (await this.#repository.getThreadHandoff(thread.id))?.preview
+          : undefined;
       if (!this.#externalSessionAvailable(thread)) {
         throw new Error("External Harness Session is no longer available");
       }
@@ -8699,12 +8705,6 @@ export class AppServerHost {
           "External Thread already has an active Turn",
         );
       }
-      const handoffPreview =
-        beforeGroupStart &&
-        (stored?.releasedInjectedTexts ?? 0) === 0 &&
-        (stored?.pendingInjectedText?.length ?? 0) > 0
-          ? (await this.#repository.getThreadHandoff(thread.id))?.preview
-          : undefined;
       const injected = beforeGroupStart
         ? withRoleOnlyInjectedText(stored, text, { handoffPreview })
         : withInjectedText(stored, await this.#rewriteExternalDelegationMentions(text));

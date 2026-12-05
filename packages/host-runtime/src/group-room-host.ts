@@ -112,7 +112,7 @@ export class GroupRoomHost {
   readonly #flights = new Map<string, Flight>();
   readonly #pumps = new Set<string>();
   readonly #nudged = new Set<string>();
-  readonly #handoffPausedThreads = new Map<string, number>();
+  readonly #handoffPausedThreads = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
   readonly #memberBindingGenerations = new Map<string, number>();
   readonly #roomIndexRevisions = new Map<string, number>();
@@ -787,22 +787,20 @@ export class GroupRoomHost {
     let released = false;
     const pauseSource = input.rebindGroupMembers;
     if (pauseSource) {
-      this.#handoffPausedThreads.set(
-        input.sourceThreadId,
-        (this.#handoffPausedThreads.get(input.sourceThreadId) ?? 0) + 1,
-      );
+      if (this.#handoffPausedThreads.has(input.sourceThreadId)) {
+        throw new DelegationControlError(
+          "THREAD_BUSY",
+          "A group-synced handoff is already in progress for this session. Wait for it to finish or turn off group seat sync.",
+        );
+      }
+      this.#handoffPausedThreads.add(input.sourceThreadId);
     }
     const release = () => {
       if (released) return;
       released = true;
       if (!pauseSource) return;
-      const remaining = (this.#handoffPausedThreads.get(input.sourceThreadId) ?? 0) - 1;
-      if (remaining > 0) {
-        this.#handoffPausedThreads.set(input.sourceThreadId, remaining);
-      } else {
-        this.#handoffPausedThreads.delete(input.sourceThreadId);
-        this.threadIdle(input.sourceThreadId);
-      }
+      this.#handoffPausedThreads.delete(input.sourceThreadId);
+      this.threadIdle(input.sourceThreadId);
     };
     try {
       if (input.expectedGroupMember !== undefined) {

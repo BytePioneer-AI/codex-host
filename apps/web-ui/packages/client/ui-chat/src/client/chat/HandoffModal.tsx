@@ -214,12 +214,7 @@ export function HandoffModal({
 
   useEffect(() => {
     if (!open) return;
-    const incoming = latestGroupBindingsStateRef.current;
-    setResolvedGroupState((prev) => {
-      if (incoming.status === "ready") return incoming;
-      if (prev.status === "ready") return prev;
-      return incoming;
-    });
+    setResolvedGroupState(latestGroupBindingsStateRef.current);
   }, [open, incomingGroupSignature]);
 
   const harnesses = useMemo(() => orderedHarnesses(catalog), [catalog]);

@@ -3208,11 +3208,18 @@ it("does not rebind a replacement seat in expectedGroupMember's room and pauses 
   });
 
   try {
-    // 1) Hold handoff guard on sharedThreadId: a message posted during extraction must NOT drain to the old thread.
+    // 1) Hold handoff guard on sharedThreadId: a concurrent group-synced guard on the same
+    // source thread is rejected immediately, and a message posted during extraction stays queued.
     const releaseGuard = await host.beginGroupHandoffGuard({
       sourceThreadId: sharedThreadId,
       rebindGroupMembers: true,
     });
+    await expect(
+      host.beginGroupHandoffGuard({
+        sourceThreadId: sharedThreadId,
+        rebindGroupMembers: true,
+      }),
+    ).rejects.toThrow(/already in progress/i);
     await host.post({
       roomId: roomB.roomId,
       content: `${formatGroupMemberMentionLink("B1", seatB1.memberId)} arrived during handoff`,
@@ -3220,7 +3227,27 @@ it("does not rebind a replacement seat in expectedGroupMember's room and pauses 
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(delivered).toHaveLength(0);
 
-    // 2) Replace seatA1 with seatA2 in Room A while guard is held.
+    // 2) Capture a real room-list snapshot while seatA1 is still bound, pause it so
+    // rebindThreadsForHandoff receives a list containing A1, then swap A1 -> A2 before releasing
+    // the snapshot so rebind must enter Room A's lock and re-verify expected.memberId inside the lock.
+    const preSwapRooms = await fixture.mappingStore.listGroupRooms();
+    let releaseListSnapshot!: () => void;
+    const listSnapshotPaused = new Promise<void>((resolve) => {
+      releaseListSnapshot = resolve;
+    });
+    const listSpy = vi
+      .spyOn(fixture.mappingStore, "listGroupRooms")
+      .mockImplementationOnce(async () => {
+        await listSnapshotPaused;
+        return preSwapRooms;
+      });
+
+    const outcomePromise = host.rebindThreadsForHandoff({
+      sourceThreadId: sharedThreadId,
+      targetThread: { threadId: "target-thread-guarded", harnessId: "claude-code" },
+      expectedGroupMember: { roomId: roomA.roomId, memberId: seatA1.memberId },
+    });
+
     await host.removeMember({ roomId: roomA.roomId, memberId: seatA1.memberId });
     const updatedRoomA = (
       await host.addMember({
@@ -3230,13 +3257,9 @@ it("does not rebind a replacement seat in expectedGroupMember's room and pauses 
     ).room;
     const seatA2 = updatedRoomA.members.find((m) => m.status !== "removed")!;
 
-    // Rebind expecting seatA1 in Room A: must report failure for seatA1, leave seatA2 untouched,
-    // rebind Room B normally, and deliver the queued Room B wake to the new target thread.
-    const outcome = await host.rebindThreadsForHandoff({
-      sourceThreadId: sharedThreadId,
-      targetThread: { threadId: "target-thread-guarded", harnessId: "claude-code" },
-      expectedGroupMember: { roomId: roomA.roomId, memberId: seatA1.memberId },
-    });
+    releaseListSnapshot();
+    const outcome = await outcomePromise;
+    listSpy.mockRestore();
     releaseGuard();
 
     expect(outcome.reboundGroups).toEqual([

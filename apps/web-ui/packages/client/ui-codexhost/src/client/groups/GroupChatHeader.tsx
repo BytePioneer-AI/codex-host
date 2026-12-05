@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
 } from "react";
@@ -54,10 +55,8 @@ import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
   applyPendingReplyPolicy,
-  createLatestLeaderQueue,
   createLatestPolicyQueue,
   resolveReplyPolicySelectionId,
-  type LatestLeaderQueue,
   type LatestPolicyQueue,
   type PendingReplyPolicy,
   type ReplyPolicySelectionId,
@@ -140,8 +139,7 @@ export function GroupChatHeader({
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [jumpHint, setJumpHint] = useState<string | null>(null);
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
-  const [pendingLeaderId, setPendingLeaderId] = useState<string | null | undefined>(undefined);
-  const [leaderError, setLeaderError] = useState<string | null>(null);
+  const prevRoomIdRef = useRef(room.roomId);
   const translateRef = useRef(t);
   translateRef.current = t;
   const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
@@ -152,16 +150,16 @@ export function GroupChatHeader({
       setJumpHint(translateRef.current("composer.policyUpdateFailed", { message: msg }));
     },
   });
-  const leaderQueueRef = useRef<LatestLeaderQueue | null>(null);
-  leaderQueueRef.current ??= createLatestLeaderQueue({
-    onPendingChange: (next) => setPendingLeaderId(next),
-    onError: (err) => {
-      const msg = err instanceof Error ? err.message : String(err);
-      const formatted = translateRef.current("settings.leaderMode.updateFailed", { message: msg });
-      setLeaderError(formatted);
-      setJumpHint(formatted);
-    },
-  });
+  const pendingLeaderId = useSyncExternalStore(
+    (fn) => groupStore.store.subscribe(fn),
+    () => groupStore.store.getSnapshot().pendingLeaderByRoom[room.roomId],
+    () => groupStore.store.getSnapshot().pendingLeaderByRoom[room.roomId],
+  );
+  const roomLeaderError = useSyncExternalStore(
+    (fn) => groupStore.store.subscribe(fn),
+    () => groupStore.store.getSnapshot().leaderErrorByRoom[room.roomId] ?? null,
+    () => groupStore.store.getSnapshot().leaderErrorByRoom[room.roomId] ?? null,
+  );
   const [memoryOpen, setMemoryOpen] = useState(false);
   const settingsIme = useImeGuard(
     `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
@@ -175,43 +173,46 @@ export function GroupChatHeader({
   }, [room.title, effectiveMaxAgentHops]);
 
   useEffect(() => {
+    const roomChanged = prevRoomIdRef.current !== room.roomId;
+    prevRoomIdRef.current = room.roomId;
     setMemberNamesOpen(false);
     setMemberNameDrafts({});
     setTogglingVisibilityIds(new Set());
     setMemberNameError(null);
     policyQueueRef.current?.reset();
-    leaderQueueRef.current?.setActiveRoom(room.roomId);
-    setLeaderError(null);
     setHopsError(null);
+    if (roomChanged) setJumpHint(null);
     setMemoryOpen(false);
   }, [room.roomId]);
+
+  useEffect(() => {
+    if (roomLeaderError === null) return;
+    if (!groupStore.consumeRoomLeaderErrorNotice(room.roomId, roomLeaderError.seq)) return;
+    setJumpHint(
+      translateRef.current("settings.leaderMode.updateFailed", {
+        message: roomLeaderError.message,
+      }),
+    );
+  }, [groupStore, room.roomId, roomLeaderError]);
 
   useEffect(
     () => () => {
       policyQueueRef.current?.reset();
-      leaderQueueRef.current?.setActiveRoom(null);
     },
     [],
   );
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
   const leaderModeSupported = canConfigureGroupLeaderMode(room);
-  const savedLeaderMemberId = room.leaderMemberId ?? null;
   const effectiveLeaderMemberId =
     pendingLeaderId !== undefined ? (pendingLeaderId ?? undefined) : room.leaderMemberId;
+  const leaderError =
+    roomLeaderError !== null
+      ? t("settings.leaderMode.updateFailed", { message: roomLeaderError.message })
+      : null;
 
   const selectLeader = (nextLeaderId: string | null): void => {
-    setLeaderError(null);
-    const targetRoomId = room.roomId;
-    leaderQueueRef.current?.setActiveRoom(targetRoomId);
-    leaderQueueRef.current?.select(
-      targetRoomId,
-      nextLeaderId,
-      savedLeaderMemberId,
-      async (leaderMemberId) => {
-        await groupStore.updateRoom({ roomId: targetRoomId, leaderMemberId });
-      },
-    );
+    groupStore.selectRoomLeader(room.roomId, nextLeaderId);
   };
 
   const members = visibleRoomMembers(room);

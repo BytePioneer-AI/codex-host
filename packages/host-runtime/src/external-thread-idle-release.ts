@@ -173,7 +173,7 @@ export class ExternalThreadIdleRelease {
   list(): LoadedSession[] {
     const now = Date.now();
     const overCapIds = this.#collectOverCapThreadIds();
-    return this.options.threads().map((thread) => {
+    return this.options.threads().flatMap<LoadedSession>((thread) => {
       const activity = this.#activity.get(thread);
       const inactiveMs = Math.max(0, now - (activity?.lastActivity ?? now));
       let state: LoadedSession["state"] = "idle";
@@ -194,6 +194,16 @@ export class ExternalThreadIdleRelease {
         thread.record.state !== "ready" ||
         !thread.record.nativeSessionRef
       ) {
+        // Keep the Host Thread for failed-Turn history and retries after the native process exits.
+        if (
+          thread.session.failedStartupReleased &&
+          !thread.record.subagent &&
+          !thread.record.nativeSessionRef &&
+          thread.record.failedTurns?.length &&
+          !this.#operations.has(thread.id) &&
+          this.options.canRelease(thread)
+        )
+          return [];
         state = "blocked";
         reason = "identity";
       } else if (this.#operations.has(thread.id)) {

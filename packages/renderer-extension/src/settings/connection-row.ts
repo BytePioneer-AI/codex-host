@@ -7,7 +7,7 @@ import type { RendererAdapterStatus } from "../versioned-renderer-adapter.js";
 import type { RendererConnectionAgentSnapshot } from "./connections-page.js";
 import { harnessVersionLabel } from "./harness-version-messages.js";
 import type { HarnessVersionPanel } from "./harness-version-panel.js";
-import { createRendererSettingsIcon } from "./icons.js";
+import { createRendererSettingsBrandGlyph, createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
 
 export type ConnectionAvailability =
@@ -88,16 +88,14 @@ export function createConnectionIdentityIcon(
   size: number,
 ): HTMLElement {
   const container = document.createElement("span");
-  container.className = item.agentSnapshot
-    ? "settings-connection-row__mark settings-connection-row__mark--logo"
-    : "settings-connection-row__mark";
+  container.className = "settings-connection-row__mark settings-connection-row__mark--logo";
   container.setAttribute("aria-hidden", "true");
   if (item.agentSnapshot) {
     container.append(
       createRendererAgentIcon(item.agentSnapshot.agent, size, document, item.agentSnapshot.plugin),
     );
   } else {
-    container.textContent = "CH";
+    container.append(createRendererSettingsBrandGlyph(size));
   }
   return container;
 }

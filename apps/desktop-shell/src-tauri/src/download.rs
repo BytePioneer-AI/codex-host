@@ -1344,9 +1344,8 @@ fn allows_download(
 
 fn is_live_web_page(page: &Page, last_login: Option<&Url>, current_url: &Url) -> bool {
     matches!(page, Page::Web)
-        && current_url.username().is_empty()
-        && current_url.password().is_none()
-        && last_login.is_some_and(|login| current_url.origin() == login.origin())
+        && last_login
+            .is_some_and(|login| crate::navigation::is_live_web_document(current_url, login))
 }
 
 fn download_url_permitted(login: &Url, download_url: &Url) -> bool {
@@ -1354,8 +1353,8 @@ fn download_url_permitted(login: &Url, download_url: &Url) -> bool {
         return false;
     }
     match download_url.scheme() {
-        // rust-url's `Origin` for `blob:` is the inner http(s) origin.
-        "http" | "https" | "blob" => download_url.origin() == login.origin(),
+        "http" | "https" => crate::navigation::is_same_web_origin(download_url, login),
+        "blob" => crate::navigation::is_same_web_blob(download_url, login),
         // `data:` has an opaque origin; allow only after the window itself
         // has already been confirmed as the live Web origin.
         "data" => true,
@@ -1556,6 +1555,12 @@ mod tests {
             &url("http://user@127.0.0.1:4400/workspace"),
             &download
         ));
+        assert!(!allows_download(
+            &Page::Web,
+            Some(&login),
+            &url("blob:http://127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            &download
+        ));
     }
 
     #[test]
@@ -1569,6 +1574,7 @@ mod tests {
             "https://127.0.0.1:4400/file.bin",
             "file:///etc/passwd",
             "blob:https://example.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "blob:http://user@127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
             "http://user@127.0.0.1:4400/file.bin",
         ] {
             assert!(

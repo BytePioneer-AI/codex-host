@@ -20,7 +20,8 @@ test("workspace media requires authentication and a local workspace, and support
   writeFileSync(join(root, videoName), bytes);
   writeFileSync(join(root, audioName), bytes);
   writeFileSync(join(root, "page.html"), "<script>alert(1)</script>");
-  writeFileSync(join(root, "audio.wav"), bytes);
+  writeFileSync(join(root, "音频 #1.WAV"), bytes);
+  writeFileSync(join(root, "audio.flac"), bytes);
   writeFileSync(join(root, "empty.mp4"), "");
   const host = new FakeChHost();
   host.add("video-thread", root);
@@ -53,6 +54,7 @@ test("workspace media requires authentication and a local workspace, and support
     );
   for (const [route, name, contentType] of [
     ["media", audioName, "audio/mpeg"],
+    ["media", "音频 #1.WAV", "audio/wav"],
     ["video", videoName, "video/mp4"],
   ] as const) {
     await t.test(`${route} serves ${contentType}`, async () => {
@@ -124,7 +126,7 @@ test("workspace media requires authentication and a local workspace, and support
     headers: { ...headers, range: "bytes=0-" },
   });
   assert.equal(empty.status, 416);
-  assert.equal((await fetch(fileUrl("media", "audio.wav"), { headers })).status, 415);
+  assert.equal((await fetch(fileUrl("media", "audio.flac"), { headers })).status, 415);
 
   const download = await fetch(fileUrl("download", audioName), { headers });
   assert.equal(download.status, 200);
@@ -149,6 +151,7 @@ test("streams absolute media paths, including Windows drive paths in Codex Markd
 
   for (const [name, contentType] of [
     ["音频 #1.mp3", "audio/mpeg"],
+    ["配音 #1.WAV", "audio/wav"],
     ["视频 #1.mp4", "video/mp4"],
   ] as const) {
     const file = join(directory, name);

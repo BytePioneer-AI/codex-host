@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type { AgentRole, GroupCreateMemberInput, GroupMessage } from "@codexhost/shared-contracts";
+import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
   ISessions,
   SessionId,
@@ -15,6 +16,10 @@ import { Button, IconWarningOutlineRegular, StateDot } from "@deepseek-ai/dsh-cl
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { deriveMemberRuntimeStatus, deriveRoomNeedsYou, visibleRoomMembers } from "./derive.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
+import type {
+  GroupMemberHandoffSubmitInput,
+  GroupMemberHandoffSubmitResult,
+} from "./GroupMemberHandoffModal.tsx";
 import { GroupComposer, type GroupComposerSendPayload } from "./GroupComposer.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
@@ -43,6 +48,9 @@ export interface GroupChatPageFace {
     | undefined;
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
   readonly loadMoreSessions?: (() => Promise<void>) | undefined;
+  readonly loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
+  readonly handoffMember?:
+    ((input: GroupMemberHandoffSubmitInput) => Promise<GroupMemberHandoffSubmitResult>) | undefined;
   readonly supportsMemberSidebarVisibility?: boolean | undefined;
   readonly openFile?: GroupOpenFileHandler | undefined;
   readonly workspaceSidebarExpanded?: HostObservable<boolean> | undefined;
@@ -69,6 +77,8 @@ export function GroupChatPage({
   searchSessions,
   loadSessionSummary,
   loadMoreSessions,
+  loadModelCatalog,
+  handoffMember,
   supportsMemberSidebarVisibility,
   openFile,
   workspaceSidebarExpanded,
@@ -394,6 +404,8 @@ export function GroupChatPage({
         sessionStatuses={sessionStatuses}
         groupStore={groupStore}
         onOpenAddMember={() => setAddMemberOpen(true)}
+        loadModelCatalog={loadModelCatalog}
+        onHandoffMember={handoffMember}
         supportsMemberSidebarVisibility={supportsMemberSidebarVisibility}
         workspaceSidebarExpanded={isWorkspaceSidebarExpanded}
         onToggleWorkspaceSidebar={

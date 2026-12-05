@@ -7,7 +7,13 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Button, Modal, relativeTime, SegmentedTabs } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  IconChevronRightOutlineRegular,
+  Modal,
+  relativeTime,
+  SegmentedTabs,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { WebAccessState } from "@codexhost/shared-contracts";
 import { accessTokenApi, ApiError, copyText, readWebAccessAuth } from "./api.ts";
@@ -377,7 +383,14 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
         )}
       </section>
       <details className={css.other} data-remote-options>
-        <summary>{t("connectDevices.help")}</summary>
+        <summary className={css.otherSummary}>
+          <IconChevronRightOutlineRegular
+            size={13}
+            className={css.otherChevron}
+            aria-hidden="true"
+          />
+          <span>{t("connectDevices.help")}</span>
+        </summary>
         <div className={css.remoteList}>
           <p className={css.notice}>{t("connectDevices.keepAwake")}</p>
           <div className={css.routeText}>

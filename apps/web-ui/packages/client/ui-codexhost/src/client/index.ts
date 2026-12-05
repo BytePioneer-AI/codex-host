@@ -395,7 +395,35 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
-  ctx.provide("chatHandoff", handoffApi);
+  let activeGroupStore: GroupStore | undefined;
+  ctx.provide("chatHandoff", {
+    handoff: handoffApi.handoff,
+    groupMemberships: (sessionId) =>
+      activeGroupStore
+        ? activeGroupStore.getGroupBindingsState(sessionId)
+        : { status: "ready", bindings: [] },
+    loadGroupMemberships: async (sessionId) => {
+      if (!activeGroupStore) return [];
+      await activeGroupStore.refreshRooms();
+      return activeGroupStore.findMembersByThreadId(sessionId);
+    },
+    onHandoffCompleted: (sourceSessionId, result) => {
+      activeGroupStore?.handleThreadHandoff(
+        sourceSessionId,
+        result.sessionId,
+        result.reboundGroups,
+        result.handoff.targetHarnessId,
+      );
+      if (result.groupRebindFailures && result.groupRebindFailures.length > 0) {
+        const detail = result.groupRebindFailures.map((failure) => failure.message).join("; ");
+        const activeLocale = ctx.locale.getLocale().active;
+        const noticeText = activeLocale.startsWith("zh")
+          ? `新会话已创建，但部分群聊席位未能自动切换：${detail}`
+          : `New session created, but some Group Chat seats could not be updated automatically: ${detail}`;
+        activeGroupStore?.showNotice(noticeText);
+      }
+    },
+  });
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
   ctx.inject(["conversation"], (scope) => {
@@ -651,6 +679,13 @@ export function apply(ctx: ClientContext): void {
         }).catch(() => undefined);
       },
     });
+    activeGroupStore = groupStore;
+    scope.effect(
+      () => () => {
+        if (activeGroupStore === groupStore) activeGroupStore = undefined;
+      },
+      "ui-codexhost: bind active group store for handoff",
+    );
     const recovery = startGroupListRecovery({
       groupStore,
       fetchPreferences: () =>
@@ -932,6 +967,74 @@ export function apply(ctx: ClientContext): void {
         mode,
       );
 
+    const loadGroupModelCatalog = async () => {
+      const response = await scope.remote.session.modelCatalog(undefined);
+      if (!response.ok) throw new Error(response.error.message);
+      return response.value;
+    };
+    const handoffGroupMember: NonNullable<GroupChatPageFace["handoffMember"]> = async ({
+      roomId,
+      member,
+      targetHarnessId,
+      targetModel,
+      targetThinkingOptionId,
+    }) => {
+      const result = await handoffApi.handoff({
+        sessionId: member.threadId,
+        targetHarnessId,
+        ...(targetModel === undefined ? {} : { targetModel }),
+        ...(targetThinkingOptionId === undefined ? {} : { targetThinkingOptionId }),
+        rebindGroupMembers: true,
+        expectedGroupMember: {
+          roomId,
+          memberId: member.memberId,
+        },
+      });
+      groupStore.handleThreadHandoff(
+        member.threadId,
+        result.sessionId,
+        result.reboundGroups,
+        result.handoff.targetHarnessId,
+      );
+      const targetId = result.sessionId as SessionId;
+      if (scope.sessions.list.getSnapshot().byId[targetId] === undefined) {
+        await scope.sessions.loadSummary(targetId).catch(() => undefined);
+      }
+      const rebound = Boolean(
+        result.reboundGroups?.some(
+          (entry) => entry.roomId === roomId && entry.memberId === member.memberId,
+        ),
+      );
+      const matchingFailure =
+        result.groupRebindFailures?.find(
+          (failure) => failure.roomId === roomId && failure.memberId === member.memberId,
+        ) ??
+        result.groupRebindFailures?.find((failure) => failure.roomId === roomId) ??
+        result.groupRebindFailures?.[0];
+      if (rebound && result.groupRebindFailures && result.groupRebindFailures.length > 0) {
+        const otherFailures = result.groupRebindFailures.filter(
+          (failure) => !(failure.roomId === roomId && failure.memberId === member.memberId),
+        );
+        if (otherFailures.length > 0) {
+          const detail = otherFailures
+            .map((failure) =>
+              failure.roomTitle ? `${failure.roomTitle}: ${failure.message}` : failure.message,
+            )
+            .join("; ");
+          const activeLocale = ctx.locale.getLocale().active;
+          const noticeText = activeLocale.startsWith("zh")
+            ? `当前群席位已切换，但其他绑定该会话的群聊未能自动更新：${detail}`
+            : `Updated this group seat, but other Group Chats bound to this session could not be updated automatically: ${detail}`;
+          groupStore.showNotice(noticeText);
+        }
+      }
+      return {
+        targetSessionId: result.sessionId,
+        rebound,
+        ...(matchingFailure !== undefined ? { rebindError: matchingFailure.message } : {}),
+      };
+    };
+
     scope.slots.inject("main", () =>
       scope.slots.register(
         {
@@ -952,6 +1055,8 @@ export function apply(ctx: ClientContext): void {
             searchSessions: searchLocalSessions,
             loadSessionSummary,
             loadMoreSessions,
+            loadModelCatalog: loadGroupModelCatalog,
+            handoffMember: handoffGroupMember,
             supportsMemberSidebarVisibility: true,
             openFile: openGroupFile,
             workspaceSidebarExpanded,

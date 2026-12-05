@@ -2467,9 +2467,9 @@ describe("Renderer Connections page", () => {
     expect(
       descendants(content).filter((candidate) =>
         candidate.className.split(" ").includes("settings-connection-row__mark--logo"),
-      ),
-    ).toHaveLength(3);
-    expect(visibleText(content)).toContain("CH");
+      ).length,
+    ).toBeGreaterThanOrEqual(4);
+    expect(visibleText(content)).not.toContain("CH");
     expect(visibleText(content)).toContain("公司");
     expect(visibleText(content)).toContain("pi exited with code 1");
     expect(visibleText(content)).toContain("~/.pi/agent/settings.json");

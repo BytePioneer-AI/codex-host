@@ -22,7 +22,7 @@ import {
   resolvePeerProxyUrl,
   type PeerOutboundFetchInit,
 } from "./peer-outbound-proxy.ts";
-import { peerRequestError, readPeerJson } from "./peer-request-error.ts";
+import { peerRequestError, peerRequestFailureMessage, readPeerJson } from "./peer-request-error.ts";
 import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 
@@ -287,8 +287,8 @@ async function pinnedPeerGetJson(
       signal,
     });
 
-    req.on("error", () => {
-      fail(new RpcError("remote/offline", "Remote peer is unreachable"));
+    req.on("error", (err) => {
+      fail(peerRequestError(signal.aborted ? signal.reason : err));
     });
 
     req.once("upgrade", (_res, socket) => {
@@ -317,8 +317,8 @@ async function pinnedPeerGetJson(
         }
         chunks.push(buf);
       });
-      res.on("error", () => {
-        fail(new RpcError("remote/offline", "Remote peer is unreachable"));
+      res.on("error", (err) => {
+        fail(peerRequestError(signal.aborted ? signal.reason : err));
       });
       res.on("aborted", () => {
         fail(new RpcError("remote/offline", "Remote peer is unreachable"));
@@ -717,7 +717,7 @@ export class PeerHostClient {
       const message =
         this.state === "auth-error"
           ? "Remote peer rejected the access token"
-          : "Remote peer manifest unavailable";
+          : peerRequestFailureMessage(e, "Remote peer manifest unavailable");
       this.lastError = message;
       this.setStreamOffline();
       this.initialConnection.resolve(undefined);

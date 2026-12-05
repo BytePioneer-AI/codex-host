@@ -15,6 +15,7 @@ const UNREACHABLE_CODES = new Set([
 ]);
 const OTHER_CODES = new Set([
   "ABORT_ERR",
+  "EPERM",
   "ECONNRESET",
   "EPIPE",
   "ERR_STREAM_PREMATURE_CLOSE",
@@ -44,6 +45,8 @@ const UPLOAD_REASONS = new Set([
   "FILE_UNAVAILABLE",
 ]);
 
+const MACOS_LOCAL_NETWORK_CODES = new Set(["EHOSTUNREACH", "ENETUNREACH"]);
+
 function safeCauseCode(code: unknown): string | undefined {
   return typeof code === "string" &&
     (TIMEOUT_CODES.has(code) || UNREACHABLE_CODES.has(code) || OTHER_CODES.has(code))
@@ -54,13 +57,40 @@ function safeCauseCode(code: unknown): string | undefined {
 /** Only emit recognized types and codes, never arbitrary messages, paths or causes. */
 function requestErrorDetails(error: unknown): { errorType: string; causeCode?: string } {
   const errorType = error instanceof Error && ERROR_TYPES.has(error.name) ? error.name : "Error";
-  let current: unknown = error;
-  for (let depth = 0; depth < 4 && current instanceof Error; depth++) {
+  const pending: unknown[] = [error];
+  const seen = new Set<unknown>();
+  for (let depth = 0; depth < 8 && pending.length > 0; depth++) {
+    const current = pending.shift();
+    if (current === undefined || seen.has(current) || !(current instanceof Error)) continue;
+    seen.add(current);
     const causeCode = safeCauseCode("code" in current ? current.code : undefined);
     if (causeCode !== undefined) return { errorType, causeCode };
-    current = current.cause;
+    if (current.cause !== undefined) pending.push(current.cause);
+    if (current instanceof AggregateError) pending.push(...current.errors);
   }
   return { errorType };
+}
+
+/**
+ * Build a human-facing message for a failed peer request. Surfaces the underlying cause code that
+ * `peerRequestError` / undici attach (e.g. `EHOSTUNREACH`), and on macOS adds a Local Network
+ * privacy hint when the failure looks like the OS blocking the app's outbound connections: macOS
+ * enforces Local Network permission per responsible process and never prompts for bundled helpers,
+ * so a blocked manifest probe reports as an unreachable peer (see issue #1439).
+ */
+export function peerRequestFailureMessage(error: unknown, fallback: string): string {
+  const details = requestErrorDetails(error);
+  let causeCode = details.causeCode;
+  if (causeCode === undefined && error instanceof RpcError) {
+    const recorded = (error.details as { causeCode?: unknown } | undefined)?.causeCode;
+    causeCode = safeCauseCode(recorded);
+  }
+  if (causeCode === undefined) return fallback;
+  const hint =
+    process.platform === "darwin" && MACOS_LOCAL_NETWORK_CODES.has(causeCode)
+      ? "; if this peer is on your local network, macOS Local Network privacy may be blocking the app — allow it in System Settings → Privacy & Security → Local Network"
+      : "";
+  return `${fallback} (${causeCode}${hint})`;
 }
 
 export function peerRequestError(error: unknown): RpcError {

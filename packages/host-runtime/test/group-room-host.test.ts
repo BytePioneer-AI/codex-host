@@ -2926,9 +2926,10 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
       }).trim(),
     ).toBe(room.defaultCwd);
 
-    // Corrupted .git must fail instead of being overwritten by git init.
+    // Corrupted .git at cwd or any ancestor within Git discovery ceilings must fail without creating a nested repo.
     const brokenDir = path.join(baseTmp, "broken-git");
-    mkdirSync(brokenDir);
+    const brokenNestedDir = path.join(brokenDir, "src", "nested");
+    mkdirSync(brokenNestedDir, { recursive: true });
     writeFileSync(path.join(brokenDir, ".git"), "gitdir: /nonexistent/corrupted\n");
     await expect(
       host.create({
@@ -2937,6 +2938,37 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
         members: [{ kind: "harness", harnessId: "pi", handle: "a", worktree: true }],
       }),
     ).rejects.toThrow(/not a valid Git working tree/);
+    await expect(
+      host.create({
+        title: "Broken Ancestor Git",
+        defaultCwd: brokenNestedDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "a", worktree: true }],
+      }),
+    ).rejects.toThrow(/not a valid Git working tree/);
+    expect(statSync(path.join(brokenNestedDir, ".git"), { throwIfNoEntry: false })).toBeUndefined();
+
+    // Respect GIT_CEILING_DIRECTORIES so a broken parent outside the ceiling does not block auto-init.
+    const ceilingChildDir = path.join(brokenDir, "ceiling-child");
+    mkdirSync(ceilingChildDir, { recursive: true });
+    const savedCeiling = process.env.GIT_CEILING_DIRECTORIES;
+    process.env.GIT_CEILING_DIRECTORIES = brokenDir;
+    try {
+      const { room: ceilingRoom } = await host.create({
+        title: "Ceiling Isolated Child",
+        defaultCwd: ceilingChildDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "ceilsafe", worktree: true }],
+      });
+      expect(createdCwds.at(-1)).toBe(
+        path.join(
+          brokenDir,
+          "ceiling-child.worktrees",
+          `codexhost-group-${ceilingRoom.members[0]!.memberId}`,
+        ),
+      );
+    } finally {
+      if (savedCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = savedCeiling;
+    }
 
     // Missing directory must not be created automatically.
     const missingDir = path.join(baseTmp, "does-not-exist");

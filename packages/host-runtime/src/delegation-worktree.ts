@@ -135,6 +135,46 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
+function normalizePathKey(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+async function resolveCeilingSet(env?: NodeJS.ProcessEnv): Promise<Set<string>> {
+  const raw = env?.GIT_CEILING_DIRECTORIES ?? process.env.GIT_CEILING_DIRECTORIES;
+  const ceilings = new Set<string>();
+  if (!raw) return ceilings;
+  for (const entry of raw.split(path.delimiter)) {
+    if (!entry || !path.isAbsolute(entry)) continue;
+    ceilings.add(normalizePathKey(entry));
+    const real = await realpath(entry).catch(() => undefined);
+    if (real) ceilings.add(normalizePathKey(real));
+  }
+  return ceilings;
+}
+
+/**
+ * Walk `cwd` and its ancestors up to (but excluding) any Git ceiling directory to detect an
+ * existing `.git` entry whose discovery failed (e.g., corrupted gitfile, unreadable `.git`,
+ * or dubious ownership), so auto-init never creates a nested repository inside a broken parent.
+ */
+async function findEnclosingDotGit(
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+  const ceilings = await resolveCeilingSet(env);
+  let current = await realpath(cwd).catch(() => path.resolve(cwd));
+  for (;;) {
+    if (await exists(path.join(current, ".git"))) {
+      return current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return undefined;
+    if (ceilings.has(normalizePathKey(parent))) return undefined;
+    current = parent;
+  }
+}
+
 function invalid(message: string): DelegationControlError {
   return new DelegationControlError("INVALID_ARGUMENT", message);
 }
@@ -220,8 +260,9 @@ async function ensureWorktreeRepository(
       if (isBare === "true") {
         throw invalid(`--worktree cwd is not a Git working tree: ${cwd}`);
       }
-      if (await exists(path.join(cwd, ".git"))) {
-        throw invalid(`Existing .git in ${cwd} is not a valid Git working tree`);
+      const brokenGitRoot = await findEnclosingDotGit(cwd, env);
+      if (brokenGitRoot) {
+        throw invalid(`Existing .git in ${brokenGitRoot} is not a valid Git working tree`);
       }
       try {
         await git(cwd, ["init"], { env });

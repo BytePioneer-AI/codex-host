@@ -134,23 +134,33 @@ export function createDesktopTreeRelay(watch: WatchTree) {
   };
 }
 
+export type DesktopThreadPresence =
+  boolean | { exists: boolean; attachedToThreadId?: string | null };
+
 export async function openLocalExtensionThread(
   id: string,
   signal: AbortSignal,
   rows: readonly ObservableSidebarRow[],
-  exists: (id: string) => Promise<boolean>,
-  navigate: (id: string, signal: AbortSignal) => Promise<void>,
+  exists: (id: string) => Promise<DesktopThreadPresence>,
+  navigate: (
+    id: string,
+    signal: AbortSignal,
+    options?: { attachedToThreadId?: string | null },
+  ) => Promise<void>,
 ): Promise<void> {
   signal.throwIfAborted();
   const matches = rows.filter((row) => row.threadId() === id);
-  if (
-    !id.trim() ||
-    (matches.length && !matches.some((row) => row.hostId() === "local")) ||
-    !(await exists(id))
-  )
+  if (!id.trim() || (matches.length && !matches.some((row) => row.hostId() === "local"))) {
     throw new Error("Unknown local Desktop Thread");
+  }
+  const presence = await exists(id);
+  const found = typeof presence === "boolean" ? presence : presence.exists;
+  if (!found) throw new Error("Unknown local Desktop Thread");
   signal.throwIfAborted();
-  await navigate(id, signal);
+  const attachedToThreadId =
+    typeof presence === "boolean" ? null : (presence.attachedToThreadId ?? null);
+  if (attachedToThreadId) await navigate(id, signal, { attachedToThreadId });
+  else await navigate(id, signal);
 }
 
 export function createDesktopExtensionApi(

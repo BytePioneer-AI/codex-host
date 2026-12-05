@@ -4313,9 +4313,12 @@ export function installRendererBindingProbe(
         id,
         signal,
         sidebarDom.rows(),
-        async (threadId) =>
-          (await modelClientForHost("local")?.hasDesktopThread?.(threadId)) === true,
-        openCodexThread,
+        async (threadId) => {
+          const client = modelClientForHost("local");
+          if (client?.readDesktopThreadRoute) return client.readDesktopThreadRoute(threadId);
+          return (await client?.hasDesktopThread?.(threadId)) === true;
+        },
+        (threadId, abortSignal, options) => openCodexThread(threadId, abortSignal, window, options),
       ),
     readAsset: async (id, path) => {
       const client = modelClientForHost("local");

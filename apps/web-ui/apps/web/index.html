@@ -30,6 +30,178 @@
   <body>
     <div id="root"></div>
     <div id="ios-pwa-top-edge" aria-hidden="true"></div>
+    <script>
+      // Safari 17.0-17.3 lacks AbortSignal.any and several ES2024/2025 APIs;
+      // plugin bundles use them at import time, so polyfill synchronously
+      // before any module script runs (see issue #1634).
+      //
+      // #1498 installs module-level polyfills (browser-polyfills.ts) later in
+      // the boot sequence; those check for presence first, so APIs defined
+      // here are never double-installed.
+      (function () {
+        // Shared registry: when a composite signal produced by the
+        // AbortSignal.any polyfill is garbage-collected without ever having
+        // aborted (request finished normally), detach the listeners the
+        // long-lived input signals still hold.
+        var anyCleanupRegistry =
+          typeof FinalizationRegistry === "function"
+            ? new FinalizationRegistry(function (data) {
+                data.cleanup();
+              })
+            : null;
+        if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any !== "function") {
+          AbortSignal.any = function (signals) {
+            // Array.from so non-array iterables (generators etc.) work;
+            // signals.forEach would throw on Safari 17.0-17.3.
+            var list = Array.from(signals);
+            var controller = new AbortController();
+            var listeners = [];
+            var removeAllListeners = function () {
+              for (var i = 0; i < listeners.length; i++) {
+                listeners[i][0].removeEventListener("abort", listeners[i][1]);
+              }
+              listeners.length = 0;
+            };
+            // Spec behavior: if any input signal is already aborted, abort
+            // the composite immediately and return without attaching any
+            // listeners (no leak from partially-bound earlier signals).
+            for (var i = 0; i < list.length; i++) {
+              if (list[i] && list[i].aborted) {
+                if (list[i].reason !== undefined) {
+                  controller.abort(list[i].reason);
+                } else {
+                  controller.abort();
+                }
+                return controller.signal;
+              }
+            }
+            var onAbort = function (event) {
+              // First abort removes the listeners on ALL input signals so
+              // long-lived signals (lifetime.signal, released.signal, ...)
+              // do not accumulate listeners or controller closures.
+              removeAllListeners();
+              controller.abort(event.target.reason);
+            };
+            for (var j = 0; j < list.length; j++) {
+              var signal = list[j];
+              if (!signal || typeof signal.addEventListener !== "function") {
+                continue;
+              }
+              signal.addEventListener("abort", onAbort);
+              listeners.push([signal, onAbort]);
+            }
+            if (anyCleanupRegistry && listeners.length > 0) {
+              var token = {};
+              Object.defineProperty(controller.signal, "__anyPolyfillToken", {
+                value: token,
+              });
+              anyCleanupRegistry.register(token, { cleanup: removeAllListeners });
+            }
+            return controller.signal;
+          };
+        }
+        if (typeof Promise.withResolvers !== "function") {
+          Promise.withResolvers = function () {
+            var P = this;
+            var resolve, reject;
+            var promise = new P(function (res, rej) {
+              resolve = res;
+              reject = rej;
+            });
+            return { promise: promise, resolve: resolve, reject: reject };
+          };
+        }
+        if (typeof Promise.try !== "function") {
+          Promise.try = function (fn) {
+            var P = this;
+            var args = Array.prototype.slice.call(arguments, 1);
+            try {
+              return P.resolve(fn.apply(undefined, args));
+            } catch (err) {
+              return P.reject(err);
+            }
+          };
+        }
+        if (typeof Object.groupBy !== "function") {
+          Object.groupBy = function (items, callback) {
+            if (typeof callback !== "function") {
+              throw new TypeError("Object.groupBy: callback must be a function");
+            }
+            var result = Object.create(null);
+            Array.from(items).forEach(function (item, index) {
+              if (item === null || item === undefined) {
+                return;
+              }
+              var key = callback(item, index);
+              (result[key] = result[key] || []).push(item);
+            });
+            return result;
+          };
+        }
+        if (typeof Map.groupBy !== "function") {
+          Map.groupBy = function (items, callback) {
+            if (typeof callback !== "function") {
+              throw new TypeError("Map.groupBy: callback must be a function");
+            }
+            var result = new Map();
+            Array.from(items).forEach(function (item, index) {
+              if (item === null || item === undefined) {
+                return;
+              }
+              var key = callback(item, index);
+              if (!result.has(key)) result.set(key, []);
+              result.get(key).push(item);
+            });
+            return result;
+          };
+        }
+        if (typeof URL === "function" && typeof URL.parse !== "function") {
+          URL.parse = function (url, base) {
+            try {
+              return new URL(url, base);
+            } catch (err) {
+              return null;
+            }
+          };
+        }
+        if (typeof RegExp.escape !== "function") {
+          RegExp.escape = function (s) {
+            return String(s)
+              .replace(/[\\^$*+?.()|[\]{}\/]/g, "\\$&")
+              .replace(/\n/g, "\\n")
+              .replace(/\r/g, "\\r")
+              .replace(/\u2028/g, "\\u2028")
+              .replace(/\u2029/g, "\\u2029");
+          };
+        }
+        if (
+          typeof crypto !== "undefined" &&
+          typeof crypto.randomUUID !== "function" &&
+          typeof crypto.getRandomValues === "function"
+        ) {
+          crypto.randomUUID = function () {
+            var bytes = new Uint8Array(16);
+            crypto.getRandomValues(bytes);
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            var hex = Array.from(bytes, function (b) {
+              return b.toString(16).padStart(2, "0");
+            }).join("");
+            return (
+              hex.slice(0, 8) +
+              "-" +
+              hex.slice(8, 12) +
+              "-" +
+              hex.slice(12, 16) +
+              "-" +
+              hex.slice(16, 20) +
+              "-" +
+              hex.slice(20)
+            );
+          };
+        }
+      })();
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

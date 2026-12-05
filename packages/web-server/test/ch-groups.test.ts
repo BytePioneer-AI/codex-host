@@ -139,7 +139,12 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
       content: "# Decisions\nUpdated.",
       updatedAt: TIMESTAMP,
     },
-    [GROUPS_INSPECT_CWD_METHOD]: { isGitRepo: true },
+    [GROUPS_INSPECT_CWD_METHOD]: {
+      isGitRepo: true,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported: true,
+    },
   };
   const rpc = new RpcRegistry();
   const groups = new WebGroups(
@@ -219,7 +224,7 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     },
     {
       method: GROUPS_INSPECT_CWD_METHOD,
-      args: { cwd: "/tmp/project" },
+      args: { cwd: "/tmp/project", roomId: ROOM_ID },
       writes: false,
     },
   ];

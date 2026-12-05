@@ -21,6 +21,7 @@ import {
   isGroupMemberVisibleInSidebar,
   parseGroupMaxAgentHopsInput,
   parseGroupMemoryMaxKbInput,
+  resolveGroupEditorWorktreeState,
 } from "../src/client/groups/derive.ts";
 import { GroupSidebarSection } from "../src/client/groups/GroupSidebarSection.tsx";
 import {
@@ -546,6 +547,130 @@ describe("mergeRoomSnapshot", () => {
     const merged2 = mergeRoomSnapshot(merged, newerCoreOlderMemory);
     expect(merged2.lastSeq).toBe(12);
     expect(merged2.memoryVersion).toBe(2);
+  });
+});
+
+describe("resolveGroupEditorWorktreeState", () => {
+  it("distinguishes non-Git, empty unborn repo, unresolvable HEAD with history, committed repo, checking/error fallback, projectless, and legacy remote peers", () => {
+    // Projectless auto-allocated directory
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "idle",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "projectless" });
+
+    // Inspection loading vs failed/idle on local cwd distinguish active checking from failed verification
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/local-dir",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "loading",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "checking" });
+    for (const status of ["error", "idle"] as const) {
+      expect(
+        resolveGroupEditorWorktreeState({
+          effectiveCwd: "/tmp/local-dir",
+          hasWorktreeMember: true,
+          inspection: {
+            status,
+            isGitRepo: false,
+            hasCommits: false,
+            hasHeadCommit: false,
+            autoInitGitSupported: true,
+          },
+        }),
+      ).toEqual({ canUseWorktree: true, noticeKind: "check-failed" });
+    }
+
+    // Non-Git directory
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/non-git",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "no-git" });
+
+    // Empty unborn Git repository (zero commits anywhere)
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/empty-repo",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: true,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "no-commits" });
+
+    // Existing-history repository with unresolvable HEAD (e.g. unborn orphan branch)
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/orphan-branch-repo",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: true,
+          hasCommits: true,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "head-unresolved" });
+
+    // Committed repository with resolvable HEAD needs no notice
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/committed-repo",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: true,
+          hasCommits: true,
+          hasHeadCommit: true,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: null });
+
+    // Legacy remote peer without autoInitGitSupported on non-Git path disables worktree
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/srv/non-git",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: false,
+        },
+      }),
+    ).toEqual({ canUseWorktree: false, noticeKind: null });
   });
 });
 

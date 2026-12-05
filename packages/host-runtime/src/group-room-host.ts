@@ -558,6 +558,7 @@ export class GroupRoomHost {
     return {
       isGitRepo: inspection.isGitRepo,
       hasCommits: inspection.hasCommits,
+      hasHeadCommit: inspection.hasHeadCommit,
       autoInitGitSupported: true,
     };
   }

@@ -1341,6 +1341,7 @@ it("allocates a projectless defaultCwd when omitted, marks members projectless, 
   expect(nonGitResult).toEqual({
     isGitRepo: false,
     hasCommits: false,
+    hasHeadCommit: false,
     autoInitGitSupported: true,
   });
 
@@ -1353,6 +1354,7 @@ it("allocates a projectless defaultCwd when omitted, marks members projectless, 
     expect(unbornGitResult).toEqual({
       isGitRepo: true,
       hasCommits: false,
+      hasHeadCommit: false,
       autoInitGitSupported: true,
     });
     execFileSync(
@@ -1377,6 +1379,7 @@ it("allocates a projectless defaultCwd when omitted, marks members projectless, 
     expect(committedGitResult).toEqual({
       isGitRepo: true,
       hasCommits: true,
+      hasHeadCommit: true,
       autoInitGitSupported: true,
     });
   } finally {
@@ -2837,7 +2840,12 @@ it("auto-initializes Git with an empty root commit for non-Git and unborn group 
       groupsInspectCwdResultSchema.parse(
         await call(GROUPS_INSPECT_CWD_METHOD, { cwd: deferredDir }),
       ),
-    ).toEqual({ isGitRepo: false, hasCommits: false, autoInitGitSupported: true });
+    ).toEqual({
+      isGitRepo: false,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported: true,
+    });
     const added = groupsAddMemberResultSchema.parse(
       await call(GROUPS_ADD_MEMBER_METHOD, {
         roomId: deferredRoom.roomId,
@@ -2941,7 +2949,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
     ).rejects.toThrow(/not an existing directory/);
     expect(statSync(missingDir, { throwIfNoEntry: false })).toBeUndefined();
 
-    // Repo that already has commits on another branch but is currently on an unborn orphan branch must not get an unexpected empty commit.
+    // Repo that already has commits on another branch but is currently on an unborn orphan branch must report hasCommits: true / hasHeadCommit: false and reject auto-init.
     const orphanDir = path.join(baseTmp, "orphan-repo");
     mkdirSync(orphanDir);
     execFileSync("git", ["-C", orphanDir, "init", "-q"]);
@@ -2960,6 +2968,12 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
       "existing history",
     ]);
     execFileSync("git", ["-C", orphanDir, "checkout", "--orphan", "unborn-orphan"]);
+    expect(await host.inspectCwd({ cwd: orphanDir })).toEqual({
+      isGitRepo: true,
+      hasCommits: true,
+      hasHeadCommit: false,
+      autoInitGitSupported: true,
+    });
     await expect(
       host.create({
         title: "Orphan Branch",
@@ -2967,6 +2981,56 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
         members: [{ kind: "harness", harnessId: "pi", handle: "a", worktree: true }],
       }),
     ).rejects.toThrow(/Cannot resolve worktree base to a commit: HEAD/);
+
+    // Inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE from the host environment must never hijack inspection or auto-init.
+    const unrelatedRepo = path.join(baseTmp, "unrelated-unborn-repo");
+    const targetNonGit = path.join(baseTmp, "target-non-git");
+    mkdirSync(unrelatedRepo);
+    mkdirSync(targetNonGit);
+    execFileSync("git", ["-C", unrelatedRepo, "init", "-q"]);
+    const savedEnv = {
+      GIT_DIR: process.env.GIT_DIR,
+      GIT_WORK_TREE: process.env.GIT_WORK_TREE,
+      GIT_INDEX_FILE: process.env.GIT_INDEX_FILE,
+    };
+    process.env.GIT_DIR = path.join(unrelatedRepo, ".git");
+    process.env.GIT_WORK_TREE = unrelatedRepo;
+    process.env.GIT_INDEX_FILE = path.join(unrelatedRepo, ".git", "index");
+    try {
+      expect(await host.inspectCwd({ cwd: targetNonGit })).toEqual({
+        isGitRepo: false,
+        hasCommits: false,
+        hasHeadCommit: false,
+        autoInitGitSupported: true,
+      });
+      const { room: isolatedRoom } = await host.create({
+        title: "Env Isolated Worktree",
+        defaultCwd: targetNonGit,
+        members: [{ kind: "harness", harnessId: "pi", handle: "envsafe", worktree: true }],
+      });
+      expect(createdCwds.at(-1)).toBe(
+        path.join(
+          baseTmp,
+          "target-non-git.worktrees",
+          `codexhost-group-${isolatedRoom.members[0]!.memberId}`,
+        ),
+      );
+    } finally {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    expect(
+      execFileSync("git", ["-C", targetNonGit, "rev-list", "--count", "HEAD"], {
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("1");
+    expect(
+      execFileSync("git", ["-C", unrelatedRepo, "rev-list", "--all", "--max-count=1"], {
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("");
   } finally {
     host.close();
     rmSync(baseTmp, { recursive: true, force: true });

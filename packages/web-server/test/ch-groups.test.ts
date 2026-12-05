@@ -129,6 +129,7 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     [GROUPS_INSPECT_CWD_METHOD]: {
       isGitRepo: true,
       hasCommits: false,
+      hasHeadCommit: false,
       autoInitGitSupported: true,
     },
   };

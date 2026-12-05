@@ -6,6 +6,20 @@ import { DelegationControlError } from "./delegation-types.js";
 
 const INITIAL_WORKTREE_COMMIT_MESSAGE = "chore: initial empty commit for worktree";
 const autoInitLocks = new Map<string, Promise<unknown>>();
+/** Repository-targeting Git variables that would override `-C <cwd>` if inherited from the host env. */
+const GIT_REPO_ENV_VARS = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_SUPER_PREFIX",
+  "GIT_NAMESPACE",
+  "GIT_SHALLOW_FILE",
+  "GIT_GRAFT_FILE",
+  "GIT_PREFIX",
+]);
 
 export interface DelegationWorktree {
   path: string;
@@ -16,7 +30,10 @@ export interface DelegationWorktree {
 
 export interface GitWorkingTreeInspection {
   isGitRepo: boolean;
+  /** True when the repository has at least one commit on any ref (including HEAD). */
   hasCommits: boolean;
+  /** True when HEAD resolves to an existing commit. */
+  hasHeadCommit: boolean;
 }
 
 interface RunGitOptions {
@@ -24,6 +41,16 @@ interface RunGitOptions {
   env?: NodeJS.ProcessEnv | undefined;
   timeoutMs?: number | undefined;
   maxBuffer?: number | undefined;
+}
+
+function buildSanitizedGitEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value !== undefined && !GIT_REPO_ENV_VARS.has(key.toUpperCase())) {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
 }
 
 function runGit(cwd: string, args: string[], options: RunGitOptions = {}): Promise<string> {
@@ -35,7 +62,7 @@ function runGit(cwd: string, args: string[], options: RunGitOptions = {}): Promi
         timeout: options.timeoutMs ?? 30_000,
         maxBuffer: options.maxBuffer ?? 1_048_576,
         windowsHide: true,
-        ...(options.env ? { env: options.env } : {}),
+        env: buildSanitizedGitEnv(options.env ?? process.env),
       },
       (error, stdout) => {
         if (error) {
@@ -56,26 +83,40 @@ async function git(cwd: string, args: string[], options?: RunGitOptions): Promis
   return runGit(cwd, args, options);
 }
 
-/** Fast read-only inspection of whether an absolute directory is a Git working tree and has HEAD commits. */
+/** Fast read-only inspection distinguishing non-Git dirs, empty repos, resolvable HEAD, and unresolvable HEAD. */
 export async function inspectGitWorkingTree(cwd: string): Promise<GitWorkingTreeInspection> {
-  if (!path.isAbsolute(cwd)) return { isGitRepo: false, hasCommits: false };
+  if (!path.isAbsolute(cwd)) return { isGitRepo: false, hasCommits: false, hasHeadCommit: false };
   try {
     const inside = await runGit(cwd, ["rev-parse", "--is-inside-work-tree"], {
       timeoutMs: 3_000,
       maxBuffer: 65_536,
     });
-    if (inside !== "true") return { isGitRepo: false, hasCommits: false };
+    if (inside !== "true") return { isGitRepo: false, hasCommits: false, hasHeadCommit: false };
   } catch {
-    return { isGitRepo: false, hasCommits: false };
+    return { isGitRepo: false, hasCommits: false, hasHeadCommit: false };
   }
   try {
     await runGit(cwd, ["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"], {
       timeoutMs: 3_000,
       maxBuffer: 65_536,
     });
-    return { isGitRepo: true, hasCommits: true };
+    return { isGitRepo: true, hasCommits: true, hasHeadCommit: true };
   } catch {
-    return { isGitRepo: true, hasCommits: false };
+    // Distinguish a completely empty unborn repository from an existing-history repo on an orphan/unresolvable HEAD.
+    const headRef = await runGit(cwd, ["symbolic-ref", "-q", "HEAD"], {
+      timeoutMs: 3_000,
+      maxBuffer: 65_536,
+    }).catch(() => "");
+    const existingCommit = await runGit(cwd, ["rev-list", "--all", "--max-count=1"], {
+      timeoutMs: 3_000,
+      maxBuffer: 65_536,
+    }).catch(() => "unavailable");
+    const isEmptyUnbornRepo = headRef.startsWith("refs/heads/") && existingCommit === "";
+    return {
+      isGitRepo: true,
+      hasCommits: !isEmptyUnbornRepo,
+      hasHeadCommit: false,
+    };
   }
 }
 
@@ -112,9 +153,10 @@ async function withAutoInitLock<T>(directory: string, work: () => Promise<T>): P
 async function buildGitEnv(ceilingDirectory?: string): Promise<NodeJS.ProcessEnv | undefined> {
   if (!ceilingDirectory) return undefined;
   const resolved = await realpath(ceilingDirectory).catch(() => path.resolve(ceilingDirectory));
-  const existing = process.env.GIT_CEILING_DIRECTORIES;
+  const sanitized = buildSanitizedGitEnv(process.env);
+  const existing = sanitized.GIT_CEILING_DIRECTORIES;
   return {
-    ...process.env,
+    ...sanitized,
     GIT_CEILING_DIRECTORIES: existing ? `${resolved}${path.delimiter}${existing}` : resolved,
   };
 }

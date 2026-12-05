@@ -233,10 +233,14 @@ export const en = {
   "editor.worktree": "Isolated Worktree",
   "editor.worktreeAutoInitProjectless":
     "No workspace bound: Git will be auto-initialized with an empty commit in the auto-allocated directory.",
+  "editor.worktreeAutoInitChecking":
+    "Checking Git status: if this folder has no Git repository or commits yet, Git will be auto-initialized with an empty initial commit without touching existing files.",
   "editor.worktreeAutoInitNoGit":
     "This folder is not a Git repository yet: Git will be auto-initialized with an empty initial commit without touching existing files.",
   "editor.worktreeAutoInitNoCommits":
     "This Git repository has no commits yet: an empty initial commit will be created automatically without touching existing files.",
+  "editor.worktreeHeadUnresolved":
+    "Current HEAD cannot be resolved (for example, on an unborn orphan branch in a repository with existing commits). An initial commit is only created automatically when the repository has no commits at all—switch to a committed branch or create a commit first.",
   "editor.removeSelected": "Remove {name}",
   "editor.footerAutoName": "Auto-named from members if left blank",
   "editor.footerSelectedCount": "{count} selected",
@@ -525,10 +529,14 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "editor.worktree": "独立 Worktree",
   "editor.worktreeAutoInitProjectless":
     "未绑定工作区：将在自动分配的目录中自动初始化 Git（仅空初始提交）以创建独立 Worktree。",
+  "editor.worktreeAutoInitChecking":
+    "正在检测目录 Git 状态：若当前目录尚无 Git 仓库或整个仓库暂无提交，开启独立 Worktree 时将自动初始化并创建空初始提交（不修改或提交已有文件）。",
   "editor.worktreeAutoInitNoGit":
     "当前文件夹尚无 Git 仓库：将自动初始化并创建空初始提交（不修改或提交已有文件）。",
   "editor.worktreeAutoInitNoCommits":
     "当前 Git 仓库尚无提交：将自动创建空初始提交（不修改或提交已有文件）以创建 Worktree。",
+  "editor.worktreeHeadUnresolved":
+    "当前 HEAD 无法解析（例如已有提交历史的仓库正处于无提交的 orphan 分支）。仅当整个仓库没有任何提交时才会自动创建初始提交，请先切换分支或提交后再使用独立 Worktree。",
   "editor.removeSelected": "移除 {name}",
   "editor.footerAutoName": "未填群名时将自动按成员生成",
   "editor.footerSelectedCount": "已选 {count} 位成员",

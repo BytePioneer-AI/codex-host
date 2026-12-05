@@ -39,18 +39,12 @@ import { SelectField } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { groupsApi } from "./api.ts";
+import { resolveGroupEditorWorktreeState, type GroupEditorCwdInspection } from "./derive.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import css from "./GroupEditorModal.module.css";
 
 type PickerTab = "roles" | "harnesses" | "existing";
-
-interface CwdInspectionState {
-  readonly status: "idle" | "loading" | "ready";
-  readonly isGitRepo: boolean;
-  readonly hasCommits: boolean;
-  readonly autoInitGitSupported: boolean;
-}
 
 interface DraftMember {
   readonly key: string;
@@ -210,10 +204,11 @@ export function GroupEditorModal({
 
   const [title, setTitle] = useState("");
   const [defaultCwd, setDefaultCwd] = useState("");
-  const [cwdInspection, setCwdInspection] = useState<CwdInspectionState>({
+  const [cwdInspection, setCwdInspection] = useState<GroupEditorCwdInspection>({
     status: "idle",
     isGitRepo: false,
     hasCommits: false,
+    hasHeadCommit: false,
     autoInitGitSupported: !isRemoteRoom,
   });
   const [tab, setTab] = useState<PickerTab>("roles");
@@ -279,6 +274,7 @@ export function GroupEditorModal({
         status: "idle",
         isGitRepo: false,
         hasCommits: false,
+        hasHeadCommit: false,
         autoInitGitSupported: !isRemoteRoom,
       });
       return;
@@ -288,6 +284,7 @@ export function GroupEditorModal({
       status: "loading",
       isGitRepo: false,
       hasCommits: false,
+      hasHeadCommit: false,
       autoInitGitSupported: !isRemoteRoom,
     });
     void groupsApi
@@ -297,10 +294,12 @@ export function GroupEditorModal({
       })
       .then((result) => {
         if (!cancelled) {
+          const hasCommits = result.hasCommits ?? result.isGitRepo;
           setCwdInspection({
             status: "ready",
             isGitRepo: result.isGitRepo,
-            hasCommits: result.hasCommits ?? result.isGitRepo,
+            hasCommits,
+            hasHeadCommit: result.hasHeadCommit ?? hasCommits,
             autoInitGitSupported: result.autoInitGitSupported ?? !isRemoteRoom,
           });
         }
@@ -308,9 +307,10 @@ export function GroupEditorModal({
       .catch(() => {
         if (!cancelled) {
           setCwdInspection({
-            status: "idle",
+            status: "error",
             isGitRepo: false,
             hasCommits: false,
+            hasHeadCommit: false,
             autoInitGitSupported: !isRemoteRoom,
           });
         }
@@ -320,7 +320,17 @@ export function GroupEditorModal({
     };
   }, [open, effectiveCwd, mode, existingRoom?.roomId, isRemoteRoom]);
 
-  const canUseWorktree = cwdInspection.autoInitGitSupported || cwdInspection.isGitRepo;
+  const hasWorktreeMember = selected.some((item) => item.kind !== "existing" && item.worktree);
+  const worktreeState = useMemo(
+    () =>
+      resolveGroupEditorWorktreeState({
+        effectiveCwd,
+        hasWorktreeMember,
+        inspection: cwdInspection,
+      }),
+    [effectiveCwd, hasWorktreeMember, cwdInspection],
+  );
+  const { canUseWorktree } = worktreeState;
 
   // Clear previously toggled worktree flags only when targeting a legacy remote host that cannot auto-init non-Git workspaces.
   useEffect(() => {
@@ -748,15 +758,22 @@ export function GroupEditorModal({
 
   const modalTitle = mode === "create" ? t("editor.createTitle") : t("editor.addTitle");
   const canSubmit = !submitting && selected.length > 0;
-  const hasWorktreeMember = selected.some((item) => item.kind !== "existing" && item.worktree);
-  const worktreeAutoInitNotice = useMemo(() => {
-    if (!hasWorktreeMember || !cwdInspection.autoInitGitSupported) return null;
-    if (effectiveCwd === "") return t("editor.worktreeAutoInitProjectless");
-    if (cwdInspection.status !== "ready") return null;
-    if (!cwdInspection.isGitRepo) return t("editor.worktreeAutoInitNoGit");
-    if (!cwdInspection.hasCommits) return t("editor.worktreeAutoInitNoCommits");
-    return null;
-  }, [hasWorktreeMember, cwdInspection, effectiveCwd, t]);
+  const worktreeNotice = useMemo(() => {
+    switch (worktreeState.noticeKind) {
+      case "projectless":
+        return { text: t("editor.worktreeAutoInitProjectless"), warning: false };
+      case "checking":
+        return { text: t("editor.worktreeAutoInitChecking"), warning: false };
+      case "no-git":
+        return { text: t("editor.worktreeAutoInitNoGit"), warning: false };
+      case "no-commits":
+        return { text: t("editor.worktreeAutoInitNoCommits"), warning: false };
+      case "head-unresolved":
+        return { text: t("editor.worktreeHeadUnresolved"), warning: true };
+      default:
+        return null;
+    }
+  }, [worktreeState.noticeKind, t]);
   const footerNote =
     mode === "create"
       ? title.trim().length === 0
@@ -1125,9 +1142,15 @@ export function GroupEditorModal({
             </span>
           </div>
 
-          {worktreeAutoInitNotice !== null && (
-            <div className={css.worktreeNotice} role="status">
-              {worktreeAutoInitNotice}
+          {worktreeNotice !== null && (
+            <div
+              className={clsx(
+                css.worktreeNotice,
+                worktreeNotice.warning && css.worktreeNoticeWarning,
+              )}
+              role="status"
+            >
+              {worktreeNotice.text}
             </div>
           )}
 

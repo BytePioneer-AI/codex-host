@@ -312,19 +312,21 @@ describe("Group Chat contracts", () => {
     ).toBe(false);
   });
 
-  it("supports optional hasCommits and autoInitGitSupported fields in cwd/inspect results", () => {
+  it("supports optional hasCommits, hasHeadCommit, and autoInitGitSupported fields in cwd/inspect results", () => {
     expect(contracts.groupsInspectCwdResultSchema.parse({ isGitRepo: false })).toEqual({
       isGitRepo: false,
     });
     expect(
       contracts.groupsInspectCwdResultSchema.parse({
         isGitRepo: true,
-        hasCommits: false,
+        hasCommits: true,
+        hasHeadCommit: false,
         autoInitGitSupported: true,
       }),
     ).toEqual({
       isGitRepo: true,
-      hasCommits: false,
+      hasCommits: true,
+      hasHeadCommit: false,
       autoInitGitSupported: true,
     });
   });

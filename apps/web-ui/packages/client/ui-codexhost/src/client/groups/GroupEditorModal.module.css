@@ -919,6 +919,11 @@
   line-height: 16px;
 }
 
+.worktreeNoticeWarning {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
 /* ==================== Footer ==================== */
 
 .footer {
